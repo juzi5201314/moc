@@ -95,7 +95,7 @@ impl SessionTable {
         };
         // 尾部引用过、前缀不引用的子代理被孤立：标记后不再进名册，运行中的由
         // service 层停杀；redo 接回引用时摘除标记。RPC spawn 的子代理从不进
-        // transcript，两侧都没有引用，天然不受标记影响。标记在截断落盘之后
+        // transcript，两侧都没有引用，天然不受标记影响。标记在截断写入之后
         // 写入，保证「先截断、后标记」的事实顺序。
         let new_orphans: BTreeSet<String> = if tail.is_empty() {
             BTreeSet::new()
@@ -208,7 +208,7 @@ impl SessionTable {
     /// 含该调用的 assistant 消息原样保留；该调用的结果条目及其后全部丢弃——
     /// 不压回退栈：新结果紧接着落库，旧尾部本来就没有可接的位置。同一
     /// assistant 消息里排在该调用之后、结果随尾部被砍的兄弟调用回到「未
-    /// 回答」状态，由下一次提示的 pending 修补兜底标记。截断引用的子代理
+    /// 回答」状态，由下一次提示的 pending 修补自动补齐标记。截断引用的子代理
     /// 按与 [`Self::rewind`] 相同的规则标孤儿。返回待重放的调用。
     pub async fn prepare_reask(
         &self,

@@ -99,7 +99,7 @@ pub(crate) async fn snapshot_running_jobs(
 }
 
 /// 暂停/休眠指定会话及其整棵非孤儿后代子树：
-/// 撤销自动恢复排队、以休眠语义通知主提示与全部子代理 安全落盘 `Suspended`，
+/// 撤销自动恢复排队、以休眠语义通知主提示与全部子代理保存 `Suspended`，
 /// 终止子树后台任务并记录清单，供日后 `/resume` 无损续跑。
 pub(crate) async fn pause_session_tree(
     inner: &Arc<CoreInner>,
@@ -116,7 +116,7 @@ pub(crate) async fn pause_session_tree(
     inner.supervisor.remove_sessions(&tree_ids);
     crate::swarm::pause(inner, session_id).await?;
 
-    // 撤除目标自动续跑武装位，防止主提示落盘后立即被 goal 接力。
+    // 撤除目标自动续跑武装位，防止主提示保存后立即被 goal 接力。
     if let Some(root_runtime) = inner.runtimes.lock().await.get(session_id).cloned() {
         root_runtime.goal_armed.set(false);
     }
@@ -126,7 +126,7 @@ pub(crate) async fn pause_session_tree(
     // 1. 取消主操作（不标记 user_cancelled，因此 prompt/execution 走休眠挂起路径）。
     let mut paused_prompt = inner.operations.cancel_main(session_id, None);
 
-    // 2. 通知全部活跃或自动恢复中的后代子代理休眠落盘。
+    // 2. 通知全部活跃或自动恢复中的后代子代理休眠并保存状态。
     let mut paused_agents = 0u32;
     let mut cancelled_live_agents: Vec<String> = Vec::new();
     let mut settled_auto_recovering: Vec<(String, String, Option<String>)> = Vec::new();
@@ -189,7 +189,7 @@ pub(crate) async fn pause_session_tree(
         );
     }
 
-    // 3. 有界等待主操作与被取消的子代理完成休眠落盘，确保在返回前磁盘已一致。
+    // 3. 有界等待主操作与被取消的子代理完成休眠保存，确保在返回前磁盘已一致。
     let drain_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let main_done = inner.active_main_operation_id(session_id).is_none();

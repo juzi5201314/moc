@@ -1,5 +1,5 @@
 //! execute 在等待子代理时挂起：保存宿主调用结果，重跑脚本时跳过已完成的副作用。
-//! 每条结果独立落盘，避免在内存中累计整段脚本的输出；正常结束后删除记录。
+//! 每条结果独立写入磁盘，避免在内存中累计整段脚本的输出；正常结束后删除记录。
 
 use super::state::error;
 use crate::tools::{ToolControl, ToolCtx, ToolOutcome};

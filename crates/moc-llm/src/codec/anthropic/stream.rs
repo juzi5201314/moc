@@ -20,7 +20,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 impl AnthropicStreamDecoder {
-    /// 构造。
     pub fn new(_cfg: &LlmConfig, _req: &ChatRequest) -> Self {
         Self {
             started: false,

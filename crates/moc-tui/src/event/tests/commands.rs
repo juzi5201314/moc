@@ -367,7 +367,7 @@ async fn plugin_commands_complete_and_run_through_core() {
 fn plugin_notice_note_keeps_cause_and_recovery_hint() {
     assert_eq!(
         plugin_notice_note("demo", "E_PLUGIN_DISABLED", "TypeError: x\n  at y"),
-        "plugin `demo` 已停用（E_PLUGIN_DISABLED）：TypeError: x\n  at y\n修复后运行 /plugins reload 可重新加载。"
+        "插件 `demo` 已停用（E_PLUGIN_DISABLED）：TypeError: x\n  at y\n修复后运行 /plugins reload 重载。"
     );
 }
 

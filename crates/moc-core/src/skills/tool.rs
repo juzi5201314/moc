@@ -93,7 +93,7 @@ async fn load_skill_text(
     skill: &super::SkillMeta,
     loaded: &parking_lot::RwLock<LoadedSkills>,
 ) -> Result<ToolOutcome, ToolError> {
-    // 描述随结果落盘，前端无需重新扫描技能目录，重复加载也保留摘要。
+    // 描述随结果持久化，前端无需重新扫描技能目录，重复加载也保留摘要。
     let mut description = String::with_capacity(skill.description.len());
     for word in skill.description.split_whitespace() {
         if !description.is_empty() {

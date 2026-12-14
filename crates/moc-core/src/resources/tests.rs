@@ -85,7 +85,7 @@ fn artifact_uri_round_trips_without_a_session_segment() {
         store.resolve_uri(&uri).unwrap().backing,
         ResourceBacking::File(path.canonicalize().unwrap())
     );
-    // 猜错形状时必须一次说清正确形状与 URI 的来源，模型不能靠试错收敛。
+    // 猜错形状时必须一次说清正确形状与 URI 的来源，避免模型靠试错猜测。
     let wrong_kind = store.resolve_uri("artifact://tmp/out.txt").unwrap_err();
     assert_eq!(wrong_kind.code, "E_ARTIFACT_URI");
     assert!(wrong_kind.message.contains("artifact://jobs/<file>"));

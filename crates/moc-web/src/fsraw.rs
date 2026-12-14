@@ -125,7 +125,7 @@ async fn upload_to(
         )
             .into_response();
     }
-    // 覆盖已有链接时沿用原接口语义，替换链接指向的普通文件。
+    // 覆盖已有链接时保持原接口语义，替换链接指向的普通文件。
     let target = if exists {
         match tokio::fs::canonicalize(path).await {
             Ok(target) => target,

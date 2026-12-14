@@ -329,7 +329,7 @@ describe("activitySnippet", () => {
   });
 
   it("回放里被截断成非法 JSON 的参数仍能捞出 description", () => {
-    // session 落盘的 arguments 可能被预算截断，description 在截断点之前时要保住语义标题。
+    // session 持久化的 arguments 可能被预算截断，description 在截断点之前时要保住语义标题。
     const truncated =
       '{"description":"确认待提交内容","command":"git diff --cached --stat && git s';
     expect(activitySnippet(tool("bash", { arguments: truncated }))).toBe("确认待提交内容");

@@ -34,7 +34,7 @@ impl ResourceError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResourceBacking {
     File(PathBuf),
-    /// 按当前会话生成的只读文档，不落盘，也不参与文件编辑锚定。
+    /// 按当前会话生成的只读文档，不写入磁盘，也不参与文件编辑锚定。
     Text(String),
     /// 命名空间/根：`listing` 是 read 展示的列表正文；`entries` 是
     /// （URI 前缀, 真实目录）对，grep 逐目录扫描后按前缀拼出条目 URI。

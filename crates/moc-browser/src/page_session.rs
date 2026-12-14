@@ -179,7 +179,7 @@ const SCREENCAST_ACTIVE_MIN_INTERVAL: Duration = Duration::from_millis(50);
 const SCREENCAST_IDLE_MIN_INTERVAL: Duration = Duration::from_millis(250);
 /// 人工操作、订阅或切页后维持活跃帧率的窗口时长。
 const SCREENCAST_ACTIVITY_HOLD: Duration = Duration::from_secs(3);
-/// 前端未及时回 ack 时的兜底放行超时，防止 Chromium 背压永久锁死。
+/// 前端未及时回 ack 时的超时放行阈值，防止 Chromium 背压永久锁死。
 const SCREENCAST_ACK_FALLBACK_TIMEOUT: Duration = Duration::from_secs(2);
 /// 待确认帧队列上限（Chromium 飞行帧通常仅 1-2 帧，防御异常积压）。
 const MAX_PENDING_SCREENCAST_ACKS: usize = 16;
@@ -470,7 +470,6 @@ impl BrowserSession {
         self.browser_context_id.as_deref()
     }
 
-    /// 获取当前会话状态快照。
     pub fn state_snapshot(&self) -> BrowserStateSnapshot {
         let (vw, vh) = *self.viewport.lock();
         let tabs = self.tabs.lock();
@@ -593,7 +592,7 @@ impl BrowserSession {
             match ev.method.as_str() {
                 "Target.targetCreated" => {
                     // 仅对明确归属本会话（匹配 openerId / openerFrameId / 独立 browserContextId）的
-                    // target 兜底检查初始 URL，绝不越权误杀同进程其他项目或外部 Chrome 用户标签页。
+                    // target 检查初始 URL，不干扰同进程其他项目或外部 Chrome 用户标签页。
                     if let Some(info) = ev.params.get("targetInfo") {
                         let target_type =
                             info.get("type").and_then(Value::as_str).unwrap_or_default();
@@ -1017,7 +1016,7 @@ impl BrowserSession {
                 self.broadcast_state();
             }
             "Network.responseReceived" => {
-                // 连接目标层兜底（覆盖主文档、fetch/XHR 及子 target）：若因 DNS Rebinding 实际连到云元数据 IP，
+                // 连接目标层校验（覆盖主文档、fetch/XHR 及子 target）：若因 DNS Rebinding 实际连到云元数据 IP，
                 // 立即动态封禁该域名并中止加载，对页签直接重置到 about:blank 防止脚本读取并外带响应体。
                 let remote_ip = ev
                     .params
@@ -2144,7 +2143,7 @@ impl BrowserSession {
         Ok(())
     }
 
-    /// 静态页面在首次订阅或重连时合成器可能不主动吐帧；兜底拍一张 JPEG 推送首帧避免永久转圈。
+    /// 静态页面在首次订阅或重连时合成器可能不主动吐帧；手动截一张 JPEG 作为首帧，避免永久转圈。
     async fn push_fallback_preview_frame(&self) {
         let generation = self.next_frame_id.load(Ordering::Acquire);
         let Ok(tab) = self.resolve_tab(None) else {

@@ -483,7 +483,7 @@ impl<B: Backend> Bridge<B> {
             .moc_call::<SessionSetModel>(SessionSetModelParams {
                 session_id: session_id.clone(),
                 selector: selector.0.to_string(),
-                // ACP 没有容量缺口确认路径：直接切换，交给既有压缩逻辑兜底。
+                // ACP 无容量缺口确认流程：直接切换，超出窗口时由既有压缩逻辑处理。
                 overflow: SessionModelOverflowAction::Switch,
             })
             .await

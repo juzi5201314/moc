@@ -97,7 +97,7 @@ fn web_log_path() -> std::path::PathBuf {
     dir.join("web.log")
 }
 
-/// 给行式前端装 stderr 订阅者；已经装过（库被其它前端嵌入）就沿用。
+/// 为行式前端安装 stderr 订阅者；若已被其它前端初始化则保持现状。
 ///
 /// 格式与 moc-tui 的文件日志一致（默认 fmt、带 target），但写 stderr 且默认 `info`：
 /// 面向交互终端，DEBUG 会把会话输出淹掉，需要排查时用 `RUST_LOG` / `MOC_LOG` 提级。

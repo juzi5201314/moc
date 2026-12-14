@@ -44,7 +44,7 @@ impl<T> LegendMenu<T> {
     }
 }
 
-/// Fusion 配置卡的初始草稿：当前 selector 本身是 Fusion 就沿用它的两侧；
+/// Fusion 配置卡的初始草稿：当前 selector 本身是 Fusion 就复用它的两侧；
 /// 否则取 `config/get` 下发的 `models.fusion` 默认；都没有就把非 Fusion 的
 /// 当前值放进 lead，sidekick 留空待选。
 pub fn initial_fusion_draft(app: &App, current: &str) -> crate::modal::FusionDraft {

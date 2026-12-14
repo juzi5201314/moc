@@ -961,7 +961,7 @@ export function entriesToBlocks(
           }
         }
         const finishReason = entry.finish_reason ?? undefined;
-        // 旧日志沿用纯文本/空响应尾注；新日志同时恢复仅思考或工具阶段的终止原因。
+        // 缺失 finish_reason 的日志按纯文本/空响应决定尾注；存在时同步恢复仅思考或工具阶段的异常终止。
         const empty = !hasText && !hasToolCall && !lastReasoning;
         const abnormalFinish =
           finishReason &&
@@ -1830,7 +1830,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       live.previewBatchId = undefined;
       if (!live.generationCommitted) {
         const ids = new Set(live.generationBlockIds);
-        // 仅撤销未提交的文本与思考，不删除独立落盘的工具、代理消息或历史内容。
+        // 仅撤销未提交的文本与思考，保留已持久化的工具、代理消息与历史内容。
         view.blocks = view.blocks.filter(
           (block) => !ids.has(block.id) || (block.kind !== "text" && block.kind !== "reasoning"),
         );
@@ -2478,7 +2478,7 @@ export function hydrateLiveOperation(
         if (typeof parsed.command === "string") command = parsed.command;
         excludeFromContext = Boolean(parsed.exclude_from_context);
       } catch {
-        // 原始参数文本兜底
+        // 解析失败时保留原始参数文本
       }
       view.blocks.push({
         kind: "bash",

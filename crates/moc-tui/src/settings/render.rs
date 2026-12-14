@@ -356,7 +356,7 @@ fn scrollbar(
 }
 
 /// 悬停只改变背景；选中标记与编辑焦点仍由点击或键盘决定。
-/// 与模型选择器同一做法：按指针坐标在刚登记的最终命中区上重算，滚动后不会沿用旧行号。
+/// 按指针坐标在刚登记的最终命中区上重算悬停，滚动后不会残留旧行号。
 fn paint_hover(frame: &mut Frame, panel: &SettingsPanel, hits: &[(Rect, Hit)], theme: &Theme) {
     let Some(pointer) = panel.pointer else {
         return;

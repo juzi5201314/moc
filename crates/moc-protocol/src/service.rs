@@ -80,7 +80,6 @@ pub struct AdmittedOperation {
 }
 
 impl AdmittedOperation {
-    /// 构造带回滚回调的准入凭据。
     pub fn new(
         operation_id: String,
         cancel: CancellationToken,
@@ -778,8 +777,8 @@ pub trait AgentService: Send + Sync + 'static {
 
     /// 查看或变更会话目标；目标活跃时每轮提示结束自动续跑，直到达成或被叫停。
     ///
-    /// 目标相位与 armed 的变化经 [`SessionUpdate::GoalChanged`] 推送；
-    /// 每个自动续跑轮的消息经 [`SessionUpdate::GoalRoundMessage`] 推送。
+    /// 目标相位与 armed 的变化经 [`crate::SessionUpdate::GoalChanged`] 推送；
+    /// 每个自动续跑轮的消息经 [`crate::SessionUpdate::GoalRoundMessage`] 推送。
     fn session_goal(
         &self,
         ctx: RequestContext,
@@ -898,7 +897,7 @@ pub trait AgentService: Send + Sync + 'static {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 
-    /// 跑一次提示 agent 工作：挂到本次提示结束才返回，过程增量走 `session/update` 通知。
+    /// 执行一次提示：挂起到提示结束才返回，过程增量经 `session/update` 通知推送。
     ///
     /// 提示结束时必须自行 emit `prompt_finished`，且其 `message` / `finish_reason` /
     /// `usage` 与返回值一致（前端据此把流式内容替换为权威版本）。
@@ -924,7 +923,7 @@ pub trait AgentService: Send + Sync + 'static {
 
     /// 在只读快照上跑一次旁路问答：不写会话、不抢主提示锁、不执行工具。
     ///
-    /// 过程增量走 `session/btw_update`，正文以返回值为权威版本。实现必须尊重
+    /// 过程增量经 `session/update`（[`crate::SessionUpdate::BtwEvent`]）推送，正文以返回值为权威版本。实现必须尊重
     /// `ctx.cancel()`（定向取消与连接关闭共用它），被取消时返回部分结果。
     fn session_btw(
         &self,
@@ -1039,12 +1038,12 @@ impl UpdateSink {
         self.traffic.closed().is_cancelled()
     }
 
-    /// 主动关闭底层连接（慢连接写堵超时兜底）。
+    /// 主动关闭底层连接（用于慢连接写入阻塞超时后强制断连）。
     pub fn close(&self) {
         self.traffic.close();
     }
 
-    /// 推送一条带 2.0 订阅封装的 `session/update` 通知。
+    /// 推送一条带订阅封装的 `session/update` 通知。
     pub async fn emit(&self, params: SessionUpdateParams) -> Result<(), ProtocolError> {
         let value = SessionUpdateMethod::encode_params(params)
             .map_err(|error| ProtocolError::Encode(error.to_string()))?;

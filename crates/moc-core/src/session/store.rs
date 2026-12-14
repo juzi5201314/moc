@@ -512,7 +512,7 @@ impl SessionStore {
             .collect())
     }
 
-    /// 扫描会话列表，并附带每条会话最近一次落盘的结束原因（供侧栏冷恢复异常态）。
+    /// 扫描会话列表，并附带每条会话最近一次写入的结束原因（供侧栏冷恢复异常态）。
     pub async fn list_with_finish_reasons(
         &self,
     ) -> Result<

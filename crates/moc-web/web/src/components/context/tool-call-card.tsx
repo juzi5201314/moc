@@ -1,4 +1,4 @@
-// 上下文正文里的工具调用：core 把三种协议统一成 ```tool-call 代码块（{name, id, arguments}），
+// 上下文正文里的工具调用：core 把四种协议统一成 ```tool-call 代码块（{name, id, arguments}），
 // 这里切出来渲染成卡片，其余正文照常走 Markdown。
 import { WrenchIcon } from "lucide-react";
 import { Card } from "@/components/ui/card";

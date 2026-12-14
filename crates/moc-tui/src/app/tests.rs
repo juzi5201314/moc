@@ -130,7 +130,7 @@ fn engine_menu_requires_an_active_session() {
     let mut app = super::App::new(crate::theme::Theme::global(), events);
     app.open_engine_menu();
     assert!(app.engine_menu.is_none());
-    assert_eq!(app.notice.as_deref(), Some("当前没有活动的 session。"));
+    assert_eq!(app.notice.as_deref(), Some("当前没有活动的会话。"));
 }
 
 /// 权限菜单：无会话只提示；打开时按平台快照给出候选并高亮当前模式。
@@ -143,7 +143,7 @@ fn permission_menu_highlights_current_mode() {
     let mut app = super::App::new(crate::theme::Theme::global(), events);
     app.open_permission_menu();
     assert!(app.permission_menu.is_none());
-    assert_eq!(app.notice.as_deref(), Some("当前没有活动的 session。"));
+    assert_eq!(app.notice.as_deref(), Some("当前没有活动的会话。"));
 
     app.session = Some(SessionInfo {
         id: "ses_perm".into(),
@@ -504,7 +504,7 @@ fn rewind_drops_the_failed_tail_of_the_last_turn() {
     assert!(
         matches!(&app.blocks[2].block, crate::transcript::Block::User { text } if text == "继续")
     );
-    // 尾部本来就没有可撤的块：不报撤过，免得把上一轮的正文当成失败回合吃掉。
+    // 尾部本就没有可撤的块：不报撤过，避免把前一轮正文当成失败回合删除。
     assert!(!app.rewind_failed_turn(false));
     assert_eq!(app.blocks.len(), 3);
 }

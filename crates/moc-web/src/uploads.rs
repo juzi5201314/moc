@@ -25,7 +25,7 @@ pub const UPLOAD_MAX_BYTES: u64 = 512 * 1024 * 1024;
 pub struct UploadQuery {
     session_id: String,
     sha256: String,
-    /// 仅 `PUT` 使用：落盘文件名（取最后一段并去掉控制字符）。
+    /// 仅 `PUT` 使用：保存文件名（取最后一段并去掉控制字符）。
     name: Option<String>,
 }
 
@@ -128,7 +128,7 @@ async fn existing(slot: &Path) -> Option<Stored> {
     None
 }
 
-/// 落盘文件名：只取最后一段，去掉控制字符；取不出可用名字时用 `file`。
+/// 保存文件名：只取最后一段，去掉控制字符；取不出可用名字时用 `file`。
 fn file_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base.chars().filter(|char| !char.is_control()).collect();

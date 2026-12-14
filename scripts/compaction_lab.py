@@ -193,7 +193,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     reply = error
                 with reply:
                     status = reply.status
-                    # 仅白名单响应头落盘，鉴权不进入产物。
+                    # 仅保存白名单响应头，鉴权信息不进入产物。
                     headers = {name: value for name, value in reply.headers.items()
                                if name.lower() in {"content-type", "retry-after", "x-request-id"}}
                     response = reply.read()

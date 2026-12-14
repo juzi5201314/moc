@@ -1,4 +1,4 @@
-//! 任务日志：容量内全部落盘；超出后保留开头一半与最近一半，中段丢弃，进程不受影响。
+//! 任务日志：容量内全部写入磁盘；超出后保留开头一半与最近一半，中段丢弃，进程不受影响。
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};

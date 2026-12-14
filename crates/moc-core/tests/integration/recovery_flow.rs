@@ -855,7 +855,7 @@ async fn persistent_reports_deadline_once_and_rejects_silent_downgrade() {
             .collect();
         assert_eq!(deadlines, ["2030-01-02T00:00:00Z"]);
         assert!(updates.iter().any(|update| matches!(update,
-            SessionUpdate::Error { message, retryable: false, .. } if message.contains("reasoning_deadline")
+            SessionUpdate::Error { message, retryable: false, .. } if message.contains("持续推理")
         )));
     }
     h.close().await;
@@ -1793,7 +1793,7 @@ async fn thinking_signature_invalid_auto_strips_old_reasoning_and_retries() {
         h.updates.lock().iter().any(|update| matches!(
             update,
             SessionUpdate::GuardNotice { message, terminal: false, .. }
-                if message.contains("thinking_signature_invalid")
+                if message.contains("历史思考签名")
         )),
         "应向前端发出非终止提示"
     );

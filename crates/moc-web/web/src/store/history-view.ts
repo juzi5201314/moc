@@ -63,7 +63,7 @@ const MAX_PENDING_READS = 4;
 let running = 0;
 const waiting = new Map<Pending, PromiseWithResolvers<void>>();
 
-// 预取最多使用一半并发。已排队的预取一旦进入视口，原地提升优先级，沿用同一请求。
+// 预取最多使用一半并发。已排队的预取一旦进入视口，原地提升优先级并复用同一请求。
 function dispatchRead() {
   if (running >= MAX_PENDING_READS) return;
   let next: Pending | undefined;

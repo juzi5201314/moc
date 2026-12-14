@@ -169,17 +169,12 @@ pub(crate) fn preview_arguments(ctx: &ToolCtx, args: &Value) -> Option<moc_proto
     Some(diff)
 }
 
-/// `edits` 参数 schema；`edit` 与 `plan` 共用同一套按操作分桶的结构。
+/// `edits` 参数 schema；`edit` 与 `plan` 共用按操作分桶的结构。
 ///
-/// 采用 `edits: { replace?, insert?, delete? }` 分桶，而非带 `anyOf`/`oneOf` 的联合数组：
-/// 1. 跨模型与黑盒网关零配置兼容：只使用 `type`/`properties`/`required`/`items`/
-///    `additionalProperties`/`minItems`/`minProperties` 等 OpenAPI 3.0 最小公倍数关键字，
-///    不会在代理网关或旧版转换器中被静默剥离。
-/// 2. 机器可读约束无损：`additionalProperties: false` 配合 `minProperties: 1` 直接表达
-///    “至少提供一个操作桶”，每个桶内数组要求 `minItems: 1` 且元素字段全部必填、禁止多余键；
-///    Standard 模式与 PTC 签名（`TS_MAX_DEPTH = 5` 内完整展开）都能清晰区分三种操作。
-/// 3. 语义 100% 等价：在 hashline 语义下，非空区间严禁相交、边界处插入恒排在替换/删除之前，
-///    仅同一 `after` 的多次插入依赖 `insert` 桶内顺序，与统一数组执行结果完全一致。
+/// 采用 `{ replace?, insert?, delete? }` 分桶而非 `anyOf`/`oneOf` 联合数组：
+/// 仅使用 OpenAPI 3.0 基础关键字（避免代理网关剥离联合类型），`minProperties: 1` 与
+/// `additionalProperties: false` 可在 Standard 与 PTC（`TS_MAX_DEPTH = 5`）中完整表达约束，
+/// 且与 hashline 的非相交区间及边界插入排序语义等价。
 pub(crate) fn edits_schema(description: &str) -> Value {
     serde_json::json!({
         "type": "object",

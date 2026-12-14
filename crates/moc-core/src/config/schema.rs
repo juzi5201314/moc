@@ -229,7 +229,7 @@ impl Default for SandboxConfig {
 
 /// 上下文压缩的实现。
 ///
-/// `moc` 是「本地修剪兜底摘要」管线：先 `shake` 裁剪旧工具结果，腾不出空间再用
+/// `moc` 是「先本地修剪、不足时再摘要」管线：先 `shake` 裁剪旧工具结果，腾不出空间再用
 /// `soft` 保留尾部 + 8 段摘要。`grok_build` 复刻 Grok Build：9 段摘要 +
 /// full-replace 历史 + 阈值前预火两遍，不做本地修剪。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]

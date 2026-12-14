@@ -1,4 +1,4 @@
-//! 用户侧 Markdown 导出：不调用模型，不改变会话，不导出思考和系统提示。
+//! 用户侧 Markdown 导出：只读渲染当前会话可见对话（跳过思考与系统提示）。
 
 use super::{CoreInner, to_rpc};
 use crate::CoreError;

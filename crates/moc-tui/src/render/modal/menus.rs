@@ -157,7 +157,7 @@ pub fn draw_permission_menu(frame: &mut Frame, app: &mut App) {
 }
 
 /// 图例菜单通用画法：单面板两列——左列 `❯ label` 等宽对齐，右列该条说明
-/// （gray，高亮行用 text_secondary），整行高亮色带铺满；当前生效项沿用
+/// （gray，高亮行用 text_secondary），整行高亮色带铺满；当前生效项使用
 /// 图例里的强调色，与菜单高亮（反色）互相独立。面板右缘对齐锚点右缘，
 /// 锚点上方放不下时翻到下方；屏宽不够时先截断说明列。
 pub(super) fn draw_legend_menu<T: crate::app::LegendItem + PartialEq>(

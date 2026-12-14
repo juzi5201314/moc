@@ -820,7 +820,7 @@ function SessionInspectView({
         </div>
       )}
 
-      {/* 底部收敛栏：空目录折叠入口 + 子会话/临时缓存统计 */}
+      {/* 底部汇总栏：空目录折叠入口 + 子会话/临时缓存统计 */}
       {showFooterBar && (
         <div className="space-y-2 border-t border-border-subtle pt-2 text-2xs text-text-tertiary">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
@@ -1020,7 +1020,7 @@ export function CompactionDivider({ block }: { block: Extract<Block, { kind: "st
   const duration =
     !running && info.durationMs !== undefined ? formatDuration(info.durationMs) : undefined;
   const stages = info.stages ?? [];
-  // 只裁剪历史时不能说成「已压缩」；旧日志没有 full 时沿用原来的措辞。
+  // 仅裁剪历史时显示「已裁剪」；缺少 full 字段的日志默认按「已压缩」处理。
   let label = t("note.compacted");
   if (running) label = t("note.compacting");
   else if (info.full === false) label = t("note.trimmed");

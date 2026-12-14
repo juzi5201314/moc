@@ -238,7 +238,7 @@ fn session_picker_hints_tab_when_current_folder_is_empty() {
     assert_eq!(modal.title(), "Resume Session (Workspace)");
     assert!(
         rows.iter()
-            .any(|row| row.contains("当前目录没有 session。 · Tab View all")),
+            .any(|row| row.contains("当前目录没有会话。 · Tab View all")),
         "{rows:?}"
     );
     assert!(

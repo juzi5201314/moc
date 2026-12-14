@@ -58,7 +58,7 @@ moc acp --config extra.toml   # 追加配置文件覆盖层
 
 ## 当前不支持项
 
-- **编辑器透传的 MCP 服务器**：忽略 `session/new` 中附带的 `mcpServers`；扩展 MCP 请在 moc 自身配置中设置。
+- **编辑器传入的 MCP 服务器**：忽略 `session/new` 中附带的 `mcpServers`；扩展 MCP 请在 moc 自身配置中设置。
 - **`authenticate`**：供应商与 API 密钥统一由 moc 的 `/config` 或配置文件管理。
-- **委托客户端的 `fs/*` 与 `terminal/*`**：moc 的文件读写与命令执行均在本地完成，不依赖客户端提供这些能力。
-- **非 ACP 专用 CLI 参数**：`PROMPT`、`--resume`、`--continue`、`--list`、`--models`、`--print`、`--repl`、`--detail`、`--hide-thinking` 以及 Web 专用参数在 `moc acp` 下会被直接拒绝。
+- **委托客户端的 `fs/*` 与 `terminal/*`**：moc 的文件读写与命令执行均在本地完成，不委托客户端执行。
+- **非 ACP 专用 CLI 参数**：`PROMPT`、`--resume`、`--continue`、`--list`、`--models`、`--print`、`--repl`、`--detail`、`--hide-thinking` 以及 Web 专用参数（`--port`、`--token`、`--no-open`）在 `moc acp` 下会直接报错拒绝。

@@ -72,7 +72,7 @@ pub(crate) fn translate(request: &InputRequest) -> Result<PendingInput, McpError
     }
 }
 
-/// 无 fulfiller 注入时的兜底：elicitation 一律 decline（与 rmcp 默认 handler
+/// 无 fulfiller 注入时的默认处理：elicitation 一律 decline（与 rmcp 默认 handler
 /// 的语义一致），roots 回空列表，sampling 报错。
 pub(crate) fn default_fulfiller() -> InputFulfiller {
     Arc::new(|pending| {

@@ -53,7 +53,7 @@ it("手动命令在非 full 权限下提示例外，普通文本和 full 模式�
       act(() => useI18n.setState({ locale }));
       const hint =
         locale === "zh"
-          ? "手动 command 不受 sandbox 限制，将以 full 权限运行。"
+          ? "手动命令不受沙盒限制，将以 full 权限运行。"
           : "Manual commands bypass the sandbox and run with full access.";
       for (const permission of [undefined, "full", "workspace", "workspace_only"] as const) {
         for (const text of ["!echo ok", "!!echo ok", "ordinary", ""]) {

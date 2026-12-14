@@ -182,7 +182,7 @@ impl Traffic {
         &self.closed
     }
 
-    /// 主动关闭连接（用于慢连接写通道持续阻塞时的兜底断连）。
+    /// 主动关闭连接（用于慢连接写通道持续阻塞时强制断连）。
     pub(crate) fn close(&self) {
         self.closed.cancel();
     }
@@ -443,7 +443,7 @@ impl Connection {
         let mut buffer = vec![0u8; READ_CHUNK];
 
         loop {
-            // 先把上一轮读到的完整报文全部发出去（此处的 await 都在 select 之外，
+            // 先分发已缓冲的完整报文（此处的 await 都在 select 之外，
             // 因此可以自由持有 decoder 与 JoinSet）
             if !self
                 .dispatch_frames(&mut decoder, &dispatch, &mut tasks)
@@ -756,7 +756,7 @@ async fn write_one(
 enum Degrade {
     /// 响应：本地降级为 `-32603` 并保留原 ID（前端至少知道这一问失败了）。
     Response(Option<Id>),
-    /// 通知：丢弃并 `warn`（前端可用 `session/load` 兜底）。
+    /// 通知：丢弃并 `warn`（前端可通过 `session/load` 恢复状态）。
     Notification(std::borrow::Cow<'static, str>),
     /// 反向请求：让本地等待者立刻失败，不写半个请求上去。
     Request(Id),

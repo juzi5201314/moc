@@ -194,7 +194,7 @@ pub(super) fn tool_body(
         dropped += omitted;
         lines.extend(rows);
     } else if tool.name == "ask" && !is_error {
-        // 每问恒占一行：key（header 兜底 id）降档对齐、答案单行截断，
+        // 每问恒占一行：key（优先 header，缺失取 id）降档对齐、答案单行截断，
         // 「未回答」用确认页同款警告标记；行数上限走 content_limit，超出的计 dropped。
         let pairs = ask_answer_pairs(tool, args);
         let key_width = pairs
@@ -763,7 +763,7 @@ fn push_agent_markdown_preview(
     }
 }
 
-/// 从 `write` 文本构造预览用 `ToolDiff`（纯新增行，供流式预览兜底与运行态零闪烁过渡使用）。
+/// 从 `write` 文本构造预览用 `ToolDiff`（纯新增行，供流式预览与运行态无闪烁过渡）。
 fn diff_from_write_text(path: &str, text: &str) -> Option<moc_protocol::methods::ToolDiff> {
     use moc_protocol::methods::{DiffHunk, DiffLine, DiffLineKind, ToolDiff, ToolFileDiff};
     let mut raw: Vec<&str> = text.split('\n').collect();
@@ -885,7 +885,7 @@ fn diff_from_edit_args(args: &Value) -> Option<moc_protocol::methods::ToolDiff> 
     })
 }
 
-/// 从运行态 `todo` 参数推导阶段树（仅在 `tool.result` 尚未回填时兜底，避免过渡闪烁）。
+/// 从运行态 `todo` 参数推导阶段树（仅在 `tool.result` 尚未回填时临时使用，避免过渡闪烁）。
 fn todo_phases_from_args(args: &Value) -> Vec<moc_protocol::methods::TodoPhase> {
     use moc_protocol::methods::{TodoItem, TodoPhase, TodoStatus};
     let mut phases = Vec::new();

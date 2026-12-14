@@ -138,7 +138,7 @@ pub struct JobManager {
     slots: Arc<crate::concurrency::Gate>,
     /// 同时操作任务与历史时，先锁 jobs，再锁 history。
     history: Mutex<JobHistory>,
-    /// 用户主动取消了上一轮：后台任务结束不再自动唤醒，等用户下一次输入。
+    /// 用户主动取消后置位：后台任务结束时不自动唤醒，等待用户下一次输入。
     wake_suppressed: AtomicBool,
 }
 

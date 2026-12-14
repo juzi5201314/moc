@@ -131,7 +131,7 @@ impl App {
         (done, total)
     }
 
-    /// 图例与状态栏展示的状态标签：会话引擎 + plan 叠加态 + 本次提示的临时模式 + 非默认自主程度。
+    /// 图例与状态栏展示的状态标签：会话引擎 + plan 叠加态 + 单次提示临时模式 + 非默认自主程度。
     pub fn status_label(&self) -> String {
         let Some(session) = self.session.as_ref() else {
             return "idle".to_owned();

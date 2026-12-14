@@ -585,7 +585,7 @@ pub(super) fn request_stop(app: &mut App, connection: &EmbeddedConnection) {
     }
 }
 
-/// 发出取消；core 会终止本次提示并给未执行的工具调用补 Cancelled 结果。
+/// 发出取消请求；core 会终止当前提示并为未执行的工具调用补 Cancelled 结果。
 pub(crate) fn cancel_prompt(client: &ClientHandle, app: &App) {
     if app.skills_compacting {
         let client = client.clone();

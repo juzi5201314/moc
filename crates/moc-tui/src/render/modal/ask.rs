@@ -128,7 +128,7 @@ pub(super) fn draw_ask_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-/// 折叠的提问细条：占据输入框位（输入框本轮不绘制），左边是进度与当前问，
+/// 折叠的提问细条：占据输入框位（输入框该帧不绘制），左边是进度与当前问，
 /// 右边是返回/取消键；边框用运行色标示「有待答的提问」，正文垂直居中。
 pub(super) fn draw_ask_strip(frame: &mut Frame, app: &mut App) {
     let theme = app.theme;
@@ -144,7 +144,7 @@ pub(super) fn draw_ask_strip(frame: &mut Frame, app: &mut App) {
     };
     let mut area = app.prompt_area;
     if area.height < 3 {
-        // 输入框区域不可用时兜底：贴画面底部三行，卡片语义不变。
+        // 输入框区域不可用时回退至画面底部三行，卡片语义不变。
         let frame_area = frame.area();
         area = Rect::new(
             frame_area.x,
@@ -752,7 +752,7 @@ pub(super) fn ask_confirm_layout(
             .add_modifier(Modifier::BOLD),
     )));
     let rows = max_lines.saturating_sub(lines.len()).max(1);
-    // key 列对齐：取 header 兜底 id，统一截断到同一列宽。
+    // key 列对齐：优先取 header，缺失时回退到 id，统一截断到同一列宽。
     let key_width = params
         .questions
         .iter()

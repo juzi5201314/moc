@@ -510,7 +510,7 @@ async fn finish(
         inner.supervisor.remove(&agent_id);
         status = AgentStatus::Stopped;
         finish_reason = Some(FinishReason::Cancelled);
-        // 提示层可能已经落盘 Suspended，用户取消在收尾间隙到达时必须覆盖，否则重启会误恢复。
+        // 提示层可能已经写入 Suspended，用户取消在收尾间隙到达时必须覆盖，否则重启会误恢复。
         if let Err(error) = inner
             .sessions
             .append_message(

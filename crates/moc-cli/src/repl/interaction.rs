@@ -45,7 +45,7 @@ pub(super) async fn approve_plan(
         .rev()
         .find(|plan| plan.status == PlanStatus::Submitted)
         .ok_or_else(|| anyhow::anyhow!("{}", t!("cli.inter.no_plan")))?;
-    // `new` 可带目标引擎：`/approve new ptc`；缺省沿用当前会话引擎。
+    // `new` 可带目标引擎：`/approve new ptc`；缺省使用当前会话引擎。
     let (verb, engine_arg) = command
         .split_once(' ')
         .map_or((command, ""), |(v, rest)| (v, rest.trim()));
@@ -147,7 +147,7 @@ pub(super) async fn send_prompt(
 
 /// `/retry`：接着现有上下文继续跑，不追加用户消息。
 ///
-/// 上一轮没跑完（取消、上游中断）时，core 会先把那半截回合从会话里剪掉再继续，
+/// 前一回合未完成（取消、上游中断）时，core 会先裁剪未完结尾部再继续，
 /// 所以这里只管发请求、等它结束。
 pub(super) async fn send_retry(client: &ClientHandle, session_id: &str) -> anyhow::Result<()> {
     let pending = client.call::<SessionRetry>(SessionRetryParams {

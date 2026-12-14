@@ -1,4 +1,4 @@
-//! soft 压缩的 checkpoint 校验：退化回复被拒收、按缺口重试、失败时确定性兜底。
+//! soft 压缩的 checkpoint 校验：退化回复被拒收、按缺口重试、失败时确定性回退。
 
 use crate::support;
 
@@ -26,7 +26,7 @@ const SECTIONS: [&str; 10] = [
     "Critical Context",
 ];
 
-/// 合格的 checkpoint：包含全部段落、上一轮请求里的路径/标识符/数字与检索标记。
+/// 合格的 checkpoint：包含全部段落、请求里的路径/标识符/数字与检索标记。
 fn valid_summary(marker: &str) -> String {
     let mut body = String::from(marker);
     body.push('\n');

@@ -1,4 +1,4 @@
-//! 会话级网页快照：正文独立落盘，URL 索引只保存元数据；刷新不覆盖旧快照。
+//! 会话级网页快照：正文独立写入磁盘，URL 索引只保存元数据；刷新不覆盖旧快照。
 
 use std::collections::HashMap;
 use std::io::ErrorKind;

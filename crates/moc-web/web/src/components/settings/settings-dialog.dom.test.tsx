@@ -703,9 +703,7 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
     fireEvent.click(nav.getByRole("button", { name: "Browser" }));
     const picker = view.getByRole("button", { name: "Subagent Model" });
     fireEvent.click(picker);
-    const disableItem = await waitFor(() =>
-      within(document.body).getByText("禁用 Browser subagent"),
-    );
+    const disableItem = await waitFor(() => within(document.body).getByText("禁用 Browser 子代理"));
     fireEvent.click(disableItem);
 
     await waitFor(() => expect(savedDocs).toHaveLength(1));

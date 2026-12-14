@@ -109,7 +109,7 @@ async fn eocc_recompaction_reloads_original_requests_and_archived_tool_evidence(
             .iter()
             .any(|text| text.contains("EXACT-EVIDENCE-1847"))
     );
-    // 从落盘 entry 重建而不是沿用运行时缓存，验证 checkpoint 自身足以恢复。
+    // 从磁盘 entry 重建而非复用运行时缓存，验证 checkpoint 自身足以恢复。
     let store = SessionStore::new(harness.root.path().join("sessions"));
     let paths = store.find(&id).await.unwrap().unwrap();
     let archive = std::fs::read_to_string(paths.compaction().join("segment-0000.md")).unwrap();

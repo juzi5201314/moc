@@ -349,7 +349,7 @@ it.each([
     },
   });
   expect(editor.textContent).toBe("#1");
-  expect(view.getByRole("button", { name: "粘贴文本 #1" })).toBeTruthy();
+  expect(view.getByRole("button", { name: "Pasted text #1" })).toBeTruthy();
   act(() =>
     useComposer.getState().addImage(SESSION_ID, {
       id: "photo",
@@ -358,9 +358,9 @@ it.each([
     }),
   );
   expect(editor.textContent).toBe("#2");
-  const trigger = view.getByRole("button", { name: "粘贴文本 #2" });
+  const trigger = view.getByRole("button", { name: "Pasted text #2" });
   fireEvent.click(trigger);
-  const preview = view.getByRole("textbox", { name: "粘贴文本 #2" }) as HTMLTextAreaElement;
+  const preview = view.getByRole("textbox", { name: "Pasted text #2" }) as HTMLTextAreaElement;
   expect(preview.value).toBe(original.replaceAll("\r\n", "\n"));
   expect(preview.readOnly).toBe(false);
   expect(document.activeElement).toBe(view.getByRole("dialog"));
@@ -381,13 +381,13 @@ it.each([
     });
     expect(trigger.textContent).toContain(edited);
     expect(view.getByRole("dialog").textContent).toContain(
-      edited ? "3 行 · 30 字符" : "1 行 · 0 字符",
+      edited ? "3 lines · 30 chars" : "1 lines · 0 chars",
     );
     fireEvent.click(view.getByRole("button", { name: "Close" }));
     fireEvent.click(trigger);
-    expect((view.getByRole("textbox", { name: "粘贴文本 #2" }) as HTMLTextAreaElement).value).toBe(
-      edited,
-    );
+    expect(
+      (view.getByRole("textbox", { name: "Pasted text #2" }) as HTMLTextAreaElement).value,
+    ).toBe(edited);
   }
   fireEvent.click(view.getByRole("button", { name: "Close" }));
   fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
@@ -423,8 +423,8 @@ it("Ask 补充文本引用隔离保存，删除后不带入回答", () => {
     original,
   );
   expect(useComposer.getState().drafts[SESSION_ID]).toBeUndefined();
-  fireEvent.click(view.getByRole("button", { name: "粘贴文本 #1" }));
-  fireEvent.change(view.getByRole("textbox", { name: "粘贴文本 #1" }), {
+  fireEvent.click(view.getByRole("button", { name: "Pasted text #1" }));
+  fireEvent.change(view.getByRole("textbox", { name: "Pasted text #1" }), {
     target: { value: "修改后的补充\n保留尾部空格 " },
   });
   fireEvent.click(view.getByRole("button", { name: "Close" }));
@@ -432,11 +432,11 @@ it("Ask 补充文本引用隔离保存，删除后不带入回答", () => {
     "修改后的补充\n保留尾部空格 ",
   );
   expect(useComposer.getState().drafts[SESSION_ID]).toBeUndefined();
-  fireEvent.click(view.getByRole("button", { name: "移除文本引用 #1" }));
+  fireEvent.click(view.getByRole("button", { name: "Remove #1" }));
   expect(
     buildAskResult(request, {}, useComposer.getState().drafts).answers[0].custom,
   ).toBeUndefined();
-  expect(view.queryByRole("button", { name: "粘贴文本 #1" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Pasted text #1" })).toBeNull();
 });
 
 it.each([false, true])("纯文本模型发送时保留图片，附带文字：%s", async (withText) => {

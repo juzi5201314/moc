@@ -217,7 +217,7 @@ async fn child_message_wakes_parent_wait() {
 }
 
 /// 收尾窗口投递：`yield` 响应延迟期间注入的消息必须让子代理再跑一轮作答，
-/// 不能只在结束后落盘而无人应答。
+/// 不能只在结束后写入而无人应答。
 #[tokio::test]
 async fn injected_message_during_closing_window_is_answered() {
     let upstream = MockServer::builder().start().await;

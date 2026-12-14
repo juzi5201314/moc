@@ -1,4 +1,4 @@
-// 画板跨组件快捷动作：编排 Agent 会话草稿、不可变历史版本落盘与 Image Playground 的草图回填。
+// 画板跨组件快捷动作：编排 Agent 会话草稿、不可变历史版本保存与 Image Playground 的草图回填。
 
 import { nanoid } from "nanoid";
 import { toast } from "sonner";
@@ -13,7 +13,7 @@ import { useTranscript } from "@/store/transcript";
 import { requestComposerFocus } from "@/store/ui";
 
 /**
- * 序列化用于落盘至 `artifact://sketches/<name>.json` 的文档：
+ * 序列化待保存至 `artifact://sketches/<name>.json` 的文档：
  * 保留全部矢量元素与元信息，若底图是超大内联 `data:` Base64 则剔除以防污染模型上下文（视觉由 `#N` PNG 传递）。
  */
 export function serializeSketchForArtifact(doc: SketchDocument, title?: string): string {
@@ -33,7 +33,7 @@ export function serializeSketchForArtifact(doc: SketchDocument, title?: string):
   return JSON.stringify(payload, null, 2);
 }
 
-/** 将画板结果落盘为不可变新版本（严格 `create_only`，绝不覆写历史版本）。 */
+/** 将画板结果保存为不可变新版本（严格 `create_only`，不覆写历史版本）。 */
 export async function persistSketchSnapshot(
   sessionId: string,
   doc: SketchDocument,
@@ -51,7 +51,7 @@ export async function persistSketchSnapshot(
 
 /**
  * 将画板确认导出的图片追加到指定 Agent 会话草稿末尾，自动插入 `#N`；
- * 处于真实会话且存在矢量元素时，同步落盘不可变新版本 `artifact://sketches/<base>-vN.json` 并附带引用，
+ * 处于真实会话且存在矢量元素时，同步保存不可变新版本 `artifact://sketches/<base>-vN.json` 并附带引用，
  * 让助手同时获得视觉画面（PNG）与精确矢量结构（JSON）。
  */
 export async function appendSketchToSession(
@@ -95,7 +95,7 @@ export async function appendSketchToSession(
   requestComposerFocus();
 }
 
-/** 为 Agent 会话打开空白画板或以历史/工具图片打底标注，确认后落盘新版本并追加进输入框草稿。 */
+/** 为 Agent 会话打开空白画板或以历史/工具图片打底标注，确认后保存新版本并追加进输入框草稿。 */
 export function openSessionSketch(
   sessionId: string,
   options?: { backgroundImage?: { src: string; name?: string }; defaultName?: string },

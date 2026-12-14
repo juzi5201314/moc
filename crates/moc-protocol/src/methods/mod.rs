@@ -1,39 +1,20 @@
 //! 方法契约集合：标记类型、方法名常量与 DTO。
 //!
-//! 方法表（方向 = 谁能发起）：
+//! 完整方法索引、方向与线上 DTO 定义以 `protocol.schema.json` 为准（由
+//! `tests/protocol_schema.rs` 与源码双向核对）。
 //!
-//! | 方法 | 方向 | 处理方 | 前置 | 可能的失败码 |
-//! |---|---|---|---|---|
-//! | [`initialize::Initialize`] | C→S | core | 未初始化 | `-32003` |
-//! | [`initialize::Ping`] | C→S | 协议层自答 | 无 | — |
-//! | [`config::ConfigGet`] | C→S | core | 已初始化 | `-32014` |
-//! | [`session::SessionNew`] / `SessionList` / `SessionLoad` / `SessionRewind` / `SessionUnload` | C→S | core | 已初始化 | `-32010` / `-32014` |
-//! | [`session::SessionRename`] / `SessionDelete` / `SessionUnlock` | C→S | core | 已初始化 | `-32010` / `-32015` |
-//! | [`session::SessionRegenerateTitle`] | C→S | core | 已初始化 | `-32010` / `-32015` / `-32602` |
-//! | [`session::SessionSetEngine`] / [`session::SessionSetAutonomy`] / [`session::SessionSetModel`] / [`session::SessionSetFastMode`] | C→S | core | 已初始化 | `-32010` / `-32015` |
-//! | [`plan::SessionPlanApprove`] | C→S | core | 已初始化 | `-32010` / `-32602` |
-//! | [`plan::SessionPlanRevise`] | C→S | core | 已初始化 + 该会话无进行中的提示 | `-32010` / `-32015` / `-32602` |
-//! | [`plan::SessionPlanDiff`] | C→S | core | 已初始化 | `-32010` / `-32602` |
-//! | [`plugin::PluginList`] / [`plugin::PluginRunCommand`] / [`plugin::PluginReload`] | C→S | core | 已初始化 + 插件可用 | `-32010` / `-32014` |
-//! | [`session::SessionCompact`] | C→S | core | 会话无进行中的提示 | `-32010` / `-32011` / `-32014` |
-//! | [`prompt::SessionPrompt`] | C→S | core | 已初始化 + 该会话无进行中的提示 | `-32010` / `-32015` / `-32011` |
-//! | [`prompt::SessionRetry`] | C→S | core | 已初始化 + 该会话无进行中的提示 + 已有上下文且上一轮未正常结束 | `-32010` / `-32015` / `-32011` / `-32602` |
-//! | [`btw::SessionBtw`] | C→S | core | 已初始化 + 该会话无进行中的旁路 | `-32010` / `-32011` / `-32014` |
-//! | [`btw::SessionBtwCancel`] | C→S | 协议层自答 | 已初始化 | — |
-//! | [`bash::SessionBash`] | C→S | core | 会话无进行中的提示或命令 | `-32010` / `-32011` / `-32015` |
-//! | [`job::JobList`] / [`job::JobReadOutput`] / [`job::JobKill`] / [`job::JobBackground`] | C→S | core | 已初始化 | `-32010` / `-32602` |
-//! | [`management::SessionSteer`] / [`management::SessionUnsteer`] | C→S | core | 已初始化 | `-32010` / `-32014` |
-//! | [`prompt::SessionCancel`] | C→S | 协议层自答 | 已初始化 | — |
-//! | [`resources::ResourceComplete`] / [`resources::ResourceInspect`] / [`resources::ResourceList`] / [`resources::ResourceRead`] | C→S | core | 已初始化 | `-32602` / `-32010` |
-//! | [`fs::FsListDir`] / [`fs::FsCreateDir`] / [`fs::FsReadFile`] / [`fs::FsWriteFile`] / [`fs::FsCreateFile`] / [`fs::FsRename`] / [`fs::FsDelete`] / [`chart::ChartAnalyze`] | C→S | core | 已初始化 | `-32602` / `-32014` / `-32016` |
-//! | [`workspace::WorkspaceGitBranch`] / [`workspace::WorkspaceGitBranches`] / [`workspace::WorkspaceGitSwitch`] | C→S | core | 已初始化 | `-32602` |
-//! | [`web::WebStateGet`] / [`web::WebStateSave`] | C→S | core | 已初始化 | `-32602` / `-32014` |
-//! | [`update::SessionUpdateMethod`] / [`update::BtwUpdateMethod`] | S→C | 前端 | — | — |
-//! | [`web::WebStateUpdated`] | S→C | 前端 | — | — |
+//! - **客户端请求（C→S）**：握手与保活（[`initialize`]）、会话管理与配置（[`session`] /
+//!   [`config`] / [`management`] / [`lifecycle`]）、提示与旁路（[`prompt`] / [`btw`] /
+//!   [`bash`] / [`plan`]）、代理与蜂群（[`agent`] / [`swarm`] / [`job`]）、工具与外部资源
+//!   （[`fs`] / [`resources`] / [`workspace`] / [`mcp`] / [`plugin`] / [`skills`] /
+//!   [`browser`] / [`chart`] / [`history`] / [`web`]）。
+//! - **服务端通知（S→C）**：[`update::SessionUpdateMethod`]（含 [`update::SessionUpdate::BtwEvent`]
+//!   以及权限确认/提问事件，后者由 [`lifecycle::SessionInteractionReply`] 结算）、
+//!   [`lifecycle::SessionSubscriptionLagged`]、[`lifecycle::SessionStatusUpdated`]、
+//!   [`mcp::McpStatusUpdated`]、[`skills::SkillsProgress`]、[`web::WebStateUpdated`]。
 //!
-//! 方向隔离是强制的：客户端向服务端发 `session/update` /
-//! `session/request_permission` / `session/request_ask`，或服务端收到 `session/prompt`
-//! 之外的未知名字，一律 [`crate::RpcErrorCode::MethodNotFound`]。
+//! 方向隔离是强制的：服务端收到非客户端请求方法（如 `session/update`）或未知方法名，
+//! 一律返回 [`crate::RpcErrorCode::MethodNotFound`]。
 
 pub mod agent;
 pub mod ask;

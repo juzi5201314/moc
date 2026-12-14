@@ -102,7 +102,7 @@ it("确认后调用真实删除 action，移除当前会话并切换到剩余会
   expect(useTabs.getState().open).toEqual([other.id]);
   expect(useTranscript.getState().bySession[session.id]).toBeUndefined();
   expect(useSessions.getState().list).toEqual([other]);
-  expect(toast.success).toHaveBeenCalledWith("session 已删除。");
+  expect(toast.success).toHaveBeenCalledWith("会话已删除。");
 });
 
 it("删除非当前会话不改变当前会话，空标题使用后备文案", async () => {
@@ -130,9 +130,7 @@ it("RPC 失败提示错误并保留会话与确认框，允许取消", async () 
   const view = render(<App />);
   requestDelete();
   fireEvent.click(view.getByRole("button", { name: "Delete" }));
-  await waitFor(() =>
-    expect(toast.error).toHaveBeenCalledWith("删除 session 失败：SESSION_LOCKED"),
-  );
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("删除会话失败：SESSION_LOCKED"));
   expect(view.getByRole("alertdialog")).toBeTruthy();
   expect(useTabs.getState().active).toBe(session.id);
   expect(useTranscript.getState().bySession[session.id]).toBeTruthy();
@@ -151,7 +149,7 @@ it("删除成功后立即关闭，即使列表刷新挂起或失败也不误报�
   const view = render(<App />);
   requestDelete();
   fireEvent.click(view.getByRole("button", { name: "Delete" }));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("session 已删除。"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("会话已删除。"));
   expect(view.queryByRole("alertdialog")).toBeNull();
   expect(useTabs.getState().active).toBe(other.id);
   expect(useTranscript.getState().bySession[session.id]).toBeUndefined();

@@ -152,7 +152,7 @@ impl SandboxGrants {
         }
     }
 
-    /// 返回覆盖该命令的最宽会话授权。
+    /// 在匹配该命令的会话授权中取最宽权限。
     pub fn mode_for_command(&self, command: &str) -> Option<SessionPermission> {
         let trimmed = command.trim_start();
         self.commands

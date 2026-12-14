@@ -97,7 +97,7 @@ pub(super) async fn recorded_changes(record: &SessionRecord) -> String {
     changes
 }
 
-/// 落盘时正文和清单分开存；恢复时还原为实时交付的同一份报告。
+/// 持久化时正文和清单分开存；恢复时还原为实时交付的同一份报告。
 pub(super) fn restored_report(yielded: &crate::session::state::PersistedYield) -> Message {
     let mut text = yielded.report.clone();
     if !yielded.changes.is_empty() {

@@ -44,7 +44,7 @@ fn persistent_non_streaming_requires_a_valid_deadline() {
         {"type":"reasoning_deadline", "deadline":"invalid"}
     ]});
     let err = decode_response(&cfg, &req, &value).unwrap_err();
-    assert!(err.to_string().contains("reasoning_deadline"));
+    assert!(err.to_string().contains("持续推理"));
     value["output"][1]["deadline"] = json!("2030-01-02T00:00:00Z");
     assert!(decode_response(&cfg, &req, &value).is_ok());
     value["status"] = json!("incomplete");

@@ -1,8 +1,8 @@
 // 跨组件共享的会话动作：发送提示、续跑（session/retry）、重答（session/reask）、手动 Bash、
 // 计划审批，以及提示结束后的待发队列续发。
 //
-// 2.0：Unattended 自动批准、`reask → retry`、`plan_approve → execute` 全部收口到 Core 内置原子交接；
-// RPC 因断线失败时绝不伪造本地错误或中断运行态，也不在离线/同步未完成时误发待发队列。
+// Unattended 自动批准、`reask → retry`、`plan_approve → execute` 由 Core 原子交接；
+// 断线导致 RPC 失败时保留当前运行态等待重连同步，待发队列仅在在线且同步完成后续发。
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
@@ -70,7 +70,7 @@ export function hasOwnPrompt(sessionId: string): boolean {
   return ownPrompts.has(sessionId);
 }
 
-/** 发起本端提示；正常返回后补齐持久化 ID 并续发队列，断线时不伪造失败或误发队列。 */
+/** 发起本端提示；正常返回后补齐持久化 ID 并续发队列，断线时保留运行态等待重连同步。 */
 async function ownPrompt(
   sessionId: string,
   call: (reportError: (text: string) => void) => Promise<void>,
@@ -282,7 +282,7 @@ export async function sendPrompt(
   });
 }
 
-/** 接着现有上下文继续跑：不追加用户消息，上一轮没跑完时 core 会先剪掉半截回合。 */
+/** 接着现有上下文继续跑：不追加用户消息，前一个回合未完成时 core 会先截断残余部分。 */
 export async function retrySession(sessionId: string): Promise<void> {
   if (useUi.getState().skillsWorking) {
     toast(t("act.skills_busy_retry"));

@@ -262,7 +262,7 @@ impl Canvas {
         let inner = r - 0.5;
         let outer = r + 0.5;
         // 外接方框外的浮点值先夹到非负，再饱和转 `u32`（负数→0，超界→上限），
-        // 随后与画布尺寸取 min：裁剪语义，不是兜底。
+        // 随后按画布尺寸裁剪边界。
         let x0 = (cx - outer).floor().max(0.0) as u32;
         let y0 = (cy - outer).floor().max(0.0) as u32;
         let x1 = ((cx + outer).ceil().max(0.0) as u32).min(self.w);

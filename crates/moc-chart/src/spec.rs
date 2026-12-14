@@ -1,7 +1,7 @@
 //! 绘制数据模型：把 [`ChartPlan`] 落成绘制层可直接消费的 [`ChartSpec`]。
 //!
-//! 这里只做映射，不做任何排版或格式化：点的文本沿用单元格的原样书写，
-//! 类别顺序沿用表格顺序（排序由绘制层决定），缺失值保留为 `None` 而不是填零。
+//! 这里只做映射，不做排版或格式化：点的文本保持单元格原样，
+//! 类别顺序保持表格顺序（排序由绘制层决定），缺失值保留为 `None` 而非填零。
 
 use super::plan::{ChartKind, ChartPlan, Polarity};
 use super::table::{Cell, Column, Dimension, Number, TableAnalysis, is_status_word};
@@ -69,7 +69,7 @@ pub fn build(table: &TableAnalysis, plan: &ChartPlan) -> ChartSpec {
         .map(|(position, &row)| match label.cell_at(row) {
             Cell::Number(number) => number.figure.clone(),
             Cell::Text(text) => text.clone(),
-            // 缺失的类别用行号兜底：图里不能出现空标签
+            // 缺失的类别用行号补位，避免图中出现空标签
             Cell::Missing => format!("#{}", position + 1),
         })
         .collect();

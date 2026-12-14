@@ -1,4 +1,4 @@
-//! 三协议的非流式与流式全流程，以及请求塑形（鉴权头、Azure 端点、extra_body、
+//! OpenAI Chat / Responses 与 Anthropic Messages 的非流式与流式全流程，以及请求塑形（鉴权头、Azure 端点、extra_body、
 //! capture_raw）。全部为固定输入 → 固定输出，不访问任何外部服务。
 
 use moc_llm::{
@@ -399,7 +399,7 @@ async fn stream_anthropic() {
 
 #[tokio::test]
 async fn stream_anthropic_partial_delta_usage_keeps_cache_tokens() {
-    // 官方 SDK 约定：message_delta 的 usage 是累计值，可选字段缺省表示沿用 message_start。
+    // 官方 SDK 约定：message_delta 的 usage 是累计值，可选字段缺省表示保留 message_start 的值。
     let server = start().await;
     mount_sse(
         &server,

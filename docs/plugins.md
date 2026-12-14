@@ -136,7 +136,7 @@ export default {
 
 命令除简单的 `usage` 字符串外，还支持声明结构化 `params`（与内置命令共用前端的二级交互菜单、阶段二参数补全与可编辑命令胶囊）：
 
-- `kind` 支持 `"text"`（自然语言正文，留在胶囊外）与非自然语言参数 `"choice"` / `"path"` / `"number"` / `"token"`（自动收拢进命令胶囊，点击胶囊可弹出面板编辑）；
+- `kind` 支持 `"text"`（自然语言正文，留在胶囊外）与非自然语言参数 `"choice"` / `"path"` / `"number"` / `"token"`（自动归入命令胶囊，点击胶囊可弹出面板编辑）；
 - `choice` 需提供非空去重 `choices`（每项可递归附带子 `params`，最多 4 层），并可通过 `acceptsText: true` 同时允许直接输入自由文本；
 - 可选填写 `required`、`description`、`placeholder`、`defaultBehavior`。
 
@@ -162,7 +162,7 @@ commands: {
 | 钩子 | 可返回字段 | 生效时机 |
 |---|---|---|
 | `beforeToolCall` | `{ deny?, arguments? }` | 沙盒判定、危险命令检查与授权弹窗之前 |
-| `afterToolCall` | `{ content?, structuredContent? }` | 结果归档、落盘与回传模型之前 |
+| `afterToolCall` | `{ content?, structuredContent? }` | 结果归档、写入磁盘与回传模型之前 |
 | `messageReceived` | `{ text? }` | 用户输入、插队消息或代理消息写入历史之前 |
 | `sessionStart` | `{ messages?: [{ role?: "system"\|"user", text }] }` | 新会话创建后、首条用户消息之前写入历史 |
 | `permissionRequested` | `{ option? }` | 询问用户之前；仅限选取本次提供的一次性选项（`allow_once` / `reject_once`） |
@@ -225,7 +225,7 @@ export default {};
 
 ### 会话持久化状态（`session.state`）
 
-- 赋值即同步落盘，写入失败不破坏旧数据；支持 `delete`、`in` 与 `Object.keys()`。
+- 赋值即同步写入磁盘，写入失败时保留原有数据；支持 `delete`、`in` 与 `Object.keys()`。
 - 读取的对象与数组均为深冻结快照，修改嵌套字段后需整值重新赋回。
 - 值必须能无损序列化为 JSON（拒绝 `undefined`、函数、`Symbol`、`BigInt`、`NaN`/`Infinity`、稀疏数组、循环引用与 `Date` 等自定义原型对象）。
 - 数据与对话历史分文件存放：同一会话的原地回退、清空、压缩和恢复都会保留插件 `state`；删除会话时随会话附属目录一并清理；新建会话和子代理拥有独立的 `state`，不继承原会话。
@@ -259,7 +259,7 @@ max_prompt_chars = 4000       # 插件提示词总长度上限
 | `E_PLUGIN_CONFIG` / `E_PLUGIN_VALUE` | 配置校验或写盘失败 / `state` 值无法无损序列化为 JSON |
 | `E_PLUGIN_MEMORY` / `E_PLUGIN_TIMEOUT` / `E_PLUGIN_INTERRUPTED` | 内存超限、超时或被取消 |
 | `E_PLUGIN_DISABLED` | 插件因先前故障已在本进程停用（执行 `/plugins reload` 恢复） |
-| `E_PLUGIN_STATE` | 无会话上下文却访问会话 API，或返回永不落定的 Promise |
+| `E_PLUGIN_STATE` | 无会话上下文却访问会话 API，或返回始终未决（pending）的 Promise |
 | `E_PLUGIN_ARGUMENTS` | 模型传入的工具参数不符合 `parameters` Schema |
 | `E_PLUGIN_TOOLS_UNAVAILABLE` | 在禁止位置或超出只读白名单调用 `tools.call` |
 | `E_PLUGIN_DENIED` | 工具调用被 `beforeToolCall` 钩子拒绝 |

@@ -10,7 +10,7 @@ export const SEARCH_MIN_CHARS = 2;
 const DEBOUNCE_MS = 250;
 
 export interface SessionSearchState {
-  /** 当前 query 的内容命中；query 变更期间返回空（旧结果不沿用）。 */
+  /** 当前 query 的内容命中；query 变更期间返回空（不复用旧结果）。 */
   hits: SessionSearchHit[];
   /** 有未返回的搜索请求。 */
   pending: boolean;

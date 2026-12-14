@@ -36,7 +36,7 @@ fn configure_allocator() {
     moc_shared::memory::register_reclaim_hook(reclaim_allocator_pages);
 }
 
-/// 按本地多会话控制面负载收敛 Tokio 线程池规模：默认将 worker 线程限制在 2..=4，
+/// 按本地多会话控制面负载限制 Tokio 线程池规模：默认将 worker 线程限制在 2..=4，
 /// 避免高核数机器起数十条空闲线程并成倍放大 TLS 缓存（PieceMemo/ZSTD_CCtx）与分配器 arena。
 /// 需要压测或特殊场景可通过 `MOC_TOKIO_WORKERS` 覆盖。
 fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -61,7 +61,7 @@ fn main() -> anyhow::Result<()> {
     // 尽早注入产品版本与 TLS 加密提供方：确保核心与三个前端读到一致版本，且所有 HTTPS 调用就绪。
     moc_shared::set_version(moc_cli::VERSION);
     moc_llm::ensure_tls_provider();
-    // 先用系统语言探测兜底：配置加载前的错误（含配置本身的错误）也能本地化；
+    // 先按系统语言初始化：配置加载前的错误（含配置本身的错误）也能本地化；
     // CLI 启动 Core 加载配置后再按 language 字段覆盖。
     moc_shared::i18n::init("auto");
     let mut argv: Vec<String> = std::env::args().collect();

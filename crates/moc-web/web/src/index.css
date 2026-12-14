@@ -57,7 +57,7 @@
   --font-size-chat: var(--moc-font-size);
   --font-size-title: calc(15px * var(--moc-font-scale));
   --font-size-heading: calc(17px * var(--moc-font-scale));
-  /* 动效节奏令牌（方案 B · 丝滑平衡）：fast 微交互、normal 折叠/浮层、panel 面板/模态框 */
+  /* 动效节奏令牌：fast 微交互、normal 折叠/浮层、panel 面板/模态框 */
   --motion-fast: 140ms;
   --motion-normal: 180ms;
   --motion-panel: 220ms;
@@ -443,7 +443,7 @@
 
 /* ---------------- 纯文本消息换行间距 ----------------
    自动折行（软换行）用较紧凑的行高使其自然抱团；显式换行（\n）拆为独立行块，
-   行间追加间距，空行收敛到约一行总留白，避免上下双倍撑开。 */
+   行间追加间距，空行压缩为约一行总留白，避免上下双倍撑开。 */
 .moc-text-lines {
   line-height: var(--moc-text-leading, 1.5);
 }
@@ -463,8 +463,8 @@
 }
 
 /* ---------------- Markdown 排版 ----------------
-   产品化排版（对齐主流 agent UI）：标题无下边框、表格只留水平分隔线、
-   无边框代码块 + 大圆角、行内代码灰底 + 发丝内描边，按 data-streamdown 标记统一收敛。
+   标题无下边框、表格只留水平分隔线、无边框代码块 + 大圆角、行内代码灰底 + 发丝内描边，
+   按 data-streamdown 标记统一样式。
    垂直节奏分三档：段内自动折行紧凑（1.5），硬换行/列表项间松一档（+0.4em），段落间再松一档（+0.8em）。 */
 .moc-prose {
   font-size: var(--moc-prose-size, var(--moc-font-size));
@@ -862,7 +862,7 @@
 }
 
 /* ---------------- 计划审阅块级批注轨道 ----------------
-   热区通过 right: 100% 无缝贴紧正文左缘（零死角），:not(:has(...)) 确保嵌套块
+   热区通过 right: 100% 贴紧正文左缘，:not(:has(...)) 确保嵌套块
    仅最内层显影；批注左竖线用 ::before 绘制，避免改动块内缩进与列表 marker。 */
 .moc-plan-block {
   position: relative;

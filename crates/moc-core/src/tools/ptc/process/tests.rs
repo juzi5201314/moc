@@ -168,7 +168,7 @@ async fn idle_reaps_only_without_active_execution() {
     };
     let first = pid(&host, &config).await;
     // routes 每次清空都会以过期 deadline 重新布防 reap；yield 让定时器驱动器
-    // 走表点燃它。轮询到换进程为止，有界收敛。
+    // 走表触发它。轮询到换进程为止，有界结束。
     let mut reaped = first;
     for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(10)).await;

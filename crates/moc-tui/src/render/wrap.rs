@@ -458,7 +458,7 @@ pub fn fit(text: &str, width: usize) -> String {
     out
 }
 
-/// 截断一行到 `width` 列，超宽时以 [`ELLIPSIS`] 收尾（沿用被截处的样式）。
+/// 截断一行到 `width` 列，超宽时以 [`ELLIPSIS`] 结尾（保持被截处的样式）。
 pub fn clip_line(line: Line<'static>, width: usize) -> Line<'static> {
     if line_width(&line) <= width {
         return line;

@@ -123,7 +123,7 @@ impl App {
                 }
             }
         }
-        // 当前值已经写明等级、且该条目仍支持它时沿用；否则非标题角色优先用该模型记忆等级，
+        // 当前值已写明等级且条目支持时直接保留；否则非标题角色优先用该模型记忆等级，
         // 再退回默认策略（标题角色为 off，其余为最高等级）。
         if crate::modal::parse_fusion(&current).is_none()
             && let Some(entry) = entries.get(selected)
@@ -142,7 +142,7 @@ impl App {
             selected,
             ..Default::default()
         };
-        // Session 目标有 Fusion 特殊项：草稿沿用当前组合或配置默认。
+        // Session 目标有 Fusion 特殊项：草稿优先取当前组合或配置默认。
         let detail = crate::modal::DetailState {
             fusion: if fusion_entry {
                 initial_fusion_draft(self, &current)

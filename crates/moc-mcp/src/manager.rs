@@ -623,7 +623,7 @@ impl McpManager {
     ///
     /// `input` 是 MRTR（SEP-2322）履行端：server 返回 `input_required` 时逐键
     /// 履行 `inputRequests` 并原样回显 `requestState` 重试。`None` 时使用
-    /// 默认兜底（elicitation decline、空 roots、sampling 报错）。
+    /// 默认处理（elicitation decline、空 roots、sampling 报错）。
     pub async fn call(
         &self,
         info: &McpToolInfo,

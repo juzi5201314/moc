@@ -54,7 +54,7 @@ impl Project {
             .write_all(input.as_bytes())
             .await
             .unwrap();
-        // 上限只兜底挂死：重编译负载下子进程启动会慢一个量级，60s 内都算正常。
+        // 上限仅用于防止子进程挂死：重编译负载下启动可能慢一个量级，60s 内均属正常。
         tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output())
             .await
             .unwrap()
@@ -279,7 +279,7 @@ async fn repl_model_switch_confirms_before_compacting() {
         "{stdout}"
     );
     assert!(stdout.contains("已取消切换，模型仍为"), "{stdout}");
-    assert!(stdout.contains("Context 已压缩"), "{stdout}");
+    assert!(stdout.contains("上下文已压缩"), "{stdout}");
     assert!(stdout.contains("模型已切换为 p/small:low"), "{stdout}");
 }
 

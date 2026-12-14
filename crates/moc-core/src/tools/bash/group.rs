@@ -14,7 +14,7 @@ use crate::tools::ToolError;
 #[cfg(windows)]
 use crate::limits::BashLimits;
 
-/// 优雅停止进程组的总宽限时长（从发送 SIGTERM 起算，超时后以 SIGKILL 兜底）。
+/// 优雅停止进程组的总宽限时长（从发送 SIGTERM 起算，超时后以 SIGKILL 强制终止）。
 pub(crate) const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 主进程已退后，轮询进程组清空状态（`kill(-pgid, 0)`）的间隔。
@@ -237,7 +237,7 @@ impl Drop for ProcessGroupInner {
         let Self::Unix(group) = self else {
             return;
         };
-        // 仅在尚未确认进程组退净时兜底强杀，防止异常丢弃造成孤儿进程泄漏。
+        // 仅在尚未确认进程组退净时强制终止，防止异常丢弃造成孤儿进程泄漏。
         if *group.state.lock() == StopState::Reaped {
             return;
         }

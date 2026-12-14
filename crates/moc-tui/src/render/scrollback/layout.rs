@@ -517,7 +517,7 @@ pub(super) fn render_tool(
                 .saturating_add(u16::try_from(3 * depth).unwrap_or(u16::MAX));
         }
     }
-    // 隐藏档不加额外留白，警告仍显示；简略与手动展开沿用树尾留白。
+    // 隐藏档不加额外留白，警告仍显示；简略与手动展开保留树尾留白。
     if layout.gap && level != DetailLevel::Hidden {
         lines.push(Line::default());
     }

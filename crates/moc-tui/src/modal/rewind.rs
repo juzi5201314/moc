@@ -9,7 +9,7 @@ impl RewindState {
     pub fn set_entries(&mut self, entries: Vec<TranscriptEntry>, future: Vec<TranscriptEntry>) {
         self.prompts.clear();
         self.items.clear();
-        // 已回退条目沿用同一分组规则接在历史尾部：非用户条目挂进既有提问组，
+        // 已回退条目按同一分组规则接在历史尾部：非用户条目挂进既有提问组，
         // 用户条目新开组——时间线上看就是接在被截断的那一轮之后。
         let mut future_start = usize::MAX;
         for (entry, future) in entries

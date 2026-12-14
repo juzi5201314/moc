@@ -127,7 +127,7 @@ fn read_record(file: &mut File) -> Option<SessionLockInfo> {
         .map(Into::into)
 }
 
-/// 覆盖写入持有者记录并落盘；锁已经持有，截断期间不会有其它写者。
+/// 覆盖写入持有者记录并同步到磁盘；锁已持有，截断期间不会有其它写者。
 fn write_record(file: &mut File, record: &LockRecord) -> Result<(), CoreError> {
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;

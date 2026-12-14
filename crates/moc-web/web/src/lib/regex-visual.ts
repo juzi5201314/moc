@@ -1,11 +1,10 @@
-// 面向非正则用户的即时正则解析、语义翻译、正反例合成与实时沙箱试测引擎（零外部依赖）。
+// 正则解析、步骤拆解、样例合成与规则试测（零外部依赖）。
 //
-// 严格对齐 moc-core 的 Rust `grep-regex` 单行匹配语义（拒绝环视与反向引用，支持行首 `(?i)` 等内联标志），
-// 并在客户端 0ms 输出：
-// 1. 带原文字符区间的自然语言步骤流（供表达式 ↔ 胶囊双向悬停高亮）；
-// 2. 自动诊断与一键修复（漏写起止锚点、疑似未转义点号、过宽正则、复合命令符）；
-// 3. 确定性合成的命中/未命中样例与安全底线拦截标识；
-// 4. 实时单条样例测试器（兼容普通路径/前缀与正则两种模式）。
+// 对齐 moc-core 的 Rust `grep-regex` 单行匹配语义（不支持环视与反向引用，支持行首 `(?i)` 等内联标志）：
+// 1. 带原文字符区间的步骤流（供表达式与步骤双向悬停高亮）；
+// 2. 常见错误诊断与一键修复（缺少锚点、未转义点号、过宽模式、复合命令符）；
+// 3. 合成命中、未命中与受保护样例；
+// 4. 单条样例实时测试（兼容普通路径/前缀与正则模式）。
 
 export type RuleDomain = "dir" | "command";
 export type RuleMode = "plain" | "regex";
@@ -46,7 +45,7 @@ export interface RegexDiagnostic {
 export interface ExampleCase {
   text: string;
   matched: boolean;
-  /** 虽命中正则，但会被后端安全底线或单段限制拦截。 */
+  /** 命中正则但仍受安全规则保护（如关键路径或复合命令）。 */
   protected?: boolean;
   matchSpan?: [number, number];
   note?: string;
@@ -354,7 +353,7 @@ function isCriticalSamplePath(sample: string): boolean {
   return false;
 }
 
-/** 拆分简单单段命令词元；含复合链、重定向、子 shell、前导赋值或壳包装器时返回 null。 */
+/** 拆分单条命令词元；含复合链、重定向、子 shell、前导赋值或包装命令时返回 null。 */
 function tokenizeSimpleCommand(input: string): string[] | null {
   const trimmed = input.trim();
   if (!trimmed || /[\r\n]/.test(trimmed)) return null;
@@ -431,7 +430,7 @@ function tokenizeSimpleCommand(input: string): string[] | null {
   return tokens;
 }
 
-/** 校验普通（非正则）规则，给出即时的前端校验与温柔提示。 */
+/** 校验普通（非正则）规则并返回提示或错误。 */
 export function validatePlainRule(
   domain: RuleDomain,
   rawRule: string,
@@ -446,8 +445,8 @@ export function validatePlainRule(
     return {
       ok: false,
       error: zh
-        ? "检测到 re: 前缀，请切换到「正则」模式以获得实时可视化"
-        : "Detected re: prefix — switch to Regex mode for live visualization",
+        ? "检测到 re: 前缀，请切换到 Regex 模式"
+        : "Detected re: prefix; switch to Regex mode",
     };
   }
   if (domain === "dir") {
@@ -464,15 +463,15 @@ export function validatePlainRule(
       return {
         ok: false,
         error: zh
-          ? "出于安全考虑，不能将根目录、家目录本身或顶层系统目录设为默认允许"
-          : "Cannot allow root, the home directory itself, or top-level system directories",
+          ? "不能允许根目录、家目录本身或顶层系统目录"
+          : "Cannot allow root, the home directory, or top-level system directories",
       };
     }
     return {
       ok: true,
       hint: zh
-        ? `允许读写 ${trimmed} 及其子项，以及删除其严格子项（删除目录本身仍需确认）`
-        : `Allows reading, writing, and deleting strict sub-items inside ${trimmed} (deleting the folder itself still asks)`,
+        ? `允许读写 ${trimmed} 及其子项、删除其子项（删除目录本身仍需确认）`
+        : `Allows reading, writing, and deleting items inside ${trimmed} (deleting the folder itself still asks)`,
     };
   }
 
@@ -481,8 +480,8 @@ export function validatePlainRule(
     return {
       ok: false,
       error: zh
-        ? "普通前缀仅支持单段简单命令（不可含 &&、;、|、重定向、环境变量赋值或 sudo/bash 等包装器）"
-        : "Plain prefixes only allow a single simple command (no &&, ;, |, redirects, env prefixes, or wrappers)",
+        ? "普通前缀仅支持单条命令（不含 &&、;、|、重定向、环境变量赋值或 sudo/bash 等包装命令）"
+        : "Plain prefixes match a single command only (no &&, ;, |, redirects, env assignments, or wrappers)",
     };
   }
   const head = normalizeVerb(tokens[0]);
@@ -490,15 +489,15 @@ export function validatePlainRule(
     return {
       ok: false,
       error: zh
-        ? `出于安全考虑，普通前缀不允许放行删除/毁灭动词 ${head}；请改配「允许的文件夹」或使用受限正则`
-        : `Delete/destructive verb ${head} cannot be allowed as a bare prefix — add an Allowed Folder or a constrained regex instead`,
+        ? `普通前缀不支持高危删除动词 ${head}；请改用 Allowed Folders 或受限正则`
+        : `Destructive verb ${head} cannot be allowed as a bare prefix; use Allowed Folders or a constrained regex`,
     };
   }
   return {
     ok: true,
     hint: zh
-      ? `将免确认放行以「${tokens.join(" ")}」开头的单段简单命令（复合链与重定向仍会拦截）`
-      : `Auto-approves single simple commands starting with "${tokens.join(" ")}" (chains & redirects still ask)`,
+      ? `放行以「${tokens.join(" ")}」开头的单条命令（复合命令与重定向仍需确认）`
+      : `Auto-approves single commands starting with "${tokens.join(" ")}" (chains & redirects still ask)`,
   };
 }
 
@@ -1290,11 +1289,11 @@ export function analyzeRegex(
       message:
         domain === "dir"
           ? zh
-            ? "范围过宽：该正则会匹配空串或系统根目录（/），保存时会被安全校验拦截"
-            : "Too broad: matches empty string or root (/), which is blocked for safety"
+            ? "模式过宽：会匹配空串或根目录（/），无法保存"
+            : "Too broad: matches empty string or root (/)"
           : zh
-            ? "范围过宽：该正则会匹配空串或高危毁灭命令（rm -rf /），保存时会被安全校验拦截"
-            : "Too broad: matches empty string or rm -rf /, which is blocked for safety",
+            ? "模式过宽：会匹配空串或高危删除命令（rm -rf /），无法保存"
+            : "Too broad: matches empty string or rm -rf /",
     });
   }
 
@@ -1363,8 +1362,8 @@ export function analyzeRegex(
       id: "chain_operator",
       severity: "warn",
       message: zh
-        ? "出于安全考虑，命令规则仅匹配单段简单命令，包含 && / ; / | / 重定向 的复合命令仍会弹窗确认"
-        : "Command rules only match single simple commands; chained commands (&& / ; / | / redirects) still prompt",
+        ? "命令规则仅匹配单条命令，含 && / ; / | / 重定向的复合命令仍需确认"
+        : "Command rules match single commands only; chained commands (&& / ; / | / redirects) still ask",
     });
   }
 
@@ -1396,14 +1395,14 @@ export function analyzeRegex(
     addMatch(sample);
   }
 
-  // 如果存在疑似未转义点号，刻意合成一条用 `X` 替换 `.` 的样例让用户一眼看出隐患！
+  // 存在疑似未转义点号时，合成用 `X` 替换 `.` 的样例以提示匹配风险。
   if (dotOffsets.length > 0 && matches.length < 3) {
     const branch = parsed.branches[0] ?? [];
     const mutated = synthesizeBranch(branch, 0, "X");
     addMatch(mutated, zh ? "未转义的 . 匹配了任意字符 X" : "Unescaped . also matched X");
   }
 
-  // 如果未限定起止锚点，刻意合成一条带多余前缀/后缀的样例，让漏写 ^/$ 的后果一眼可见！
+  // 未限定起止锚点时，合成带额外前后缀的样例以提示匹配范围。
   const firstSample = matches[0]?.text;
   if (firstSample && (!hasStart || !hasEnd) && matches.length < 3) {
     const padded =
@@ -1416,7 +1415,7 @@ export function analyzeRegex(
     );
   }
 
-  // ---------- 合成不会匹配 / 安全底线拦截样例 ----------
+  // ---------- 合成未命中与受保护样例 ----------
   const nonMatches: ExampleCase[] = [];
   const seenNon = new Set<string>();
   const addProbe = (candidate: string, note?: string) => {
@@ -1437,7 +1436,7 @@ export function analyzeRegex(
         matched: true,
         protected: true,
         matchSpan: [hit.index, hit.index + hit[0].length],
-        note: zh ? "受安全底线拦截" : "Blocked by safety guard",
+        note: zh ? "受安全规则保护" : "Protected by safety rule",
       });
     }
   };
@@ -1453,7 +1452,7 @@ export function analyzeRegex(
     if (firstSample) {
       addProbe(
         `${firstSample} && rm -rf /tmp/x`,
-        zh ? "含 && 复合链，不放行" : "Chained with && — still asks",
+        zh ? "含 && 复合命令，仍需确认" : "Chained with && — still asks",
       );
     }
     addProbe("rm -rf /");
@@ -1500,8 +1499,8 @@ export function evaluateSample(
           verdict: "protected",
           matchSpan: [0, input.length],
           reason: zh
-            ? "指向允许目录自身：读写允许，但删除目录自身仍会弹窗确认"
-            : "Targets the folder itself: read/write allowed, deleting the folder itself still asks",
+            ? "指向目录本身：可读写，删除该目录仍需确认"
+            : "Targets the folder itself: read/write allowed, deleting it still asks",
         };
       }
       if (normInput.startsWith(`${normRule}/`)) {
@@ -1509,7 +1508,7 @@ export function evaluateSample(
           verdict: "allow",
           matchSpan: [0, Math.min(input.length, rule.length)],
           reason: zh
-            ? "位于允许目录内，读写与删除均免确认"
+            ? "位于允许目录内，读写与删除均自动放行"
             : "Inside allowed folder — auto-approved",
         };
       }
@@ -1527,8 +1526,8 @@ export function evaluateSample(
       return {
         verdict: "protected",
         reason: zh
-          ? "含复合链、重定向或壳包装器，出于安全仍需确认"
-          : "Contains chaining, redirection, or wrapper — still asks for safety",
+          ? "含复合链、重定向或包装命令，仍需确认"
+          : "Contains chaining, redirects, or a wrapper — still asks",
       };
     }
     const matches =
@@ -1539,12 +1538,12 @@ export function evaluateSample(
       return {
         verdict: "allow",
         matchSpan: [0, Math.min(input.length, rule.length)],
-        reason: zh ? "命中命令前缀，默认免确认放行" : "Matches command prefix — auto-approved",
+        reason: zh ? "命中命令前缀，自动放行" : "Matches command prefix — auto-approved",
       };
     }
     return {
       verdict: "no_match",
-      reason: zh ? "未命中此前缀，仍需确认" : "Does not match prefix — still asks",
+      reason: zh ? "未命中前缀，仍需确认" : "Does not match prefix — still asks",
     };
   }
 
@@ -1568,8 +1567,8 @@ export function evaluateSample(
       verdict: "protected",
       matchSpan,
       reason: zh
-        ? "虽命中正则，但属于根目录/家目录/系统关键路径，安全底线仍会拦截"
-        : "Matches regex, but protected as a critical system/root path",
+        ? "命中正则，但属于根目录、家目录或系统关键路径，仍需确认"
+        : "Matches regex, but critical system paths still ask",
     };
   }
   if (domain === "command") {
@@ -1578,8 +1577,8 @@ export function evaluateSample(
         verdict: "protected",
         matchSpan,
         reason: zh
-          ? "虽命中正则，但含复合链/重定向/包装器，单段安全门禁仍会确认"
-          : "Matches regex, but blocked by single-command safety check",
+          ? "命中正则，但含复合链、重定向或包装命令，仍需确认"
+          : "Matches regex, but chained commands or wrappers still ask",
       };
     }
     if (/^(?:rm|rmdir|del|remove-item)\b.*\s(?:\/|~|\$HOME)\b/i.test(input)) {
@@ -1587,14 +1586,14 @@ export function evaluateSample(
         verdict: "protected",
         matchSpan,
         reason: zh
-          ? "虽命中正则，但属于 Critical 高危删除，安全底线永不绕过"
-          : "Matches regex, but Critical destructive commands are never bypassed",
+          ? "命中正则，但高危删除操作受保护，仍需确认"
+          : "Matches regex, but critical destructive commands still ask",
       };
     }
   }
   return {
     verdict: "allow",
     matchSpan,
-    reason: zh ? "命中正则，默认免确认放行" : "Matches regex — auto-approved",
+    reason: zh ? "命中正则，自动放行" : "Matches regex — auto-approved",
   };
 }

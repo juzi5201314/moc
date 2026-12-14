@@ -46,7 +46,7 @@ impl TextSpans {
 
 /// 本次生成中思考阶段的墙钟耗时，随响应落库供前后端历史回放还原。
 ///
-/// 首个非空 `ReasoningDelta` 启动计时，正文、工具调用或响应结束时收口；
+/// 首个非空 `ReasoningDelta` 启动计时，正文、工具调用或响应结束时停止；
 /// 若响应内有多段思考，累加各段时长。未收到非空思考增量时返回 `None`。
 #[derive(Default)]
 pub(super) struct ReasoningTiming {

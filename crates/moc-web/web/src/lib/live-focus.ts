@@ -156,7 +156,7 @@ function displayUrl(url: string): string {
   }
 }
 
-/** 预览阶段的参数快照：target 优先，summary 兜底。 */
+/** 读取流式预览中的目标参数与摘要字段。 */
 function previewTarget(tool: ToolBlock): string {
   return tool.preview?.target.trim() ?? "";
 }

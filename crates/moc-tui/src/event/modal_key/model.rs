@@ -374,7 +374,7 @@ pub(super) fn handle(
 }
 
 /// Fusion 组合的应用出口：「新会话模型」目标把 selector 写回停放的计划审阅
-/// （不经会话通道），其余目标沿用 `apply_fusion_pick` 的会话应用流程。
+/// （不经会话通道），其余目标走 `apply_fusion_pick` 的会话应用流程。
 fn apply_fusion_target(
     picker: &mut crate::modal::PickerState,
     fusion: &crate::modal::FusionDraft,

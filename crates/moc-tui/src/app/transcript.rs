@@ -149,7 +149,7 @@ impl App {
                         job_id: None,
                         live_output: None,
                         preview: None,
-                        // 正常路径在 `Entry::finish_tool` 里填；这条兜底分支不能把图丢掉
+                        // 正常路径在 `Entry::finish_tool` 填充；补建分支同样保留图片。
                         images: crate::transcript::ToolImage::from_sources(result.images),
                     }))));
                 self.tool_indices.insert(id.clone(), index);
@@ -609,7 +609,7 @@ impl App {
     pub fn discard_generation(&mut self) {
         self.resolve_tool_previews(Vec::new());
         if let Some(start) = self.generation_start.take() {
-            // 并行工具与结果已独立落盘；本次请求失败只撤回尚未提交的生成。
+            // 并行工具与结果已独立保存；请求失败只撤回尚未提交的生成。
             self.blocks
                 .extract_if(start.., |entry| {
                     !matches!(entry.block, Block::AgentResult { .. } | Block::Tool(_))

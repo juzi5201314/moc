@@ -58,7 +58,7 @@ pub(super) fn drag_scroll(app: &mut App, row: u16, grab: i32) {
 pub(super) fn handle_mouse(app: &mut App, mouse: crossterm::event::MouseEvent) {
     use crossterm::event::{MouseButton, MouseEventKind};
     app.scrollbar_pointer = Some((mouse.column, mouse.row));
-    // 新的一次按下总是结束上一轮滚动条拖拽：拖拽途中弹出模态时抬起事件会被吞掉。
+    // 新的左键按下总是结束先前的滚动条拖拽：拖拽途中弹出模态时抬起事件会被吞掉。
     if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
         app.scrollbar_drag = None;
         app.selection = None;
@@ -83,7 +83,7 @@ pub(super) fn handle_mouse(app: &mut App, mouse: crossterm::event::MouseEvent) {
                 *scroll = scroll.saturating_sub(3);
                 return;
             }
-            // 模态打开时兜底不滚背景转写，新模态漏分组也不会误伤。
+            // 模态打开时不滚动背景转写，避免未单独处理的模态误滚正文。
             if app.modal.is_none() {
                 scroll(app, 3);
             }

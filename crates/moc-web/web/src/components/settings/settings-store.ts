@@ -14,7 +14,7 @@ type Doc = Record<string, unknown>;
 
 /** 在途保存结束后若有后续编辑，等待一个极短静默窗把连续点击合并为一次写入。 */
 const TRAILING_DEBOUNCE_MS = 120;
-/** 持续连续编辑时的最长合并等待，防止长时间不停点击导致迟迟不落盘。 */
+/** 持续连续编辑时的最长合并等待，避免长时间点击迟迟不保存。 */
 const TRAILING_MAX_WAIT_MS = 600;
 
 type SettingsState = {
@@ -23,7 +23,7 @@ type SettingsState = {
   docs: Partial<Record<ConfigScope, SettingsDocument>>;
   errors: Partial<Record<ConfigScope, string>>;
   loading: boolean;
-  /** 存在待落盘或在途同步的 scope 数；>0 时顶栏显示「保存中」。 */
+  /** 存在待保存或在途同步的 scope 数；>0 时顶栏显示「保存中」。 */
   saving: number;
   savedAt: number | null;
   /** 从搜索结果跳转至 Providers 时的目标上下文，被 ProvidersSection 消费后清空。 */
@@ -58,13 +58,13 @@ type ScopeSync = {
   local: SettingsDocument;
   /** 本地改动单调递增代数；> committedGen 表示尚有未确认改动。 */
   localGen: number;
-  /** 服务端已确认落盘的最高代数。 */
+  /** 服务端已确认保存的最高代数。 */
   committedGen: number;
   /** 当前在途保存或回滚重读 Promise（保证同一 scope 严格单飞，绝不并发踩踏）。 */
   flight: Promise<void> | null;
   /** 尾随合并防抖定时器句柄。 */
   debounceTimer: number | null;
-  /** 本轮尾随未落盘改动的起始时间戳（用于 MAX_WAIT 上限）。 */
+  /** 当前未保存改动的起始时间戳（用于 MAX_WAIT 上限）。 */
   dirtySince: number | null;
   /** 显式要求跳过尾随静默窗立即冲刷（如关闭设置弹窗）。 */
   flushNow: boolean;
@@ -150,7 +150,7 @@ async function readScope(scope: ConfigScope, cwd: string): Promise<SettingsDocum
   return reply.data;
 }
 
-/** 另一层配置落盘后静默刷新当前层继承值，绝不打扰存在未落盘改动的 scope。 */
+/** 另一层配置保存后静默刷新当前层继承值，跳过存在未保存改动的 scope。 */
 async function refreshOtherScopeIfClean(cwd: string, scope: ConfigScope): Promise<void> {
   const state = useSettings.getState();
   if (state.cwd !== cwd || !state.docs[scope]) return;
@@ -256,7 +256,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
   } catch (error) {
     failed = true;
     toast.error(t("sd.save_failed", { error: errorText(error) }));
-    // 回滚到上次确认快照，避免界面残留未落盘的错误乐观值。
+    // 回滚到上次确认快照，避免界面残留未保存的乐观值。
     const rollbackGen = slot.localGen + 1;
     slot.local = slot.committed;
     slot.localGen = rollbackGen;
@@ -300,7 +300,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
   }
 }
 
-/** 打开设置或切换工作目录时重读两份文档；已有未落盘本地改动的 scope 不被覆盖。 */
+/** 打开设置或切换工作目录时重读两份文档；已有未保存本地改动的 scope 不被覆盖。 */
 export async function loadSettings(cwd: string): Promise<void> {
   const cwdChanged = useSettings.getState().cwd !== cwd;
   if (cwdChanged) {
@@ -376,7 +376,7 @@ export function writeSettings(
   if (label) toast.success(label);
 
   if (slot.flight === null && slot.debounceTimer === null) {
-    // 空闲首改立即发车（leading-edge），零人工延迟落盘；后续连点自动合并进尾随冲刷。
+    // 空闲首改立即发送（leading-edge），后续连点合并进尾随冲刷。
     startFlight(slot);
   } else if (slot.flight === null) {
     scheduleTrailingFlush(slot);

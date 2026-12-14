@@ -115,7 +115,7 @@ function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
     }
     if (block.kind === "note") {
       // 进行中的模型轮次尚未收到 footer 时，不劈裂该轮，将 note 作为常显片段放在触发时刻的位置；
-      // 空闲态、空会话或上一轮已收尾（含独立 bash/note）时自成独立 Turn。
+      // 空闲态、空会话或前一个回合已收尾（含独立 bash/note）时自成独立 Turn。
       const attachToOpenTurn =
         current !== null &&
         !current.footer &&

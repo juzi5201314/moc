@@ -1,6 +1,6 @@
 // 待发区派发：steer 被 core 应用后移出待发区；队列项在操作结束且在线同步完成后自动发送。
 // 设置或全局 skills 维护期间暂停派发，解除后补发。
-// 2.0：Unattended 自动批准已完全收口至 Core 收尾边界，前端不再在 `plan_submitted` 调度批准。
+// Unattended 自动批准由 Core 在收尾边界处理。
 
 import { dispatchNext } from "./actions";
 import { useComposer } from "./composer";

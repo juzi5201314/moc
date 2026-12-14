@@ -55,7 +55,7 @@ impl SessionRuntime {
         }
     }
 
-    /// 调用方须持有提示锁，等待上一轮子代理收尾后才能重建注册表条目。
+    /// 调用方须持有提示锁，等待前一次子代理收尾后才能重建注册表条目。
     pub(crate) async fn wait_agent_finish(&self) {
         loop {
             // 先建立等待者再读标志，避免清位与 notify_waiters 发生在检查和 await 之间。
@@ -207,7 +207,6 @@ impl CoreInner {
         }
     }
 
-    /// 构造指定连接当前的能力快照。
     pub(crate) fn capability_snapshot_for_connection(
         &self,
         connection_id: u64,
@@ -685,7 +684,7 @@ impl CoreInner {
         protected
     }
 
-    /// 在不中断任何在途操作/在线订阅/未落盘空会话的前提下，安全卸载单个空闲会话并级联释放关联资源。
+    /// 在不中断任何在途操作、在线订阅或未持久化空会话的前提下，安全卸载单个空闲会话并级联释放关联资源。
     async fn try_evict_idle_session(
         &self,
         session_id: &str,
@@ -849,7 +848,7 @@ impl CoreInner {
             self.unload_session_hub(&id, false);
         }
 
-        // 2. 回收已落盘、无前端附着且超预算或超空闲 TTL 的会话与子代理。
+        // 2. 回收已持久化、无前端附着且超预算或超空闲 TTL 的会话与子代理。
         let now_ms = crate::session::store::now_ms();
         let mut detached_candidates = Vec::new();
         for (id, record) in loaded {

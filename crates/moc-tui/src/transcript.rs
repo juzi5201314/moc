@@ -202,7 +202,7 @@ impl Entry {
     /// 续写流式文本（Assistant / Thinking）。
     ///
     /// 追加正文会让表格序号与内容漂移，已展开的图表必须整表作废（回到表格形态），
-    /// 否则用户看到的是上一轮 token 的旧图。
+    /// 否则界面会残留更新前的旧图。
     pub fn push_text(&mut self, delta: &str) {
         match &mut self.block {
             Block::Assistant { text } | Block::Thinking { text, .. } => text.push_str(delta),
@@ -346,7 +346,7 @@ pub struct ToolCallBlock {
     pub images: Vec<ToolImage>,
 }
 
-/// 结果图片最多贴几张：再多就不是「看一眼」而是画廊了。
+/// 单条工具结果最多内联展示的图片数量。
 pub const MAX_TOOL_IMAGES: usize = 4;
 
 /// 工具结果里的一张图片：键在结果落地时算一次，渲染期只做哈希查表。

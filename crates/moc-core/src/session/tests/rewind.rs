@@ -111,7 +111,7 @@ async fn rewind_truncates_user_message_and_keeps_tool_history_complete() {
     assert_eq!(rewound.session.id, info.id);
     assert!(rewound.session.parent_session_id.is_none());
     assert!(rewound.session.forked_from.is_none());
-    // 截断已落盘：换一张表从磁盘重读，尾部确实不在了。
+    // 截断已写入磁盘：换一张表从磁盘重读，尾部确实不在了。
     let reloaded = SessionTable::new(directory.path().join("sessions"), true)
         .load(&info.id, None)
         .await
@@ -333,7 +333,7 @@ async fn prepare_reask_keeps_call_drops_result_and_tail() {
     let last = loaded.entries.last().expect("末尾消息");
     assert_eq!(last.message.role, Role::Assistant);
     assert!(last.message.tool_calls().any(|call| call.id == "call_ask"));
-    // 截断已落盘：换一张表重读，ask 之后的尾部确实不在。
+    // 截断已写入磁盘：换一张表重读，ask 之后的尾部确实不在。
     let reloaded = SessionTable::new(directory.path().join("sessions"), true)
         .load(&info.id, None)
         .await
@@ -518,7 +518,7 @@ async fn redo_reattaches_rewound_tail_until_new_history_lands() {
             .redo_entries
             .is_empty()
     );
-    // 接回的内容已落盘：换一张表重读仍在。
+    // 接回的内容已写入磁盘：换一张表重读仍在。
     let reloaded = SessionTable::new(directory.path().join("sessions"), true)
         .load(&info.id, None)
         .await

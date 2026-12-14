@@ -212,7 +212,6 @@ export const MessageBranchContent = ({ children, ...props }: MessageBranchConten
     [children],
   );
 
-  // Use useEffect to update branches when they change
   useEffect(() => {
     if (branches.length !== childrenArray.length) {
       setBranches(childrenArray);
@@ -238,7 +237,6 @@ export type MessageBranchSelectorProps = ComponentProps<typeof ButtonGroup>;
 export const MessageBranchSelector = ({ className, ...props }: MessageBranchSelectorProps) => {
   const { totalBranches } = useMessageBranch();
 
-  // Don't render if there's only one branch
   if (totalBranches <= 1) {
     return null;
   }
@@ -408,7 +406,7 @@ function tablePropsEqual(prev: MarkdownTableProps, next: MarkdownTableProps): bo
 }
 
 /**
- * 可滚动 Markdown 表格：沿用 Streamdown 的限高与流式贴底逻辑，
+ * 可滚动 Markdown 表格：保留 Streamdown 的限高与流式贴底逻辑，
  * 下方仍有未露出的行时在可视区底缘叠加渐隐提示，滚到底部或表格未溢出时自动隐去。
  */
 const MarkdownTable = memo(

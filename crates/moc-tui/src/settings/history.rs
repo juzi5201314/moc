@@ -15,7 +15,7 @@ use moc_protocol::ConfigScope;
 use serde_json::Value;
 
 impl SettingsPanel {
-    /// 改动前状态的快照，撤回时整体恢复。
+    /// 修改前的状态快照，撤回时整体恢复。
     pub(super) fn snapshot(&self, label: &str) -> Snapshot {
         Snapshot {
             document: self
@@ -31,7 +31,7 @@ impl SettingsPanel {
     /// 一次用户改动：记录快照 → 改内存 → 立刻写入并生效。
     ///
     /// 闭包只负责内存修改，并说明改动落在哪份配置上；出错时不留历史记录，
-    /// 界面偏好还会回滚到改动前的样子。
+    /// 界面偏好同步回滚到修改前的状态。
     pub(super) fn commit(
         &mut self,
         label: &str,

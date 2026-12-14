@@ -125,7 +125,7 @@ fn write_indexed(
         }
     }
     let archived = indexed_entries(&index, &sizes)?;
-    // 先落盘所有分段，最后原子发布索引。失败时清理本批新段，调用方不会提交裁剪。
+    // 先写入所有分段，最后原子发布索引。失败时清理本批新段，调用方不会提交裁剪。
     let mut created = Vec::new();
     let result = (|| {
         let mut rows = Vec::new();
@@ -304,7 +304,7 @@ mod tests {
         for text in ["前缀", long.as_str(), "跨段后的原文"] {
             assert_eq!(combined.matches(text).count(), 1);
         }
-        // 已归档分段被截断时，不能把旧索引当作原文已安全落盘的证明。
+        // 已归档分段被截断时，不能把旧索引当作原文已完整写入的证明。
         std::fs::write(dir.join("segment-0000.md"), "").unwrap();
         assert!(write_indexed(dir, &state.transcript, 512).is_err());
         assert_eq!(std::fs::read_to_string(index).unwrap(), locations);

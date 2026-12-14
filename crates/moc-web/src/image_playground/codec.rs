@@ -211,7 +211,7 @@ pub fn prepare_edit_input(
     unreachable!("JPEG 循环必定在 q=75 返回")
 }
 
-/// 收到上游生成图后，按 Playground 自动压缩配置转码落盘。
+/// 收到上游生成图后，按 Playground 自动压缩配置转码保存。
 pub fn transcode_output(
     bytes: Vec<u8>,
     mime_hint: Option<&str>,

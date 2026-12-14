@@ -112,7 +112,7 @@ pub(super) fn explanation(
         529 => s("nonstd_529"),
         530 => s("nonstd_530"),
         598 | 599 => s("nonstd_598"),
-        // 已知码逐条列在前；未识别的状态按类别兜底，不重复列区间以免吞掉上面的具体含义。
+        // 已知码逐条列在前；未识别的状态按状态码段归类，避免区间匹配覆盖上面的具体含义。
         other => match other / 100 {
             1 => s("other_info"),
             2 => s("other_success"),
@@ -135,7 +135,7 @@ pub(super) fn is_html_page(message: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("<html"))
 }
 
-/// 显示层收敛长消息和控制字符；ApiError 的 message/raw_body 始终保留原值。
+/// 显示层截断长消息并替换控制字符；ApiError 的 message/raw_body 始终保留原值。
 pub(super) fn message_preview(message: &str) -> String {
     if is_html_page(message) {
         return t!("llm.status.html_page").into_owned();

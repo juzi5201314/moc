@@ -149,7 +149,7 @@ describe("WidgetCard 柔和画布、桥接协议与 artifact 热更新", () => {
     await sendBridge({ type: "pointer", inside: false });
     expect(iframe.style.height).toBe("260px");
 
-    // 3) 离开事件丢失时由父文档 pointermove 兜底收回（iframe 自身上的移动不误判）
+    // 3) 离开事件丢失时由父文档 pointermove 触发收回（iframe 自身上的移动不误判）
     await sendBridge({ type: "pointer", inside: true });
     await sendBridge({ type: "resize", height: 420 });
     await sendBridge({ type: "resize", height: 220 });

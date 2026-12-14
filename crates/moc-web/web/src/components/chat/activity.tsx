@@ -1611,7 +1611,7 @@ function AgentReportRow({
         inlineSuffix
         suffix={
           <>
-            {/* 子代理结果/投递失败不是工具失败，沿用行内静态告警图标。 */}
+            {/* 子代理结果/投递失败并非工具失败，使用行内静态告警图标。 */}
             {failed && <CircleAlertIcon className="size-3.5 text-destructive" />}
             {result ? (
               <span className="text-xs">

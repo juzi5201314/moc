@@ -155,7 +155,7 @@ export function refreshSketchArtifacts(sessionId: string, uris?: Iterable<string
 }
 
 /**
- * 以不可变新版本快照落盘至 `artifact://sketches/<base>-vN.json`（严格 `create_only: true` 防覆盖旧历史）。
+ * 以不可变新版本快照写入 `artifact://sketches/<base>-vN.json`（严格 `create_only: true` 防覆盖旧历史）。
  * 若极端并发下发生版本撞车，最多自动递增重试 8 次。
  */
 export async function saveNextSketchVersion(

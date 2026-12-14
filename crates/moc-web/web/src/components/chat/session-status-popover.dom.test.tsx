@@ -103,7 +103,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     openSession();
-    const main = await screen.findByRole("button", { name: "查看本 session 用量" });
+    const main = await screen.findByRole("button", { name: "查看本会话用量" });
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(main.textContent).toContain("0.0%");
     expect(main.textContent).toContain("50.0/s");
@@ -113,7 +113,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     // 点击进入 Usage 二级视图：保持单浮层原地切换，不重复拉取 session/usage
     fireEvent.click(main);
     await waitFor(() =>
-      expect(screen.getByRole("dialog", { name: "查看本 session 用量" })).toBeTruthy(),
+      expect(screen.getByRole("dialog", { name: "查看本会话用量" })).toBeTruthy(),
     );
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(
@@ -150,7 +150,7 @@ describe("会话状态单浮层（原地钻取）", () => {
     // 返回总览后切到 MCP
     fireEvent.click(within(panel).getByRole("button", { name: "Back" }));
     fireEvent.click(await screen.findByRole("button", { name: /MCP/ }));
-    await screen.findByText("当前 workspace 未配置任何 MCP 服务。");
+    await screen.findByText("当前工作区未配置任何 MCP 服务。");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     // 回到 Skills 并点击整行打开 SKILL.md，同时关闭浮层
@@ -184,13 +184,13 @@ describe("会话状态单浮层（原地钻取）", () => {
     ).toBe(false);
 
     act(() => useUi.getState().set({ statusPopover: { sessionId: "draft-session", kind: "mcp" } }));
-    await screen.findByText("当前 workspace 未配置任何 MCP 服务。");
+    await screen.findByText("当前工作区未配置任何 MCP 服务。");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     act(() =>
       useUi.getState().set({ statusPopover: { sessionId: "draft-session", kind: "agents" } }),
     );
-    await screen.findByText("暂无 subagent。");
+    await screen.findByText("暂无子代理。");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 });

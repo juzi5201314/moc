@@ -231,7 +231,7 @@ fn iterm2(canvas: &Canvas, cols: u16, rows: u16) -> String {
     )
 }
 
-/// PNG（8 位 RGB 或带 alpha 时的 RGBA、无滤波、单 IDAT）：iTerm2 与预览落盘共用。
+/// PNG（8 位 RGB 或带 alpha 时的 RGBA、无滤波、单 IDAT）：iTerm2 与预览导出共用。
 pub fn png(canvas: &Canvas) -> Vec<u8> {
     let (w, h) = (canvas.w(), canvas.h());
     let (color_type, stride, pixels) = match canvas.rgba() {

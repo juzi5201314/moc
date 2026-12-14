@@ -15,10 +15,10 @@ eval/frontierharness/
 
 - `install()`：把宿主机预编译的 Linux `moc` 二进制上传到任务环境
   `/installed-agent/moc/moc` 并软链到 `/usr/local/bin/moc`。
-- `configure()`：在环境内生成 `/installed-agent/moc/config.toml`——一个名为
+- `configure()`：在环境内生成 `/installed-agent/moc/config.toml`，配置名为
   `eval` 的 `openai_chat` provider，`api_key = "env:MOC_API_KEY"`（变量名可用
-  `--ak api_key_env=` 改），`base_url` 与模型 id 由 `--ak`/`-m` 决定。
-  **密钥不落盘**，只留环境变量引用。
+  `--ak api_key_env=` 修改），`base_url` 与模型 id 由 `--ak`/`-m` 决定。
+  **密钥不写入配置文件**，仅保留环境变量引用。
 - `run()`：任务说明写入 `instruction.txt`，执行
   `moc --print --hide-thinking --model eval/<model> --config ... --session-dir ... < instruction.txt`，
   输出 `tee` 到 agent 日志目录的 `moc.log`。`--print` 单次提示模式下 moc
@@ -26,7 +26,7 @@ eval/frontierharness/
 - `populate_context_post_run()`：聚合会话 JSONL 里全部 `{"type":"usage"}`
   记录回填 `AgentContext` 的 input/cache/output token；首轮 cache read 与
   cache write 量另记入 `metadata`（供 first-cold 重定价用）。
-  **不填 `cost_usd`**——moc 没有可靠的第三方供应商定价源，成本由 Harbor
+  **不填 `cost_usd`**：moc 不内置第三方供应商价目表，成本由 Harbor
   侧模型价目或评测脚本自行折算。
 
 ## 前置条件
@@ -38,7 +38,7 @@ npm install -g @runta/runta-cli
 runta login
 
 # 预编译 Linux x86_64 moc 二进制（产物 target/release/moc）
-# 注意 moc-web 的 build.rs 需要 pnpm + Node >= 22，Linux 还需要 nasm
+# 注意 moc-web 的 build.rs 需要 pnpm + Node >= 22
 cargo build --release
 ```
 
@@ -77,7 +77,7 @@ harbor 的任务过滤与超时 flag（全部经 run.sh 透传）：
 
 **注意**：明文 key 走 `--ak api_key=` 会进入 shell 历史和 Harbor job 元数据；
 介意的话改用环境变量（见下方手动命令），适配器会把宿主机 `MOC_API_KEY`
-的值注入任务环境，容器内配置里仍只有 `env:MOC_API_KEY` 引用、不落盘。
+的值注入任务环境，容器内配置中只保留 `env:MOC_API_KEY` 引用，不写入明文密钥。
 
 ## 手动命令（等价形式）
 
@@ -91,8 +91,7 @@ PYTHONPATH=$PWD/eval/frontierharness harbor run \
   -e runta --override-storage-mb 32768 -i 'regex-log' --jobs-dir ./jobs
 ```
 
-当前 harbor 的 `-a/--agent` 直接接受 `module.path:ClassName`（旧的
-`--agent-import-path` 已 deprecated）。
+harbor 的 `-a/--agent` 直接接受 `module.path:ClassName`。
 
 `-m` 按 LiteLLM 惯例写 `provider路由/上游模型id`；适配器取第一个 `/` 之后
 的部分作为 moc 侧模型 id（上面的例子里是 `accounts/fireworks/models/kimi-k3`）。
@@ -122,7 +121,7 @@ PYTHONPATH=$PWD/eval/frontierharness harbor run \
 - **任务环境隔离**：moc 默认 `permission = full`，工具不做沙盒；隔离靠
   Runta runtime 边界，评测任务本就如此设计。
 - **联网**：任务 `network_mode` 由 Runta egress 策略执行；no-network 任务里
-  moc 的 LLM 请求走不通属于预期——v1.1 的 62 个任务均为 Terminal-Bench
+  moc 的 LLM 请求走不通属于预期。v1.1 的 62 个任务均为 Terminal-Bench
   系，按数据集声明放行对应出口即可。
 - **分数口径**：自行 `harbor run` 的分数是自测口径；官方榜另有
   matched-control 流程（每任务 4 次计分尝试、同环境限额），要上榜需走
@@ -132,5 +131,5 @@ PYTHONPATH=$PWD/eval/frontierharness harbor run \
 - **二进制架构**：Runta runtime 是 Linux x86_64；在 macOS 上构建需交叉编译
   或在 Linux 容器/CI 里构建。
 - **验证**：跑全量前先 `-l 1` 加 `-i <任务名>` 单任务 smoke，确认
-  `jobs/<run>/.../agent/moc.log` 与 `moc-session.jsonl` 正常落盘、
+  `jobs/<run>/.../agent/moc.log` 与 `moc-session.jsonl` 正常生成、
   `agent_result` 里 token 字段非空。

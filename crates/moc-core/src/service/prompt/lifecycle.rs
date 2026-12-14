@@ -268,7 +268,7 @@ pub(crate) async fn run_prompt_with_lock(
         .await
         .map_err(to_rpc)?;
     // 模型响应的结束原因不一定等于提示终态：等待请求、工具执行及守卫阶段都可能停止。
-    // 仅为真正启动过的提示补齐缺失终态，避免输入校验失败或拒绝重试改写上一轮的状态。
+    // 仅为真正启动过的提示补齐缺失终态，避免输入校验失败或拒绝重试改写先前回合的状态。
     let needs_finish = {
         let state = record.state.lock().await;
         (result.is_ok() || state.prompt_sequence != sequence_before)

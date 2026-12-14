@@ -92,7 +92,7 @@ function useResponsiveMaxHeight(): number {
   return maxHeight;
 }
 
-/** 有界高度缓存：虚拟列表卸载重挂时沿用上次测得高度，避免跳动。 */
+/** 有界高度缓存：虚拟列表卸载重挂时复用上次测得高度，避免跳动。 */
 const heightCache = new Map<string, number>();
 
 function cacheKey(code: string, title?: string, chrome: WidgetChrome = "flush"): string {
@@ -225,7 +225,7 @@ export function WidgetFrame({
     copiedText: t("widget.copied"),
   };
 
-  // 重置或源码变更时重新建立握手，并加兜底计时防止坏脚本永久隐藏。
+  // 重置或源码变更时重新建立握手，并设超时保底防止坏脚本永久隐藏。
   // biome-ignore lint/correctness/useExhaustiveDependencies: instanceId/code 变化即新建或重载 iframe
   useEffect(() => {
     renderedRef.current = false;

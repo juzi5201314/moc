@@ -933,7 +933,7 @@ export function SketchCanvas({
     [onCommitDocument, onChangeSelection, toolLocked, onAutoSwitchToSelect],
   );
 
-  // 切走 line/arrow 工具或按 Enter/Esc 时收敛连续折线绘制
+  // 切走 line/arrow 工具或按 Enter/Esc 时结束连续折线绘制
   useEffect(() => {
     if (tool !== "arrow" && tool !== "line" && polylineRef.current) {
       finishPolylineBuild(true);
@@ -1531,7 +1531,7 @@ export function SketchCanvas({
     [],
   );
 
-  // 提交当前内联编辑器（四类统一收口，防止 Esc / Ctrl+Enter 与 blur 双次提交）
+  // 提交当前内联编辑器（四类统一由此提交，防止 Esc / Ctrl+Enter 与 blur 重复触发）
   const commitEditor = useCallback(() => {
     const current = editorRef.current;
     if (!current) return;

@@ -182,7 +182,7 @@ fn posix_empty_variable_root_expansion_is_hard_rejected() {
         GuardVerdict::Allow,
         "同命令静态赋值的安全路径应放行"
     );
-    // 带 :? / :- 安全兜底的外部变量：不会触发硬拒，但因变量可能来自外部环境仍进入普通确认
+    // 带 :? / :- 防空保护的外部变量：不会触发硬拒，但因变量可能来自外部环境仍进入普通确认
     for guarded_cmd in [r#"rm -rf "${dir:?}/sub""#, r#"rm -rf "${dir:-./dist}/""#] {
         let guarded = eval_in(
             guarded_cmd,

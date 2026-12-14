@@ -36,7 +36,7 @@ pub struct TuiConfig {
     pub history_scope: HistoryScope,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub statusline: Option<String>,
-    /// 加载后是完整键位表；落盘时只写与默认不同的动作（见 [`TuiStore::save`]）。
+    /// 加载后是完整键位表；保存时只写与默认不同的动作（见 [`TuiStore::save`]）。
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub keybindings: BTreeMap<String, Vec<String>>,
 }

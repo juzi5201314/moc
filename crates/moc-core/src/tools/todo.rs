@@ -105,12 +105,8 @@ impl Tool for TodoTool {
     fn def(&self) -> ToolDef {
         ToolDef::new(
             "todo",
-            // `list[].items` 的 schema 只声明字符串数组，不使用 `oneOf: [string, {task}]`：
-            // 1. 跨模型与网关兼容：部分代理网关和旧版 Gemini schema 转换器会剥离 `oneOf`，
-            //    导致 `items` 塌陷成空 `{}`；
-            // 2. PTC 深度预算：`declarations.rs` 的 `TS_MAX_DEPTH = 5`，去掉 `oneOf` 省下一层
-            //    嵌套，避免 `list[].items` 退化为 `Array<unknown>`；
-            // 3. 后端 `ItemInput` 仍保留 `#[serde(untagged)]` 兼容旧模型可能传来的 `{task}`。
+            // `list[].items` 仅声明字符串数组而不使用 `oneOf`：避免代理网关剥离联合类型，
+            // 并为 PTC 的 `TS_MAX_DEPTH = 5` 省出一层嵌套；后端 `ItemInput` 仍兼容 `{task}` 对象。
             schema(
                 serde_json::json!({
                     "op":{"type":"string","enum":["init","start","done","drop","block","unblock","append","view","rm"],"description":"init replaces the whole list; start/done/drop/block/unblock/rm target a task or phase; append adds tasks; view reads without writing"},

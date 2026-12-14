@@ -77,8 +77,8 @@ it("观察者能核查完整简报，但不能操作名单或换模", async () =
     </TooltipProvider>,
   );
   expect(await view.findByText(author.brief)).toBeTruthy();
-  expect(view.queryByRole("button", { name: "批准开工" })).toBeNull();
-  expect(view.queryByRole("button", { name: /单人换模|按类型设置/ })).toBeNull();
+  expect(view.queryByRole("button", { name: "Approve" })).toBeNull();
+  expect(view.queryByRole("button", { name: /Model|Set by kind/ })).toBeNull();
   expect(call.mock.calls.map(([m]) => m)).toEqual(["swarm/view"]);
 });
 it("打开与关闭看板不触发开工；重连显示原版本，并锁定重复确认", async () => {
@@ -96,12 +96,12 @@ it("打开与关闭看板不触发开工；重连显示原版本，并锁定重�
     );
   const first = panel();
   expect(await first.findByText(author.brief)).toBeTruthy();
-  expect(first.getByRole("button", { name: "按类型设置 · 执行" })).toBeTruthy();
-  expect(first.getByRole("button", { name: "单人换模 · author" })).toBeTruthy();
+  expect(first.getByRole("button", { name: "Set by kind · Execute" })).toBeTruthy();
+  expect(first.getByRole("button", { name: "Model · author" })).toBeTruthy();
   first.unmount();
   expect(call.mock.calls.map(([m]) => m)).toEqual(["swarm/view"]);
   const second = panel();
-  const approve = await second.findByRole("button", { name: "批准开工" });
+  const approve = await second.findByRole("button", { name: "Approve" });
   fireEvent.click(approve);
   fireEvent.click(approve);
   await waitFor(() => expect(call).toHaveBeenCalledTimes(3));
@@ -140,15 +140,15 @@ it("挂起时可查看蜂巢和用量，只有确认后才恢复选中的中断�
       <SwarmPanel sessionId="test" />
     </TooltipProvider>,
   );
-  expect(await view.findByRole("button", { name: "@author · 待恢复" })).toBeTruthy();
-  fireEvent.click(view.getByRole("button", { name: "用量" }));
-  expect((await view.findByRole("region", { name: "本群小计" })).textContent).toContain(
+  expect(await view.findByRole("button", { name: "@author · Interrupted" })).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Usage" }));
+  expect((await view.findByRole("region", { name: "Swarm subtotal" })).textContent).toContain(
     "12 tokens",
   );
-  fireEvent.click(view.getByRole("button", { name: /恢复蜂群/ }));
+  fireEvent.click(view.getByRole("button", { name: /Resume swarm/ }));
   fireEvent.click(view.getByRole("checkbox", { name: "@reader" }));
   expect(call.mock.calls.map(([m]) => m)).toEqual(["swarm/view", "session/usage"]);
-  const submit = view.getByRole("button", { name: "恢复 1 个中断项" });
+  const submit = view.getByRole("button", { name: "Resume 1 interrupted" });
   fireEvent.click(submit);
   fireEvent.click(submit);
   expect(call).toHaveBeenCalledTimes(3);

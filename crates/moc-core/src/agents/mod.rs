@@ -36,7 +36,7 @@ pub(crate) struct Yielded {
 pub(crate) struct AgentRuntime {
     pub info: AgentInfo,
     pub cancel: CancellationToken,
-    /// 由 `stop_agent`、孤儿清理或显式取消置位；优先于休眠逻辑，确保人工停止必落盘为 `Stopped`。
+    /// 由 `stop_agent`、孤儿清理或显式取消置位；优先于休眠逻辑，确保人工停止写入为 `Stopped`。
     pub user_cancelled: bool,
     pub notify: Arc<Notify>,
     pub message: Option<Message>,

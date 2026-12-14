@@ -399,7 +399,7 @@ fn modal_lines(app: &App, modal: &Modal, width: usize, max_lines: usize) -> Vec<
         .collect()
 }
 
-/// 列表窗口起点：沿用选择器自己的偏移，但保证选中项落在 `visible` 行之内。
+/// 列表窗口起点：保持选择器当前偏移，同时确保选中项落在 `visible` 行之内。
 ///
 /// 键盘处理按固定翻页步长维护 `offset`，真实可见行数只有渲染知道，两边在此对齐。
 pub(crate) fn window_offset(offset: usize, selected: usize, visible: usize, total: usize) -> usize {

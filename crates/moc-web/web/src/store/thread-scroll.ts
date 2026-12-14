@@ -26,7 +26,7 @@ export type ThreadLayoutMetrics = {
   paddingEnd: number;
 };
 
-/** 尚未拿到真实容器高度时的兜底视口高度，与虚拟器 observeElementRect 兜底值一致。 */
+/** 尚未拿到真实容器高度时的默认视口高度，与虚拟器 observeElementRect 默认值一致。 */
 export const FALLBACK_VIEWPORT_HEIGHT = 640;
 
 const snapshots = new Map<string, ThreadScrollSnapshot>();

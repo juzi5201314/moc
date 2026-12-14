@@ -1,4 +1,4 @@
-//! 上游挂起与恢复：验证真实提示、落盘、重放和父子通知链路。
+//! 上游挂起与恢复：验证真实提示、持久化、重放和父子通知链路。
 
 use super::*;
 use moc_protocol::FinishReason;
@@ -9,7 +9,7 @@ fn suspended() -> FinishReason {
     FinishReason::Other("suspended".into())
 }
 
-/// 禁用后台自动监督恢复的测试夹具：用于专门验收“已升级/人工挂起”后的落盘、重启与手动恢复路径。
+/// 禁用后台自动监督恢复的测试夹具：用于专门验收“已升级/人工挂起”后的持久化、重启与手动恢复路径。
 async fn manual_suspension_harness(upstream: &MockServer) -> Harness {
     Harness::with_roles(
         &upstream.uri(),
@@ -956,7 +956,7 @@ async fn pause_shutdown_and_crash_preserve_deliverables_notices_and_resume_via_s
 
     let h = h.restart().await;
 
-    // 4. 模拟 CRASH_TASK 在落盘 SessionSuspend / suspended 终态之前遭遇 SIGKILL 断电。
+    // 4. 模拟 CRASH_TASK 在写入 SessionSuspend / suspended 终态之前遭遇 SIGKILL 断电。
     let crash_path = find_transcript(&h.root.path().join("sessions"), &crash_child)
         .expect("必须找到 crash_child transcript");
     let raw = std::fs::read_to_string(&crash_path).unwrap();

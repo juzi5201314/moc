@@ -11,7 +11,7 @@
 enabled = false                # 总开关；关闭时零额外探测与开销
 cpu_cores = 4                  # CPU 核数上限；0 表示不限
 memory_high_bytes = 8589934592 # 8 GiB 软限：超出后降速节流，尽量不杀进程；0 表示不设
-memory_max_bytes = 12884901888 # 12 GiB 硬限：兜底防爆内存；0 表示不设
+memory_max_bytes = 12884901888 # 12 GiB 硬限：超出后按 OOM 终止进程；0 表示不设
 memory_swap_bytes = 4294967296 # 4 GiB swap 预算；0 表示不限
 ```
 

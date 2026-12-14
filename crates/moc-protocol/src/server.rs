@@ -114,7 +114,7 @@ impl<S: AgentService> Server<S> {
         self.spawn(crate::transport::stdio())
     }
 
-    /// 顺序 accept 一个 TCP 前端：断线后继续等下一位（本次提示不支持多连接同时在线）。
+    /// 顺序 accept 单个 TCP 前端：断线后继续等待下一个连接（不支持多连接同时在线）。
     ///
     /// 传输层不做鉴权，`listener` 只应绑定回环地址。
     pub fn spawn_tcp(self: &Arc<Self>, listener: TcpListener) -> ServerConnection {
@@ -318,7 +318,6 @@ impl<S: AgentService> ServerDispatch<S> {
         }
     }
 
-    /// 构造协议边界请求上下文。
     fn context(
         &self,
         client: ClientInfo,
@@ -440,7 +439,7 @@ impl<S: AgentService> Inbound for ServerDispatch<S> {
     }
 
     fn on_notification(self: Arc<Self>, notification: Notification) -> BoxFuture<()> {
-        // 本次提示没有「客户端→服务端」通知；通知永远不产生响应，因此只记日志
+        // 当前协议未定义客户端到服务端的通知；通知不产生响应，直接记日志忽略。
         tracing::debug!(
             connection = self.connection.id(),
             method = %notification.method,

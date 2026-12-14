@@ -217,7 +217,7 @@ async fn save_screenshot_artifact(
     write_screenshot_artifact(&ctx.paths, &shot.png_bytes).await
 }
 
-/// 组装带截图落盘与多模态附加的文本报告片段。
+/// 组装带截图保存与多模态附加的文本报告片段。
 async fn attach_screenshots(
     ctx: &ToolCtx,
     shots: &[CapturedScreenshot],

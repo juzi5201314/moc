@@ -1,7 +1,7 @@
-//! 压缩摘要共用的会话事实：改过的文件、执行过的命令、待办，以及兜底 checkpoint。
+//! 压缩摘要共用的会话事实：改过的文件、执行过的命令、待办，以及回退 checkpoint。
 //!
 //! 这些内容全部由 transcript 和运行状态推导，不依赖模型。摘要提示词用它给模型提供
-//! 参考；模型连续给出不合格 checkpoint 时用它兜底，保证一次压缩不会把上下文丢成一句话。
+//! 参考；模型连续生成不合格 checkpoint 时用作回退，防止上下文在压缩中严重丢失。
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -19,10 +19,10 @@ use super::replay::is_injected_context;
 const MAX_PROMPT_FILES: usize = 20;
 const MAX_PROMPT_COMMANDS: usize = 12;
 const MAX_PROMPT_TODOS: usize = 24;
-/// 兜底 checkpoint 里单条用户请求和助手输出的截断长度。
+/// 回退 checkpoint 里单条用户请求和助手输出的截断长度。
 const MAX_QUOTE_CHARS: usize = 700;
 const MAX_ACTIVITY_CHARS: usize = 400;
-/// 兜底 checkpoint 保留的最近用户请求条数。
+/// 回退 checkpoint 保留的最近用户请求条数。
 const MAX_QUOTED_REQUESTS: usize = 5;
 /// 参与校验的计划步数上限；为被否决方案等决策留出 `required_facts` 的名额。
 const MAX_PLAN_STEPS: usize = 16;
@@ -457,7 +457,7 @@ pub(crate) fn approved_plan(state: &SessionState) -> Option<&str> {
 ///
 /// 来源按「用户原文 → 计划文档 → 上一版 checkpoint」取第一个合法计划。计划文档
 /// 是当前计划的事实来源（审批执行时由调用方显式传入待执行计划）；上一版 checkpoint
-/// 只是兜底：批准新计划后它可能已经过期，不能压过计划文档。第三次压缩时原始请求
+/// 仅作回退：批准新计划后它可能已经过期，不能压过计划文档。第三次压缩时原始请求
 /// 已经不在可见历史里，`previous` 仍能保证计划跨代存活。
 /// 只认从 1 开始、至少三步的连续编号序列：零散提一句「第 3 步」往往只是顺口一提，
 /// 把它当契约会把无关会话也拖进重试。
@@ -505,7 +505,7 @@ fn numbered_plan(steps: &BTreeSet<usize>) -> Vec<String> {
 /// 标题对应的步骤小节等级；`Steps` 比 `Plan` 更具体。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StepTier {
-    /// 「计划 / 任务 / 工作项」这类泛化标题，作为没有步骤小节时的兜底。
+    /// 「计划 / 任务 / 工作项」这类泛化标题，无步骤小节时回退匹配。
     Plan,
     /// 「步骤 / steps / checklist」这类明确的步骤小节。
     Steps,
@@ -749,7 +749,7 @@ fn step_digit(ch: char) -> Option<usize> {
         .map(|index| index + 1)
 }
 
-/// 模型连续给出不合格 checkpoint 时的兜底：保留上一版 checkpoint 全文，再把最近一轮
+/// 模型连续生成不合格 checkpoint 时的回退：保留上一版 checkpoint 全文，再把最近一轮
 /// 的确定性事实追加在后面；没有上一版时按必需段落拼出骨架。
 pub(crate) fn fallback_checkpoint(
     state: &SessionState,
@@ -801,7 +801,7 @@ pub(crate) fn fallback_checkpoint(
             activity.push('\n');
         }
     }
-    // 兜底也要保住被否决的方案和计划步号：它们决定后续会话会不会重提已否决的方案。
+    // 回退同样保留被否决的方案和计划步号，防止后续会话重提已否决方案。
     let policies = decisions(history, previous);
     let steps = plan_steps(history, previous, plan);
     let mut preserved = String::new();

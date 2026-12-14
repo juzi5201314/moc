@@ -231,7 +231,9 @@ it("ModelPicker 在供应商列表与搜索结果中优先使用按模型记忆�
   state.selector = "provider/current:xhigh";
   const view = render(<ModelPicker sessionId="mobile-picker" />);
   // 搜索会隐藏 Recent 分组，确保命中供应商列表条目。
-  fireEvent.change(view.getByPlaceholderText(/model/i), { target: { value: "remembered" } });
+  fireEvent.change(view.getByPlaceholderText(/搜索模型|model/i), {
+    target: { value: "remembered" },
+  });
   const option = await waitFor(() => view.getByRole("option", { name: /remembered/i }));
   fireEvent.click(option);
   expect(setSessionModel).toHaveBeenCalledWith("mobile-picker", "provider/remembered:high");
@@ -248,7 +250,7 @@ it("详情卡固定不切换模型或关窗，Recent 移入 Pinned 后保持详�
   state.selector = "provider/first:high";
   const view = render(<ModelPicker sessionId="mobile-picker" />);
   // 方向键高亮 Recent，覆盖条目在固定后从分组中卸载的情况。
-  fireEvent.keyDown(view.getByPlaceholderText(/model/i), { key: "Home" });
+  fireEvent.keyDown(view.getByPlaceholderText(/搜索模型|model/i), { key: "Home" });
   const pin = view.getByRole("button", { name: "Pin" });
   pin.focus();
   fireEvent.click(pin);
@@ -281,7 +283,7 @@ it("搜索固定模型只显示一次且保留固定标记，选择沿用记忆�
   state.pinned = ["provider/second"];
   state.levels = { "provider/second": "high" };
   const view = render(<ModelPicker sessionId="mobile-picker" />);
-  fireEvent.change(view.getByPlaceholderText(/model/i), { target: { value: "second" } });
+  fireEvent.change(view.getByPlaceholderText(/搜索模型|model/i), { target: { value: "second" } });
   await waitFor(() => expect(view.getAllByRole("option")).toHaveLength(1));
   const option = view.getByRole("option");
   expect(within(option).getByLabelText("Pinned")).toBeTruthy();

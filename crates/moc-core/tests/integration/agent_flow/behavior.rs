@@ -136,7 +136,7 @@ async fn subagent_compaction_reuses_the_subagent_system_prefix() {
     let upstream = MockServer::builder().start().await;
     mount_router(&upstream, |body| {
         if body["stream"] != true {
-            // 摘要内容不合格时 soft 会重试并最终走确定性兜底，压缩仍然成立。
+            // 摘要内容不合格时 soft 会重试并最终走确定性回退，压缩仍然成立。
             return ResponseTemplate::new(200).set_body_json(support::complete("压缩小结"));
         }
         if body.to_string().contains("子代理继续") {

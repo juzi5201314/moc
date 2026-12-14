@@ -22,7 +22,7 @@ pub struct BashLimitsConfig {
     pub cpu_cores: u32,
     /// 内存软限（字节）：超过就节流；0 表示不节流。仅 Linux 生效。
     pub memory_high_bytes: u64,
-    /// 内存硬顶（字节）：兜底 OOM；0 表示不设。仅 Linux 生效。
+    /// 内存硬顶（字节）：超限触发 OOM 终止；0 表示不设。仅 Linux 生效。
     pub memory_max_bytes: u64,
     /// swap 预算（字节）；0 表示不限制。仅 Linux 生效。
     pub memory_swap_bytes: u64,

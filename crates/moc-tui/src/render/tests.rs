@@ -418,7 +418,7 @@ fn status_legend_hit_area_carries_the_menu() {
         Theme::global().text_primary
     );
 
-    // 本次提示临时问答：图例追加 `+ask`，会话引擎与 plan 叠加态不变；清除后即恢复。
+    // 单次提示临时问答：图例追加 `+ask`，会话引擎与 plan 叠加态不变；清除后即恢复。
     app.engine_menu = None;
     app.transient_mode = Some(moc_protocol::methods::PromptMode::Ask);
     terminal

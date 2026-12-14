@@ -124,7 +124,7 @@ pub enum PromptMode {
     UntilCancelled,
     /// 永远挂起：用于验证 future 被 abort 时是否留下了痕迹。
     Hang,
-    /// 发起一次 `session/request_ask` 以供反向请求集成测试。
+    /// 发起一次 `test/request_ask` 以供反向请求集成测试。
     Ask,
 }
 
@@ -311,7 +311,6 @@ impl ScriptedService {
         action(&mut state)
     }
 
-    /// 设置提示脚本。
     pub fn prompt_mode(&self, mode: PromptMode) {
         self.with(|state| state.prompt_mode = mode);
     }
@@ -1542,12 +1541,10 @@ impl RawPeer {
     }
 }
 
-/// 构造请求报文。
 pub fn request(id: i64, method: &'static str, params: Value) -> RpcMessage {
     RpcMessage::Request(Request::new(Id::number(id), method, Some(params)))
 }
 
-/// 构造通知报文。
 pub fn notification(method: &'static str, params: Value) -> RpcMessage {
     RpcMessage::Notification(Notification::new(method, Some(params)))
 }

@@ -94,11 +94,10 @@ impl ClientBuilder {
         self
     }
 
-    /// 注册反向请求处理器（如 `session/request_permission`）。
+    /// 注册服务端发起的反向请求处理器。
     ///
     /// 同名重复注册会在 [`ClientBuilder::connect`] 时以
-    /// [`ProtocolError::DuplicateHandler`] 失败——静默覆盖只会让权限询问
-    /// 落到意料之外的处理逻辑上。
+    /// [`ProtocolError::DuplicateHandler`] 失败，避免静默覆盖已有处理逻辑。
     pub fn on_request<M, F, Fut>(mut self, handler: F) -> Self
     where
         M: ServerRequest,
@@ -177,7 +176,7 @@ impl ClientBuilder {
             return Err(ProtocolError::DuplicateHandler(name).into());
         }
         let closed = CancellationToken::new();
-        // 握手期间还没有句柄负责关闭；必须在启动任务前兜底 future 被丢弃的路径。
+        // 握手期间尚未返回句柄；启动任务前需用 drop guard 确保 future 被丢弃时关闭连接。
         let close_on_drop = closed.clone().drop_guard();
         let (connection, outbound) = Connection::new(
             0,

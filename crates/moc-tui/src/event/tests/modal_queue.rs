@@ -357,7 +357,7 @@ async fn undrawn_ask_ignores_stale_clicks_and_escape_cancels() {
     assert!(selected.iter().all(Vec::is_empty));
     assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
 
-    // 沿用提问的退出语义：首次 Esc 折叠，再次 Esc 取消，无需绘制即可完成。
+    // 按提问弹窗的退出规则：首次 Esc 折叠，再次 Esc 取消，无需绘制即可完成。
     terminal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
     assert!(matches!(app.modal, Some(Modal::Ask { parked: true, .. })));
     assert!(!app.modal_drawn);

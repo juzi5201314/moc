@@ -24,7 +24,7 @@ pub(crate) struct SwitchOutcome {
 ///
 /// 目标模型装不下当前上下文时按 `action` 处理：`Ask` 不切换，只返回缺口；
 /// `Switch` 直接切换；`Compact` 先切换，再用新模型压缩。
-/// `remember` 为真时在广播 `ModelChanged` 之前落盘 `model-selection.toml`，
+/// `remember` 为真时在广播 `ModelChanged` 之前写入 `model-selection.toml`，
 /// 避免前端收到通知立即重读 `config/get` 时读到旧记忆。
 pub(crate) async fn switch(
     inner: &CoreInner,
@@ -88,7 +88,7 @@ pub(crate) async fn switch(
     );
     // 模型变了，旧模型提前生成的摘要（含 NOTE₁）不能再用。
     inner.runtime(session_id).await.grok_prefire.clear();
-    // 必须先切换再压缩：checkpoint 由新模型生成，避免沿用旧模型的摘要基线。
+    // 必须先切换再压缩：checkpoint 由新模型生成，避免复用旧模型的摘要基线。
     let compaction_error = match action {
         SessionModelOverflowAction::Compact if overflow.is_some() => {
             let op = OperationContext::new(

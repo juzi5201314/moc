@@ -1,4 +1,4 @@
-//! Common test harness, fixtures, and buffer assertion utilities for E2E tests.
+//! E2E 测试通用夹具与终端缓冲区断言工具。
 
 use moc_protocol::methods::{
     AgentInfo, AgentStatus, AskOption, AskParams, AskQuestion, ContextUsageResult,
@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-/// Creates a test app instance with a headless test terminal of specified width and height.
+/// 创建指定尺寸的无头测试终端与 App 实例。
 pub fn create_test_terminal(
     width: u16,
     height: u16,
@@ -27,7 +27,7 @@ pub fn create_test_terminal(
     (app, events_rx, terminal)
 }
 
-/// Creates a test app instance with a specific color-level resolved theme.
+/// 创建指定色彩等级主题的无头测试终端与 App 实例。
 #[allow(dead_code)]
 pub fn create_test_terminal_with_level(
     width: u16,
@@ -56,7 +56,7 @@ pub fn create_test_terminal_with_level(
     (app, events_rx, terminal)
 }
 
-/// Extracts all text rows from a terminal backend buffer.
+/// 按显示宽度提取终端缓冲区的全部文本行。
 pub fn buffer_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
     use ratatui::buffer::CellWidth;
     let buffer = terminal.backend().buffer();
@@ -82,7 +82,7 @@ pub fn buffer_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
         .collect()
 }
 
-/// Extracts compact text rows (trailing whitespace trimmed).
+/// 提取终端文本行并去除行尾空白。
 pub fn buffer_compact_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
     buffer_rows(terminal)
         .into_iter()
@@ -90,7 +90,7 @@ pub fn buffer_compact_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
         .collect()
 }
 
-/// Extracts rows with all whitespace stripped, enabling robust text matching for CJK glyphs.
+/// 提取去除全部空白字符的文本行，便于匹配宽字符文本。
 pub fn buffer_squashed_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
     buffer_rows(terminal)
         .into_iter()
@@ -98,7 +98,7 @@ pub fn buffer_squashed_rows(terminal: &Terminal<TestBackend>) -> Vec<String> {
         .collect()
 }
 
-/// Checks whether any cell inside an area has a specific background color.
+/// 检查区域内是否存在使用指定背景色的单元格。
 #[allow(dead_code)]
 pub fn area_has_bg(buffer: &Buffer, area: Rect, expected_bg: Color) -> bool {
     for y in area.top()..area.bottom() {
@@ -113,8 +113,7 @@ pub fn area_has_bg(buffer: &Buffer, area: Rect, expected_bg: Color) -> bool {
     false
 }
 
-/// Pre-fills the entire terminal buffer with a noise character and background color
-/// to detect transparency leaks.
+/// 用噪点字符与背景色填满缓冲区，用于检测弹窗背景是否透底。
 pub fn prefill_noise(terminal: &mut Terminal<TestBackend>, noise_char: &str, noise_bg: Color) {
     terminal
         .draw(|frame| {
@@ -132,7 +131,7 @@ pub fn prefill_noise(terminal: &mut Terminal<TestBackend>, noise_char: &str, noi
         .expect("prefill noise");
 }
 
-/// Checks if any noise characters leak through inside a given Rect.
+/// 统计指定区域内残留的噪点字符数量。
 #[allow(dead_code)]
 pub fn count_leaked_noise(buffer: &Buffer, area: Rect, noise_char: &str) -> usize {
     let mut leaks = 0;
@@ -148,7 +147,7 @@ pub fn count_leaked_noise(buffer: &Buffer, area: Rect, noise_char: &str) -> usiz
     leaks
 }
 
-/// Checks if four corners of a rect match the rounded border characters ╭ ╮ ╰ ╯.
+/// 检查矩形四角是否为圆角边框（╭ ╮ ╰ ╯）。
 pub fn is_rounded_box(buffer: &Buffer, rect: Rect) -> bool {
     if rect.width < 2 || rect.height < 2 {
         return false;
@@ -170,7 +169,7 @@ pub fn is_rounded_box(buffer: &Buffer, rect: Rect) -> bool {
         && bottom_right == Some("╯")
 }
 
-/// Checks if four corners of a rect match the sharp box-drawing corners ┌ ┐ └ ┘.
+/// 检查矩形四角是否为直角边框（┌ ┐ └ ┘）。
 #[allow(dead_code)]
 pub fn is_sharp_box(buffer: &Buffer, rect: Rect) -> bool {
     if rect.width < 2 || rect.height < 2 {
@@ -193,7 +192,6 @@ pub fn is_sharp_box(buffer: &Buffer, rect: Rect) -> bool {
         && bottom_right == Some("┘")
 }
 
-/// Helper fixture for sample ModelEntry.
 pub fn sample_model_entry(selector: &str, label: &str) -> ModelEntry {
     ModelEntry {
         selector: selector.into(),
@@ -208,7 +206,6 @@ pub fn sample_model_entry(selector: &str, label: &str) -> ModelEntry {
     }
 }
 
-/// Helper fixture for sample SessionInfo.
 pub fn sample_session_info(id: &str, title: &str, cwd: &str) -> SessionInfo {
     SessionInfo {
         id: id.into(),
@@ -232,7 +229,6 @@ pub fn sample_session_info(id: &str, title: &str, cwd: &str) -> SessionInfo {
     }
 }
 
-/// Helper fixture for sample AgentInfo.
 pub fn sample_agent_info(id: &str, title: &str, status: AgentStatus) -> AgentInfo {
     AgentInfo {
         id: id.into(),
@@ -251,7 +247,6 @@ pub fn sample_agent_info(id: &str, title: &str, status: AgentStatus) -> AgentInf
     }
 }
 
-/// Helper fixture for sample AskParams.
 pub fn sample_ask_params(question: &str, options: &[&str]) -> AskParams {
     AskParams {
         session_id: "ses_001".into(),
@@ -275,7 +270,6 @@ pub fn sample_ask_params(question: &str, options: &[&str]) -> AskParams {
     }
 }
 
-/// Helper fixture for sample PermissionRequestParams.
 pub fn sample_permission_params(
     title: &str,
     options: &[&str],
@@ -305,7 +299,6 @@ pub fn sample_permission_params(
     }
 }
 
-/// Helper fixture for sample Btw Turn.
 pub fn sample_btw_turn(question: &str, reasoning: &str, answer: &str) -> moc_tui::btw::Turn {
     moc_tui::btw::Turn {
         request_id: 1,
@@ -319,7 +312,6 @@ pub fn sample_btw_turn(question: &str, reasoning: &str, answer: &str) -> moc_tui
     }
 }
 
-/// Helper fixture for sample SubagentView.
 pub fn sample_subagent_view(
     id: &str,
     title: &str,
@@ -328,7 +320,6 @@ pub fn sample_subagent_view(
     moc_tui::subagent::SubagentView::new(sample_agent_info(id, title, status))
 }
 
-/// Helper fixture for sample QueuedPrompt.
 pub fn sample_queued_prompt(id: u64, text: &str) -> moc_tui::queue::QueuedPrompt {
     let mut draft = moc_tui::widgets::prompt::PromptState::default();
     draft.insert_text(text);
@@ -339,7 +330,6 @@ pub fn sample_queued_prompt(id: u64, text: &str) -> moc_tui::queue::QueuedPrompt
     }
 }
 
-/// Helper fixture for sample CompletionState.
 pub fn sample_completion_state(query: &str) -> moc_tui::widgets::completion::CompletionState {
     let (events_tx, _events_rx) = unbounded_channel();
     let mut app = App::new(Theme::global(), events_tx);
@@ -350,7 +340,6 @@ pub fn sample_completion_state(query: &str) -> moc_tui::widgets::completion::Com
     })
 }
 
-/// Helper fixture for sample CompletionCandidate.
 pub fn sample_slash_candidate(
     label: &str,
     description: &str,
@@ -364,7 +353,6 @@ pub fn sample_slash_candidate(
     }
 }
 
-/// Helper fixture for custom CompletionState.
 pub fn sample_custom_completion(
     candidates: Vec<moc_tui::widgets::completion::CompletionCandidate>,
 ) -> moc_tui::widgets::completion::CompletionState {
@@ -378,7 +366,6 @@ pub fn sample_custom_completion(
     }
 }
 
-/// Helper fixture for sample TodoPhase.
 pub fn sample_todo_phase(name: &str, task: &str) -> moc_protocol::methods::TodoPhase {
     moc_protocol::methods::TodoPhase {
         phase: name.into(),
@@ -390,7 +377,6 @@ pub fn sample_todo_phase(name: &str, task: &str) -> moc_protocol::methods::TodoP
     }
 }
 
-/// Helper fixture for sample ContextUsageResult.
 pub fn sample_context_usage() -> ContextUsageResult {
     ContextUsageResult {
         context_window: 200_000,

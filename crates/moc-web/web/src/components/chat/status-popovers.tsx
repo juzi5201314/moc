@@ -119,7 +119,7 @@ export function ContextRing({
     setConfirming(false);
     setConfirmDir(0);
     setInstructions("");
-    // 圆环数据只在会话事件后刷新，打开时重读一次，读不到沿用旧值。
+    // 圆环数据只在会话事件后刷新，打开时重读一次，失败则保留当前值。
     void refreshContext(sessionId).catch(() => undefined);
   };
 

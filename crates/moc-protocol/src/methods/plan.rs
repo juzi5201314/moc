@@ -66,11 +66,11 @@ pub struct SessionPlanApproveParams {
     pub session_id: String,
     pub plan_id: String,
     pub action: PlanAction,
-    /// `execute_new_session` 的目标会话引擎；缺省沿用源会话引擎。
+    /// `execute_new_session` 的目标会话引擎；缺省继承源会话引擎。
     /// 其他动作下忽略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_engine: Option<SessionEngine>,
-    /// `execute_new_session` 的目标模型 selector（可为 Fusion 组合串）；缺省沿用源会话当前模型。
+    /// `execute_new_session` 的目标模型 selector（可为 Fusion 组合串）；缺省继承源会话当前模型。
     /// 其他动作下忽略：原地执行与压缩执行始终使用源会话当前模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_model: Option<String>,

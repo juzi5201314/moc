@@ -985,9 +985,8 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
     h.close().await;
 }
 
-/// MCP 不再推送一次性连接通知，改为基于状态指纹的基线/变更提醒：
-/// 首轮全正常静默记基线，无变化重连不重复注入，空闲变更在下一次消息前注入，
-/// 同一次提示多轮途中变更在下一模型请求当场注入。
+/// MCP 状态指纹的基线与变更提醒：首轮全正常静默记录基线，无变化重连不重复注入，
+/// 空闲变更在下一次消息前注入，同次提示多轮途中变更在下一模型请求当场注入。
 #[tokio::test]
 async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
     use moc_protocol::{

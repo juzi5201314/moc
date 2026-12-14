@@ -1,6 +1,4 @@
-//! E2E UI/UX Overhaul Test Suite for moc-tui
-//! Covering Tiers 1-4: Feature Coverage, Boundary & Corner Cases,
-//! Cross-Feature Combinations, and Real-World Application Scenarios.
+//! TUI 端到端集成测试：覆盖核心功能、边界条件、特性组合与综合场景。
 
 use crate::e2e;
 

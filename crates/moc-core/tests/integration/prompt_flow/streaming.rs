@@ -514,7 +514,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
 }
 
 /// 流式请求把首 token 等待记进 usage：TTFT 包含上游延迟，生成时间 = 总用时 − TTFT，
-/// 且这条记录随 usage entry 落盘，恢复会话后仍能拆分。
+/// 且这条记录随 usage entry 写入磁盘，恢复会话后仍能拆分。
 #[tokio::test]
 async fn usage_records_first_token_wait_for_streaming_calls() {
     let upstream = MockServer::builder().start().await;

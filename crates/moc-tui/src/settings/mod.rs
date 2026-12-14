@@ -104,7 +104,7 @@ pub struct SettingsPanel {
     pub offset: usize,
     /// 字段列表的滚动约束；真实可见行数由绘制层回写。
     pub scroll: ModelScroll,
-    /// 保留坐标，在最终布局上计算悬停，避免滚动后沿用旧命中。
+    /// 保留坐标，在最终布局上计算悬停，避免滚动后残留旧命中。
     pub pointer: Option<ratatui::layout::Position>,
     pub filter: String,
     /// 正在进行的编辑：行内单行输入或弹窗控件。
@@ -116,7 +116,7 @@ pub struct SettingsPanel {
     pub pending: Option<tokio::task::AbortHandle>,
     pub view: View,
     pub providers: Providers,
-    /// 本次进程内的改动历史；只留在内存里，不落盘。
+    /// 进程内的改动历史；仅保存在内存中，不持久化。
     pub history: History,
     /// 撤回／重做的提示语，写入完成后仍然保留。
     pub outcome: Option<String>,
@@ -129,7 +129,7 @@ pub enum Job {
     Load,
     /// 写入配置文件并让核心立即生效。
     Save,
-    /// 获取供应商的模型候选。
+    /// 拉取供应商的模型目录（附带请求序号）。
     Models(u64),
     /// 测试供应商连通性。
     TestProvider(u64),

@@ -104,7 +104,7 @@ pub(crate) async fn prune_session(
             .rewritten_tokens_removed
             .saturating_add(freed_before_anchor);
     }
-    // 长期摘要沿用原有载体；归档入口、待办和后台任务只取这次的快照。
+    // 长期摘要复用原有载体；归档入口、待办和后台任务只取这次的快照。
     let method = snapshot
         .summary
         .as_ref()

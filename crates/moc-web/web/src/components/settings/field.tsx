@@ -1,10 +1,10 @@
-// 设置字段：一行一个配置项，左侧标签与说明，右侧现代编辑器；改动即保存。
+// 设置字段：一行一个配置项，左侧标签与说明，右侧编辑器；改动即保存。
 // 显示规则：
 // - 默认/继承值以柔和排版与干净真实值呈现，不拼冗长的 "Default · 继承自 ..." 前缀；
 // - 2–4 项短枚举自动升级为带滑动胶囊的 SegmentedControl，一步点选；
 // - 字节字段自动使用 ByteSizeEditor 提供 KiB/MiB/GiB 人类可读回显；
 // - 字符串列表自动使用 StringListEditor 支持多条增删与多行粘贴；
-// - 高级选项严格位于按钮正下方，通过 FoldPanel 原地丝滑展开，绝不向已滚过区域插入。
+// - 高级选项位于按钮正下方，通过 FoldPanel 原地展开，避免向已滚过区域插入。
 
 import { ArrowRightIcon, CheckIcon, ChevronDownIcon, Loader2Icon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";

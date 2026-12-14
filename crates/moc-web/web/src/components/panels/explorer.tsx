@@ -1,5 +1,5 @@
-// 检查面板 Explorer：顶栏左侧单一开关钮 + 抽屉内 Files / Changes 无框切换。
-// 宽面板（≥660px）与内容组舒展并排；窄面板（<660px）在顶栏下方整洁全宽切换，零双层工具栏轰炸。
+// 检查面板 Explorer：顶栏左侧单一开关按钮 + 抽屉内 Files / Changes 切换。
+// 宽面板（≥660px）与内容区并排显示；窄面板（<660px）在顶栏下方全宽切换。
 
 import { FileCodeIcon, FolderIcon, LayoutListIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -19,7 +19,7 @@ import { selectSessionPanel, usePanel } from "@/store/panel";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 
-/** 主顶栏最左侧单一 Explorer 开关按钮：记住上次视图，有变更且收起时在右上角透出轻量品牌点。 */
+/** 主顶栏最左侧 Explorer 开关按钮：记住上次视图，有变更且收起时在右上角显示品牌提示点。 */
 export function ExplorerToggle({ sessionId }: { sessionId: string }) {
   const t = useT();
   const explorer = usePanel((state) => selectSessionPanel(state, sessionId).explorer);

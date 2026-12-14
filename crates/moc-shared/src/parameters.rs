@@ -1,9 +1,8 @@
-//! 三种文本／图片／客户端函数 API 的可配置请求参数。
+//! 四种协议（OpenAI Chat / Responses、Anthropic Messages、Gemini GenerateContent）的可配置请求参数。
 //!
-//! 字段直接落在既有 extra_body / headers 中；目录、类型校验与请求默认值共用此处。
-//! 不列会话生成的 model、messages/input、system/instructions、tools、stream，
-//! 也不提供音频、后台任务、服务端工具和服务端会话管理等未实现流程的入口。
-//! 参数文案在 locales/core.toml 的 `core.params.<name_下划线>` 下，缺键退回参数名。
+//! 字段直接写入 `extra_body` / `headers`；目录、类型校验与请求默认值共用此处。
+//! 会话运行时自动生成的 `model`、`messages`/`input`、`system`/`instructions`、`tools`、`stream` 等字段不列入此目录。
+//! 参数文案在 `locales/core.toml` 的 `core.params.<name_下划线>` 下，缺键时退回参数名。
 
 use std::borrow::Cow;
 

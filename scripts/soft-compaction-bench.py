@@ -950,12 +950,12 @@ def step_numbers(text: str) -> list[int]:
     found = [int(match.group(1)) for match in re.finditer(r"(?<![\d.])([1-9])(?![\d.])", text)]
     if found:
         return found
-    # 裸的中文步号（“一、二”）只在完全没有阿拉伯数字时兜底。
+    # 裸的中文步号（“一、二”）仅在完全没有阿拉伯数字时回退匹配。
     return [LONG_CHINESE_NUMERALS.index(ch) + 1 for ch in text if ch in LONG_CHINESE_NUMERALS]
 
 
 def mentioned_steps(text: str) -> set[int]:
-    """明确提到的步号集合（不含裸数字兜底），区间会展开。"""
+    """提取提到的步号集合（展开范围区间，并结合 step_numbers 解析）。"""
     out: set[int] = set()
     for match in STEP_RANGE.finditer(text):
         tokens = [group for group in match.groups() if group]
@@ -1556,7 +1556,7 @@ def render_import_table(results: list[dict]) -> str:
     rows = []
     for result in results:
         sizes = " → ".join(str(len(item)) for item in result["summaries"])
-        # 跨代统计：第一次压缩前 → 最后一次压缩后，避免只看末代把 30k→6k 报成 6k→6k。
+        # 跨代统计：取首次压缩前与末次压缩后的 token 数。
         tokens = (result["tokens"][0][0], result["tokens"][-1][1])
 
         def percent(pair: tuple[int, int]) -> str:
@@ -1590,7 +1590,7 @@ def render_table(results: list[dict]) -> str:
     rows = []
     for result in results:
         sizes = " → ".join(str(len(item)) for item in result["summaries"])
-        # 跨代统计：第一次压缩前 → 最后一次压缩后，避免只看末代把 30k→6k 报成 6k→6k。
+        # 跨代统计：取首次压缩前与末次压缩后的 token 数。
         tokens = (result["tokens"][0][0], result["tokens"][-1][1])
         rows.append(
             [

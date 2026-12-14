@@ -752,7 +752,7 @@ export function hitTestElement(
     p.y < local.y - pad ||
     p.y > local.y + local.height + pad
   ) {
-    // 线上标签可能轻微超出两顶点包围盒，单独兜底检测
+    // 线上标签可能轻微超出两顶点包围盒，单独补充检测
     if (el.kind === "line" && el.label?.text.trim()) {
       const { pathPoints } = getLineRenderPoints(el, options?.elements);
       const mid = getLineLabelCenter(el, pathPoints);

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: a8fdbbebc98f8b16
+// schema sha256: c6ead3416222b4bb
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -834,10 +834,10 @@ export type PlanStatus =
   | "revised"
   | "superseded";
 /**
- * 单次提示的执行模式：只约束这一次 `session/prompt`，提示结束即失效。
+ * 单次提示的执行模式：仅约束该次 `session/prompt`，提示结束即失效。
  *
- * 模式与 [`super::session::SessionEngine`] 引擎是两个正交轴：引擎决定交互
- * 形态且会话级锁定，模式只收紧本次提示的执行许可，不落库、不推送变更事件。
+ * 模式与 [`super::session::SessionEngine`] 引擎正交：引擎在会话级锁定，
+ * 模式仅收紧该次提示的工具权限，不写入会话日志，也不推送变更事件。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PromptMode".
@@ -1102,7 +1102,7 @@ export type SessionUpdate =
       prompt_id: string;
       type: "prompt_started";
       /**
-       * 本次提示落库的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
+       * 该次提示写入的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
        */
       user_entry_id?: string | null;
     }
@@ -1497,7 +1497,7 @@ export type SessionUpdate =
     }
   | {
       /**
-       * 已写入会话的用户消息 entry ID；旧 core 缺省为 `None`。
+       * 已写入会话的用户消息 entry ID；缺失时为 `None`。
        */
       entry_id?: string | null;
       /**
@@ -1505,7 +1505,7 @@ export type SessionUpdate =
        */
       id: number;
       /**
-       * 已写入会话的正文字本；图片消息可能为空。
+       * 已写入会话的正文文本；图片消息可能为空。
        */
       text: string;
       type: "steering_applied";
@@ -3694,9 +3694,9 @@ export interface GoalBlockReason {
   message: string;
 }
 /**
- * 一轮 goal 续跑的落库标记：写进该轮用户消息条目，回放时按它累计
- * [`GoalView::rounds_started`]。与 [`super::agent::AgentMessageMeta`] 同层，
- * 都是「这条用户消息不是人直接敲的」的来源标注。
+ * 一轮 goal 续跑的持久化标记：写进该轮用户消息条目，回放时按它累计
+ * `GoalView::rounds_started`。与 [`crate::methods::agent::AgentMessageMeta`] 同层，
+ * 标注该条用户消息由内核自动触发。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "GoalRoundMeta".
@@ -4173,7 +4173,7 @@ export interface ServerInfo {
   version: string;
 }
 /**
- * `session/request_permission` 的结果。
+ * 工具权限确认回复载荷（经 `session/interaction_reply` 提交）。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PermissionResult".
@@ -4185,7 +4185,7 @@ export interface PermissionResult {
   option_id: string;
 }
 /**
- * `session/request_permission` 的参数。
+ * 工具权限请求载荷（经 `session/update` 广播）。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PermissionRequestParams".
@@ -4207,9 +4207,6 @@ export interface PermissionRequestParams {
   /**
    * `edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；
    * `None` 表示无 diff 可展示。
-   *
-   * 该字段在 v1.1 加入。字段在旧前端的 `deny_unknown_fields` 下无法解析，
-   * 反向请求会失败并被 core 按拒绝处理——core 与前端同仓库同步升级。
    */
   diff?: ToolDiff | null;
   /**
@@ -5064,11 +5061,11 @@ export interface PluginRunCommandResult {
  */
 export interface PromptParams {
   /**
-   * 本条输入是代理间消息：携带来源元信息，落库为 `Entry::Message.agent`。
+   * 本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。
    */
   agent_message?: AgentMessageMeta | null;
   /**
-   * 本条输入是一轮 goal 续跑：携带来源元信息，落库为 `Entry::Message.goal`。
+   * 本条输入是一轮 goal 续跑：携带来源元信息，写入 `Entry::Message.goal`。
    * 只由 core 内部的续轮驱动设置，前端不直接传。
    */
   goal_round?: GoalRoundMeta | null;
@@ -5077,16 +5074,16 @@ export interface PromptParams {
    */
   input: InputPart[];
   /**
-   * 本次提示的模型请求轮数上限：达到后不再发起新请求，以
+   * 单次提示的模型请求轮数上限：达到后停止继续请求，以
    * [`crate::FinishReason::MaxTurns`] 结束。`None` 表示无限制（默认）。
-   * 只约束这一次 `session/prompt`，不持久化。
+   * 仅约束该次 `session/prompt`，不持久化。
    */
   max_turns?: number | null;
   /**
-   * 仅本次提示生效的执行模式；`None` 沿用会话当前模式（plan 模式照常生效）。
+   * 仅对该次提示生效的执行模式；`None` 使用会话当前模式（plan 模式照常生效）。
    *
-   * 供 `/ask` 这类「只让这一条消息只读」的临时意图使用：core 以它收紧本次
-   * `session/prompt`（含其全部轮）的工具许可，结束后不持久化、不推送事件。
+   * 供 `/ask` 这类单条只读问答使用：core 据此收紧该次 `session/prompt`
+   * 的工具权限，结束后不持久化，也不推送事件。
    */
   mode?: PromptMode | null;
   /**
@@ -6310,7 +6307,7 @@ export interface SessionNewParams {
    */
   engine?: "standard" | "ptc" | "clm_experimental";
   /**
-   * 新会话初始 Fast Mode 开关（通常沿用上一个会话）。
+   * 新会话初始 Fast Mode 开关（通常继承上一会话）。
    */
   fast_mode?: boolean;
   /**
@@ -6371,12 +6368,12 @@ export interface SessionPlanApproveParams {
    */
   auto_execute?: boolean;
   /**
-   * `execute_new_session` 的目标会话引擎；缺省沿用源会话引擎。
+   * `execute_new_session` 的目标会话引擎；缺省继承源会话引擎。
    * 其他动作下忽略。
    */
   execution_engine?: SessionEngine | null;
   /**
-   * `execute_new_session` 的目标模型 selector（可为 Fusion 组合串）；缺省沿用源会话当前模型。
+   * `execute_new_session` 的目标模型 selector（可为 Fusion 组合串）；缺省继承源会话当前模型。
    * 其他动作下忽略：原地执行与压缩执行始终使用源会话当前模型。
    */
   execution_model?: string | null;
@@ -7103,9 +7100,9 @@ export interface Usage3 {
   total_tokens?: number | null;
 }
 /**
- * 一轮 goal 续跑的落库标记：写进该轮用户消息条目，回放时按它累计
- * [`GoalView::rounds_started`]。与 [`super::agent::AgentMessageMeta`] 同层，
- * 都是「这条用户消息不是人直接敲的」的来源标注。
+ * 一轮 goal 续跑的持久化标记：写进该轮用户消息条目，回放时按它累计
+ * `GoalView::rounds_started`。与 [`crate::methods::agent::AgentMessageMeta`] 同层，
+ * 标注该条用户消息由内核自动触发。
  */
 export interface GoalRoundMeta1 {
   /**
@@ -7297,7 +7294,7 @@ export interface SessionUpdateParams {
         prompt_id: string;
         type: "prompt_started";
         /**
-         * 本次提示落库的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
+         * 该次提示写入的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
          */
         user_entry_id?: string | null;
       }
@@ -7692,7 +7689,7 @@ export interface SessionUpdateParams {
       }
     | {
         /**
-         * 已写入会话的用户消息 entry ID；旧 core 缺省为 `None`。
+         * 已写入会话的用户消息 entry ID；缺失时为 `None`。
          */
         entry_id?: string | null;
         /**
@@ -7700,7 +7697,7 @@ export interface SessionUpdateParams {
          */
         id: number;
         /**
-         * 已写入会话的正文字本；图片消息可能为空。
+         * 已写入会话的正文文本；图片消息可能为空。
          */
         text: string;
         type: "steering_applied";
@@ -8162,7 +8159,7 @@ export interface ToolDef {
     [k: string]: unknown;
   };
   /**
-   * 是否启用工具 schema 严格模式（三协议均支持，未指定时不强制开启）。
+   * 是否启用工具 schema 严格模式（OpenAI Chat / Responses 与 Anthropic 支持；未指定时不强制开启）。
    */
   strict?: boolean | null;
 }

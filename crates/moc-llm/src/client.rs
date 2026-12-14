@@ -618,7 +618,6 @@ impl ClientBuilder {
         self
     }
 
-    /// 构造客户端。
     pub fn build(self) -> Result<Client, LlmError> {
         let http = self.build_http()?;
         Ok(Client {

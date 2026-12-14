@@ -227,7 +227,7 @@ pub enum SessionUpdate {
         model: String,
         /// 开始时间的 UNIX 毫秒时间戳。
         at_ms: u64,
-        /// 本次提示落库的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
+        /// 该次提示写入的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         user_entry_id: Option<String>,
     },
@@ -254,7 +254,7 @@ pub enum SessionUpdate {
         prompt_id: String,
         calls: Vec<ToolPreviewResolution>,
     },
-    /// 本次提示在等这些 MCP server 完成首次握手；空列表、随后的
+    /// 当前提示正在等待这些 MCP server 完成首次握手；空列表、随后的
     /// [`SessionUpdate::GenerationStarted`] 或提示结束表示等待已结束。
     McpConnecting {
         prompt_id: String,
@@ -510,15 +510,14 @@ pub enum SessionUpdate {
     },
     /// 一条补充消息已经由 core 写入当前会话。
     ///
-    /// 前端在收到它之前只能把消息放在待发送区；收到后应把对应项移入转写。
-    /// `id` 是 `session/steer` 返回的 core ID，`text` 仅用于事件先于 RPC
-    /// 响应到达时兜底展示。
+    /// 前端收到前将该消息保留在待发送区，收到后移入转写。
+    /// `id` 为 `session/steer` 返回的 core ID，`text` 用于事件先于 RPC 响应到达时直接展示。
     SteeringApplied {
         /// core 分配的 steering ID。
         id: u64,
-        /// 已写入会话的正文字本；图片消息可能为空。
+        /// 已写入会话的正文文本；图片消息可能为空。
         text: String,
-        /// 已写入会话的用户消息 entry ID；旧 core 缺省为 `None`。
+        /// 已写入会话的用户消息 entry ID；缺失时为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry_id: Option<String>,
     },
@@ -528,11 +527,10 @@ pub enum SessionUpdate {
         message: String,
         retryable: bool,
     },
-    /// `session/retry` 已经剪掉上一轮没跑完的尾巴：前端应把那条提示留下的块撤掉。
+    /// `session/retry` 已剪除前一次未完成的尾部输出，前端应撤回对应预览块。
     ///
-    /// 只会紧跟在进行中的重试之前到达，被剪掉的内容已从会话文件里删除，重新加载后
-    /// 同样看不到。`replayed_tools` 表示那批工具调用被留下了、正在原样重放——此时
-    /// assistant 消息仍在会话里，前端不能把它的正文当成失败内容撤掉。
+    /// 该事件紧跟在进行中的重试之前到达，被剪除内容已从会话日志中移除。
+    /// `replayed_tools` 为 `true` 时表示对应工具调用保留重放，其所属 assistant 消息仍有效。
     PromptRewound { replayed_tools: bool },
     /// 浏览器会话状态变化（启动、导航、控制权切换、人工介入暂停、关闭）。
     BrowserStateChanged {

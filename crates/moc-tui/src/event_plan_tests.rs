@@ -797,7 +797,7 @@ async fn plan_review_approval_loads_new_session() {
         h.app.session.as_ref().expect("执行会话").engine,
         SessionEngine::Standard
     );
-    // 2.0 `auto_execute: true` 由 Core 直接在新会话原子启动执行：等待该会话历史落盘执行回复。
+    // `auto_execute: true` 由 Core 直接在新会话原子启动执行，等待该会话历史写入执行回复。
     let loaded = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             h.updates();
@@ -1026,7 +1026,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
     execute_command(&mut h.app, &h.connection, "/confirm-plan".into());
     assert_eq!(
         h.app.notice.as_deref().expect("无会话提示"),
-        "当前没有活动的 session。"
+        "当前没有活动的会话。"
     );
     assert_eq!(
         h._upstream
@@ -1188,7 +1188,7 @@ async fn unattended_autonomy_auto_approves_submitted_plan() {
         !matches!(h.app.modal, Some(Modal::Plan { .. })),
         "unattended 不得弹审阅窗"
     );
-    // 2.0 起 Unattended 计划自动批准与执行由 Core 原子完成，前端不再补发 SessionPlanApprove。
+    // Unattended 计划由 Core 原子自动批准并执行，前端无需发送 SessionPlanApprove。
     let loaded = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             h.updates();

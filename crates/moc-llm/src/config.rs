@@ -344,7 +344,7 @@ pub struct LlmConfig {
     pub timeout_secs: Option<f64>,
     /// 连接建立（DNS/TCP/TLS）的时限，单位为秒；不包含等待模型响应头的时间。
     ///
-    /// 同一时限共享连接池；未设置时沿用 [`crate::ClientBuilder::connect_timeout`]。
+    /// 同一时限共享连接池；未设置时使用 [`crate::ClientBuilder::connect_timeout`]。
     /// 非流式响应生成与流式首包等待受 `timeout_secs` 约束；模型生成阶段没有本地硬时限。
     pub connect_timeout_secs: Option<f64>,
     /// 重试策略。
@@ -359,10 +359,10 @@ impl LlmConfig {
         next
     }
 
-    /// 本次请求实际写入请求体的推理强度原文（与三协议编码器同源）。
+    /// 本次请求实际写入请求体的推理强度原文（与四协议编码器同源）。
     ///
-    /// Chat 标准格式关闭思考时发送 none；显式厂商 toggle 自行表达关闭，不另发强度。
-    /// Anthropic 关闭思考时不发送强度；Responses 关闭时发送 none。
+    /// Chat 标准格式与 Responses 关闭思考时发送 `none`（显式厂商 toggle 自行表达关闭）；
+    /// Anthropic 与 Gemini 关闭思考时不发送强度。
     /// core 用本方法与上游回显比对，因此必须与编码器的结果一致。
     pub fn wire_effort(&self, reasoning: Option<&ReasoningConfig>) -> Option<String> {
         let reasoning = reasoning?;
@@ -448,7 +448,7 @@ impl LlmConfig {
         }
     }
 
-    /// 模型目录沿用推理端点的版本路径规则，不包含会话模型或 deployment。
+    /// 模型目录采用与推理端点相同的版本路径规则，不包含会话模型或 deployment。
     pub fn models_endpoint_url(&self) -> String {
         match &self.endpoint {
             EndpointStyle::Default => match self.protocol {

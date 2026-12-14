@@ -88,7 +88,7 @@ impl App {
         }
     }
 
-    /// 上下文压缩开始：插入进行中提示；换方法重试时沿用同一条计时。
+    /// 上下文压缩开始：插入进行中提示；换方法重试时复用同一条计时。
     pub fn start_compaction(&mut self) {
         if self.compaction_progress.is_some() {
             return;

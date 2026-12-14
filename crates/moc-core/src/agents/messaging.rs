@@ -145,7 +145,7 @@ pub(super) fn receipt(
 }
 
 /// 投递一条消息：运行中的目标进收件箱，空闲目标唤醒一个新回合。
-/// `from` 为 `None` 表示人类用户直发，作为普通用户消息落盘且不包装 `<agent-message>`。
+/// `from` 为 `None` 表示人类用户直发，作为普通用户消息写入且不包装 `<agent-message>`。
 pub(super) async fn deliver(
     inner: &Arc<CoreInner>,
     capabilities: &ClientCapabilitySnapshot,
@@ -304,7 +304,7 @@ pub(crate) async fn drain_inbox(
         }
         std::mem::take(&mut inbox.messages)
     };
-    // 回退孤儿在标记生效前塞进收件箱的滞留消息属于死时间线：落盘就是新历史，
+    // 回退孤儿在标记生效前塞进收件箱的滞留消息属于死时间线：写入即成为新历史，
     // 会污染回退后的 transcript 并作废前滚尾部，直接丢弃。
     let orphans = inner.sessions.orphan_marks(session).await;
     let pending: Vec<PendingAgentMessage> = pending
@@ -396,7 +396,7 @@ pub(crate) async fn drain_inbox(
 /// 提示自然收尾前调用：收件箱还有积压消息就返回 `false`（调用方继续跑一轮把
 /// 消息答掉）；为空则原子关闭投递窗口并返回 `true`，此后新消息只能走唤醒路径。
 ///
-/// 与「结束阶段再 drain 一次」不同：那时消息虽落盘但永远拿不到应答，这里保证
+/// 与「结束阶段再 drain 一次」不同：那时消息虽写入但永远拿不到应答，这里保证
 /// 不留下无人应答的投递。
 pub(crate) async fn close_inbox_if_empty(inner: &CoreInner, session: &str) -> bool {
     let runtime = inner.runtime(session).await;

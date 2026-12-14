@@ -1,4 +1,4 @@
-//! arXiv Atom API 的结构化抓取；本轮不转换 PDF 全文。
+//! arXiv Atom API 结构化抓取（仅返回元数据与摘要，不转换 PDF 全文）。
 
 use reqwest::Url;
 

@@ -469,7 +469,7 @@ export function ModelEditor({
               </section>
             )}
 
-            {/* 兜底：保留未来新增的其他 General 字段 */}
+            {/* 其他未归类的 General 字段 */}
             {!imageGen && extraGeneral.length > 0 && (
               <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
                 {extraGeneral.map((field) => (

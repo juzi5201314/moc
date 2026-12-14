@@ -101,86 +101,86 @@ ephemeral = { zh = "Ephemeral", en = "Ephemeral" }
 
 [core.config.fields.features_clm]
 label = { zh = "CLM Engine", en = "CLM Engine" }
-desc = { zh = "启用实验性 CLM session 引擎，由 model 自主维护工作 context。", en = "Enable the experimental CLM session engine, letting the model manage its working context." }
+desc = { zh = "启用实验性 CLM 会话引擎，由模型自主维护工作上下文。", en = "Enable the experimental CLM session engine, letting the model manage its working context." }
 
 [core.config.fields.features_ptc]
 label = { zh = "PTC Sandbox", en = "PTC Sandbox" }
-desc = { zh = "启用 PTC（Programmatic Tool Calling）模式：model 通过 execute sandbox 批量编排工具调用。", en = "Enable PTC (Programmatic Tool Calling): the model orchestrates tool calls via the execute sandbox." }
+desc = { zh = "启用 PTC（Programmatic Tool Calling），让模型通过 execute 沙盒批量编排工具调用。", en = "Enable PTC (Programmatic Tool Calling): the model orchestrates tool calls via the execute sandbox." }
 
 [core.config.fields.agents_max_depth]
 label = { zh = "Max Nesting Depth", en = "Max Nesting Depth" }
-desc = { zh = "允许 subagent 嵌套委托的最大层数；1 表示仅主 session 可派发 subagent。", en = "Maximum subagent delegation depth; 1 means only the main session may spawn subagents." }
+desc = { zh = "允许子代理嵌套委托的最大层数；1 表示仅主会话可派发子代理。", en = "Maximum subagent delegation depth; 1 means only the main session may spawn subagents." }
 
 [core.config.fields.agents_auto_resume_window_secs]
 label = { zh = "Auto-Resume Window (s)", en = "Auto-Resume Window (s)" }
-desc = { zh = "subagent 遭遇限流或瞬态故障后由内核自动探测恢复的最长窗口（秒，默认 900，0 表示禁用自动恢复）。", en = "Maximum window (seconds) for automatic subagent recovery after rate-limit or transient upstream failures (default 900; 0 disables)." }
+desc = { zh = "子代理遇限流或临时故障后自动恢复的最长秒数（默认 900，0 禁用）。", en = "Max window (s) to auto-resume subagents after transient failures (default 900; 0 disables)." }
 
 [core.config.fields.models_recent]
 label = { zh = "Recent Models", en = "Recent Models" }
-desc = { zh = "model 选择器顶部列出的最近使用条数；0 表示不记录也不显示。", en = "Number of recently used models pinned at the top of the model picker; 0 disables recording and display." }
+desc = { zh = "模型选择器顶部显示的最近使用条数；0 表示关闭。", en = "Number of recently used models pinned at the top of the model picker; 0 disables." }
 
 [core.config.fields.models_roles_default]
 label = { zh = "Default Model", en = "Default Model" }
-desc = { zh = "新 session 默认使用的 model。", en = "Default model for new sessions." }
+desc = { zh = "新会话默认使用的模型。", en = "Default model for new sessions." }
 
 [core.config.fields.models_roles_explore]
 label = { zh = "Explore", en = "Explore" }
-desc = { zh = "Explore subagent 使用的 model。", en = "Model used by the Explore subagent." }
+desc = { zh = "Explore 子代理使用的模型。", en = "Model used by the Explore subagent." }
 
 [core.config.fields.swarm_max_members]
 label = { zh = "Task Member Limit", en = "Task Member Limit" }
-desc = { zh = "按未移除的任务成员计数，监控和讲解各自独立计数。", en = "Counts non-removed task members. Monitor and narrator are counted separately." }
+desc = { zh = "任务成员人数上限（监控与讲解单独计数）。", en = "Max active task members (monitor and narrator are counted separately)." }
 
 [core.config.fields.swarm_models_explore]
 label = { zh = "Explore", en = "Explore" }
-desc = { zh = "探索成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Explore. Inherit follows the coordinator's actual main model." }
+desc = { zh = "探索成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Explore (inherit follows coordinator)." }
 
 [core.config.fields.swarm_models_execute]
 label = { zh = "Execute", en = "Execute" }
-desc = { zh = "执行成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Execute. Inherit follows the coordinator's actual main model." }
+desc = { zh = "执行成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Execute (inherit follows coordinator)." }
 
 [core.config.fields.swarm_models_review]
 label = { zh = "Review", en = "Review" }
-desc = { zh = "审查成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Review. Inherit follows the coordinator's actual main model." }
+desc = { zh = "审查成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Review (inherit follows coordinator)." }
 
 [core.config.fields.swarm_models_verify]
 label = { zh = "Verify", en = "Verify" }
-desc = { zh = "测试验证成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Verify. Inherit follows the coordinator's actual main model." }
+desc = { zh = "验证成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Verify (inherit follows coordinator)." }
 
 [core.config.fields.swarm_models_docs]
 label = { zh = "Docs", en = "Docs" }
-desc = { zh = "文档成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Docs. Inherit follows the coordinator's actual main model." }
+desc = { zh = "文档成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Docs (inherit follows coordinator)." }
 
 [core.config.fields.swarm_models_browser]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "浏览器成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Browser. Inherit follows the coordinator's actual main model." }
+desc = { zh = "浏览器成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Browser (inherit follows coordinator)." }
 
 [core.config.fields.swarm_models_monitor]
 label = { zh = "Monitor", en = "Monitor" }
-desc = { zh = "监控成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Monitor. Inherit follows the coordinator's actual main model." }
+desc = { zh = "监控成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Monitor (inherit follows coordinator)." }
 
 [core.config.fields.swarm_models_narrator]
 label = { zh = "Narrator", en = "Narrator" }
-desc = { zh = "讲解成员的模型和思考等级。inherit 跟随协调者的实际主模型。", en = "Model and effort for Narrator. Inherit follows the coordinator's actual main model." }
+desc = { zh = "讲解成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Narrator (inherit follows coordinator)." }
 [core.config.fields.models_roles_title]
 label = { zh = "Session Title", en = "Session Title" }
-desc = { zh = "自动生成 session 标题的 model。", en = "Model used for automatic session titles." }
+desc = { zh = "自动生成会话标题的模型。", en = "Model used for automatic session titles." }
 
 [core.config.fields.models_roles_browser]
 label = { zh = "Browser", en = "Browser" }
-desc = { zh = "Browser subagent 使用的 model。", en = "Model used by the Browser subagent." }
+desc = { zh = "Browser 子代理使用的模型。", en = "Model used by the Browser subagent." }
 
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
-desc = { zh = "负责规划、调查与评审的主导 model。", en = "Lead model for planning, investigation, and review." }
+desc = { zh = "负责规划、调查与评审的主导模型。", en = "Lead model for planning, investigation, and review." }
 
 [core.config.fields.models_fusion_sidekick]
 label = { zh = "Fusion Sidekick", en = "Fusion Sidekick" }
-desc = { zh = "负责具体实现与测试的执行 model。", en = "Execution model for implementation and testing." }
+desc = { zh = "负责实现与测试的执行模型。", en = "Execution model for implementation and testing." }
 
 [core.config.fields.context_files_enabled]
 label = { zh = "Enable AGENTS.md", en = "Enable AGENTS.md" }
-desc = { zh = "关闭后不再自动加载 AGENTS.md。", en = "When off, AGENTS.md is not loaded automatically." }
+desc = { zh = "自动加载全局与项目 AGENTS.md 指令文件。", en = "Automatically load global and project AGENTS.md instruction files." }
 
 [core.config.fields.context_files_user]
 label = { zh = "Global AGENTS.md", en = "Global AGENTS.md" }
@@ -188,7 +188,7 @@ desc = { zh = "加载用户全局目录（~/.moc/AGENTS.md 等）中的指令文
 
 [core.config.fields.context_files_project]
 label = { zh = "Project AGENTS.md", en = "Project AGENTS.md" }
-desc = { zh = "加载 workspace 中的 AGENTS.md 及其 @ 引用的文件。", en = "Load AGENTS.md files in the workspace, including their @-referenced files." }
+desc = { zh = "加载工作区内的 AGENTS.md 及其 @ 引用的文件。", en = "Load AGENTS.md files in the workspace, including their @-referenced files." }
 
 [core.config.fields.context_files_max_tokens]
 label = { zh = "AGENTS.md Max Tokens", en = "AGENTS.md Max Tokens" }
@@ -200,7 +200,7 @@ desc = { zh = "AGENTS.md 中 @ 文件引用的最大递归展开层数。", en =
 
 [core.config.fields.system_prompt_override]
 label = { zh = "System Prompt Override", en = "System Prompt Override" }
-desc = { zh = "完全替换默认的 System Prompt。", en = "Completely replace the default system prompt." }
+desc = { zh = "完全替换默认 System Prompt。", en = "Completely replace the default system prompt." }
 
 [core.config.fields.system_prompt_append]
 label = { zh = "System Prompt Append", en = "System Prompt Append" }
@@ -208,51 +208,51 @@ desc = { zh = "在默认 System Prompt 末尾追加自定义指令。", en = "Ap
 
 [core.config.fields.git_co_author]
 label = { zh = "Git Co-Author", en = "Git Co-Author" }
-desc = { zh = "开启后，创建 git commit 时自动追加 Co-authored-by: myowncode-agent[bot] 协作者信息。", en = "When enabled, append Co-authored-by: myowncode-agent[bot] when creating git commits." }
+desc = { zh = "创建 git commit 时自动追加 Co-authored-by: myowncode-agent[bot]。", en = "Append Co-authored-by: myowncode-agent[bot] when creating git commits." }
 
 [core.config.fields.skills_enabled]
 label = { zh = "Enable Skills", en = "Enable Skills" }
-desc = { zh = "关闭后不再加载任何 skill。", en = "When off, no skills are loaded." }
+desc = { zh = "自动发现并加载可用的 Skill。", en = "Discover and load available skills." }
 
 [core.config.fields.skills_moc_user]
 label = { zh = "Global moc Skills", en = "Global moc Skills" }
-desc = { zh = "加载 ~/.moc/skills 中的 skill。", en = "Load skills from ~/.moc/skills." }
+desc = { zh = "加载 ~/.moc/skills 中的 Skill。", en = "Load skills from ~/.moc/skills." }
 
 [core.config.fields.skills_moc_project]
 label = { zh = "Project moc Skills", en = "Project moc Skills" }
-desc = { zh = "加载 workspace 内 .moc/skills 中的 skill，同名优先。", en = "Load skills from .moc/skills in the workspace; same-named skills take precedence." }
+desc = { zh = "加载工作区内 .moc/skills 中的 Skill（同名优先）。", en = "Load skills from .moc/skills in the workspace; same-named skills take precedence." }
 
 [core.config.fields.skills_agents_user]
 label = { zh = "Global Shared Skills", en = "Global Shared Skills" }
-desc = { zh = "加载 ~/.agents/skills 中的共享 skill。", en = "Load shared skills from ~/.agents/skills." }
+desc = { zh = "加载 ~/.agents/skills 中的共享 Skill。", en = "Load shared skills from ~/.agents/skills." }
 
 [core.config.fields.skills_agents_project]
 label = { zh = "Project Shared Skills", en = "Project Shared Skills" }
-desc = { zh = "加载 workspace 内 .agents/skills 中的共享 skill。", en = "Load shared skills from .agents/skills in the workspace." }
+desc = { zh = "加载工作区内 .agents/skills 中的共享 Skill。", en = "Load shared skills from .agents/skills in the workspace." }
 
 [core.config.fields.skills_dirs]
 label = { zh = "Extra Skills Dirs", en = "Extra Skills Dirs" }
-desc = { zh = "额外扫描的目录路径，支持 ~。", en = "Extra directories to scan; ~ is supported." }
+desc = { zh = "额外扫描的 Skill 目录路径，支持 ~。", en = "Extra directories to scan; ~ is supported." }
 
 [core.config.fields.skills_disable]
 label = { zh = "Disabled Skills", en = "Disabled Skills" }
-desc = { zh = "要禁用的 skill 名称。", en = "Skill names to disable." }
+desc = { zh = "要禁用的 Skill 名称。", en = "Skill names to disable." }
 
 [core.config.fields.skills_catalog_budget_percent]
 label = { zh = "Catalog Budget (%)", en = "Catalog Budget (%)" }
-desc = { zh = "skills 目录最多占用 Context Window 的百分比；0 表示仅使用下限。", en = "Maximum percentage of the context window the skills catalog may use; 0 applies only the floor." }
+desc = { zh = "Skill 目录最多占用上下文窗口的百分比；0 表示仅用下限。", en = "Maximum percentage of the context window the skills catalog may use; 0 applies only the floor." }
 
 [core.config.fields.skills_catalog_budget_min_tokens]
 label = { zh = "Catalog Budget Floor (tokens)", en = "Catalog Budget Floor (tokens)" }
-desc = { zh = "按比例计算的预算低于此值时采用此 token 下限。", en = "Token floor used when the percentage-based budget computes lower." }
+desc = { zh = "按比例计算低于此值时采用的 token 下限。", en = "Token floor used when the percentage-based budget computes lower." }
 
 [core.config.fields.skills_description_max_chars]
 label = { zh = "Description Max Chars", en = "Description Max Chars" }
-desc = { zh = "每条 skill 描述在目录中最多显示的字符数。", en = "Maximum characters shown per skill description in the catalog." }
+desc = { zh = "每条 Skill 描述在目录中最多显示的字符数。", en = "Maximum characters shown per skill description in the catalog." }
 
 [core.config.fields.mcp_enabled]
 label = { zh = "Enable MCP", en = "Enable MCP" }
-desc = { zh = "关闭后不再连接任何 MCP 服务。", en = "When off, no MCP servers are connected." }
+desc = { zh = "连接已配置的 MCP 服务并加载其工具。", en = "Connect configured MCP servers and load their tools." }
 
 [core.config.fields.mcp_user_config]
 label = { zh = "Global MCP Config", en = "Global MCP Config" }
@@ -260,91 +260,91 @@ desc = { zh = "加载 ~/.moc/mcp.json 等用户级 MCP 配置。", en = "Load us
 
 [core.config.fields.mcp_project_config]
 label = { zh = "Project MCP Config", en = "Project MCP Config" }
-desc = { zh = "加载 workspace 内 .mcp.json、mcp.json 等项目级 MCP 配置；启用前请确认仓库可信。", en = "Load project-level MCP config (.mcp.json, mcp.json, etc.); enable only in trusted repositories." }
+desc = { zh = "加载工作区内 .mcp.json 等项目级 MCP 配置（仅在可信仓库开启）。", en = "Load project-level MCP config (.mcp.json, mcp.json, etc.); enable only in trusted repositories." }
 
 [core.config.fields.mcp_connect_timeout_secs]
 label = { zh = "Connect Timeout (s)", en = "Connect Timeout (s)" }
-desc = { zh = "启动 MCP 服务并拉取工具列表的最长等待时间（秒）。", en = "Maximum wait in seconds to start an MCP server and list its tools." }
+desc = { zh = "启动 MCP 服务并拉取工具列表的最长等待秒数。", en = "Maximum wait in seconds to start an MCP server and list its tools." }
 
 [core.config.fields.mcp_call_timeout_secs]
 label = { zh = "Call Timeout (s)", en = "Call Timeout (s)" }
-desc = { zh = "单次 MCP 工具调用的最长等待时间（秒）。", en = "Maximum wait in seconds for a single MCP tool call." }
+desc = { zh = "单次 MCP 工具调用的最长等待秒数。", en = "Maximum wait in seconds for a single MCP tool call." }
 
 [core.config.fields.mcp_max_concurrent_calls]
 label = { zh = "Per-Server Concurrency", en = "Per-Server Concurrency" }
-desc = { zh = "同一 MCP server 同时执行工具调用的上限；1 表示串行。", en = "Maximum simultaneous tool calls per MCP server; 1 means serial." }
+desc = { zh = "同一 MCP 服务同时执行工具调用的上限；1 表示串行。", en = "Maximum simultaneous tool calls per MCP server; 1 means serial." }
 
 [core.config.fields.plugins_enabled]
 label = { zh = "Enable Plugins", en = "Enable Plugins" }
-desc = { zh = "关闭后不再扫描与加载本地 plugin。", en = "When off, local plugins are neither scanned nor loaded." }
+desc = { zh = "自动扫描并加载本地插件。", en = "Scan and load local plugins." }
 
 [core.config.fields.plugins_user]
 label = { zh = "Global Plugin Dir", en = "Global Plugin Dir" }
-desc = { zh = "扫描 ~/.moc/plugins 中的本地 plugin。", en = "Scan local plugins in ~/.moc/plugins." }
+desc = { zh = "扫描 ~/.moc/plugins 中的本地插件。", en = "Scan local plugins in ~/.moc/plugins." }
 
 [core.config.fields.plugins_project]
 label = { zh = "Project Plugin Dir", en = "Project Plugin Dir" }
-desc = { zh = "扫描 .moc/plugins 中的项目 plugin（仅在可信仓库开启）。", en = "Scan project plugins in .moc/plugins (enable only in trusted repositories)." }
+desc = { zh = "扫描 .moc/plugins 中的项目插件（仅在可信仓库开启）。", en = "Scan project plugins in .moc/plugins (enable only in trusted repositories)." }
 
 [core.config.fields.plugins_dirs]
 label = { zh = "Extra Plugin Dirs", en = "Extra Plugin Dirs" }
-desc = { zh = "额外扫描的 plugin 目录，支持 ~。", en = "Extra plugin directories to scan; ~ is supported." }
+desc = { zh = "额外扫描的插件目录，支持 ~。", en = "Extra plugin directories to scan; ~ is supported." }
 
 [core.config.fields.plugins_disable]
 label = { zh = "Disabled Plugins", en = "Disabled Plugins" }
-desc = { zh = "要禁用的 plugin 名称。", en = "Plugin names to disable." }
+desc = { zh = "要禁用的插件名称。", en = "Plugin names to disable." }
 
 [core.config.fields.plugins_max_plugins]
 label = { zh = "Max Plugins", en = "Max Plugins" }
-desc = { zh = "允许同时加载的 plugin 数量上限。", en = "Maximum number of plugins loaded simultaneously." }
+desc = { zh = "允许同时加载的插件数量上限。", en = "Maximum number of plugins loaded simultaneously." }
 
 [core.config.fields.plugins_memory_limit_bytes]
 label = { zh = "Plugin Memory Limit (bytes)", en = "Plugin Memory Limit (bytes)" }
-desc = { zh = "QuickJS 宿主为单个 plugin 分配的最大堆内存（字节）。", en = "Maximum heap in bytes the QuickJS host allocates per plugin." }
+desc = { zh = "QuickJS 为单个插件分配的最大堆内存（字节）。", en = "Maximum heap in bytes the QuickJS host allocates per plugin." }
 
 [core.config.fields.plugins_load_timeout_ms]
 label = { zh = "Load Timeout (ms)", en = "Load Timeout (ms)" }
-desc = { zh = "初始化单个 plugin 模块的最长等待时间（毫秒）。", en = "Maximum wait in milliseconds to initialize a single plugin module." }
+desc = { zh = "初始化单个插件模块的最长等待毫秒数。", en = "Maximum wait in milliseconds to initialize a single plugin module." }
 
 [core.config.fields.plugins_call_timeout_ms]
 label = { zh = "Call Timeout (ms)", en = "Call Timeout (ms)" }
-desc = { zh = "plugin 钩子或工具单次调用的超时时间（毫秒）；超时后本进程内禁用该 plugin。", en = "Timeout in milliseconds for a single plugin hook or tool call; the plugin is disabled in this process on timeout." }
+desc = { zh = "插件单次调用超时毫秒数；超时后在当前进程内禁用该插件。", en = "Timeout in milliseconds for a single plugin hook or tool call; disables the plugin in this process on timeout." }
 
 [core.config.fields.plugins_max_prompt_chars]
 label = { zh = "Prompt Budget (chars)", en = "Prompt Budget (chars)" }
-desc = { zh = "所有 plugin 向 System Prompt 注入文本的总字符上限。", en = "Total character cap for text all plugins inject into the system prompt." }
+desc = { zh = "所有插件向 System Prompt 注入文本的总字符上限。", en = "Total character cap for text all plugins inject into the system prompt." }
 
 [core.config.fields.compaction_enabled]
 label = { zh = "Enable Compaction", en = "Enable Compaction" }
-desc = { zh = "关闭后手动与自动压缩一并禁用。", en = "When off, both manual and automatic compaction are disabled." }
+desc = { zh = "允许手动与自动压缩对话上下文。", en = "Allow manual and automatic context compaction." }
 
 [core.config.fields.sandbox_default_mode]
 label = { zh = "Default Mode", en = "Default Mode" }
-desc = { zh = "新 session 的初始隔离级别。", en = "Initial isolation level for new sessions." }
+desc = { zh = "新会话的初始隔离级别。", en = "Initial isolation level for new sessions." }
 
 [core.config.fields.sandbox_network]
 label = { zh = "Allow Network", en = "Allow Network" }
-desc = { zh = "允许 sandbox 内 bash 访问网络。", en = "Allow bash network access inside the sandbox." }
+desc = { zh = "允许沙盒内 bash 访问网络。", en = "Allow bash network access inside the sandbox." }
 
 [core.config.fields.sandbox_on_denied]
 label = { zh = "On Denied", en = "On Denied" }
-desc = { zh = "sandbox 拦截越界操作时的处理方式。", en = "Action taken when the sandbox blocks an operation." }
+desc = { zh = "沙盒拦截越界操作时的处理方式。", en = "Action taken when the sandbox blocks an operation." }
 
 [core.config.fields.sandbox_allow_unsandboxed]
 label = { zh = "Allow Unsandboxed Retry", en = "Allow Unsandboxed Retry" }
-desc = { zh = "失败后允许 model 申请在 sandbox 外重试一次。", en = "Allow the model to request one unsandboxed retry after a failure." }
+desc = { zh = "失败后允许模型申请在沙盒外重试一次。", en = "Allow the model to request one unsandboxed retry after a failure." }
 
 [core.config.fields.sandbox_overlay_home]
 label = { zh = "HOME Copy-on-Write", en = "HOME Copy-on-Write" }
-desc = { zh = "Linux 专属：将 $HOME 挂为写时复制层，缓存可写不污染主目录。", en = "Linux only: mount $HOME copy-on-write so caches stay writable without altering home." }
+desc = { zh = "Linux 专属：将 $HOME 挂为写时复制层，缓存可写不改原目录。", en = "Linux only: mount $HOME copy-on-write so caches stay writable without altering home." }
 
 [core.config.fields.sandbox_allowed_dirs]
 label = { zh = "Allowed Folders", en = "Allowed Folders" }
-desc = { zh = "视同工作目录默认允许的文件夹（免确认读写及删除其严格子项）；支持 ~ 与 re: 正则。", en = "Folders trusted like the workspace (read, write, and delete sub-items without asking); supports ~ and re: regex." }
+desc = { zh = "免确认读写和删除子项的文件夹，支持 ~ 与 re: 正则。", en = "Trusted folders allowing read, write, and child deletion; supports ~ and re: regex." }
 
 [core.config.fields.sandbox_allowed_commands]
 label = { zh = "Allowed Commands", en = "Allowed Commands" }
-desc = { zh = "默认免确认放行的单段命令前缀或 re: 正则（不绕过 Critical 毁灭命令与语法硬拒）。", en = "Single-command prefixes or re: regexes auto-approved without asking (never bypasses Critical commands or syntax rejects)." }
+desc = { zh = "免确认执行的单段命令前缀或 re: 正则（高危命令仍需确认）。", en = "Auto-approved single-command prefixes or re: regexes (critical commands still require confirmation)." }
 
 [core.config.fields.sandbox_extra_read_paths]
 label = { zh = "Extra Read Paths", en = "Extra Read Paths" }
@@ -372,19 +372,19 @@ desc = { zh = "单次 execute 脚本允许设置的最大超时秒数。", en = 
 
 [core.config.fields.tools_ptc_memory_limit_bytes]
 label = { zh = "Memory Limit (bytes)", en = "Memory Limit (bytes)" }
-desc = { zh = "QuickJS sandbox 实例的最大堆内存限制（字节）。", en = "Maximum heap in bytes for a QuickJS sandbox instance." }
+desc = { zh = "QuickJS 沙盒实例的最大堆内存（字节）。", en = "Maximum heap in bytes for a QuickJS sandbox instance." }
 
 [core.config.fields.tools_ptc_max_output_bytes]
 label = { zh = "Output Cap (bytes)", en = "Output Cap (bytes)" }
-desc = { zh = "单次 execute 的日志与返回值字节预算，同时限制脚本源码和挂起请求大小。", en = "Log and return-value byte budget per execute run; also caps script source and pending-request size." }
+desc = { zh = "单次 execute 脚本的日志、返回值与请求字节上限。", en = "Byte cap per execute run for logs, return value, script source, and pending calls." }
 
 [core.config.fields.tools_ptc_max_result_bytes]
 label = { zh = "Sub-Call Result Cap (bytes)", en = "Sub-Call Result Cap (bytes)" }
-desc = { zh = "单个宿主工具调用交给 execute 脚本读取的结果上限，超出时返回归档引用。", en = "Maximum result bytes a single host call passes to the execute script; larger results return an archive reference." }
+desc = { zh = "单次宿主调用返回给脚本的最大字节数，超出转归档引用。", en = "Maximum result bytes passed to the execute script; larger results return an archive reference." }
 
 [core.config.fields.tools_ptc_max_pending_calls]
 label = { zh = "Pending Call Cap", en = "Pending Call Cap" }
-desc = { zh = "单个脚本同时处于等待状态的宿主工具调用数上限。", en = "Maximum host tool calls simultaneously pending in one script." }
+desc = { zh = "单个脚本同时等待中的宿主工具调用上限。", en = "Maximum host tool calls simultaneously pending in one script." }
 
 [core.config.fields.tools_ptc_max_total_calls]
 label = { zh = "Total Call Cap", en = "Total Call Cap" }
@@ -392,15 +392,15 @@ desc = { zh = "单个 execute 脚本允许发起的宿主工具调用总次数�
 
 [core.config.fields.tools_ptc_max_concurrent_runs]
 label = { zh = "Concurrent Run Cap", en = "Concurrent Run Cap" }
-desc = { zh = "同一服务进程同时运行的 execute 脚本数量上限。", en = "Maximum execute scripts running concurrently in one process." }
+desc = { zh = "同一进程同时运行的 execute 脚本数上限。", en = "Maximum execute scripts running concurrently in one process." }
 
 [core.config.fields.tools_ptc_host_idle_timeout_secs]
 label = { zh = "Worker Idle Timeout (s)", en = "Worker Idle Timeout (s)" }
-desc = { zh = "无活跃脚本后自动回收 worker 进程的等待时间（秒）。", en = "Idle wait in seconds before reclaiming the script worker process." }
+desc = { zh = "无活跃脚本后自动回收 worker 进程的等待秒数。", en = "Idle wait in seconds before reclaiming the script worker process." }
 
 [core.config.fields.tools_ptc_max_state_bytes]
 label = { zh = "Persisted State Cap (bytes)", en = "Persisted State Cap (bytes)" }
-desc = { zh = "PTC session 跨脚本持久化状态的最大字节数。", en = "Maximum bytes of cross-script persisted state per PTC session." }
+desc = { zh = "PTC 会话跨脚本持久化状态的最大字节数。", en = "Maximum bytes of cross-script persisted state per PTC session." }
 
 [core.config.fields.tools_bash_shell]
 label = { zh = "Shell", en = "Shell" }
@@ -408,23 +408,23 @@ desc = { zh = "bash 工具与 `!command` 使用的 shell。", en = "Shell used b
 
 [core.config.fields.tools_browser_enabled]
 label = { zh = "Enable Browser", en = "Enable Browser" }
-desc = { zh = "启用内置 browser subagent 与浏览器自动化工具。", en = "Enable the built-in browser subagent and browser automation tools." }
+desc = { zh = "启用内置 Browser 子代理与浏览器自动化工具。", en = "Enable the built-in browser subagent and browser automation tools." }
 
 [core.config.fields.tools_browser_executable]
 label = { zh = "Browser Executable", en = "Browser Executable" }
-desc = { zh = "Chromium 系浏览器可执行文件路径；auto 自动探测系统已安装浏览器，也可指定自定义路径。", en = "Chromium-based browser executable path; auto detects an installed browser, or specify a custom path." }
+desc = { zh = "Chromium 浏览器路径；auto 自动探测，也可手动指定。", en = "Chromium browser executable path; auto detects an installed browser, or specify a path." }
 
 [core.config.fields.tools_browser_cdp_url]
 label = { zh = "External CDP URL", en = "External CDP URL" }
-desc = { zh = "可选：连接已有调试浏览器（http://127.0.0.1:9222 或 ws://...），留空则由 moc 自动托管启动。", en = "Optional: attach to an existing debugging browser (http://127.0.0.1:9222 or ws://...); leave blank for managed launch." }
+desc = { zh = "可选：连接已有调试浏览器（http://127.0.0.1:9222 或 ws://...），留空自动启动。", en = "Optional: attach to an existing debugging browser (http://127.0.0.1:9222 or ws://...); leave blank for managed launch." }
 
 [core.config.fields.tools_browser_headless]
 label = { zh = "Headless Mode", en = "Headless Mode" }
-desc = { zh = "无头模式运行浏览器；WebUI 仍通过 CDP Screencast 实时推流画面并支持鼠标/键盘接管。", en = "Run the browser headlessly; WebUI still streams live frames via CDP Screencast with mouse/keyboard takeover." }
+desc = { zh = "无头模式运行浏览器；WebUI 仍支持实时画面与键鼠接管。", en = "Run the browser headlessly; WebUI still streams live frames with mouse and keyboard takeover." }
 
 [core.config.fields.tools_browser_profile_mode]
 label = { zh = "Profile Mode", en = "Profile Mode" }
-desc = { zh = "persistent 跨 session 保留登录态（$MOC_HOME/browser-profile）；ephemeral 每次使用独立无痕上下文。", en = "persistent retains login state across sessions ($MOC_HOME/browser-profile); ephemeral creates an isolated incognito context per session." }
+desc = { zh = "persistent 跨会话保留登录态；ephemeral 每次使用独立无痕上下文。", en = "persistent keeps login state across sessions; ephemeral uses an isolated incognito context." }
 
 [core.config.fields.tools_browser_viewport_width]
 label = { zh = "Viewport Width", en = "Viewport Width" }
@@ -436,7 +436,7 @@ desc = { zh = "默认浏览器视口高度（像素，240–2160）。", en = "D
 
 [core.config.fields.tools_browser_idle_timeout_secs]
 label = { zh = "Idle Timeout (s)", en = "Idle Timeout (s)" }
-desc = { zh = "无活动后自动关闭受管浏览器的空闲超时（秒，10–86400）。", en = "Idle timeout in seconds before automatically shutting down the managed browser (10–86400)." }
+desc = { zh = "无活动后自动关闭受管浏览器的空闲超时（秒，10–86400）。", en = "Idle timeout in seconds before closing the managed browser (10–86400)." }
 
 [core.config.fields.tools_browser_deny_domains]
 label = { zh = "Denied Domains", en = "Denied Domains" }
@@ -444,7 +444,7 @@ desc = { zh = "禁止浏览器访问的域名列表，支持精确匹配与 *.do
 
 [core.config.fields.tools_bash_limits_enabled]
 label = { zh = "Limit Bash Resources", en = "Limit Bash Resources" }
-desc = { zh = "为 model 发起的每条 bash 命令单独限制 CPU 与内存；手动 !command 不受影响。", en = "Limit CPU and memory per model-issued bash command; manual !commands are unaffected." }
+desc = { zh = "为模型发起的每条 bash 命令限制 CPU 与内存（手动 !command 不受影响）。", en = "Limit CPU and memory per model-issued bash command; manual !commands are unaffected." }
 
 [core.config.fields.tools_bash_limits_cpu_cores]
 label = { zh = "CPU Core Cap", en = "CPU Core Cap" }
@@ -497,11 +497,11 @@ desc = { zh = "一次提示内所有文本读取的累计字节上限。", en = 
 
 [core.config.fields.tools_todo_enabled]
 label = { zh = "Enable Todo", en = "Enable Todo" }
-desc = { zh = "允许 model 维护任务清单并追踪进度。", en = "Allow the model to maintain a task list and track progress." }
+desc = { zh = "允许模型维护任务清单并追踪进度。", en = "Allow the model to maintain a task list and track progress." }
 
 [core.config.fields.tools_todo_reminders]
 label = { zh = "Idle Reminders", en = "Idle Reminders" }
-desc = { zh = "连续多轮未更新 Todo 时自动提醒 model。", en = "Automatically remind the model after several turns without a Todo update." }
+desc = { zh = "连续多轮未更新 Todo 时自动提醒模型。", en = "Automatically remind the model after several turns without a Todo update." }
 
 [core.config.fields.tools_todo_reminders_after]
 label = { zh = "Reminder After N Calls", en = "Reminder After N Calls" }
@@ -513,7 +513,7 @@ desc = { zh = "同一轮任务内最多触发提醒的次数。", en = "Maximum 
 
 [core.config.fields.session_title_language]
 label = { zh = "Title Language", en = "Title Language" }
-desc = { zh = "自动生成 session 标题的语言。", en = "Language for auto-generated session titles." }
+desc = { zh = "自动生成会话标题的语言。", en = "Language for auto-generated session titles." }
 
 [core.config.fields.session_retention_enabled]
 label = { zh = "Auto-Clean Stale Data", en = "Auto-Clean Stale Data" }
@@ -521,7 +521,7 @@ desc = { zh = "定期清理超过保留天数的临时产物与日志。", en = 
 
 [core.config.fields.compaction_threshold_mode]
 label = { zh = "Trigger Mode", en = "Trigger Mode" }
-desc = { zh = "按 context 占用百分比，或按固定 token 阈值触发压缩。", en = "Trigger compaction by context-usage percentage or a fixed token threshold." }
+desc = { zh = "按上下文占用百分比或固定 token 阈值触发压缩。", en = "Trigger compaction by context-usage percentage or a fixed token threshold." }
 
 [core.config.fields.compaction_threshold_value]
 label = { zh = "Trigger Threshold", en = "Trigger Threshold" }
@@ -529,7 +529,7 @@ desc = { zh = "百分比模式填 1–100，固定模式填 token 数。", en = 
 
 [core.config.fields.web_fetch_enabled]
 label = { zh = "Enable", en = "Enable" }
-desc = { zh = "关闭后 web_fetch 工具不再向 model 开放。", en = "When off, the web_fetch tool is not offered to the model." }
+desc = { zh = "向模型开放 web_fetch 网页抓取工具。", en = "Expose the web_fetch tool to the model." }
 
 [core.config.fields.web_fetch_timeout_secs]
 label = { zh = "Request Timeout (s)", en = "Request Timeout (s)" }
@@ -541,27 +541,27 @@ desc = { zh = "单页原始响应的最大读取字节数，超出截断。", en
 
 [core.config.fields.web_fetch_max_chars]
 label = { zh = "Preview Char Cap", en = "Preview Char Cap" }
-desc = { zh = "仅限制网页预览字符数，不裁切已保存正文；多页共享 16 KiB 展示预算。", en = "Caps only the page preview, not the saved body; multiple pages share a 16 KiB display budget." }
+desc = { zh = "网页预览字符上限；多页共享 16 KiB 展示预算。", en = "Character cap for page previews; multiple pages share a 16 KiB display budget." }
 
 [core.config.overrides.mcp_server_connect_timeout_secs]
 label = { zh = "Connect Timeout (s)", en = "Connect Timeout (s)" }
-desc = { zh = "该服务单次握手连接的最长等待时间（秒）；留空沿用全局设置。", en = "Maximum wait in seconds for a single handshake to this server; empty inherits the global setting." }
+desc = { zh = "该服务握手连接超时（秒）；留空继承全局设置。", en = "Handshake timeout in seconds for this server; empty inherits the global setting." }
 
 [core.config.overrides.mcp_server_timeout_secs]
 label = { zh = "Call Timeout (s)", en = "Call Timeout (s)" }
-desc = { zh = "该服务单次工具调用的最长等待时间（秒）；留空沿用全局设置。", en = "Maximum wait in seconds for a single tool call to this server; empty inherits the global setting." }
+desc = { zh = "该服务单次工具调用超时（秒）；留空继承全局设置。", en = "Per-call timeout in seconds for this server; empty inherits the global setting." }
 
 [core.config.overrides.mcp_server_max_concurrent_calls]
 label = { zh = "Per-Server Concurrency", en = "Per-Server Concurrency" }
-desc = { zh = "该 MCP server 同时执行工具调用的上限；留空沿用全局设置。", en = "Maximum simultaneous tool calls on this MCP server; empty inherits the global setting." }
+desc = { zh = "该 MCP 服务同时执行工具调用的上限；留空继承全局设置。", en = "Maximum simultaneous tool calls on this MCP server; empty inherits the global setting." }
 
 [core.config.keys.enabled]
 label = { zh = "Enable", en = "Enable" }
-desc = { zh = "关闭后不再启用该功能。", en = "When off, this feature is disabled." }
+desc = { zh = "启用此项。", en = "Enable this item." }
 
 [core.config.keys.api]
 label = { zh = "API", en = "API" }
-desc = { zh = "选择 provider 支持的 API 协议格式。", en = "Select the API protocol format supported by the provider." }
+desc = { zh = "选择供应商支持的 API 协议格式。", en = "Select the API protocol format supported by the provider." }
 
 [core.config.keys.base_url]
 label = { zh = "Base URL", en = "Base URL" }
@@ -577,7 +577,7 @@ desc = { zh = "JSON 格式的自定义 HTTP 请求头。", en = "Custom HTTP hea
 
 [core.config.keys.extra_body]
 label = { zh = "extra_body", en = "extra_body" }
-desc = { zh = "附加到请求体的原始 JSON 参数，model 配置会覆盖 provider 默认值。", en = "Raw JSON fields merged into request body; model values override provider defaults." }
+desc = { zh = "附加到请求体的原始 JSON 参数，模型配置覆盖供应商默认值。", en = "Raw JSON fields merged into request body; model values override provider defaults." }
 
 [core.config.keys.timeout_secs]
 label = { zh = "Request Timeout (s)", en = "Request Timeout (s)" }
@@ -681,15 +681,15 @@ desc = { zh = "前台命令超过该秒数后自动转入后台；tools.job.enab
 
 [core.config.keys.monitored_timeout_secs]
 label = { zh = "Default Hard Timeout (s)", en = "Default Hard Timeout (s)" }
-desc = { zh = "普通命令默认运行 600 秒（10 分钟）后终止。转后台或调用 job wait 不会重置计时。常驻服务不受此限制。", en = "Monitored commands are terminated after 600 seconds (10 minutes) by default. Moving to the background or calling job wait does not restart the timer. Persistent services are exempt." }
+desc = { zh = "普通命令最长运行秒数（默认 600 秒），超时自动终止；常驻服务除外。", en = "Default hard timeout in seconds for monitored commands (default 600s; persistent services exempt)." }
 
 [core.config.keys.stall_after_secs]
 label = { zh = "Stall Reminder (s)", en = "Stall Reminder (s)" }
-desc = { zh = "连续无输出或重复输出达到该秒数时，job wait 提前返回一次并报告原因。恢复后可再次提醒，提醒不会终止命令。", en = "After this many seconds of silence or repetitive output, job wait returns early once with a warning. Recovery resets the warning. The command keeps running." }
+desc = { zh = "连续无输出或重复输出达该秒数时，job wait 提前返回提醒。", en = "Seconds of silent or repetitive output before job wait returns early with a stall notice." }
 
 [core.config.keys.max_timeout_secs]
 label = { zh = "Max Timeout (s)", en = "Max Timeout (s)" }
-desc = { zh = "普通命令可显式指定的硬超时上限，默认 3600 秒。不得低于默认硬超时。", en = "Upper limit for an explicit monitored command timeout, in seconds (default 3600). Must be at least the default hard timeout." }
+desc = { zh = "普通命令可显式指定的最长超时秒数（默认 3600，不低于默认硬超时）。", en = "Max explicit timeout in seconds for monitored commands (default 3600, >= hard timeout)." }
 
 [core.config.keys.max_output_bytes]
 label = { zh = "Max Output Bytes", en = "Max Output Bytes" }
@@ -713,7 +713,7 @@ desc = { zh = "单次 edit 工具调用允许包含的修改处数上限。", en
 
 [core.config.keys.noop_loop_threshold]
 label = { zh = "No-Op Edit Threshold", en = "No-Op Edit Threshold" }
-desc = { zh = "同一处编辑连续无变更达到此次数时提醒 model 重新读取文件。", en = "Remind the model to re-read the file after this many consecutive no-change edits to the same spot." }
+desc = { zh = "同一处编辑连续无变更达到此次数时提醒模型重读文件。", en = "Remind the model to re-read the file after this many consecutive no-change edits to the same spot." }
 
 [core.config.keys.hash_echo_min_hits]
 label = { zh = "Line-Prefix Write Guard", en = "Line-Prefix Write Guard" }
@@ -765,7 +765,7 @@ desc = { zh = "find 未指定 limit 时的默认最大结果条数。", en = "De
 
 [core.config.keys.max_running]
 label = { zh = "Max Running Jobs", en = "Max Running Jobs" }
-desc = { zh = "每个 session 同时运行的后台任务数上限。", en = "Maximum concurrent background jobs per session." }
+desc = { zh = "每个会话同时运行的后台任务数上限。", en = "Maximum concurrent background jobs per session." }
 
 [core.config.keys.max_wait_secs]
 label = { zh = "Wait Timeout (s)", en = "Wait Timeout (s)" }
@@ -793,7 +793,7 @@ desc = { zh = "长工具链执行期间也检查并触发压缩。", en = "Also 
 
 [core.config.keys.auto]
 label = { zh = "Auto Compaction", en = "Auto Compaction" }
-desc = { zh = "context 接近上限时自动触发压缩；关闭后仅手动触发。", en = "Automatically trigger compaction near the context limit; when off, compaction is manual only." }
+desc = { zh = "上下文接近上限时自动触发压缩；关闭后仅手动触发。", en = "Automatically trigger compaction near the context limit; when off, compaction is manual only." }
 
 [core.config.keys.auto_continue]
 label = { zh = "Auto Continue", en = "Auto Continue" }
@@ -825,7 +825,7 @@ desc = { zh = "回复因输出上限截断后自动续写的最大次数。", en
 
 [core.config.keys.loop_detection]
 label = { zh = "Loop Detection", en = "Loop Detection" }
-desc = { zh = "检测 thinking、正文与工具参数中出现的重复死循环。", en = "Detect repetition loops in thinking, body text, and tool arguments." }
+desc = { zh = "检测思考、正文与工具参数中出现的重复死循环。", en = "Detect repetition loops in thinking, body text, and tool arguments." }
 
 [core.config.keys.connect_deadline_secs]
 label = { zh = "Connect Deadline (s)", en = "Connect Deadline (s)" }
@@ -845,11 +845,11 @@ desc = { zh = "远程 MCP 服务的 HTTP 地址。", en = "HTTP endpoint of a re
 
 [core.config.keys.compress]
 label = { zh = "Compress Logs", en = "Compress Logs" }
-desc = { zh = "新 session 以 zstd 格式保存（.jsonl.zst）；读取自动兼容未压缩历史。", en = "Store new sessions compressed with zstd (.jsonl.zst); uncompressed history still reads seamlessly." }
+desc = { zh = "新会话以 zstd 格式保存（.jsonl.zst），自动兼容未压缩历史。", en = "Compress new sessions with zstd (.jsonl.zst); uncompressed history stays readable." }
 
 [core.config.keys.dir]
 label = { zh = "Session Dir", en = "Session Dir" }
-desc = { zh = "session 历史与运行记录的存储目录（重启生效）。", en = "Directory where session history and run records are stored (applies after restart)." }
+desc = { zh = "会话历史与运行记录的存储目录（重启生效）。", en = "Directory where session history and run records are stored (applies after restart)." }
 
 [core.config.keys.artifacts_days]
 label = { zh = "Artifact Retention (days)", en = "Artifact Retention (days)" }
@@ -889,23 +889,23 @@ desc = { zh = "逐行填写禁用的工具名，支持 * 通配。", en = "One t
 
 [core.config.keys.supports_stop]
 label = { zh = "supports_stop", en = "supports_stop" }
-desc = { zh = "关闭后不发送 `stop` / `stop_sequences`，包括 extra_body 中的设置。", en = "When off, neither `stop`/`stop_sequences` nor matching fields in extra_body are sent." }
+desc = { zh = "开启后发送 stop / stop_sequences 字段。", en = "Send stop and stop_sequences fields when enabled." }
 
 [core.config.keys.supports_prompt_cache_key]
 label = { zh = "supports_prompt_cache_key", en = "supports_prompt_cache_key" }
-desc = { zh = "关闭后不发送 `prompt_cache_key`、`prompt_cache_options` 与 `prompt_cache_retention`。", en = "When off, `prompt_cache_key`, `prompt_cache_options`, and `prompt_cache_retention` are not sent." }
+desc = { zh = "开启后发送 prompt_cache_key、options 与 retention 字段。", en = "Send prompt_cache_key, prompt_cache_options, and prompt_cache_retention." }
 
 [core.config.keys.max_output_tokens_field]
 label = { zh = "max_output_tokens_field", en = "max_output_tokens_field" }
-desc = { zh = "Chat 使用 `max_tokens` 或 `max_completion_tokens`；不影响 Responses 与 Anthropic。", en = "Field name used by Chat (`max_tokens` or `max_completion_tokens`); Responses and Anthropic are unaffected." }
+desc = { zh = "Chat 输出上限字段名（max_tokens 或 max_completion_tokens）。", en = "Output-limit field for Chat (max_tokens or max_completion_tokens)." }
 
 [core.config.keys.reasoning_field]
 label = { zh = "reasoning_field", en = "reasoning_field" }
-desc = { zh = "回传 thinking 内容时使用的 JSON 字段名。", en = "JSON field name used when echoing thinking content." }
+desc = { zh = "回传思考内容时使用的 JSON 字段名。", en = "JSON field name used when echoing thinking content." }
 
 [core.config.keys.reasoning_field_aliases]
 label = { zh = "reasoning_field_aliases", en = "reasoning_field_aliases" }
-desc = { zh = "解析响应 thinking 内容时识别的字段别名。", en = "Field aliases recognized when parsing thinking content from responses." }
+desc = { zh = "解析响应思考内容时识别的字段别名。", en = "Field aliases recognized when parsing thinking content from responses." }
 
 [core.config.keys.tool_choice_dialect]
 label = { zh = "tool_choice_dialect", en = "tool_choice_dialect" }
@@ -921,7 +921,7 @@ desc = { zh = "标识上游 API 是否支持 parallel_tool_calls。", en = "Whet
 
 [core.config.keys.developer_role]
 label = { zh = "developer_role", en = "developer_role" }
-desc = { zh = "关闭后将 developer 消息降级为 system 角色发送。", en = "When off, developer messages are downgraded to the system role." }
+desc = { zh = "关闭后将 developer 消息改用 system 角色发送。", en = "When off, developer messages are downgraded to the system role." }
 
 [core.config.keys.response_format_dialect]
 label = { zh = "response_format_dialect", en = "response_format_dialect" }
@@ -929,19 +929,19 @@ desc = { zh = "结构化输出 response_format 的协议兼容模式。", en = "
 
 [core.config.keys.persistent_protocol]
 label = { zh = "persistent_protocol", en = "persistent_protocol" }
-desc = { zh = "仅在选择 persistent 后生效。Codex 由 moc 管理时钟和截止时间；Native 使用 Responses 托管时钟，要求上游确认。", en = "Only used for persistent. Codex manages the clock and deadline locally. Native requires a hosted Responses clock and upstream confirmation." }
+desc = { zh = "持续推理时钟模式：Codex 本地管理，Native 使用上游托管时钟。", en = "Persistent reasoning clock: Codex runs locally; Native uses the upstream hosted clock." }
 
 [core.config.keys.echo_reasoning]
 label = { zh = "echo_reasoning", en = "echo_reasoning" }
-desc = { zh = "多轮工具调用时是否按协议回传历史 thinking 内容。", en = "Whether historical thinking content is echoed back during multi-turn tool calls." }
+desc = { zh = "多轮工具调用时是否按协议回传历史思考内容。", en = "Whether historical thinking content is echoed back during multi-turn tool calls." }
 
 [core.config.keys.requires_reasoning_content_for_tool_calls]
 label = { zh = "requires_reasoning_content_for_tool_calls", en = "requires_reasoning_content_for_tool_calls" }
-desc = { zh = "发送含工具调用的历史消息时强制保留 thinking 内容字段。", en = "Always include the reasoning field on historical messages containing tool calls." }
+desc = { zh = "发送含工具调用的历史消息时强制保留思考字段。", en = "Always include the reasoning field on historical messages containing tool calls." }
 
 [core.config.keys.requires_reasoning_content_for_all_assistant_turns]
 label = { zh = "requires_reasoning_content_for_all_assistant_turns", en = "requires_reasoning_content_for_all_assistant_turns" }
-desc = { zh = "所有历史 assistant 消息均强制携带 thinking 内容字段。", en = "Always include the reasoning field on every historical assistant message." }
+desc = { zh = "所有历史 assistant 消息均强制携带思考字段。", en = "Always include the reasoning field on every historical assistant message." }
 
 [core.config.keys.requires_assistant_content_for_tool_calls]
 label = { zh = "requires_assistant_content_for_tool_calls", en = "requires_assistant_content_for_tool_calls" }
@@ -949,27 +949,27 @@ desc = { zh = "包含工具调用的历史消息强制携带非空 content 字�
 
 [core.config.keys.toggle_field]
 label = { zh = "toggle_field", en = "toggle_field" }
-desc = { zh = "请求体中控制 thinking 开关的字段名；留空不发送。", en = "Request-body field toggling thinking; empty means omitted." }
+desc = { zh = "请求体中控制思考开关的字段名；留空不发送。", en = "Request-body field toggling thinking; empty means omitted." }
 
 [core.config.keys.enabled_value]
 label = { zh = "enabled_value", en = "enabled_value" }
-desc = { zh = "请求体中表示开启 thinking 的字段值。", en = "Field value enabling thinking in the request body." }
+desc = { zh = "请求体中表示开启思考的字段值。", en = "Field value enabling thinking in the request body." }
 
 [core.config.keys.disabled_value]
 label = { zh = "disabled_value", en = "disabled_value" }
-desc = { zh = "请求体中表示关闭 thinking 的字段值。", en = "Field value disabling thinking in the request body." }
+desc = { zh = "请求体中表示关闭思考的字段值。", en = "Field value disabling thinking in the request body." }
 
 [core.config.keys.effort_field]
 label = { zh = "effort_field", en = "effort_field" }
-desc = { zh = "请求体中控制 thinking effort 的字段名；留空不发送。", en = "Request-body field controlling thinking effort; empty means omitted." }
+desc = { zh = "请求体中控制思考等级的字段名；留空不发送。", en = "Request-body field controlling thinking effort; empty means omitted." }
 
 [core.config.keys.effort_map]
 label = { zh = "effort_map", en = "effort_map" }
-desc = { zh = "将 thinking 等级映射为上游 API 接受的值；未配置项原样发送。", en = "Map thinking levels to upstream-accepted values; unmapped levels are sent as-is." }
+desc = { zh = "将思考等级映射为上游 API 接受的值；未配置项原样发送。", en = "Map thinking levels to upstream-accepted values; unmapped levels are sent as-is." }
 
 [core.config.keys.toggle_extra]
 label = { zh = "toggle_extra", en = "toggle_extra" }
-desc = { zh = "JSON 对象：合并到 thinking 开关对象中的附加字段。", en = "JSON object merged into the thinking-toggle object." }
+desc = { zh = "JSON 对象：合并到思考开关对象中的附加字段。", en = "JSON object merged into the thinking-toggle object." }
 
 [core.config.keys.language]
 label = { zh = "Language", en = "Language" }
@@ -979,54 +979,54 @@ desc = { zh = "界面显示语言，Auto 跟随系统或浏览器。", en = "Int
 
 [core.params]
 invalid_value = { zh = "%{label}.%{name} 的值或类型无效：%{desc}", en = "%{label}.%{name} has an invalid value or type: %{desc}" }
-invalid_effort = { zh = "%{label}.%{effort} 须为小写 thinking 等级名", en = "%{label}.%{effort} requires a lowercase thinking-level name" }
+invalid_effort = { zh = "%{label}.%{effort} 须为小写思考等级名", en = "%{label}.%{effort} requires a lowercase thinking-level name" }
 invalid_stop = { zh = "%{label}.%{name} 须为字符串数组；stop 也接受单个字符串，最多 4 项", en = "%{label}.%{name} requires a string array; stop also accepts a single string, up to 4 items" }
-gemini_thinking_conflict = { zh = "%{label} 不能同时设置 generationConfig.thinkingConfig.thinkingLevel 与 thinkingBudget（二者在 Gemini API 中互斥）", en = "%{label} cannot set both generationConfig.thinkingConfig.thinkingLevel and thinkingBudget (mutually exclusive in Gemini API)" }
+gemini_thinking_conflict = { zh = "%{label} 不能同时设置 thinkingLevel 与 thinkingBudget", en = "%{label} cannot set both thinkingLevel and thinkingBudget (mutually exclusive in Gemini API)" }
 
 [core.params.temperature]
-desc = { zh = "采样温度：越低越确定，越高越随机；仅支持此参数的 model 可用，通常与 top_p 二选一。", en = "Sampling temperature: lower is more deterministic, higher more random; only for models supporting it, usually chosen instead of top_p." }
+desc = { zh = "采样温度：越低越确定，越高越随机；通常与 top_p 二选一。", en = "Sampling temperature: lower is more deterministic, higher more random; usually chosen instead of top_p." }
 
 [core.params.top_p]
 desc = { zh = "核采样比例：仅从累计概率达到此值的候选中采样；通常与 temperature 二选一。", en = "Nucleus sampling: sample only from candidates up to this cumulative probability; usually chosen instead of temperature." }
 
 [core.params.store]
-desc = { zh = "控制上游是否保存请求与响应（可能涉及数据留存）；Chat 默认 false，Responses 默认 true。", en = "Whether the upstream stores requests and responses (may involve data retention); defaults to false on Chat and true on Responses." }
+desc = { zh = "控制上游是否保存请求与响应；Chat 默认 false，Responses 默认 true。", en = "Whether the upstream stores requests and responses; defaults to false on Chat and true on Responses." }
 
 [core.params.metadata]
-desc = { zh = "附加键值元数据；最多 16 项，键不超过 64 字符，值不超过 512 字符，勿填敏感信息。", en = "Extra key-value metadata; up to 16 entries, keys <= 64 chars, values <= 512 chars. Do not include sensitive data." }
+desc = { zh = "附加键值元数据（最多 16 项，键 ≤ 64、值 ≤ 512 字符），勿填敏感信息。", en = "Extra key-value metadata (up to 16 entries, keys <= 64, values <= 512 chars); omit sensitive data." }
 
 [core.params.user]
-desc = { zh = "旧版用户标识（已弃用）；优先使用 safety_identifier 与 prompt_cache_key，勿填姓名或邮箱。", en = "Legacy user ID (deprecated); prefer safety_identifier and prompt_cache_key. Do not enter names or emails." }
+desc = { zh = "用户标识（API 已弃用）；建议改用 safety_identifier 与 prompt_cache_key。", en = "Deprecated user ID; prefer safety_identifier and prompt_cache_key." }
 
 [core.params.safety_identifier]
-desc = { zh = "用于上游滥用检测的稳定标识，最长 128 字符；建议使用不可逆哈希。", en = "Stable ID for upstream abuse detection, up to 128 chars; an irreversible hash is recommended." }
+desc = { zh = "上游滥用检测标识（最长 128 字符），建议使用不可逆哈希。", en = "Stable ID for upstream abuse detection (up to 128 chars); an irreversible hash is recommended." }
 
 [core.params.service_tier]
-desc = { zh = "选择处理速度与计费档位；需 model 与账号支持。session 开启 Fast Mode 时优先使用 fast。", en = "Processing speed and billing tier; requires model and account support. Session Fast Mode takes precedence with fast." }
+desc = { zh = "处理速度与计费档位；会话开启 Fast Mode 时优先使用 fast。", en = "Processing speed and billing tier; session Fast Mode takes precedence with fast." }
 
 [core.params.parallel_tool_calls]
-desc = { zh = "允许单次请求并发调用多个工具；协议兼容开关关闭时不发送此字段。", en = "Allow multiple tool calls per request; omitted when the protocol-compat switch is off." }
+desc = { zh = "允许单次请求并发调用多个工具；兼容开关关闭时不发送。", en = "Allow multiple tool calls per request; omitted when the compat switch is off." }
 
 [core.params.prompt_cache_key]
-desc = { zh = "覆盖 moc 默认的 session cache 路由键，使相同前缀复用同一缓存路由。", en = "Override moc's default session cache key so identical prefixes share a cache route." }
+desc = { zh = "覆盖默认的会话缓存路由键，使相同前缀复用同一缓存。", en = "Override the default session cache key so identical prefixes share a cache route." }
 
 [core.params.prompt_cache_options_mode]
-desc = { zh = "cache 匹配模式：implicit 自动选择前缀；explicit 仅使用显式断点，无断点时不缓存。", en = "Cache matching mode: implicit chooses prefixes automatically; explicit uses only explicit breakpoints." }
+desc = { zh = "缓存匹配模式：implicit 自动选前缀；explicit 仅按显式断点缓存。", en = "Cache matching mode: implicit chooses prefixes automatically; explicit uses explicit breakpoints only." }
 
 [core.params.prompt_cache_options_ttl]
-desc = { zh = "cache 最短存活时间：30m 为 30 分钟；Responses 另支持 12h（12 小时），视上游支持而定。", en = "Minimum cache TTL: 30m for 30 minutes; Responses also supports 12h (12 hours), subject to upstream support." }
+desc = { zh = "缓存最短存活时间：30m 为 30 分钟；Responses 另支持 12h。", en = "Minimum cache TTL: 30m for 30 minutes; Responses also supports 12h." }
 
 [core.params.prompt_cache_retention]
-desc = { zh = "旧版 cache 保留策略（已弃用）：in_memory 使用内存缓存，24h 延长保留；优先使用 prompt_cache_options.ttl。", en = "Legacy cache retention (deprecated): in_memory caches in memory, 24h extends retention; prefer prompt_cache_options.ttl." }
+desc = { zh = "缓存保留策略（API 已弃用）：in_memory 或 24h，改用 prompt_cache_options.ttl。", en = "Deprecated cache retention: in_memory or 24h; use prompt_cache_options.ttl instead." }
 
 [core.params.stream_options_include_obfuscation]
-desc = { zh = "流式传输随机填充以减少侧信道泄露；关闭可节省带宽，但会降低此项防护。", en = "Add random padding to streams to reduce side-channel leakage; disabling saves bandwidth at the cost of this protection." }
+desc = { zh = "流式响应加入随机填充以减少侧信道泄露；关闭可节省带宽。", en = "Add random padding to streams to reduce side-channel leakage; disabling saves bandwidth." }
 
 [core.params.top_logprobs]
-desc = { zh = "每个位置返回 0–20 个候选 token 概率；Chat 还需开启 logprobs。moc 不单独展示概率表。", en = "Return 0–20 candidate token log probabilities per position; Chat also requires logprobs. moc does not render a probability table." }
+desc = { zh = "每个位置返回 0–20 个候选 token 对数概率（Chat 需同时开启 logprobs）。", en = "Return 0–20 candidate token log probabilities per position (Chat also needs logprobs)." }
 
 [core.params.moderation_model]
-desc = { zh = "审核输入与输出使用的 model（如 omni-moderation-latest）；需上游支持。", en = "Model used to moderate input and output (e.g. omni-moderation-latest); requires upstream support." }
+desc = { zh = "用于审核输入与输出的模型（如 omni-moderation-latest）。", en = "Model used to moderate input and output (e.g. omni-moderation-latest)." }
 
 [core.params.moderation_policy_input_mode]
 desc = { zh = "输入审核策略：score 仅评分，block 拦截违规输入。", en = "Input moderation policy: score rates only, block rejects violating input." }
@@ -1035,130 +1035,130 @@ desc = { zh = "输入审核策略：score 仅评分，block 拦截违规输入�
 desc = { zh = "输出审核策略：score 仅评分，block 拦截违规输出。", en = "Output moderation policy: score rates only, block rejects violating output." }
 
 [core.params.tool_choice]
-desc = { zh = "工具选择策略 JSON：\"auto\" 自动、\"none\" 禁用、\"required\" 必调；指定函数时 Chat 用 {\"type\":\"function\",\"function\":{\"name\":\"read\"}}，Responses 用 {\"type\":\"function\",\"name\":\"read\"}。", en = "Tool choice JSON: \"auto\", \"none\", or \"required\"; for a pinned function Chat uses {\"type\":\"function\",\"function\":{\"name\":\"read\"}}, Responses uses {\"type\":\"function\",\"name\":\"read\"}." }
+desc = { zh = "工具选择 JSON：\"auto\"、\"none\"、\"required\"，或按协议格式指定函数对象。", en = "Tool choice JSON: \"auto\", \"none\", \"required\", or a protocol-specific function object." }
 
 [core.params.frequency_penalty]
-desc = { zh = "重复频率惩罚（-2 至 2）：正值抑制重复词句，负值增强重复倾向。", en = "Frequency penalty (-2 to 2): positive reduces repeated phrases, negative encourages them." }
+desc = { zh = "重复频率惩罚（-2 至 2）：正值抑制重复词句，负值增强重复。", en = "Frequency penalty (-2 to 2): positive reduces repeated phrases, negative encourages them." }
 
 [core.params.presence_penalty]
-desc = { zh = "重复主题惩罚（-2 至 2）：正值鼓励新话题，负值倾向延续已有话题。", en = "Presence penalty (-2 to 2): positive encourages new topics, negative sticks to existing ones." }
+desc = { zh = "重复主题惩罚（-2 至 2）：正值鼓励新话题，负值延续已有话题。", en = "Presence penalty (-2 to 2): positive encourages new topics, negative sticks to existing ones." }
 
 [core.params.logit_bias]
-desc = { zh = "token 概率偏置 JSON：将 token ID 映射到 -100 至 100 的偏置值，例如 {\"123\":-10}。", en = "Token logit bias JSON mapping token IDs to values in -100..100, e.g. {\"123\":-10}." }
+desc = { zh = "token 概率偏置 JSON：将 token ID 映射到 -100 至 100，如 {\"123\":-10}。", en = "Token logit bias JSON mapping token IDs to -100..100, e.g. {\"123\":-10}." }
 
 [core.params.logprobs]
-desc = { zh = "请求返回输出 token 的对数概率；moc 不单独展示概率表。", en = "Request output-token log probabilities; moc does not render a probability table." }
+desc = { zh = "在响应中返回输出 token 的对数概率。", en = "Include output-token log probabilities in the response." }
 
 [core.params.n]
-desc = { zh = "生成候选数量（1–128）；moc 仅消费首个候选，其余仍计费，通常保持 1。", en = "Number of completions to generate (1–128); moc consumes only the first while the rest still bill — usually keep 1." }
+desc = { zh = "生成候选数量（1–128）；moc 仅使用首个候选，建议保持 1。", en = "Candidate completions to generate (1–128); moc uses only the first (keep at 1)." }
 
 [core.params.seed]
-desc = { zh = "采样随机种子（有符号整数）；相同种子尽力保持一致，不保证严格确定性。", en = "Signed integer sampling seed; best-effort consistency only, not strictly deterministic." }
+desc = { zh = "采样随机种子（有符号整数），尽力提高输出复现性。", en = "Signed integer sampling seed for best-effort reproducibility." }
 
 [core.params.reasoning_effort]
-desc = { zh = "默认 thinking effort：none 关闭，或填写 minimal、low、medium、high、xhigh、max 及自定义等级；session 显式选择优先，须位于 model 的 thinking_levels 中。", en = "Default thinking effort: none disables, or use minimal/low/medium/high/xhigh/max or a custom level; explicit session choices win and the level must be in thinking_levels." }
+desc = { zh = "默认思考等级（none 关闭或模型 thinking_levels 中的等级）；会话选择优先。", en = "Default thinking effort (none, or any level in thinking_levels); session choice takes precedence." }
 
 [core.params.verbosity]
-desc = { zh = "回复详细程度：low 更简洁，medium 适中，high 更详尽；仅支持此参数的 model 可用。", en = "Response verbosity: low is terser, medium balanced, high more detailed; only on models supporting it." }
+desc = { zh = "回复详细程度：low 更简洁，medium 适中，high 更详尽。", en = "Response verbosity: low is terser, medium balanced, high more detailed." }
 
 [core.params.stop]
-desc = { zh = "停止序列（JSON 字符串或最多 4 项字符串数组）；保留逗号与换行，命中即停止生成。部分推理 model 不支持。", en = "Stop sequences (JSON string or array of up to 4 strings); commas and newlines preserved, stops on match. Unsupported by some reasoning models." }
+desc = { zh = "停止序列（字符串或最多 4 项字符串数组），命中即停止生成。", en = "Stop sequences (JSON string or array of up to 4 strings); generation stops on match." }
 
 [core.params.stream_options_include_usage]
-desc = { zh = "流式响应末尾附带 token 用量统计；moc 默认 true，关闭后可能缺少准确用量与费用。", en = "Include token usage at the end of streamed responses; moc defaults to true, disabling may lose accurate usage and cost." }
+desc = { zh = "流式响应末尾附带 token 用量统计（默认 true）。", en = "Include token usage at the end of streamed responses (default true)." }
 
 [core.params.prediction_type]
-desc = { zh = "预期输出类型，固定为 content；仅支持 Predicted Outputs 的 model 可用。", en = "Predicted output type, fixed to content; only on models supporting Predicted Outputs." }
+desc = { zh = "预期输出类型（固定为 content），用于支持 Predicted Outputs 的模型。", en = "Predicted output type (fixed to content) for models supporting Predicted Outputs." }
 
 [core.params.prediction_content]
-desc = { zh = "预期输出内容（JSON 字符串或文本块数组），用于大部分输出已知的场景；会发送至上游。", en = "Predicted output content (JSON string or array of text blocks) when most output is known; sent upstream." }
+desc = { zh = "预期输出内容（JSON 字符串或文本块数组），用于大部分输出已知的场景。", en = "Predicted output content (JSON string or text-block array) when most output is known." }
 
 [core.params.response_format_type]
-desc = { zh = "响应格式：text 普通文本、json_object JSON 对象、json_schema 按 schema 输出；JSON 模式需在 prompt 中说明。", en = "Response format: text, json_object, or json_schema; JSON modes require describing the format in the prompt." }
+desc = { zh = "响应格式：text、json_object 或 json_schema（JSON 模式需在提示词中说明）。", en = "Response format: text, json_object, or json_schema (JSON modes need instructions in the prompt)." }
 
 [core.params.response_format_json_schema_name]
 desc = { zh = "JSON Schema 名称，最长 64 字符，仅允许字母、数字、下划线与连字符。", en = "JSON Schema name, up to 64 chars: letters, digits, underscores, and hyphens only." }
 
 [core.params.response_format_json_schema_description]
-desc = { zh = "解释该输出结构的用途，帮助 model 理解预期格式。", en = "Explain this schema's purpose so the model understands the expected output." }
+desc = { zh = "说明输出结构的用途，帮助模型理解预期格式。", en = "Explain this schema's purpose so the model understands the expected output." }
 
 [core.params.response_format_json_schema_schema]
-desc = { zh = "定义预期输出结构的 JSON Schema 对象，例如 {\"type\":\"object\",\"properties\":{}}。", en = "JSON Schema object defining the expected output structure, e.g. {\"type\":\"object\",\"properties\":{}}." }
+desc = { zh = "定义预期输出结构的 JSON Schema 对象，如 {\"type\":\"object\",\"properties\":{}}。", en = "JSON Schema object defining the expected output structure, e.g. {\"type\":\"object\",\"properties\":{}}." }
 
 [core.params.response_format_json_schema_strict]
-desc = { zh = "开启后严格遵循 schema；仅支持上游允许的 JSON Schema 子集。", en = "When on, strictly enforce the schema; limited to the upstream-supported JSON Schema subset." }
+desc = { zh = "严格遵循 JSON Schema（限于上游支持的子集）。", en = "Strictly enforce the JSON Schema (limited to the upstream-supported subset)." }
 
 [core.params.reasoning_summary]
-desc = { zh = "thinking 摘要粒度：auto 自动、concise 简洁、detailed 详尽；moc 默认 auto，关闭 thinking 时不发送。", en = "Reasoning summary detail: auto, concise, or detailed; moc defaults to auto and omits it when thinking is off." }
+desc = { zh = "思考摘要粒度：auto、concise 或 detailed（默认 auto，关闭思考时不发）。", en = "Reasoning summary detail: auto, concise, or detailed (default auto; omitted when thinking is off)." }
 
 [core.params.reasoning_generate_summary]
-desc = { zh = "旧版 thinking 摘要参数（已弃用）；优先使用 reasoning.summary，仅在未配置 summary 时生效。", en = "Legacy reasoning summary parameter (deprecated); prefer reasoning.summary — used only when summary is unset." }
+desc = { zh = "思考摘要参数（API 已弃用），建议改用 reasoning.summary。", en = "Deprecated reasoning summary field; use reasoning.summary instead." }
 
 [core.params.reasoning_context]
-desc = { zh = "历史 thinking 上下文范围：auto 自动、current_turn 仅当前轮、all_turns 全部轮次。", en = "Historical reasoning context scope: auto, current_turn, or all_turns." }
+desc = { zh = "历史思考上下文范围：auto 自动、current_turn 仅当前轮、all_turns 全部轮次。", en = "Historical reasoning context scope: auto, current_turn, or all_turns." }
 
 [core.params.reasoning_mode]
-desc = { zh = "thinking 执行模式（如 standard 或 pro）；原样发送，是否支持取决于 model 与上游。", en = "Reasoning execution mode (e.g. standard or pro); sent as-is, support depends on the model and upstream." }
+desc = { zh = "思考执行模式（如 standard 或 pro），原样发送给上游。", en = "Reasoning execution mode (e.g. standard or pro), sent as-is to the upstream." }
 
 [core.params.text_verbosity]
-desc = { zh = "回复详细程度：low 更简洁，medium 适中，high 更详尽；与 reasoning.summary 粒度无关。", en = "Response verbosity: low, medium, or high; independent of reasoning.summary detail." }
+desc = { zh = "回复详细程度：low 更简洁，medium 适中，high 更详尽。", en = "Response verbosity: low, medium, or high." }
 
 [core.params.text_format_type]
-desc = { zh = "输出格式：text 普通文本、json_object JSON 对象、json_schema 按 schema 输出；JSON 模式需在 prompt 中说明。", en = "Output format: text, json_object, or json_schema; JSON modes require describing the format in the prompt." }
+desc = { zh = "输出格式：text、json_object 或 json_schema（JSON 模式需在提示词中说明）。", en = "Output format: text, json_object, or json_schema (JSON modes need instructions in the prompt)." }
 
 [core.params.text_format_name]
 desc = { zh = "JSON Schema 名称，最长 64 字符，仅允许字母、数字、下划线与连字符。", en = "JSON Schema name, up to 64 chars: letters, digits, underscores, and hyphens only." }
 
 [core.params.text_format_description]
-desc = { zh = "解释该输出结构的用途，帮助 model 理解预期格式。", en = "Explain this schema's purpose so the model understands the expected output." }
+desc = { zh = "说明输出结构的用途，帮助模型理解预期格式。", en = "Explain this schema's purpose so the model understands the expected output." }
 
 [core.params.text_format_schema]
 desc = { zh = "定义预期输出结构的 JSON Schema 对象。", en = "JSON Schema object defining the expected output structure." }
 
 [core.params.text_format_strict]
-desc = { zh = "开启后严格遵循 schema；仅支持上游允许的 JSON Schema 子集。", en = "When on, strictly enforce the schema; limited to the upstream-supported JSON Schema subset." }
+desc = { zh = "严格遵循 JSON Schema（限于上游支持的子集）。", en = "Strictly enforce the JSON Schema (limited to the upstream-supported subset)." }
 
 [core.params.include]
-desc = { zh = "附加返回字段列表（如 message.output_text.logprobs、message.input_image.image_url）；moc 会按回传策略自动追加 reasoning.encrypted_content。", en = "Extra returned fields (e.g. message.output_text.logprobs, message.input_image.image_url); moc appends reasoning.encrypted_content per the echo policy." }
+desc = { zh = "附加返回字段列表（如 message.output_text.logprobs）；加密思考块自动追加。", en = "Extra response fields (e.g. message.output_text.logprobs); encrypted reasoning is added automatically." }
 
 [core.params.truncation]
-desc = { zh = "上游超长输入处理策略：disabled 超长报错；auto 允许上游丢弃开头历史（可能丢失早期指令）。", en = "Upstream over-length handling: disabled errors; auto lets the upstream drop earliest history (may lose early instructions)." }
+desc = { zh = "上游超长输入处理：disabled 报错，auto 由上游截断早期历史。", en = "Upstream over-length handling: disabled errors; auto lets the upstream drop earliest history." }
 
 [core.params.prompt_id]
-desc = { zh = "引用已在上游创建的 prompt 模板 ID；模板可能改写请求指令。", en = "Reference an upstream prompt template ID; the template may alter request instructions." }
+desc = { zh = "引用上游创建的 prompt 模板 ID（模板可能改写指令）。", en = "Reference an upstream prompt template ID (may alter instructions)." }
 
 [core.params.prompt_version]
 desc = { zh = "指定 prompt 模板版本；留空使用上游默认版本。", en = "Pin a prompt template version; empty uses the upstream default." }
 
 [core.params.prompt_variables]
-desc = { zh = "prompt 模板变量 JSON 对象：将变量名映射为字符串或文本/图片输入对象。", en = "JSON object mapping prompt template variable names to strings or text/image input objects." }
+desc = { zh = "prompt 模板变量 JSON 对象：键为变量名，值为字符串或文本/图片输入。", en = "JSON object mapping prompt template variable names to strings or text/image inputs." }
 
 [core.params.prompt_cache_options_comparison_response_id]
-desc = { zh = "填写已有响应 ID，请求上游诊断与该响应的 cache 差异；moc 不自动维护此 ID。", en = "Existing response ID used to ask the upstream to diagnose cache differences against it; moc does not track this ID." }
+desc = { zh = "用于对比缓存差异的历史响应 ID（需手动填写）。", en = "Previous response ID for upstream cache-diff diagnostics (set manually)." }
 
 [core.params.image_context_compression]
-desc = { zh = "上游图片上下文压缩：auto 自动、enabled 强制要求支持、disabled 关闭；不改变 moc 本地图片预算。", en = "Upstream image context compression: auto, enabled (required), or disabled; does not alter moc's local image budget." }
+desc = { zh = "上游图片上下文压缩：auto 自动、enabled 强制开启、disabled 关闭。", en = "Upstream image context compression: auto, enabled (required), or disabled." }
 
 [core.params.access_programs_cyber]
-desc = { zh = "Cyber 访问计划（standard / daybreak_blue / daybreak_red）；需账号与 model 授权，否则上游拒绝。", en = "Cyber access program (standard, daybreak_blue, or daybreak_red); requires account and model authorization." }
+desc = { zh = "Cyber 访问计划（standard / daybreak_blue / daybreak_red），需账号与模型授权。", en = "Cyber access program (standard, daybreak_blue, or daybreak_red); requires account and model access." }
 
 [core.params.top_k]
-desc = { zh = "仅从概率最高的 K 个候选中采样；仅向支持此参数的 model 发送。", en = "Sample only from the K most likely candidates; sent only to models supporting it." }
+desc = { zh = "仅从概率最高的 K 个候选中采样（仅向支持的模型发送）。", en = "Sample only from the K most likely candidates (sent only to supporting models)." }
 
 [core.params.stop_sequences]
-desc = { zh = "停止序列字符串数组；使用 JSON 数组可精确保留逗号与换行，命中即停止生成。", en = "Array of stop sequences; JSON array preserves commas and newlines exactly, stopping on match." }
+desc = { zh = "停止序列字符串数组，命中即停止生成。", en = "Array of stop sequences; generation stops on match." }
 
 [core.params.thinking_type]
-desc = { zh = "thinking 模式：adaptive 自适应、enabled 固定预算、disabled 关闭、between_tools 工具间思考；session 选 off 时优先，取值需 model 支持。", en = "Thinking mode: adaptive, enabled (budgeted), disabled, or between_tools; session off wins and value must be supported by the model." }
+desc = { zh = "思考模式：adaptive、enabled、disabled 或 between_tools（会话选 off 优先）。", en = "Thinking mode: adaptive, enabled, disabled, or between_tools (session off takes precedence)." }
 
 [core.params.thinking_budget_tokens]
-desc = { zh = "thinking token 预算：enabled 模式下至少 1024，且须小于 Max Output Tokens；预算计入 max_tokens。", en = "Thinking token budget: at least 1024 in enabled mode and below Max Output Tokens; counts toward max_tokens." }
+desc = { zh = "思考 token 预算：enabled 模式至少 1024，且小于 Max Output Tokens。", en = "Thinking token budget: >= 1024 in enabled mode and below Max Output Tokens." }
 
 [core.params.thinking_display]
-desc = { zh = "thinking 返回方式：summarized 返回摘要，omitted 隐藏正文但保留签名；moc 默认 summarized。", en = "Thinking display mode: summarized returns a summary, omitted hides text while keeping signatures; moc defaults to summarized." }
+desc = { zh = "思考返回方式：summarized 返回摘要，omitted 隐藏正文保留签名（默认 summarized）。", en = "Thinking display: summarized returns a summary, omitted hides text while keeping signatures (default summarized)." }
 
 [core.params.output_config_effort]
-desc = { zh = "默认 thinking effort（low / medium / high / xhigh / max 或自定义等级）；session 显式选择优先。enabled + budget_tokens 模式下直接使用此值。", en = "Default thinking effort (low/medium/high/xhigh/max or custom); explicit session choices win. Used directly under enabled + budget_tokens." }
+desc = { zh = "默认思考等级（low / medium / high / xhigh / max 等）；会话选择优先。", en = "Default thinking effort (low/medium/high/xhigh/max or custom); session choice takes precedence." }
 
 [core.params.output_config_format_type]
 desc = { zh = "结构化输出类型，固定为 json_schema。", en = "Structured output type, fixed to json_schema." }
@@ -1167,118 +1167,118 @@ desc = { zh = "结构化输出类型，固定为 json_schema。", en = "Structur
 desc = { zh = "定义预期输出结构的 JSON Schema 对象。", en = "JSON Schema object defining the expected output structure." }
 
 [core.params.metadata_user_id]
-desc = { zh = "外部用户标识：请使用 UUID、哈希或其他不透明 ID，勿发送姓名、邮箱或手机号等个人信息。", en = "External user ID: use a UUID, hash, or opaque ID; do not send personal info such as names, emails, or phone numbers." }
+desc = { zh = "外部用户标识：请使用 UUID 或哈希等不透明 ID，勿填个人信息。", en = "External user ID: use a UUID, hash, or opaque ID; avoid personal info." }
 
 [core.params.anthropic.service_tier]
-desc = { zh = "服务容量档位：auto 可用优先容量，standard_only 仅用标准容量；需账号支持。", en = "Service capacity tier: auto may use prioritized capacity, standard_only sticks to standard; requires account support." }
+desc = { zh = "服务容量档位：auto 可用优先容量，standard_only 仅用标准容量。", en = "Service capacity tier: auto may use prioritized capacity, standard_only uses standard." }
 
 [core.params.speed]
-desc = { zh = "推理速度模式：standard 标准、fast 高速；部分 model 需在 anthropic-beta 中添加 fast-mode-2026-02-01。", en = "Inference speed mode: standard or fast; some models require fast-mode-2026-02-01 in anthropic-beta." }
+desc = { zh = "推理速度：standard 或 fast（部分模型需开启 anthropic-beta 的 fast-mode）。", en = "Inference speed: standard or fast (some models require the fast-mode beta header)." }
 
 [core.params.inference_geo]
-desc = { zh = "指定上游推理区域；留空使用 workspace 默认区域，需账号支持。", en = "Pin the upstream inference region; empty uses the workspace default and requires account support." }
+desc = { zh = "指定上游推理区域；留空使用工作区默认区域。", en = "Pin the upstream inference region; empty uses the workspace default." }
 
 [core.params.cache_control_type]
-desc = { zh = "自动 cache 类型，固定为 ephemeral，让上游在最后一个可缓存块设置断点；可与 moc 显式断点共存。", en = "Auto cache type, fixed to ephemeral so the upstream places a breakpoint on the last cacheable block; coexists with moc's explicit breakpoints." }
+desc = { zh = "自动缓存类型（固定为 ephemeral），由上游在末尾可缓存块设置断点。", en = "Auto cache type (fixed to ephemeral); places an upstream breakpoint on the last cacheable block." }
 
 [core.params.cache_control_ttl]
-desc = { zh = "自动 cache 存活时间：5m 为 5 分钟，1h 为 1 小时；更长缓存可能影响计费。", en = "Auto cache TTL: 5m for 5 minutes, 1h for 1 hour; longer caching may affect billing." }
+desc = { zh = "自动缓存存活时间：5m 为 5 分钟，1h 为 1 小时。", en = "Auto cache TTL: 5m for 5 minutes, 1h for 1 hour." }
 
 [core.params.diagnostics_previous_message_id]
-desc = { zh = "填写已有 msg_… ID，用于诊断与该消息的 cache 差异；moc 不自动维护此 ID。", en = "Existing msg_… ID used to diagnose cache differences against that message; moc does not track this ID." }
+desc = { zh = "用于对比缓存差异的历史 msg_… 消息 ID（需手动填写）。", en = "Previous msg_… ID for upstream cache-diff diagnostics (set manually)." }
 
 [core.params.tool_choice_type]
-desc = { zh = "工具选择策略：auto 自动、none 禁用、any 必调、tool 指定函数；仅可选 moc 已提供的函数。", en = "Tool choice mode: auto, none, any (force a call), or tool (pin a function); choose only among functions moc provides." }
+desc = { zh = "工具选择策略：auto 自动、none 禁用、any 必调、tool 指定函数。", en = "Tool choice mode: auto, none, any (force a call), or tool (pin a function)." }
 
 [core.params.tool_choice_name]
-desc = { zh = "当 tool_choice.type 为 tool 时填写目标函数名（如 read）；须属于本轮可用工具。", en = "Target function name when tool_choice.type is tool (e.g. read); must be among this turn's available tools." }
+desc = { zh = "tool_choice.type 为 tool 时的目标函数名（如 read）。", en = "Target function name when tool_choice.type is tool (e.g. read)." }
 
 [core.params.tool_choice_disable_parallel_tool_use]
-desc = { zh = "true 每次最多调用一个工具，false 允许并行；并行兼容开关关闭时不发送此字段。", en = "true allows at most one tool call per request, false allows parallel; omitted when the parallel-compat switch is off." }
+desc = { zh = "true 限制单次最多调用一个工具，false 允许并行。", en = "true limits to one tool call per request; false allows parallel calls." }
 
 [core.params.anthropic-version]
-desc = { zh = "Anthropic API 版本头（如 2023-06-01）；留空使用 moc 默认协议版本。", en = "Anthropic API version header (e.g. 2023-06-01); empty uses moc's default protocol version." }
+desc = { zh = "Anthropic API 版本头（如 2023-06-01）；留空使用默认版本。", en = "Anthropic API version header (e.g. 2023-06-01); empty uses the default version." }
 
 [core.params.anthropic-beta]
-desc = { zh = "逗号分隔的 Anthropic beta 特性名（如 fast-mode-2026-02-01）；需 model 与账号支持。", en = "Comma-separated Anthropic beta feature flags (e.g. fast-mode-2026-02-01); requires model and account support." }
+desc = { zh = "逗号分隔的 Anthropic beta 特性名（如 fast-mode-2026-02-01）。", en = "Comma-separated Anthropic beta feature flags (e.g. fast-mode-2026-02-01)." }
 
 [core.params.anthropic-workspace-id]
-desc = { zh = "多 workspace 凭据使用的目标 workspace（如 wrkspc_…）；须与 API Key 权限匹配。", en = "Target workspace for multi-workspace credentials (e.g. wrkspc_…); must match the API Key permissions." }
+desc = { zh = "多工作区凭据使用的目标工作区（如 wrkspc_…）。", en = "Target workspace for multi-workspace credentials (e.g. wrkspc_…)." }
 
 [core.params.anthropic-user-profile-id]
-desc = { zh = "代其他主体发起请求时的归属标识；勿填写非必要的个人信息。", en = "Attribution ID when requesting on behalf of another party; avoid unnecessary personal info." }
+desc = { zh = "代其他主体发起请求时的归属标识，勿填非必要个人信息。", en = "Attribution ID when requesting on behalf of another party; avoid unnecessary personal info." }
 
 [core.params.OpenAI-Organization]
-desc = { zh = "为多组织凭据指定 OpenAI 组织 ID；须与 API Key 权限匹配。", en = "OpenAI organization ID for multi-org credentials; must match the API Key permissions." }
+desc = { zh = "多组织凭据使用的 OpenAI 组织 ID。", en = "OpenAI organization ID for multi-org credentials." }
 
 [core.params.OpenAI-Project]
-desc = { zh = "为凭据指定上游 OpenAI 项目 ID；须与 API Key 权限匹配。", en = "Upstream OpenAI project ID for the credential; must match the API Key permissions." }
+desc = { zh = "凭据对应的上游 OpenAI 项目 ID。", en = "Upstream OpenAI project ID for the credential." }
 
 [core.params.gemini.generationConfig_temperature]
-desc = { zh = "采样温度（0–2）：越低越确定，越高越随机；Gemini 3 系列通常建议保持默认值 1.0。", en = "Sampling temperature (0–2): lower is more deterministic, higher more random; Gemini 3 models generally recommend keeping the default 1.0." }
+desc = { zh = "采样温度（0–2）：越低越确定，越高越随机（Gemini 3 建议 1.0）。", en = "Sampling temperature (0–2): lower is more deterministic, higher more random (1.0 recommended for Gemini 3)." }
 
 [core.params.gemini.generationConfig_topP]
 desc = { zh = "核采样比例（0–1）：仅从累计概率达到此值的候选中采样。", en = "Nucleus sampling threshold (0–1): sample only from candidates up to this cumulative probability." }
 
 [core.params.gemini.generationConfig_topK]
-desc = { zh = "仅从概率最高的 K 个候选中采样；仅在支持的 model 上生效。", en = "Sample only from the top K most likely token candidates; effective only on models that support it." }
+desc = { zh = "仅从概率最高的 K 个候选中采样（仅在支持的模型上生效）。", en = "Sample only from the top K most likely token candidates (effective on supporting models)." }
 
 [core.params.gemini.generationConfig_candidateCount]
-desc = { zh = "生成的候选回复数量（1–8）；moc 仅消费首个候选，通常保持 1。", en = "Number of candidate responses to generate (1–8); moc consumes only the first, usually keep 1." }
+desc = { zh = "生成候选数量（1–8）；moc 仅使用首个候选，建议保持 1。", en = "Candidate responses to generate (1–8); moc uses only the first (keep at 1)." }
 
 [core.params.gemini.generationConfig_stopSequences]
-desc = { zh = "停止序列字符串数组；命中任一序列时立即停止生成。", en = "Array of stop sequences; generation stops immediately when any sequence is matched." }
+desc = { zh = "停止序列字符串数组；命中任一序列时停止生成。", en = "Array of stop sequences; generation stops when any sequence matches." }
 
 [core.params.gemini.generationConfig_presencePenalty]
-desc = { zh = "主题重复惩罚（-2 至 2）：正值抑制重复出现过的 token，鼓励新内容。", en = "Presence penalty (-2 to 2): positive values penalize tokens that have already appeared to encourage new topics." }
+desc = { zh = "主题重复惩罚（-2 至 2）：正值抑制已出现过的 token，鼓励新内容。", en = "Presence penalty (-2 to 2): positive values penalize repeated tokens to encourage new topics." }
 
 [core.params.gemini.generationConfig_frequencyPenalty]
-desc = { zh = "词频重复惩罚（-2 至 2）：正值按出现频率抑制重复词句。", en = "Frequency penalty (-2 to 2): positive values penalize tokens proportionally to how often they appear." }
+desc = { zh = "词频重复惩罚（-2 至 2）：正值按出现频率抑制重复词句。", en = "Frequency penalty (-2 to 2): positive values penalize tokens proportionally to frequency." }
 
 [core.params.gemini.generationConfig_seed]
-desc = { zh = "采样随机种子（整数）；相同种子尽力保持输出一致，不保证严格确定性。", en = "Integer sampling seed; best-effort reproducibility, not strictly deterministic." }
+desc = { zh = "采样随机种子（整数），尽力提高输出复现性。", en = "Integer sampling seed for best-effort reproducibility." }
 
 [core.params.gemini.generationConfig_responseLogprobs]
-desc = { zh = "是否在响应中返回输出 token 的对数概率；moc 不单独展示概率表。", en = "Whether to return output token log probabilities in the response; moc does not render a probability table." }
+desc = { zh = "在响应中返回输出 token 的对数概率。", en = "Include output-token log probabilities in the response." }
 
 [core.params.gemini.generationConfig_logprobs]
-desc = { zh = "每个位置返回的候选 token 概率数量（0–20）；需同时开启 responseLogprobs。", en = "Number of top candidate token log probabilities per step (0–20); requires responseLogprobs." }
+desc = { zh = "每个位置返回的候选 token 概率数量（0–20），需开启 responseLogprobs。", en = "Top candidate token log probabilities per step (0–20); requires responseLogprobs." }
 
 [core.params.gemini.generationConfig_mediaResolution]
-desc = { zh = "输入图片/媒体的解析分辨率档位：LOW、MEDIUM 或 HIGH，用于平衡细节与 token 开销。", en = "Input image/media resolution tier: LOW, MEDIUM, or HIGH to balance visual detail and token cost." }
+desc = { zh = "输入图片/媒体的解析分辨率：LOW、MEDIUM 或 HIGH。", en = "Input image/media resolution tier: LOW, MEDIUM, or HIGH." }
 
 [core.params.gemini.generationConfig_responseMimeType]
-desc = { zh = "指定输出 MIME 类型（如 text/plain、application/json、text/x.enum）。", en = "Target output MIME type (e.g. text/plain, application/json, text/x.enum)." }
+desc = { zh = "输出 MIME 类型（如 text/plain、application/json、text/x.enum）。", en = "Target output MIME type (e.g. text/plain, application/json, text/x.enum)." }
 
 [core.params.gemini.generationConfig_responseJsonSchema]
-desc = { zh = "结构化输出遵循的 JSON Schema 对象；通常配合 responseMimeType = application/json 使用。", en = "JSON Schema object constraining structured output; typically paired with responseMimeType = application/json." }
+desc = { zh = "结构化输出遵循的 JSON Schema 对象（配合 application/json 使用）。", en = "JSON Schema object for structured output (typically with application/json)." }
 
 [core.params.gemini.generationConfig_thinkingConfig_thinkingLevel]
-desc = { zh = "Gemini 3+ 默认 thinking 等级（minimal / low / medium / high 等）；与 thinkingBudget 互斥，session 显式选择优先。", en = "Default Gemini 3+ thinking level (minimal / low / medium / high, etc.); mutually exclusive with thinkingBudget, explicit session choices win." }
+desc = { zh = "Gemini 3+ 默认思考等级；与 thinkingBudget 互斥，会话选择优先。", en = "Default Gemini 3+ thinking level; mutually exclusive with thinkingBudget, session choice wins." }
 
 [core.params.gemini.generationConfig_thinkingConfig_thinkingBudget]
-desc = { zh = "Gemini 2.5 思考 token 预算：-1 动态思考、0 关闭思考、正整数设预算上限；与 thinkingLevel 互斥。", en = "Gemini 2.5 thinking token budget: -1 for dynamic thinking, 0 to disable, positive integer for a token cap; mutually exclusive with thinkingLevel." }
+desc = { zh = "Gemini 2.5 思考预算：-1 动态、0 关闭、正数设上限（与 thinkingLevel 互斥）。", en = "Gemini 2.5 thinking budget: -1 dynamic, 0 off, positive cap (mutually exclusive with thinkingLevel)." }
 
 [core.params.gemini.generationConfig_thinkingConfig_includeThoughts]
-desc = { zh = "是否在响应中返回思维链摘要；开启思考时 moc 默认请求 true。", en = "Whether to include thought summaries in the response; moc defaults to true when thinking is enabled." }
+desc = { zh = "在响应中返回思维链摘要（开启思考时默认 true）。", en = "Include thought summaries in the response (default true when thinking is enabled)." }
 
 [core.params.gemini.toolConfig_functionCallingConfig_mode]
-desc = { zh = "函数调用策略：AUTO 自动、ANY 必调、NONE 禁用、VALIDATED 按 schema 严格校验。", en = "Function calling mode: AUTO, ANY (force a call), NONE, or VALIDATED (strict schema validation)." }
+desc = { zh = "函数调用策略：AUTO 自动、ANY 必调、NONE 禁用、VALIDATED 严格校验。", en = "Function calling mode: AUTO, ANY (force a call), NONE, or VALIDATED (strict schema)." }
 
 [core.params.gemini.toolConfig_functionCallingConfig_allowedFunctionNames]
-desc = { zh = "当函数调用模式为 ANY / VALIDATED 时限定允许调用的函数名列表。", en = "List of allowed function names when function calling mode is ANY or VALIDATED." }
+desc = { zh = "模式为 ANY / VALIDATED 时允许调用的函数名列表。", en = "Allowed function names when mode is ANY or VALIDATED." }
 
 [core.params.gemini.cachedContent]
-desc = { zh = "引用已在上游创建的显式 Context Cache 资源名（如 cachedContents/…）。", en = "Resource name of a pre-created upstream Context Cache (e.g. cachedContents/…)." }
+desc = { zh = "引用上游创建的显式 Context Cache 资源名（如 cachedContents/…）。", en = "Resource name of a pre-created upstream Context Cache (e.g. cachedContents/…)." }
 
 [core.params.gemini.serviceTier]
-desc = { zh = "服务容量与计费档位：standard、flex 或 priority；session 开启 Fast Mode 时优先发送 priority。", en = "Service capacity and billing tier: standard, flex, or priority; session Fast Mode takes precedence with priority." }
+desc = { zh = "服务与计费档位：standard、flex 或 priority（Fast Mode 优先 priority）。", en = "Capacity and billing tier: standard, flex, or priority (Fast Mode uses priority)." }
 
 [core.params.gemini.safetySettings]
-desc = { zh = "安全过滤阈值规则数组 JSON（SafetySetting[]）；留空沿用上游默认策略。", en = "Safety threshold rules array JSON (SafetySetting[]); empty uses upstream defaults." }
+desc = { zh = "安全过滤规则数组 JSON（SafetySetting[]）；留空使用上游默认策略。", en = "Safety threshold rules JSON (SafetySetting[]); empty uses upstream defaults." }
 
 [core.params.gemini.x-goog-user-project]
-desc = { zh = "指定配额与计费归属的 Google Cloud Project ID（常用于 ADC / OAuth 凭据）。", en = "Google Cloud Project ID used for quota and billing attribution (commonly with ADC / OAuth credentials)." }
+desc = { zh = "配额与计费归属的 Google Cloud Project ID（常用于 ADC / OAuth）。", en = "Google Cloud Project ID for quota and billing attribution (common with ADC / OAuth)." }
 
 [core.params.gemini.x-goog-api-client]
 desc = { zh = "自定义 Google API 客户端标识请求头，原样随请求发送。", en = "Custom Google API client identifier header sent verbatim with requests." }
@@ -1286,25 +1286,25 @@ desc = { zh = "自定义 Google API 客户端标识请求头，原样随请求�
 # ---- 空闲 Tips（initialize 下发至 TUI / Web）----
 
 [core.tips]
-tip_01 = { zh = "`!command` 的输出会进入对话并让 model 可见；`!!command` 仅在界面显示，不进入 context", en = "`!command` output enters the conversation for the model; `!!command` displays only in the UI and stays out of context" }
+tip_01 = { zh = "`!command` 的输出会进入对话供模型查看；`!!command` 仅在界面显示，不进入上下文", en = "`!command` output enters the conversation for the model; `!!command` displays only in the UI and stays out of context" }
 tip_02 = { zh = "生成中断或出错时，输入 `.` 或 `/retry` 即可原地继续，无需再发送「继续」", en = "When a generation is interrupted or fails, enter `.` or `/retry` to continue without sending another message" }
-tip_03 = { zh = "Fusion 让前沿 model 规划与评审、高性价比 model 执行：配好 `models.fusion` 后选择 `fusion`", en = "Fusion pairs a frontier lead model with a fast sidekick: configure `models.fusion` and select `fusion`" }
+tip_03 = { zh = "Fusion 让前沿模型规划与评审、高性价比模型执行：配好 `models.fusion` 后选择 `fusion`", en = "Fusion pairs a frontier lead model with a fast sidekick: configure `models.fusion` and select `fusion`" }
 tip_04 = { zh = "PTC 引擎通过脚本批量调用工具，适合多步查询与处理，显著减少往返轮次", en = "The PTC engine batches tool calls via scripts, cutting round trips on multi-step queries and edits" }
-tip_05 = { zh = "session 引擎只能在发送首条消息前切换，首条消息后即随 session 锁定", en = "The session engine can only be switched before the first message; it locks once the session starts" }
-tip_06 = { zh = "`/btw <question>` 可随时旁路提问，不打断主任务，也不写入 session 历史", en = "`/btw <question>` asks a quick side question without interrupting the main task or polluting session history" }
+tip_05 = { zh = "会话引擎只能在发送首条消息前切换，首条消息后即随会话锁定", en = "The session engine can only be switched before the first message; it locks once the session starts" }
+tip_06 = { zh = "`/btw <question>` 可随时旁路提问，不打断主任务，也不写入会话历史", en = "`/btw <question>` asks a quick side question without interrupting the main task or polluting session history" }
 tip_07 = { zh = "`/ask <question>` 仅本轮以只读问答模式运行，不会改动任何文件", en = "`/ask <question>` handles only this turn in read-only Q&A mode without modifying files" }
 tip_08 = { zh = "`/plan` 先拟定实施计划，经你审阅批准后再动手修改", en = "`/plan` drafts an implementation plan first and waits for your approval before making changes" }
-tip_09 = { zh = "进入、退出或批准计划都会保持当前 model；如需切换请使用 `/model`", en = "Entering, exiting, or approving a plan keeps the current model; use `/model` to switch" }
-tip_10 = { zh = "context 接近上限时可先执行 `/compact` 手动压缩，再开始下一阶段任务", en = "Run `/compact` when context gets full before starting the next phase of work" }
-tip_11 = { zh = "`/usage` 查看当前 session 各 model 的调用次数、token、cache 命中与耗时", en = "`/usage` shows per-model calls, tokens, cache hits, and timing for this session" }
-tip_12 = { zh = "`/context` 查看实际发送给 model 的内容：system prompt、工具定义与每条消息", en = "`/context` inspects what is actually sent to the model: system prompt, tool definitions, and every message" }
+tip_09 = { zh = "进入、退出或批准计划都会保持当前模型；如需切换请使用 `/model`", en = "Entering, exiting, or approving a plan keeps the current model; use `/model` to switch" }
+tip_10 = { zh = "上下文接近上限时可先执行 `/compact` 手动压缩，再开始下一阶段任务", en = "Run `/compact` when context gets full before starting the next phase of work" }
+tip_11 = { zh = "`/usage` 查看当前会话各模型的调用次数、token、缓存命中与耗时", en = "`/usage` shows per-model calls, tokens, cache hits, and timing for this session" }
+tip_12 = { zh = "`/context` 查看实际发送给模型的内容：System Prompt、工具定义与每条消息", en = "`/context` inspects what is actually sent to the model: system prompt, tool definitions, and every message" }
 tip_13 = { zh = "`/autonomy` 调整自主级别：unattended 模式下自动回答提问，并自动批准执行计划", en = "`/autonomy` adjusts autonomy: unattended auto-answers questions and auto-approves submitted plans" }
 tip_14 = { zh = "回复生成中发出的消息会直接补充进当前轮次，无需等待完成", en = "Messages sent while a reply is streaming steer the current turn directly without waiting" }
-tip_15 = { zh = "在 model 配置中填写 `pricing`，即可显示单价与 session 费用估算", en = "Set `pricing` in a model config to show unit prices and estimated session cost" }
-tip_16 = { zh = "在 model 配置中开启 `fast_mode = true`，model 选择器将显示 Fast Mode 开关", en = "Set `fast_mode = true` on a model to show a Fast Mode toggle in the model picker" }
-tip_17 = { zh = "在消息中单独写 `@path/to/image.png`，可直接附带本地图片发给多模态 model", en = "Write `@path/to/image.png` on its own in a message to attach a local image for multimodal models" }
-tip_18 = { zh = "放入项目 `.moc/plugins` 的 plugin 会自动加载，可扩展自定义工具与斜杠命令", en = "Plugins placed in `.moc/plugins` load automatically to add custom tools and slash commands" }
-tip_19 = { zh = "CLM 实验引擎让 model 自主维护工作 context，不必等到上限再统一压缩", en = "The experimental CLM engine lets the model curate its working context continuously instead of waiting for compaction" }
+tip_15 = { zh = "在模型配置中填写 `pricing`，即可显示单价与会话费用估算", en = "Set `pricing` in a model config to show unit prices and estimated session cost" }
+tip_16 = { zh = "在模型配置中开启 `fast_mode = true`，模型选择器将显示 Fast Mode 开关", en = "Set `fast_mode = true` on a model to show a Fast Mode toggle in the model picker" }
+tip_17 = { zh = "在消息中单独写 `@path/to/image.png`，可直接附带本地图片发给多模态模型", en = "Write `@path/to/image.png` on its own in a message to attach a local image for multimodal models" }
+tip_18 = { zh = "放入项目 `.moc/plugins` 的插件会自动加载，可扩展自定义工具与斜杠命令", en = "Plugins placed in `.moc/plugins` load automatically to add custom tools and slash commands" }
+tip_19 = { zh = "CLM 实验引擎让模型自主维护工作上下文，不必等到上限再统一压缩", en = "The experimental CLM engine lets the model curate its working context continuously instead of waiting for compaction" }
 
 # ---- CoreError 分类前缀与内嵌消息 ----
 
@@ -1316,74 +1316,74 @@ prefix_protocol = { zh = "协议错误：", en = "Protocol error: " }
 prefix_overflow = { zh = "上下文溢出：", en = "Context overflow: " }
 cancelled = { zh = "操作已取消", en = "Operation cancelled" }
 
-skills_cache_invalid = { zh = "skills 摘要缓存无效：%{error}", en = "Invalid skills summary cache: %{error}" }
-skills_cache_version = { zh = "skills 摘要缓存版本或内容无效", en = "Skills summary cache version or content is invalid" }
-skills_busy = { zh = "SESSION_BUSY: 已有 skills 缓存操作正在进行", en = "SESSION_BUSY: a skills cache operation is already running" }
-skills_cache_serialize = { zh = "skills 摘要缓存序列化失败：%{error}", en = "Failed to serialize skills summary cache: %{error}" }
-skills_no_model = { zh = "请先选择用于 skills 压缩的 model", en = "Select a model for skills compaction first" }
-skills_json_invalid = { zh = "skills 摘要 JSON 无效，未提交缓存：%{error}", en = "Skills summary JSON is invalid; cache not committed: %{error}" }
-skills_unknown_id = { zh = "skills 摘要包含未知 ID，未提交缓存", en = "Skills summary contains unknown IDs; cache not committed" }
-skills_missing = { zh = "skills 摘要遗漏条目，未提交缓存", en = "Skills summary is missing entries; cache not committed" }
-skills_ctx_insufficient = { zh = "model context 不足以压缩 skill %{name}", en = "Model context is too small to compact skill %{name}" }
-skills_incomplete = { zh = "skills 摘要未正常完成，未提交任何缓存", en = "Skills summarization did not finish; no cache committed" }
-skills_changed = { zh = "skill %{name} 在压缩期间已变化，未提交任何缓存", en = "Skill %{name} changed during compaction; no cache committed" }
-skills_dup = { zh = "skills 摘要存在重复、空项或超长条目，未提交缓存", en = "Skills summary has duplicate, empty, or over-length entries; cache not committed" }
+skills_cache_invalid = { zh = "Skill 摘要缓存无效：%{error}", en = "Invalid skills summary cache: %{error}" }
+skills_cache_version = { zh = "Skill 摘要缓存版本或内容无效", en = "Skills summary cache version or content is invalid" }
+skills_busy = { zh = "SESSION_BUSY: 已有 Skill 缓存操作正在进行", en = "SESSION_BUSY: a skills cache operation is already running" }
+skills_cache_serialize = { zh = "Skill 摘要缓存序列化失败：%{error}", en = "Failed to serialize skills summary cache: %{error}" }
+skills_no_model = { zh = "请先选择用于 Skill 压缩的模型", en = "Select a model for skills compaction first" }
+skills_json_invalid = { zh = "Skill 摘要 JSON 无效，未保存缓存：%{error}", en = "Skills summary JSON is invalid; cache not saved: %{error}" }
+skills_unknown_id = { zh = "Skill 摘要包含未知 ID，未保存缓存", en = "Skills summary contains unknown IDs; cache not saved" }
+skills_missing = { zh = "Skill 摘要遗漏条目，未保存缓存", en = "Skills summary is missing entries; cache not saved" }
+skills_ctx_insufficient = { zh = "模型上下文不足以压缩 Skill %{name}", en = "Model context is too small to compact skill %{name}" }
+skills_incomplete = { zh = "Skill 摘要未完成，未保存缓存", en = "Skills summarization did not finish; cache not saved" }
+skills_changed = { zh = "Skill %{name} 在压缩期间已变化，未保存缓存", en = "Skill %{name} changed during compaction; cache not saved" }
+skills_dup = { zh = "Skill 摘要存在重复、空项或超长条目，未保存缓存", en = "Skills summary has duplicate, empty, or over-length entries; cache not saved" }
 skills_keep = { zh = "保留 %{path}：%{error}", en = "Keeping %{path}: %{error}" }
-skills_summary_fmt = { zh = "skills 摘要完成：压缩 %{compacted} 个，缓存跳过 %{cached} 个，清理 %{removed} 个；目录预估 %{before} → %{after} tokens（%{direction} %{delta}，%{pct}%）", en = "Skills summary: %{compacted} compacted, %{cached} cache-skipped, %{removed} removed; catalog estimate %{before} → %{after} tokens (%{direction} %{delta}, %{pct}%)" }
+skills_summary_fmt = { zh = "Skill 摘要完成：压缩 %{compacted}，缓存 %{cached}，清理 %{removed}；目录约 %{before} → %{after} tokens（%{direction}%{delta}，%{pct}%）", en = "Skills summary: %{compacted} compacted, %{cached} cached, %{removed} removed; ~%{before} → %{after} tokens (%{direction}%{delta}, %{pct}%)" }
 skills_decrease = { zh = "-", en = "-" }
 skills_increase = { zh = "+", en = "+" }
 
-transcript_no_parent = { zh = "transcript 路径缺少父目录", en = "Transcript path has no parent directory" }
-transcript_serialize = { zh = "序列化 transcript entry 失败：%{error}", en = "Failed to serialize transcript entry: %{error}" }
-transcript_no_header = { zh = "transcript 缺少 header", en = "Transcript is missing its header" }
-transcript_first_not_header = { zh = "transcript 首条记录不是 header", en = "The first transcript entry is not a header" }
-transcript_no_session_header = { zh = "transcript 缺少 session header", en = "Transcript is missing the session header" }
-header_no_info = { zh = "header 无法生成 session info", en = "Header cannot produce session info" }
-transcript_id_mismatch = { zh = "transcript session_id %{id} 与文件名 %{name} 不匹配", en = "Transcript session_id %{id} does not match file name %{name}" }
-transcript_msg_missing = { zh = "transcript 消息不存在：%{id}", en = "Transcript message not found: %{id}" }
+transcript_no_parent = { zh = "会话日志路径缺少父目录", en = "Transcript path has no parent directory" }
+transcript_serialize = { zh = "序列化会话日志条目失败：%{error}", en = "Failed to serialize transcript entry: %{error}" }
+transcript_no_header = { zh = "会话日志缺少文件头", en = "Transcript is missing its header" }
+transcript_first_not_header = { zh = "会话日志首条记录不是文件头", en = "The first transcript entry is not a header" }
+transcript_no_session_header = { zh = "会话日志缺少会话头", en = "Transcript is missing the session header" }
+header_no_info = { zh = "文件头无法生成会话信息", en = "Header cannot produce session info" }
+transcript_id_mismatch = { zh = "会话 ID %{id} 与文件名 %{name} 不匹配", en = "Transcript session_id %{id} does not match file name %{name}" }
+transcript_msg_missing = { zh = "会话消息不存在：%{id}", en = "Transcript message not found: %{id}" }
 rollforward_msg_missing = { zh = "前滚目标消息不存在：%{id}", en = "Roll-forward target message not found: %{id}" }
-transcript_exists = { zh = "transcript 已存在：%{path}", en = "Transcript already exists: %{path}" }
-transcript_version = { zh = "不支持 transcript 版本 %{version}", en = "Unsupported transcript version %{version}" }
+transcript_exists = { zh = "会话日志已存在：%{path}", en = "Transcript already exists: %{path}" }
+transcript_version = { zh = "不支持会话日志版本 %{version}", en = "Unsupported transcript version %{version}" }
 transcript_parse_line = { zh = "解析 %{path} 第 %{line} 行失败：%{error}", en = "Failed to parse %{path} line %{line}: %{error}" }
-transcript_parent_mismatch = { zh = "entry %{id} 的 parent_id 与 transcript 链不匹配", en = "Entry %{id}'s parent_id does not match the transcript chain" }
+transcript_parent_mismatch = { zh = "条目 %{id} 的 parent_id 与会话日志链不匹配", en = "Entry %{id}'s parent_id does not match the transcript chain" }
 zstd_decompress = { zh = "解压 %{path} 的 zstd 帧（字节 %{start}..%{end}）失败：%{error}", en = "Failed to decompress zstd frame in %{path} (bytes %{start}..%{end}): %{error}" }
 zstd_no_newline = { zh = "%{path} 的 zstd 帧（字节 %{start}..%{end}）未以换行结束", en = "zstd frame in %{path} (bytes %{start}..%{end}) does not end with a newline" }
-zstd_corrupt = { zh = "transcript %{path} 在字节 %{offset} 处损坏：%{reason}", en = "Transcript %{path} is corrupt at byte %{offset}: %{reason}" }
+zstd_corrupt = { zh = "会话日志 %{path} 在字节 %{offset} 处损坏：%{reason}", en = "Transcript %{path} is corrupt at byte %{offset}: %{reason}" }
 zstd_bad_magic = { zh = "不是有效的 zstd 帧魔数", en = "invalid zstd frame magic" }
 zstd_reserved_bit = { zh = "帧头保留位非零", en = "non-zero reserved bit in frame header" }
 zstd_reserved_block = { zh = "出现保留的 zstd 块类型", en = "reserved zstd block type" }
 zstd_zero_frame = { zh = "zstd 帧长度为零", en = "zero-length zstd frame" }
-frozen_body_overflow = { zh = "冻结正文超过可寻址范围", en = "Frozen body exceeds addressable range" }
-session_unloaded = { zh = "SESSION_NOT_FOUND: session 已卸载或删除", en = "SESSION_NOT_FOUND: session was unloaded or deleted" }
-session_id_mismatch = { zh = "INVALID_PARAMS: session_id 不匹配", en = "INVALID_PARAMS: session_id mismatch" }
-engine_locked_history = { zh = "INVALID_PARAMS: session 已有对话历史，引擎已锁定；请新建 session 选择引擎", en = "INVALID_PARAMS: session already has prompt history and the engine is locked; start a new session to switch engines" }
-plan_cursor_invalid = { zh = "INVALID_PARAMS: 计划分页游标已失效", en = "INVALID_PARAMS: plan pagination cursor is invalid" }
-rewind_msg_missing = { zh = "INVALID_PARAMS: transcript 消息不存在：%{id}", en = "INVALID_PARAMS: transcript message not found: %{id}" }
-rewind_not_message = { zh = "INVALID_PARAMS: 回退目标不是 transcript 消息", en = "INVALID_PARAMS: rewind target is not a transcript message" }
+frozen_body_overflow = { zh = "历史正文超出可寻址范围", en = "History body exceeds addressable range" }
+session_unloaded = { zh = "SESSION_NOT_FOUND: 会话已卸载或删除", en = "SESSION_NOT_FOUND: session was unloaded or deleted" }
+session_id_mismatch = { zh = "INVALID_PARAMS: 会话 ID 不匹配", en = "INVALID_PARAMS: session_id mismatch" }
+engine_locked_history = { zh = "INVALID_PARAMS: 会话已有对话历史，引擎已锁定；请新建会话切换引擎", en = "INVALID_PARAMS: session already has history and its engine is locked; start a new session to switch" }
+plan_cursor_invalid = { zh = "INVALID_PARAMS: 计划分页位置已失效", en = "INVALID_PARAMS: plan page position is invalid" }
+rewind_msg_missing = { zh = "INVALID_PARAMS: 会话消息不存在：%{id}", en = "INVALID_PARAMS: transcript message not found: %{id}" }
+rewind_not_message = { zh = "INVALID_PARAMS: 回退目标不是会话消息", en = "INVALID_PARAMS: rewind target is not a transcript message" }
 redo_empty = { zh = "INVALID_PARAMS: 没有可前滚的回退历史", en = "INVALID_PARAMS: no rewound history available to redo" }
 redo_target_missing = { zh = "INVALID_PARAMS: 前滚目标不在已回退尾部：%{id}", en = "INVALID_PARAMS: redo target is not in the rewound tail: %{id}" }
 reask_not_ask = { zh = "INVALID_PARAMS: 只能重新作答 ask 调用，%{id} 是 %{name}", en = "INVALID_PARAMS: only ask calls can be re-answered; %{id} is %{name}" }
 reask_no_result = { zh = "INVALID_PARAMS: 该提问还没有结果，无需重新作答", en = "INVALID_PARAMS: this question has no result yet and cannot be re-answered" }
 
-session_busy = { zh = "SESSION_BUSY: session 已有进行中的 prompt", en = "SESSION_BUSY: session already has a prompt in flight" }
-session_locked = { zh = "SESSION_LOCKED: session 正被其他进程使用", en = "SESSION_LOCKED: session is in use by another process" }
-session_locked_pid = { zh = "SESSION_LOCKED: pid %{pid} (%{frontend}) 正在使用此 session", en = "SESSION_LOCKED: session is in use by pid %{pid} (%{frontend})" }
-session_unlock_held = { zh = "session 正被 pid %{pid} (%{frontend}) 持有；请先让持有者卸载或退出", en = "Session is held by pid %{pid} (%{frontend}); unload or exit that client first" }
-plugin_state_write_big = { zh = "plugin state 超过 %{mib} MiB 限制", en = "Plugin state exceeds the %{mib} MiB limit" }
+session_busy = { zh = "SESSION_BUSY: 会话已有进行中的请求", en = "SESSION_BUSY: session already has a prompt in flight" }
+session_locked = { zh = "SESSION_LOCKED: 会话正被其他进程使用", en = "SESSION_LOCKED: session is in use by another process" }
+session_locked_pid = { zh = "SESSION_LOCKED: pid %{pid} (%{frontend}) 正在使用此会话", en = "SESSION_LOCKED: session is in use by pid %{pid} (%{frontend})" }
+session_unlock_held = { zh = "会话正被 pid %{pid} (%{frontend}) 占用，请先关闭或卸载该客户端", en = "Session is held by pid %{pid} (%{frontend}); unload or exit that client first" }
+plugin_state_write_big = { zh = "插件状态超过 %{mib} MiB 限制", en = "Plugin state exceeds the %{mib} MiB limit" }
 same_page = { zh = "模型服务重复返回同一页，已停止获取", en = "The model service returned the same page twice; stopped fetching" }
-session_lock_write = { zh = "写入 session 锁失败：%{error}", en = "Failed to write session lock: %{error}" }
-lease_released = { zh = "SESSION_LOCKED: subagent 结果提交前父 session 写租约已释放", en = "SESSION_LOCKED: parent session write lease released before subagent result submission" }
-title_lease_released = { zh = "SESSION_LOCKED: 标题提交前会话的写租约已释放", en = "SESSION_LOCKED: session write lease released before title update" }
-plans_cursor = { zh = "计划数量超出分页游标范围", en = "Plan count exceeds pagination cursor range" }
+session_lock_write = { zh = "写入会话锁失败：%{error}", en = "Failed to write session lock: %{error}" }
+lease_released = { zh = "SESSION_LOCKED: 子代理结果提交前父会话已失去编辑权", en = "SESSION_LOCKED: parent session lost edit lock before subagent result submission" }
+title_lease_released = { zh = "SESSION_LOCKED: 标题更新前会话已失去编辑权", en = "SESSION_LOCKED: session lost edit lock before title update" }
+plans_cursor = { zh = "计划数量超出分页范围", en = "Plan count exceeds pagination range" }
 title_empty = { zh = "INVALID_PARAMS: 标题不能为空", en = "INVALID_PARAMS: title must not be empty" }
 rewind_tool_call = { zh = "INVALID_PARAMS: 工具调用不存在：%{id}", en = "INVALID_PARAMS: tool call not found: %{id}" }
-no_undo = { zh = "[E_NO_UNDO] 当前 session 没有可撤销的编辑", en = "[E_NO_UNDO] No edit in this session can be undone" }
+no_undo = { zh = "[E_NO_UNDO] 当前会话没有可撤销的编辑", en = "[E_NO_UNDO] No edit in this session can be undone" }
 
 config_toml_invalid = { zh = "配置文件 TOML 格式有误：%{error}", en = "Config file has invalid TOML: %{error}" }
 config_no_parent = { zh = "配置路径缺少父目录", en = "Config path has no parent directory" }
 config_root_table = { zh = "配置根节点必须是 TOML 表", en = "Config root must be a TOML table" }
 config_serialize = { zh = "配置序列化失败：%{error}", en = "Failed to serialize config: %{error}" }
-config_conflict = { zh = "配置文件已被其他窗口修改；按 Ctrl+Z 撤回本次改动，或重新打开 Settings 读取最新配置", en = "Config file was modified in another window; press Ctrl+Z to undo or reopen Settings to reload" }
+config_conflict = { zh = "配置文件已被其他窗口修改；按 Ctrl+Z 撤回，或重开 Settings 加载最新配置", en = "Config file was modified in another window; press Ctrl+Z to undo or reopen Settings to reload" }
 defaults_invalid = { zh = "内置默认配置无效：%{error}", en = "Bundled default config is invalid: %{error}" }
 field_invalid = { zh = "配置字段无效：%{error}", en = "Invalid config field: %{error}" }
 parse_path = { zh = "解析 %{path} 失败：%{error}", en = "Failed to parse %{path}: %{error}" }
@@ -1392,23 +1392,23 @@ expand_home = { zh = "无法展开配置路径：未设置用户主目录", en =
 read_config = { zh = "读取配置 %{path} 失败：%{error}", en = "Failed to read config %{path}: %{error}" }
 parse_config = { zh = "解析配置 %{path} 失败：%{error}", en = "Failed to parse config %{path}: %{error}" }
 defaults_models_table = { zh = "defaults.models 必须是表", en = "defaults.models must be a table" }
-defaults_models_glob = { zh = "defaults.models.%{pattern} 不是合法的 model 匹配模式：%{error}", en = "defaults.models.%{pattern} is not a valid model glob pattern: %{error}" }
+defaults_models_glob = { zh = "defaults.models.%{pattern} 不是合法的模型匹配模式：%{error}", en = "defaults.models.%{pattern} is not a valid model glob pattern: %{error}" }
 providers_table = { zh = "providers 必须是表", en = "providers must be a table" }
 must_be_positive = { zh = "%{name} 必须大于 0", en = "%{name} must be greater than 0" }
 plugins_must_table = { zh = "配置中的 plugins 必须是表", en = "plugins in config must be a table" }
-plugins_unknown_key = { zh = "plugins 下存在未知宿主字段或非法 plugin 名 `%{name}`", en = "Unknown host field or invalid plugin name `%{name}` under plugins" }
-plugin_table_required = { zh = "plugin `%{plugin}` 的配置必须是 TOML 表", en = "Config for plugin `%{plugin}` must be a TOML table" }
+plugins_unknown_key = { zh = "plugins 下存在未知宿主字段或非法插件名 `%{name}`", en = "Unknown host field or invalid plugin name `%{name}` under plugins" }
+plugin_table_required = { zh = "插件 `%{plugin}` 的配置必须是 TOML 表", en = "Config for plugin `%{plugin}` must be a TOML table" }
 
 features_controlled_by = { zh = "features.%{key} 由 %{path} 控制，请直接配置该项", en = "features.%{key} is controlled by %{path}; configure it there directly" }
 features_unknown_key = { zh = "features.%{key} 不是已知特性开关（可用键：%{keys}）", en = "features.%{key} is not a known feature flag (available: %{keys})" }
 compaction_threshold_invalid = { zh = "压缩阈值无效：百分比须为 1–100，token 数须大于 0", en = "Invalid compaction threshold: percentage must be 1–100 and token count must be > 0" }
-skills_budget_percent_invalid = { zh = "skills 目录预算比例须为 0–100", en = "Skills catalog budget percentage must be 0–100" }
+skills_budget_percent_invalid = { zh = "Skill 目录预算比例须为 0–100", en = "Skills catalog budget percentage must be 0–100" }
 limits_positive = { zh = "limits 的 connect_deadline_secs 与 request_warn_secs 必须大于 0", en = "limits.connect_deadline_secs and limits.request_warn_secs must be greater than 0" }
 limits_max_days = { zh = "limits.connect_deadline_secs 不得超过 7 天", en = "limits.connect_deadline_secs must not exceed 7 days" }
 tools_job_positive = { zh = "tools.job 的 max_running 与 max_wait_secs 必须大于 0", en = "tools.job.max_running and tools.job.max_wait_secs must be greater than 0" }
 tools_max_concurrent_positive = { zh = "tools.max_concurrent_calls 必须大于 0", en = "tools.max_concurrent_calls must be greater than 0" }
 read_budget_positive = { zh = "tools.read 的大文件阈值、页大小、分块与累计预算必须为正数。", en = "Large file, page, chunk and cumulative read limits must be positive." }
-tools_bash_invalid = { zh = "tools.bash 的 monitored_timeout_secs、stall_after_secs、max_timeout_secs、max_output_bytes、persistent_log_bytes 必须大于 0，且 monitored_timeout_secs 不得超过 max_timeout_secs", en = "tools.bash monitored_timeout_secs, stall_after_secs, max_timeout_secs, max_output_bytes, and persistent_log_bytes must be > 0, and monitored_timeout_secs must not exceed max_timeout_secs" }
+tools_bash_invalid = { zh = "tools.bash 超时与日志上限须大于 0，且 monitored_timeout_secs 不能超过 max_timeout_secs", en = "tools.bash timeout and log caps must be > 0, and monitored_timeout_secs cannot exceed max_timeout_secs" }
 tools_bash_shell_invalid = { zh = "tools.bash.shell 不能包含控制字符或换行", en = "tools.bash.shell must not contain control characters or newlines" }
 tools_browser_executable_invalid = { zh = "tools.browser.executable 不能包含控制字符或换行", en = "tools.browser.executable must not contain control characters or newlines" }
 tools_browser_cdp_url_invalid = { zh = "tools.browser.cdp_url 必须留空或以 http://、https://、ws://、wss:// 开头", en = "tools.browser.cdp_url must be empty or start with http://, https://, ws://, or wss://" }
@@ -1421,12 +1421,12 @@ ptc_positive = { zh = "必须大于 0", en = "must be > 0" }
 ptc_time_range = { zh = "超出系统时间表示范围", en = "exceeds system time range" }
 ptc_pending_range = { zh = "不得小于并发上限且不能超过 65536", en = "must be >= max_concurrent_calls and <= 65536" }
 ptc_total_range = { zh = "必须在 1..=1000000 范围内", en = "must be within 1..=1000000" }
-ptc_memory_range = { zh = "必须在 8 MiB..=u32::MAX 范围内", en = "must be within 8 MiB..=u32::MAX" }
+ptc_memory_range = { zh = "必须在 8 MiB – 4 GiB 范围内", en = "must be within 8 MiB – 4 GiB" }
 ptc_under_memory = { zh = "必须大于 0 且不超过 memory_limit_bytes", en = "must be > 0 and <= memory_limit_bytes" }
 bash_limits_empty = { zh = "tools.bash.limits：启用后至少要配置一项限制（cpu_cores 或内存项）", en = "tools.bash.limits requires at least one limit (cpu_cores or memory) when enabled" }
 bash_limits_cpu = { zh = "tools.bash.limits.cpu_cores 不得超过 256", en = "tools.bash.limits.cpu_cores must not exceed 256" }
 bash_limits_mem_order = { zh = "tools.bash.limits.memory_high_bytes 不得超过 memory_max_bytes", en = "tools.bash.limits.memory_high_bytes must not exceed memory_max_bytes" }
-sandbox_deny_workspace = { zh = "%{field} 不能等于或包含 session workspace %{workspace}（%{path}）", en = "%{field} cannot equal or enclose session workspace %{workspace} (%{path})" }
+sandbox_deny_workspace = { zh = "%{field} 不能等于或包含会话工作区 %{workspace}（%{path}）", en = "%{field} cannot equal or enclose session workspace %{workspace} (%{path})" }
 sandbox_path_abs = { zh = "%{field} 路径必须是绝对路径或以 ~ 开头：%{value}", en = "%{field} path must be absolute or start with ~: %{value}" }
 sandbox_path_missing = { zh = "%{field} 路径不存在：%{path}", en = "%{field} path does not exist: %{path}" }
 sandbox_allowed_dir_empty = { zh = "sandbox.allowed_dirs 规则不能为空", en = "sandbox.allowed_dirs rule cannot be empty" }
@@ -1434,15 +1434,15 @@ sandbox_allowed_dir_unsafe = { zh = "sandbox.allowed_dirs 不能将根目录、�
 sandbox_allowed_dir_regex_invalid = { zh = "sandbox.allowed_dirs 正则无效（%{pattern}）：%{error}", en = "Invalid regex in sandbox.allowed_dirs (%{pattern}): %{error}" }
 sandbox_allowed_dir_regex_broad = { zh = "sandbox.allowed_dirs 正则范围过宽（不可匹配空串或根目录）：%{pattern}", en = "Regex in sandbox.allowed_dirs is too broad (must not match empty string or root): %{pattern}" }
 sandbox_allowed_cmd_empty = { zh = "sandbox.allowed_commands 规则不能为空", en = "sandbox.allowed_commands rule cannot be empty" }
-sandbox_allowed_cmd_complex = { zh = "sandbox.allowed_commands 普通前缀规则只支持单段简单命令（不可含 &&、;、|、重定向或包装器）：%{value}", en = "Plain prefix rules in sandbox.allowed_commands only allow simple single commands (no &&, ;, |, redirects, or wrappers): %{value}" }
-sandbox_allowed_cmd_delete_verb = { zh = "sandbox.allowed_commands 普通前缀规则不支持删除/毁灭动词 %{verb}；请改配「允许的文件夹」或受限正则", en = "Plain prefix rules in sandbox.allowed_commands cannot allow delete/destructive verb %{verb}; add an Allowed Folder or a constrained regex instead" }
+sandbox_allowed_cmd_complex = { zh = "sandbox.allowed_commands 前缀规则仅支持单段命令（不含 &&、;、|、重定向或包装器）：%{value}", en = "Plain prefix rules in sandbox.allowed_commands only allow simple single commands (no &&, ;, |, redirects, or wrappers): %{value}" }
+sandbox_allowed_cmd_delete_verb = { zh = "sandbox.allowed_commands 前缀规则不支持删除动词 %{verb}；请改用 Allowed Folders 或受限正则", en = "Plain prefix rules in sandbox.allowed_commands cannot allow delete verb %{verb}; use Allowed Folders or a constrained regex instead" }
 sandbox_allowed_cmd_regex_invalid = { zh = "sandbox.allowed_commands 正则无效（%{pattern}）：%{error}", en = "Invalid regex in sandbox.allowed_commands (%{pattern}): %{error}" }
 sandbox_allowed_cmd_regex_broad = { zh = "sandbox.allowed_commands 正则范围过宽（不可匹配空串或 rm -rf /）：%{pattern}", en = "Regex in sandbox.allowed_commands is too broad (must not match empty string or rm -rf /): %{pattern}" }
-sandbox_mode_unavailable = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用；请改用 full，或在 WSL2/macOS 中提供 sandbox runner", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or provide a sandbox runner on WSL2/macOS" }
+sandbox_mode_unavailable = { zh = "当前平台不支持 sandbox.default_mode=%{mode}；请改用 full 或配置沙盒 runner", en = "sandbox.default_mode=%{mode} is unavailable here; use full or configure a sandbox runner" }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
-permission_unsupported = { zh = "当前平台不支持 %{mode} permission；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }
+permission_unsupported = { zh = "当前平台不支持 %{mode} 权限模式；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }
 engine_feature_disabled = { zh = "引擎 %{engine} 已被 [features] %{flag} = false 禁用", en = "Engine %{engine} is disabled by [features] %{flag} = false" }
-select_model_first = { zh = "请先选择 model；上次选择为空或已不可用，非交互调用请传入 --model", en = "Select a model first; the last selection is empty or unavailable — pass --model for non-interactive runs" }
+select_model_first = { zh = "请先选择模型；上次选择为空或不可用，非交互模式请传 --model", en = "Select a model first; the last selection is empty or unavailable — pass --model for non-interactive runs" }
 
 webfetch_timeout = { zh = "web_fetch.timeout_secs 必须大于 0", en = "web_fetch.timeout_secs must be greater than 0" }
 webfetch_max_bytes = { zh = "web_fetch.max_bytes 必须大于 0", en = "web_fetch.max_bytes must be greater than 0" }
@@ -1450,97 +1450,97 @@ webfetch_max_chars = { zh = "web_fetch.max_chars 必须大于 0", en = "web_fetc
 agents_max_depth = { zh = "agents.max_depth 必须大于 0", en = "agents.max_depth must be greater than 0" }
 agents_auto_resume_window = { zh = "agents.auto_resume_window_secs 不能超过 86400 秒（24 小时）", en = "agents.auto_resume_window_secs must not exceed 86400 seconds (24 hours)" }
 
-plugin_name_invalid = { zh = "plugin 名 `%{name}` 不合法", en = "Plugin name `%{name}` is invalid" }
-plugin_key_len = { zh = "plugin 配置键长度必须为 1..256 字节", en = "Plugin config keys must be 1..256 bytes long" }
-plugin_cfg_no_parent = { zh = "plugin 配置路径缺少父目录", en = "Plugin config path has no parent directory" }
-plugin_cfg_write = { zh = "plugin 配置值无法写入 TOML：%{error}", en = "Plugin config value cannot be serialized to TOML: %{error}" }
-plugin_cfg_must_table = { zh = "plugin `%{name}` 的配置项必须是表", en = "Config entry for plugin `%{name}` must be a table" }
-plugin_cfg_item_table = { zh = "plugin 配置项必须是表", en = "Plugin config entry must be a table" }
-plugin_entry_only_config_generic = { zh = "plugin 条目仅接受 config 表", en = "Plugin entries only accept a config table" }
-plugin_config_table_generic = { zh = "plugin config 必须是表", en = "Plugin config must be a table" }
-plugin_state_needs_session = { zh = "持久化 plugin state 需要当前 session", en = "Persisting plugin state requires an active session" }
+plugin_name_invalid = { zh = "插件名 `%{name}` 不合法", en = "Plugin name `%{name}` is invalid" }
+plugin_key_len = { zh = "插件配置键长度必须为 1..256 字节", en = "Plugin config keys must be 1..256 bytes long" }
+plugin_cfg_no_parent = { zh = "插件配置路径缺少父目录", en = "Plugin config path has no parent directory" }
+plugin_cfg_write = { zh = "插件配置值无法写入 TOML：%{error}", en = "Plugin config value cannot be serialized to TOML: %{error}" }
+plugin_cfg_must_table = { zh = "插件 `%{name}` 的配置项必须是表", en = "Config entry for plugin `%{name}` must be a table" }
+plugin_cfg_item_table = { zh = "插件配置项必须是表", en = "Plugin config entry must be a table" }
+plugin_entry_only_config_generic = { zh = "插件条目仅接受 config 表", en = "Plugin entries only accept a config table" }
+plugin_config_table_generic = { zh = "插件 config 必须是表", en = "Plugin config must be a table" }
+plugin_state_needs_session = { zh = "保存插件状态需要活跃会话", en = "Persisting plugin state requires an active session" }
 plugin_cfg_write_target = { zh = "%{desc}\n写入文件：%{path}", en = "%{desc}\nSaved to: %{path}" }
-plugin_cfg_wrong_layer = { zh = "plugin `%{name}` 配置应写入 `%{path}`，当前设置层不会写入该文件", en = "Config for plugin `%{name}` belongs in `%{path}`, which the current settings layer does not write" }
-plugin_config_must_table = { zh = "plugin `%{name}` 的 config 必须是表", en = "config of plugin `%{name}` must be a table" }
-plugin_cfg_unregistered = { zh = "plugin `%{name}` 未注册配置项 `%{key}`", en = "Plugin `%{name}` has no registered config item `%{key}`" }
-plugin_cfg_error = { zh = "plugin `%{name}` 配置 `%{key}`：%{error}", en = "Plugin `%{name}` config `%{key}`: %{error}" }
-plugin_entry_only_config = { zh = "plugin `%{name}` 的条目仅接受 config 表", en = "Entries of plugin `%{name}` only accept a config table" }
-plugin_state_read = { zh = "读取 plugin state 失败：%{error}", en = "Failed to read plugin state: %{error}" }
-plugin_state_too_big = { zh = "plugin state 文件超过 1 MiB 限制", en = "Plugin state file exceeds the 1 MiB limit" }
-plugin_state_corrupt = { zh = "plugin state 文件损坏（%{path}）：%{error}", en = "Plugin state file is corrupt (%{path}): %{error}" }
-plugin_state_serialize = { zh = "序列化 plugin state 失败：%{error}", en = "Failed to serialize plugin state: %{error}" }
-plugin_state_no_parent = { zh = "plugin state 路径缺少父目录", en = "Plugin state path has no parent directory" }
+plugin_cfg_wrong_layer = { zh = "插件 `%{name}` 配置应写入 `%{path}`，当前设置层不会写入该文件", en = "Config for plugin `%{name}` belongs in `%{path}`, which the current settings layer does not write" }
+plugin_config_must_table = { zh = "插件 `%{name}` 的 config 必须是表", en = "config of plugin `%{name}` must be a table" }
+plugin_cfg_unregistered = { zh = "插件 `%{name}` 未注册配置项 `%{key}`", en = "Plugin `%{name}` has no registered config item `%{key}`" }
+plugin_cfg_error = { zh = "插件 `%{name}` 配置 `%{key}`：%{error}", en = "Plugin `%{name}` config `%{key}`: %{error}" }
+plugin_entry_only_config = { zh = "插件 `%{name}` 的条目仅接受 config 表", en = "Entries of plugin `%{name}` only accept a config table" }
+plugin_state_read = { zh = "读取插件状态失败：%{error}", en = "Failed to read plugin state: %{error}" }
+plugin_state_too_big = { zh = "插件状态文件超过 1 MiB 限制", en = "Plugin state file exceeds the 1 MiB limit" }
+plugin_state_corrupt = { zh = "插件状态文件损坏（%{path}）：%{error}", en = "Plugin state file is corrupt (%{path}): %{error}" }
+plugin_state_serialize = { zh = "序列化插件状态失败：%{error}", en = "Failed to serialize plugin state: %{error}" }
+plugin_state_no_parent = { zh = "插件状态路径缺少父目录", en = "Plugin state path has no parent directory" }
 
 web_toml_invalid = { zh = "web.toml 格式有误：%{error}", en = "web.toml has invalid TOML: %{error}" }
 web_toml_conflict = { zh = "web.toml 已被其他窗口修改，请刷新后重试", en = "web.toml was modified by another window; refresh and retry" }
 web_toml_serialize = { zh = "web.toml 序列化失败：%{error}", en = "Failed to serialize web.toml: %{error}" }
 
 eocc_nothing = { zh = "EoCC：暂无可压缩的历史", en = "EoCC: no history available to compact" }
-eocc_budget_full = { zh = "EoCC：系统、任务与运行状态已占满压缩预算，请提高触发阈值或精简固定 context", en = "EoCC: system, task, and runtime state fill the compaction budget; raise the threshold or trim fixed context" }
-eocc_input_overflow = { zh = "EoCC：先前状态与任务无法放入摘要 model 的输入窗口", en = "EoCC: prior state and task do not fit in the summary model input window" }
+eocc_budget_full = { zh = "EoCC：系统与运行状态已占满压缩预算，请提高阈值或精简固定上下文", en = "EoCC: system, task, and runtime state fill the compaction budget; raise the threshold or trim fixed context" }
+eocc_input_overflow = { zh = "EoCC：先前状态与任务超出摘要模型的输入窗口", en = "EoCC: prior state and task do not fit in the summary model input window" }
 eocc_tool_group_overflow = { zh = "EoCC：完整工具调用组无法放入摘要请求", en = "EoCC: complete tool group does not fit in the summary request" }
 eocc_handoff_overflow = { zh = "EoCC：交接状态超出恢复预算，未替换历史", en = "EoCC: handoff state exceeds the recovery budget; history left unchanged" }
 eocc_handoff_failed = { zh = "EoCC：无法生成合格的交接状态：%{reason}", en = "EoCC: failed to produce a valid handoff state: %{reason}" }
 
-provider_no_api = { zh = "provider %{id} 尚未选择 API 协议", en = "Provider %{id} has no API protocol selected" }
-provider_base_url = { zh = "provider %{id} 的 Base URL 必须以 http:// 或 https:// 开头", en = "Provider %{id} Base URL must start with http:// or https://" }
-vertex_endpoint_api = { zh = "provider %{id} 的 VertexAi 端点仅支持 gemini_generate_content 协议", en = "Provider %{id} VertexAi endpoint is only supported with the gemini_generate_content protocol" }
-vertex_project_invalid = { zh = "provider %{id} 的 Vertex AI project 不能为空，且不能包含空白或斜杠", en = "Provider %{id} Vertex AI project must be non-empty and contain no whitespace or slashes" }
-vertex_location_invalid = { zh = "provider %{id} 的 Vertex AI location 不能为空，且不能包含空白或斜杠", en = "Provider %{id} Vertex AI location must be non-empty and contain no whitespace or slashes" }
-vertex_no_public_models = { zh = "Vertex AI 不提供公开的 publisher model 列表接口，请使用「+ Add model ID」手动添加（如 gemini-2.5-pro 或 gemini-2.5-flash）", en = "Vertex AI does not expose a public publisher models listing API; add model IDs manually (e.g. gemini-2.5-pro or gemini-2.5-flash)" }
+provider_no_api = { zh = "供应商 %{id} 尚未选择 API 协议", en = "Provider %{id} has no API protocol selected" }
+provider_base_url = { zh = "供应商 %{id} 的 Base URL 必须以 http:// 或 https:// 开头", en = "Provider %{id} Base URL must start with http:// or https://" }
+vertex_endpoint_api = { zh = "供应商 %{id} 的 VertexAi 端点仅支持 gemini_generate_content 协议", en = "Provider %{id} VertexAi endpoint is only supported with the gemini_generate_content protocol" }
+vertex_project_invalid = { zh = "供应商 %{id} 的 Vertex AI project 必填，且不可含空白或斜杠", en = "Provider %{id} Vertex AI project is required and cannot contain whitespace or slashes" }
+vertex_location_invalid = { zh = "供应商 %{id} 的 Vertex AI location 必填，且不可含空白或斜杠", en = "Provider %{id} Vertex AI location is required and cannot contain whitespace or slashes" }
+vertex_no_public_models = { zh = "Vertex AI 无公开模型列表接口，请点击「+ Add model ID」手动添加（如 gemini-2.5-pro）", en = "Vertex AI has no public model-list API; add model IDs manually (e.g. gemini-2.5-pro)" }
 cmd_status = { zh = "%{label} 命令以状态 %{status} 失败", en = "%{label} command failed with status %{status}" }
-model_fmt_bad = { zh = "model 写法「%{value}」无效，应为 provider/model", en = "Model selector \"%{value}\" is invalid; expected provider/model" }
-model_fmt_incomplete = { zh = "model 写法「%{value}」不完整", en = "Model selector \"%{value}\" is incomplete" }
-thinking_level_invalid = { zh = "thinking 等级「%{value}」无效：仅允许小写字母、数字与 - _ .，最长 32 字符", en = "Thinking level \"%{value}\" is invalid: lowercase letters, digits, and - _ . only, up to 32 chars" }
+model_fmt_bad = { zh = "模型选择器「%{value}」无效，应为 provider/model", en = "Model selector \"%{value}\" is invalid; expected provider/model" }
+model_fmt_incomplete = { zh = "模型选择器「%{value}」不完整", en = "Model selector \"%{value}\" is incomplete" }
+thinking_level_invalid = { zh = "思考等级「%{value}」无效：仅允许小写字母、数字与 - _ .，最长 32 字符", en = "Thinking level \"%{value}\" is invalid: lowercase letters, digits, and - _ . only, up to 32 chars" }
 model_ctx_positive = { zh = "providers.%{provider}.models.%{model}.context_window 必须大于 0", en = "providers.%{provider}.models.%{model}.context_window must be greater than 0" }
 model_req_bytes_positive = { zh = "providers.%{provider}.models.%{model}.max_request_bytes 必须大于 0", en = "providers.%{provider}.models.%{model}.max_request_bytes must be greater than 0" }
 model_thinking_non_off = { zh = "providers.%{provider}.models.%{model}.thinking_levels 必须包含至少一个非 off 等级", en = "providers.%{provider}.models.%{model}.thinking_levels must include at least one non-off level" }
-model_default_effort_missing = { zh = "providers.%{provider}.models.%{model} 的 API 默认 thinking effort %{level} 不在 thinking_levels 中", en = "API default thinking effort %{level} for providers.%{provider}.models.%{model} is not in thinking_levels" }
-model_unknown_provider = { zh = "model selector `%{selector}` 引用了不存在的 provider `%{provider}`", en = "Model selector `%{selector}` references unknown provider `%{provider}`" }
-model_unknown_model = { zh = "model selector `%{selector}` 引用了不存在的 model `%{model}`", en = "Model selector `%{selector}` references unknown model `%{model}`" }
-provider_disabled = { zh = "model selector `%{selector}` 所属 provider `%{provider}` 已停用", en = "Provider `%{provider}` referenced by `%{selector}` is disabled" }
-model_disabled = { zh = "model selector `%{selector}` 中的 model `%{model}` 已停用", en = "Model `%{model}` referenced by `%{selector}` is disabled" }
-model_is_image_gen = { zh = "model `%{selector}` 已标记为 Image Gen，仅可在 Image Playground 中使用", en = "Model `%{selector}` is marked as Image Gen and can only be used in Image Playground" }
+model_default_effort_missing = { zh = "%{provider}/%{model} 的默认思考等级 %{level} 不在 thinking_levels 中", en = "Default thinking effort %{level} for %{provider}/%{model} is not in thinking_levels" }
+model_unknown_provider = { zh = "模型选择器 `%{selector}` 引用了不存在的供应商 `%{provider}`", en = "Model selector `%{selector}` references unknown provider `%{provider}`" }
+model_unknown_model = { zh = "模型选择器 `%{selector}` 引用了不存在的模型 `%{model}`", en = "Model selector `%{selector}` references unknown model `%{model}`" }
+provider_disabled = { zh = "模型选择器 `%{selector}` 所属供应商 `%{provider}` 已停用", en = "Provider `%{provider}` referenced by `%{selector}` is disabled" }
+model_disabled = { zh = "模型选择器 `%{selector}` 中的模型 `%{model}` 已停用", en = "Model `%{model}` referenced by `%{selector}` is disabled" }
+model_is_image_gen = { zh = "模型 `%{selector}` 已标记为 Image Gen，仅可在 Image Playground 中使用", en = "Model `%{selector}` is marked as Image Gen and can only be used in Image Playground" }
 model_no_image_input = { zh = "当前模型不支持图片输入，请切换到支持图片的模型或移除图片后重试。", en = "The current model does not support image input. Switch to a model that supports images or remove the images and try again." }
-model_unsupported_level = { zh = "model %{selector} 不支持 thinking 等级 %{level}；可在该 model 的 Thinking Levels 中调整", en = "Model %{selector} does not support thinking level %{level}; adjust it under Thinking Levels" }
-image_model_unknown_provider = { zh = "图片 model `%{selector}` 引用了不存在的 provider `%{provider}`", en = "Image model `%{selector}` references unknown provider `%{provider}`" }
-image_model_unknown_model = { zh = "图片 model `%{selector}` 引用了不存在的 model `%{model}`", en = "Image model `%{selector}` references unknown model `%{model}`" }
-image_model_not_flagged = { zh = "model `%{selector}` 未启用 Image Gen", en = "Model `%{selector}` does not have Image Gen enabled" }
-fusion_not_configured = { zh = "尚未配置 Fusion 组合：请在 models.fusion 中同时设置 lead 与 sidekick model", en = "Fusion is not configured: set both lead and sidekick models under models.fusion" }
+model_unsupported_level = { zh = "模型 %{selector} 不支持思考等级 %{level}；请在 Thinking Levels 中调整", en = "Model %{selector} does not support thinking level %{level}; adjust in Thinking Levels" }
+image_model_unknown_provider = { zh = "生图模型 `%{selector}` 引用了不存在的供应商 `%{provider}`", en = "Image model `%{selector}` references unknown provider `%{provider}`" }
+image_model_unknown_model = { zh = "生图模型 `%{selector}` 引用了不存在的模型 `%{model}`", en = "Image model `%{selector}` references unknown model `%{model}`" }
+image_model_not_flagged = { zh = "模型 `%{selector}` 未启用 Image Gen", en = "Model `%{selector}` does not have Image Gen enabled" }
+fusion_not_configured = { zh = "尚未配置 Fusion 组合：请在 models.fusion 中同时设置 lead 与 sidekick 模型", en = "Fusion is not configured: set both lead and sidekick models under models.fusion" }
 fusion_fmt_bad = { zh = "Fusion 写法「%{selector}」无效，应为 fusion:<lead>+<sidekick>", en = "Fusion selector \"%{selector}\" is invalid; expected fusion:<lead>+<sidekick>" }
 fusion_lead_plus = { zh = "models.fusion.lead 的模型 ID 不能包含 Fusion 分隔符 +", en = "models.fusion.lead cannot contain the Fusion separator +" }
-fusion_no_nesting = { zh = "Fusion 两侧必须是普通 model selector，不能嵌套 Fusion：%{side}", en = "Both sides of Fusion must be plain model selectors; nesting is not allowed: %{side}" }
+fusion_no_nesting = { zh = "Fusion 两侧必须是普通模型选择器，不能嵌套 Fusion：%{side}", en = "Both sides of Fusion must be plain model selectors; nesting is not allowed: %{side}" }
 no_shell_keys = { zh = "没有可用的 shell，无法解析以 ! 开头的 API Key 命令", en = "No shell available to resolve `!` API Key commands" }
 env_missing = { zh = "%{label} 环境变量 %{name} 不存在", en = "%{label} environment variable %{name} does not exist" }
 cmd_start = { zh = "%{label} 命令无法启动：%{error}", en = "%{label} command failed to start: %{error}" }
 cmd_not_utf8 = { zh = "%{label} 命令输出不是有效 UTF-8：%{error}", en = "%{label} command output is not valid UTF-8: %{error}" }
 parse_empty = { zh = "%{label} 解析结果为空", en = "%{label} resolved to an empty value" }
 label_unparsable = { zh = "%{label} 无法解析：%{detail}", en = "%{label} cannot be resolved: %{detail}" }
-explore_agent_unparsable = { zh = "Explore subagent model 无法解析：%{detail}", en = "Explore subagent model cannot be resolved: %{detail}" }
-title_model_unparsable = { zh = "Session title model 无法解析：%{detail}", en = "Session title model cannot be resolved: %{detail}" }
-browser_agent_unparsable = { zh = "Browser subagent model 无法解析：%{detail}", en = "Browser subagent model cannot be resolved: %{detail}" }
-selection_invalid = { zh = "model 选择记录无效：%{error}", en = "Model selection record is invalid: %{error}" }
-no_model_list = { zh = "上游服务未返回 model 列表", en = "The upstream service returned no model list" }
-model_entry_no_id = { zh = "model 列表中存在缺少 ID 的条目", en = "An entry in the model list is missing its ID" }
-pagination_incomplete = { zh = "model 列表分页数据不完整", en = "Model list pagination data is incomplete" }
-fetch_models_failed = { zh = "获取 model 列表失败：%{error}", en = "Failed to fetch models: %{error}" }
+explore_agent_unparsable = { zh = "Explore 子代理模型无法解析：%{detail}", en = "Explore subagent model cannot be resolved: %{detail}" }
+title_model_unparsable = { zh = "会话标题模型无法解析：%{detail}", en = "Session title model cannot be resolved: %{detail}" }
+browser_agent_unparsable = { zh = "Browser 子代理模型无法解析：%{detail}", en = "Browser subagent model cannot be resolved: %{detail}" }
+selection_invalid = { zh = "模型选择记录无效：%{error}", en = "Model selection record is invalid: %{error}" }
+no_model_list = { zh = "上游服务未返回模型列表", en = "The upstream service returned no model list" }
+model_entry_no_id = { zh = "模型列表中存在缺少 ID 的条目", en = "An entry in the model list is missing its ID" }
+pagination_incomplete = { zh = "模型列表分页数据不完整", en = "Model list pagination data is incomplete" }
+fetch_models_failed = { zh = "获取模型列表失败：%{error}", en = "Failed to fetch models: %{error}" }
 
-freeze_history = { zh = "冻结历史正文失败：%{error}", en = "Failed to freeze history body: %{error}" }
-verify_frozen = { zh = "校验冻结正文失败：%{error}", en = "Failed to verify frozen body: %{error}" }
+freeze_history = { zh = "保存历史正文失败：%{error}", en = "Failed to save history body: %{error}" }
+verify_frozen = { zh = "校验历史正文失败：%{error}", en = "Failed to verify history body: %{error}" }
 
-skills_maintaining_busy = { zh = "SESSION_BUSY: 正在维护 skills 摘要", en = "SESSION_BUSY: skills summary maintenance is running" }
+skills_maintaining_busy = { zh = "SESSION_BUSY: 正在维护 Skill 摘要", en = "SESSION_BUSY: skills summary maintenance is running" }
 message_empty = { zh = "补充消息不能为空", en = "Steering message must not be empty" }
 bash_empty = { zh = "bash 命令不能为空", en = "Bash command must not be empty" }
 uri_is_namespace = { zh = "该 URI 是命名空间，请使用 resource/list 列举", en = "This URI is a namespace; use resource/list to enumerate it" }
-retry_no_context = { zh = "当前 session 没有可重试的 context", en = "Current session has no context to retry" }
+retry_no_context = { zh = "当前会话没有可重试的上下文", en = "Current session has no context to retry" }
 title_no_manual_input = { zh = "当前会话没有可用于生成标题的手动消息", en = "This session has no manual messages to use for its title" }
 retry_turn_completed = { zh = "上一轮已正常结束，没有可重试的内容；请直接发送新消息", en = "The previous turn completed normally with nothing to retry; send a new message instead" }
-suspended_wait_notice = { zh = "等待中的子代理因上游故障已挂起并保留全部进度；上游恢复后使用 `/retry` 将自动唤醒子代理并继续等待", en = "Waiting subagents suspended after upstream failures with all progress preserved; once upstream recovers, `/retry` will automatically resume them and continue waiting" }
+suspended_wait_notice = { zh = "等待中的子代理因上游故障已挂起并保留进度；恢复后用 `/retry` 继续", en = "Waiting subagents paused after upstream failures with progress saved; run `/retry` once upstream recovers" }
 paused_notice = { zh = "会话及活跃后台任务已休眠保存进度；随时使用 `/retry` 接续执行", en = "Session and active background work hibernated with progress preserved; use `/retry` anytime to continue" }
-escalated_suspend_notice = { zh = "上游限流或故障持续超过自动恢复窗口，子代理已暂停并保留全部进度；排查上游或额度后使用 `/retry` 恢复", en = "Upstream rate limiting or failure exceeded the automatic recovery window; subagents paused with all progress preserved — use `/retry` once upstream is healthy" }
+escalated_suspend_notice = { zh = "上游故障超时，子代理已暂停并保留进度；排查后用 `/retry` 恢复", en = "Upstream failures exceeded the auto-resume window; subagents paused with progress saved — run `/retry` later" }
 resumed_background_summary = { zh = "已恢复 %{agents} 个挂起的子代理", en = "Resumed %{agents} suspended subagents" }
 resumed_work = { zh = "已恢复挂起的工作", en = "Resumed pending work" }
-archived_actor_no_prompt = { zh = "该旧版编排角色只保留历史，不能重新执行。", en = "This archived orchestration actor is available for history only and cannot run again." }
+archived_actor_no_prompt = { zh = "该已归档子代理仅可查看历史，无法继续执行。", en = "This archived subagent is history-only and cannot run again." }
 
 frontmatter_invalid = { zh = "SKILL.md frontmatter 无效：%{detail}", en = "Invalid SKILL.md frontmatter: %{detail}" }
 frontmatter_unclosed = { zh = "frontmatter 缺少闭合的 `---` 行", en = "frontmatter is missing its closing `---` line" }
@@ -1549,18 +1549,18 @@ limits_min = { zh = "tools.bash.limits.%{field} 必须为 0 或至少 64 MiB", e
 skills_src_moc = { zh = "project .moc/skills (%{dir})", en = "project .moc/skills (%{dir})" }
 skills_src_agents = { zh = "project .agents/skills (%{dir})", en = "project .agents/skills (%{dir})" }
 skills_src_dirs = { zh = "configured dirs (%{dir})", en = "configured dirs (%{dir})" }
-preset_name_invalid = { zh = "agent preset 名 `%{name}` 无效：须以小写字母开头，仅含小写字母、数字或连字符", en = "Agent preset name `%{name}` is invalid: must start with a lowercase letter and contain only lowercase letters, digits, or hyphens" }
-preset_prompt_empty = { zh = "agent preset `%{name}` 的 system_prompt 不能为空", en = "Agent preset `%{name}` system_prompt must not be empty" }
-preset_prompt_too_long = { zh = "agent preset `%{name}` 的 system_prompt 超过 %{max} 字符上限", en = "Agent preset `%{name}` system_prompt exceeds the %{max}-character limit" }
-preset_registered = { zh = "subagent preset `%{name}` 已注册", en = "Subagent preset `%{name}` is already registered" }
-ctx_snapshot_save = { zh = "保存 context 快照失败：%{error}", en = "Failed to save context snapshot: %{error}" }
-ctx_no_request = { zh = "当前 context 尚未形成可发送请求：%{error}", en = "Current context has not formed a sendable request: %{error}" }
-ctx_snapshot_read = { zh = "读取 context 快照失败：%{error}", en = "Failed to read context snapshot: %{error}" }
-ctx_cursor_oob = { zh = "目录游标越界", en = "Directory cursor out of bounds" }
+preset_name_invalid = { zh = "代理预设名 `%{name}` 无效：须以小写字母开头，仅含小写字母、数字或连字符", en = "Agent preset name `%{name}` is invalid: must start with a lowercase letter and contain only lowercase letters, digits, or hyphens" }
+preset_prompt_empty = { zh = "代理预设 `%{name}` 的 system_prompt 不能为空", en = "Agent preset `%{name}` system_prompt must not be empty" }
+preset_prompt_too_long = { zh = "代理预设 `%{name}` 的 system_prompt 超过 %{max} 字符上限", en = "Agent preset `%{name}` system_prompt exceeds the %{max}-character limit" }
+preset_registered = { zh = "子代理预设 `%{name}` 已注册", en = "Subagent preset `%{name}` is already registered" }
+ctx_snapshot_save = { zh = "保存上下文快照失败：%{error}", en = "Failed to save context snapshot: %{error}" }
+ctx_no_request = { zh = "当前上下文尚未形成可发送请求：%{error}", en = "Current context has not formed a sendable request: %{error}" }
+ctx_snapshot_read = { zh = "读取上下文快照失败：%{error}", en = "Failed to read context snapshot: %{error}" }
+ctx_cursor_oob = { zh = "目录分页位置越界", en = "Directory page position out of bounds" }
 ctx_invalid_node = { zh = "无效的节点 ID", en = "Invalid node ID" }
 ctx_node_missing = { zh = "节点不存在", en = "Node not found" }
-ctx_utf8_cursor = { zh = "正文游标必须位于 UTF-8 字符边界", en = "Text cursor must lie on a UTF-8 character boundary" }
-ctx_view_expired = { zh = "context 视图已过期或已释放，请刷新", en = "Context view has expired or been released; please refresh" }
+ctx_utf8_cursor = { zh = "正文读取位置不在 UTF-8 字符边界", en = "Text read offset is not on a UTF-8 character boundary" }
+ctx_view_expired = { zh = "上下文视图已过期，请刷新", en = "Context view has expired; please refresh" }
 cwd_invalid = { zh = "工作目录无效：%{error}", en = "Invalid working directory: %{error}" }
 artifact_save_failed = { zh = "[E_ARTIFACT] 命令已执行，但保存输出失败：%{error}", en = "[E_ARTIFACT] Command ran, but saving its output failed: %{error}" }
 history_transfer = { zh = "历史传输失败：%{error}", en = "History transfer failed: %{error}" }
@@ -1570,24 +1570,24 @@ retry_notice = { zh = "%{secs}s 后重试（%{attempt}/%{max}），已丢弃未�
 request_retry_notice = { zh = "%{secs}s 后重试（%{attempt}/%{max}）· %{message}", en = "Retrying in %{secs}s (%{attempt}/%{max}) · %{message}" }
 empty_response = { zh = "上游返回了空响应（无输出内容，结束原因：%{reason}）", en = "Upstream returned an empty response (no output content, finish reason: %{reason})" }
 empty_response_detail = { zh = "上游说明：%{detail}", en = "Upstream detail: %{detail}" }
-empty_response_stats = { zh = "模型：%{model}，输入 %{input} tokens，输出 %{output} tokens%{reasoning}%{images}", en = "Model: %{model}, input %{input} tokens, output %{output} tokens%{reasoning}%{images}" }
+empty_response_stats = { zh = "模型 %{model}：输入 %{input}，输出 %{output} tokens%{reasoning}%{images}", en = "Model %{model}: %{input} in, %{output} out tokens%{reasoning}%{images}" }
 empty_response_stats_reasoning = { zh = "，思考 %{tokens} tokens", en = ", reasoning %{tokens} tokens" }
 empty_response_stats_images = { zh = "，请求含 %{count} 张图片", en = ", request includes %{count} image(s)" }
 empty_response_hint_images = { zh = "若纯文字正常但带图无输出，请检查上游代理/网关对该模型多模态请求的处理与日志。", en = "If text-only prompts succeed while image prompts return empty output, check the upstream proxy/gateway's multimodal handling and logs for this model." }
-empty_response_hint = { zh = "这通常表示上游服务或代理提前结束了响应；请检查上游日志或稍后重试。", en = "This usually means the upstream service or proxy ended the response early; check upstream logs or retry later." }
+empty_response_hint = { zh = "上游服务或代理提前结束了响应；请检查上游日志或稍后重试。", en = "The upstream service or proxy ended the response early; check upstream logs or retry later." }
 blocked_response_refusal = { zh = "模型拒绝了本次请求（未输出内容）%{detail}", en = "Model refused this request (no output)%{detail}" }
 blocked_response_filter = { zh = "上游内容安全策略拦截了本次响应（未输出内容）%{detail}", en = "Upstream content filter blocked this response (no output)%{detail}" }
 blocked_response_detail = { zh = "：%{detail}", en = ": %{detail}" }
-slow_request_warn = { zh = "已等待 model 响应 %{secs}s，请求仍在进行", en = "Waiting %{secs}s for model response; request continues" }
-tool_loop_redirect = { zh = "检测到无进展的工具循环，已引导 model 一次：%{detail}", en = "No-progress tool loop detected; redirected model once: %{detail}" }
-thinking_sig_stripped = { zh = "上游拒绝了历史 thinking 签名（thinking_signature_invalid），已移除旧 thinking 块并重试", en = "Upstream rejected historical thinking signature (thinking_signature_invalid); stripped old thinking blocks and retried" }
+slow_request_warn = { zh = "已等待模型响应 %{secs}s，请求仍在进行", en = "Waiting %{secs}s for model response; request continues" }
+tool_loop_redirect = { zh = "检测到无进展的工具循环，已引导模型一次：%{detail}", en = "No-progress tool loop detected; redirected model once: %{detail}" }
+thinking_sig_stripped = { zh = "上游拒绝了历史思考签名，已移除旧思考块并重试", en = "Upstream rejected historical thinking signature; stripped old thinking blocks and retried" }
 # 权限请求：标题与预览头全英文，说明正文走双语 i18n
 sandbox_read = { zh = "允许读取沙盒外路径：%{target}", en = "Allow read outside sandbox: %{target}" }
 sandbox_read_heading = { zh = "允许读取沙盒外路径", en = "Allow read outside sandbox" }
 perm_dangerous_title = { zh = "确认危险命令（%{summary}）：%{cmd}", en = "Confirm dangerous command (%{summary}): %{cmd}" }
 perm_dangerous_heading = { zh = "确认危险命令", en = "Confirm dangerous command" }
-perm_dangerous_body = { zh = "Risk:\n%{reason}\n\nCommand:\n%{command}\n\nSource:\n%{source}\n\n批准后仍按当前 permission 模式执行。", en = "Risk:\n%{reason}\n\nCommand:\n%{command}\n\nSource:\n%{source}\n\nIf approved, it still runs under the current permission mode." }
-perm_dangerous_note = { zh = "批准后仍按当前 permission 模式执行。", en = "If approved, it still runs under the current permission mode." }
+perm_dangerous_body = { zh = "Risk:\n%{reason}\n\nCommand:\n%{command}\n\nSource:\n%{source}\n\n批准后仍按当前权限模式执行。", en = "Risk:\n%{reason}\n\nCommand:\n%{command}\n\nSource:\n%{source}\n\nIf approved, it still runs under the current permission mode." }
+perm_dangerous_note = { zh = "批准后仍按当前权限模式执行。", en = "If approved, it still runs under the current permission mode." }
 guard_summary_root = { zh = "破坏系统/盘符根路径", en = "system/drive root destructive action" }
 guard_summary_workspace_root = { zh = "删除整个工作区根目录", en = "delete workspace root" }
 guard_summary_outside = { zh = "删除工作区外路径", en = "delete outside workspace" }
@@ -1608,21 +1608,21 @@ guard_reason_custom_rule = { zh = "命中片段触发了配置的危险命令规
 guard_reason_recursive_force = { zh = "该操作可能强制删除目录及其中的文件。", en = "This operation may forcibly delete directories and their contents." }
 perm_write_title = { zh = "允许写入工作区外路径：%{paths}", en = "Allow write outside workspace: %{paths}" }
 perm_write_heading = { zh = "允许写入工作区外路径", en = "Allow write outside workspace" }
-perm_write_summary = { zh = "以下目标位于 sandbox 允许范围之外。", en = "These targets are outside the sandbox." }
-perm_write_body = { zh = "以下目标位于 sandbox 允许范围之外：\n%{paths}\n\n当前 permission：%{perm}。批准后改动将直接写入磁盘。", en = "These targets are outside the sandbox:\n%{paths}\n\nCurrent permission: %{perm}. If approved, changes will be written directly to disk." }
-perm_write_note = { zh = "当前 permission：%{perm}。批准后改动将直接写入磁盘。", en = "Current permission: %{perm}. If approved, changes will be written directly to disk." }
+perm_write_summary = { zh = "以下目标位于沙盒允许范围之外。", en = "These targets are outside the sandbox." }
+perm_write_body = { zh = "目标超出沙盒范围：\n%{paths}\n\n当前权限：%{perm}。批准后将直接写入磁盘。", en = "These targets are outside the sandbox:\n%{paths}\n\nCurrent permission: %{perm}. If approved, changes will be written directly to disk." }
+perm_write_note = { zh = "当前权限：%{perm}。批准后改动将直接写入磁盘。", en = "Current permission: %{perm}. If approved, changes will be written directly to disk." }
 perm_write_preview = { zh = "\n\n预览（前 %{lines} 行，共 %{bytes} 字节）：\n%{preview}", en = "\n\nPreview (first %{lines} lines, %{bytes} bytes total):\n%{preview}" }
 perm_bash_title = { zh = "允许在 %{mode} 模式下运行命令：%{cmd}", en = "Allow command in %{mode} mode: %{cmd}" }
 perm_bash_heading = { zh = "允许在 %{mode} 模式下运行命令", en = "Allow command in %{mode} mode" }
-perm_bash_body = { zh = "Command:\n%{command}\n\nReason:\n%{justification}\n\n当前 permission：%{current}；申请：%{target}。", en = "Command:\n%{command}\n\nReason:\n%{justification}\n\nCurrent permission: %{current}; requested: %{target}." }
-perm_bash_note = { zh = "当前 permission：%{current}；申请：%{target}。", en = "Current permission: %{current}; requested: %{target}." }
+perm_bash_body = { zh = "Command:\n%{command}\n\nReason:\n%{justification}\n\n当前权限：%{current}；申请：%{target}。", en = "Command:\n%{command}\n\nReason:\n%{justification}\n\nCurrent permission: %{current}; requested: %{target}." }
+perm_bash_note = { zh = "当前权限：%{current}；申请：%{target}。", en = "Current permission: %{current}; requested: %{target}." }
 btw_empty = { zh = "旁路问题不能为空", en = "Aside question must not be empty" }
 btw_max_turns = { zh = "旁路历史最多保留 %{max} 轮", en = "Aside history keeps at most %{max} turns" }
-btw_no_text = { zh = "当前 model 不支持文本旁路问答", en = "Current model does not support text aside Q&A" }
+btw_no_text = { zh = "当前模型不支持文本旁路问答", en = "Current model does not support text aside Q&A" }
 btw_no_tools = { zh = "旁路问答不能执行工具，请改问无需执行操作的问题", en = "Aside Q&A cannot run tools; ask a text-only question instead" }
 btw_overflow = { zh = "旁路上下文超出模型窗口；旁路不会压缩主会话，请缩短问题或在主对话中处理", en = "Aside context exceeds the model window; aside Q&A does not compact the main session — shorten your question or handle it in the main thread" }
-btw_budget_exceeded = { zh = "主 context 与旁路问题合计约 %{tokens} tokens，超出模型窗口 %{window}；旁路不会压缩主会话", en = "Main context plus aside question is ~%{tokens} tokens, exceeding the %{window}-token window; aside Q&A does not compact the main session" }
-ctx_budget_warn = { zh = "AGENTS.md 超出 %{budget} tokens 上限，已截断或省略 %{omitted} 份文件（可在 Settings → Instructions → AGENTS.md Max Tokens 调整）", en = "AGENTS.md exceeded the %{budget}-token limit; truncated or omitted %{omitted} file(s) (adjust under Settings → Instructions → AGENTS.md Max Tokens)" }
+btw_budget_exceeded = { zh = "主上下文与旁路问题合计约 %{tokens} tokens，超出窗口 %{window}；旁路不会压缩主会话", en = "Main context plus aside question is ~%{tokens} tokens, exceeding the %{window}-token window; aside Q&A does not compact the main session" }
+ctx_budget_warn = { zh = "AGENTS.md 超 %{budget} tokens，已省略 %{omitted} 份（见 Settings → Instructions）", en = "AGENTS.md exceeded %{budget} tokens; omitted %{omitted} file(s) (adjust in Settings → Instructions)" }
 ctx_oversized_warn = { zh = "%{count} 份指令文件超过 1 MiB 上限已跳过：%{names}", en = "Skipped %{count} instruction file(s) exceeding the 1 MiB limit: %{names}" }
 ctx_import_warn = { zh = "AGENTS.md 中的 @ 导入累计超过 4 MiB，部分内容已忽略", en = "AGENTS.md @-imports exceeded the 4 MiB total limit; some imports were skipped" }
 skills_src_user = { zh = "user .moc/skills", en = "user .moc/skills" }
@@ -1642,14 +1642,14 @@ file_exists = { zh = "文件已存在：%{path}", en = "File already exists: %{p
 path_io = { zh = "路径无效（%{path}）：%{source}", en = "Invalid path (%{path}): %{source}" }
 not_file = { zh = "路径无效（%{path}）：不是普通文件", en = "Invalid path (%{path}): not a regular file" }
 path_exists = { zh = "路径已存在：%{path}", en = "Path already exists: %{path}" }
-conflict = { zh = "文件已被修改（磁盘 mtime 与 expected_modified_ms 不一致）", en = "File was modified on disk (mtime differs from expected_modified_ms)" }
+conflict = { zh = "文件已被外部修改，请重新加载后再保存", en = "File was modified externally; reload before saving" }
 trash_failed = { zh = "无法移入回收站（%{path}）：%{message}", en = "Failed to move to trash (%{path}): %{message}" }
 
 # ---- /goal RPC 错误 ----
 
 [core.goal]
-not_supported = { zh = "subagent session 不支持 goal", en = "Subagent sessions do not support goals" }
-empty_objective = { zh = "objective 不能为空", en = "Objective must not be empty" }
+not_supported = { zh = "子代理会话不支持 goal", en = "Subagent sessions do not support goals" }
+empty_objective = { zh = "目标内容不能为空", en = "Objective must not be empty" }
 already_exists = { zh = "已有进行中的 goal；请用 /goal edit 修改或 /goal clear 清除后再建", en = "An active goal already exists; use /goal edit to update or /goal clear before creating a new one" }
 no_goal_edit = { zh = "当前没有可编辑的 goal", en = "No goal to edit" }
 complete_edit = { zh = "goal 已完成；可直接用 /goal <objective> 建立新 goal", en = "Goal is complete; create a new one with /goal <objective>" }
@@ -1667,7 +1667,7 @@ new_title = { zh = "New session", en = "New session" }
 space_fmt = { zh = "%{files} files · %{size}%{incomplete}", en = "%{files} files · %{size}%{incomplete}" }
 space_incomplete = { zh = "（统计不完整）", en = " (stats incomplete)" }
 log_not_file = { zh = "非普通文件，未计入", en = "not a regular file; excluded" }
-log_not_written = { zh = "尚未落盘", en = "not persisted yet" }
+log_not_written = { zh = "尚未保存", en = "not saved yet" }
 log_unreadable = { zh = "无法读取大小", en = "size unreadable" }
 header = { zh = "Session Info\nID: %{id}\nTitle: %{title}\nWorking Dir: %{cwd}\nCreated: %{created}\nUpdated: %{updated}\n", en = "Session Info\nID: %{id}\nTitle: %{title}\nWorking Dir: %{cwd}\nCreated: %{created}\nUpdated: %{updated}\n" }
 parent = { zh = "Parent: %{id}", en = "Parent: %{id}" }
@@ -1677,13 +1677,13 @@ size_line = { zh = "File Size: %{size}%{sep}%{state}", en = "File Size: %{size}%
 format_line = { zh = "Format: %{format}", en = "Format: %{format}" }
 fmt_zst = { zh = "JSONL · zstd", en = "JSONL · zstd" }
 fmt_plain = { zh = "JSONL · plain", en = "JSONL · plain" }
-sidecar_line = { zh = "Sidecar Dir: %{path}", en = "Sidecar Dir: %{path}" }
+sidecar_line = { zh = "Data Dir: %{path}", en = "Data Dir: %{path}" }
 group_line = { zh = "\n%{label}: %{space}\n  %{path}", en = "\n%{label}: %{space}\n  %{path}" }
 own_line = { zh = "\n自身持久数据：%{desc}", en = "\nOwn persistent data: %{desc}" }
-children_line = { zh = "子 session 持久数据：%{desc}", en = "Child-session persistent data: %{desc}" }
-children_hint = { zh = "  %{path} 下的子 session 日志与目录", en = "  Child-session logs and directories under %{path}" }
+children_line = { zh = "子会话持久数据：%{desc}", en = "Child-session persistent data: %{desc}" }
+children_hint = { zh = "  %{path} 下的子会话日志与目录", en = "  Child-session logs and directories under %{path}" }
 cache_line = { zh = "临时缓存合计：%{desc}", en = "Temporary cache total: %{desc}" }
-cache_hint = { zh = "  session 及子 session 附属目录中的 history/、urlfs/", en = "  history/ and urlfs/ under session and child sidecars" }
+cache_hint = { zh = "  会话及子会话数据目录中的 history/、urlfs/", en = "  history/ and urlfs/ under session and child data dirs" }
 footer = { zh = "文件大小合计不含临时缓存，且不跟随符号链接。", en = "File-size totals exclude temporary caches and do not follow symlinks." }
 
 [core.inspect.group]
@@ -1699,7 +1699,7 @@ urlfs = { zh = "URI Cache", en = "URI Cache" }
 
 [core.export]
 path_empty = { zh = "导出路径不能为空", en = "Export path must not be empty" }
-failed = { zh = "session 导出失败：%{error}", en = "Session export failed: %{error}" }
+failed = { zh = "会话导出失败：%{error}", en = "Session export failed: %{error}" }
 model = { zh = "Model", en = "Model" }
 session = { zh = "Session", en = "Session" }
 created = { zh = "Created (Unix ms)", en = "Created (Unix ms)" }
@@ -1779,9 +1779,9 @@ switch_failed_stashed = { zh = "切换分支失败：%{error}。本地更改已�
 timeout = { zh = "Git 命令执行超时", en = "Git command timed out" }
 
 [core.provider_test]
-ok_models = { zh = "连接成功（%{ms} ms），发现 %{count} 个可用 model", en = "Connected (%{ms} ms), found %{count} models" }
+ok_models = { zh = "连接成功（%{ms} ms），发现 %{count} 个可用模型", en = "Connected (%{ms} ms), found %{count} models" }
 ok_reachable = { zh = "连接可达（HTTP %{status}，%{ms} ms）", en = "Endpoint reachable (HTTP %{status}, %{ms} ms)" }
-no_models_endpoint = { zh = "服务可达（HTTP %{status}，%{ms} ms），但未开放 /models 接口，请手动添加 model ID", en = "Endpoint reachable (HTTP %{status}, %{ms} ms), but /models is unsupported; add model IDs manually" }
+no_models_endpoint = { zh = "服务可达（HTTP %{status}，%{ms} ms），但未开放 /models 接口，请手动添加模型 ID", en = "Endpoint reachable (HTTP %{status}, %{ms} ms), but /models is unsupported; add model IDs manually" }
 network_error = { zh = "连接失败：%{error}", en = "Connection failed: %{error}" }
 
 [core.shell]
@@ -1803,6 +1803,6 @@ probe_ok = { zh = "可用：%{kind}（%{path}）", en = "Available: %{kind} (%{p
 [core.browser]
 auto_detected = { zh = "Auto（%{browser}）", en = "Auto (%{browser})" }
 auto_unavailable = { zh = "Auto（未检测到可用浏览器）", en = "Auto (no usable browser detected)" }
-pause_question = { zh = "请在浏览器窗口完成以下操作：%{reason}\n完成后选择“已完成，交还控制权”；取消不会视为已完成。", en = "Complete this step in the browser window: %{reason}\nThen select 'Done, return control'. Cancelling does not confirm completion." }
+pause_question = { zh = "请在浏览器窗口完成以下操作：%{reason}\n完成后选择“已完成，交还控制权”。", en = "Complete this step in the browser window: %{reason}\nThen select 'Done, return control'." }
 pause_done = { zh = "已完成，交还控制权", en = "Done, return control" }
 pause_cancel = { zh = "取消此次等待", en = "Cancel this wait" }

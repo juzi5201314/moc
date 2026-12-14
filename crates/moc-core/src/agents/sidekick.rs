@@ -2,7 +2,7 @@
 //!
 //! 与普通 spawn 的差异：同一会话跨 handoff 复用（上下文延续），首次创建走
 //! `sidekick` preset 的内部 spawn 路径，后续 handoff 就是一次代理消息投递——
-//! 运行中注入、空闲时唤醒。`mode` 改写这条路径：keep 沿用、compact 先压缩、
+//! 运行中注入、空闲时唤醒。`mode` 改写这条路径：keep 复用、compact 先压缩、
 //! fresh 换新会话、retry 无消息重放。
 
 pub(crate) mod collection;
@@ -21,7 +21,7 @@ use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 
-/// handoff 的三种收口。
+/// handoff 的三种结束状态。
 pub(crate) enum Handoff {
     /// 正常产出：JSON 作为工具结果正文。
     ///
@@ -33,7 +33,7 @@ pub(crate) enum Handoff {
     Cancelled,
 }
 
-/// `sidekick` 工具的 mode：keep（默认）沿用手头会话；compact/fresh/retry
+/// `sidekick` 工具的 mode：keep（默认）复用手头会话；compact/fresh/retry
 /// 都要求 sidekick 空闲。
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum HandoffMode {
@@ -43,7 +43,7 @@ pub(crate) enum HandoffMode {
     Compact,
     /// 全新 sidekick 会话（旧会话保留原样）。
     Fresh,
-    /// 失败/停止态不带新消息重放上一轮。
+    /// 失败/停止态不带新消息重放失败回合。
     Retry,
 }
 
@@ -323,7 +323,7 @@ pub(crate) async fn handoff(
             if live(status) {
                 return Err(busy_error());
             }
-            // 上一轮是否正常结束看 transcript 的正向标记：注册表条目会被
+            // 前一回合是否正常结束看 transcript 的正向标记：注册表条目会被
             // 进程重启或终态回收（MAX_TERMINAL_AGENTS）弄丢，不能依赖它。
             let entries = inner.sessions.read_entries(&child.id).await?;
             if crate::service::prompt::turn_completed(&entries) {
@@ -417,7 +417,7 @@ pub(crate) async fn handoff(
             }
             Some(child) => {
                 let mut target = child.clone();
-                // 执行侧模型变了：空闲切成新 selector；忙则沿用旧模型跑完本轮，
+                // 执行侧模型变了：空闲切成新 selector；忙则继续用旧模型跑完本轮，
                 // 下次空闲 handoff 再切（结果 note 里写明）。
                 if child.model != desired {
                     let locked = inner.sessions.get(&child.id).await.ok().and_then(|record| {

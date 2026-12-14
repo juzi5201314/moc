@@ -321,7 +321,7 @@ export function buildRoughStrokePath(params: RoughPathParams): CachedPaths {
   return cachedPaths(key, () => [
     generator.path(params.d, {
       seed,
-      // 连线粗糙度比框体略收敛，保证箭头与正交转角清晰不凌乱
+      // 连线粗糙度略低于框体，保证箭头与正交转角清晰
       roughness: cfg.roughness * 0.72,
       bowing: cfg.bowing * 0.65,
       stroke: params.strokeColor,

@@ -82,7 +82,7 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
             dispatch_command(app, connection, spec.id, rest);
         }
         ResolvedCommand::Plugin(command) => {
-            // 插件命令兜底：名字由 `plugin/list` 提供，执行结果写进转写。
+            // 插件命令：名称由 `plugin/list` 提供，执行结果写入转写。
             let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
                 app.set_notice(t!("tui.common.no_session"));
                 return;

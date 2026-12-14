@@ -1874,7 +1874,7 @@ export default function SketchDialog({
       >
         <DialogTitle className="sr-only">{t("sk.title")}</DialogTitle>
 
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: 画板容器承接拖放图片与 .excalidraw 导入 */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: 画板容器处理拖放图片与 .excalidraw 导入 */}
         <div
           className="relative size-full flex-1"
           onDragOver={(event) => {

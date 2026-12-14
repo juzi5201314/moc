@@ -352,7 +352,7 @@ pub struct SessionNewParams {
     /// 新会话直接进入 plan 模式。
     #[serde(default)]
     pub plan_active: bool,
-    /// 新会话初始 Fast Mode 开关（通常沿用上一个会话）。
+    /// 新会话初始 Fast Mode 开关（通常继承上一会话）。
     #[serde(default)]
     pub fast_mode: bool,
 }

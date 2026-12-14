@@ -41,7 +41,7 @@ export function ContextViewer({
     dir: 0,
   });
   const [raw, setRaw] = useState(false);
-  // 临时筛选：只在本窗口生效，不落盘
+  // 临时筛选：仅在当前窗口生效，不持久化
   const [filter, setFilter] = useState<MessageFilterState>(EMPTY_MESSAGE_FILTER);
   const [copying, setCopying] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);

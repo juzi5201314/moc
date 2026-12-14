@@ -215,7 +215,7 @@ pub struct ToolCtx {
     pub catalog: Arc<catalog::ToolCatalog>,
     /// 真实会话引擎：原生入口受它约束，嵌套调用仅在执行许可判定时映射能力面。
     pub engine: SessionEngine,
-    /// 本次提示的执行模式（plan 模式 / ask 单次模式）：只收紧执行许可。
+    /// 当前提示的执行模式（plan 模式 / ask 单次模式）：只收紧执行许可。
     pub mode: crate::service::mode::Mode,
     pub permission: SessionPermission,
     pub allow_agents: bool,
@@ -238,9 +238,9 @@ pub struct ToolCtx {
     pub skills: Arc<crate::skills::SkillIndex>,
     /// 该项目的插件宿主（没有插件时是空宿主）。
     pub plugins: Arc<moc_plugin::PluginHost>,
-    /// 本次提示使用的模型选择器，供插件上下文读取。
+    /// 当前提示使用的模型选择器，供插件上下文读取。
     pub model: String,
-    /// 本次提示的模型是否接受图片输入；`read` 据此把图片文件读成图片结果。
+    /// 当前提示的模型是否接受图片输入；`read` 据此把图片文件读成图片结果。
     pub accepts_image: bool,
     /// 当前正在执行的外层工具调用 ID；PTC 用它关联父子调用。
     pub tool_call_id: String,
@@ -321,7 +321,7 @@ impl ToolCtx {
 
     /// 交给插件的会话快照；字段与 `moc.d.ts` 的 `Session` 一一对应。
     ///
-    /// `mode` 沿用混合词表：执行模式非默认时报模式名（`ask`/`plan`），否则报
+    /// `mode` 使用混合词表：执行模式非默认时报模式名（`ask`/`plan`），否则报
     /// 引擎名——插件的 `modes` 声明与模式同词表，`writable` 反映模式是否只读。
     pub fn plugin_call_context(&self) -> moc_plugin::CallContext {
         let mode = match self.mode {
@@ -396,7 +396,7 @@ pub struct ToolScope {
     pub fusion: bool,
     /// preset 快照的工具面策略；`None` 表示不限（普通会话与旧子代理）。
     pub policy: Option<crate::agents::ToolPolicy>,
-    /// 本次提示可派发的固定角色；不包含 sidekick。
+    /// 当前提示可派发的固定角色；不包含 sidekick。
     pub roles: std::collections::BTreeMap<String, String>,
     /// 本次会话实际使用的 bash shell（随 `[tools.bash].shell` 决定）；用于生成 bash 工具描述。
     pub bash_shell: Option<crate::shell::ShellChoice>,

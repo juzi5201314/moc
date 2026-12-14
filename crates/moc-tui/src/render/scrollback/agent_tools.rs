@@ -219,7 +219,7 @@ pub(super) fn wait_agent_rows_count(tool: &ToolCallBlock, limit: usize) -> (usiz
     (total.min(limit), total.saturating_sub(limit))
 }
 
-/// `sidekick` 卡片正文：运行中沿用 `wait_agent` 的进度行；落定后解析 JSON
+/// `sidekick` 卡片正文：运行中复用 `wait_agent` 的进度行；完成后解析 JSON
 /// 结果——状态行（glyph + 交付方式 + 状态）、可选 note 与报告正文；
 /// 非 JSON 正文（错误文本等）退回通用截断渲染。
 pub(super) fn sidekick_tool_rows(
@@ -413,7 +413,7 @@ pub(super) fn sidekick_result_summary(result: &serde_json::Map<String, Value>) -
 /// core 输出是给模型看的纯文本——多问是 `User answers:` 头加 `id: 答案`
 /// 逐行，单问只有裸答案；取消与超时是整段哨兵文本。这里按已知 id 前缀
 /// 逐行认领新条，认领不到的行并进上一条答案（自定义答案含换行时不丢
-/// 内容），key 取 header 兜底 id。
+/// 内容），key 优先取 header，缺失时回退到 id。
 pub(super) fn ask_answer_pairs(tool: &ToolCallBlock, args: &Value) -> Vec<(String, String, bool)> {
     const UNANSWERED: &str = "The user did not answer.";
     const TIMEOUT: &str =

@@ -1,4 +1,4 @@
-//! PTC 入口的真实 worker 进程与提示闭环验收。
+//! PTC 入口的真实 worker 进程与提示流程验收。
 
 use crate::support;
 
@@ -662,7 +662,7 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
         exec_result.content
     );
 
-    // 卸载会话后重新加载，确认撤销结果已落盘持久化。
+    // 卸载会话后重新加载，确认撤销结果已持久化到磁盘。
     harness
         .client
         .call::<SessionUnload>(SessionUnloadParams {

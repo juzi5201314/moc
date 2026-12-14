@@ -1687,7 +1687,7 @@ describe("applyUpdate", () => {
       { text: "补充要求", entryId: "u2" },
     ]);
 
-    // 即使后端存在合成 User 条目（agent/goal_round），也不应阻塞旧核心兜底回填或已绑定消息的附件同步。
+    // 即使后端存在合成 User 条目（agent/goal_round），也不应阻塞历史回填或已绑定消息的附件同步。
     appendLocalUser(view, "第三条", []);
     attachEntryIds(view.blocks, [
       {
@@ -1900,7 +1900,7 @@ describe("本地 Note", () => {
   });
 });
 
-// 压缩落盘触发 history_reset，完成事件可能早于或晚于重建快照。
+// 压缩保存触发 history_reset，完成事件可能早于或晚于重建快照。
 it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且不重复", () => {
   const entry = {
     id: "compact-1",
@@ -1952,7 +1952,7 @@ it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且�
     },
   ]);
   expect(groupTurns(view.blocks)[0].segments[0].kind).toBe("compaction");
-  // 快照取在 checkpoint 落盘与完成通知之间，恢复出的占位不能留下第二条记录。
+  // 快照取在 checkpoint 写入与完成通知之间，恢复出的占位不能留下第二条记录。
   applyUpdate(view, { type: "context_compaction_started" }, 8_001);
   applyUpdate(view, done, 8_002);
   applyUpdate(view, done, 8_003);

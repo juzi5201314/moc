@@ -410,7 +410,7 @@ fn draw_warning(frame: &mut Frame, app: &App, area: Rect) {
 
 /// 「回到底部」浮动箭头：滚动区底缘居中、直接压在正文上不占行。
 ///
-/// 单格实心三角 `▼`，加粗白字、无底色透出正文；命中区登记在
+/// 单格实心三角 `▼`，加粗白字、无底色（保持底层正文背景）；命中区登记在
 /// [`App::jump_bottom_area`]，按下即贴尾。只在滚离底部时出现。
 fn draw_jump_bottom(frame: &mut Frame, app: &mut App, area: Rect) {
     const BODY: &str = "▼";

@@ -13,7 +13,7 @@ export type Attachment = {
   source: ImageSource;
   /** 草图矢量源数据：仅在前端内存保留，用于发送前无损二次编辑，不发给后端。 */
   sketch?: SketchDocument;
-  /** 若该草图已落盘为不可变会话画板，记录其 URI（如 `artifact://sketches/sketch-v1.json`）便于后续版本递增。 */
+  /** 若该草图已保存为不可变会话画板，记录其 URI（如 `artifact://sketches/sketch-v1.json`）便于后续版本递增。 */
   sketchUri?: string;
 };
 

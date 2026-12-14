@@ -306,7 +306,7 @@ pub fn tools_tokens(tools: &[ToolDef]) -> u64 {
 pub(crate) struct ModelContext {
     /// 该模型的指令消息（压缩摘要请求也复用它）。
     pub system: Vec<Message>,
-    /// 指令消息开头的静态块数；摘要请求沿用同样的缓存断点位置。
+    /// 指令消息开头的静态块数；摘要请求复用同样的缓存断点位置。
     pub static_prefix: Vec<usize>,
     /// 该模型可用的工具定义。
     pub tools: Vec<ToolDef>,
@@ -413,7 +413,7 @@ pub(crate) struct ContextMeasurement {
 
 /// 根据锚点记录的上游实测输入与同期本地估算计算在线校准比例（钳制在 `[0.5, 2.0]`）。
 ///
-/// 对无内嵌词表的模型家族（如 Gemini）或带特殊帧开销的兼容网关，第 1 轮响应后即可自动收敛增量误差。
+/// 对无内嵌词表的模型家族（如 Gemini）或带特殊帧开销的兼容网关，第 1 轮响应后即可自动校准增量误差。
 pub(crate) fn anchor_scale(anchor: &crate::session::state::ContextAnchor) -> f64 {
     const MIN_CALIBRATION_ESTIMATE: u64 = 1024;
     let Some(est) = anchor.estimated_input_tokens.filter(|&est| est >= MIN_CALIBRATION_ESTIMATE)
@@ -652,7 +652,7 @@ impl CompactionBudget {
 }
 
 /// 自动压缩直接借用正在执行的请求，不能重新解析模型、技能、工具或动态系统提示。
-/// 流式响应开始后请求正文已释放，此时沿用同一提示骨架，按主循环的规则重建消息。
+/// 流式响应开始后请求正文已释放，此时复用同一提示骨架，按主循环的规则重建消息。
 pub(crate) async fn compact_turn(
     sampler: &sample::Sampler<'_>,
     op: &OperationContext,
@@ -799,7 +799,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
             (Ok(result), _) => result,
             (Err(error), None) => return Err(error),
             (Err(error), Some(pruned)) => {
-                // 本地裁剪已落盘，即使模型失败也要补上对应检查点。
+                // 本地裁剪已写入磁盘，即使模型失败也要补上对应检查点。
                 let result = pruned.commit(inner, budget).await?;
                 if matches!(
                     error,
@@ -892,9 +892,9 @@ pub(crate) struct SoftInput<'a> {
 
 pub(crate) struct Checkpoint {
     pub started_at: std::time::Instant,
-    /// 生成 checkpoint 的方法；沿用摘要时保留它，以维持对应的回放形状。
+    /// 生成 checkpoint 的方法；复用摘要时保留它，以维持对应的回放形状。
     pub method: String,
-    /// 生成 checkpoint 的模型；沿用摘要时保留原来的来源。
+    /// 生成 checkpoint 的模型；复用摘要时保留原来的来源。
     pub model: Option<String>,
     pub summary: String,
     /// 本次归档入口与运行时快照；下次裁剪不能继承。
@@ -934,7 +934,7 @@ pub(crate) async fn record_compaction(
     let stage_before = stages.last().map_or(tokens_before, |stage| stage.tokens_after);
     stages.push(CompactStage {
         // 阶段名取本次实际执行的步骤：摘要步与 checkpoint 方法同名；纯裁剪步固定为
-        // `shake`——它的 `method` 可能沿用上一份摘要，不能当步骤名。
+        // `shake`——它的 `method` 可能复用上一份摘要，不能当步骤名。
         method: if full { method.clone() } else { "shake".to_owned() },
         tokens_before: stage_before,
         tokens_after,

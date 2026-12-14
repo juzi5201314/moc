@@ -132,7 +132,7 @@ pub struct ContextAnchor {
     pub rewritten_tokens_removed: u64,
 }
 
-/// 已落盘的子代理 `yield` 交付物（跨重启恢复父会话 `wait_agent`）。
+/// 已持久化的子代理 `yield` 交付物（跨重启恢复父会话 `wait_agent`）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PersistedYield {
     pub report: String,
@@ -181,7 +181,7 @@ pub struct SessionState {
     pub todos: Vec<TodoPhase>,
     /// 自上次 todo 变更以来的工具调用数，供停滞提醒计数。
     pub tool_calls_since_todo: u32,
-    /// 本次提示已发出的 todo 提醒数。
+    /// 当前提示已发出的 todo 提醒数。
     pub todo_reminders_sent: u32,
     pub plans: Arc<Vec<PlanInfo>>,
     pub child_calls: Arc<Vec<moc_protocol::methods::session::TranscriptChildCall>>,
@@ -226,11 +226,11 @@ pub struct SessionState {
     pub goal_rounds_started: u32,
     /// 最近一条已落库对话轮次的结束原因（用于冷重启后在侧栏还原异常终态）；新轮开始时清零。
     pub last_finish_reason: Option<FinishReason>,
-    /// 最近一次已落盘的子代理 `yield` 交付物；新一轮用户/代理输入写入时清零。
+    /// 最近一次已持久化的子代理 `yield` 交付物；新一轮用户/代理输入写入时清零。
     pub last_yield: Option<PersistedYield>,
     /// 顶层 Fusion 同时只允许一个执行搭档。异步交接直到报告送达 Lead 才收回。
     pub pending_sidekick: Option<String>,
-    /// 最近一次已落盘的挂起/休眠记录；新一轮输入或重置时清零。
+    /// 最近一次已持久化的挂起/休眠记录；新一轮输入或重置时清零。
     pub last_suspend: Option<PersistedSuspend>,
     /// 回放阶段收集的尚未送达父模型的 `AgentResult` 通知；仅在 `finalize_replay` 转入 `notices`。
     pub(super) pending_agent_result_notices: Vec<SessionNotice>,
@@ -451,7 +451,7 @@ impl SessionState {
                 } else if message.role == Role::Tool
                     && *finish_reason != Some(FinishReason::Stop)
                 {
-                    // 工具执行进行中或刚结束但尚未形成本轮终态：清空上一轮遗留终态，便于崩溃恢复准确判定。
+                    // 工具执行进行中或刚结束但尚未形成本轮终态：清空先前遗留终态，便于崩溃恢复准确判定。
                     self.last_finish_reason = None;
                     self.last_suspend = None;
                 }
@@ -692,7 +692,7 @@ impl SessionState {
                 previous_plan_id,
                 ..
             } => {
-                // 状态变更条目只带自己关心的字段：批注与「上一版」沿用已有投影，
+                // 状态变更条目只带自己关心的字段：批注与「上一版」保留已有投影，
                 // 只有明确给出上一版时才覆盖，避免批准/拒绝之类的状态重写把它们冲掉。
                 let existing = self.plans.iter().find(|plan| plan.plan_id == *plan_id);
                 let annotations = existing
@@ -927,7 +927,7 @@ impl SessionState {
 
     /// 把最近这组连续的工具结果按所属 assistant 的调用顺序排列。
     ///
-    /// 工具结果在实际完成时就落盘（并行批次里先完成的先提交），物理顺序是完成顺序；
+    /// 工具结果在实际完成时即写入磁盘（并行批次里先完成的先提交），物理顺序是完成顺序；
     /// 模型协议要求结果顺序与调用顺序一致，因此只在内存投影里整理，物理日志不动。
     fn order_tool_group(&mut self) {
         let end = self.transcript.len();

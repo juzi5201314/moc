@@ -403,7 +403,7 @@ export function WorkspaceSidebar() {
               const canDrag = !query.trim() && group.sessions.length > 1;
               const groupIds = group.sessions.map((item) => item.id);
               return (
-                /* biome-ignore lint/a11y/noStaticElementInteractions: 分组容器仅承接工作区拖动排序的原生落点 */
+                /* biome-ignore lint/a11y/noStaticElementInteractions: 分组容器仅作为工作区拖动排序的原生落点 */
                 <div
                   key={group.cwd}
                   className={cn("relative mb-2", draggingWs === group.cwd && "opacity-45")}
@@ -455,7 +455,7 @@ export function WorkspaceSidebar() {
                     }}
                     className="sticky top-0 z-10 bg-sidebar"
                   >
-                    {/* biome-ignore lint/a11y/noStaticElementInteractions: 行内按钮负责点击与键盘焦点，外层仅承接原生拖放排序 */}
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions: 行内按钮负责点击与键盘焦点，外层仅处理原生拖放排序 */}
                     <div
                       className={cn(ROW, "group/ws cursor-pointer pr-1 hover:bg-sidebar-accent")}
                       title={group.cwd}
@@ -535,7 +535,7 @@ export function WorkspaceSidebar() {
                   </div>
 
                   <FoldPanel open={!isFolded} longList={visible.length > FOLD_HEIGHT_LIMIT}>
-                    {/* biome-ignore lint/a11y/noStaticElementInteractions: 容器仅承接会话行间隙的原生拖放落点 */}
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions: 容器仅作为会话行间隙的原生拖放落点 */}
                     <div
                       className="mt-0.5 space-y-0.5"
                       onDragOver={(event) => {
@@ -1152,7 +1152,7 @@ function SessionRow({
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: 行内按钮负责点击与键盘焦点，外层仅承接原生拖放排序 */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: 行内按钮负责点击与键盘焦点，外层仅处理原生拖放排序 */}
         <div
           draggable={draggable}
           onDragStart={onDragStart}

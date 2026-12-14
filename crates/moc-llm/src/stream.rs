@@ -440,7 +440,7 @@ pub struct ChatStream {
     /// 协议，决定中断时的修剪规则。
     protocol: Protocol,
     guard: StreamGuard,
-    /// 流内错误沿用握手响应的 Retry-After 和请求 ID。
+    /// 流内错误复用握手响应的 Retry-After 和请求 ID。
     retry_after: Option<std::time::Duration>,
     request_id: Option<String>,
     gateway_id: Option<String>,

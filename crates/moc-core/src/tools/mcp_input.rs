@@ -1,4 +1,4 @@
-//! MCP MRTR（SEP-2322）输入履行：把 `inputRequests` 落到 `session/request_ask`。
+//! MCP MRTR（SEP-2322）输入履行：通过 Core ask 交互处理 `inputRequests`。
 //!
 //! server 在 `tools/call` 中返回 `input_required` 时，`moc-mcp` 的调用回路
 //! 逐键把请求交给这里的 fulfiller：elicitation 表单/URL 模式经现有 ask 卡片

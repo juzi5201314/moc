@@ -91,14 +91,14 @@ fn thinking_block_and_rows_apply_thinking_and_grayscale_palette() {
         DetailLevel::Full,
     );
 
-    // Title line: spans[1] is '◆ ' in accent_thinking, spans[2] is 'Thought' in gray_bright
+    // 标题行：spans[1] 为 accent_thinking 色的 '◆ '，spans[2] 为 gray_bright 色的 'Thought'
     let title_spans = &lines[0].spans;
     assert_eq!(title_spans[1].content, "◆ ");
     assert_eq!(title_spans[1].style.fg, Some(app.theme.accent_thinking));
     assert_eq!(title_spans[2].content, "Thought");
     assert_eq!(title_spans[2].style.fg, Some(app.theme.gray_bright));
 
-    // Thinking rows: first content row starts with '▏ ' in accent_thinking, content in gray
+    // 思考正文行：首行前缀 '▏ ' 使用 accent_thinking 色，正文使用 gray 色
     assert!(lines.len() >= 2);
     let row_spans = &lines[1].spans;
     assert_eq!(row_spans[1].content, "▏ ");

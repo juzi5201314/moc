@@ -701,7 +701,7 @@ mod tests {
         );
     }
 
-    /// Don't Ask 代答：有推荐项选推荐项并注明用户未参与；无推荐项给英文兜底指令。
+    /// Don't Ask 代答：有推荐项选推荐项并注明用户未参与；无推荐项给英文默认指令。
     #[test]
     fn auto_answers_pick_recommended_or_delegate_to_model() {
         let questions = vec![

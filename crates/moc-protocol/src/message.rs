@@ -123,7 +123,6 @@ pub struct Request {
 }
 
 impl Request {
-    /// 构造请求。
     pub fn new(id: Id, method: impl Into<Cow<'static, str>>, params: Option<Value>) -> Self {
         Self {
             id,
@@ -156,7 +155,6 @@ pub struct Notification {
 }
 
 impl Notification {
-    /// 构造通知。
     pub fn new(method: impl Into<Cow<'static, str>>, params: Option<Value>) -> Self {
         Self {
             method: method.into(),
@@ -247,7 +245,6 @@ impl RpcMessage {
         serde_json::to_vec(self)
     }
 
-    /// 解析一条报文。
     pub fn parse(bytes: &[u8]) -> Result<Self, ParseFailure> {
         let value: Value = serde_json::from_slice(bytes).map_err(|error| {
             ParseFailure::new(
@@ -342,7 +339,6 @@ pub struct ParseFailure {
 }
 
 impl ParseFailure {
-    /// 构造解析失败。
     pub fn new(code: RpcErrorCode, message: String, id: Option<Id>) -> Self {
         Self { code, message, id }
     }

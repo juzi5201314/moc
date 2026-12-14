@@ -530,7 +530,7 @@ pub(crate) async fn apply_tool_create(
 
 /// 提示结束的统一钩子：目标仍活跃且 armed 时，抢提示锁续跑下一轮。
 ///
-/// 所有提示路径（用户提示、agent 唤醒、retry、上一轮 goal round、detached 投递）
+/// 所有提示路径（用户提示、agent 唤醒、retry、前次 goal round、detached 投递）
 /// 在 `run_prompt_with_lock` 收尾共用本函数，续跑因此自动成链，直到相位离开
 /// active 或 armed 被摘掉。抢不到锁说明有提示在跑，它的收尾会重新评估。
 pub(crate) async fn maybe_continue(

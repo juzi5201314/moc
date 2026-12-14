@@ -749,7 +749,6 @@ pub(crate) struct ResponsesStreamDecoder {
 }
 
 impl ResponsesStreamDecoder {
-    /// 构造。
     pub fn new(cfg: &LlmConfig, req: &ChatRequest) -> Self {
         Self {
             started: false,

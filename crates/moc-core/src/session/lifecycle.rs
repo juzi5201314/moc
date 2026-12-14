@@ -129,7 +129,7 @@ impl SessionTable {
             .find(session_id)
             .await?
             .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
-        // 只读加载不碰写租约：写者持锁期间读者仍可查看已落盘的完整行。
+        // 只读加载不碰写租约：写者持锁期间读者仍可查看已写入的完整行。
         // 版本先于重放取样：读入期间有外部追加时，后续租约升级/列表查询必须失效。
         let file = self.store.open(&paths).await?;
         let state = self.store.read_state(&paths).await?;
@@ -238,7 +238,7 @@ impl SessionTable {
             .collect())
     }
 
-    /// 列出顶层会话，同时返回每条会话最近一次落盘的结束原因（供 `session/list` 冷恢复状态摘要）。
+    /// 列出顶层会话，同时返回每条会话最近一次写入的结束原因（供 `session/list` 冷恢复状态摘要）。
     pub async fn list_with_finish_reasons(
         &self,
     ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
@@ -287,7 +287,7 @@ impl SessionTable {
 
     /// 已知会话（附带最近终态）：合并磁盘上的会话和内存里已加载的会话，内存记录优先。
     ///
-    /// `list` 只看磁盘，而 transcript 要到首次写入 entry 或插件状态时才落盘：
+    /// `list` 只看磁盘，而 transcript 要到首次写入 entry 或插件状态时才写入磁盘：
     /// `session/new` 和刚 spawn 的子代理可能只存在于内存里，解析代理关系时仍须可见。
     pub async fn known_with_finish_reasons(
         &self,
@@ -300,7 +300,7 @@ impl SessionTable {
             .collect())
     }
 
-    /// 已知会话完整摘要（含最近终态、挂起原因及是否已落盘消息）；合并磁盘与内存，内存记录优先。
+    /// 已知会话完整摘要（含最近终态、挂起原因及是否已持久化消息）；合并磁盘与内存，内存记录优先。
     pub async fn known_summaries(
         &self,
     ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {

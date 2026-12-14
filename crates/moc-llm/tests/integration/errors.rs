@@ -185,8 +185,8 @@ async fn image_524_reports_exact_body_and_obeys_timeout_retry_policy() {
     assert_eq!(stats.images, 1);
     assert_eq!(stats.history_images, 0);
     let text = error.to_string();
-    assert!(text.contains("不等于已确认请求体超限"));
     assert!(text.contains("写入数据超时"));
+    assert!(text.contains("超时设置"));
     assert!(!text.contains("已停止原样自动重试"));
     assert!(text.contains("图片 1 张"));
     assert!(text.contains("ray-test"));
@@ -390,10 +390,10 @@ async fn gateway_status_display_preserves_metadata_and_raw_response() {
     for (status, title) in [
         (407, "代理认证失败"),
         (431, "请求头过大"),
-        (525, "非标准源站 TLS 握手失败"),
-        (530, "非标准源站解析错误"),
+        (525, "源站 TLS 握手失败"),
+        (530, "源站解析错误"),
         (555, "未识别的服务端错误"),
-        (599, "非标准网络超时"),
+        (599, "网络超时"),
     ] {
         let server = start().await;
         let html = "<!DOCTYPE html><html><body>gateway failure</body></html>";

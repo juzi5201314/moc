@@ -453,7 +453,7 @@ pub enum EntryPayload {
         tokens_after: u64,
         duration_ms: Option<u64>,
         instructions: Option<String>,
-        /// 生成该 checkpoint 的模型；沿用上一份 checkpoint 时保留原来的来源。
+        /// 生成该 checkpoint 的模型；复用上一份 checkpoint 时保留原来的来源。
         model: Option<String>,
         /// 与长期摘要分开保存的归档入口及运行时快照。
         reminder: Option<String>,
@@ -573,7 +573,7 @@ impl EntryPayload {
     /// 由计划投影构造一条计划状态条目。
     ///
     /// 所有写计划状态的地方都走这里，`Plan` 条目新增字段时不必逐个调用点补。
-    /// 批注不进入条目：它只由 [`EntryPayload::PlanFeedback`] 写入，回放时沿用
+    /// 批注不进入条目：它只由 [`EntryPayload::PlanFeedback`] 写入，回放时保留
     /// 已有投影。
     pub fn plan(plan: &moc_protocol::methods::PlanInfo, status: PlanStatus) -> Self {
         Self::Plan {

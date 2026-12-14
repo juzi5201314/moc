@@ -1,4 +1,4 @@
-//! 固定上游响应下验证 core 的 JSON-RPC 提示闭环。
+//! 固定上游响应下验证 core 的 JSON-RPC 提示主流程。
 
 use crate::support;
 

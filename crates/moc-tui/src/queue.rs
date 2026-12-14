@@ -21,7 +21,7 @@ use tokio::sync::mpsc::UnboundedSender;
 pub struct QueuedPrompt {
     pub id: u64,
     pub draft: PromptState,
-    /// 仅本条消息生效的执行模式（`/ask` 注入）；`None` 沿用会话模式。
+    /// 仅对本条消息生效的执行模式（`/ask` 注入）；`None` 时使用会话模式。
     pub mode: Option<PromptMode>,
 }
 
@@ -83,10 +83,10 @@ pub fn submit(app: &mut App, connection: &EmbeddedConnection, alternate: bool) {
     }
 }
 
-/// 直接投递一条现成草稿并指定本次提示模式（`/ask <提示词>` 用），不经输入框。
+/// 直接投递一条现成草稿并指定单次提示模式（`/ask <提示词>` 用），不经输入框。
 ///
-/// 一律按「忙则排队」处理：本次提示的临时模式无法通过 steering 注入正在飞行的提示，
-/// 因此它必须成为独立的一次提示。
+/// 始终按「忙则排队」处理：临时模式无法通过 steering 注入进行中的提示，
+/// 因此必须作为独立提示发送。
 pub fn submit_with_mode(
     app: &mut App,
     connection: &EmbeddedConnection,
@@ -244,7 +244,7 @@ pub fn dispatch(app: &mut App, connection: &EmbeddedConnection) {
     }
     app.inflight_prompts.insert(session.clone());
     app.prompt_running = true;
-    // 本次提示实际生效的模式：覆盖值只在提示内展示，不改写会话状态。
+    // 当前提示实际生效的模式：覆盖值仅在提示内展示，不改写会话状态。
     app.transient_mode = prompt.mode;
     if let Some(command) = command {
         send_bash(&connection.client, session, command, app.events.clone());

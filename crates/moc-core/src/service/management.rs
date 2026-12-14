@@ -19,7 +19,7 @@ use std::{
 
 /// 一条已接受、但还没在安全边界写入会话的补充消息。
 pub(crate) struct PendingSteering {
-    /// 本次提示内单调递增的 ID；前端用它撤回。
+    /// 当前提示内单调递增的 ID；前端用它撤回。
     pub id: u64,
     pub message: moc_llm::Message,
 }
@@ -667,7 +667,7 @@ mod tests {
 
         // 模拟父提示正在运行并持有 config_epoch 读锁。
         let parent = core.inner.config_epoch.read().await;
-        // 验证保存与父提示的锁依赖，不把配置解析、落盘和并发调度当性能基准。
+        // 验证保存与父提示的锁依赖，不把配置解析、写盘和并发调度当性能基准。
         // 父读锁会一直持有到两个保存 RPC 返回；若误等写锁，放宽截止时间也仍会失败。
         let deadline = Duration::from_secs(10);
 

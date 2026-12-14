@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::error::CoreError;
 
-/// 缓存保留策略；自动沿用协议默认，不进行额外预热请求。
+/// 缓存保留策略；自动遵循协议默认，不进行额外预热请求。
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CachePolicy {
@@ -63,7 +63,7 @@ impl Default for ModelCatalog {
     }
 }
 
-/// 模型角色选择器：沿用当前/父会话模型。
+/// 模型角色选择器：继承当前/父会话模型。
 pub const ROLE_INHERIT: &str = "inherit";
 /// 会话标题角色选择器：不调用模型，使用本地规则生成。
 pub const ROLE_LOCAL: &str = "local";
@@ -87,7 +87,7 @@ pub fn is_fusion_selector(selector: &str) -> bool {
 /// 返回 lead 段，普通 selector 原样返回。
 ///
 /// 与 [`crate::ResolvedModel::actual_selector`] 对应：后者作用于已解析的
-/// `ResolvedModel`，本函数作用于未解析的字符串（如 transcript 里落盘的
+/// `ResolvedModel`，本函数作用于未解析的字符串（如 transcript 里记录的
 /// `model` 字段）。
 pub fn request_selector(selector: &str) -> &str {
     match selector.strip_prefix(FUSION_PREFIX) {
@@ -1112,7 +1112,7 @@ pub(super) fn validate_models(
     Ok(())
 }
 
-/// 解析会话标题生成模型：`local` 返回 `None`；`inherit` 沿用主会话模型（Fusion 取 lead）
+/// 解析会话标题生成模型：`local` 返回 `None`；`inherit` 继承主会话模型（Fusion 取 lead）
 /// 并强制关闭思考；显式模型未带 `:level` 时同样关闭思考，显式带 `:level` 时尊重该等级。
 pub(super) fn resolve_title_model(
     providers: &BTreeMap<String, ResolvedProvider>,

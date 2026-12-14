@@ -76,7 +76,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
     };
     assert_eq!(info.model, "p/m:max");
     assert!(info.plan_active);
-    // 空会话刻意不落盘；先完成一轮真实 RPC 提示，再验证卸载后的冷恢复。
+    // 空会话不会持久化；先完成一轮真实 RPC 提示，再验证卸载后的冷恢复。
     connection
         .client
         .call::<moc_protocol::SessionPrompt>(moc_protocol::PromptParams {
@@ -462,7 +462,7 @@ async fn session_fusion_pair_applies_and_closes() {
         .unwrap();
     app.session = Some(session);
 
-    // 选择器首位是 Fusion 特殊项 → → 进入详情卡（Lead 沿用当前模型）。
+    // 选择器首位是 Fusion 特殊项 → 进入详情卡（Lead 默认取当前模型）。
     app.open_model_picker();
     let Some(Modal::Model { picker, .. }) = app.modal.as_mut() else {
         panic!("模型选择器应打开");

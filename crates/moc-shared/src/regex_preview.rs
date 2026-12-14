@@ -1,26 +1,24 @@
-//! 零外部依赖的轻量正则语法解析与人类可读预览器（供 TUI 设置页实时预览与基础校验复用）。
+//! 零外部依赖的正则预览与基础校验器（供 TUI 设置页使用）。
 //!
-//! 覆盖面向非正则用户的实用 Rust 正则子集：锚点（`^`/`$`/`\b`）、字面文本、通配点（`.`）、
-//! 字符集（`\d`/`\w`/`\s`/`[...]`/`[^...]`）、量词（`?`/`*`/`+`/`{m,n}`）、分支（`|`）、
-//! 分组（`(...)`/`(?:...)`）与行首内联标志（`(?i)`/`(?m)`/`(?s)`），并拒绝 Rust `regex`
-//! 不支持的环视与反向引用。
+//! 支持常用 Rust 正则子集（锚点、字面文本、`.`、字符集、量词、分支、分组与行首内联标志），
+//! 并拒绝 Rust `regex` 不支持的环视与反向引用。
 
-/// 轻量正则分析结果。
+/// 正则分析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegexPreview {
-    /// 语法是否合法且兼容 Rust 正则引擎。
+    /// 是否合法且兼容 Rust 正则引擎。
     pub valid: bool,
-    /// 语法或不支持特性的错误说明（`valid == false` 时有值）。
+    /// 错误说明（`valid == false` 时存在）。
     pub error: Option<String>,
-    /// 按顺序翻译出的自然语言步骤摘要（如 `["开头", "\"/tmp/moc-\"", "字母/数字(1+次)", "结尾"]`）。
+    /// 逐步匹配摘要（如 `["开头", "\"/tmp/moc-\"", "字母/数字(1+次)", "结尾"]`）。
     pub steps: Vec<String>,
-    /// 由 AST 确定性合成的 1–3 条命中示例。
+    /// 合成的 1–3 条命中示例。
     pub examples: Vec<String>,
-    /// 面向非正则用户的温和提醒（如未限定起止锚点、疑似未转义点号）。
+    /// 风险提示（如未限定起止锚点、疑似未转义点号）。
     pub warnings: Vec<String>,
 }
 
-/// 目标规则域，决定合成未锚定示例与提示文案。
+/// 规则域，决定未锚定示例的前缀格式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleDomain {
     Dir,
@@ -47,7 +45,7 @@ enum Node {
     },
 }
 
-/// 解析正则原文并生成自然语言步骤、示例与风险提示。
+/// 解析正则并生成匹配步骤、示例与提示。
 pub fn analyze(pattern: &str, domain: RuleDomain, zh: bool) -> RegexPreview {
     let trimmed = pattern.trim();
     if trimmed.is_empty() {
@@ -114,16 +112,16 @@ pub fn analyze(pattern: &str, domain: RuleDomain, zh: bool) -> RegexPreview {
             .is_some_and(|n| matches!(n, Node::Anchor("$")));
     if !has_start || !has_end {
         warnings.push(if zh {
-            "未限定起止(^/$)，可能匹配包含该片段的更长文本".to_owned()
+            "未加 ^/$ 锚点，会匹配包含该片段的任意文本".to_owned()
         } else {
-            "Unanchored (^/$); may match longer text containing this snippet".to_owned()
+            "No ^/$ anchors; matches any text containing this pattern".to_owned()
         });
     }
     if has_unescaped_literal_dot(&branches) {
         warnings.push(if zh {
-            "包含裸点号(.)，它会匹配任意字符；要匹配字面点请写 \\.".to_owned()
+            "未转义的 . 匹配任意字符；匹配点号请写 \\.".to_owned()
         } else {
-            "Unescaped dot (.) matches any character; use \\. for a literal dot".to_owned()
+            "Unescaped . matches any character; use \\. for a literal dot".to_owned()
         });
     }
 
@@ -342,7 +340,7 @@ impl Parser {
                     if in_group {
                         break;
                     }
-                    return Err(self.err("存在多余的右括号 )", "Unmatched closing ')'"));
+                    return Err(self.err("多余的右括号 )", "Unmatched ')'"));
                 }
                 '^' => {
                     self.pos += 1;
@@ -379,7 +377,7 @@ impl Parser {
                 }
                 '*' | '+' | '?' => {
                     return Err(self.err(
-                        "量词前缺少可重复的字符或分组",
+                        "量词前缺少匹配项",
                         "Quantifier has nothing to repeat",
                     ));
                 }
@@ -403,8 +401,8 @@ impl Parser {
                 }
                 Some('=' | '!' | '<') => {
                     return Err(self.err(
-                        "Rust 正则引擎不支持环视断言 (?= / ?! / ?<=)",
-                        "Rust regex engine does not support lookaround (?= / ?! / ?<=)",
+                        "不支持环视语法 (?= / ?! / ?<=)",
+                        "Lookaround (?= / ?! / ?<=) is not supported",
                     ));
                 }
                 Some('i' | 'm' | 's' | 'u' | 'U' | 'x' | '-') => {
@@ -479,7 +477,7 @@ impl Parser {
             }
         }
         if !closed {
-            return Err(self.err("字符集缺少右方括号 ]", "Unclosed character class '['"));
+            return Err(self.err("缺少右方括号 ]", "Unclosed '['"));
         }
         let sample = if negated {
             if raw.contains('/') { 'a' } else { 'x' }
@@ -506,14 +504,14 @@ impl Parser {
     fn parse_escape(&mut self) -> Result<Node, String> {
         self.pos += 1; // '\'
         let Some(ch) = self.peek() else {
-            return Err(self.err("末尾存在悬空的反斜杠 \\", "Trailing backslash '\\'"));
+            return Err(self.err("末尾缺少转义字符 \\", "Trailing '\\'"));
         };
         self.pos += 1;
         Ok(match ch {
             '1'..='9' => {
                 return Err(self.err(
-                    "Rust 正则引擎不支持反向引用 (\\1)",
-                    "Rust regex engine does not support backreferences (\\1)",
+                    "不支持反向引用 (\\1)",
+                    "Backreferences (\\1) are not supported",
                 ));
             }
             'b' => Node::Anchor("\\b"),
@@ -596,7 +594,7 @@ impl Parser {
             return Ok(None);
         }
         let Ok(min) = min_str.parse::<usize>() else {
-            return Err(self.err("花括号次数超出范围", "Repetition count out of range"));
+            return Err(self.err("重复次数超出范围", "Repetition count out of range"));
         };
         match self.peek() {
             Some('}') => {
@@ -615,12 +613,12 @@ impl Parser {
                         return Ok(None);
                     }
                     let Ok(max) = max_str.parse::<usize>() else {
-                        return Err(self.err("花括号次数超出范围", "Repetition count out of range"));
+                        return Err(self.err("重复次数超出范围", "Repetition count out of range"));
                     };
                     if max < min {
                         return Err(self.err(
-                            "花括号上限不能小于下限",
-                            "Repetition upper bound cannot be less than lower bound",
+                            "重复次数上限小于下限",
+                            "Repetition max is less than min",
                         ));
                     }
                     self.pos += 1;
@@ -671,7 +669,7 @@ mod tests {
 
         let unanchored = analyze(r"git (status|diff)", RuleDomain::Command, false);
         assert!(unanchored.valid);
-        assert!(!unanchored.warnings.is_empty(), "未锚定应给出温和提醒");
+        assert!(!unanchored.warnings.is_empty(), "未锚定应给出提示");
         assert!(unanchored.examples.iter().any(|e| e.contains("git status")));
 
         let bad = analyze(r"(?=foo)", RuleDomain::Command, true);

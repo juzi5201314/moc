@@ -1,8 +1,7 @@
 //! 摘要 checkpoint 的校验：剥掉外层标签，检查段落完整性、必保留短语和关键锚点是否齐全。
 //!
-//! 压缩的失败方式不是请求报错，而是模型只回一句闲聊。这里把「能用的 checkpoint」写成
-//! 可以判定的条件，并给出重试需要的具体缺口：缺了哪些段落、漏了哪些标识符、路径或数字、
-//! 丢了哪条决策或步号，让重试有方向。
+//! 模型可能返回简短闲聊而非完整摘要。本模块定义 checkpoint 的可判定条件，
+//! 并指出缺失的段落、标识符、路径、数字、决策或步号，指导后续重试。
 
 use std::collections::HashSet;
 
@@ -14,8 +13,7 @@ pub(crate) const MIN_CHECKPOINT_CHARS: usize = 600;
 const MAX_ANCHORS: usize = 240;
 /// 达标需要的锚点命中数下限与上限。
 ///
-/// 小输入要求 85%；大输入封顶到固定条数：几十万 token 的历史压成几千 token 的
-/// checkpoint，不可能覆盖 85% 的锚点，硬要求会让重试和兜底误伤正常结果。
+/// 小输入要求 85%；大输入封顶到固定条数，避免超长历史摘要因无法覆盖 85% 锚点而被误拒。
 const MIN_REQUIRED_ANCHOR_HITS: usize = 8;
 const MAX_REQUIRED_ANCHOR_HITS: usize = 64;
 /// 一次修复提示里最多列出多少个缺失锚点。

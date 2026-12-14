@@ -29,7 +29,7 @@ pub(crate) async fn host_for(inner: &CoreInner, cwd: &Path) -> Option<Arc<Plugin
 
 /// 会话状态对应的插件上下文；引擎、模式与权限用本次实际生效的值。
 ///
-/// `mode` 沿用混合词表：执行模式非默认时报模式名（`ask`/`plan`），否则报引擎名——
+/// `mode` 使用混合词表：执行模式非默认时报模式名（`ask`/`plan`），否则报引擎名——
 /// 插件的 `modes` 声明与执行模式同词表；`writable` 反映模式是否只读。
 pub(crate) fn context(
     session_id: &str,

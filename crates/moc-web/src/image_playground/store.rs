@@ -197,7 +197,7 @@ pub fn save_index(storage_dir: &Path, index: &PlaygroundIndex) -> anyhow::Result
     Ok(())
 }
 
-/// 将生成图落盘到 `<storage_dir>/images/YYYY-MM-DD/<id>.<ext>`。
+/// 将生成图保存到 `<storage_dir>/images/YYYY-MM-DD/<id>.<ext>`。
 pub fn write_generated_image(
     storage_dir: &Path,
     id: &str,
@@ -213,7 +213,7 @@ pub fn write_generated_image(
     Ok(file_path)
 }
 
-/// 将用户直接上传到收藏夹的本地参考图落盘到 `<storage_dir>/favorites/<id>.<ext>`。
+/// 将用户直接上传到收藏夹的本地参考图保存到 `<storage_dir>/favorites/<id>.<ext>`。
 pub fn write_favorite_upload(
     storage_dir: &Path,
     id: &str,

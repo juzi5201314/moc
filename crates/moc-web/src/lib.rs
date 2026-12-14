@@ -55,7 +55,7 @@ pub struct WebOptions {
     pub token: Option<String>,
     /// 启动后用系统默认浏览器打开 WebUI。
     pub open_browser: bool,
-    /// 后台运行日志文件路径；存在时启动横幅会提示日志落盘位置。
+    /// 后台运行日志文件路径；存在时启动横幅会提示日志保存位置。
     pub log_path: Option<std::path::PathBuf>,
 }
 
@@ -190,7 +190,7 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
             "/fs/raw",
             get(fsraw::read)
                 .put(fsraw::write)
-                // 上传单独放宽 body 上限；超限在 handler 流式计数里兜底拦截。
+                // 上传单独放宽 body 上限；超限在 handler 流式计数里拦截。
                 .route_layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
         )
         .route(
@@ -243,7 +243,7 @@ async fn track_activity(
     next.run(request).await
 }
 
-/// 页面只加载自身资源；连接层放行回环 WebSocket（`ws` 直连在 'self' 之外的兜底）。
+/// 页面只加载自身资源；连接层显式放行回环 WebSocket（`'self'` 不覆盖 `ws://` 直连）。
 /// IPv6 回环 `[::1]` 不写入主机源：CSP 主机名只允许字母、数字与连字符，写进去会被浏览器整条忽略并在控制台报错。
 /// `frame-src 'self'` 仅允许内嵌同源 `/widget-host` 沙盒宿主页；`frame-ancestors 'none'` 禁止被外站嵌套。
 const CSP: &str = concat!(
@@ -263,7 +263,7 @@ const CSP: &str = concat!(
 /// 所有响应统一的安全头：HTML、静态资源、JSON 与错误页一视同仁，新路由自动继承。
 const SECURITY_HEADERS: [(header::HeaderName, &str); 5] = [
     (header::CONTENT_SECURITY_POLICY, CSP),
-    // frame-ancestors 的旧式兜底；现代浏览器以 CSP 为准。
+    // `frame-ancestors` 的旧式兼容头；现代浏览器以 CSP 为准。
     (header::X_FRAME_OPTIONS, "DENY"),
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     // 页面会打开图片等外部链接；Referer 只泄本机源，不带任何路径信息。

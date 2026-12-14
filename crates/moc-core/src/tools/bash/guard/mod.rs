@@ -284,7 +284,7 @@ pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVer
     }
 
     if let Some(finding) = pattern_finding {
-        // 如果语义层已捕获该删除命令并全部放行，避免默认的 `rm -rf` 兜底正则重复弹窗；
+        // 如果语义层已捕获该删除命令并全部放行，避免默认的 `rm -rf` 通用正则重复弹窗；
         // 自定义规则或非删除类正则仍需独立接受豁免校验。
         let superseded_by_semantic = had_semantic && matches!(finding.kind, DangerKind::DeleteDynamic);
         if !superseded_by_semantic && !is_finding_exempted(&finding, command, ctx) {

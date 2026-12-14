@@ -545,7 +545,7 @@ fn recent_models_deduplicate_by_model_and_skip_unavailable() {
         ["p/a:low", "p/c:off", "fusion:p/a:low+p/b:off"]
     );
     assert_eq!(config.require_last_model().unwrap().selector, "p/a:low");
-    // 不可用模型跳过后由更早的历史补足名额；固定后的补位沿用同一规则。
+    // 不可用模型跳过后由更早的历史补足名额；固定后的补位遵循同一规则。
     fs::write(
         home.join("config.toml"),
         format!(
@@ -972,7 +972,7 @@ fn title_role_and_language_resolution() {
         [providers.p.models.main]\nreasoning=true\nthinking_levels=['low','high']\n\
         [providers.p.models.fast]\nreasoning=true\nthinking_levels=['low','high']\n";
 
-    // 默认 title = inherit：沿用主会话模型（含 Fusion 取 lead）但强制关闭思考。
+    // 默认 title = inherit：继承主会话模型（含 Fusion 取 lead）但强制关闭思考。
     fs::write(home.join("config.toml"), provider).unwrap();
     let boot = core_config(&home, dir.path(), Vec::new());
     let cfg = ResolvedConfig::load(&boot).unwrap();

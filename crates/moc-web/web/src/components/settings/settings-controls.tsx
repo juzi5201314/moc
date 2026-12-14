@@ -1,10 +1,10 @@
-// 设置界面共享的现代克制控件与动效原语：
-// - SegmentedControl / SlidingTabs：带 motion layoutId 丝滑追踪胶囊（遵循 DESIGN.md 无灰轨白块规范）；
-// - SliderControl：替代原生 range 的现代滑块；
+// 设置界面共享控件：
+// - SegmentedControl / SlidingTabs：带 motion layoutId 选中胶囊的切换控件；
+// - SliderControl：自定义范围滑块；
 // - ByteSizeEditor：字节字段人类可读单位回显与 KiB/MiB/GiB 缩写解析；
-// - StringListEditor：替代单行逗号输入的列表/多行粘贴条目编辑器；
+// - StringListEditor：支持逐条新增与多行粘贴的字符串列表编辑器；
 // - InlineEditableTitle：模型 / 供应商 ID 原地点击重命名；
-// - AdvancedDisclosure：高级选项原地正下方 FoldPanel 展开并自动滚入视野。
+// - AdvancedDisclosure：高级选项在按钮正下方展开并滚入视野。
 
 import {
   CheckIcon,
@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils";
 import type { ConfigField } from "@/protocol/types";
 import { writeField } from "./settings-store";
 
-// ---------- 丝滑滑动分段切换器（遵循 DESIGN.md：透明底 + bg-accent 选中胶囊，不换行） ----------
+// ---------- 分段切换器 ----------
 
 export type SegmentedOption<T extends string> = {
   value: T;
@@ -105,7 +105,7 @@ export function SegmentedControl<T extends string>({
   );
 }
 
-// ---------- 丝滑页签条（ProviderDetail / ModelEditor 子页切换） ----------
+// ---------- 页签条（ProviderDetail / ModelEditor 子页切换） ----------
 
 export type TabItem<T extends string> = {
   id: T;
@@ -185,7 +185,7 @@ export function SlidingTabs<T extends string>({
   );
 }
 
-// ---------- 现代柔和滑块（替换原生 range） ----------
+// ---------- 范围滑块 ----------
 
 export function SliderControl({
   value,
@@ -696,7 +696,7 @@ export function AdvancedDisclosure({
   );
 }
 
-// ---------- 优雅的字段重置微按钮 ----------
+// ---------- 字段重置按钮 ----------
 
 export function FieldResetButton({ visible, onClick }: { visible: boolean; onClick: () => void }) {
   const t = useT();

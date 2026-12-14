@@ -16,12 +16,10 @@ pub fn entry_id() -> String {
     short_uuid()
 }
 
-/// 创建计划标识。
 pub fn plan_id() -> String {
     format!("plan_{}", short_uuid())
 }
 
-/// 创建目标标识。
 pub fn goal_id() -> String {
     format!("goal_{}", short_uuid())
 }

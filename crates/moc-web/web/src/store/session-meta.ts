@@ -237,7 +237,7 @@ export type SessionMetaState = {
   dismissedOutcomes: DismissedOutcomeMap;
   /** 用户手动排过序的工作区 cwd 顺序；未记录的工作区追加到末尾。 */
   workspaceOrder: string[];
-  /** 工作区首次出现时的稳定顺序；沿用原字段和存储键以保留已有位置。 */
+  /** 工作区首次出现时的稳定顺序；保留原字段名与存储键以兼容已有数据。 */
   recentWorkspaces: string[];
 
   reorder: (

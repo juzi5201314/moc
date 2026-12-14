@@ -193,7 +193,7 @@ async fn cancelled_or_timed_out_persistence_finishes_writing() {
                         let finished = self.finished.lock().take().unwrap();
                         let temp = self.dir.join(format!(".{plugin}.tmp-test"));
                         std::fs::write(&temp, serde_json::json!({key: value}).to_string()).unwrap();
-                        // 固定停在临时文件落盘后、rename 前，取消与超时都不依赖调度竞速。
+                        // 固定停在临时文件写入后、rename 前，取消与超时都不依赖调度竞速。
                         self.started.notify_one();
                         self.resume.notified().await;
                         std::fs::rename(temp, self.dir.join(format!("{plugin}.json"))).unwrap();

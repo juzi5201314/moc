@@ -1,5 +1,4 @@
-//! Tier 1: Feature Coverage (F1 to F20, >=5 tests each = 100 tests)
-//! Derived directly from ORIGINAL_REQUEST.md and PROJECT.md specifications.
+//! TUI 核心功能渲染与交互测试。
 
 use super::common::*;
 use moc_protocol::methods::AgentStatus;
@@ -11,9 +10,7 @@ use moc_tui::theme::Theme;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 
-// ============================================================================
-// F1: Modal Background Opacity (R1.1)
-// ============================================================================
+// 弹窗不透明背景
 
 #[test]
 fn test_f1_01_ask_modal_background_opaque_and_no_leak_through() {
@@ -130,9 +127,7 @@ fn test_f1_05_btw_dock_has_solid_base_fill() {
     assert!(!dock_row.contains("....."), "noise leaked through BTW dock");
 }
 
-// ============================================================================
-// F2: Rounded Borders Unification (R1.2)
-// ============================================================================
+// 圆角边框样式
 
 #[test]
 fn test_f2_01_queue_popup_uses_rounded_borders() {
@@ -237,9 +232,7 @@ fn test_f2_05_engine_menu_uses_rounded_borders() {
     );
 }
 
-// ============================================================================
-// F3: GrokNight Gray & Thinking Theme (R1.3)
-// ============================================================================
+// 灰度阶梯与思考强调色
 
 #[test]
 fn test_f3_05_grayscale_monotonicity_and_thinking_distinction() {
@@ -265,9 +258,7 @@ fn test_f3_05_grayscale_monotonicity_and_thinking_distinction() {
     }
 }
 
-// ============================================================================
-// F4: Chinese Text Standardization (R2.1)
-// ============================================================================
+// 中文界面文案与状态标签
 
 #[test]
 fn test_f4_01_config_action_cancel_is_chinese() {
@@ -330,9 +321,7 @@ fn test_f4_05_scrollback_thinking_header_is_chinese() {
     );
 }
 
-// ============================================================================
-// F5: Subagent Sidebar Status Label (R2.2)
-// ============================================================================
+// 子代理侧栏状态标签
 
 /// 侧栏把代理状态渲染为本地化标签 + 状态符号，裸数字不得上屏。
 #[test]
@@ -491,9 +480,7 @@ fn test_f5_05_subagent_sidebar_stopped_status_label() {
     );
 }
 
-// ============================================================================
-// F6: Subagent Empty State (R2.3)
-// ============================================================================
+// 子代理侧栏空状态
 
 #[test]
 fn test_f6_05_subagent_sidebar_empty_when_no_subagents() {
@@ -508,9 +495,7 @@ fn test_f6_05_subagent_sidebar_empty_when_no_subagents() {
     );
 }
 
-// ============================================================================
-// F7: Dynamic Slash Completion Spacing (R2.4)
-// ============================================================================
+// 斜杠补全动态列宽与间距
 
 #[test]
 fn test_f7_01_long_command_greater_than_14_chars_does_not_collide_with_description() {
@@ -620,9 +605,7 @@ fn test_f7_05_long_command_descriptions_not_prematurely_truncated() {
     );
 }
 
-// ============================================================================
-// F8: Help Modal Reorganization (R2.5)
-// ============================================================================
+// 帮助弹窗分组结构
 
 #[test]
 fn test_f8_01_help_modal_contains_three_distinct_sections() {
@@ -643,7 +626,7 @@ fn test_f8_01_help_modal_contains_three_distinct_sections() {
 
 #[test]
 fn test_f8_02_help_modal_points_to_slash_commands() {
-    // 斜杠命令已撤出帮助表：末尾指路行提示输入 `/` 查看全部。
+    // 帮助表不含斜杠命令，末尾提示输入 `/` 查看全部。
     let (mut app, _rx, mut terminal) = create_test_terminal(100, 80);
     app.modal = Some(Modal::Help { scroll: 0 });
     terminal.draw(|f| draw_modal(f, &mut app)).unwrap();
@@ -687,9 +670,7 @@ fn test_f8_05_help_modal_sections_rendered_with_header_styling() {
     assert!(rows.iter().any(|r| r.contains("Input & Editing")));
 }
 
-// ============================================================================
-// F9: Todo HUD Placement & Hover (R3.1)
-// ============================================================================
+// Todo HUD 布局与点击展开
 
 #[test]
 fn test_f9_01_todo_hud_capsule_does_not_obscure_scrollback_row_zero() {
@@ -773,9 +754,7 @@ fn test_f9_05_scrollback_text_unobscured_when_todos_exist() {
     assert!(!rows.is_empty());
 }
 
-// ============================================================================
-// F10: Queue vs Completion Deconfliction (R3.2)
-// ============================================================================
+// 排队浮层与补全菜单避让
 
 #[test]
 fn test_f10_01_queue_popup_yields_when_completion_is_active() {
@@ -889,9 +868,7 @@ fn test_f10_05_no_border_or_text_collision_between_queue_and_completion() {
     }
 }
 
-// ============================================================================
-// F11: Subagent Sidebar Scrolling & Delimiters (R3.3)
-// ============================================================================
+// 子代理侧栏滚动与分隔
 
 #[test]
 fn test_f11_01_more_than_three_agents_triggers_sidebar_scrolling() {
@@ -994,9 +971,7 @@ fn test_f11_05_sidebar_disabled_on_narrow_terminal_width_under_100() {
     );
 }
 
-// ============================================================================
-// F12: BTW Dock Scroll & Footer Responsiveness (R3.4)
-// ============================================================================
+// BTW 面板滚动与底栏自适应
 
 #[test]
 fn test_f12_01_btw_dock_renders_scroll_progress_when_lines_exceed_height() {
@@ -1103,9 +1078,7 @@ fn test_f12_05_btw_dock_split_vertical_on_narrow_width() {
     );
 }
 
-// ============================================================================
-// F13: Single-Line Up History & Visual Lines (R4.1)
-// ============================================================================
+// 单行历史召回与视觉行移动
 
 #[test]
 fn test_f13_01_single_line_up_recalls_history_when_cursor_not_zero() {
@@ -1163,9 +1136,7 @@ fn test_f13_05_visual_movement_for_soft_wrapped_text() {
     assert!(handled);
 }
 
-// ============================================================================
-// F14: Mouse Hit Targets for Tags & Modals (R4.2)
-// ============================================================================
+// 标签与弹窗鼠标命中区
 
 #[test]
 fn test_f14_01_model_tag_hit_area_recorded_in_prompt_border() {
@@ -1242,9 +1213,7 @@ fn test_f14_05_modal_sessions_record_item_hit_targets() {
     assert!(rows.iter().any(|r| r.contains("Beta Session")));
 }
 
-// ============================================================================
-// F15: Native macOS Clipboard (R4.3)
-// ============================================================================
+// 剪贴板编码与工具探测
 
 #[test]
 fn test_f15_01_osc52_sequence_generation() {
@@ -1290,9 +1259,7 @@ async fn test_f15_05_copy_empty_text_handled_safely() {
     let _ = moc_tui::clipboard::copy_text_to_clipboard("").await;
 }
 
-// ============================================================================
-// F16: Backward Compatibility & Config (R4.4)
-// ============================================================================
+// 输入编辑与默认键位映射
 
 #[test]
 fn test_f16_01_home_key_moves_cursor_to_start() {
@@ -1342,9 +1309,7 @@ fn test_f16_05_keymap_canonical_mappings_preserved() {
     assert_eq!(code, crossterm::event::KeyCode::Char('c'));
 }
 
-// ============================================================================
-// F17: Markdown Link URLs & Fallback References (R5.1)
-// ============================================================================
+// Markdown 链接渲染与样式
 
 #[test]
 fn test_f17_01_markdown_link_url_preserved_in_fallback_or_spans() {
@@ -1418,9 +1383,7 @@ fn test_f17_05_bare_urls_rendered_properly() {
     assert!(text.contains("https://example.com"));
 }
 
-// ============================================================================
-// F18: Table Cell Inline Formatting (R5.2)
-// ============================================================================
+// 表格单元格内联样式
 
 #[test]
 fn test_f18_01_table_cell_with_bold_retains_bold_modifier() {
@@ -1510,9 +1473,7 @@ fn test_f18_05_table_rules_and_column_widths_preserved() {
     assert!(text.contains("第一行描述") && text.contains("第二行描述"));
 }
 
-// ============================================================================
-// F19: Code Block Indentation Context (R5.3)
-// ============================================================================
+// 引用与列表内代码块缩进
 
 #[test]
 fn test_f19_01_fenced_code_inside_blockquote_retains_quote_guide() {
@@ -1593,9 +1554,7 @@ fn test_f19_05_syntax_highlighting_preserved_inside_quoted_code_block() {
     assert!(!def_line.spans.is_empty());
 }
 
-// ============================================================================
-// F20: BTW Dock Thinking Trace Fidelity (R5.4)
-// ============================================================================
+// BTW 面板思考过程渲染
 
 #[test]
 fn test_f20_01_btw_dock_thinking_trace_has_thinking_diamond_header() {

@@ -512,7 +512,7 @@ mod tests {
         moc_i18n::set_locale("zh");
         assert_eq!(
             RpcError::from_code(-32015).message,
-            "会话被其它进程锁定，只读"
+            "会话已被其他进程占用，仅可只读"
         );
         assert_eq!(RpcError::from_code(-33001).message, "未分类的协议错误");
     }

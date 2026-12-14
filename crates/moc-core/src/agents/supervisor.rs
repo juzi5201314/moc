@@ -61,7 +61,7 @@ struct ProviderRecoveryQueue {
 #[derive(Default)]
 struct SupervisorState {
     queues: HashMap<String, ProviderRecoveryQueue>,
-    /// 每个子代理当前恢复周期的统一截止时间：探针失败重新入队时沿用原截止点，不无限续命。
+    /// 每个子代理当前恢复周期的统一截止时间：探针失败重新入队时保持原截止点，不无限续期。
     episodes: HashMap<String, Instant>,
 }
 
@@ -336,7 +336,7 @@ impl AgentSupervisor {
                         break;
                     };
                     if now >= item.deadline {
-                        // 留待下轮顶部统一升级，避免在锁内异步落盘。
+                        // 留待下轮顶部统一升级，避免在锁内异步写入。
                         queue.items.push_front(item);
                         break;
                     }
@@ -456,7 +456,7 @@ async fn wake_recovered_agent(inner: &Arc<CoreInner>, item: QueuedRecovery) {
     if inner.shutdown.is_cancelled() || inner.is_hibernating(&item.agent_id) {
         return;
     }
-    // 等待上一轮 finish 退出，确保提示锁和注册表状态已落定。
+    // 等待前一次 finish 退出，确保提示锁和注册表状态已更新。
     inner.runtime(&item.agent_id).await.wait_agent_finish().await;
     let still_suspended = {
         let registry = inner.agents.lock().await;

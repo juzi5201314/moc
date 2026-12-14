@@ -237,7 +237,7 @@ fn edit_diff_header_hides_zero_counts() {
     );
 }
 
-/// 截断 diff：标题带 …，正文提示只出现一次且不再说“改动过多”。
+/// 截断 diff：标题带 …，正文截断提示只出现一次。
 #[test]
 fn truncated_diff_marks_partial_and_prints_notice_once() {
     use moc_protocol::methods::{DiffHunk, DiffLine, DiffLineKind, ToolDiff, ToolFileDiff};
@@ -308,7 +308,7 @@ fn truncated_diff_marks_partial_and_prints_notice_once() {
     assert_eq!(estimate_entry_height_at(&app, 0, width), lines.len());
 }
 
-/// ask 结果解析：header 优先 id 兜底、逐问「未回答」标记、整单取消与超时哨兵、
+/// ask 结果解析：header 优先、缺省取 id，覆盖「未回答」标记、整单取消与超时哨兵、
 /// 单问裸答案、自定义答案换行并入上一条。
 #[test]
 fn ask_answer_pairs_parses_headers_answers_and_sentinels() {

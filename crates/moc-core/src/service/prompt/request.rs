@@ -132,7 +132,7 @@ async fn normalize_image_source(
 }
 
 /// `@` 引用展开：`@path` 就地保留在正文里，紧跟一个 `<moc-attachment …>`
-/// 附件块带注入内容；`@@` 转义为字面 `@`；图片沿用原有内联逻辑。
+/// 附件块带注入内容；`@@` 转义为字面 `@`；图片保持内联处理。
 async fn append_text_with_references(
     content: &mut Vec<ContentPart>,
     text: &str,
@@ -168,7 +168,7 @@ async fn append_text_with_references(
         let end = extend_reference_end(text, start, end, cwd);
         index = end;
         let token = &text[start..end];
-        // 图片附件沿用原逻辑：token 从正文移除，换成图片块。
+        // 图片附件：token 从正文移除，替换为图片块。
         if let Some(image) = load_local_image(token, cwd, capabilities.image).await? {
             push_text(content, &text[cursor..start]);
             content.push(ContentPart::Image {
@@ -762,7 +762,7 @@ thinkingBudget = 0
         )
         .expect("写入配置");
         let config = crate::ResolvedConfig::load(&boot).expect("加载配置");
-        // 未指定等级时沿用默认关闭（thinkingBudget = 0）。
+        // 未指定等级时使用默认关闭（thinkingBudget = 0）。
         let default_model = config
             .resolve_model("g/gemini-2.5-flash")
             .expect("解析默认");

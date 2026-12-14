@@ -35,7 +35,7 @@ async fn persistent_requires_confirmation_and_replays_timing_only_for_persistent
         .await
         .unwrap_err();
     assert!(!ignored.is_retryable());
-    assert!(ignored.to_string().contains("reasoning_deadline"));
+    assert!(ignored.to_string().contains("持续推理"));
     let denied = stream_ending_after(
         &cfg,
         &req,

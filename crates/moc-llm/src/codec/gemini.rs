@@ -24,7 +24,7 @@ pub(crate) use response::{
 /// 上游未返回 `functionCall.id` 时由本模块生成的本地合成 ID 前缀。
 pub(super) const SYNTHETIC_CALL_ID_PREFIX: &str = "moc_gemini_call_";
 
-/// Google 官方提供的思维签名校验跳过哨兵：仅在开启推理且历史工具调用缺失真实签名时兜底。
+/// Google 官方提供的思维签名校验跳过哨兵：仅在开启推理且历史工具调用缺失真实签名时回退使用。
 pub(super) const SKIP_THOUGHT_SIGNATURE_VALIDATOR: &str = "skip_thought_signature_validator";
 
 /// Gemini 流式状态机。

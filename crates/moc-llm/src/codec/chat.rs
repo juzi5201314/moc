@@ -24,7 +24,7 @@ use crate::types::{
 
 /// 单次流式响应里允许的 `tool_calls[].index` 上界。
 ///
-/// 线上的 `index` 会被直接当作 `Vec` 下标使用，因此必须由本地常量兜底而不是
+/// 线上的 `index` 会被直接当作 `Vec` 下标使用，因此必须由本地常量做上界检查而不是
 /// `debug_assert`：异常网关给出的大值会驱动一次超大分配（`handle_alloc_error`
 /// 直接 abort 进程），回绕值会让 `index + 1` 溢出。模型返回的并行调用数是个位数，
 /// 1024 与 [`crate::guard`] 的 `MAX_BLOCKS` 同量级。
@@ -653,7 +653,7 @@ pub(crate) struct ChatStreamDecoder {
     ///
     /// 线上 `tool_calls[].index` 在同一次响应内稠密、从 0 开始，上界为模型返回的
     /// 并行调用数（个位数），因此用 `Vec` 直接下标寻址，不做哈希；下标另由
-    /// [`MAX_TOOL_CALL_SLOTS`] 兜底，超限即拒绝整条流。
+    /// [`MAX_TOOL_CALL_SLOTS`] 限制上界，超限即拒绝整条流。
     tool_ids: Vec<String>,
     /// 工具调用 index → 已收到的名称片段拼接。
     ///

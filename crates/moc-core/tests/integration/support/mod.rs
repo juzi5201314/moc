@@ -544,7 +544,7 @@ pub fn moc_test_bin() -> Option<std::path::PathBuf> {
 /// 门控应答：匹配到的响应被掐在 wiremock 应答闭包里直到 [`Gate::open`]，
 /// 替代 `set_delay`/`sleep` 猜时序。open 后保持放行，可同时掐住多个响应。
 ///
-/// `wait` 在 wiremock 自己的工作线程里走条件变量阻塞；60s 兜底保证测试忘
+/// `wait` 在 wiremock 自己的工作线程里走条件变量阻塞；60s 超时保证测试忘
 /// 放行时只是变慢而不是死锁。
 #[derive(Clone, Default)]
 pub struct Gate {
@@ -561,7 +561,7 @@ impl Gate {
         *lock.lock().expect("门闩未中毒") = true;
         condvar.notify_all();
     }
-    /// 供 respond_with 闭包调用：阻塞至 open 或 60s 兜底。
+    /// 供 respond_with 闭包调用：阻塞至 open 或 60s 超时。
     pub fn wait(&self) {
         let (lock, condvar) = &*self.state;
         let mut open = lock.lock().expect("门闩未中毒");

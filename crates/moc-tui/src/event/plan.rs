@@ -412,7 +412,7 @@ fn plan_activate_control(app: &mut App, connection: &EmbeddedConnection, control
     }
 }
 
-/// 「新会话引擎」芯片的下拉：候选沿用状态栏引擎清单。
+/// 「新会话引擎」芯片的下拉：候选复用状态栏引擎清单。
 fn plan_open_engine_menu(app: &mut App) {
     let items: Vec<SessionEngine> = app.engines().collect();
     if let Some(Modal::Plan { state }) = app.modal.as_mut() {
@@ -444,7 +444,7 @@ pub(super) fn park_plan_for_model_picker(app: &mut App, control: PlanControl) {
     };
     app.parked_plan = Some(state);
     if control == PlanControl::NewModel {
-        // 缺省沿用源会话当前模型；选过的话以已选值为当前项。
+        // 缺省使用源会话当前模型；已选择时以所选值为当前项。
         let current = app
             .parked_plan
             .as_ref()

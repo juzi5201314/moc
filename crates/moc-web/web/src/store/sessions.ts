@@ -15,7 +15,7 @@ import type {
 import { applyStoredOrder, useSessionMeta } from "./session-meta";
 import { isViewingSession } from "./tabs";
 
-/** 本地草稿会话的参数；权限默认沿用上次记忆（初始 `full`），不存在 Default 态。 */
+/** 本地草稿会话的参数；权限默认取上次记忆（初始 `full`），不存在 Default 态。 */
 export type DraftSession = {
   cwd: string;
   model?: string;
@@ -37,7 +37,7 @@ export type Workspace = {
 
 export type SessionsState = {
   list: SessionInfo[];
-  /** 已打开但还不在 session/list 里的会话（首条消息落盘前） */
+  /** 已打开但还不在 session/list 里的会话（首条消息持久化前） */
   extra: Record<string, SessionInfo>;
   /** 本地空白新会话（未发送首条提示前不写 core，离开即丢弃） */
   draftSession: DraftSession | null;
@@ -123,7 +123,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     const sessions = allSessions({ list: result.sessions, extra });
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const meta = useSessionMeta.getState();
-    // 服务端列表和本地尚未落盘的 extra 共同决定哪些会话需要保留侧栏记录。
+    // 服务端列表和本地尚未持久化的 extra 共同决定哪些会话需要保留侧栏记录。
     meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])));
     meta.trackSessions(sessions);
     set({ list: result.sessions, extra, statuses });

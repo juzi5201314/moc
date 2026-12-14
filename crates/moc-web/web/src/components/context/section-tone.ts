@@ -31,7 +31,7 @@ export function originTone(origin: string): string {
 export function originLabel(origin: string): string {
   const known = ORIGIN_META[origin]?.label;
   if (known) return known;
-  // 未知 origin 兜底：下划线转空格并首字母大写，避免暴露原始 snake_case
+  // 未知 origin 回退格式化：下划线转空格并首字母大写，避免暴露原始 snake_case
   const spaced = origin.replace(/_/g, " ");
   return spaced ? spaced[0].toUpperCase() + spaced.slice(1) : origin;
 }

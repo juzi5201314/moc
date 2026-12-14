@@ -85,7 +85,7 @@ pub fn try_translate(locale: &str, key: &str) -> Option<&'static str> {
     None
 }
 
-/// 按当前进程语言尝试查表；键不存在返回 `None`（不返回 `locale.key` 兜底）。
+/// 按当前进程语言尝试查表；键不存在返回 `None`（不返回 `"{locale}.{key}"` 占位串）。
 #[inline]
 pub fn try_t(key: impl AsRef<str>) -> Option<Cow<'static, str>> {
     try_translate(locale(), key.as_ref()).map(Cow::Borrowed)
@@ -143,7 +143,7 @@ fn translate_fmt_str(key: &str, args: &[(&str, &dyn Display)]) -> Cow<'static, s
 
 /// 翻译查询宏：`t!("key")` 或 `t!("key", name = value, ...)`，返回 `Cow<'static, str>`。
 ///
-/// 用块级 `let` 收口求值，确保 `&dyn Display` 临时切片在宏返回前立即释放，
+/// 用块级 `let` 提前完成求值，确保 `&dyn Display` 临时切片在宏返回前立即释放，
 /// 避免在 `async fn(..., t!(...)).await` 中把 `!Send` 临时值带过 `.await` 边界。
 #[macro_export]
 macro_rules! t {

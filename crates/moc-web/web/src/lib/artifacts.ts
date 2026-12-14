@@ -1,4 +1,4 @@
-// 会话面向用户工件（Plan / Widget / Artifact）的自然语言标题解析、类型细分与兜底格式化。
+// 会话面向用户工件（Plan / Widget / Artifact）的自然语言标题解析、类型细分与默认格式化。
 // 供 Overview Panel、右侧工作台标签与文件视图共用，避免直接向用户暴露内部 ASCII 文件名。
 
 import { splitMessageParts } from "@/components/ai-elements/widget-fence";
@@ -445,7 +445,7 @@ export function toolArtifactUri(tool: ToolBlock): string | null {
   return kind === "widget" || kind === "sketch" || kind === "artifact" ? uri : null;
 }
 
-/** 在当前会话已有的 `write` 工具块中查找该 URI 最近一次写入的正文标题（供后续 edit/read 及标签兜底）。 */
+/** 在当前会话已有的 `write` 工具块中查找该 URI 最近一次写入的正文标题（供后续 edit/read 及标签回退）。 */
 export function findSessionArtifactWriteTitle(
   blocks: readonly Block[] | undefined,
   uri: string,

@@ -280,7 +280,7 @@ fn plan_non_delete_danger_scopes(
         }];
     };
 
-    // 兜底校验：任何删除动词或高危系统/磁盘毁灭动词在危险确认中绝不提供前缀通配或持久化前缀。
+    // 安全校验：删除动词或高危系统/磁盘毁灭动词在危险确认中不提供前缀通配或持久化前缀。
     if guard::is_non_prefixable_danger_verb(&tokens[0].value) {
         return vec![PlannedScope {
             scope: session_scope(

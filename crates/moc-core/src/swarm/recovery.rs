@@ -50,7 +50,7 @@ impl State {
 }
 
 impl Tx {
-    /// 进程重启后，原来在途或排队的工作也须等待明确授权。只改事务副本，查看不落盘。
+    /// 进程重启后，原来在途或排队的工作也须等待明确授权。只改事务副本，查看不写磁盘。
     pub fn project_recovery(&mut self) {
         let view = &mut self.state.view;
         if !matches!(view.summary.phase, SwarmPhase::Off | SwarmPhase::Pending)
@@ -141,7 +141,7 @@ impl Tx {
             }
             let record = self.inner.sessions.get(id).await?;
             let state = record.state.lock().await;
-            // 不能让上一轮在途时收到的点名覆盖重试。保留已投递标记到成功收尾，
+            // 不能让先前回合在途时收到的点名覆盖重试。保留已投递标记到成功收尾，
             // 恢复时先接着原轮跑；轮中若读过新帖，read_board 会正常撤掉下一次唤醒。
             let finished = matches!(
                 state.last_finish_reason,

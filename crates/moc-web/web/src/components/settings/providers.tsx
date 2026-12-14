@@ -1,8 +1,8 @@
 // 供应商与模型工作台：
 // - 顶部供应商切换条（带 motion 选中指示）+ 通配默认规则 + 预设新建（含实时 Test connection）；
 // - 支持供应商 ID 与现有模型 ID 原地重命名，自动同步 [models.roles] / [models.fusion] 引用；
-// - 详情分 Models / Connection / Params & Headers 丝滑页签，次级连接/重试参数收拢在原地高级区；
-// - 模型行克制呈现区分度信息（仅非默认关闭思考时标弱提示），悬停显现行操作，点击钻取至 ModelEditor。
+// - 详情分 Models / Connection / Params & Headers 页签，次级连接/重试参数收入高级区；
+// - 模型行仅标注有区分度的信息（非默认关闭思考时显示弱提示），悬停显现行操作，点击进入 ModelEditor。
 
 import {
   ActivityIcon,

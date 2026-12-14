@@ -29,8 +29,8 @@ pub(super) async fn current_info(
         .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")))
 }
 
-/// 无运行条目时，从落盘终态、挂起原因与消息标记还原可恢复/手动停止状态；
-/// 已落盘消息却无终态标记（强杀或断电）按 `Suspended(CrashInterrupted)` 还原。
+/// 无运行条目时，从已持久化的终态、挂起原因与消息标记还原可恢复/手动停止状态；
+/// 已写入消息却无终态标记（强杀或断电）按 `Suspended(CrashInterrupted)` 还原。
 pub(super) fn persisted_status_with_reason(
     reason: Option<&moc_llm::FinishReason>,
     suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
@@ -283,7 +283,7 @@ pub(crate) async fn stop(
         });
     }
 
-    // 持有提示锁跨过落盘与注册表更新，阻止 retry 与 stop 交错把新一轮改成 Stopped。
+    // 持有提示锁跨过持久化与注册表更新，阻止 retry 与 stop 交错把新一轮改成 Stopped。
     let record = inner.sessions.get(&agent_id).await?;
     let _prompt_lock = record.try_prompt_lock()?;
     inner.runtime(&agent_id).await.wait_agent_finish().await;

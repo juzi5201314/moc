@@ -115,7 +115,7 @@ impl Hold {
         *lock.lock().expect("门闩未中毒") = true;
         condvar.notify_all();
     }
-    /// wiremock 应答闭包内调用：阻塞至 open；60s 兜底防忘放行时死锁。
+    /// wiremock 应答闭包内调用：阻塞至 open，60 秒超时防止忘记放行时死锁。
     fn wait(&self) {
         let (lock, condvar) = &*self.state;
         let mut open = lock.lock().expect("门闩未中毒");

@@ -42,7 +42,7 @@ pub(super) fn refresh_usage(app: &mut App, connection: &EmbeddedConnection, show
 
 /// `/usage` 明细：会话统计 + 模型 × 指标的对齐表格，末行是全部模型的合计。
 ///
-/// 表格宽度按转写区收敛（去掉 note 的行首缩进与标记）：模型名过长时截断，
+/// 表格宽度受转写区宽度限制（扣除 note 的行首缩进与标记）：模型名过长时截断，
 /// 数字列右对齐；token 数走全 UI 统一的 k/m/b 分档，时间按时长量级换单位。
 /// 窄终端按优先级丢列（思考 → 缓存率 → TTFT），至少保住模型、调用、输入、
 /// 输出、生成与 TPS。`area_width` 是转写区宽度，首次绘制前为 0 时按 80 列终端估算。
@@ -200,7 +200,7 @@ pub(super) fn usage_summary(result: &moc_protocol::SessionUsageResult) -> Vec<St
     lines
 }
 
-/// 模型明细表；列宽按 `max_width` 收敛，空间不够时按优先级丢列。
+/// 模型明细表；总宽度控制在 `max_width` 内，空间不足时按优先级丢列。
 pub(super) fn usage_table(
     result: &moc_protocol::SessionUsageResult,
     max_width: usize,

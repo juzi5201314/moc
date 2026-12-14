@@ -483,7 +483,7 @@ mod tests {
         let sec = extract_rgb(tc.text_secondary);
         let pri = extract_rgb(tc.text_primary);
 
-        // 1. Channel-wise strict monotonicity: gray_dim < gray < gray_bright < text_secondary < text_primary
+        // 1. 通道严格单调：gray_dim < gray < gray_bright < text_secondary < text_primary
         assert!(
             dim.0 < gray.0 && gray.0 < bright.0 && bright.0 < sec.0 && sec.0 < pri.0,
             "R channel monotonic"
@@ -497,7 +497,7 @@ mod tests {
             "B channel monotonic"
         );
 
-        // 2. Perceptual luminance monotonicity (BT.709)
+        // 2. 感知亮度单调递增（BT.709）
         let lum = |(r, g, b): (u8, u8, u8)| -> f64 {
             0.2126 * (r as f64) + 0.7152 * (g as f64) + 0.0722 * (b as f64)
         };
@@ -512,7 +512,7 @@ mod tests {
             "text_secondary < text_primary luminance"
         );
 
-        // 3. Ansi256 quantized stepping: strictly monotonic indexed colors
+        // 3. Ansi256 量化阶梯严格单调
         let a256 = Theme::resolved(ColorLevel::Ansi256);
         let extract_idx = |color: Color| -> u8 {
             match color {
@@ -548,7 +548,7 @@ mod tests {
             panic!("expected Color::Rgb for accent_thinking in TrueColor");
         };
 
-        // Slate tone: cool hue with prominent blue channel (b > g > r)
+        // 石板蓝冷色调：蓝色通道最高（b > g > r）
         assert_eq!((r, g, b), (0x73, 0x7d, 0x94));
         assert!(
             b > g && g > r,
@@ -559,14 +559,14 @@ mod tests {
             "accent_thinking should have noticeable chromatic divergence from flat gray"
         );
 
-        // Distinct from grayscale and other accents
+        // 与灰阶及其他强调色区分
         assert_ne!(tc.accent_thinking, tc.gray_dim);
         assert_ne!(tc.accent_thinking, tc.gray);
         assert_ne!(tc.accent_thinking, tc.gray_bright);
         assert_ne!(tc.accent_thinking, tc.accent_user);
         assert_ne!(tc.accent_thinking, tc.accent_assistant);
 
-        // In 256 colors: quantizes to 244 and remains distinct from surrounding gray slots
+        // 256 色下量化为 244，与相邻灰阶索引不冲突
         let a256 = Theme::resolved(ColorLevel::Ansi256);
         let Color::Indexed(idx_thinking) = a256.accent_thinking else {
             panic!("expected Color::Indexed for accent_thinking in Ansi256");

@@ -32,7 +32,7 @@ fn sanitize_char(c: char) -> char {
     }
 }
 
-/// 尾部窗口按字符淘汰，保证 UTF-8 边界；用于通用工具的 raw JSON 完整档兜底。
+/// 尾部窗口按字符淘汰，保证 UTF-8 边界；用于通用工具的 raw JSON 完整档回退预览。
 #[derive(Default)]
 struct Tail {
     chars: VecDeque<char>,

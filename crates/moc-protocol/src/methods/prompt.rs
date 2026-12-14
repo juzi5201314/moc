@@ -16,12 +16,12 @@
 //! 一次提示可包含任意多轮，每一轮都会重新请求模型并把工具结果回灌，直到模型不再发起
 //! 工具调用（或控制类工具要求收尾）为止——这就是「代理主动停止」。轮数默认无上限：
 //! `length` 截断不结束提示，而是在同一次提示内自动续写（见 `max_length_continues`）；
-//! 本地重复内容检测（`loop_detected`）与本次提示的 `max_turns` 上限会强制结束提示。
+//! 本地重复内容检测（`loop_detected`）与单次提示的 `max_turns` 上限会强制结束提示。
 //! 因此**提示**是模式、取消、只读约束、计时与上下文压缩的作用域单位：`PromptStarted` / `PromptFinished`
 //! 各只发一次，[`PromptResult::finish_reason`] 是提示级终态（可能取
 //! `Other("compacted")` 这类非上游取值）。
 //!
-//! `session/prompt` 是**长请求**：它挂到本次提示结束才返回 [`PromptResult`]，过程中的
+//! `session/prompt` 是**长请求**：它挂起到该提示结束才返回 [`PromptResult`]，过程中的
 //! 全部增量通过 `session/update` 通知先行推送。因此前端渲染策略是
 //! 「先按通知流式渲染，收到响应后用它替换成权威版本」——[`PromptResult::message`]
 //! 与 `session/update` 里 `prompt_finished.message` 逐字段相同，两者可互换校验。
@@ -36,15 +36,15 @@ use serde::{Deserialize, Serialize};
 use crate::method::{ClientRequest, Method};
 use crate::{FinishReason, ImageDetail, ImageSource, Message, Usage};
 
-/// 单次提示的执行模式：只约束这一次 `session/prompt`，提示结束即失效。
+/// 单次提示的执行模式：仅约束该次 `session/prompt`，提示结束即失效。
 ///
-/// 模式与 [`super::session::SessionEngine`] 引擎是两个正交轴：引擎决定交互
-/// 形态且会话级锁定，模式只收紧本次提示的执行许可，不落库、不推送变更事件。
+/// 模式与 [`super::session::SessionEngine`] 引擎正交：引擎在会话级锁定，
+/// 模式仅收紧该次提示的工具权限，不写入会话日志，也不推送变更事件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PromptMode {
-    /// 只读问答：写工具与执行工具在本次提示内全部拒绝。
+    /// 只读问答：写工具与执行工具在该次提示内全部拒绝。
     Ask,
 }
 
@@ -57,7 +57,7 @@ pub struct SessionPrompt;
 /// 与 [`SessionPrompt`] 共用提示注册表、取消令牌和提示级更新（`prompt_started` /
 /// `prompt_finished` 等）；区别只在输入：`retry` 不落库任何用户消息，直接把当前
 /// transcript 原样再请求一次模型——即使最后一条不是用户消息。
-/// 前提是会话已有上下文且上一轮未正常结束：正常结束的回合没有可重试的内容。
+/// 前提是会话已有上下文且最近一次回合未正常结束：正常结束的回合没有可重试的内容。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionRetry;
 
@@ -78,22 +78,22 @@ pub struct PromptParams {
     pub session_id: String,
     /// 本条用户消息的输入；多模态按顺序排列。
     pub input: Vec<InputPart>,
-    /// 仅本次提示生效的执行模式；`None` 沿用会话当前模式（plan 模式照常生效）。
+    /// 仅对该次提示生效的执行模式；`None` 使用会话当前模式（plan 模式照常生效）。
     ///
-    /// 供 `/ask` 这类「只让这一条消息只读」的临时意图使用：core 以它收紧本次
-    /// `session/prompt`（含其全部轮）的工具许可，结束后不持久化、不推送事件。
+    /// 供 `/ask` 这类单条只读问答使用：core 据此收紧该次 `session/prompt`
+    /// 的工具权限，结束后不持久化，也不推送事件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<PromptMode>,
-    /// 本条输入是代理间消息：携带来源元信息，落库为 `Entry::Message.agent`。
+    /// 本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_message: Option<super::agent::AgentMessageMeta>,
-    /// 本条输入是一轮 goal 续跑：携带来源元信息，落库为 `Entry::Message.goal`。
+    /// 本条输入是一轮 goal 续跑：携带来源元信息，写入 `Entry::Message.goal`。
     /// 只由 core 内部的续轮驱动设置，前端不直接传。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_round: Option<super::session::GoalRoundMeta>,
-    /// 本次提示的模型请求轮数上限：达到后不再发起新请求，以
+    /// 单次提示的模型请求轮数上限：达到后停止继续请求，以
     /// [`crate::FinishReason::MaxTurns`] 结束。`None` 表示无限制（默认）。
-    /// 只约束这一次 `session/prompt`，不持久化。
+    /// 仅约束该次 `session/prompt`，不持久化。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<u32>,
 }
@@ -255,7 +255,7 @@ mod tests {
                 "input": [{ "type": "text", "text": "看一下 README" }]
             })
         );
-        // 本次提示的模式覆盖只在显式给出时上线；缺省时保持旧报文形状。
+        // 模式覆盖仅在显式指定时序列化；缺省时省略该字段。
         let ask = PromptParams {
             mode: Some(PromptMode::Ask),
             ..params

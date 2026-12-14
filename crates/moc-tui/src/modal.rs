@@ -34,7 +34,7 @@ pub struct PickerState {
     pub error: Option<String>,
 }
 
-/// 选择器里的一行：真实模型，或模型角色字段的伪值（沿用父会话当前模型 / 沿用当前会话模型）。
+/// 选择器里的一行：真实模型，或模型角色字段的伪值（继承父会话当前模型 / 跟随当前会话模型）。
 #[derive(Debug, Clone)]
 pub struct ModelEntry {
     /// 写回配置或会话的 selector，不含思考等级；伪值就是 `inherit` / `none`。
@@ -277,9 +277,9 @@ pub struct PlanReviewState {
     /// 正文滚动条拖拽中：指针相对滑块顶部的抓取行距。
     pub scroll_grab: Option<usize>,
     pub scroll_offset: usize,
-    /// 「在新会话执行」的目标引擎；默认沿用当前会话引擎。
+    /// 「在新会话执行」的目标引擎；默认使用当前会话引擎。
     pub execution_engine: moc_protocol::SessionEngine,
-    /// 「在新会话执行」的目标模型 selector；None 沿用源会话当前模型。
+    /// 「在新会话执行」的目标模型 selector；`None` 时使用源会话当前模型。
     pub execution_model: Option<String>,
     pub submitting: bool,
     pub error: Option<String>,
@@ -367,7 +367,7 @@ impl ModelScroll {
 /// 模型选择器的交互状态：鼠标位置、列表滚动、详情焦点和下拉。
 #[derive(Debug, Clone, Default)]
 pub struct DetailState {
-    /// 保留坐标，在最终布局上计算悬停，避免滚动后沿用旧条目下标。
+    /// 保留坐标，在最终布局上计算悬停，避免滚动后残留旧条目下标。
     pub pointer: Option<ratatui::layout::Position>,
     pub list_scroll: ModelScroll,
     /// `None` 时焦点在候选列表；`Some` 时焦点在详情卡这一行。

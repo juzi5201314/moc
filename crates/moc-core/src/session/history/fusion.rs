@@ -137,7 +137,7 @@ impl FrozenPageRefs {
                 }
                 if entry.message.role == Role::Assistant || entry.job_notice.is_some() {
                     // 交接锚点保证同毫秒内先有委派再有操作；并行时按调用时刻插入，
-                    // 结果紧跟所属调用，沿用原来的工具配对与工作段分页规则。
+                    // 结果紧跟所属调用，保持原有的工具配对与工作段分页规则。
                     while cursor < self.transcript.len()
                         && self.transcript[cursor].at_ms < entry.at_ms
                     {

@@ -2,7 +2,7 @@ use super::*;
 use crate::settings::editors::ListEditor;
 use crate::settings::editors::RecordEditor;
 
-/// 小6：放弃未应用的撤回只把快照放回原栈，重做历史必须留着。
+/// 放弃未应用的撤回时，只把快照放回原栈并保留重做历史。
 ///
 /// 走 `History::put` 会按「新改动」语义清空重做栈——撤回没执行，重做却没了。
 #[test]
@@ -30,10 +30,7 @@ fn restore_keeps_the_other_stack() {
     assert!(history.redo.is_empty(), "put 作为新改动清空重做栈");
 }
 
-/// nit7：鼠标点已添加的模型不产生空改动，也不提示「已添加 0 个模型」。
-///
-/// 旧的鼠标路径直接翻转 `checked`，绕过了「已添加即不可勾选」的判定：勾不出
-/// 任何新增，Enter 却照常写入一条空改动。
+/// 鼠标点击已添加的模型时忽略勾选，不产生空改动，也不提示「已添加 0 个模型」。
 #[tokio::test]
 async fn clicking_an_added_model_keeps_the_selection_empty() {
     moc_i18n::set_locale("zh");

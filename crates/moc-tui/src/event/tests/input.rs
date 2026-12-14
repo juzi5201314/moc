@@ -602,7 +602,7 @@ async fn submitted_prompt_enters_input_history() {
     core.shutdown().await;
 }
 
-/// 提交历史会落盘；重新挂载（等价重启）后仍能召回。
+/// 提交历史会写入磁盘；重新挂载（等价重启）后仍能召回。
 #[tokio::test]
 async fn submitted_history_survives_restart() {
     let (core, connection, mut app) = setup_test_app().await;
@@ -652,7 +652,7 @@ async fn submitting_without_session_keeps_the_draft() {
     assert_eq!(app.prompt.text, "别丢了我", "被拒绝的草稿要回到输入框");
     assert_eq!(
         app.notice.as_deref(),
-        Some("请先用 /model 选择 model；若无候选项，请到 /config 添加 provider。")
+        Some("请先用 /model 选择模型；若无候选项，请到 /config 添加 provider。")
     );
     connection.shutdown().await;
     core.shutdown().await;

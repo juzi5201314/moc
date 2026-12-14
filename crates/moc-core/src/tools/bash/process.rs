@@ -245,7 +245,7 @@ impl Process {
                         .wait_graceful_exit_async(graceful_stop_timeout)
                         .await?;
                 } else if !timed_out && !group.is_forced_or_reaped() {
-                    // 非优雅正常退出沿用原有释放顺序：已退净则标记跳过 SIGKILL，否则交由 Drop 回收残留子孙。
+                    // 非优雅正常退出保持原有释放顺序：已退净则标记跳过 SIGKILL，否则交由 Drop 回收残留子孙。
                     group.mark_reaped_if_empty();
                     completion_group.take();
                 }
@@ -1191,7 +1191,7 @@ mod unix_tests {
         let directory = tempfile::tempdir().expect("临时目录");
         let ready = directory.path().join("stubborn-ready");
         let log = test_log(directory.path().join("stubborn-grandchild.log")).await;
-        // 父 shell 收到 SIGTERM 立刻退出，但后台子孙忽略 SIGTERM，须在短宽限到期后被 SIGKILL 兜底清理。
+        // 父 shell 收到 SIGTERM 立刻退出，但后台子孙忽略 SIGTERM，须在短宽限到期后由 SIGKILL 强制清理。
         let command = format!(
             "(trap '' TERM; printf ready > \"{ready}\"; sleep 20; true) & trap 'exit 0' TERM; sleep 20 & wait",
             ready = ready.display(),
@@ -1231,7 +1231,7 @@ mod unix_tests {
             elapsed >= Duration::from_millis(120) && elapsed < Duration::from_secs(2),
             "总宽限应约为 150ms，实际耗时 {elapsed:?}"
         );
-        // 确认 SIGKILL 兜底后顽固子孙已彻底退出，不留孤儿进程。
+        // 确认 SIGKILL 强制清理后顽固子孙已彻底退出，不留孤儿进程。
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
             // SAFETY: 仅以信号 0 探测本测试创建的独立进程组是否已清空。

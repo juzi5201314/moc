@@ -30,7 +30,7 @@ pub enum Mode {
     Default,
     /// `/ask` 声明的单次提示只读模式，提示结束即失效。
     Ask,
-    /// plan 模式：目标收敛到产出计划，写工具被拒，`plan`/`exit_plan` 放行。
+    /// plan 模式：聚焦产出计划，写工具被拒，`plan`/`exit_plan` 放行。
     Plan,
 }
 
@@ -49,7 +49,7 @@ impl Mode {
         !matches!(self, Self::Default)
     }
 
-    /// 本次提示的有效模式：plan 模式持久生效，优先于提示级 ask——ask 不能削弱
+    /// 当前提示的有效模式：plan 模式持久生效，优先于提示级 ask——ask 不能削弱
     /// 会话级的计划目标。
     pub fn effective(plan_active: bool, prompt_mode: Option<PromptMode>) -> Self {
         if plan_active {
@@ -403,8 +403,8 @@ async fn approve_plan_body(
     }
 
     if params.action == PlanAction::ExecuteNewSession {
-        // 新会话引擎由评审界面选择，缺省沿用源会话引擎；新会话不继承 plan 模式。
-        // 新会话模型可单独指定，缺省沿用源会话当前模型；解析失败在
+        // 新会话引擎由评审界面选择，缺省继承源会话引擎；新会话不继承 plan 模式。
+        // 新会话模型可单独指定，缺省继承源会话当前模型；解析失败在
         // `sessions.create` 之前返回，零副作用（不建会话、计划仍待审）。
         let execution_model = match &params.execution_model {
             Some(selector) => config.resolve_model(selector).map_err(to_rpc)?,

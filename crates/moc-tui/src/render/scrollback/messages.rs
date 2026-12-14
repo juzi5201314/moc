@@ -361,7 +361,7 @@ pub(super) fn agent_message_block(
     )
 }
 
-/// 结果标题明确区分来源与终态；报告正文沿用 IRC 的折叠与折行规则。
+/// 结果标题明确区分来源与终态；报告正文复用 IRC 的折叠与折行规则。
 pub(super) fn agent_result_block(
     meta: &moc_protocol::methods::AgentResultMeta,
     body: &str,

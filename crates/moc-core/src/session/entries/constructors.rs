@@ -13,7 +13,7 @@ use moc_protocol::methods::TranscriptEntry;
 
 impl Entry {
     /// 统一走 `&mut dyn std::io::Write` 写入 JSON，将全 crate 的 `Entry::serialize`
-    /// 单态化实例收敛为唯一一份，避免按不同 Writer 类型重复展开大型 Serde 状态机。
+    /// 单态化合并为唯一一份，避免按不同 Writer 类型重复展开大型 Serde 状态机。
     #[inline(never)]
     pub(crate) fn write_json_to(
         &self,

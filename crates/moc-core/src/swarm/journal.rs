@@ -49,7 +49,7 @@ pub(super) struct State {
     pub view: SwarmBoard,
     pub overrides: BTreeMap<String, String>,
     pub mail: BTreeMap<String, Delivery>,
-    /// 提示开始与输入落盘跨两个日志。只有输入尚未追加时才需要补送原文。
+    /// 提示开始与输入写入跨两个日志。只有输入尚未追加时才需要补送原文。
     #[serde(default)]
     pub delivering: BTreeMap<String, (usize, Delivery)>,
     /// 跳读只标记实际读出的帖子；连续前缀推进时收回稀疏项。
@@ -182,7 +182,7 @@ pub(super) struct Tx {
     pub posts: Vec<Post>,
     pub call: Option<String>,
     pub staged: StagedSessions,
-    /// 只有恢复意图成功落盘后才重新布防、解除相关供应商熔断。
+    /// 只有恢复意图成功持久化后才重新布防、解除相关供应商熔断。
     pub recovery: Option<ClientCapabilitySnapshot>,
     pub recovered_providers: HashSet<String>,
     fresh: bool,

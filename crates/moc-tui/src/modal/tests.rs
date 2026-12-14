@@ -35,7 +35,7 @@ fn level_state_defaults_to_highest_and_keeps_supported_manual_choice() {
     assert_eq!(state.resolve(&full).as_deref(), Some("max"));
     assert!(state.resolve(&[]).is_none(), "没有候选就没有等级");
 
-    // 手动选的等级在候选内就沿用：切到同样支持 max 的模型不会被降级。
+    // 手动选的等级在候选内时保持不变：切到同样支持 max 的模型不会被降级。
     state.manual = Some("max".into());
     assert_eq!(state.resolve(&full).as_deref(), Some("max"));
     // 目标模型装不下手动值时回退到它自己的最高等级。
@@ -313,7 +313,7 @@ fn test_rewind_omp_style_navigation_and_filtering() {
     state.step(-1);
     assert_eq!(state.selected, 4);
 
-    // 1. Up / Down linear stepping (↑↓ / jk)
+    // 1. 上下线性步进（↑↓ / jk）
     state.step(-1);
     assert_eq!(state.selected, 3);
     assert!(!state.selected_item_ref().unwrap().is_user);
@@ -322,19 +322,19 @@ fn test_rewind_omp_style_navigation_and_filtering() {
     assert_eq!(state.selected, 2);
     assert!(state.selected_item_ref().unwrap().is_user);
 
-    // 2. Jump between User turns (←→ / hl)
+    // 2. 在用户提问之间跳转（←→ / hl）
     state.jump_user(-1);
-    assert_eq!(state.selected, 0); // Jumps to u1
+    assert_eq!(state.selected, 0); // 跳到 u1
     assert_eq!(state.selected_item_ref().unwrap().entry_id, "u1");
 
     state.jump_user(1);
-    assert_eq!(state.selected, 2); // Jumps to u2
+    assert_eq!(state.selected, 2); // 跳到 u2
     assert_eq!(state.selected_item_ref().unwrap().entry_id, "u2");
 
     state.jump_user(1);
-    assert_eq!(state.selected, 4); // Jumps to u3
+    assert_eq!(state.selected, 4); // 跳到 u3
 
-    // 3. Search and filtering mode
+    // 3. 搜索与过滤模式
     state.start_filter();
     state.input_char('快');
     state.input_char('排');
@@ -343,20 +343,20 @@ fn test_rewind_omp_style_navigation_and_filtering() {
     assert_eq!(matches.len(), 3);
     assert_eq!(matches, vec![0, 1, 4]);
 
-    // Stepping within filtered matches
+    // 在过滤结果内步进
     state.selected = 4;
     state.step(-1);
     assert_eq!(state.selected, 1);
     state.step(-1);
     assert_eq!(state.selected, 0);
 
-    // Clear filter
+    // 清空过滤
     state.clear_filter();
     assert!(!state.filtering);
     assert!(state.query.is_empty());
     assert_eq!(state.filtered_indices().len(), 7);
 
-    // 4. Detail scroll
+    // 4. 详情滚动
     assert_eq!(state.detail_scroll, 0);
     state.scroll_detail(3);
     assert_eq!(state.detail_scroll, 3);

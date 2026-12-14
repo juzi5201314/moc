@@ -4,7 +4,7 @@
 pub const ATTACHMENT_OPEN: &str = "<moc-attachment";
 pub const ATTACHMENT_CLOSE: &str = "</moc-attachment>";
 
-/// 解析后的注入块。
+/// `<moc-attachment>` 注入块的解析视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attachment<'a> {
     /// 解析后的绝对路径；图片标签块没有路径。

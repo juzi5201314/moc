@@ -57,19 +57,17 @@ it("计划审阅的不执行按钮变为恢复待审，恢复不会触发执行"
   const onAction = vi.fn();
   const props = { sessionId: "plan-review", plan, onAction, busy: false, actionError: null };
   const view = render(<PlanReview {...props} />, { wrapper: TooltipProvider });
-  fireEvent.click(view.getByRole("button", { name: "Don't execute" }));
+  fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
   expect(onAction).toHaveBeenLastCalledWith(plan, "reject");
 
   const dismissed = { ...plan, status: "rejected" as const };
   view.rerender(<PlanReview {...props} plan={dismissed} busy />);
-  expect(view.getByRole("button", { name: "Restore for review" }).hasAttribute("disabled")).toBe(
-    true,
-  );
-  expect(view.queryByRole("button", { name: "Don't execute" })).toBeNull();
+  expect(view.getByRole("button", { name: "Restore" }).hasAttribute("disabled")).toBe(true);
+  expect(view.queryByRole("button", { name: "Dismiss" })).toBeNull();
   expect(view.queryByRole("button", { name: "Approve & run" })).toBeNull();
   expect(view.getByText("计划正文")).toBeTruthy();
   view.rerender(<PlanReview {...props} plan={dismissed} />);
-  fireEvent.click(view.getByRole("button", { name: "Restore for review" }));
+  fireEvent.click(view.getByRole("button", { name: "Restore" }));
   expect(onAction).toHaveBeenLastCalledWith(dismissed, "restore");
 
   view.rerender(<PlanReview {...props} />);

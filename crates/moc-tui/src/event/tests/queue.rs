@@ -136,7 +136,7 @@ async fn closing_modal_resumes_queue_after_turn_finishes() {
     core.shutdown().await;
 }
 
-/// `/ask <问题>`：本次提示带问答模式覆盖排队，不改变会话模式；缺参数只提示。
+/// `/ask <问题>`：以单次问答模式覆盖排队，不改变会话模式；缺参数时只给提示。
 #[tokio::test]
 async fn ask_command_queues_a_read_only_prompt() {
     moc_i18n::set_locale("zh");

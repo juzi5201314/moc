@@ -65,7 +65,7 @@ it("按严重程度排查报告，切换筛选时保留月度统计", async () =
 
   const list = within(await screen.findByRole("region", { name: "Reports" }));
   const details = within(screen.getByRole("complementary", { name: "Details" }));
-  const overview = within(screen.getByRole("region", { name: "Monthly overview" }));
+  const overview = within(screen.getByRole("region", { name: "Overview" }));
   expect(list.getAllByRole("listitem")[0].textContent).toContain("Stale anchor");
   expect(details.getByText("Show the affected range.")).toBeTruthy();
   expect(overview.getByText("17")).toBeTruthy();

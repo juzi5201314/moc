@@ -114,7 +114,7 @@ pub(super) struct EntryPreview {
     pub stats: Vec<(String, HistoryResultStat)>,
 }
 
-/// 保留 part 顺序；省略的图片用不参与展示的 phase 占位，避免错配已落盘的 block id。
+/// 保留 part 顺序；省略的图片用不参与展示的 phase 占位，避免错配已持久化的 block id。
 ///
 /// 工具的展示原文与对应的结果块按同一规则截断；任一被截断，该块就记为省略，详情里取全文。
 pub(super) fn project_entry(entry: &mut TranscriptEntry) -> EntryPreview {

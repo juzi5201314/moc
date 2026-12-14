@@ -16,10 +16,6 @@ import { Button } from "@/components/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
 
-// ============================================================================
-// Types
-// ============================================================================
-
 export type AttachmentData =
   | (FileUIPart & { id: string })
   | (SourceDocumentUIPart & { id: string });
@@ -42,10 +38,6 @@ const mediaCategoryIcons: Record<AttachmentMediaCategory, typeof ImageIcon> = {
   unknown: PaperclipIcon,
   video: VideoIcon,
 };
-
-// ============================================================================
-// Utility Functions
-// ============================================================================
 
 export const getMediaCategory = (data: AttachmentData): AttachmentMediaCategory => {
   if (data.type === "source-document") {
@@ -98,10 +90,6 @@ const renderAttachmentImage = (url: string, filename: string | undefined, isGrid
     />
   );
 
-// ============================================================================
-// Contexts
-// ============================================================================
-
 interface AttachmentsContextValue {
   variant: AttachmentVariant;
 }
@@ -117,10 +105,6 @@ interface AttachmentContextValue {
 
 const AttachmentContext = createContext<AttachmentContextValue | null>(null);
 
-// ============================================================================
-// Hooks
-// ============================================================================
-
 export const useAttachmentsContext = () =>
   useContext(AttachmentsContext) ?? { variant: "grid" as const };
 
@@ -131,10 +115,6 @@ export const useAttachmentContext = () => {
   }
   return ctx;
 };
-
-// ============================================================================
-// Attachments - Container
-// ============================================================================
 
 export type AttachmentsProps = HTMLAttributes<HTMLDivElement> & {
   variant?: AttachmentVariant;
@@ -166,10 +146,6 @@ export const Attachments = ({
     </AttachmentsContext.Provider>
   );
 };
-
-// ============================================================================
-// Attachment - Item
-// ============================================================================
 
 export type AttachmentProps = HTMLAttributes<HTMLDivElement> & {
   data: AttachmentData;
@@ -211,10 +187,6 @@ export const Attachment = ({ data, onRemove, className, children, ...props }: At
     </AttachmentContext.Provider>
   );
 };
-
-// ============================================================================
-// AttachmentPreview - Media preview
-// ============================================================================
 
 export type AttachmentPreviewProps = HTMLAttributes<HTMLDivElement> & {
   fallbackIcon?: ReactNode;
@@ -262,10 +234,6 @@ export const AttachmentPreview = ({
   );
 };
 
-// ============================================================================
-// AttachmentInfo - Name and type display
-// ============================================================================
-
 export type AttachmentInfoProps = HTMLAttributes<HTMLDivElement> & {
   showMediaType?: boolean;
 };
@@ -291,10 +259,6 @@ export const AttachmentInfo = ({
     </div>
   );
 };
-
-// ============================================================================
-// AttachmentRemove - Remove button
-// ============================================================================
 
 export type AttachmentRemoveProps = ComponentProps<typeof Button> & {
   label?: string;
@@ -324,7 +288,7 @@ export const AttachmentRemove = ({
     <Button
       aria-label={label}
       className={cn(
-        // 浮起的灰阶小圆钮骑在缩略图右上角，沿用计划批注钮与回到底部钮的 popover 柔影；悬停只变文字色。
+        // 浮起的灰阶小圆钮位于缩略图右上角，使用 popover 柔影，悬停仅调整文字色。
         variant === "grid" && [
           "absolute -top-1.5 -right-1.5 z-10 size-5 rounded-full",
           "bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:hover:bg-popover",
@@ -351,10 +315,6 @@ export const AttachmentRemove = ({
   );
 };
 
-// ============================================================================
-// AttachmentHoverCard - Hover preview
-// ============================================================================
-
 export type AttachmentHoverCardProps = ComponentProps<typeof HoverCard>;
 
 export const AttachmentHoverCard = ({
@@ -380,10 +340,6 @@ export const AttachmentHoverCardContent = ({
 }: AttachmentHoverCardContentProps) => (
   <HoverCardContent align={align} className={cn("w-auto p-2", className)} {...props} />
 );
-
-// ============================================================================
-// AttachmentEmpty - Empty state
-// ============================================================================
 
 export type AttachmentEmptyProps = HTMLAttributes<HTMLDivElement>;
 

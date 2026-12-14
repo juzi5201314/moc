@@ -90,21 +90,14 @@ pub(crate) async fn run_reask(
     .map_err(to_rpc)
 }
 
-/// transcript 尾部是否标记着「上一轮已正常结束」。
+/// 判断 transcript 尾部是否带有正常结束标记。
 ///
-/// 只认正向标记，缺标记一律视为可重试：正常结束的判定必须能区分「EndTurn 工具收尾」
-/// 与「工具跑完但下一次请求失败」——两者在 transcript 上都是 assistant(调用)+工具结果，
-/// 区别只在 EndTurn 的结果带 [`FinishReason::Stop`]（`commit_prepared` 写入）。拿注册表
-/// 或「看起来结束了」来猜都会误伤：请求失败时尾部只有一条用户消息或半截工具批次。
-///
-/// 判定只看尾部连续的可见消息段，记账/状态条目（Usage、ChildTool、PtcState、
-/// ModelChange、Compaction、Todos、Plan、Reminder、Bash 等）一律跳过：
-///
-/// - 尾部是连续的 Tool 角色消息：任一条 `finish_reason == Some(Stop)` 即为真——EndTurn
-///   后同批剩余调用可能补了「未执行」占位，所以要扫整段而不是只看最后一条。
-/// - 尾部是 assistant 消息：`Stop`/`StopSequence` 且不带工具调用为真；Length、
-///   ContentFilter、Cancelled、Interrupted、LoopDetected 或带调用都为假。
-/// - 其它（user / custom / 代理消息 / 提醒 / 没有消息）都为假。
+/// 跳过记账/状态条目（Usage、ChildTool、PtcState、ModelChange、Compaction、Todos、
+/// Plan、Reminder、Bash 等），按尾部可见消息角色判定：
+/// - `Custom`（含 `finish_reason`）：`Stop` / `StopSequence` 为真。
+/// - 连续 `Tool` 结果段：任一条带 `finish_reason == Some(Stop)` 即为真（EndTurn 同批后续调用可能含未执行占位）。
+/// - `Assistant`：`Stop` / `StopSequence`、无工具调用且含可见输出为真。
+/// - 其它情况（`User`、无 `finish_reason` 的 `Custom`、空记录）均为假。
 pub(crate) fn turn_completed(entries: &[Entry]) -> bool {
     for entry in entries.iter().rev() {
         let Entry::Message {
@@ -172,20 +165,11 @@ fn trim_preserving_board(entries: &mut Vec<Entry>, start: usize) {
     }
 }
 
-/// 剪掉上一轮没跑完的尾巴，让重试「像什么都没发生」。
+/// 裁剪未完成的尾部，供 `/retry` 重试。
 ///
-/// 上一轮已正常结束（[`turn_completed`] 有正向标记）时直接拒绝——没有可重试的内容，
-/// 重发上下文只会花一次模型请求重复上一轮的产出。
-/// 只认 [`failed_turn_reason`] 认定的失败回合：模型请求直接失败时没有落库内容，这里
-/// 什么也剪不到。
-///
-/// 三种收场分别处理：
-///
-/// - 半截正文（没有工具调用）：整条丢掉，否则模型会对着自己没说完的半句话继续编。
-/// - 一批工具调用全部停在「未执行」占位：删掉占位，把 assistant 消息原样留着，调用方
-///   直接重放这批调用，省掉一次模型请求。
-/// - 批次里已经有真实结果（跑到一半被打断）：一条都不动。那些结果记着副作用已经发生，
-///   删掉只会让模型重复执行；占位结果本身写着「没执行」，模型看得懂。
+/// 若 [`turn_completed`] 为真则直接拒绝。对挂起等待占位，仅移除占位并重放对应调用；
+/// 对 [`failed_turn_reason`] 结束的半截正文则整条移除；对全部停在未执行占位的工具批次，
+/// 移除占位并重放调用；批次已有真实结果时保持不变，避免重复执行副作用。
 pub(super) async fn trim_failed_tail(
     inner: &Arc<CoreInner>,
     session_id: &str,
@@ -201,7 +185,7 @@ pub(super) async fn trim_failed_tail(
         .read_entries(session_id)
         .await
         .map_err(to_rpc)?;
-    // 上一轮正常结束就没有可重试的东西；这一步先于任何模型请求与 transcript 改写。
+    // 已正常结束则无可重试内容；先于任何模型请求与 transcript 改写检查。
     if turn_completed(&entries) {
         return Err(crate::service::invalid_params(
             moc_i18n::t!("core.err.retry_turn_completed").into_owned(),
@@ -347,7 +331,7 @@ pub(super) async fn trim_failed_tail(
     else {
         return Ok(RetryTrim::Nothing);
     };
-    // 兼容历史会话中已落库的空 assistant 回复（如旧版本记录的空 Stop）：允许 `/retry` 剪掉重跑。
+    // 兼容历史会话中已记录的空 assistant 回复：允许 `/retry` 剪掉重跑。
     if message.role != Role::Assistant {
         return Ok(RetryTrim::Nothing);
     }

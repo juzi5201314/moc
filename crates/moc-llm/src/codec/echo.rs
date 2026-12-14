@@ -1,13 +1,13 @@
-//! 思维链回传规则（三个协议共用）。
+//! 思维链回传规则（四协议共用）。
 //!
-//! 需求的核心：部分上游要求把上一轮的思维链原样回传，否则请求会被拒绝——
+//! 部分上游要求将前序思维链原样回传，否则拒绝请求：
 //! DeepSeek 在携带 `tools` 的思考模式请求里必须完整回传 `reasoning_content`
 //! （缺失时报 400 `The reasoning_content in the thinking mode must be passed
 //! back to the API.`）；Anthropic 的工具续跑请求必须回传 `thinking`（含
 //! `signature`，逐字节不变）与 `redacted_thinking`，否则报 400
 //! `thinking or redacted_thinking blocks in the latest assistant message cannot
 //! be modified`；Responses 在手动管理上下文（`store:false` / ZDR）时必须把
-//! reasoning item 放回后续 `input`。
+//! reasoning item 放回后续 `input`；Gemini 在多轮与工具调用中需保留 `thoughtSignature`。
 //!
 //! 回传范围由 [`crate::ReasoningEcho`] 决定，协议编码器只调用本模块，不各自
 //! 实现过滤。
@@ -200,7 +200,7 @@ mod tests {
             data: "opaque".into()
         }));
 
-        // Never 模式对三种协议都剔除全部思维链变体。
+        // Never 模式剔除全部思维链变体。
         for protocol in [
             Protocol::OpenAiChat,
             Protocol::OpenAiResponses,

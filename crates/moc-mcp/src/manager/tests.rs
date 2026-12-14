@@ -879,7 +879,7 @@ async fn mrtr_decline_is_a_valid_response() {
         .call(elicit, json!({}), CancellationToken::new(), None)
         .await
         .unwrap();
-    // 默认兜底回 decline：server 收到的 content 缺 name，按 <missing> 收场。
+    // 默认处理返回 decline：server 收到的 content 缺 name，按 <missing> 结束。
     assert_eq!(output.text, "hello <missing>");
     manager.shutdown().await;
 }

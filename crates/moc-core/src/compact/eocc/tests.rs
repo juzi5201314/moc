@@ -134,7 +134,7 @@ fn task_replay_survives_recompaction_and_reload_without_reviving_reset_history()
     let mut state = SessionState::from_entries(state.log_entries()).unwrap();
     user(&mut state, "仍在可见尾部");
     let kept = state.transcript.last().unwrap().id.clone();
-    // 模拟切回 moc 后 shake 沿用 EoCC checkpoint，尾部仍可见。
+    // 模拟切回 moc 后 shake 复用 EoCC checkpoint，尾部仍可见。
     checkpoint(&mut state, Some(kept));
     let text: String = replay::model_messages(&state, None, None)
         .iter()

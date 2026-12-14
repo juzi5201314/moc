@@ -74,13 +74,13 @@ it("支持添加允许目录、切换正则模式即时可视化、一键修复�
   ) as HTMLInputElement;
   fireEvent.change(cmdRegexInput, { target: { value: "npm run (build|test)" } });
 
-  // 应即时展示自然语言步骤流、未锚定提示与一键修复按钮；未锚定时复合链命中的同时被单段底线拦截
+  // 应即时展示自然语言步骤流、未锚定提示与一键修复按钮；未锚定时复合链命中的同时仍受安全护栏拦截
   expect(view.getByText("规则拆解")).toBeTruthy();
   const tester = view.getByPlaceholderText(
     "输入任意命令即时测试，例如 npm run build",
   ) as HTMLInputElement;
   fireEvent.change(tester, { target: { value: "npm run build && rm -rf /tmp/a" } });
-  expect(view.getByText("底线保护")).toBeTruthy();
+  expect(view.getByText("受保护")).toBeTruthy();
 
   // 一键锁定起止锚点后：复合链不再命中，合法单段命令放行
   const fixBtn = view.getByRole("button", { name: "锁定起止 (^…$)" });

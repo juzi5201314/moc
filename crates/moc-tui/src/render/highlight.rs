@@ -125,10 +125,10 @@ pub fn rgb_to_color(rgb: (u8, u8, u8)) -> ratatui::style::Color {
 mod tests {
     use super::*;
 
-    /// 逐行会话保留跨行解析状态：块注释的续行沿用注释色。
+    /// 逐行会话保留跨行解析状态：块注释续行保持注释色。
     ///
-    /// 断言用原始前景色（不经终端量化），与运行环境的色彩能力无关。第二段钉住
-    /// 「每行重建会话」的后果——diff 逐行渲染的旧实现就是这样丢掉状态的。
+    /// 断言使用原始前景色（不经终端量化），与运行环境的色彩能力无关；
+    /// 第二段验证新建会话时不会继承上一行的块注释状态。
     #[test]
     fn shared_session_keeps_block_comment_state() {
         let mut session = LineHighlighter::new("rust");

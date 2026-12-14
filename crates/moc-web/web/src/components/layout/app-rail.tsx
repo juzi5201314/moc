@@ -95,7 +95,7 @@ export function AppRail({ hasSidebar }: { hasSidebar: boolean }) {
   const sidebarShown = narrow ? overlay : !collapsed;
   const { summary, backgroundSummary } = useGlobalSessionSummary();
 
-  // 侧栏折叠或切到其他顶层页面时展示全量状态点；侧栏展开时仅对后台待处理/失败透出轻量提示。
+  // 侧栏折叠或切到其他顶层页面时展示全量状态点；侧栏展开时仅对后台待处理/失败显示状态提示。
   const sessionSummary = route !== "agent" || !sidebarShown ? summary : backgroundSummary;
   const sessionBadge: "waiting" | "error" | "todo" | "unread" | null =
     sessionSummary.lead === "waiting" || sessionSummary.lead === "error"

@@ -1,5 +1,4 @@
-// 计划审阅执行组合主按钮：主钮一键 Approve & run，分裂下拉收纳 Compact & run 与新会话执行配置。
-// 遵循 DESIGN.md：主操作纯黑反色、进阶选项收敛至 --elevation-popover 浮层，不常驻堆叠。
+// 计划审阅执行组合主按钮：主按钮触发 Approve & run，下拉浮层提供 Compact & run 与新会话执行配置。
 
 import { ChevronDownIcon, Loader2Icon, Minimize2Icon, PlayIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";

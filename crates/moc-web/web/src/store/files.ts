@@ -551,7 +551,7 @@ export function setDraft(sessionId: string, key: string, draft: string): void {
   usePanel.getState().promotePreview(sessionId, `file:${key}`);
 }
 
-/** 每标签一条保存队列：并发调用按序执行，后到的保存等前一次落盘后再读最新标签。
+/** 每标签一条保存队列：并发调用按序执行，后到的保存等前一次写入完成后再读最新标签。
  * 否则两个请求带着同一个 expected_modified_ms 必有一方收到 FileConflict 误报磁盘冲突，
  * 而且服务端 mtime 检查与写入非原子，双成功时迟到响应还可能把 modifiedMs 回退。 */
 const saveQueues = new Map<string, Promise<void>>();

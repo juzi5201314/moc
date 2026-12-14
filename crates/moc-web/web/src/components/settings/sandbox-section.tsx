@@ -278,7 +278,7 @@ function RuleManagerCard({
           </div>
         )}
 
-        {/* 内联新增规则构建器（普通 / 正则模式无缝切换，正则态原地平滑展开可视化器） */}
+        {/* 内联新增规则构建器（普通 / 正则模式切换，正则态原地展开可视化器） */}
         <div className="space-y-2.5 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <SegmentedControl<RuleMode>

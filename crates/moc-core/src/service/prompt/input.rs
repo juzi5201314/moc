@@ -193,7 +193,7 @@ pub(super) async fn prepare(
         .project_plugins(std::path::Path::new(&state_snapshot.session.cwd))
         .await
         .map_err(to_rpc)?;
-    // 引擎是会话级不可变量；有效模式 = plan 模式 ∪ 本次提示的 `/ask` 声明。
+    // 引擎是会话级不可变量；有效模式 = plan 模式 ∪ 当前提示的 `/ask` 声明。
     let engine = state_snapshot.engine;
     let mode = crate::service::mode::Mode::effective(state_snapshot.plan_active, params.mode);
     let permission = inner.effective_permission(state_snapshot.permission);

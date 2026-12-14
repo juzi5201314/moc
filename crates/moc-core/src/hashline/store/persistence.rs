@@ -29,7 +29,7 @@ impl AnchorStore {
         Ok(())
     }
 
-    /// 同一会话串行落盘，仅序列化被本轮工具改变的记录；锁外执行文件 I/O。
+    /// 同一会话串行持久化，仅序列化被本轮工具改变的记录；锁外执行文件 I/O。
     pub async fn flush(&self) -> io::Result<()> {
         let Some(directory) = self.restored.get() else {
             return Ok(());

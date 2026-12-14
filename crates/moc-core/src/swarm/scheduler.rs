@@ -69,7 +69,7 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
             tx.defer(id, record, None);
             continue;
         };
-        // 切换模型落盘和名册展示必须一起提交，不能只更新子会话。
+        // 切换模型持久化与名册展示必须一起提交，不能只更新子会话。
         changed |= m.next_model.is_some();
         // 已写入的在途输入先续跑；并发到达的新投递仍留在邮箱，不能追加为重试输入。
         let retry = matches!(delivery, Delivery::Retry) || tx.state.delivering.contains_key(&name);
@@ -219,7 +219,7 @@ impl Tx {
             .sessions
             .ensure_write_lease(id, record, &caps.frontend)
             .await?;
-        // 群锁下只落盘换模；必要的压缩由下轮提示在锁外处理，不能因换模本身向上游付费。
+        // 群锁下只持久化换模；必要的压缩由下轮提示在锁外处理，不能因换模本身向上游付费。
         crate::service::model::switch(
             &self.inner,
             caps,

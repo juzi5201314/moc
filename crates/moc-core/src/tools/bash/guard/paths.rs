@@ -107,7 +107,7 @@ impl NormalizedPath {
         }
     }
 
-    /// 供 `SandboxGrants::grant_path` 落盘的宿主机 `PathBuf`。
+    /// 供 `SandboxGrants::grant_path` 持久化的宿主机 `PathBuf`。
     pub(crate) fn to_path_buf(&self) -> std::path::PathBuf {
         std::path::PathBuf::from(self.display_string())
     }

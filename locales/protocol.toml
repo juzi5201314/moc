@@ -1,6 +1,6 @@
 _version = 2
 
-# moc-protocol 用户面文案：命令分组标题、补全兜底、/features 一览、权限按钮与协议错误。
+# moc-protocol 用户面文案：命令分组标题、插件命令默认说明、/features 一览、权限按钮与协议错误。
 
 [commands.group]
 session = { zh = "Session", en = "Session" }
@@ -11,10 +11,10 @@ plugins = { zh = "Plugins", en = "Plugins" }
 ui = { zh = "Interface", en = "Interface" }
 
 [commands]
-plugin_fallback = { zh = "plugin 命令", en = "Plugin command" }
+plugin_fallback = { zh = "插件命令", en = "Plugin command" }
 
 [features]
-header = { zh = "特性开关（生效值 = [features] 覆盖或原配置段）：", en = "Feature flags (effective = [features] override or original config section):" }
+header = { zh = "特性开关（生效值取 [features] 覆盖或对应配置段）：", en = "Feature flags (effective value from [features] or section config):" }
 on = { zh = "on", en = "on" }
 off = { zh = "off", en = "off" }
 cost_dynamic = { zh = "varies", en = "varies" }
@@ -23,11 +23,11 @@ row = { zh = "  %{key} %{stage} %{state} %{cost} %{summary}（%{toggle}）", en 
 [features.item]
 clm = { zh = "CLM 实验引擎：由模型自主管理工作上下文", en = "CLM experimental engine: lets the model manage its working context" }
 ptc = { zh = "PTC 引擎：通过脚本批量调用工具，减少来回轮次", en = "PTC engine: runs scripts to batch tool calls in fewer turns" }
-plugins = { zh = "plugin 系统：扩展自定义工具、slash command、钩子与提示词", en = "Plugins: add custom tools, slash commands, hooks, and prompts" }
+plugins = { zh = "插件系统：扩展自定义工具、斜杠命令、钩子与提示词", en = "Plugins: add custom tools, slash commands, hooks, and prompts" }
 mcp = { zh = "MCP 服务器：接入外部工具（mcp__*）", en = "MCP servers: connect external tools (mcp__*)" }
 skills = { zh = "skills 系统：自动发现 skill 目录并按需加载", en = "Skills: discover skill directories and load them on demand" }
 web_fetch = { zh = "网页抓取工具（web_fetch）", en = "Web fetch tool (web_fetch)" }
-browser = { zh = "内置 browser subagent 与浏览器自动化工具", en = "Built-in browser subagent and browser automation tools" }
+browser = { zh = "内置浏览器子代理与自动化工具", en = "Built-in browser subagent and browser automation tools" }
 report = { zh = "模型上报工具问题与改进建议（report，仅本地压缩留存）", en = "Tool issue feedback tool (report, stored locally in compressed form)" }
 
 [protocol.perm]
@@ -78,13 +78,13 @@ version_mismatch = { zh = "协议主版本不兼容", en = "Incompatible protoco
 session_not_found = { zh = "会话不存在", en = "Session not found" }
 session_busy = { zh = "该会话已有进行中的提示", en = "The session already has a prompt in flight" }
 not_supported = { zh = "服务端不支持该操作", en = "Operation not supported by the server" }
-session_locked = { zh = "会话被其它进程锁定，只读", en = "Session is locked by another process; read-only" }
+session_locked = { zh = "会话已被其他进程占用，仅可只读", en = "Session is locked by another process; read-only" }
 file_conflict = { zh = "目标内容已被修改", en = "Target content has been modified" }
 unclassified = { zh = "未分类的协议错误", en = "Unclassified protocol error" }
 frame_header = { zh = "分帧头部超过 8 KiB", en = "Frame header exceeded 8 KiB" }
 frame_bad_length = { zh = "Content-Length 非法：%{value}", en = "Invalid Content-Length: %{value}" }
 frame_missing_length = { zh = "缺少 Content-Length 头", en = "Missing Content-Length header" }
-frame_length_overflow = { zh = "长度超出 usize 范围", en = "Length exceeds usize range" }
+frame_length_overflow = { zh = "报文长度超出支持上限", en = "Message length exceeds supported limit" }
 frame_too_large = { zh = "报文长度 %{len} 超过上限 %{max}", en = "Message length %{len} exceeds limit %{max}" }
 frame_non_numeric = { zh = "Content-Length 不是十进制数字", en = "Content-Length is not a decimal number" }
 frame_prefix = { zh = "报文前出现非分帧字节，连接无法重新同步", en = "Non-frame bytes precede the message; connection cannot resynchronize" }

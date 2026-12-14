@@ -280,9 +280,6 @@ fn main_group(table: &TableAnalysis) -> Vec<usize> {
 }
 
 /// 进度形态：唯一测量列的取值要么是分数（分子落在 `0..=分母`），要么是不超过 100 的百分比。
-///
-/// 计划原文写「0.0..=1.0 且带 denominator」，但它给的例子 `12/12` 的 `value` 是分子（12），
-/// 因此这里按「分子 / 分母落在 0..=1」判定，与分数形式的 0.0..=1.0 等价。
 fn is_progress(table: &TableAnalysis, measure: usize) -> bool {
     let column = &table.columns[measure];
     let mut seen = 0;

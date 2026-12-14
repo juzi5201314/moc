@@ -206,7 +206,7 @@ pub struct EditPlanTarget {
 /// 验证全部范围并计算文件最终内容；不触碰磁盘、不更新 served 状态。
 ///
 /// [`apply_edit`]（提交）与 [`preview_edit`]（授权 diff 预览）共用同一份计划，
-/// 保证「弹窗里预览的」与「实际落盘的」完全一致。请求里的行号先沿版本链
+/// 保证「弹窗里预览的」与「实际写入的」完全一致。请求里的行号先沿版本链
 /// 映射到当前坐标，再统一排序、生成位移表。
 pub fn plan_edit(
     cwd: &Path,
@@ -651,7 +651,7 @@ async fn commit_plan(
     })
 }
 
-/// 授权预览：计算 edit 将产生的结构化 diff，不落盘、不更新 served 状态。
+/// 授权预览：计算 edit 将产生的结构化 diff，不写磁盘、不更新 served 状态。
 ///
 /// 与 [`apply_edit`] 共用 [`plan_edit`]，预览通过即代表实际执行可用；
 /// 返回 [`EditError`]（如 E_STALE_TAG）时调用方应直接放弃预览，

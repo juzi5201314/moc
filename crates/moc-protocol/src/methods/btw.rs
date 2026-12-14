@@ -9,8 +9,8 @@
 //! - `session/btw_cancel` 按 `request_id` 定向取消，不影响主提示；
 //! - 旁路历史由前端持有并以文本问答回传，core 只校验上限，不建立旁路存储。
 //!
-//! 通知 [`BtwUpdateMethod`] 与主 `session/update` 分开，前端可以独立渲染，
-//! 不会把旁路增量喂给主转写。
+//! 过程增量经 [`super::update::SessionUpdate::BtwEvent`] 随有序 `session/update`
+//! 事件流推送，前端据此与主转写分开渲染。
 
 use serde::{Deserialize, Serialize};
 
@@ -118,7 +118,7 @@ pub enum BtwUpdate {
     TextDelta { text: String },
     /// 思考增量；只供旁路面板展开查看。
     ReasoningDelta { text: String },
-    /// 旁路生成结束（含权威正文与用量；不落盘的旁路结果据此同步给所有订阅者）。
+    /// 旁路生成结束（含权威正文与用量；仅存内存的旁路结果据此同步给所有订阅者）。
     Finished { result: Box<BtwResult> },
     /// 旁路生成失败。
     Failed { message: String },

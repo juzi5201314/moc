@@ -304,7 +304,7 @@ export function PlanReview({
     setEditorError(null);
   }, [sessionId, plan.plan_id]);
 
-  // 检测正文内联锚点未命中的批注/编辑器（如空行或分隔线），在文末兜底渲染确保零丢失。
+  // 检测正文内联锚点未命中的批注/编辑器（如空行或分隔线），在文末补渲染以免漏显。
   // biome-ignore lint/correctness/useExhaustiveDependencies: 依赖视图、正文与批注列表重算挂载覆盖
   useLayoutEffect(() => {
     if (tab !== "plan") {
@@ -620,7 +620,7 @@ export function PlanReview({
               />
             </div>
 
-            {/* 兜底区：极少数落在空行/分隔线等无块宿主上的批注或编辑器，保证永不丢失。 */}
+            {/* 文末补渲染：落在空行/分隔线等无块宿主上的批注或编辑器 */}
             {(unmountedSubmitted.length > 0 || unmountedDrafts.length > 0 || editorUnmounted) && (
               <div className="mt-4 space-y-2 border-t border-border-subtle pt-3">
                 {unmountedSubmitted.map((item) => (

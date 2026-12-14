@@ -69,7 +69,7 @@
         document.head.appendChild(style);
       }
     }
-    // Auto 每次按当前语言和设备计算；手动选择沿用已解析的首帧镜像。
+    // Auto 每次按当前语言和设备计算；手动选择直接使用已解析的首帧镜像。
     if (raw.fontFamily !== "" && safeFontCss(raw.fontSans)) {
       root.style.setProperty("--moc-font-sans", raw.fontSans.trim());
     }

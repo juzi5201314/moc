@@ -59,7 +59,7 @@ pub(super) fn fingerprint_of(discovered: &[Discovered]) -> u64 {
 
 /// 参与指纹的文件：清单与插件目录里（含子目录）的 `.js`/`.mjs` 模块。
 ///
-/// 深度上限只用于兜底符号链接成环；正常插件目录远用不到。
+/// 深度上限用于防止符号链接成环；正常插件目录远用不到。
 pub(super) fn plugin_files(dir: &Path) -> Vec<PathBuf> {
     const MAX_DEPTH: usize = 8;
     let mut files = Vec::new();

@@ -55,7 +55,7 @@ fn detect() -> &'static str {
     "en"
 }
 
-/// 尝试取翻译，整条 locale 回退链都找不到时返回 `None`（区别于 `t!` 的 `locale.key` 兜底）。
+/// 尝试取翻译，整条 locale 回退链都找不到时返回 `None`（区别于 `t!` 返回原始键名）。
 /// 数据化查表（如配置目录）用它判断键是否存在。
 pub fn try_t(key: &str) -> Option<Cow<'static, str>> {
     moc_i18n::try_t(key)

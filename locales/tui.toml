@@ -7,136 +7,136 @@ format = { zh = "MOC：%{message}", en = "MOC: %{message}" }
 ui = { zh = "UI", en = "UI" }
 
 [tui.swarm]
-overview = { zh = "总览", en = "Overview" }
-messages = { zh = "消息板", en = "Board" }
-members = { zh = "成员", en = "Members" }
-graph = { zh = "图谱", en = "Graph" }
-raw = { zh = "数据", en = "Raw" }
-usage = { zh = "用量", en = "Usage" }
+overview = { zh = "Overview", en = "Overview" }
+messages = { zh = "Board", en = "Board" }
+members = { zh = "Members", en = "Members" }
+graph = { zh = "Graph", en = "Graph" }
+raw = { zh = "Raw", en = "Raw" }
+usage = { zh = "Usage", en = "Usage" }
 subtotal = { zh = "本群小计", en = "Swarm subtotal" }
-usage_hint = { zh = "本群含开群后的协调者和全部成员（含已移除），已计入会话总量。费用按实际模型估算，缺价显示 —。", en = "Includes coordinator calls since activation and all members, even those removed. Already in session totals. Estimates use actual models; — means missing prices." }
-live = { zh = "实时蜂巢", en = "Live hive" }
-queued = { zh = "排队中", en = "Queued" }
-interrupted = { zh = "待恢复", en = "Interrupted" }
-recover = { zh = "恢复蜂群", en = "Resume swarm" }
-manage = { zh = "批量换模", en = "Batch model" }
-recover_title = { zh = "换模与恢复", en = "Models and recovery" }
-toggle = { zh = "勾选", en = "Select" }
-same_model = { zh = "同模型", en = "Same model" }
-all_bees = { zh = "全部成员", en = "All members" }
-failed_only = { zh = "仅中断", en = "Interrupted" }
-keep_models = { zh = "沿用各自模型", en = "Keep each model" }
-stage = { zh = "仅设置下轮", en = "Set next only" }
-selected = { zh = "已选", en = "Selected" }
-confirm_resume = { zh = "确认续跑", en = "Confirm resume" }
-recover_hint = { zh = "仅设置模型不发请求。续跑只恢复已选的中断任务，保留原会话和工具结果。", en = "Setting a model alone makes no requests. Resume only selected interruptions, keeping sessions and tool results." }
-recover_cost = { zh = "续跑或压缩可能计费，所选供应商会收到历史上下文。", en = "Resuming or compacting may incur charges. The selected provider receives existing context." }
+usage_hint = { zh = "含开群后协调者与全部成员（已计入会话总量）；缺价显示 —。", en = "Includes coordinator and all members (counted in session totals); — means unpriced." }
+live = { zh = "Live hive", en = "Live hive" }
+queued = { zh = "Queued", en = "Queued" }
+interrupted = { zh = "Interrupted", en = "Interrupted" }
+recover = { zh = "Resume swarm", en = "Resume swarm" }
+manage = { zh = "Batch model", en = "Batch model" }
+recover_title = { zh = "Models & Recovery", en = "Models & Recovery" }
+toggle = { zh = "Select", en = "Select" }
+same_model = { zh = "Same model", en = "Same model" }
+all_bees = { zh = "All", en = "All" }
+failed_only = { zh = "Interrupted", en = "Interrupted" }
+keep_models = { zh = "保持各自模型", en = "Keep current models" }
+stage = { zh = "Set next", en = "Set next" }
+selected = { zh = "Selected", en = "Selected" }
+confirm_resume = { zh = "Confirm resume", en = "Confirm resume" }
+recover_hint = { zh = "恢复所选中断任务并保留已有进度；仅设模型将在下轮生效。", en = "Resumes selected interrupted tasks with existing progress; staged models apply next round." }
+recover_cost = { zh = "续跑与压缩按所选模型计费。", en = "Resuming and compacting are billed by the selected model." }
 lead_warning = { zh = "同时更改主会话模型", en = "Also changes the main session model" }
-guide = { zh = "输入 /swarm 任务描述，先规划分工。共享当前工作区；写入范围不是文件锁。", en = "Use /swarm <task> to plan work. Members share this workspace. Scopes are not locks." }
-idle = { zh = "请回到空闲的协调会话启动蜂群", en = "Start from an idle coordinator session" }
-inherit = { zh = "继承上一级偏好", en = "Inherit preference" }
-ended = { zh = "已退出蜂群，历史保留为只读", en = "Swarm ended. Its history is read-only." }
-open_board = { zh = "输入 /swarm 查看分工与进度", en = "Use /swarm to open the board" }
-planning = { zh = "规划中", en = "Planning" }
-pending = { zh = "等待名单确认", en = "Awaiting approval" }
-running = { zh = "协作中", en = "Running" }
-complete = { zh = "已验收 · 休眠", en = "Accepted · resting" }
-off = { zh = "已退出", en = "Off" }
-paused = { zh = "已挂起", en = "Paused" }
-automatic = { zh = "已自动批准", en = "Automatically approved" }
-working = { zh = "工作中", en = "Working" }
-waiting = { zh = "等帖", en = "Waiting" }
-stopped = { zh = "已停止", en = "Stopped" }
-killed = { zh = "已移除", en = "Removed" }
-goal = { zh = "目标", en = "Goal" }
-evidence = { zh = "进展、风险与验收证据", en = "Progress, risks and evidence" }
-review = { zh = "审查", en = "Review" }
-acceptance = { zh = "验收", en = "Acceptance" }
-dependencies = { zh = "依赖与接口", en = "Dependencies" }
-writes = { zh = "写入范围（非锁）", en = "Write scope (not a lock)" }
-overlap = { zh = "写入范围重叠", en = "Overlapping scope" }
-recruiter = { zh = "招募者", en = "Recruited by" }
-channels = { zh = "频道", en = "Channels" }
-next = { zh = "下轮", en = "Next round" }
-approve = { zh = "批准开工", en = "Approve" }
-revise = { zh = "退回", en = "Revise" }
-cancel = { zh = "取消", en = "Cancel" }
-kill = { zh = "移除", en = "Remove" }
-model = { zh = "单人换模", en = "Model" }
-batch = { zh = "按类型设置", en = "Set by kind" }
-enter = { zh = "进入会话", en = "Open session" }
-expand = { zh = "展开/收起", en = "Expand/fold" }
-removed = { zh = "已移除", en = "Removed" }
-mentions = { zh = "只等点名", en = "Mentions only" }
-visible = { zh = "可见新帖", en = "Any visible post" }
-steps = { zh = "步", en = "steps" }
-posts = { zh = "帖", en = "posts" }
-unread = { zh = "未读", en = "unread" }
-user = { zh = "等待用户", en = "Waiting for user" }
-coordinator = { zh = "协调者", en = "Coordinator" }
-member = { zh = "单人指定", en = "Individual" }
-group = { zh = "本群类型", en = "Group" }
-settings = { zh = "设置偏好", en = "Settings" }
-proposal = { zh = "跨供应商建议", en = "Proposed provider switch" }
-yes = { zh = "同意", en = "Accept" }
-no = { zh = "拒绝", en = "Reject" }
-stale = { zh = "已过时", en = "Out of date" }
-source = { zh = "来源", en = "Source" }
-latest = { zh = "最新", en = "Live" }
-prev = { zh = "更早", en = "Older" }
-filter = { zh = "筛选", en = "Filter" }
+guide = { zh = "输入 /swarm <任务> 规划分工（成员共享当前工作区）。", en = "Run /swarm <task> to plan assignments in this shared workspace." }
+idle = { zh = "请在空闲的协调会话中启动蜂群", en = "Start from an idle coordinator session" }
+inherit = { zh = "继承上级偏好", en = "Inherit preference" }
+ended = { zh = "已退出蜂群，历史保留为只读", en = "Swarm ended; history is read-only" }
+open_board = { zh = "输入 /swarm 查看分工与进度", en = "Run /swarm to open the board" }
+planning = { zh = "Planning", en = "Planning" }
+pending = { zh = "Pending", en = "Pending" }
+running = { zh = "Running", en = "Running" }
+complete = { zh = "Complete", en = "Complete" }
+off = { zh = "Off", en = "Off" }
+paused = { zh = "Paused", en = "Paused" }
+automatic = { zh = "Auto", en = "Auto" }
+working = { zh = "Working", en = "Working" }
+waiting = { zh = "Waiting", en = "Waiting" }
+stopped = { zh = "Stopped", en = "Stopped" }
+killed = { zh = "Removed", en = "Removed" }
+goal = { zh = "Goal", en = "Goal" }
+evidence = { zh = "Progress & Evidence", en = "Progress & Evidence" }
+review = { zh = "Review", en = "Review" }
+acceptance = { zh = "Acceptance", en = "Acceptance" }
+dependencies = { zh = "Dependencies", en = "Dependencies" }
+writes = { zh = "Write scope", en = "Write scope" }
+overlap = { zh = "写入范围重叠", en = "Overlapping write scope" }
+recruiter = { zh = "Recruited by", en = "Recruited by" }
+channels = { zh = "Channels", en = "Channels" }
+next = { zh = "Next", en = "Next" }
+approve = { zh = "Approve", en = "Approve" }
+revise = { zh = "Revise", en = "Revise" }
+cancel = { zh = "Cancel", en = "Cancel" }
+kill = { zh = "Remove", en = "Remove" }
+model = { zh = "Model", en = "Model" }
+batch = { zh = "Set by kind", en = "Set by kind" }
+enter = { zh = "Open", en = "Open" }
+expand = { zh = "Expand/Fold", en = "Expand/Fold" }
+removed = { zh = "Removed", en = "Removed" }
+mentions = { zh = "Mentions only", en = "Mentions only" }
+visible = { zh = "All posts", en = "All posts" }
+steps = { zh = "steps", en = "steps" }
+posts = { zh = "posts", en = "posts" }
+unread = { zh = "unread", en = "unread" }
+user = { zh = "Needs input", en = "Needs input" }
+coordinator = { zh = "Coordinator", en = "Coordinator" }
+member = { zh = "Individual", en = "Individual" }
+group = { zh = "Group", en = "Group" }
+settings = { zh = "Settings", en = "Settings" }
+proposal = { zh = "建议切换模型", en = "Proposed model switch" }
+yes = { zh = "Accept", en = "Accept" }
+no = { zh = "Reject", en = "Reject" }
+stale = { zh = "Stale", en = "Stale" }
+source = { zh = "Source", en = "Source" }
+latest = { zh = "Live", en = "Live" }
+prev = { zh = "Older", en = "Older" }
+filter = { zh = "Filter", en = "Filter" }
 filter_hint = { zh = "#频道 from:作者 @收件人 正文", en = "#channel from:author @recipient text" }
-jump = { zh = "跳转", en = "Go to" }
-screenshots = { zh = "截图时间线", en = "Screenshots" }
-preview = { zh = "查看截图", en = "Preview" }
-no_graphics = { zh = "当前终端无图形协议，请到成员会话核查截图。", en = "Graphics unavailable. See the member session for the screenshot." }
-feedback = { zh = "反馈", en = "Feedback" }
-preference = { zh = "保存默认偏好", en = "Save default" }
-narrate = { zh = "启用讲解", en = "Enable narrator" }
-silence = { zh = "停用讲解", en = "Disable narrator" }
-play = { zh = "播放/暂停", en = "Play/pause" }
-speed = { zh = "倍速", en = "Speed" }
-relations = { zh = "点名关系", en = "Mentions" }
-realtime = { zh = "实时", en = "Real time" }
-uniform = { zh = "匀速", en = "Uniform" }
-broadcast = { zh = "展开广播", en = "Expand broadcasts" }
-idle_filter = { zh = "隐藏不活跃", en = "Hide idle" }
-step = { zh = "逐步", en = "Step" }
-copy = { zh = "复制", en = "Copy" }
-close = { zh = "关闭", en = "Close" }
-confirm = { zh = "确认", en = "Confirm" }
+jump = { zh = "Go to", en = "Go to" }
+screenshots = { zh = "Screenshots", en = "Screenshots" }
+preview = { zh = "Preview", en = "Preview" }
+no_graphics = { zh = "当前终端不支持图形预览，请到成员会话查看截图。", en = "Terminal graphics unavailable; view screenshots in the member session." }
+feedback = { zh = "Feedback", en = "Feedback" }
+preference = { zh = "Save default", en = "Save default" }
+narrate = { zh = "Narrator on", en = "Narrator on" }
+silence = { zh = "Narrator off", en = "Narrator off" }
+play = { zh = "Play/Pause", en = "Play/Pause" }
+speed = { zh = "Speed", en = "Speed" }
+relations = { zh = "Mentions", en = "Mentions" }
+realtime = { zh = "Real time", en = "Real time" }
+uniform = { zh = "Uniform", en = "Uniform" }
+broadcast = { zh = "Broadcasts", en = "Broadcasts" }
+idle_filter = { zh = "Hide idle", en = "Hide idle" }
+step = { zh = "Step", en = "Step" }
+copy = { zh = "Copy", en = "Copy" }
+close = { zh = "Close", en = "Close" }
+confirm = { zh = "Confirm", en = "Confirm" }
 confirm_cancel = { zh = "取消本版分工并退出？", en = "Cancel this draft and exit?" }
 confirm_kill = { zh = "移除选中成员？工作区改动会保留。", en = "Remove the selected member? Workspace edits remain." }
-readonly = { zh = "只读", en = "Read-only" }
+readonly = { zh = "Read-only", en = "Read-only" }
 none = { zh = "暂无记录", en = "No entries yet" }
 pending_owner = { zh = "等待协调者", en = "Waiting for coordinator" }
-shared = { zh = "所有人共享当前工作区；先核对写入范围、依赖和验收条件。", en = "Everyone shares this workspace. Check write scopes, dependencies and acceptance criteria." }
-progress = { zh = "任务成员", en = "Workers" }
-filters_clear = { zh = "清除筛选", en = "Clear filters" }
-through = { zh = "已处理", en = "Processed" }
-wait_cursor = { zh = "等待位置", en = "Wait cursor" }
-receipt = { zh = "反馈回执", en = "Receipt" }
-send = { zh = "提交", en = "Submit" }
-time = { zh = "时间", en = "Time" }
-refresh = { zh = "刷新", en = "Refresh" }
-savegif = { zh = "导出 GIF", en = "Export GIF" }
+shared = { zh = "成员共享当前工作区，请核对分工与验收条件。", en = "Members share this workspace; review assignments and acceptance criteria." }
+progress = { zh = "Workers", en = "Workers" }
+filters_clear = { zh = "Clear filters", en = "Clear filters" }
+through = { zh = "Processed", en = "Processed" }
+wait_cursor = { zh = "Wait cursor", en = "Wait cursor" }
+receipt = { zh = "Receipt", en = "Receipt" }
+send = { zh = "Submit", en = "Submit" }
+time = { zh = "Time", en = "Time" }
+refresh = { zh = "Refresh", en = "Refresh" }
+savegif = { zh = "Export GIF", en = "Export GIF" }
 empty = { zh = "等待首条消息", en = "Waiting for the first message" }
-narrator = { zh = "讲解员", en = "Narrator" }
-name = { zh = "名称", en = "Name" }
-kind = { zh = "类型", en = "Kind" }
-model_title = { zh = "模型和思考等级", en = "Model and effort" }
-open = { zh = "打开看板", en = "Open board" }
-status = { zh = "状态", en = "Status" }
-brief = { zh = "简报", en = "Brief" }
-teams = { zh = "任务分组", en = "Groups" }
-max_members = { zh = "成员上限", en = "Member limit" }
-paused_resume = { zh = "恢复", en = "Resume" }
-todo = { zh = "待决项", en = "Pending decisions" }
-activity = { zh = "活动", en = "Activity" }
+narrator = { zh = "Narrator", en = "Narrator" }
+name = { zh = "Name", en = "Name" }
+kind = { zh = "Kind", en = "Kind" }
+model_title = { zh = "Model & Effort", en = "Model & Effort" }
+open = { zh = "Open board", en = "Open board" }
+status = { zh = "Status", en = "Status" }
+brief = { zh = "Brief", en = "Brief" }
+teams = { zh = "Groups", en = "Groups" }
+max_members = { zh = "Member limit", en = "Member limit" }
+paused_resume = { zh = "Resume", en = "Resume" }
+todo = { zh = "Pending decisions", en = "Pending decisions" }
+activity = { zh = "Activity", en = "Activity" }
 screenshot_error = { zh = "无法读取截图", en = "Unable to load screenshot" }
-member_actions = { zh = "成员操作", en = "Member actions" }
-snapshot = { zh = "名册与计划", en = "Roster and plan" }
-expand_full = { zh = "完整简报", en = "Full brief" }
+member_actions = { zh = "Member actions", en = "Member actions" }
+snapshot = { zh = "Roster & Plan", en = "Roster & Plan" }
+expand_full = { zh = "Full brief", en = "Full brief" }
 settings_title = { zh = "Swarm", en = "Swarm" }
 
 [tui.keys]
@@ -165,29 +165,29 @@ queue_edit = { zh = "Edit Queued Message", en = "Edit Queued Message" }
 
 [tui.settings]
 thinking_detail = { zh = "Thinking Detail", en = "Thinking Detail" }
-thinking_detail_desc = { zh = "`thinking_detail`：hidden 仅显示耗时；brief 预览末尾数行；full 展开完整思考过程。", en = "`thinking_detail`: hidden shows duration only; brief previews trailing lines; full expands all thinking." }
+thinking_detail_desc = { zh = "hidden 仅显示耗时；brief 预览末尾数行；full 展开完整思考。", en = "hidden shows duration only; brief previews trailing lines; full expands all thinking." }
 tool_detail = { zh = "Tool Detail", en = "Tool Detail" }
-tool_detail_desc = { zh = "`tool_detail`：hidden 仅显示标题；brief 展示简要预览；点击单条卡片可展开完整输出。", en = "`tool_detail`: hidden shows title only; brief shows a compact preview; click a card to expand full output." }
+tool_detail_desc = { zh = "hidden 仅显示标题；brief 展示预览；点击卡片可展开完整输出。", en = "hidden shows title only; brief shows a preview; click a card to expand full output." }
 notify_complete = { zh = "Notify on Complete", en = "Notify on Complete" }
-notify_complete_desc = { zh = "`notify_complete`：终端不在前台时，任务完成后发送桌面通知。", en = "`notify_complete`: Send a desktop notification when a task finishes while the terminal is unfocused." }
+notify_complete_desc = { zh = "终端不在前台时，任务完成后发送桌面通知。", en = "Send a desktop notification when a task finishes while unfocused." }
 notify_waiting = { zh = "Notify on Waiting", en = "Notify on Waiting" }
-notify_waiting_desc = { zh = "`notify_waiting`：终端不在前台时，需要授权或回答提问时发送桌面通知。", en = "`notify_waiting`: Send a desktop notification when authorization or an answer is needed while unfocused." }
+notify_waiting_desc = { zh = "终端不在前台时，等待授权或提问时发送桌面通知。", en = "Send a desktop notification when authorization or input is needed while unfocused." }
 active_submit = { zh = "Active Submit", en = "Active Submit" }
-active_submit_desc = { zh = "`active_submit`：任务运行中按 Enter 的行为：steer 追加引导消息，或 interrupt 中断当前任务并重新提交。", en = "`active_submit`: Behavior of Enter while running: steer appends a steering message, or interrupt stops and resubmits." }
+active_submit_desc = { zh = "运行中按 Enter 的行为：steer 补充引导，interrupt 中断并重发。", en = "Enter behavior while running: steer appends guidance, or interrupt stops and resubmits." }
 queue_on_enter = { zh = "Queue on Enter", en = "Queue on Enter" }
-queue_on_enter_desc = { zh = "`queue_on_enter`：开启后任务运行中按 Enter 将消息排入队列，按 queue 键位（默认 Ctrl+Enter）则按 active_submit 补充或中断。", en = "`queue_on_enter`: When on, Enter queues the message while running and the queue key (Ctrl+Enter by default) steers or interrupts per active_submit." }
+queue_on_enter_desc = { zh = "运行中按 Enter 排队消息，按 Ctrl+Enter 执行补充或中断。", en = "While running, Enter queues the message and Ctrl+Enter steers or interrupts." }
 history_scope = { zh = "History Scope", en = "History Scope" }
-history_scope_desc = { zh = "`history_scope`：↑/↓ 召回的输入历史范围：global 全局共享，或 project 仅限当前项目。", en = "`history_scope`: Scope of ↑/↓ input history recall: global across projects, or current project only." }
+history_scope_desc = { zh = "↑/↓ 召回输入历史的范围：global 全局共享，project 仅限当前项目。", en = "Scope of ↑/↓ input history: global across projects, or current project only." }
 statusline = { zh = "Statusline", en = "Statusline" }
-statusline_desc = { zh = "`statusline`：自定义状态栏模板，支持占位符：{model} {status} {workdir} {branch} {context} {context_percent} {todo} {tokens_in} {tokens_out} {tok_s} {prompt_elapsed} {cost}。", en = "`statusline`: Custom statusline template. Placeholders: {model} {status} {workdir} {branch} {context} {context_percent} {todo} {tokens_in} {tokens_out} {tok_s} {prompt_elapsed} {cost}." }
+statusline_desc = { zh = "自定义状态栏模板，支持 {status}、{workdir}、{branch}、{cost} 等占位符（完整见 docs/tui.md）。", en = "Custom statusline template with placeholders like {status}, {workdir}, {branch}, {cost} (see docs/tui.md)." }
 keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）；留空表示禁用该动作。", en = "Supports multiple shortcuts (e.g. ctrl+g, alt+enter); leave empty to disable." }
 opt_hidden = { zh = "hidden", en = "hidden" }
 opt_brief = { zh = "brief", en = "brief" }
-role_inherit = { zh = "沿用父 session 当前 model", en = "Inherit the parent session's model" }
-role_none = { zh = "禁用 Explorer subagent", en = "Disable the Explorer subagent" }
-role_browser_none = { zh = "禁用 Browser subagent", en = "Disable the Browser subagent" }
-role_title_inherit = { zh = "沿用当前 session 主 model（默认关闭思考）", en = "Inherit the session's main model (thinking off by default)" }
-role_title_local = { zh = "无 model 参与（本地规则生成）", en = "Local rules (no model call)" }
+role_inherit = { zh = "继承父会话当前模型", en = "Inherit the parent session's model" }
+role_none = { zh = "禁用 Explorer 子代理", en = "Disable the Explorer subagent" }
+role_browser_none = { zh = "禁用 Browser 子代理", en = "Disable the Browser subagent" }
+role_title_inherit = { zh = "继承当前会话主模型（默认关闭思考）", en = "Inherit the session's main model (thinking off by default)" }
+role_title_local = { zh = "本地规则生成（不调用模型）", en = "Local rules (no model call)" }
 opt_full = { zh = "full", en = "full" }
 opt_steering = { zh = "steer", en = "steer" }
 opt_interrupt = { zh = "interrupt", en = "interrupt" }
@@ -195,33 +195,33 @@ opt_global = { zh = "global", en = "global" }
 opt_project = { zh = "project", en = "project" }
 loading = { zh = "正在加载设置…", en = "Loading settings…" }
 no_match = { zh = "没有匹配的设置项；按 / 修改搜索词，或按 Esc 清空过滤。", en = "No matching settings; press / to edit search or Esc to clear filter." }
-empty_models = { zh = "暂无可用 model，请先到 Providers 页添加，或按 Ctrl+D 添加默认规则。", en = "No models yet; add one under Providers, or press Ctrl+D to add default rules." }
+empty_models = { zh = "暂无可用模型，请先到 Providers 页添加，或按 Ctrl+D 添加默认规则。", en = "No models yet; add one under Providers, or press Ctrl+D to add default rules." }
 empty_providers = { zh = "尚未配置任何 provider。", en = "No providers configured yet." }
-empty_mcp = { zh = "尚未配置任何 MCP server，按 A 添加。", en = "No MCP servers yet; press A to add one." }
-empty_plugins = { zh = "当前没有可配置的 plugin 项。", en = "No configurable plugin settings." }
+empty_mcp = { zh = "尚未配置任何 MCP 服务，按 A 添加。", en = "No MCP servers yet; press A to add one." }
+empty_plugins = { zh = "当前没有可配置的插件项。", en = "No configurable plugin settings." }
 empty_page = { zh = "当前页面暂无可配置项。", en = "Nothing configurable on this tab yet." }
 model_id_prefix = { zh = "Model ID: ", en = "Model ID: " }
-model_id_hint = { zh = "输入 model ID（可包含 /）", en = "Enter a model ID (may contain /)" }
+model_id_hint = { zh = "输入模型 ID（可包含 /）", en = "Enter a model ID (may contain /)" }
 item_count = { zh = "%{count} items", en = "%{count} items" }
 toggle_on = { zh = "● On", en = "● On" }
 toggle_off = { zh = "○ Off", en = "○ Off" }
 keep_empty = { zh = "留空则保存为空值", en = "Leave empty to save an empty value" }
 empty_default = { zh = "留空则恢复默认值", en = "Leave empty to restore default" }
 act_more = { zh = "展开或收起超时、重试、代理、headers 与默认请求参数。", en = "Expand or collapse timeout, retry, proxy, headers, and default request params." }
-act_test = { zh = "测试当前 provider 的网络连通性与鉴权，不修改配置。", en = "Test connectivity and authentication for this provider without modifying config." }
+act_test = { zh = "测试当前 provider 的连通性与鉴权。", en = "Test connectivity and authentication for this provider." }
 act_fetch = { zh = "打开模型选择弹窗，从 provider 目录批量勾选添加。", en = "Open the model picker to batch-add models from the provider catalog." }
-act_manual = { zh = "手动输入 model ID 并添加到当前 provider（已知系列自动补全能力）。", en = "Manually enter a model ID to add to this provider (known families auto-filled)." }
-act_filter_models = { zh = "按关键词过滤已配置的 model 列表；留空清除过滤。", en = "Filter configured models by keyword; leave empty to clear." }
+act_manual = { zh = "手动添加模型 ID 到当前 provider（已知系列自动补全能力）。", en = "Manually enter a model ID to add to this provider (known families auto-filled)." }
+act_filter_models = { zh = "按关键词过滤已配置的模型列表；留空清除。", en = "Filter configured models by keyword; leave empty to clear." }
 act_add_param = { zh = "搜索并按需添加当前 API 协议支持的请求参数。", en = "Search and add an API request parameter on demand." }
-act_batch_reasoning = { zh = "为已勾选的 model 批量开启 reasoning 能力。", en = "Enable reasoning on all checked models." }
-act_batch_vision = { zh = "为已勾选的 model 批量开启图片输入（vision）能力。", en = "Enable image input on all checked models." }
-act_batch_toggle = { zh = "批量切换已勾选 model 的启用/停用状态。", en = "Toggle enabled state on all checked models." }
-act_batch_delete = { zh = "批量删除当前作用域下已勾选的 model。", en = "Delete all checked explicit models in this scope." }
-act_batch_clear = { zh = "清空已勾选的 model。", en = "Clear checked model selection." }
-act_clone = { zh = "复制当前 provider 或 model 配置到新 ID。", en = "Clone this provider or model configuration to a new ID." }
-act_rename_model = { zh = "修改当前 model ID（上游请求的 model 标识）；将保留全部能力、兼容项与参数，并同步本作用域内的角色与 Fusion 引用。", en = "Rename this model ID (sent upstream as model); keeps all capabilities, compat, and params, and updates role/Fusion references in this scope." }
+act_batch_reasoning = { zh = "为已勾选模型批量开启思考能力。", en = "Enable reasoning on all checked models." }
+act_batch_vision = { zh = "为已勾选模型批量开启图片输入能力。", en = "Enable image input on all checked models." }
+act_batch_toggle = { zh = "批量切换已勾选模型的启用状态。", en = "Toggle enabled state on all checked models." }
+act_batch_delete = { zh = "批量删除当前作用域下已勾选的模型。", en = "Delete all checked explicit models in this scope." }
+act_batch_clear = { zh = "清空已勾选的模型。", en = "Clear checked model selection." }
+act_clone = { zh = "复制当前 provider 或模型配置到新 ID。", en = "Clone this provider or model configuration to a new ID." }
+act_rename_model = { zh = "重命名模型 ID，保留全部配置并同步更新当前作用域引用。", en = "Rename this model ID while keeping settings and updating references in this scope." }
 act_new = { zh = "新建一个 provider 配置。", en = "Create a new provider configuration." }
-act_remove = { zh = "移除当前 provider 及其下全部 model 配置。", en = "Remove this provider and all its configured models." }
+act_remove = { zh = "移除当前 provider 及其全部模型配置。", en = "Remove this provider and all its configured models." }
 src_ui = { zh = "UI", en = "UI" }
 src_custom = { zh = "● Custom", en = "● Custom" }
 src_default = { zh = "○ Default", en = "○ Default" }
@@ -233,22 +233,22 @@ unknown_action = { zh = "未知键位动作：%{action}", en = "Unknown key acti
 duplicate_key = { zh = "按键 %{key} 已被其他动作占用，请先清除原绑定。", en = "Key %{key} is already bound; clear it from the other action first." }
 unknown_modifier = { zh = "未知修饰键：%{part}", en = "Unknown modifier: %{part}" }
 unreadable_key = { zh = "无法识别按键 %{text}（示例：ctrl+g、alt+enter、f2）。", en = "Unrecognized key %{text} (e.g. ctrl+g, alt+enter, f2)." }
-settings_modified = { zh = "设置文件已被其他窗口修改；请重新打开 Settings 再保存，当前改动不会丢失。", en = "Settings file was modified by another window; reopen Settings and save again — your changes are kept." }
+settings_modified = { zh = "设置文件已被其他窗口修改；请重新打开 Settings 再保存，当前改动已保留。", en = "Settings file was modified by another window; reopen Settings and save again — your changes are kept." }
 provider_id_invalid = { zh = "provider ID 仅支持字母、数字、- 和 _。", en = "Provider IDs may only contain letters, digits, -, and _." }
 provider_exists = { zh = "provider %{id} 已存在。", en = "Provider %{id} already exists." }
 url_required = { zh = "请填写 Base URL。", en = "Please enter the Base URL." }
 url_scheme = { zh = "Base URL 必须以 http:// 或 https:// 开头。", en = "Base URL must start with http:// or https://." }
-check_models = { zh = "请先勾选要添加的 model。", en = "Select at least one model to add first." }
+check_models = { zh = "请先勾选要添加的模型。", en = "Select at least one model to add first." }
 need_provider = { zh = "请先添加 provider 并填写连接参数。", en = "Add a provider and fill in its connection settings first." }
 bad_models_reply = { zh = "拉取模型列表失败：上游返回了非预期的响应格式。", en = "Failed to fetch models: upstream returned an unexpected response." }
 saving_wait = { zh = "正在保存配置，请稍候。", en = "Saving configuration, please wait." }
-no_models = { zh = "尚未配置任何 model，请先在 Providers 页添加。", en = "No configured models yet; add one under Providers first." }
-model_id_empty = { zh = "model ID 不能为空。", en = "Model ID cannot be empty." }
-mcp_exists = { zh = "同名 MCP server 已存在。", en = "An MCP server with this name already exists." }
+no_models = { zh = "尚未配置任何模型，请先在 Providers 页添加。", en = "No configured models yet; add one under Providers first." }
+model_id_empty = { zh = "模型 ID 不能为空。", en = "Model ID cannot be empty." }
+mcp_exists = { zh = "同名 MCP 服务已存在。", en = "An MCP server with this name already exists." }
 connect_backend = { zh = "连接后台服务失败", en = "Failed to connect to the backend" }
-pattern_empty = { zh = "model 匹配模式不能为空。", en = "Model pattern cannot be empty." }
-mcp_name = { zh = "MCP server 名称仅支持字母、数字、- 和 _，且不能包含 __。", en = "MCP server names may only contain letters, digits, -, and _, and cannot contain __." }
-model_exists = { zh = "model %{id} 已存在。", en = "Model %{id} already exists." }
+pattern_empty = { zh = "模型匹配模式不能为空。", en = "Model pattern cannot be empty." }
+mcp_name = { zh = "MCP 服务名仅支持字母、数字、- 和 _，且不含 __。", en = "MCP server names may only contain letters, digits, -, and _, without __." }
+model_exists = { zh = "模型 %{id} 已存在。", en = "Model %{id} already exists." }
 fmt = { zh = "错误：%{err}", en = "Error: %{err}" }
 no_clipboard_tool = { zh = "未找到 powershell.exe / wl-copy / xclip / pbcopy，无法访问系统剪贴板。", en = "No powershell.exe / wl-copy / xclip / pbcopy found; system clipboard is unavailable." }
 clipboard_write_win = { zh = "写入 Windows 剪贴板失败", en = "Failed to write to the Windows clipboard" }
@@ -289,15 +289,15 @@ limits = { zh = "Limits", en = "Limits" }
 [tui.mcp]
 local = { zh = "stdio: %{command}", en = "stdio: %{command}" }
 remote = { zh = "http: %{url}", en = "http: %{url}" }
-empty_hint = { zh = "当前 workspace 未配置任何 MCP server。", en = "No MCP servers configured for this workspace." }
+empty_hint = { zh = "当前工作区未配置任何 MCP 服务。", en = "No MCP servers configured for this workspace." }
 config_error_fmt = { zh = "MCP 配置解析失败：%{err}", en = "Failed to load MCP config: %{err}" }
-header_fmt = { zh = "MCP servers（共 %{total} 个：%{connected} connected，%{connecting} connecting，%{failed} failed）", en = "MCP servers (%{total} total: %{connected} connected, %{connecting} connecting, %{failed} failed)" }
-reconnected_header_fmt = { zh = "已触发 MCP 重连（共 %{total} 个：%{connected} connected，%{connecting} connecting，%{failed} failed）", en = "Triggered MCP reconnect (%{total} total: %{connected} connected, %{connecting} connecting, %{failed} failed)" }
+header_fmt = { zh = "MCP 服务（共 %{total}：%{connected} 已连接，%{connecting} 连接中，%{failed} 失败）", en = "MCP servers (%{total} total: %{connected} connected, %{connecting} connecting, %{failed} failed)" }
+reconnected_header_fmt = { zh = "已触发 MCP 重连（共 %{total}：%{connected} 已连接，%{connecting} 连接中，%{failed} 失败）", en = "Triggered MCP reconnect (%{total} total: %{connected} connected, %{connecting} connecting, %{failed} failed)" }
 phase_connected_fmt = { zh = "已连接（%{tools} 个工具）", en = "connected (%{tools} tools)" }
-phase_connecting_fmt = { zh = "connecting%{elapsed}", en = "connecting%{elapsed}" }
+phase_connecting_fmt = { zh = "连接中%{elapsed}", en = "connecting%{elapsed}" }
 phase_reconnecting_fmt = { zh = "第 %{attempts} 次重连%{elapsed}：%{err}", en = "reconnecting #%{attempts}%{elapsed}: %{err}" }
 phase_failed_fmt = { zh = "失败：%{err}", en = "failed: %{err}" }
-phase_disabled = { zh = "disabled", en = "disabled" }
+phase_disabled = { zh = "已禁用", en = "disabled" }
 reconnect_hint = { zh = "提示：输入 /mcp reconnect [server] 可手动重连并重置重试计数。", en = "Tip: run /mcp reconnect [server] to reconnect and reset the retry budget." }
 list_failed_fmt = { zh = "查询 MCP 状态失败：%{err}", en = "Failed to query MCP status: %{err}" }
 reconnect_failed_fmt = { zh = "重连 MCP 失败：%{err}", en = "Failed to reconnect MCP: %{err}" }
@@ -348,7 +348,7 @@ hint_choose = { zh = "Enter Choose", en = "Enter Choose" }
 bad_key = { zh = "该按键不支持写入配置，请改用其他组合。", en = "This key cannot be written to config; try another shortcut." }
 already_in_list = { zh = "“%{value}”已在列表中。", en = "“%{value}” is already in the list." }
 required_missing = { zh = "缺少必填项：%{keys}", en = "Missing required fields: %{keys}" }
-key_empty = { zh = "键名不能为空，且不能包含换行。", en = "Key must be a single non-empty line." }
+key_empty = { zh = "键名须为非空单行。", en = "Key must be a single non-empty line." }
 key_exists = { zh = "键 %{key} 已存在。", en = "Key %{key} already exists." }
 
 [tui.hist]
@@ -363,7 +363,7 @@ redid_fmt = { zh = "已重做：%{label}", en = "Redone: %{label}" }
 [tui.persist]
 save_failed = { zh = "保存配置失败：%{err}", en = "Failed to save config: %{err}" }
 saved = { zh = "配置已保存并生效。", en = "Saved and applied." }
-models_refresh_failed = { zh = "刷新 model 信息失败：%{err}", en = "Failed to refresh model info: %{err}" }
+models_refresh_failed = { zh = "刷新模型信息失败：%{err}", en = "Failed to refresh model info: %{err}" }
 
 [tui.values]
 unset = { zh = "Unset", en = "Unset" }
@@ -398,25 +398,25 @@ busy = { zh = "%{sep}Working…", en = "%{sep}Working…" }
 filter_fmt = { zh = "%{sep}Filter: %{filter}", en = "%{sep}Filter: %{filter}" }
 
 [tui.common]
-no_session = { zh = "当前没有活动的 session。", en = "No active session." }
+no_session = { zh = "当前没有活动的会话。", en = "No active session." }
 
 [tui.cmd]
 exported = { zh = "会话已导出至 %{path}", en = "Session exported to %{path}" }
 skills_busy = { zh = "正在维护 skills 摘要，请等待完成或按 Esc 取消。", en = "Skills summary maintenance is running; wait for it to finish or press Esc to cancel." }
 flag_disabled_fmt = { zh = "/%{cmd} 依赖的特性 %{flag} 已禁用（见 /features）。", en = "/%{cmd} requires feature %{flag}, which is disabled (see /features)." }
-focused_fmt = { zh = "聚焦 subagent 时无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while a subagent is focused." }
+focused_fmt = { zh = "聚焦子代理时无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while a subagent is focused." }
 busy_fmt = { zh = "任务运行中，暂时无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while a task is running." }
-plugin_failed_fmt = { zh = "plugin 命令执行失败：%{err}", en = "Plugin command failed: %{err}" }
+plugin_failed_fmt = { zh = "插件命令执行失败：%{err}", en = "Plugin command failed: %{err}" }
 unknown_fmt = { zh = "未知命令：%{name}", en = "Unknown command: %{name}" }
-unload_failed_fmt = { zh = "关闭 session 失败：%{err}", en = "Failed to close session: %{err}" }
-new_failed_fmt = { zh = "新建 session 失败：%{err}", en = "Failed to create session: %{err}" }
+unload_failed_fmt = { zh = "关闭会话失败：%{err}", en = "Failed to close session: %{err}" }
+new_failed_fmt = { zh = "新建会话失败：%{err}", en = "Failed to create session: %{err}" }
 plugins_usage = { zh = "用法：/plugins [reload]", en = "Usage: /plugins [reload]" }
 mcp_usage = { zh = "用法：/mcp [reconnect [server]]", en = "Usage: /mcp [reconnect [server]]" }
 usage_fmt = { zh = "用法：/%{name}", en = "Usage: /%{name}" }
-compact_done = { zh = "context 压缩已完成。", en = "Context compaction finished." }
-compact_failed_fmt = { zh = "context 压缩失败：%{err}", en = "Context compaction failed: %{err}" }
+compact_done = { zh = "上下文压缩已完成。", en = "Context compaction finished." }
+compact_failed_fmt = { zh = "上下文压缩失败：%{err}", en = "Context compaction failed: %{err}" }
 jobs_failed_fmt = { zh = "获取后台任务列表失败：%{err}", en = "Failed to fetch job list: %{err}" }
-engine_locked = { zh = "当前 session 引擎已锁定，切换引擎请新建 session。", en = "Session engine is locked; start a new session to switch." }
+engine_locked = { zh = "当前会话引擎已锁定，切换引擎请新建会话。", en = "Session engine is locked; start a new session to switch." }
 engine_failed_fmt = { zh = "切换引擎失败：%{err}", en = "Failed to switch engine: %{err}" }
 plan_failed_fmt = { zh = "切换 plan 模式失败：%{err}", en = "Failed to toggle plan mode: %{err}" }
 goal_edit_usage = { zh = "用法：/goal edit <objective>", en = "Usage: /goal edit <objective>" }
@@ -431,15 +431,15 @@ ask_usage = { zh = "用法：/ask <question>", en = "Usage: /ask <question>" }
 retry_busy = { zh = "任务运行中，暂时无法重试。", en = "Cannot retry while a task is running." }
 autonomy_usage = { zh = "用法：/autonomy [default|dont_ask|unattended]", en = "Usage: /autonomy [default|dont_ask|unattended]" }
 autonomy_failed_fmt = { zh = "切换自主级别失败：%{err}", en = "Failed to switch autonomy: %{err}" }
-perm_current_fmt = { zh = "当前权限：%{current}；可用模式：%{available}；输入 /permission clear 可清空本 session 的 sandbox 授权。", en = "Current permission: %{current}; available modes: %{available}; run /permission clear to revoke this session's sandbox grants." }
+perm_current_fmt = { zh = "当前权限：%{current}（可选：%{available}）；/permission clear 清空沙盒授权。", en = "Current permission: %{current} (available: %{available}); run /permission clear to revoke sandbox grants." }
 perm_usage_fmt = { zh = "用法：/permission <%{modes}|clear>", en = "Usage: /permission <%{modes}|clear>" }
 perm_unsupported_fmt = { zh = "当前平台不支持 %{mode}；可用模式：%{available}。", en = "%{mode} is not supported on this platform; available modes: %{available}." }
-perm_cleared = { zh = "已清空本 session 的 sandbox 授权。", en = "Cleared sandbox grants for this session." }
+perm_cleared = { zh = "已清空当前会话的沙盒授权。", en = "Cleared sandbox grants for this session." }
 perm_failed_fmt = { zh = "切换权限失败：%{err}", en = "Failed to switch permission: %{err}" }
-sessions_failed_fmt = { zh = "加载 session 列表失败：%{err}", en = "Failed to load session list: %{err}" }
+sessions_failed_fmt = { zh = "加载会话列表失败：%{err}", en = "Failed to load session list: %{err}" }
 paused_fmt = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
 nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
-pause_failed_fmt = { zh = "暂停 session 失败：%{err}", en = "Failed to pause session: %{err}" }
+pause_failed_fmt = { zh = "暂停会话失败：%{err}", en = "Failed to pause session: %{err}" }
 
 [tui.hint]
 apply = { zh = "Apply", en = "Apply" }
@@ -543,23 +543,23 @@ back_models = { zh = "Models", en = "Models" }
 
 [tui.modal]
 search_label = { zh = "Search: ", en = "Search: " }
-ctx_over_window_fmt = { zh = "当前 context（%{tokens}）超过 %{selector} 的 Context Window（%{window}）。", en = "Current context (%{tokens}) exceeds %{selector}'s Context Window (%{window})." }
-ctx_over_threshold_fmt = { zh = "当前 context（%{tokens}）超过 %{selector} 的压缩触发阈值（%{threshold}，窗口 %{window}）。", en = "Current context (%{tokens}) exceeds %{selector}'s compaction threshold (%{threshold}, window %{window})." }
-switch_compact_fmt = { zh = "确认后将先切换至 %{selector}，再由其压缩 context（目标不超过 %{target}）。", en = "On confirmation, switches to %{selector} first and compacts context to under %{target}." }
+ctx_over_window_fmt = { zh = "当前上下文（%{tokens}）超过 %{selector} 的窗口上限（%{window}）。", en = "Current context (%{tokens}) exceeds %{selector}'s context window (%{window})." }
+ctx_over_threshold_fmt = { zh = "当前上下文（%{tokens}）超过 %{selector} 压缩阈值（%{threshold}，窗口 %{window}）。", en = "Current context (%{tokens}) exceeds %{selector}'s compaction threshold (%{threshold}, window %{window})." }
+switch_compact_fmt = { zh = "确认后将先切换至 %{selector}，再由其压缩上下文（目标不超过 %{target}）。", en = "On confirmation, switches to %{selector} first and compacts context to under %{target}." }
 switching = { zh = "正在切换并压缩…", en = "Switching and compacting…" }
 switch_and_compact = { zh = "Switch & Compact", en = "Switch & Compact" }
 no_jobs = { zh = "当前没有后台任务。", en = "No background jobs." }
 kill_confirm = { zh = "[按 x 或点击以终止]", en = "[press x or click to kill]" }
-loading_sessions = { zh = "正在加载 session 列表…", en = "Loading sessions…" }
-no_sessions_here = { zh = "当前目录没有 session。", en = "No sessions in this directory." }
-no_match_sessions = { zh = "没有匹配的 session。", en = "No matching sessions." }
-no_match_subagents = { zh = "没有匹配的 subagent。", en = "No matching subagents." }
-tools_intro = { zh = "按当前 session 状态，下一轮请求将向模型开放以下工具定义。", en = "With the current session state, the next request will expose these tool definitions." }
+loading_sessions = { zh = "正在加载会话列表…", en = "Loading sessions…" }
+no_sessions_here = { zh = "当前目录没有会话。", en = "No sessions in this directory." }
+no_match_sessions = { zh = "没有匹配的会话。", en = "No matching sessions." }
+no_match_subagents = { zh = "没有匹配的子代理。", en = "No matching subagents." }
+tools_intro = { zh = "按当前会话状态，下一轮请求将向模型开放以下工具定义。", en = "With the current session state, the next request will expose these tool definitions." }
 tools_read_failed_fmt = { zh = "读取工具列表失败：%{err}", en = "Failed to load tools: %{err}" }
 tools_none = { zh = "当前请求不发送任何工具。", en = "No tools are sent for this request." }
 tools_loading = { zh = "正在读取工具列表…", en = "Loading tools…" }
-no_match_models = { zh = "没有匹配的 model。", en = "No matching models." }
-switching_model = { zh = "正在切换 model…", en = "Switching model…" }
+no_match_models = { zh = "没有匹配的模型。", en = "No matching models." }
+switching_model = { zh = "正在切换模型…", en = "Switching model…" }
 monitor_note = { zh = "10min 窗口 · 1Hz 采样 · 随进程退出清空", en = "10min window · 1Hz sampling · cleared on exit" }
 
 [tui.labels]
@@ -567,74 +567,74 @@ more_lines = { zh = "%{omitted} %{count} more lines", en = "%{omitted} %{count} 
 more_items = { zh = "%{omitted} %{count} more items", en = "%{omitted} %{count} more items" }
 
 [tui.group]
-extra_body = { zh = "%{title}：provider 提供默认值，单个 model 可按需覆盖；未设置时沿用 moc 或上游默认，具体支持范围取决于 model 与账号。", en = "%{title}: provider defaults, overridable per model; unset falls back to moc or upstream defaults depending on the model and account." }
-advanced_model = { zh = "当前 model 的高级覆盖参数。", en = "Advanced overrides for this model." }
+extra_body = { zh = "%{title}：provider 提供默认值，单个模型可覆盖；留空则使用默认设置。", en = "%{title}: provider defaults, overridable per model; leave empty for default." }
+advanced_model = { zh = "当前模型的高级覆盖参数。", en = "Advanced overrides for this model." }
 advanced = { zh = "当前分组的高级配置参数。", en = "Advanced parameters for this group." }
 provider = { zh = "provider “%{title}” 的连接与模型配置。", en = "Connection and model settings for provider “%{title}”." }
-model = { zh = "model “%{title}” 的参数配置。", en = "Settings for model “%{title}”." }
-model_detail = { zh = "model “%{title}”：%{detail}。", en = "Model “%{title}”: %{detail}." }
-roles = { zh = "各 session 角色使用的 model，候选来自已配置的 model 列表。", en = "Models assigned to each session role from configured models." }
-defaults = { zh = "匹配 “%{pattern}” 的 model 默认参数规则。", en = "Default parameter rules for models matching “%{pattern}”." }
-agents = { zh = "subagent 并发上限与默认运行参数。", en = "Subagent concurrency limits and default parameters." }
+model = { zh = "模型 “%{title}” 的参数配置。", en = "Settings for model “%{title}”." }
+model_detail = { zh = "模型 “%{title}”：%{detail}。", en = "Model “%{title}”: %{detail}." }
+roles = { zh = "各会话角色使用的模型，候选来自已配置的模型列表。", en = "Models assigned to each session role from configured models." }
+defaults = { zh = "匹配 “%{pattern}” 的模型默认参数规则。", en = "Default parameter rules for models matching “%{pattern}”." }
+agents = { zh = "子代理并发上限与默认运行参数。", en = "Subagent concurrency limits and default parameters." }
 context_files = { zh = "随请求自动加载的上下文规则文件。", en = "Context rule files loaded automatically with each request." }
 system_prompt = { zh = "System Prompt 覆盖与追加规则。", en = "System prompt overrides and appended rules." }
 git = { zh = "Git 提交协作与归因设置。", en = "Git commit attribution and collaboration settings." }
 skills = { zh = "skills 目录扫描与加载规则。", en = "Skills directory scanning and loading rules." }
 web_fetch = { zh = "网页抓取策略与内容截断限制。", en = "Web fetch policy and truncation limits." }
-workspace = { zh = "workspace 与符号导航参数。", en = "Workspace and symbol navigation parameters." }
+workspace = { zh = "工作区与符号导航参数。", en = "Workspace and symbol navigation parameters." }
 tools_ptc = { zh = "PTC 代码执行沙盒限制。", en = "PTC code-execution sandbox limits." }
-tools_browser = { zh = "内置 browser subagent、Chromium 引擎与隐私策略。", en = "Built-in browser subagent, Chromium engine, and privacy policy." }
+tools_browser = { zh = "内置浏览器子代理、Chromium 引擎与隐私策略。", en = "Built-in browser subagent, Chromium engine, and privacy policy." }
 tools_report = { zh = "模型上报工具问题与改进建议（默认关闭，仅本地压缩留存）。", en = "Model-reported tool feedback and suggestions (off by default, stored locally in compressed form)." }
 tools = { zh = "基础工具开关、路径与输出限制。", en = "Core tool toggles, paths, and output limits." }
-sandbox = { zh = "command 与文件路径安全边界策略。", en = "Safety boundary policy for commands and file paths." }
-shake = { zh = "context 压缩前的本地自动裁剪参数。", en = "Local auto-trim parameters applied before compaction." }
-compaction = { zh = "context 压缩阈值与策略。", en = "Context compaction thresholds and policy." }
-session = { zh = "session 历史与持久化存储设置。", en = "Session history and persistence settings." }
-features = { zh = "session 运行时实验特性开关。", en = "Session runtime experimental feature toggles." }
+sandbox = { zh = "命令与文件路径安全边界策略。", en = "Safety boundary policy for commands and file paths." }
+shake = { zh = "上下文压缩前的本地自动裁剪参数。", en = "Local auto-trim parameters applied before compaction." }
+compaction = { zh = "上下文压缩阈值与策略。", en = "Context compaction thresholds and policy." }
+session = { zh = "会话历史与持久化存储设置。", en = "Session history and persistence settings." }
+features = { zh = "会话运行时实验特性开关。", en = "Session runtime experimental feature toggles." }
 limits = { zh = "工具输出、对话轮数与并发上限。", en = "Limits for tool output, conversation rounds, and concurrency." }
 keybindings = { zh = "终端交互快捷键绑定。", en = "Terminal interaction keybindings." }
 tui = { zh = "终端界面显示与交互偏好。", en = "Terminal UI display and interaction preferences." }
-mcp = { zh = "MCP server 全局连接与发现设置。", en = "Global MCP server connection and discovery settings." }
-mcp_one = { zh = "MCP server “%{title}” 的连接配置。", en = "Connection settings for MCP server “%{title}”." }
-plugins = { zh = "plugin 启用、sandbox 与权限策略。", en = "Plugin enablement, sandbox, and permission policy." }
+mcp = { zh = "MCP 服务全局连接与发现设置。", en = "Global MCP server connection and discovery settings." }
+mcp_one = { zh = "MCP 服务 “%{title}” 的连接配置。", en = "Connection settings for MCP server “%{title}”." }
+plugins = { zh = "插件启用、沙盒与权限策略。", en = "Plugin enablement, sandbox, and permission policy." }
 generic = { zh = "“%{title}” 相关设置。", en = "Settings for “%{title}”." }
 
 [tui.providers]
 add = { zh = "+ Add provider", en = "+ Add provider" }
-add_hint = { zh = "+ Add provider：配置连接参数后拉取或手动添加 model", en = "+ Add provider: configure connection, then fetch or add models manually" }
-pick_desc = { zh = "选择 provider 以配置连接参数与 model 列表。", en = "Select a provider to configure its connection and model list." }
+add_hint = { zh = "+ Add provider：配置连接参数后拉取或手动添加模型", en = "+ Add provider: configure connection, then fetch or add models manually" }
+pick_desc = { zh = "选择 provider 以配置连接参数与模型列表。", en = "Select a provider to configure its connection and model list." }
 new_desc = { zh = "按 N 新建 provider。", en = "Press N to create a provider." }
 title_fmt = { zh = "%{id} · Connection & Models", en = "%{id} · Connection & Models" }
 draft_title = { zh = "Add Provider", en = "Add Provider" }
 field_preset = { zh = "Preset", en = "Preset" }
-field_preset_desc = { zh = "按 ←/→ 或 Space 选择常见服务商预设自动填充连接参数，或保留 Custom 手动填写。", en = "Use ←/→ or Space to pick a provider preset to auto-fill connection details, or keep Custom." }
+field_preset_desc = { zh = "按 ←/→ 或 Space 选择预设自动填充连接参数，或保留 Custom 手动填写。", en = "Use ←/→ or Space to pick a preset to auto-fill connection details, or keep Custom." }
 field_id = { zh = "ID", en = "ID" }
-field_id_desc = { zh = "`id`：provider 配置键名（仅支持字母、数字、- 和 _），用于在 model 路径中标识该 provider（如 openai）。", en = "`id`: Provider key (letters, digits, -, _) used to identify this provider in model paths (e.g. openai)." }
+field_id_desc = { zh = "配置键名（仅字母、数字、- 和 _），用于在模型路径中标识该 provider（如 openai）。", en = "Provider key (letters, digits, -, _) used in model paths (e.g. openai)." }
 field_api = { zh = "API", en = "API" }
-field_api_desc = { zh = "`api`：上游协议格式，按 ←/→ 或 Space 切换，Enter 前进下一项。", en = "`api`: Upstream wire protocol; use ←/→ or Space to switch, Enter to advance." }
+field_api_desc = { zh = "上游协议格式；按 ←/→ 或 Space 切换，Enter 前进下一项。", en = "Upstream wire protocol; use ←/→ or Space to switch, Enter to advance." }
 field_url = { zh = "Base URL", en = "Base URL" }
-field_url_desc = { zh = "`base_url`：上游服务根地址，必须以 http:// 或 https:// 开头，例如 https://api.openai.com/v1。", en = "`base_url`: Base URL of the provider API endpoint (must start with http:// or https://)." }
+field_url_desc = { zh = "上游服务根地址，须以 http:// 或 https:// 开头。", en = "Provider API base URL (must start with http:// or https://)." }
 field_key = { zh = "API Key", en = "API Key" }
-field_key_desc = { zh = "`api_key`：直接填写 API Key，或通过 env:VAR / !command 动态读取（引用明文显示）；按 F6 切换显隐。", en = "`api_key`: Enter a literal key, env:VAR, or !command (references show plainly); press F6 to toggle visibility." }
+field_key_desc = { zh = "填写密钥，或用 env:VAR / !command 动态读取；按 F6 切换显隐。", en = "Enter a key, env:VAR, or !command; press F6 to toggle visibility." }
 field_test = { zh = "Test connection", en = "Test connection" }
 field_test_desc = { zh = "保存前先测试当前 Base URL 与 API Key 的网络连通性与鉴权。", en = "Test connectivity and authentication for the current Base URL and API Key before saving." }
 field_add_fetch = { zh = "Add & Fetch", en = "Add & Fetch" }
-field_add_fetch_desc = { zh = "保存该 provider 并立即从上游拉取可用 model 列表。", en = "Save this provider and immediately fetch its available models." }
+field_add_fetch_desc = { zh = "保存该 provider 并立即从上游拉取可用模型列表。", en = "Save this provider and immediately fetch its available models." }
 field_add_only = { zh = "Add", en = "Add" }
-field_add_only_desc = { zh = "仅保存该 provider 配置，稍后可手动添加或拉取 model。", en = "Save this provider without fetching models yet." }
+field_add_only_desc = { zh = "仅保存该 provider 配置，稍后可手动添加或拉取模型。", en = "Save this provider without fetching models yet." }
 saving = { zh = "正在保存 provider…", en = "Saving provider…" }
 selected_fmt = { zh = "  %{count} selected", en = "  %{count} selected" }
-filter_hint = { zh = "输入 model 名称或 ID 过滤", en = "Type a model name or ID to filter" }
+filter_hint = { zh = "输入模型名称或 ID 过滤", en = "Type a model name or ID to filter" }
 search_prefix = { zh = "Search: ", en = "Search: " }
-fetching = { zh = "正在拉取 model 列表…", en = "Fetching model list…" }
+fetching = { zh = "正在拉取模型列表…", en = "Fetching model list…" }
 fetch_failed = { zh = "拉取失败：%{err}", en = "Fetch failed: %{err}" }
-no_models = { zh = "该 provider 未返回任何 model，可关闭弹窗后手动添加。", en = "The provider returned no models; close and add them manually." }
-no_match = { zh = "没有匹配的 model，按 Backspace 修改过滤词。", en = "No matching models; press Backspace to edit the filter." }
+no_models = { zh = "该 provider 未返回任何模型，可关闭弹窗后手动添加。", en = "The provider returned no models; close and add them manually." }
+no_match = { zh = "没有匹配的模型，按 Backspace 修改过滤词。", en = "No matching models; press Backspace to edit the filter." }
 added = { zh = " (added)", en = " (added)" }
-added_keep_open = { zh = "已添加 %{count} 个 model，可继续搜索添加或按 Esc 返回。", en = "Added %{count} model(s). Keep searching or press Esc to finish." }
+added_keep_open = { zh = "已添加 %{count} 个模型，可继续搜索添加或按 Esc 返回。", en = "Added %{count} model(s). Keep searching or press Esc to finish." }
 fetch_title = { zh = "Fetch Models · %{id}", en = "Fetch Models · %{id}" }
 more_fmt = { zh = "%{mark} Advanced", en = "%{mark} Advanced" }
-fetching_short = { zh = "正在获取 model 列表…", en = "Fetching models…" }
+fetching_short = { zh = "正在获取模型列表…", en = "Fetching models…" }
 refetch = { zh = "Refetch models", en = "Refetch models" }
 fetch = { zh = "Fetch models", en = "Fetch models" }
 test = { zh = "Test connection", en = "Test connection" }
@@ -642,7 +642,7 @@ testing = { zh = "Testing connection…", en = "Testing connection…" }
 manual = { zh = "+ Add model ID", en = "+ Add model ID" }
 filter_models = { zh = "Filter models", en = "Filter models" }
 filter_models_active = { zh = "Filter: %{query}", en = "Filter: %{query}" }
-filter_models_note = { zh = "输入关键词过滤已配置的 model；留空恢复全部显示。", en = "Type a keyword to filter configured models; leave empty to show all." }
+filter_models_note = { zh = "输入关键词过滤已配置的模型；留空恢复全部显示。", en = "Type a keyword to filter configured models; leave empty to show all." }
 add_param = { zh = "+ Add parameter", en = "+ Add parameter" }
 param_filter_hint = { zh = "输入参数名或说明搜索", en = "Type a parameter name or description to filter" }
 no_param_match = { zh = "没有匹配的可用参数。", en = "No matching parameters." }
@@ -652,7 +652,7 @@ batch_toggle_enabled = { zh = "Batch: Toggle enabled (%{count})", en = "Batch: T
 batch_delete = { zh = "Batch: Delete (%{count})", en = "Batch: Delete (%{count})" }
 batch_clear = { zh = "Clear selection", en = "Clear selection" }
 batch_delete_snap = { zh = "Batch delete models", en = "Batch delete models" }
-batch_no_explicit = { zh = "选中的 model 均继承自 Global，当前作用域无法删除。", en = "All selected models are inherited from Global and cannot be deleted in Project scope." }
+batch_no_explicit = { zh = "选中的模型均继承自 Global，当前作用域无法删除。", en = "All selected models are inherited from Global and cannot be deleted in Project scope." }
 clone = { zh = "Clone", en = "Clone" }
 model_id_label = { zh = "Model ID", en = "Model ID" }
 rename_chip = { zh = " ✎ Rename ", en = " ✎ Rename " }
@@ -660,34 +660,34 @@ rename_model_title = { zh = "Rename Model ID", en = "Rename Model ID" }
 rename_field_provider = { zh = "Provider", en = "Provider" }
 rename_field_current = { zh = "Current", en = "Current" }
 rename_field_new = { zh = "New Model ID", en = "New Model ID" }
-rename_placeholder = { zh = "输入新的 model ID（可包含 /）", en = "Enter a new model ID (may contain /)" }
+rename_placeholder = { zh = "输入新的模型 ID（可包含 /）", en = "Enter a new model ID (may contain /)" }
 rename_unchanged = { zh = "编辑上方 ID 后按 Enter 应用，Esc 取消", en = "Edit the ID above and press Enter to apply, or Esc to cancel" }
 rename_refs_preview = { zh = "将同步更新 %{count} 处引用：%{targets}", en = "Will also update %{count} reference(s): %{targets}" }
 rename_keep_hint = { zh = "将保留全部能力、兼容项与请求参数；按 Ctrl+Z 可撤回。", en = "Keeps all capabilities, compat settings, and request params; Ctrl+Z to undo." }
-renamed = { zh = "已将 model ID 重命名为 “%{id}”。", en = "Renamed model ID to “%{id}”." }
+renamed = { zh = "已将模型 ID 重命名为 “%{id}”。", en = "Renamed model ID to “%{id}”." }
 renamed_with_refs = { zh = "已重命名为 “%{id}”，并同步更新 %{count} 处引用。", en = "Renamed to “%{id}” and updated %{count} reference(s)." }
-inherited_model_no_rename = { zh = "该 model 继承自 Global 配置，请按 s 切回 Global 后修改 ID。", en = "This model is inherited from Global; press s to switch to Global before renaming." }
-project_model_no_rename = { zh = "该 model 定义在 Project 配置中，请按 s 切到 Project 后修改 ID。", en = "This model is defined in Project scope; press s to switch to Project before renaming." }
-inherited_override_no_rename = { zh = "该 model 同时存在于 Global 配置，请按 s 切回 Global 修改，或按 c 克隆为新 ID。", en = "This model also exists in Global; press s to rename in Global, or c to clone to a new ID." }
-project_override_no_rename = { zh = "Project 配置中也覆写了该 model ID，请先处理项目覆写或按 c 克隆为新 ID。", en = "Project config also overrides this model ID; clean up the project override first or press c to clone." }
+inherited_model_no_rename = { zh = "该模型继承自 Global 配置，请按 s 切回 Global 后修改 ID。", en = "This model is inherited from Global; press s to switch to Global before renaming." }
+project_model_no_rename = { zh = "该模型定义在 Project 配置中，请按 s 切到 Project 后修改 ID。", en = "This model is defined in Project scope; press s to switch to Project before renaming." }
+inherited_override_no_rename = { zh = "该模型同时存在于 Global 配置，请按 s 切回 Global 修改，或按 c 克隆为新 ID。", en = "This model also exists in Global; press s to rename in Global, or c to clone to a new ID." }
+project_override_no_rename = { zh = "Project 配置中也覆写了该模型 ID，请先处理项目覆写或按 c 克隆为新 ID。", en = "Project config also overrides this model ID; clean up the project override first or press c to clone." }
 clone_provider_title = { zh = "Clone Provider · %{id}", en = "Clone Provider · %{id}" }
 clone_model_title = { zh = "Clone Model · %{id}", en = "Clone Model · %{id}" }
-clone_model_note = { zh = "输入新 model ID，将复制当前 model 的全部参数与兼容项。", en = "Enter a new model ID to clone all capabilities and compat settings." }
+clone_model_note = { zh = "输入新模型 ID，将复制当前模型的全部参数与兼容项。", en = "Enter a new model ID to clone all capabilities and compat settings." }
 disabled_tag = { zh = "Disabled", en = "Disabled" }
 inherited_no_delete = { zh = "该 provider 继承自 Global 配置，请按 s 切回 Global 后删除。", en = "This provider is inherited from Global; press s to switch to Global before deleting." }
 key_none = { zh = "No key", en = "No key" }
 key_set = { zh = "Key set", en = "Key set" }
 remove = { zh = "Remove provider", en = "Remove provider" }
 add_model_title = { zh = "Add Model · %{id}", en = "Add Model · %{id}" }
-model_id_note = { zh = "model ID 将原样保存，可包含 /。", en = "The model ID is stored verbatim and may contain /." }
-remove_confirm = { zh = "确认删除 provider “%{id}” 及其下全部 model 配置？按 Ctrl+Z 可撤回。", en = "Remove provider “%{id}” and all its configured models? Press Ctrl+Z to undo." }
+model_id_note = { zh = "模型 ID 将原样保存，可包含 /。", en = "The model ID is stored verbatim and may contain /." }
+remove_confirm = { zh = "确认删除 provider “%{id}” 及其下全部模型配置？按 Ctrl+Z 可撤回。", en = "Remove provider “%{id}” and all its configured models? Press Ctrl+Z to undo." }
 
 [tui.maint]
 summary = { zh = "%{prefix}%{count} 个临时文件（%{bytes}），保留 %{protected} 项。", en = "%{prefix} %{count} temporary files (%{bytes}), keeping %{protected}." }
 done = { zh = "维护完成：已清理 ", en = "Maintenance done: cleaned" }
 preview = { zh = "预计清理 ", en = "Will clean" }
 delete_fmt = { zh = "Delete %{path}", en = "Delete %{path}" }
-desc = { zh = "仅清理已过期且未被任何 session 引用的临时文件。", en = "Only cleans expired temporary files not referenced by any session." }
+desc = { zh = "仅清理已过期且未被任何会话引用的临时文件。", en = "Only cleans expired temporary files not referenced by any session." }
 
 [tui.param]
 headers = { zh = "headers", en = "headers" }
@@ -737,42 +737,42 @@ svg_too_large = { zh = "SVG 固有尺寸 %{w}x%{h} 超过 %{max}px", en = "SVG i
 empty_svg = { zh = "SVG 内容为空", en = "SVG content is empty" }
 
 [tui.commands]
-debuginfo.desc = { zh = "查看工具调用统计、成功率与 context 压缩次数", en = "Tool call stats, success rates, and compaction count" }
-export.desc = { zh = "将 session 历史脱敏导出为 Markdown", en = "Export redacted session history as Markdown" }
-session.desc = { zh = "查看当前 session 身份、文件路径与分类存储占用", en = "Current session identity, file paths, and storage breakdown" }
-new.desc = { zh = "新建 session", en = "Start a new session" }
-resume.desc = { zh = "恢复历史 session", en = "Resume a past session" }
-pause.desc = { zh = "暂停当前 session 及其子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
-close.desc = { zh = "关闭当前 session 并释放编辑占用", en = "Close the session and release the edit lock" }
+debuginfo.desc = { zh = "查看工具调用统计、成功率与上下文压缩次数", en = "Tool call stats, success rates, and compaction count" }
+export.desc = { zh = "将会话历史脱敏导出为 Markdown", en = "Export redacted session history as Markdown" }
+session.desc = { zh = "查看当前会话身份、文件路径与分类存储占用", en = "Current session identity, file paths, and storage breakdown" }
+new.desc = { zh = "新建会话", en = "Start a new session" }
+resume.desc = { zh = "恢复历史会话", en = "Resume a past session" }
+pause.desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
+close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the session and release the edit lock" }
 quit.desc = { zh = "退出 moc", en = "Quit moc" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
-plan.desc = { zh = "进入或退出 plan 模式；附带 prompt 时直接进入并发送", en = "Enter or exit plan mode; with a prompt, enters and sends it" }
-goal.desc = { zh = "查看或设定 session 目标，启用后自动续跑直至完成或遇阻", en = "Show or set the session goal; auto-continues until reached or blocked" }
+plan.desc = { zh = "进入或退出 plan 模式；附带内容时直接进入并发送", en = "Enter or exit plan mode; with a prompt, enters and sends it" }
+goal.desc = { zh = "查看或设定会话目标，启用后自动续跑", en = "Show or set the session goal; auto-continues while active" }
 swarm.desc = { zh = "规划蜂群任务、打开共享看板或退出蜂群", en = "Plan a swarm task, open the shared board or exit" }
 confirm_plan.desc = { zh = "重新打开当前待审计划", en = "Re-review the pending plan" }
-model.desc = { zh = "切换当前 model 与 effort", en = "Switch model and effort" }
-engine.desc = { zh = "切换 session 引擎（仅空白 session 可切换）", en = "Switch session engine (empty sessions only)" }
-clm.desc = { zh = "切换至 CLM 实验引擎；启用后本 session 固定使用 CLM", en = "Switch to the experimental CLM engine; once enabled the session stays on CLM" }
+model.desc = { zh = "切换当前模型与思考强度", en = "Switch model and effort" }
+engine.desc = { zh = "切换会话引擎（仅空白会话可用）", en = "Switch session engine (empty sessions only)" }
+clm.desc = { zh = "切换至 CLM 实验引擎（启用后锁定）", en = "Switch to the experimental CLM engine (locked once enabled)" }
 autonomy.desc = { zh = "切换自主级别（default / dont_ask / unattended）", en = "Switch autonomy level (default / dont_ask / unattended)" }
 permission.usage = { zh = "[<mode>|clear]", en = "[<mode>|clear]" }
-permission.desc = { zh = "切换权限模式，或清空本 session 的 sandbox 授权", en = "Switch permission mode, or clear this session's sandbox grants" }
+permission.desc = { zh = "切换权限模式，或清空当前会话的沙盒授权", en = "Switch permission mode, or clear this session's sandbox grants" }
 ask.usage = { zh = "<question>", en = "<question>" }
 ask.desc = { zh = "仅本轮以只读问答模式处理", en = "Handle this message as a read-only Q&A" }
-retry.desc = { zh = "基于当前 context 继续执行（不追加用户消息）", en = "Continue with the current context (no new user message)" }
-compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存（不写入 session 历史）", en = "Manually compact the skills catalog or clean the summary cache (does not write session history)" }
+retry.desc = { zh = "基于当前上下文继续执行", en = "Continue with the current context" }
+compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clean the summary cache" }
 compact.usage = { zh = "[instruction]", en = "[instruction]" }
-compact.desc = { zh = "手动压缩当前 context", en = "Manually compact the context" }
+compact.desc = { zh = "手动压缩当前上下文", en = "Manually compact the context" }
 tools.desc = { zh = "查看下一轮请求实际开放的工具列表", en = "Show the tools exposed in the next request" }
-context.desc = { zh = "查看 context token 占用与来源正文", en = "Show context token usage and source content" }
-usage.desc = { zh = "查看当前 session 各 model 的用量与速度统计", en = "Show current session model usage and speed stats" }
-agents.desc = { zh = "打开、聚焦或查看 subagent 侧栏", en = "Open, focus, or inspect the subagent sidebar" }
+context.desc = { zh = "查看上下文 token 占用与来源正文", en = "Show context token usage and source content" }
+usage.desc = { zh = "查看当前会话各模型的用量与速度统计", en = "Show current session model usage and speed stats" }
+agents.desc = { zh = "打开、聚焦或查看子代理侧栏", en = "Open, focus, or inspect the subagent sidebar" }
 jobs.desc = { zh = "查看或终止后台任务", en = "Inspect or kill background jobs" }
-plugins.desc = { zh = "查看已加载 plugin 的来源、工具与命令", en = "Inspect loaded plugins, tools, and commands" }
-mcp.desc = { zh = "查看 MCP server 连接状态或手动重连", en = "Inspect MCP server status or reconnect" }
+plugins.desc = { zh = "查看已加载插件的来源、工具与命令", en = "Inspect loaded plugins, tools, and commands" }
+mcp.desc = { zh = "查看 MCP 服务连接状态或手动重连", en = "Inspect MCP server status or reconnect" }
 btw.usage = { zh = "[question]", en = "[question]" }
 btw.desc = { zh = "旁路问答：附问题则继续追问，不附问题则重开面板", en = "Aside Q&A: with a question, continues the thread; without, reopens the panel" }
-config.desc = { zh = "打开 Settings：配置 model、provider、UI 等", en = "Open Settings: models, providers, UI, etc." }
-features.desc = { zh = "查看特性开关的状态、阶段与大致 context 开销", en = "Show feature flags, stages, and estimated context cost" }
+config.desc = { zh = "打开 Settings：配置模型、provider、UI 等", en = "Open Settings: models, providers, UI, etc." }
+features.desc = { zh = "查看特性开关的状态、阶段与上下文开销", en = "Show feature flags, stages, and estimated context cost" }
 help.desc = { zh = "查看快捷键与命令帮助", en = "Keyboard shortcut reference" }
 doctor.desc = { zh = "诊断终端能力探测结果并给出修复建议", en = "Terminal capability diagnostics and remediation tips" }
 monitor.desc = { zh = "查看近 10 分钟进程内存、CPU、磁盘与网络折线", en = "Process memory, CPU, disk, and network over the last 10 minutes" }
@@ -784,9 +784,9 @@ op_clear = { zh = "正在清空 skills 摘要缓存…", en = "Clearing skills s
 working_fmt = { zh = "Skills 压缩：%{op}", en = "Skills compaction: %{op}" }
 working_prefix = { zh = "Skills 压缩：", en = "Skills compaction: " }
 phase_generate = { zh = "Compacting skills", en = "Compacting skills" }
-phase_commit = { zh = "Committing cache atomically", en = "Committing cache atomically" }
-progress_fmt = { zh = "Skills 压缩：%{stage}\n已生成并校验 %{done} / %{total} · 命中缓存跳过 %{skipped}\n进度按批次更新；全部成功后才发布缓存。", en = "Skills compaction: %{stage}\n%{done} / %{total} generated and verified · %{skipped} cache-skipped\nProgress updates per batch; cache is published only if all succeed." }
-failed_fmt = { zh = "skills 摘要操作未完成：%{err}\n本次操作未发布缓存。", en = "Skills summary operation did not finish: %{err}\nNo cache was published." }
+phase_commit = { zh = "Saving cache", en = "Saving cache" }
+progress_fmt = { zh = "Skills 压缩：%{stage}\n已完成 %{done} / %{total} · 缓存跳过 %{skipped}", en = "Skills compaction: %{stage}\n%{done} / %{total} done · %{skipped} cached" }
+failed_fmt = { zh = "Skills 摘要未完成：%{err}", en = "Skills summary failed: %{err}" }
 
 [tui.compaction]
 running_prefix = { zh = "Compacting", en = "Compacting" }
@@ -818,9 +818,9 @@ sep = { zh = " · ", en = " · " }
 
 [tui.queue]
 skills_busy = { zh = "正在维护 skills 摘要，完成或取消后才能发送消息。", en = "Skills summary maintenance is running; messages can be sent once it finishes or is cancelled." }
-read_only = { zh = "当前 session 只读：另一个 moc 进程正在写入，关闭它后才能操作。", en = "Session is read-only: another moc process holds the edit lock; close it to continue." }
+read_only = { zh = "当前会话只读：另一个 moc 进程正在写入，关闭后即可操作。", en = "Session is read-only: another moc process holds the edit lock; close it to continue." }
 no_images = { zh = "bash 命令不支持附带图片，请先移除图片。", en = "Bash commands do not support images; remove them first." }
-too_late = { zh = "该消息已进入本轮 context，无法撤回。", en = "This message already entered the current turn's context and cannot be withdrawn." }
+too_late = { zh = "该消息已进入本轮上下文，无法撤回。", en = "This message already entered the current turn's context and cannot be withdrawn." }
 image = { zh = "[image]", en = "[image]" }
 draft_queued = { zh = "输入框正在编辑其他内容，撤回的草稿已排回待发送队列。", en = "The input box is editing another draft; the withdrawn draft was requeued." }
 edit_first = { zh = "请先发送或排队当前正在编辑的消息。", en = "Send or queue the message currently being edited first." }
@@ -840,15 +840,15 @@ color_none = { zh = "无色彩支持（已设置 NO_COLOR 或缺失 TERM）", en
 kbd_kitty = { zh = "Keyboard: 已协商 kitty 键位消歧义协议", en = "Keyboard: kitty disambiguation protocol negotiated" }
 kbd_win32 = { zh = "Keyboard: 已启用 win32-input-mode（ConPTY 按键记录，Shift/Ctrl+Enter 可区分）", en = "Keyboard: win32-input-mode enabled (ConPTY key records; Shift/Ctrl+Enter are distinct)" }
 kbd_plain = { zh = "Keyboard: 未协商增强协议（Ctrl+M / Ctrl+I 等组合会退化为 Enter / Tab）", en = "Keyboard: enhancement protocol not negotiated (Ctrl+M / Ctrl+I degrade to Enter / Tab)" }
-sync_on = { zh = "Sync output: On（DEC 2026 帧原子更新；若仍撕裂可设 MOC_FULL_REPAINT=1 排障）", en = "Sync output: On (DEC 2026 atomic frame updates; try MOC_FULL_REPAINT=1 if tearing persists)" }
-sync_tmux = { zh = "Sync output: Off（tmux<3.7 / tmux-CC 不透传 DEC 2026，已降级；若外层终端支持可设 MOC_SYNC_OUTPUT=1 强制启用）", en = "Sync output: Off (tmux<3.7 / tmux-CC do not pass through DEC 2026; set MOC_SYNC_OUTPUT=1 to force if supported)" }
-sync_off = { zh = "Sync output: Off（终端未应答 DECRQM，慢连接下可能帧撕裂；确认支持可设 MOC_SYNC_OUTPUT=1 强制启用）", en = "Sync output: Off (terminal did not answer DECRQM; frames may tear on slow links — set MOC_SYNC_OUTPUT=1 to force if supported)" }
+sync_on = { zh = "Sync output: On（已启用帧同步；若仍撕裂可设 MOC_FULL_REPAINT=1）", en = "Sync output: On (synchronized frames active; set MOC_FULL_REPAINT=1 if tearing persists)" }
+sync_tmux = { zh = "Sync output: Off（当前 tmux 未开启帧同步；可设 MOC_SYNC_OUTPUT=1 强制启用）", en = "Sync output: Off (tmux does not pass through sync output; set MOC_SYNC_OUTPUT=1 to force)" }
+sync_off = { zh = "Sync output: Off（终端未报告帧同步支持；可设 MOC_SYNC_OUTPUT=1 强制启用）", en = "Sync output: Off (terminal did not report sync output; set MOC_SYNC_OUTPUT=1 to force)" }
 graphics_fmt = { zh = "Graphics: %{proto}（单元格 %{w}×%{h}px）", en = "Graphics: %{proto} (cell %{w}×%{h}px)" }
 graphics_small = { zh = "  建议：单元格像素过小，图表与内联图片入口保持禁用。", en = "  Note: cell pixel size is too small; chart and inline image rendering remain disabled." }
-graphics_tmux = { zh = "Graphics: None（检测到 tmux 已跳过探测；可设 MOC_CHART_GRAPHICS=kitty|sixel|iterm2 强制指定）", en = "Graphics: None (skipped probe inside tmux; set MOC_CHART_GRAPHICS=kitty|sixel|iterm2 to force)" }
+graphics_tmux = { zh = "Graphics: None（tmux 下已跳过；可设 MOC_CHART_GRAPHICS 强制指定）", en = "Graphics: None (skipped in tmux; set MOC_CHART_GRAPHICS to force)" }
 graphics_none = { zh = "Graphics: None（未探测到 kitty / sixel / iTerm2；图表将按字符绘制）", en = "Graphics: None (no kitty / sixel / iTerm2 detected; charts render as text)" }
 clipboard_fmt = { zh = "Clipboard: %{channel} + OSC52（双通道并写）", en = "Clipboard: %{channel} + OSC52 (dual-channel writes)" }
-clipboard_osc52 = { zh = "Clipboard: 仅 OSC52（未找到 powershell.exe / wl-copy / xclip / pbcopy；建议安装 wl-clipboard 或 xclip）", en = "Clipboard: OSC52 only (powershell.exe / wl-copy / xclip / pbcopy not found; install wl-clipboard or xclip)" }
+clipboard_osc52 = { zh = "Clipboard: 仅 OSC52（未检测到系统剪贴板工具，可安装 wl-clipboard 或 xclip）", en = "Clipboard: OSC52 only (no system clipboard tool found; install wl-clipboard or xclip)" }
 notify = { zh = "Notifications: OSC 9（终端不支持时静默忽略）", en = "Notifications: OSC 9 (silently ignored if unsupported)" }
 sandbox_fmt = { zh = "Sandbox: %{modes}", en = "Sandbox: %{modes}" }
 browser_ok = { zh = "Browser: %{browser}（%{path}）", en = "Browser: %{browser} (%{path})" }
@@ -865,33 +865,33 @@ bad_json = { zh = "JSON 格式有误：%{err}", en = "Invalid JSON: %{err}" }
 json_object = { zh = "请输入 JSON 对象。", en = "Enter a JSON object." }
 no_null = { zh = "留空可恢复默认，无需填写 null。", en = "Clear the input to restore default instead of entering null." }
 add_defaults_title = { zh = "Add Model Defaults", en = "Add Model Defaults" }
-add_defaults_hint = { zh = "输入 model 匹配模式，例如 gpt-*", en = "Enter a model pattern, e.g. gpt-*" }
+add_defaults_hint = { zh = "输入模型匹配模式，例如 gpt-*", en = "Enter a model pattern, e.g. gpt-*" }
 search_title = { zh = "Search Settings", en = "Search Settings" }
 search_hint = { zh = "输入字段名或关键字，留空显示全部", en = "Type a field name or keyword; leave empty to show all" }
 reset_fmt = { zh = "Reset: %{label}", en = "Reset: %{label}" }
 group_no_delete = { zh = "该分组不支持整组删除；可逐项按 R 恢复默认值。", en = "This group cannot be deleted as a whole; press R on individual items to reset." }
 delete_fmt = { zh = "确认删除 “%{title}”？按 Ctrl+Z 可撤回。", en = "Delete “%{title}”? Press Ctrl+Z to undo." }
 delete_item_fmt = { zh = "Delete %{name}", en = "Delete %{name}" }
-maint_confirm = { zh = "确认执行维护？预计清理 %{count} 个临时文件，被 session 引用的文件不会被删除。", en = "Run maintenance? About %{count} temporary files will be removed; files referenced by sessions are kept." }
-azure_version = { zh = "api-version 不能为空且不能包含空白，例如 2024-10-21。", en = "api-version cannot be empty or contain whitespace, e.g. 2024-10-21." }
+maint_confirm = { zh = "确认执行维护？预计清理 %{count} 个临时文件，会话引用的文件会保留。", en = "Run maintenance? About %{count} temporary files will be removed; files referenced by sessions are kept." }
+azure_version = { zh = "api-version 须为非空且无空白字符，例如 2024-10-21。", en = "api-version must be non-empty without whitespace, e.g. 2024-10-21." }
 azure_title = { zh = "Azure API Version", en = "Azure API Version" }
 azure_hint = { zh = "输入 api-version，例如 2024-10-21", en = "Enter api-version, e.g. 2024-10-21" }
 vertex_title = { zh = "Vertex AI Project / Location", en = "Vertex AI Project / Location" }
-vertex_hint = { zh = "输入 project/location，例如 my-gcp-project/global 或 my-gcp-project/us-central1", en = "Enter project/location, e.g. my-gcp-project/global or my-gcp-project/us-central1" }
-vertex_invalid = { zh = "请按 project/location 格式填写，且两侧均不能为空、不含空白或额外斜杠。", en = "Use project/location format with non-empty segments and no whitespace or extra slashes." }
+vertex_hint = { zh = "输入 project/location，例如 my-project/global 或 my-project/us-central1", en = "Enter project/location, e.g. my-project/global or my-project/us-central1" }
+vertex_invalid = { zh = "请按 project/location 格式填写，两侧均须非空且无空白或斜杠。", en = "Use project/location format with non-empty segments and no whitespace or extra slashes." }
 title_lang_custom_hint = { zh = "输入语言名称或代码，例如 繁體中文、粤语、Русский", en = "Enter a language name or code, e.g. Traditional Chinese, Russian" }
-title_lang_custom_invalid = { zh = "语言不能为空，且不能包含控制字符或换行。", en = "Language must be a non-empty single line without control characters." }
+title_lang_custom_invalid = { zh = "语言须为非空单行，不含控制字符。", en = "Language must be a non-empty single line without control characters." }
 shell_custom_hint = { zh = "输入 shell 可执行文件路径（如 /bin/zsh），确认后将当场检测可用性", en = "Enter a shell executable path (e.g. /bin/zsh); availability is verified on submit" }
-shell_custom_invalid = { zh = "Shell 路径不能为空，且不能包含控制字符或换行。", en = "Shell path must be a non-empty single line without control characters." }
+shell_custom_invalid = { zh = "Shell 路径须为非空单行，不含控制字符。", en = "Shell path must be a non-empty single line without control characters." }
 shell_testing = { zh = "正在检测 shell 可用性：%{shell}…", en = "Checking shell availability: %{shell}…" }
 browser_custom_hint = { zh = "输入 Chromium 系浏览器可执行文件路径，确认后将当场检测可用性", en = "Enter a Chromium-based browser executable path; availability is verified on submit" }
-browser_custom_invalid = { zh = "浏览器路径不能为空，且不能包含控制字符或换行。", en = "Browser path must be a non-empty single line without control characters." }
+browser_custom_invalid = { zh = "浏览器路径须为非空单行，不含控制字符。", en = "Browser path must be a non-empty single line without control characters." }
 browser_testing = { zh = "正在检测浏览器可用性：%{path}…", en = "Checking browser availability: %{path}…" }
 browser_test_failed = { zh = "浏览器可执行文件不可用或不是受支持的 Chromium 浏览器。", en = "Browser executable is unavailable or not a supported Chromium browser." }
 add_mcp_title = { zh = "Add MCP Server", en = "Add MCP Server" }
-add_mcp_hint = { zh = "输入 MCP server ID，例如 filesystem", en = "Enter an MCP server ID, e.g. filesystem" }
+add_mcp_hint = { zh = "输入 MCP 服务 ID，例如 filesystem", en = "Enter an MCP server ID, e.g. filesystem" }
 add_hint_wrong_tab = { zh = "请切换到 Providers 或 MCP 页后再添加条目。", en = "Switch to the Providers or MCP tab to add entries." }
-mcp_added = { zh = "已添加 MCP server，请继续填写启动命令或服务地址。", en = "MCP server added; fill in the command or service URL." }
+mcp_added = { zh = "已添加 MCP 服务，请继续填写启动命令或服务地址。", en = "MCP server added; fill in the command or service URL." }
 
 [tui.title]
 confirm_answers = { zh = "Confirm Answers", en = "Confirm Answers" }
@@ -919,15 +919,15 @@ system = { zh = "System", en = "System" }
 
 [tui.rewind]
 title = { zh = " ⏪ Rewind ", en = " ⏪ Rewind " }
-untitled = { zh = "未命名 session", en = "Untitled session" }
+untitled = { zh = "未命名会话", en = "Untitled session" }
 wizard = { zh = "会话回退向导", en = "Session rewind wizard" }
-session_fmt = { zh = "当前 session：“%{title}”", en = "Session: “%{title}”" }
+session_fmt = { zh = "当前会话：“%{title}”", en = "Session: “%{title}”" }
 nodes_fmt = { zh = "共 %{count} 个历史节点", en = "%{count} history nodes" }
 guide = { zh = "确认后该消息会回到输入框便于修改，其后的对话将被移除。", en = "After confirming, the message returns to the input box for editing and later turns are removed." }
-loading = { zh = "正在加载 session 历史…", en = "Loading session history…" }
+loading = { zh = "正在加载会话历史…", en = "Loading session history…" }
 load_failed_fmt = { zh = "❌ 加载失败：%{err}", en = "❌ Failed to load: %{err}" }
 retry_hint = { zh = "按 Enter 重试，或按 Esc 关闭。", en = "Press Enter to retry, or Esc to close." }
-empty = { zh = "当前 session 暂无可回退的消息。", en = "No rewindable messages in this session." }
+empty = { zh = "当前会话暂无可回退的消息。", en = "No rewindable messages in this session." }
 timeline_title = { zh = " Timeline ", en = " Timeline " }
 no_match_fmt = { zh = "未找到匹配 “%{query}” 的节点。", en = "No nodes matching “%{query}”." }
 clear_filter = { zh = "按 Esc 清空过滤", en = "Press Esc to clear filter" }
@@ -944,7 +944,7 @@ redo_remaining_fmt = { zh = "• 该节点之后仍有 %{count} 条保持回退�
 redo_all_restored = { zh = "• 已回退的全部记录都将接回，恢复至最新状态。", en = "• All rewound entries will be restored to the latest state." }
 rewind_here = { zh = "Rewind to here", en = "Rewind to here" }
 rewind_restore = { zh = "• 该消息将填回输入框，方便修改后重新发送。", en = "• This message returns to the input box for editing and resending." }
-dropped_fmt = { zh = "• 其后共 %{count} 条对话记录将从 context 中移除。", en = "• %{count} subsequent entries will be removed from context." }
+dropped_fmt = { zh = "• 其后共 %{count} 条对话记录将从上下文中移除。", en = "• %{count} subsequent entries will be removed from context." }
 at_latest = { zh = "• 已位于最新消息，没有需要移除的后续记录。", en = "• Already at the latest message; nothing will be removed." }
 continue_here = { zh = "Continue from here", en = "Continue from here" }
 continue_truncate = { zh = "• 对话历史将截断至该回复节点，你可以直接继续对话。", en = "• History will truncate at this reply so you can continue from here." }
@@ -974,12 +974,12 @@ tool_args_fmt = { zh = "\n• Tool [%{name}] args:\n%{args}\n", en = "\n• Tool
 redo = { zh = "redo", en = "redo" }
 undo = { zh = "rewind", en = "rewind" }
 redone = { zh = "已前滚至该节点。", en = "Redone to this node." }
-undone = { zh = "session 已回退。", en = "Session rewound." }
+undone = { zh = "会话已回退。", en = "Session rewound." }
 retried = { zh = "已提交新回答，正在继续执行。", en = "Re-answered; continuing." }
 op_failed_fmt = { zh = "执行 %{op} 失败：%{err}", en = "Failed to %{op}: %{err}" }
 retry_failed_fmt = { zh = "重新作答失败：%{err}", en = "Re-answer failed: %{err}" }
 redo_cursor_missing = { zh = "前滚分页未返回续页游标", en = "Redo pagination returned no continuation cursor" }
-none = { zh = "当前 session 没有可回退的消息。", en = "No rewindable messages in this session." }
+none = { zh = "当前会话没有可回退的消息。", en = "No rewindable messages in this session." }
 no_prompt = { zh = "所选条目没有可重新作答的提问。", en = "The selected entry has no question to re-answer." }
 
 [tui.plan]
@@ -1004,7 +1004,7 @@ sel_clear = { zh = "Clear", en = "Clear" }
 sel_hint_plan = { zh = "点击正文选中段落 · 拖动多选 · 点 + 直接批注", en = "Click a paragraph to select · drag for more · click + to annotate" }
 sel_hint_diff = { zh = "切到 Plan 标签页以添加批注。", en = "Switch to the Plan tab to annotate." }
 note_draft = { zh = "计划仍在起草中。", en = "The plan is still being drafted." }
-note_revised = { zh = "已提交修改意见，等待 model 修订。", en = "Feedback submitted; waiting for the model to revise." }
+note_revised = { zh = "已提交修改意见，等待模型修订。", en = "Feedback submitted; waiting for the model to revise." }
 note_superseded = { zh = "该版本已被新计划取代。", en = "Superseded by a newer version." }
 note_approved = { zh = "计划已批准。", en = "Plan approved." }
 note_rejected = { zh = "计划已拒绝。", en = "Plan rejected." }
@@ -1021,14 +1021,14 @@ editor_delete = { zh = "Delete", en = "Delete" }
 editor_cancel = { zh = "Cancel", en = "Cancel" }
 editor_save = { zh = "Save", en = "Save" }
 not_plan_mode = { zh = "仅在 plan 模式下可重新打开计划审阅。", en = "Only a session in plan mode can reopen plan review." }
-left_plan_mode = { zh = "当前 session 已退出 plan 模式。", en = "The session has left plan mode." }
-no_pending_plan = { zh = "当前 session 没有待审阅的计划。", en = "This session has no submitted plan to review." }
+left_plan_mode = { zh = "当前会话已退出 plan 模式。", en = "The session has left plan mode." }
+no_pending_plan = { zh = "当前会话没有待审阅的计划。", en = "This session has no submitted plan to review." }
 invalid_entity = { zh = "待审计划的正文或实体 URI 无效。", en = "The submitted plan's body or entity URI is invalid." }
-session_changed = { zh = "当前 session 已切换，无法打开该计划。", en = "The session changed; cannot open that plan." }
+session_changed = { zh = "当前会话已切换，无法打开该计划。", en = "The session changed; cannot open that plan." }
 review_failed_fmt = { zh = "打开计划审阅失败：%{err}", en = "Failed to review plan: %{err}" }
 approve_failed_fmt = { zh = "计划审批失败：%{err}", en = "Plan approval failed: %{err}" }
 annotate_failed_fmt = { zh = "提交批注失败：%{err}", en = "Failed to submit annotation: %{err}" }
-exec_load_failed_fmt = { zh = "计划已批准，但加载执行 session 失败：%{err}；可通过 /resume 恢复。", en = "Plan approved, but loading the execution session failed: %{err}; use /resume to recover." }
+exec_load_failed_fmt = { zh = "计划已批准，但加载执行会话失败：%{err}；可通过 /resume 恢复。", en = "Plan approved, but loading the execution session failed: %{err}; use /resume to recover." }
 
 [tui.help]
 sec_general = { zh = "Session & General", en = "Session & General" }
@@ -1091,7 +1091,7 @@ answer = { zh = "Answer", en = "Answer" }
 [tui.ctx]
 title = { zh = "Context", en = "Context" }
 stale = { zh = "内容已更新 · r 刷新", en = "Updated · r Refresh" }
-loading_root = { zh = "正在读取 context 占用…", en = "Loading context…" }
+loading_root = { zh = "正在读取上下文占用…", en = "Loading context…" }
 loading = { zh = "正在读取…", en = "Loading…" }
 empty = { zh = "暂无内容。", en = "Nothing here yet." }
 node_error_fmt = { zh = "%{err} · n Retry", en = "%{err} · n Retry" }
@@ -1124,7 +1124,7 @@ copied = { zh = "已复制旁路回答。", en = "Aside answer copied." }
 empty_thread = { zh = "empty", en = "empty" }
 head_fmt = { zh = "▸ BTW%{sep}%{status}%{sep}%{turns} turns%{sep}", en = "▸ BTW%{sep}%{status}%{sep}%{turns} turns%{sep}" }
 title_fmt = { zh = "BTW%{sep}%{status}%{sep}%{turns} turns", en = "BTW%{sep}%{status}%{sep}%{turns} turns" }
-intro = { zh = "在主输入框使用 /btw <question> 开始；后续 /btw 将沿用当前线程。仅存内存，不调用工具，不写入主 context 或历史。", en = "Start with /btw <question> in the main input; later /btw questions reuse this thread. Memory-only — no tools, nothing written to context or history." }
+intro = { zh = "在主输入框用 /btw <question> 发起临时问答；仅驻留内存，独立于主上下文。", en = "Use /btw <question> in the main input for an ephemeral side thread kept separate from main context." }
 you_fmt = { zh = "You › %{question}", en = "You › %{question}" }
 turn_footer_fmt = { zh = "%{status} · %{turns} turns replayed", en = "%{status} · %{turns} turns replayed" }
 turn_usage_fmt = { zh = " · %{input} in / %{output} out tokens", en = " · %{input} in / %{output} out tokens" }
@@ -1216,9 +1216,9 @@ exit_fmt = { zh = "exit %{code}", en = "exit %{code}" }
 unattended_approved = { zh = "无人值守模式：已自动批准计划并开始压缩执行。", en = "Unattended: plan auto-approved (compact & run)." }
 compacted_fmt = { zh = "已压缩：%{chain}", en = "Compacted: %{chain}" }
 trimmed_fmt = { zh = "已裁剪：%{chain}（未生成摘要）", en = "Trimmed: %{chain} (no summary)" }
-plugin_disabled_fmt = { zh = "plugin `%{plugin}` 已停用（%{code}）。", en = "Plugin `%{plugin}` disabled (%{code})." }
-thinking_truncated = { zh = "\n\n[界面中的 thinking 已截断]\n", en = "\n\n[thinking truncated in UI]\n" }
-clm_enabled = { zh = "CLM 实验引擎已启用：model 将自主维护实时 context，首次请求后引擎锁定。", en = "CLM experimental engine enabled: the model manages live context; locked after the first request." }
+plugin_disabled_fmt = { zh = "插件 `%{plugin}` 已停用（%{code}）。", en = "Plugin `%{plugin}` disabled (%{code})." }
+thinking_truncated = { zh = "\n\n[界面中的思考内容已截断]\n", en = "\n\n[thinking truncated in UI]\n" }
+clm_enabled = { zh = "CLM 实验引擎已启用：模型将自主维护实时上下文，首条请求后锁定。", en = "CLM experimental engine enabled: the model manages live context; locked after the first request." }
 exit_code_fmt = { zh = " (exit %{code})", en = " (exit %{code})" }
 job_done_fmt = { zh = "后台任务已结束：%{cmd}%{code}", en = "Background job finished: %{cmd}%{code}" }
 job_stopped_fmt = { zh = "后台任务已停止：%{cmd}", en = "Background job stopped: %{cmd}" }
@@ -1229,20 +1229,20 @@ error_fmt = { zh = "错误：%{message}%{retryable}", en = "Error: %{message}%{r
 retryable = { zh = "（可重试）", en = " (retryable)" }
 empty_finish_reason_fmt = { zh = "模型未返回任何内容（%{reason}），可使用 /retry 重试。", en = "Model returned no output (%{reason}); run /retry to try again." }
 finish_reason_fmt = { zh = "本轮响应非正常结束（%{reason}）。", en = "Turn ended abnormally (%{reason})." }
-session_unloaded = { zh = "session 已关闭，编辑占用已释放，旁路记录已清空。", en = "Session closed; edit lock released and aside memory cleared." }
+session_unloaded = { zh = "会话已关闭，编辑锁已释放，旁路记录已清空。", en = "Session closed; edit lock released and aside memory cleared." }
 image_attached = { zh = "已附加剪贴板图片。", en = "Clipboard image attached." }
 browser_pause_fmt = { zh = "浏览器等待人工操作：%{reason}（完成后请在 WebUI 或恢复控制继续）", en = "Browser waiting for user: %{reason} (complete the step and resume control to continue)" }
 clipboard_empty = { zh = "剪贴板中没有可粘贴的图片或文本。", en = "No image or text to paste in the clipboard." }
 notify_permission = { zh = "有操作正在等待你的确认。", en = "An action is waiting for your confirmation." }
 notify_ask = { zh = "有问题正在等待你的回答。", en = "A question is waiting for your answer." }
-plugin_no_output_fmt = { zh = "plugin 命令 /%{name} 未返回输出。", en = "Plugin command /%{name} produced no output." }
+plugin_no_output_fmt = { zh = "插件命令 /%{name} 未返回输出。", en = "Plugin command /%{name} produced no output." }
 copied_full = { zh = "已复制完整原文。", en = "Full text copied." }
 copy_failed_fmt = { zh = "复制失败：%{err}", en = "Copy failed: %{err}" }
-subagent_list_failed_fmt = { zh = "读取 subagent 列表失败：%{err}", en = "Failed to list subagents: %{err}" }
-subagent_op_failed_fmt = { zh = "subagent 操作失败：%{err}", en = "Subagent operation failed: %{err}" }
+subagent_list_failed_fmt = { zh = "读取子代理列表失败：%{err}", en = "Failed to list subagents: %{err}" }
+subagent_op_failed_fmt = { zh = "子代理操作失败：%{err}", en = "Subagent operation failed: %{err}" }
 other_process = { zh = "另一个 moc 进程", en = "another moc process" }
-locked_readonly_fmt = { zh = "该 session 正被 %{holder} 占用，已按只读模式打开。", en = "Session is held by %{holder}; opened read-only." }
-no_subagents = { zh = "当前没有 subagent。", en = "No subagents." }
+locked_readonly_fmt = { zh = "该会话正被 %{holder} 占用，已按只读模式打开。", en = "Session is held by %{holder}; opened read-only." }
+no_subagents = { zh = "当前没有子代理。", en = "No subagents." }
 stopping_quit = { zh = "正在停止… 再次按 Ctrl+C 退出", en = "Stopping… press Ctrl+C again to quit" }
 ctrl_c_clear = { zh = "再次按 Ctrl+C 清空输入", en = "Press Ctrl+C again to clear input" }
 ctrl_c_quit = { zh = "再次按 Ctrl+C 退出", en = "Press Ctrl+C again to quit" }
@@ -1254,26 +1254,26 @@ skills_cancel_wait = { zh = "Skills 压缩：正在取消，等待请求结束�
 stopping = { zh = "Stopping…", en = "Stopping…" }
 thinking_display_fmt = { zh = "Thinking Detail: %{label}", en = "Thinking Detail: %{label}" }
 tool_display_fmt = { zh = "Tool Detail: %{label}", en = "Tool Detail: %{label}" }
-pick_model_once = { zh = "请选择本次使用的 model，选择后将自动记住。", en = "Select a model for this session; it will be remembered." }
-no_restorable = { zh = "当前目录没有可恢复的 session。", en = "No resumable session in this directory." }
-boot_failed_fmt = { zh = "启动 session 失败：%{err}", en = "Failed to start session: %{err}" }
-subagent_stopped = { zh = "已停止该 subagent。", en = "Subagent stopped." }
-subagent_retried = { zh = "已重试该 subagent。", en = "Subagent retried." }
-subagent_already_stopped = { zh = "该 subagent 已结束。", en = "Subagent already finished." }
-agent_load_failed_fmt = { zh = "加载 subagent 会话失败：%{err}", en = "Failed to load subagent session: %{err}" }
-create_failed_fmt = { zh = "创建 session 失败：%{err}", en = "Failed to create session: %{err}" }
-model_switch_failed_fmt = { zh = "切换 model 失败：%{err}", en = "Failed to switch model: %{err}" }
+pick_model_once = { zh = "请选择本次使用的模型，选择后将自动记住。", en = "Select a model for this session; it will be remembered." }
+no_restorable = { zh = "当前目录没有可恢复的会话。", en = "No resumable session in this directory." }
+boot_failed_fmt = { zh = "启动会话失败：%{err}", en = "Failed to start session: %{err}" }
+subagent_stopped = { zh = "已停止该子代理。", en = "Subagent stopped." }
+subagent_retried = { zh = "已重试该子代理。", en = "Subagent retried." }
+subagent_already_stopped = { zh = "该子代理已结束。", en = "Subagent already finished." }
+agent_load_failed_fmt = { zh = "加载子代理会话失败：%{err}", en = "Failed to load subagent session: %{err}" }
+create_failed_fmt = { zh = "创建会话失败：%{err}", en = "Failed to create session: %{err}" }
+model_switch_failed_fmt = { zh = "切换模型失败：%{err}", en = "Failed to switch model: %{err}" }
 thinking_level_fmt = { zh = "Effort: %{level}", en = "Effort: %{level}" }
-thinking_failed_fmt = { zh = "切换 effort 失败：%{err}", en = "Failed to switch effort: %{err}" }
+thinking_failed_fmt = { zh = "切换思考强度失败：%{err}", en = "Failed to switch effort: %{err}" }
 fast_mode_failed_fmt = { zh = "切换 Fast Mode 失败：%{err}", en = "Failed to switch Fast Mode: %{err}" }
 denied_unauthorized = { zh = "未授权，已按拒绝处理。", en = "Not authorized; treated as denied." }
-session_load_failed_fmt = { zh = "加载 session 失败：%{err}", en = "Failed to load session: %{err}" }
+session_load_failed_fmt = { zh = "加载会话失败：%{err}", en = "Failed to load session: %{err}" }
 pick_lead_sidekick = { zh = "请选择可用的 Lead、Sidekick 和思考等级。", en = "Select an available Lead, Sidekick and effort for each." }
 option_copied = { zh = "已复制选项内容。", en = "Option copied." }
-no_model_hint = { zh = "请先用 /model 选择 model；若无候选项，请到 /config 添加 provider。", en = "Select a model with /model first; if none are listed, add a provider in /config." }
-clm_notice = { zh = "CLM 实验模式已启用：model 将自主维护实时 context。", en = "CLM experimental mode enabled: the model maintains live context." }
-no_models_hint = { zh = "暂无可用 model，请先到 Settings 添加。", en = "No models available; add one in Settings first." }
-engine_locked_notice = { zh = "当前 session 引擎已锁定，切换引擎请新建 session。", en = "Session engine is locked; start a new session to switch." }
+no_model_hint = { zh = "请先用 /model 选择模型；若无候选项，请到 /config 添加 provider。", en = "Select a model with /model first; if none are listed, add a provider in /config." }
+clm_notice = { zh = "CLM 实验模式已启用：模型将自主维护实时上下文。", en = "CLM experimental mode enabled: the model maintains live context." }
+no_models_hint = { zh = "暂无可用模型，请先到 Settings 添加。", en = "No models available; add one in Settings first." }
+engine_locked_notice = { zh = "当前会话引擎已锁定，切换引擎请新建会话。", en = "Session engine is locked; start a new session to switch." }
 no_perm_modes = { zh = "当前平台没有可切换的权限模式。", en = "No switchable permission modes on this platform." }
 stopped = { zh = "Stopped", en = "Stopped" }
 recoverable_turn = { zh = "未完成回合", en = "interrupted turn" }
@@ -1282,7 +1282,7 @@ recoverable_goal = { zh = "活跃目标", en = "active goal" }
 recoverable_hint_fmt = { zh = "检测到可恢复进度（%{items}），输入 /retry 继续。", en = "Recoverable work found (%{items}); run /retry to resume." }
 
 [tui.steer]
-model_saved_failed_fmt = { zh = "model 已保存，但创建 session 失败：%{err}", en = "Model saved, but session creation failed: %{err}" }
+model_saved_failed_fmt = { zh = "模型已保存，但创建会话失败：%{err}", en = "Model saved, but session creation failed: %{err}" }
 deliver_failed_fmt = { zh = "未能完成：%{err}；已排队的消息仍保留，可编辑后重发。", en = "Could not finish: %{err}; queued messages are kept — edit and resend." }
 image_placeholder = { zh = "[image]", en = "[image]" }
 no_withdraw_id = { zh = "该消息已加入当前轮次，无法撤回。", en = "This message already entered the current turn and cannot be withdrawn." }
@@ -1291,12 +1291,12 @@ queued_instead = { zh = "引导消息未进入当前请求，已转为待发送�
 withdrawn_undelivered_fmt = { zh = "已撤回未送达的消息（%{err}）。", en = "Withdrawn undelivered message (%{err})." }
 requeued_fmt = { zh = "未能送达，已转为待发送队列：%{err}", en = "Undelivered; queued for sending: %{err}" }
 withdrawn = { zh = "已撤回待发送的引导消息。", en = "Withdrew queued steering message." }
-already_in_context = { zh = "该消息已进入本轮 context，无法撤回。", en = "This message already entered this turn's context and cannot be withdrawn." }
+already_in_context = { zh = "该消息已进入本轮上下文，无法撤回。", en = "This message already entered this turn's context and cannot be withdrawn." }
 withdraw_failed_fmt = { zh = "撤回失败：%{err}", en = "Withdrawal failed: %{err}" }
-compact_failed_fmt = { zh = "context 压缩失败：%{err}", en = "Context compaction failed: %{err}" }
+compact_failed_fmt = { zh = "上下文压缩失败：%{err}", en = "Context compaction failed: %{err}" }
 
 [tui.prompt]
-manual_full_access = { zh = "手动命令不受 sandbox 限制，将以 full 权限运行", en = "Manual commands bypass the sandbox and run with full access" }
+manual_full_access = { zh = "手动命令不受沙盒限制，将以 full 权限运行", en = "Manual commands bypass the sandbox and run with full access" }
 copy = { zh = "Copy", en = "Copy" }
 copied = { zh = "Copied", en = "Copied" }
 copy_cancel = { zh = "Copy · Esc Cancel", en = "Copy · Esc Cancel" }
@@ -1309,17 +1309,17 @@ stopping = { zh = "Stopping", en = "Stopping" }
 keys = { zh = "Keys", en = "Keys" }
 
 [tui.plugins]
-empty_hint = { zh = "当前 workspace 没有 plugin。将插件放进 .moc/plugins/<name>/（或 $MOC_HOME/plugins）即可自动启用。", en = "No plugins in this workspace. Drop one into .moc/plugins/<name>/ (or $MOC_HOME/plugins) to enable it." }
-loaded_fmt = { zh = "已加载 %{n} 个 plugin：\n%{lines}", en = "%{n} plugins loaded:\n%{lines}" }
-reloaded_empty = { zh = "plugin 已重载：当前 workspace 没有 plugin。", en = "Plugins reloaded: no plugins in this workspace." }
-reloaded_fmt = { zh = "plugin 已重载：%{ok} 个可用 / %{disabled} 个不可用\n%{lines}", en = "Plugins reloaded: %{ok} available / %{disabled} unavailable\n%{lines}" }
+empty_hint = { zh = "当前工作区暂无插件，放入 .moc/plugins/<name>/ 或 $MOC_HOME/plugins 即可启用。", en = "No plugins in this workspace. Add plugins under .moc/plugins/<name>/ or $MOC_HOME/plugins." }
+loaded_fmt = { zh = "已加载 %{n} 个插件：\n%{lines}", en = "%{n} plugins loaded:\n%{lines}" }
+reloaded_empty = { zh = "插件已重载：当前工作区暂无插件。", en = "Plugins reloaded: no plugins in this workspace." }
+reloaded_fmt = { zh = "插件已重载：%{ok} 个可用 / %{disabled} 个不可用\n%{lines}", en = "Plugins reloaded: %{ok} available / %{disabled} unavailable\n%{lines}" }
 line_fmt = { zh = "- %{name}%{version}（%{source}）%{desc}", en = "- %{name}%{version} (%{source}) %{desc}" }
 disabled_fmt = { zh = "  不可用：%{err}", en = "  unavailable: %{err}" }
 tool_fmt = { zh = "  tool %{name} [%{modes}]", en = "  tool %{name} [%{modes}]" }
 cmd_fmt = { zh = "  command /%{name}", en = "  command /%{name}" }
-notice_fmt = { zh = "plugin `%{plugin}` 已停用（%{code}）：%{message}\n修复后运行 /plugins reload 可重新加载。", en = "Plugin `%{plugin}` disabled (%{code}): %{message}\nRun /plugins reload after fixing." }
-reload_failed_fmt = { zh = "重载 plugin 失败：%{err}", en = "Failed to reload plugins: %{err}" }
-list_failed_fmt = { zh = "读取 plugin 列表失败：%{err}", en = "Failed to list plugins: %{err}" }
+notice_fmt = { zh = "插件 `%{plugin}` 已停用（%{code}）：%{message}\n修复后运行 /plugins reload 重载。", en = "Plugin `%{plugin}` disabled (%{code}): %{message}\nRun /plugins reload after fixing." }
+reload_failed_fmt = { zh = "重载插件失败：%{err}", en = "Failed to reload plugins: %{err}" }
+list_failed_fmt = { zh = "读取插件列表失败：%{err}", en = "Failed to list plugins: %{err}" }
 
 [tui.detail]
 hidden = { zh = "hidden", en = "hidden" }
@@ -1332,12 +1332,12 @@ expand_hint = { zh = "；点击查看详情", en = "; click for details" }
 read_hint = { zh = "预览中长行已缩短；被省略的文本无法直接编辑。", en = "Long lines are shortened for preview; omitted text cannot be edited directly." }
 
 [tui.menu]
-engine_standard = { zh = "默认引擎：model 直接调用工具", en = "Default engine: the model calls tools directly" }
+engine_standard = { zh = "默认引擎：模型直接调用工具", en = "Default engine: the model calls tools directly" }
 engine_ptc = { zh = "通过脚本批量调用工具，减少来回轮次", en = "Runs scripts to batch tool calls in fewer turns" }
-engine_clm = { zh = "由 model 自主管理工作 context（实验特性）", en = "Lets the model manage its working context (experimental)" }
-perm_full = { zh = "不设 sandbox 限制，可读写本机任意文件", en = "No sandbox limits; full read-write access" }
-perm_workspace = { zh = "可读取本机文件，仅允许修改 workspace 与临时目录", en = "Reads host files; writes only to workspace and temp folders" }
-perm_workspace_only = { zh = "仅限访问当前 workspace 与临时目录，隔离最强", en = "Only workspace and temp dirs are visible; strongest isolation" }
+engine_clm = { zh = "由模型自主管理工作上下文（实验特性）", en = "Lets the model manage its working context (experimental)" }
+perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No sandbox limits; full read-write access" }
+perm_workspace = { zh = "可读取本机文件，仅允许修改工作区与临时目录", en = "Reads host files; writes only to workspace and temp folders" }
+perm_workspace_only = { zh = "仅限访问当前工作区与临时目录，隔离最强", en = "Only workspace and temp dirs are visible; strongest isolation" }
 
 [tui.monitor]
 too_narrow = { zh = "终端宽度不足", en = "Terminal too narrow" }

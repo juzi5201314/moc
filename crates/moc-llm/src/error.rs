@@ -605,7 +605,7 @@ pub enum ApiErrorKind {
 }
 
 impl ApiErrorKind {
-    /// 状态码到分类的兜底映射；协议解码器可依据错误体进一步细化
+    /// 状态码到分类的默认映射；协议解码器可依据错误体进一步细化
     /// （见 [`ApiErrorKind::refine`]）。
     pub fn from_status(status: u16) -> Self {
         match status {

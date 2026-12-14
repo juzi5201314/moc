@@ -816,7 +816,7 @@ fn failed_compaction_ends_the_running_note() {
     let Some(Block::Note { text, tone }) = app.blocks.last().map(|entry| &entry.block) else {
         panic!("失败提示应为 Note");
     };
-    assert_eq!(text, "context 压缩失败：上游不可用");
+    assert_eq!(text, "上下文压缩失败：上游不可用");
     assert_eq!(*tone, crate::transcript::NoteTone::Error);
     assert!(app.compaction_progress.is_none());
 }

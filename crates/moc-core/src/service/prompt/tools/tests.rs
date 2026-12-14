@@ -223,7 +223,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         .unwrap();
 
     // 复现单任务 FuturesUnordered + tokio FIFO Mutex 许可饥饿死锁：
-    // fast_commit 落盘触发 commit_hook 时，先唤醒 contend_state 再由外部任务短暂持锁，
+    // fast_commit 写入触发 commit_hook 时，先唤醒 contend_state 再由外部任务短暂持锁，
     // 让 contend_state 排在 finish_committed_tool 之前等待 record.state。
     let b_entered = Arc::new(tokio::sync::Notify::new());
     let start_b_lock = Arc::new(tokio::sync::Notify::new());

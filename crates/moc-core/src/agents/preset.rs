@@ -49,7 +49,7 @@ pub struct AgentPreset {
     pub name: String,
     /// 主代理角色目录中的用途说明，不向父代理暴露角色系统提示。
     pub description: String,
-    /// 角色固定模型；inherit 沿用父模型，none 禁用，不能由 spawn 覆盖。
+    /// 角色固定模型；inherit 继承父模型，none 禁用，不能由 spawn 覆盖。
     pub model: String,
     /// 注入 `<subagent>` 块的系统提示片段（模型可见文本，用英文写）。
     pub system_prompt: String,
@@ -156,7 +156,7 @@ impl PresetRegistry {
     }
 }
 
-/// Explorer 沿用拒绝列表，保留 shell、MCP 和插件工具用于调查。
+/// Explorer 使用拒绝列表，保留 shell、MCP 和插件工具用于调查。
 fn builtin_explore() -> AgentPreset {
     AgentPreset {
         name: EXPLORER_ROLE.to_owned(),

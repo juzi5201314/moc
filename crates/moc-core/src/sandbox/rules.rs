@@ -158,7 +158,6 @@ pub(crate) fn parse_allowed_dirs(values: &[String]) -> Result<Vec<AllowedDirRule
     Ok(rules)
 }
 
-/// 解析并校验单条允许目录规则。
 pub(crate) fn parse_allowed_dir_rule(raw: &str) -> Result<AllowedDirRule, CoreError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -255,7 +254,6 @@ pub(crate) fn parse_allowed_commands(
     Ok(rules)
 }
 
-/// 解析并校验单条允许命令规则。
 pub(crate) fn parse_allowed_command_rule(raw: &str) -> Result<AllowedCommandRule, CoreError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

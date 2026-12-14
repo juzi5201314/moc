@@ -4,7 +4,7 @@
 //! `moc_core::shell::detect()` 的交互参数）。PTY 读写都是阻塞调用：每终端
 //! 三个线程——读线程把输出写进有界滚动缓冲并 broadcast 给所有附着者，写
 //! 线程串行消费输入通道，wait 线程在退出时置位并广播。WebSocket 断开不杀
-//! 进程；进程退出后条目保留到 DELETE；进程整体退出时靠 Drop 兜底杀子进程。
+//! 进程；进程退出后条目保留到 DELETE；进程整体退出时由 Drop 终止子进程。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;

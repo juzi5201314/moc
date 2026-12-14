@@ -165,7 +165,7 @@ struct HubState {
     pending_plans: u32,
     /// 浏览器当前是否处于人工暂停等待态（`BrowserControlMode::WaitingForUser`）。
     browser_waiting: bool,
-    /// 磁盘回放得到的最近一次结束原因（内存尚未记录 `last_outcome` 时兜底）。
+    /// 磁盘回放得到的最近一次结束原因（内存尚未记录 `last_outcome` 时回退使用）。
     persisted_finish_reason: Option<FinishReason>,
     title: Option<String>,
     updated_at_ms: Option<u64>,

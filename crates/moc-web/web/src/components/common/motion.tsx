@@ -1,4 +1,4 @@
-// 全站共享动效原语（方案 B · 丝滑平衡）：
+// 全站共享动效原语：
 // - 统一时长与 expo-out 缓动，所有组件遵循全局 <MotionConfig reducedMotion="user">；
 // - FoldPanel 稳态自动恢复 overflow-visible，避免裁切内部 sticky 标题、时间槽或外凸徽标；
 // - useFrozenValue 在弹窗/浮层关闭退场期间冻结最后一帧有效数据，消除关窗白屏塌陷；
@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 
 /** 常规微交互缓动（颜色、透明度、图标旋转）。 */
 export const EASE_STANDARD = [0.2, 0, 0, 1] as const;
-/** 丝滑平衡主曲线（expo-out：起手利落、落位柔和无回弹）。 */
+/** 主缓动曲线（expo-out：起手利落、落位柔和无回弹）。 */
 export const EASE_OUT_EXPO = [0.16, 1, 0.3, 1] as const;
 
 export const MOTION_FAST = 0.14;

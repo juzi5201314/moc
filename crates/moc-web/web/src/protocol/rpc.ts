@@ -46,7 +46,7 @@ type NotificationMap = {
   "mcp/status_updated": McpStatusSnapshot;
 };
 
-// 2.0 协议已取消服务端→前端反向请求；保留空索引签名供 `schema.test.ts` 双向对账。
+// 服务端不向前端发起反向请求；保留空索引签名供 `schema.test.ts` 双向对账。
 type RequestMap = {
   [method: string]: [unknown, unknown];
 };
@@ -54,7 +54,7 @@ type RequestMap = {
 type Pending = { resolve: (value: unknown) => void; reject: (error: RpcError) => void };
 
 export type RpcClientOptions = {
-  /** 重新登录后沿用同一个客户端，建连时才读取当前令牌。 */
+  /** 重新登录后复用同一个客户端，建连时再读取当前令牌。 */
   url: string | (() => string);
   clientVersion: string;
   createSocket?: (url: string) => SocketLike;

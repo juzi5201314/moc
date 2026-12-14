@@ -141,7 +141,7 @@ const CLAMP_LINES = 14;
 const INITIAL_SCROLL_SETTLE_MS = 350;
 /** 离开会话时距底部不超过该像素即视为贴底，切回时直接贴底。 */
 const AT_BOTTOM_THRESHOLD_PX = 8;
-/** 流式增长追底弹簧：严格临界阻尼（无过冲），约 160ms 收敛，与活动行 180ms 展开节拍对齐。 */
+/** 流式增长追底弹簧：严格临界阻尼（无过冲），约 160ms 稳定，与活动行 180ms 展开节拍一致。 */
 const STREAM_RESIZE_SPRING = { damping: 0.45, stiffness: 0.1, mass: 1 } as const;
 
 type RewindTarget = {
@@ -708,7 +708,7 @@ function TranscriptRows({
       }
     },
     // jsdom 与尚未完成布局的容器都测得 0 高，此时 range=null 一行不挂；
-    // 0 高时给个兜底视口，真实尺寸一到就会被覆盖。
+    // 0 高时先给默认视口高度，真实尺寸到达后即被覆盖。
     observeElementRect: (instance, cb) =>
       observeElementRect(instance, (rect) =>
         cb(rect.height === 0 ? { ...rect, height: FALLBACK_VIEWPORT_HEIGHT } : rect),

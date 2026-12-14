@@ -92,7 +92,7 @@ async fn ask_preview_keys_scroll_and_reset_on_focus_change() {
     core.shutdown().await;
 }
 
-/// 小9：多问时自定义答案各归各问，第 1 问的输入不会挂到最后一问。
+/// 多问时自定义答案各归各问，第 1 问的输入不会挂到最后一问。
 #[tokio::test]
 async fn ask_custom_answers_stay_with_their_question() {
     let (core, connection, mut app) = setup_test_app().await;

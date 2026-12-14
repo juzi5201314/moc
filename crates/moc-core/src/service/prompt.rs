@@ -47,7 +47,7 @@ pub(crate) enum PromptRun {
     AgentUserWake,
     /// 重试提示：剪掉失败尾部并按需重放工具，不追加用户消息。
     Retry,
-    /// 后台唤醒：沿用现有上下文，不解析输入、不剪尾、不追加用户消息。
+    /// 后台唤醒：保持现有上下文，不解析输入、不剪尾、不追加用户消息。
     Wake,
 }
 
@@ -73,7 +73,7 @@ pub(crate) fn is_suspended_reason(reason: Option<&moc_llm::FinishReason>) -> boo
 /// 不追加任何用户消息，按会话现有上下文继续跑一次提示。
 ///
 /// 内部仍走同一套提示循环：提示锁、取消、工具执行、压缩与收尾完全复用。重试类型只
-/// 改变输入段：先把上一轮没跑完的尾巴剪掉（见 [`trim_failed_tail`]），然后既不解析
+/// 改变输入段：先裁剪未完结尾部（见 [`trim_failed_tail`]），然后既不解析
 /// 也不落库新的用户消息，直接把当前 transcript 交给模型。
 pub(crate) async fn run_retry(
     inner: Arc<CoreInner>,
@@ -82,7 +82,7 @@ pub(crate) async fn run_retry(
     params: moc_protocol::methods::SessionRetryParams,
 ) -> Result<PromptResult, RpcError> {
     let session_id = params.session_id.clone();
-    // 当顶层父会话自身上一轮已正常结束、但后台仍有挂起子代理 时，
+    // 当顶层父会话自身前一回合已正常结束、但后台仍有挂起子代理时，
     // 统一 `/resume` / `/retry` 直接拉起这些后台工作，不再消耗一次无意义的父模型请求。
     if let Ok(record) = inner.sessions.get(&session_id).await {
         let (is_subagent, prompt_seq, model_selector) = {

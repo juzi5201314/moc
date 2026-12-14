@@ -244,7 +244,7 @@ async fn bookkeeping_changes_on_fresh_session_stay_off_disk_until_first_message(
         info.created_at_ms,
     );
 
-    // 新会话上的配置变更只应用到内存：不落盘、不入列。
+    // 新会话上的配置变更只应用到内存：不写盘、不入列。
     table
         .set_model(&info.id, "p/other".into())
         .await
@@ -263,7 +263,7 @@ async fn bookkeeping_changes_on_fresh_session_stay_off_disk_until_first_message(
     let record = table.get(&info.id).await.expect("取会话");
     assert_eq!(record.state.lock().await.session.model, "p/other");
     drop(record);
-    // 未落盘会话的 read_entries 能看到内存缓冲的整条链。
+    // 未写盘会话的 read_entries 能看到内存缓冲的整条链。
     assert_eq!(
         table
             .read_entries(&info.id)
@@ -274,7 +274,7 @@ async fn bookkeeping_changes_on_fresh_session_stay_off_disk_until_first_message(
         "header + 3 条簿记"
     );
 
-    // 首条消息到来：header + 缓冲的簿记 + 消息整链一并落盘。
+    // 首条消息到来：header + 缓冲的簿记 + 消息整链一并写入磁盘。
     table
         .append_message(&info.id, Message::user_text("第一条"), None, None)
         .await
@@ -289,7 +289,7 @@ async fn bookkeeping_changes_on_fresh_session_stay_off_disk_until_first_message(
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].model, "p/other");
 
-    // 落盘的是完整链：卸载重载后簿记变更仍然生效。
+    // 写入的是完整链：卸载重载后簿记变更仍然生效。
     table.unload(&info.id).await.expect("卸载");
     let reloaded = table.load(&info.id, None).await.expect("重载");
     assert_eq!(reloaded.session.model, "p/other");

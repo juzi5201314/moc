@@ -4,7 +4,7 @@ _version = 2
 disabled = { zh = "插件 `%{plugin}` 已在本进程内禁用（首次失败：%{first}）；修复后运行 /plugins reload 或重启 moc", en = "Plugin `%{plugin}` is disabled for this process (first failure: %{first}); run /plugins reload or restart moc after fixing it" }
 outside_dir = { zh = "模块路径不在插件目录内", en = "Module path is outside the plugin directory" }
 module_read = { zh = "读取模块失败：%{error}", en = "Failed to read module: %{error}" }
-not_relative = { zh = "`%{name}` 不是相对路径；插件不能导入 npm 依赖或 node: 内建模块", en = "`%{name}` is not a relative path; plugins cannot import npm dependencies or node: builtins" }
+not_relative = { zh = "`%{name}` 须为相对路径；仅支持本地模块（不支持 npm 或 node: 模块）", en = "`%{name}` must be a relative path; only local modules are supported (no npm or node: builtins)" }
 resolve_failed = { zh = "解析 `%{name}` 失败：%{error}", en = "Failed to resolve `%{name}`: %{error}" }
 outside_plugin = { zh = "`%{name}` 指向插件目录之外", en = "`%{name}` points outside the plugin directory" }
 module_ext = { zh = "`%{name}` 只支持 .js/.mjs 模块", en = "`%{name}` only supports .js/.mjs modules" }
@@ -26,11 +26,11 @@ origin_dirs = { zh = "配置 dirs（%{dir}）", en = "config dirs (%{dir})" }
 origin_user = { zh = "用户 .moc/plugins", en = "user .moc/plugins" }
 thread_gone = { zh = "插件 `%{name}` 的线程已退出", en = "Plugin `%{name}`'s thread has exited" }
 thread_spawn = { zh = "无法启动插件线程：%{error}", en = "Failed to start the plugin thread: %{error}" }
-watchdog_spawn = { zh = "无法启动加载看门狗：%{error}", en = "Failed to start the load watchdog: %{error}" }
-load_timeout = { zh = "插件在 %{ms} ms 内没有完成加载（模块求值 + activate）", en = "Plugin did not finish loading within %{ms} ms (module evaluation + activate)" }
+watchdog_spawn = { zh = "无法启动加载超时监控：%{error}", en = "Failed to start load timeout monitor: %{error}" }
+load_timeout = { zh = "插件超过 %{ms} ms 未完成加载", en = "Plugin did not finish loading within %{ms} ms" }
 entry_read = { zh = "读取 %{file} 失败：%{error}", en = "Failed to read %{file}: %{error}" }
-await_unsettled = { zh = "模块顶层 await 没有落定：插件里没有定时器或事件循环", en = "The module's top-level await never settled: plugins have no timers or event loop" }
-default_export = { zh = "`export default` 必须是对象；导出形状见 docs/plugins.md", en = "`export default` must be an object; see docs/plugins.md for the export shape" }
+await_unsettled = { zh = "模块顶层 await 未完成（插件无定时器与事件循环）", en = "Module top-level await did not complete (plugins have no timers or event loop)" }
+default_export = { zh = "`export default` 须为对象，格式见 docs/plugins.md", en = "`export default` must be an object; see docs/plugins.md" }
 export_unknown_field = { zh = "`export default` 里有未知字段 `%{key}`", en = "`export default` contains unknown field `%{key}`" }
 tool_name_invalid = { zh = "工具名 `%{name}` 不合法（1-64 位字母/数字/下划线/连字符，且不能用 mcp__ 前缀）", en = "Tool name `%{name}` is invalid (1-64 letters/digits/underscores/hyphens; the mcp__ prefix is not allowed)" }
 tool_decl_object = { zh = "工具 `%{name}` 的声明必须是对象", en = "Tool `%{name}`'s declaration must be an object" }
@@ -45,15 +45,15 @@ cmd_params_array = { zh = "命令 `%{name}` 的 params 必须是参数声明数�
 cmd_params_depth = { zh = "命令 `%{name}` 的 params 嵌套层数超过上限（最多 4 层）", en = "Command `%{name}`'s params nesting exceeds the maximum depth (4)" }
 cmd_param_object = { zh = "命令 `%{name}` 的 params 项必须是对象", en = "Each item in command `%{name}`'s params must be an object" }
 cmd_param_unknown_field = { zh = "命令 `%{name}` 的参数声明里有未知字段 `%{key}`", en = "Command `%{name}`'s parameter declaration contains unknown field `%{key}`" }
-cmd_param_name = { zh = "命令 `%{name}` 的参数 name 必须是 1–64 字节非空且不含空白的字符串", en = "Command `%{name}`'s parameter name must be a 1-64 byte non-empty string without whitespace" }
-cmd_param_kind = { zh = "命令 `%{name}` 的参数 `%{param}` kind 必须是 text / path / choice / number / token", en = "Command `%{name}`'s parameter `%{param}` kind must be one of text / path / choice / number / token" }
+cmd_param_name = { zh = "命令 `%{name}` 的参数 name 须为 1–64 字节非空无空白字符串", en = "Command `%{name}`'s parameter name must be a 1-64 byte non-empty string without whitespace" }
+cmd_param_kind = { zh = "命令 `%{name}` 参数 `%{param}` 的 kind 须为 text/path/choice/number/token", en = "Command `%{name}`'s parameter `%{param}` kind must be one of text / path / choice / number / token" }
 cmd_param_accepts_text = { zh = "命令 `%{name}` 的参数 `%{param}` 只有 choice 类型可以设置 acceptsText", en = "Command `%{name}`'s parameter `%{param}` can only set acceptsText when kind is choice" }
 cmd_param_choices_required = { zh = "命令 `%{name}` 的 choice 参数 `%{param}` 必须提供非空 choices 数组", en = "Command `%{name}`'s choice parameter `%{param}` requires a non-empty choices array" }
 cmd_param_choices_forbidden = { zh = "命令 `%{name}` 的非 choice 参数 `%{param}` 不能提供 choices", en = "Command `%{name}`'s non-choice parameter `%{param}` must not specify choices" }
 cmd_param_choices_array = { zh = "命令 `%{name}` 的参数 `%{param}` choices 必须是选项对象数组", en = "Command `%{name}`'s parameter `%{param}` choices must be an array of choice objects" }
 cmd_param_choice_object = { zh = "命令 `%{name}` 的参数 `%{param}` choices 项必须是对象", en = "Each item in command `%{name}`'s parameter `%{param}` choices must be an object" }
 cmd_param_choice_unknown_field = { zh = "命令 `%{name}` 的参数 `%{param}` 选项里有未知字段 `%{key}`", en = "A choice in command `%{name}`'s parameter `%{param}` contains unknown field `%{key}`" }
-cmd_param_choice_value = { zh = "命令 `%{name}` 的参数 `%{param}` 选项 value 必须是 1–64 字节非空且不含空白的字符串", en = "Each choice value in command `%{name}`'s parameter `%{param}` must be a 1-64 byte non-empty string without whitespace" }
+cmd_param_choice_value = { zh = "命令 `%{name}` 参数 `%{param}` 的选项 value 须为 1–64 字节非空无空白字符串", en = "Each choice value in command `%{name}`'s parameter `%{param}` must be a 1-64 byte non-empty string without whitespace" }
 cmd_param_choice_dup = { zh = "命令 `%{name}` 的参数 `%{param}` 选项 value `%{value}` 重复", en = "Duplicate choice value `%{value}` in command `%{name}`'s parameter `%{param}`" }
 hook_unknown = { zh = "未知钩子 `%{name}`（支持：%{supported}）", en = "Unknown hook `%{name}` (supported: %{supported})" }
 hook_not_fn = { zh = "钩子 `%{name}` 必须是函数", en = "Hook `%{name}` must be a function" }
@@ -64,7 +64,7 @@ field_object = { zh = "`%{key}` 必须是对象", en = "`%{key}` must be an obje
 field_bool = { zh = "`%{key}` 必须是布尔值", en = "`%{key}` must be a boolean" }
 modes_array = { zh = "工具 `%{owner}` 的 modes 必须是字符串数组", en = "Tool `%{owner}`'s modes must be an array of strings" }
 modes_unknown = { zh = "工具 `%{owner}` 的 modes 含未知模式 `%{name}`（default/ask/plan）", en = "Tool `%{owner}`'s modes contain unknown mode `%{name}` (default/ask/plan)" }
-modes_empty = { zh = "工具 `%{owner}` 的 modes 不能是空数组；不想暴露就删掉这个工具", en = "Tool `%{owner}`'s modes cannot be empty; remove the tool if it should not be exposed" }
+modes_empty = { zh = "工具 `%{owner}` 的 modes 不能为空数组；若不需要请移除该工具", en = "Tool `%{owner}`'s modes cannot be empty; remove the tool if unneeded" }
 config_key_invalid = { zh = "配置键必须是 1–128 字节且不含控制字符", en = "Config keys must be 1-128 bytes without control characters" }
 config_decl_object = { zh = "配置声明必须是对象", en = "Config declaration must be an object" }
 config_unknown_field = { zh = "配置声明包含未知字段", en = "Config declaration contains unknown fields" }
@@ -77,7 +77,7 @@ preset_object = { zh = "preset 声明必须是对象", en = "preset declaration 
 preset_unknown_field = { zh = "preset 声明包含未知字段", en = "preset declaration contains unknown fields" }
 preset_name = { zh = "preset name 须为小写字母开头的小写字母/数字/连字符，1–64 字节", en = "preset name must be 1-64 bytes of lowercase letters/digits/hyphens starting with a letter" }
 preset_desc = { zh = "固定角色必须提供非空 description", en = "A preset must provide a non-empty description" }
-preset_model = { zh = "角色 model 必须是非空字符串", en = "The preset's model must be a non-empty string" }
+preset_model = { zh = "角色模型必须是非空字符串", en = "Preset model must be a non-empty string" }
 preset_prompt = { zh = "preset 必须提供 systemPrompt 字符串", en = "preset must provide a systemPrompt string" }
 preset_prompt_empty = { zh = "systemPrompt 不能为空", en = "systemPrompt cannot be empty" }
 preset_prompt_long = { zh = "systemPrompt 超过 4000 字符上限", en = "systemPrompt exceeds the 4000-character limit" }
@@ -87,7 +87,7 @@ preset_tools_array = { zh = "tools.allow/deny 必须是字符串数组", en = "t
 preset_tools_exclusive = { zh = "tools.allow 与 tools.deny 互斥", en = "tools.allow and tools.deny are mutually exclusive" }
 no_invocation = { zh = "没有正在进行的插件调用", en = "No plugin invocation is in progress" }
 tool_only = { zh = "只有工具的 run 里可以调用宿主工具", en = "Host tools can only be called inside a tool's run" }
-bridge_no_call = { zh = "宿主桥没有登记工具调用", en = "The host bridge registered no tool call" }
+bridge_no_call = { zh = "宿主接口未登记工具调用", en = "Host interface registered no tool call" }
 args_json = { zh = "工具参数不是合法 JSON：%{error}", en = "Tool arguments are not valid JSON: %{error}" }
 call_channel_closed = { zh = "宿主调用通道已关闭", en = "The host call channel is closed" }
 host_call_timeout = { zh = "宿主工具调用超时", en = "Host tool call timed out" }
@@ -95,9 +95,9 @@ config_top_level = { zh = "配置只能在模块顶层注册", en = "Config can 
 config_dup = { zh = "配置键不能重复注册", en = "Config keys cannot be registered twice" }
 preset_top_level = { zh = "preset 只能在模块顶层注册", en = "presets can only be registered at module top level" }
 preset_dup = { zh = "agent preset `%{name}` 不能重复注册", en = "agent preset `%{name}` cannot be registered twice" }
-persistence_unavailable = { zh = "持久化桥不可用", en = "The persistence bridge is unavailable" }
+persistence_unavailable = { zh = "持久化接口不可用", en = "Persistence interface is unavailable" }
 persistence_unknown_op = { zh = "未知持久化操作", en = "Unknown persistence operation" }
-persistence_closed = { zh = "持久化桥已关闭", en = "The persistence bridge is closed" }
+persistence_closed = { zh = "持久化接口已关闭", en = "Persistence interface is closed" }
 persistence_timeout = { zh = "持久化请求超时", en = "Persistence request timed out" }
 state_key = { zh = "state 键必须是 1..128 UTF-8 字节", en = "state keys must be 1..128 UTF-8 bytes" }
 state_snapshot = { zh = "state 快照必须是对象", en = "state snapshots must be objects" }
@@ -109,7 +109,7 @@ no_hooks = { zh = "模块没有导出 hooks", en = "The module does not export h
 hook_missing = { zh = "钩子 `%{name}` 不存在", en = "Hook `%{name}` does not exist" }
 no_prompt = { zh = "模块没有导出 prompt", en = "The module does not export prompt" }
 field_fn = { zh = "`%{key}` 必须是函数", en = "`%{key}` must be a function" }
-promise_unsettled = { zh = "函数返回的 Promise 没有落定：插件里没有定时器或事件循环，Promise 必须能自行完成", en = "The function's returned Promise never settled: plugins have no timers or event loop, so the Promise must complete on its own" }
+promise_unsettled = { zh = "返回的 Promise 未完成（插件无定时器与事件循环，须自行完成）", en = "Returned Promise did not complete (plugins have no timers or event loop)" }
 threw_exception = { zh = "插件脚本抛出异常", en = "The plugin script threw an exception" }
 threw_unserializable = { zh = "插件抛出了无法序列化的值", en = "The plugin threw an unserializable value" }
 threw_error_object = { zh = "插件抛出了错误对象", en = "The plugin threw an error object" }
@@ -120,8 +120,8 @@ config_read_timeout = { zh = "读取插件配置超时", en = "Timed out reading
 budget_exhausted = { zh = "插件调用预算已耗尽", en = "The plugin invocation budget is exhausted" }
 thread_not_running = { zh = "插件 `%{name}` 没有运行中的线程", en = "Plugin `%{name}` has no running thread" }
 waiting_host_tool = { zh = "插件 `%{name}` 等待宿主工具超过 %{elapsed} ms；本次调用失败", en = "Plugin `%{name}` waited on a host tool for over %{elapsed} ms; this invocation failed" }
-plugin_timed_out = { zh = "插件 `%{name}` 超过 %{elapsed} ms 未返回；本进程内不再调用", en = "Plugin `%{name}` did not return within %{elapsed} ms; it will not be invoked again in this process" }
-tools_bridge_unavailable = { zh = "工具桥不可用", en = "The tools bridge is unavailable" }
+plugin_timed_out = { zh = "插件 `%{name}` 超过 %{elapsed} ms 未返回，已在本进程内停用", en = "Plugin `%{name}` timed out after %{elapsed} ms and is disabled for this process" }
+tools_bridge_unavailable = { zh = "工具接口不可用", en = "Tools interface is unavailable" }
 config_object = { zh = "插件配置必须是对象", en = "Plugin config must be an object" }
 config_unregistered = { zh = "配置 `%{key}` 未注册", en = "Config `%{key}` is not registered" }
 config_write_denied = { zh = "当前调用禁止修改插件配置", en = "The current invocation may not modify plugin config" }

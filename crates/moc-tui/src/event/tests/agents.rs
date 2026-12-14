@@ -65,7 +65,7 @@ fn agent_message_update_reaches_current_transcript() {
     );
 }
 
-/// 父请求失败只撤临时预览，异步到达且已落盘的结果保持原顺序。
+/// 父请求失败只撤回临时预览，异步到达且已持久化的结果保持原顺序。
 #[test]
 fn parent_error_preserves_delivered_agent_results() {
     use crate::transcript::Block;
@@ -158,7 +158,7 @@ async fn agents_action_opens_keyboard_picker_and_switches_siblings() {
         KeyCode::Char('n'),
     );
     assert!(app.modal.is_none(), "空名册不得弹模态");
-    assert_eq!(app.notice.as_deref(), Some("当前没有 subagent。"));
+    assert_eq!(app.notice.as_deref(), Some("当前没有子代理。"));
 
     // 注入两个不同状态的子代理：Completed(更新更晚) 与 Running(状态优先)。
     app.notice = None;

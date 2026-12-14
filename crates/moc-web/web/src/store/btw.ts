@@ -1,6 +1,6 @@
-// 旁路问答（BTW）：每会话一条内存线程，最多 20 轮；不进主转写、不落盘。
-// 2.0：流式更新与终态通过统一 `session/update`（`btw_event`）推送，断线后由
-// `session/attach` 快照 `btw_turns` 完整恢复，断线本身不标失败或丢弃正在进行的回答。
+// 旁路问答（BTW）：每会话一条内存线程，最多 20 轮，仅驻留内存、不写入主转写。
+// 流式更新与终态通过 `session/update`（`btw_event`）推送，断线后由
+// `session/attach` 快照的 `btw_turns` 恢复进度。
 
 import { produce } from "immer";
 import { create } from "zustand";

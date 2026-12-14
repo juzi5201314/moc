@@ -1,5 +1,4 @@
-//! Tier 2: Boundary & Corner Cases (F1 to F20, >=5 tests each = 100 tests)
-//! Derived directly from ORIGINAL_REQUEST.md and PROJECT.md specifications.
+//! TUI 布局、交互与渲染边界条件测试。
 
 use super::common::*;
 use moc_protocol::methods::{AgentStatus, PromptMode};
@@ -14,9 +13,7 @@ use moc_tui::widgets::prompt::PromptState;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
 
-// ============================================================================
-// F1: Modal Background Opacity Boundaries (R1.1)
-// ============================================================================
+// 弹窗不透明背景边界
 
 #[test]
 fn test_f1_b1_ask_modal_zero_options_opacity() {
@@ -137,9 +134,7 @@ fn test_f1_b5_completion_menu_opacity_clears_underlying_noise() {
     );
 }
 
-// ============================================================================
-// F2: Border Style Unification Boundaries (R1.2)
-// ============================================================================
+// 边框样式边界
 
 #[test]
 fn test_f2_b1_border_sharp_corner_consistency_across_modals() {
@@ -216,9 +211,7 @@ fn test_f2_b5_engine_menu_four_corners_intact() {
     );
 }
 
-// ============================================================================
-// F3: Spacing & Responsive Layout Boundaries (R1.3)
-// ============================================================================
+// 终端尺寸与响应式布局边界
 
 #[test]
 fn test_f3_b1_terminal_width_99_sidebar_hidden() {
@@ -270,9 +263,7 @@ fn test_f3_b5_aspect_ratio_extreme_tall() {
     assert_eq!(terminal.size().unwrap().height, 120);
 }
 
-// ============================================================================
-// F4: Help Modal Keyboard Navigation Boundaries (R2.1)
-// ============================================================================
+// 帮助弹窗边界
 
 #[test]
 fn test_f4_b1_help_modal_empty_bindings() {
@@ -328,9 +319,7 @@ fn test_f4_b5_help_modal_dismissal_restores_none() {
     assert!(app.modal.is_none(), "modal dismissed cleanly");
 }
 
-// ============================================================================
-// F5: Slash Command Navigation & Completion Boundaries (R2.2)
-// ============================================================================
+// 斜杠补全菜单边界
 
 #[test]
 fn test_f5_b1_slash_command_empty_input() {
@@ -388,9 +377,7 @@ fn test_f5_b5_slash_command_tab_candidate_name() {
     assert_eq!(cand.description, "导出当前会话");
 }
 
-// ============================================================================
-// F6: Prompt Queue Indicator & Preview Boundaries (R3.1)
-// ============================================================================
+// 提示排队边界
 
 #[test]
 fn test_f6_b1_queue_empty_no_indicator() {
@@ -455,9 +442,7 @@ fn test_f6_b5_queue_drain_to_empty() {
     );
 }
 
-// ============================================================================
-// F7: Prompt Input Multi-line & Undo Boundaries (R3.2)
-// ============================================================================
+// 多行输入编辑边界
 
 #[test]
 fn test_f7_b1_backspace_at_start_of_prompt() {
@@ -501,9 +486,7 @@ fn test_f7_b5_prompt_unicode_cjk_backspace() {
     assert_eq!(prompt.text, "中", "deletes complete multi-byte char");
 }
 
-// ============================================================================
-// F8: Prompt Mode Tagging & Persistence Boundaries (R3.3)
-// ============================================================================
+// 模式与引擎状态标签边界
 
 #[test]
 fn test_f8_b1_status_tag_plan_styling() {
@@ -559,9 +542,7 @@ fn test_f8_b5_engine_toggle_cycle() {
     }
 }
 
-// ============================================================================
-// F9: BTW Dock Visual Styling & Alignment Boundaries (R4.1)
-// ============================================================================
+// BTW 面板布局边界
 
 #[test]
 fn test_f9_b1_btw_dock_collapsed_height() {
@@ -597,9 +578,7 @@ fn test_f9_b5_btw_dock_tiny_terminal_handling() {
     assert_eq!(app.btw.area.height, 12);
 }
 
-// ============================================================================
-// F10: BTW Reasoning Stream & Multi-turn Boundaries (R4.2)
-// ============================================================================
+// BTW 思考流与多轮对话边界
 
 #[test]
 fn test_f10_b1_btw_stream_running_spinner() {
@@ -642,9 +621,7 @@ fn test_f10_b5_btw_failed_turn_styling() {
     assert_eq!(turn.status.label(), status::FAILED);
 }
 
-// ============================================================================
-// F11: BTW History Scroll & Expansion Toggle Boundaries (R4.3)
-// ============================================================================
+// BTW 历史滚动与折叠切换边界
 
 #[test]
 fn test_f11_b1_btw_scroll_top_clamp() {
@@ -690,9 +667,7 @@ fn test_f11_b5_btw_50_turns_handling() {
     assert_eq!(turns.len(), 50);
 }
 
-// ============================================================================
-// F12: Markdown Syntax Highlighting Boundaries (R5.1)
-// ============================================================================
+// Markdown 代码块高亮边界
 
 #[test]
 fn test_f12_b1_code_block_unsupported_language() {
@@ -741,9 +716,7 @@ fn test_f12_b5_code_block_extreme_line_length() {
     );
 }
 
-// ============================================================================
-// F13: Markdown Table & Border Rendering Boundaries (R5.2)
-// ============================================================================
+// Markdown 表格渲染边界
 
 #[test]
 fn test_f13_b1_table_zero_rows() {
@@ -788,9 +761,7 @@ fn test_f13_b5_table_empty_cells() {
     assert!(!rendered.is_empty(), "empty table cells render");
 }
 
-// ============================================================================
-// F14: Markdown Code Block Copy Affordance Boundaries (R5.3)
-// ============================================================================
+// Markdown 代码块复制边界
 
 #[test]
 fn test_f14_b1_copy_button_small_code_block() {
@@ -834,9 +805,7 @@ fn test_f14_b5_empty_code_block_copy() {
     assert!(!rendered.is_empty(), "empty code block renders cleanly");
 }
 
-// ============================================================================
-// F15: Subagent Sidebar Compact View & Hierarchy Boundaries (R6.1)
-// ============================================================================
+// 子代理侧栏数量边界
 
 #[test]
 fn test_f15_b1_subagent_sidebar_zero_agents() {
@@ -901,9 +870,7 @@ fn test_f15_b5_subagent_sidebar_10_agents_overflow_7() {
     );
 }
 
-// ============================================================================
-// F16: Subagent Swarm Status Badges Boundaries (R6.2)
-// ============================================================================
+// 子代理状态枚举边界
 
 #[test]
 fn test_f16_b1_agent_status_queued_badge() {
@@ -935,9 +902,7 @@ fn test_f16_b5_agent_status_stopped_badge() {
     assert_eq!(view.info.status, AgentStatus::Stopped);
 }
 
-// ============================================================================
-// F17: Subagent Status Update & Navigation Boundaries (R6.3)
-// ============================================================================
+// 子代理状态更新与切换边界
 
 #[test]
 fn test_f17_b1_subagent_empty_last_message() {
@@ -995,9 +960,7 @@ fn test_f17_b5_subagent_switch_active_agent_selection() {
     assert_eq!(app.subagent_selected.as_deref(), Some("a1"));
 }
 
-// ============================================================================
-// F18: Todo & Phase Progress Tracking Boundaries (R7.1)
-// ============================================================================
+// Todo 阶段与任务状态边界
 
 #[test]
 fn test_f18_b1_todo_zero_phases() {
@@ -1034,9 +997,7 @@ fn test_f18_b5_todo_long_task_title_truncation() {
     assert!(phase.items[0].task.len() > 200);
 }
 
-// ============================================================================
-// F19: Context Window Usage Gauge & Breakdown Boundaries (R8.1)
-// ============================================================================
+// 上下文用量统计边界
 
 #[test]
 fn test_f19_b1_context_gauge_zero_tokens() {
@@ -1076,9 +1037,7 @@ fn test_f19_b5_context_breakdown_tooltip_or_stats() {
     assert_eq!(app.context_usage.as_ref().unwrap().sections.len(), 3);
 }
 
-// ============================================================================
-// F20: Mode Switcher & Visual Indicator Boundaries (R8.2)
-// ============================================================================
+// 引擎切换菜单边界
 
 #[test]
 fn test_f20_b1_engine_menu_selection_wrap() {

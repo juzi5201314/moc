@@ -145,7 +145,7 @@ pub(crate) struct CoreInner {
     pub agent_tasks: Mutex<tokio::task::JoinSet<()>>,
     pub prompts: Mutex<tokio::task::JoinSet<()>>,
     pub shutdown: tokio_util::sync::CancellationToken,
-    /// 进程级优雅停机休眠标志：置位后取消信号按休眠保存（`Suspended`）而非人工终止（`Stopped`）落盘。
+    /// 进程级优雅停机休眠标志：置位后取消信号按休眠保存（`Suspended`）而非人工终止（`Stopped`）。
     pub hibernating: AtomicBool,
     /// 正在执行 `/pause` 休眠的会话树 ID 集合。
     pub hibernating_sessions: RwLock<std::collections::HashSet<String>>,
@@ -165,7 +165,7 @@ pub(crate) struct CoreInner {
     pub maintenance_started: AtomicBool,
     /// 各项目工作区（规范化 cwd）最近一次被访问的时间戳，用于回收长期未用的项目级缓存。
     pub cwd_last_used: parking_lot::Mutex<HashMap<PathBuf, std::time::Instant>>,
-    /// 工具问题反馈的异步压缩去重落盘器（按月写入 `$MOC_HOME/reports/`）。
+    /// 工具问题反馈的异步压缩去重写入器（按月写入 `$MOC_HOME/reports/`）。
     pub report_sink: crate::tools::report::ReportSink,
 }
 

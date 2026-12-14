@@ -136,7 +136,7 @@ impl ImageGenError {
         }
     }
 
-    /// 用于界面展示和落盘的副本，不将上游回显的临时链接存入会话。
+    /// 用于界面展示和持久化的脱敏副本，避免将上游临时链接存入会话。
     pub fn display_body(&self) -> Option<String> {
         self.raw_body()
             .map(|body| crate::error::redact_urls(body).into_owned())
@@ -229,7 +229,7 @@ impl Client {
             .map(str::to_owned);
         let bytes = read_limited_checked(response, MAX_RESPONSE_BYTES).await?;
 
-        // 兜底：部分非标兼容服务直接返回二进制图片响应体。
+        // 兼容部分非标准服务直接返回二进制图片响应体的情况。
         if content_type
             .as_deref()
             .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("image/"))

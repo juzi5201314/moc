@@ -217,7 +217,7 @@ impl InputHistory {
         entry
     }
 
-    /// UI 只更新句柄索引；串行后台写者负责序列化和落盘，退出时排空。
+    /// UI 只更新句柄索引；串行后台写者负责序列化并写入磁盘，退出时排空。
     pub(crate) fn record_background(&mut self, text: &str, cwd: &str) -> HistoryText {
         let entry = self.remember(text, Some(cwd));
         if self.writer.is_none() {

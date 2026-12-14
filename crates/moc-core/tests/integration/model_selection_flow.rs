@@ -148,7 +148,7 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
         Some(latest.model.as_str())
     );
 
-    // 只改过配置的会话不落盘、卸载即消失：先跑一条 bash 让它成为可恢复的真会话。
+    // 只改过配置的会话不写盘、卸载即消失：先跑一条 bash 让它成为可恢复的真会话。
     tui.call::<SessionBash>(BashParams {
         session_id: session.id.clone(),
         command: BashCommand {

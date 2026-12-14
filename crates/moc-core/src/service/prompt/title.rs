@@ -1,6 +1,6 @@
 //! 会话自动标题生成：即时本地提炼 + 可选后台模型生成。
 //!
-//! 方案采用两阶段：首条用户消息落盘瞬间先用增强本地规则落一个干净标题（含纯图片
+//! 方案采用两阶段：首条用户消息写入时先用本地规则生成初始标题（含纯图片
 //! 的 `[image]` 占位），再按 `[models.roles].title` 在后台异步调用模型生成更精炼的
 //! 标题；写回前校验本地标题记录仍然有效。送入模型的材料按目标模型真实词表与
 //! `context_window` 做前置 token 预算控制（单条长文本采用头尾采样，多轮历史采用
@@ -41,7 +41,7 @@ const HISTORY_MAX_INPUT_TOKENS: u64 = 3_200;
 const MAX_HISTORY_SAMPLE_TURNS: usize = 16;
 /// 历史重生成每条入选轮次的最低正文 token 保障，窗口极小时优先缩减轮次数。
 const MIN_TOKENS_PER_HISTORY_TURN: u64 = 32;
-/// 历史轮次标签/属性的粗略包装 token 估算（用于预估最大可容纳轮数，最终按实测收敛）。
+/// 历史轮次标签/属性的粗略包装 token 估算（用于预估最大可容纳轮数，最终以实测为准）。
 const HISTORY_TURN_WRAPPER_ESTIMATE: u64 = 12;
 /// 标题模型用户消息最小可用 token 门槛（含包装），低于此值直接跳过模型调用。
 const MIN_USER_MESSAGE_TOKENS: u64 = 48;
@@ -496,7 +496,7 @@ fn collect_history(entries: &[StoredEntry]) -> Result<(String, HistoryInput), Rp
 
     let mut images = TitleInput::default();
     if !has_text {
-        // 采样轮次全无正文时补扫全历史：若存在带正文的未采样轮次则收集之，否则聚合图片兜底。
+        // 采样轮次全无正文时补扫全历史：收集带正文的未采样轮次，若仍无则回退为聚合图片。
         let mut text_indices = Vec::new();
         for (idx, (message, source)) in valid.iter().enumerate() {
             let input = extract_history_entry_input(message, source);
@@ -765,7 +765,7 @@ fn build_single_text_message(
         text_budget = next_excerpt_budget.saturating_add(hint_used);
     }
 
-    // 极端转义膨胀兜底：退到最小安全前缀并复核预算。
+    // 极端转义膨胀回退：退到最小安全前缀并复核预算。
     let fallback_prefix = counter.prefix_within_tokens(trimmed, text_budget.min(32));
     if !fallback_prefix.is_empty() {
         let msg =
@@ -1416,7 +1416,7 @@ fn next_image_shrink(current: ImageSpec, protocol: Protocol) -> Option<ImageSpec
     None
 }
 
-/// 沿用主循环的错误分类、次数与退避，标题任务额外排除超时。
+/// 复用主循环的错误分类、次数与退避，标题任务额外排除超时。
 fn title_retry_delay(
     policy: &moc_llm::RetryPolicy,
     attempt: u32,
@@ -2253,7 +2253,7 @@ mod tests {
         let counter = TokenCounter::default();
         let system_prompt = build_system_prompt("auto", "zh", true);
 
-        // 1) 超大粘贴（> 64 KiB）在采集阶段即按头尾收口，且保留结尾真实意图，不重复嵌套省略标记。
+        // 1) 超大粘贴（> 64 KiB）在采集阶段按头尾截断，保留结尾真实意图，不重复嵌套省略标记。
         let huge = format!(
             "```log\nSTART_MARKER: worker boot\n{}\n```\n请帮我排查尾部 OOM 内存泄漏问题",
             "noise line 1234567890 abcdefghij\n".repeat(4_000)

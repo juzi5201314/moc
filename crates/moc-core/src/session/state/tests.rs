@@ -47,7 +47,7 @@ fn retired_orchestration_records_preserve_session_history() {
     );
 }
 
-/// 工具结果按完成顺序落盘，模型投影必须回到调用顺序。
+/// 工具结果按完成顺序写入，模型投影必须回到调用顺序。
 #[test]
 fn out_of_order_tool_results_project_in_call_order() {
     use moc_llm::{ContentPart, Role, ToolCall};
@@ -489,7 +489,7 @@ fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
     let mut state = SessionState::from_entries(vec![header]).unwrap();
     assert_eq!(state.transcript_token_encoding, moc_tok::Encoding::DeepSeekV3);
 
-    // 1. 新版响应自带 PersistedContextAnchor，落盘重放后无损恢复。
+    // 1. 新版响应自带 PersistedContextAnchor，持久化重放后无损恢复。
     state.apply_entry(Entry::from_payload(
         EntryPayload::Response {
             message: Message::assistant_text("中文测试回复"),

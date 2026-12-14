@@ -119,7 +119,7 @@ pub struct SessionRecord {
     /// 存 `Arc<RewindTail>` 便于 `session/attach` 与 `load_pages` 在锁内 O(1) 冻结引用，锁外投影。
     rewind_stash: parking_lot::Mutex<Vec<Arc<RewindTail>>>,
     /// 被回退孤立的子代理 id：截掉的尾部引用过、但保留前缀不引用的那些。
-    /// redo 把引用接回时摘除对应标记；新历史落盘作废 stash 后标记仍保留——
+    /// redo 把引用接回时摘除对应标记；新历史写入作废 stash 后标记仍保留——
     /// 那条分支已永久死去，名册继续对它们不可见。
     ///
     /// 与 transcript 截断同为永久事实，所以写进父会话 sidecar 的

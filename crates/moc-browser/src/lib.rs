@@ -235,7 +235,6 @@ pub use page_session::{
     SnapshotRenderMode, SnapshotRequestMode,
 };
 
-/// 返回当前 UNIX 毫秒时间戳。
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

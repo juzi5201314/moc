@@ -80,16 +80,16 @@ it("计划卡可不执行并恢复待审，失败不清提醒，成功只更新�
     .mockResolvedValue({ session_id: info.id, engine: "standard", plan_active: false });
   const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
   expect(attentionCount(useTranscript.getState(), info.id)).toBe(2);
-  fireEvent.click(thread.getByRole("button", { name: "不执行" }));
+  fireEvent.click(thread.getByRole("button", { name: "Dismiss" }));
   await waitFor(() =>
-    expect(thread.getByRole("button", { name: "不执行" }).hasAttribute("disabled")).toBe(false),
+    expect(thread.getByRole("button", { name: "Dismiss" }).hasAttribute("disabled")).toBe(false),
   );
   expect(attentionCount(useTranscript.getState(), info.id)).toBe(2);
-  expect(thread.queryByRole("button", { name: "恢复待审" })).toBeNull();
+  expect(thread.queryByRole("button", { name: "Restore" })).toBeNull();
 
   for (const [button, action, pending, nextButton] of [
-    ["不执行", "reject", 0, "恢复待审"],
-    ["恢复待审", "restore", 1, "不执行"],
+    ["Dismiss", "reject", 0, "Restore"],
+    ["Restore", "restore", 1, "Dismiss"],
   ] as const) {
     fireEvent.click(thread.getByRole("button", { name: button }));
     await waitFor(() =>
@@ -2101,7 +2101,7 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
     </TooltipProvider>,
   );
   await act(async () => {});
-  // 独立 Note 不影响上一轮的 Retry；压缩分隔条随工作流折叠，展开后仍可查看明细。
+  // 独立 Note 不影响前一个回合的 Retry；压缩分隔条随工作流折叠，展开后仍可查看明细。
   expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
   expect(thread.queryByText("上下文已压缩")).toBeNull();
   expect(thread.queryByText("上下文已裁剪")).toBeNull();

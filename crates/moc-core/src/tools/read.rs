@@ -306,7 +306,7 @@ fn render_text_resource(
 }
 
 /// 页脚只在工具主动截断时出现：显式 limit 的行数全部送达视为未截断，保持静默；
-/// 默认页大小截断沿用普通续读提示，字节预算砍在请求行数之前则点名原因。
+/// 默认页大小截断使用普通续读提示，字节预算砍在请求行数之前则点名原因。
 fn page_footer(
     start: usize,
     end: usize,
@@ -353,7 +353,7 @@ fn resolve_path(cwd: &Path, value: &str) -> Result<PathBuf, ToolError> {
 
 /// 路径不存在时给出同目录里词干相同的相近条目（最多 5 个，按名字排序）。
 ///
-/// 词干取第一个 `.` 之前的部分且不区分大小写；展示路径沿用用户传入的
+/// 词干取第一个 `.` 之前的部分且不区分大小写；展示路径保持用户传入的
 /// 相对/绝对形式。只在报错路径上读一次目录。
 fn similar_entries(cwd: &Path, value: &str) -> Option<String> {
     let joined = cwd.join(value);

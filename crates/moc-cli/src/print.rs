@@ -47,7 +47,7 @@ pub struct PrintResult {
     pub finish_reason: Option<String>,
     /// 本轮实际发生的模型请求数（`generation_started` 计数）。
     pub num_turns: usize,
-    /// `edit` / `write` 成功落盘的文件（去重、按首次出现排序）。
+    /// `edit` / `write` 成功写入的文件（去重、按首次出现排序）。
     pub changed_files: Vec<String>,
     pub tool_calls: Vec<ToolCallSummary>,
     /// 被权限拒绝的工具调用数。
@@ -96,14 +96,14 @@ impl PrintResult {
     }
 }
 
-/// `stream-json` 兼容外层行结构：固定只输出 `session_id` 与 `update`，不透出 2.0 订阅信封字段。
+/// `stream-json` 外层行结构：固定只输出 `session_id` 与 `update`，不包含订阅信封字段。
 #[derive(Serialize)]
 struct StreamJsonLine<'a> {
     session_id: &'a str,
     update: &'a SessionUpdate,
 }
 
-/// 把协议更新格式化为 `stream-json` 单行 NDJSON，保持与 1.x 兼容的字段形状。
+/// 把协议更新格式化为 `stream-json` 单行 NDJSON。
 fn format_stream_json_line(params: &SessionUpdateParams) -> Option<String> {
     serde_json::to_string(&StreamJsonLine {
         session_id: &params.session_id,
@@ -149,10 +149,9 @@ impl PrintCollector {
         }
     }
 
-    /// `write` 成功必落盘，但不产 diff 时（建空文件、仅行尾变化、覆盖非 UTF-8）
-    /// 也要计入：从参数取 `path` 兜底；相对路径按会话 cwd 解析，与
-    /// `ToolFileDiff.path`（经 `resolve_tool_path` 规范化）对齐。
-    /// `edit` 无 diff 即无实际修改（比如把一行换成相同内容），不能靠参数判断，跳过。
+    /// `write` 成功但无 diff 时（建空文件、仅行尾变化、覆盖非 UTF-8）从参数取 `path` 补录；
+    /// 相对路径按会话 cwd 解析，以与 `ToolFileDiff.path`（经 `resolve_tool_path` 规范化）一致。
+    /// `edit` 无 diff 即无实际修改（如替换为相同内容），直接跳过。
     fn record_write_targets(&mut self, name: &str, arguments: &str) {
         if name != "write" {
             return;
@@ -167,7 +166,7 @@ impl PrintCollector {
             (Some(cwd), false) => cwd.join(path),
             _ => std::path::PathBuf::from(path),
         };
-        // 文件刚落盘必然存在：canonicalize 解决 `..` 与符号链接，与 diff 路径同形可去重；
+        // 文件刚写入磁盘必然存在：canonicalize 解决 `..` 与符号链接，与 diff 路径同形可去重；
         // 失败时退回词法归一，保证输出仍是可用的绝对路径。
         let resolved =
             std::fs::canonicalize(&joined).unwrap_or_else(|_| normalize_lexically(&joined));
@@ -298,7 +297,7 @@ pub fn classify(
     }
 }
 
-/// 词法归一化路径：折叠 `.` 与 `..`，不触碰文件系统（canonicalize 失败时的兜底）。
+/// 词法归一化路径：折叠 `.` 与 `..`，不访问文件系统（canonicalize 失败时回退使用）。
 fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
     use std::path::Component;
     let mut out = std::path::PathBuf::new();
@@ -317,9 +316,7 @@ fn normalize_lexically(path: &std::path::Path) -> std::path::PathBuf {
     out
 }
 
-/// `stream-json` 的一条更新行就是 [`SessionUpdateParams`] 自身的 JSON 形状：
-/// `{"session_id": "...", "update": {"type": "...", ...}}`，schema 与协议一致。
-/// 提示尚未开始就已失败时按同一 stdout 约定补一行错误汇总。
+/// 提示尚未开始就已失败时，按与正常结果相同的 stdout 约定输出一行错误汇总。
 pub fn emit_early_error(format: OutputFormat, error: &anyhow::Error) {
     if format == OutputFormat::Text {
         return;

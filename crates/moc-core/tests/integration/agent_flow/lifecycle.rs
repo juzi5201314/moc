@@ -275,7 +275,7 @@ fn spawn_schema_rejects_task_task_conflict_and_batch_bounds() {
 }
 
 /// 回退截断 spawn 记录后子代理成孤儿：运行中被停杀、从名册与 wait 目标消失、
-/// 标记落盘持久化；redo 接回 spawn 引用后重新可见，但已停的代理不复活。
+/// 标记持久化到磁盘；redo 接回 spawn 引用后重新可见，但已停的代理不复活。
 #[tokio::test]
 async fn rewinding_past_a_spawn_orphans_stops_and_hides_the_child() {
     let upstream = MockServer::builder().start().await;
@@ -391,7 +391,7 @@ async fn rewinding_past_a_spawn_orphans_stops_and_hides_the_child() {
     });
     assert!(stopped_update, "孤儿停杀必须推送状态变化");
 
-    // 孤儿标记随截断落盘到父会话 sidecar。
+    // 孤儿标记随截断写入父会话 sidecar。
     let store = moc_core::session::store::SessionStore::new(harness.root.path().join("sessions"));
     let paths = store
         .find(&parent_id)

@@ -103,7 +103,7 @@ const LEGACY_WORKSPACES_KEY = "dsh-workspaces-paths";
 /** 最近一次 web/state 返回的版本戳；null 表示还没读到，不能写。 */
 let revision: string | null = null;
 let queue: Promise<unknown> = Promise.resolve();
-/** 本地单调递增代数与已确认代数；localGen > syncedGen 表示尚有未落盘的乐观改动。 */
+/** 本地单调递增代数与已确认代数；localGen > syncedGen 表示尚有未保存的乐观改动。 */
 let localGen = 0;
 let syncedGen = 0;
 /** 队列尾部是否已挂好一次合并同步任务，防止高频连点堆积多余的 web/state_save RPC。 */
@@ -176,7 +176,7 @@ function fromWire(state: WebState): Prefs {
       ? state.sketch_style
       : "hand_drawn";
   return {
-    // 全字段 serde(default)：缺省键按 Rust `Default for WebState` 的同一组值兜底。
+    // 全字段 serde(default)：缺省键采用与 Rust `Default for WebState` 相同的默认值。
     theme: state.theme ?? "system",
     fontFamily: normalizeFontPref(state.font_family),
     codeFontFamily: normalizeFontPref(state.code_font_family),
@@ -210,7 +210,7 @@ function apply(doc: WebStateDocument): void {
  *
  * revision 是内容哈希：相同 revision 即相同内容，天然去重——广播与
  * BroadcastChannel 可能双路送达，第二次到达直接丢弃。丢弃本地未确认的
- * 乐观改动前提示一次；保存方自己的回显不经过这里，乐观更新保持领先。
+ * 乐观改动时提示一次；保存方自己的回显不经过这里，乐观更新保持领先。
  */
 function adopt(doc: WebStateDocument): void {
   if (doc.revision === revision) return;
@@ -297,7 +297,7 @@ function readLegacy(): { prefs: Partial<Prefs>; workspaces: string[] } {
   const prefs: Partial<Prefs> = {};
   try {
     const raw = JSON.parse(localStorage.getItem(LEGACY_PREFS_KEY) ?? "null");
-    // zustand persist 包成 { state, version }；兜底兼容裸对象。
+    // zustand persist 包成 { state, version }，同时兼容裸对象。
     const state = (raw?.state ?? raw ?? {}) as Record<string, unknown>;
     if (state.theme === "system" || state.theme === "light" || state.theme === "dark") {
       prefs.theme = state.theme;

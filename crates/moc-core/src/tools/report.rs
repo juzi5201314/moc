@@ -1,4 +1,4 @@
-//! 模型侧工具问题报告（`report` 工具）与异步 zstd 压缩去重落盘。
+//! 模型侧工具问题报告（`report` 工具）与异步 zstd 压缩去重持久化。
 //!
 //! 仅在 `[tools.report].enabled = true` 时向模型暴露；在 Default/Ask/Plan 模式、
 //! 子代理（含白名单角色）与 PTC 模式下均可用。当前仅保存在本地
@@ -26,7 +26,7 @@ use crate::session::store::now_ms;
 
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOrigin, ToolOutcome};
 
-/// 落盘记录 schema 版本；未来接入遥测或字段演进时按版本号兼容。
+/// 持久化记录 schema 版本；未来接入遥测或字段演进时按版本号兼容。
 pub const REPORT_SCHEMA_VERSION: u8 = 1;
 
 const REPORTS_SUBDIR: &str = "reports";
@@ -128,7 +128,7 @@ impl From<ToolOrigin> for ReportToolOrigin {
     }
 }
 
-/// 落盘的单条去重工具报告。
+/// 持久化的单条去重工具报告。
 ///
 /// 采用扁平字段与固定序列化顺序：既方便 `jq` / DuckDB / Python 直接按字段分类、
 /// 排序与聚合统计，又能让 zstd 滑动窗口获得最高压缩率。
@@ -387,7 +387,7 @@ impl Tool for ReportTool {
     }
 }
 
-/// 进程级异步报告落盘器：惰性启动单个后台 writer，按月压缩存储并去重。
+/// 进程级异步报告写入器：惰性启动单个后台 writer，按月压缩存储并去重。
 pub(crate) struct ReportSink {
     reports_dir: PathBuf,
     state: parking_lot::Mutex<SinkState>,
@@ -417,7 +417,7 @@ impl ReportSink {
         }
     }
 
-    /// 非阻塞入队，由后台单写任务异步批量压缩与去重落盘。
+    /// 非阻塞入队，由后台单写任务异步批量压缩并去重写入。
     pub fn submit(&self, month: String, record: ToolReportRecord) {
         let sender = {
             let mut state = self.state.lock();
@@ -445,7 +445,7 @@ impl ReportSink {
         }
     }
 
-    /// 等待当前已入队的全部报告落盘完成（测试与显式同步用）。
+    /// 等待当前已入队的全部报告写入完成（测试与显式同步用）。
     #[cfg(test)]
     pub async fn flush(&self) {
         let sender = self.state.lock().sender.clone();
@@ -458,7 +458,7 @@ impl ReportSink {
         }
     }
 
-    /// 关闭入口通道并等待后台任务把剩余报告全部落盘。
+    /// 关闭入口通道并等待后台任务把剩余报告全部写入磁盘。
     pub async fn shutdown(&self) {
         let worker = {
             let mut state = self.state.lock();
@@ -1115,7 +1115,7 @@ mod tests {
             "claude-sonnet",
         );
 
-        // 第一次启动：写入 r1，落盘，再追加新记录 r2（触发多帧 append），再写入重复 r1_dup（触发去重 +1 与重写）。
+        // 第一次启动：写入 r1 并刷盘，再追加新记录 r2（触发多帧 append），再写入重复 r1_dup（触发去重 +1 与重写）。
         let sink = ReportSink::new(dir.path());
         sink.submit(month.clone(), r1.clone());
         sink.flush().await;

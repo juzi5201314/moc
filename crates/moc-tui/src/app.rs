@@ -311,7 +311,7 @@ pub struct App {
     pub scroll_offset: usize,
     /// 是否有进行中的提示。
     pub prompt_running: bool,
-    /// 独立技能摘要操作；占用前台，状态只显示为不落盘的本地 Note。
+    /// 独立技能摘要操作；占用前台，状态仅显示为不持久化的本地 Note。
     pub skills_compacting: bool,
     /// 是否已经发出取消当前提示的请求。
     pub cancel_requested: bool,
@@ -321,7 +321,7 @@ pub struct App {
     pub compaction_progress: Option<CompactionProgress>,
     /// 等待自动重试的倒数便签；`None` = 当前不在重试等待中。
     pub retry_wait: Option<RetryWait>,
-    /// 本次提示正在等首次握手的 MCP server；生成开始或提示收尾时清空。
+    /// 当前提示正在等待首次握手的 MCP server；生成开始或提示结束时清空。
     pub mcp_connecting: Vec<String>,
     /// 已确认的持续推理截止时间，按本地时间展示。
     pub persistent_deadline: Option<String>,
@@ -393,7 +393,7 @@ pub struct App {
     pub selection_copied_at: Option<std::time::Instant>,
     /// 滚动条拖拽；`Some` 时左键拖动只改滚动偏移，不进入文本选区。
     pub scrollbar_drag: Option<ScrollbackDrag>,
-    /// 最近的鼠标坐标；绘制时按当前轨道判定悬停，避免布局变化后沿用旧命中状态。
+    /// 最近的鼠标坐标；绘制时按当前轨道判定悬停，避免布局变化后残留旧命中状态。
     pub scrollbar_pointer: Option<(u16, u16)>,
     /// ctrl+c 二次确认状态及触发时刻（3 秒内有效）。
     pub ctrl_c_pending: Option<(CtrlCPending, std::time::Instant)>,
@@ -409,7 +409,6 @@ pub struct App {
     pub warning: Option<String>,
     /// 当前 warning 的设置时刻（超时判定）。
     pub warning_at: Option<std::time::Instant>,
-    /// 退出标志。
     pub terminal_focused: bool,
     pub should_quit: bool,
     pub preferences: crate::config::TuiConfig,
@@ -443,7 +442,7 @@ pub struct App {
     /// 侧栏显隐覆盖：`None` = 自动（有任一 running 子代理就显示）。
     /// 用户手动切换后记住选择；新一轮代理开跑时回自动。
     pub subagent_sidebar: Option<bool>,
-    /// 上一轮名册状态里是否存在 running（sync 时检测「无 → 有」边沿）。
+    /// 上次同步名册时是否存在 running（用于检测「无 → 有」边沿）。
     subagent_running_seen: bool,
     /// 聚焦中的子代理；`Some` 时当前会话就是它，`Esc` 或双击 `←` 返回。
     pub focused: Option<FocusedAgent>,
@@ -562,11 +561,8 @@ pub struct Placed {
 /// 聚焦期间主会话的更新被忽略。
 #[derive(Debug, Clone)]
 pub struct FocusedAgent {
-    /// 返回时切回的会话。
     pub home: SessionInfo,
-    /// 返回时还原的输入草稿。
     pub home_draft: String,
-    /// 返回时还原的滚动偏移。
     pub home_scroll: usize,
 }
 
@@ -849,13 +845,13 @@ impl App {
             self.pending_modals.push_back(modal);
             self.show_next_pending_modal();
         } else {
-            // 无待答请求时，沿用请求弹窗替换其他浏览窗口的行为。
+            // 无待答请求时，请求弹窗直接替换其他浏览窗口。
             self.set_modal(Some(modal));
             self.focus = Focus::Prompt;
         }
     }
 
-    /// 其他窗口若替换了当前请求，仍沿用原来的取消语义；队列等待窗口空闲。
+    /// 其他窗口替换当前请求时按取消处理；队列等待窗口空闲后再展示下一项。
     pub fn show_next_pending_modal(&mut self) -> bool {
         // 接收端已取消的请求无需再展示；同步检查不等待任务退出。
         self.pending_modals.retain(|modal| match modal {

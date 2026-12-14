@@ -1,6 +1,6 @@
 // 每个已打开会话的视图（SessionView），以及有序 session/update 路由与 Core 托管交互队列。
 //
-// 2.0：权限与提问不再使用反向 RPC，改为由 `session/attach` 快照与
+// 权限与提问由 `session/attach` 快照与
 // `interaction_requested` / `interaction_resolved` 驱动，通过 `session/interaction_reply` 结算。
 
 import { enablePatches, produceWithPatches } from "immer";
@@ -66,7 +66,7 @@ export type TranscriptState = {
   ) => void;
   localStatus: (sessionId: string, tone: "info" | "warn" | "error", text: string) => void;
   failPrompt: (sessionId: string) => void;
-  /** 仅用于测试或显式本地中止；2.0 断线不再调用此方法。 */
+  /** 仅用于测试或显式本地中止。 */
   interruptAll: () => void;
 };
 

@@ -211,7 +211,7 @@ fn group_description_follows_grouping_path() {
     );
     select_group(&mut panel, "models/roles");
     let rows = screen(&mut panel, 120, 40);
-    assert!(locate(&rows, "各 session 角色使用的 model").is_some());
+    assert!(locate(&rows, "各会话角色使用的模型").is_some());
 
     let mut tools = loaded(
         "tools",

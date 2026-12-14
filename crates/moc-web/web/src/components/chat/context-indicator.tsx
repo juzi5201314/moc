@@ -7,7 +7,7 @@ import type { WebContextIndicator } from "@/protocol/types";
 
 export type ContextIndicatorStyle = WebContextIndicator;
 
-/** 旧样式沿用固定 75% / 90% 分档。 */
+/** classic 样式使用固定 75% / 90% 分档。 */
 function classicTone(percent: number): string {
   return percent >= 90 ? "text-destructive" : percent >= 75 ? "text-warn" : "text-muted-foreground";
 }

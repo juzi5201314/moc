@@ -46,7 +46,7 @@ const LINE_TONE: Record<DiffLine["kind"], string> = {
 
 const SIGN: Record<DiffLine["kind"], string> = { insert: "+", delete: "-", equal: " " };
 
-// core 保证正式 diff 中 old_no/new_no 组合唯一；流式预览可能暂缺行号，缺省时按序号兜底避免重复 key。
+// core 保证正式 diff 中 old_no/new_no 组合唯一；流式预览暂缺行号时以序号作为 key，避免重复。
 const lineKey = (line: DiffLine, index: number) =>
   line.old_no != null || line.new_no != null
     ? `${line.old_no ?? ""}:${line.new_no ?? ""}`

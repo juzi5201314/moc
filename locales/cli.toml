@@ -3,9 +3,9 @@ _version = 2
 # moc-cli 用户面文案：clap 帮助、行式输出、update 命令。
 
 [cli.update]
-help = { zh = "更新 moc。稳定版默认跟随稳定版；beta 跟随最高 beta、rc 或稳定版；rc 跟随最高 rc 或稳定版。--beta 强制选择所有通道中的最高版本。", en = "Update moc according to its installed channel: stable follows stable, beta follows beta/rc/stable, and rc follows rc/stable. --beta selects the highest version across all channels." }
-version_help = { zh = "安装指定版本，可用于降级，例如 v0.1.0-rc.1", en = "Install an exact version, including downgrades, e.g. v0.1.0-rc.1" }
-beta_help = { zh = "忽略当前通道，选择 stable、beta、rc 等所有版本中的最高版本", en = "Ignore the current channel and select the highest version across stable and all prerelease channels" }
+help = { zh = "按当前通道更新 moc（传 --beta 包含预发布版本）。", en = "Update moc on its current channel (pass --beta to include prereleases)." }
+version_help = { zh = "安装指定版本（可用于降级，如 v0.1.0-rc.1）", en = "Install a specific version, including downgrades (e.g. v0.1.0-rc.1)" }
+beta_help = { zh = "包含预发布通道，选择所有通道中的最新版本", en = "Include prerelease channels and install the highest available version" }
 no_release = { zh = "当前更新通道没有可用版本；可用 moc update --beta 检查所有通道", en = "No release is available for the current channel; use moc update --beta to check all channels" }
 no_exe = { zh = "无法定位 moc 可执行文件", en = "Cannot locate the moc executable" }
 no_http_client = { zh = "无法创建 HTTP 客户端", en = "Failed to create the HTTP client" }
@@ -13,7 +13,7 @@ latest = { zh = "已经是最新版本（v%{v}）", en = "Already on the latest 
 unsupported = { zh = "版本 %{tag} 不支持当前平台（%{platform}）", en = "Release %{tag} has no build for this platform (%{platform})" }
 no_checksum = { zh = "版本 %{tag} 缺少 %{file} 校验文件", en = "Release %{tag} is missing the %{file} checksum" }
 downloading = { zh = "正在更新到 %{tag}...", en = "Updating to %{tag}..." }
-done = { zh = "已更新到 %{tag}（原版本 v%{v}），重新运行 moc 生效", en = "Updated to %{tag} (was v%{v}); restart moc to take effect" }
+done = { zh = "已更新：v%{v} → %{tag}，重新运行 moc 生效", en = "Updated: v%{v} → %{tag}; restart moc to take effect" }
 gh_unreachable = { zh = "无法访问 GitHub Releases", en = "Cannot reach GitHub Releases" }
 gh_failed = { zh = "GitHub Releases 请求失败", en = "GitHub Releases request failed" }
 gh_parse = { zh = "无法解析 Release 数据", en = "Failed to parse release data" }
@@ -37,31 +37,36 @@ verify_failed = { zh = "下载的二进制校验失败（期望 %{expected}，�
 
 [cli.args]
 about = { zh = "MOC 智能编码助手", en = "MOC AI coding assistant" }
-prompt = { zh = "启动时直接发送的 prompt。", en = "Prompt to send on startup." }
+prompt = { zh = "启动时直接发送的提示词。", en = "Prompt to send on startup." }
 model = { zh = "指定会话使用的模型（格式：provider/model）。", en = "Override the session model (provider/model)." }
-engine = { zh = "新会话的运行引擎（发出首条消息后锁定）。", en = "Engine for the new session (locked after the first message)." }
+engine = { zh = "新会话的运行引擎（首条消息后锁定）。", en = "Engine for the new session (locked after the first message)." }
 plan = { zh = "新会话直接进入 plan 模式。", en = "Start the new session in plan mode." }
 cwd = { zh = "指定工作目录。", en = "Working directory for the session." }
 config = { zh = "追加配置文件覆盖层，可重复指定。", en = "Additional config file overlay; repeatable." }
-resume = { zh = "恢复指定会话；省略 ID 时恢复当前目录最近的会话。", en = "Resume a session; without an ID resumes the latest session in this directory." }
+resume = { zh = "恢复指定会话；省略 ID 时恢复当前目录最近的会话。", en = "Resume a session; without an ID resumes the latest in this directory." }
 continue = { zh = "继续当前目录最近的会话。", en = "Continue the latest session in this directory." }
 list = { zh = "列出已保存的会话。", en = "List saved sessions." }
 models = { zh = "列出可用的模型。", en = "List available models." }
-print = { zh = "单次运行模式：可从 stdin 读取 prompt，只输出最终结果。", en = "One-shot mode: reads the prompt from stdin and prints only the final answer." }
-output_format = { zh = "--print 输出格式：text 输出最终文本；json 结束时输出汇总 JSON；stream-json 逐行输出事件。", en = "Output format for --print: text prints the final answer; json emits a summary object; stream-json emits one NDJSON line per update." }
-max_turns = { zh = "--print 下单次运行的最大请求轮数；超出后取消并以退出码 3 结束。", en = "Max model-request rounds for --print; cancels and exits with code 3 when exceeded." }
-allow_tools = { zh = "--print 下自动放行的工具（逗号分隔，可重复）；填 all 放行全部（不自动放行危险命令，除非同时指定 --allow-dangerous）。", en = "Auto-approve these tools under --print (comma-separated, repeatable); 'all' approves every tool (dangerous commands remain rejected unless --allow-dangerous is also set)." }
-allow_dangerous = { zh = "--print 下允许自动放行命中的危险命令确认（语法硬拒仍不可绕过）；仅限受控自动化环境。", en = "Under --print, allow auto-approving dangerous-command confirmations (syntax-trap hard rejects cannot be bypassed); for controlled automation only." }
-repl = { zh = "使用行式交互模式（默认进入 TUI；无终端时自动降级）。", en = "Use the line-mode REPL (TUI by default; auto-fallback without a TTY)." }
-hide_thinking = { zh = "行式或 --print 输出中不打印思考过程（TUI 请用 --detail）。", en = "Hide reasoning output in line/--print mode (use --detail in TUI)." }
-detail = { zh = "启动时的显示详细程度（full 展开思考，工具仍为简略）。", en = "Initial detail level (full expands thinking; tools stay brief)." }
+print = { zh = "单次运行模式：读取输入并仅输出最终结果。", en = "One-shot mode: reads input (or stdin) and prints only the final answer." }
+output_format = { zh = "--print 输出格式（text / json / stream-json）。", en = "Output format for --print (text, json, or stream-json)." }
+max_turns = { zh = "--print 下最大请求轮数；超出后取消并以退出码 3 结束。", en = "Max model-request rounds for --print; exits with code 3 when exceeded." }
+allow_tools = { zh = "--print 下自动放行的工具（逗号分隔，可重复；all 放行全部常规工具）。", en = "Auto-approve tools under --print (comma-separated, repeatable; 'all' approves all standard tools)." }
+allow_dangerous = { zh = "--print 下自动确认高危命令（仅限受控自动化环境）。", en = "Auto-approve dangerous-command prompts under --print (controlled automation only)." }
+repl = { zh = "使用行式交互模式（无终端时自动启用）。", en = "Use line-mode REPL (auto-enabled without a TTY)." }
+hide_thinking = { zh = "行式或 --print 输出中隐藏思考过程（TUI 请用 --detail）。", en = "Hide reasoning in line/--print output (use --detail in TUI)." }
+detail = { zh = "启动时的显示详细程度（hidden / brief / full）。", en = "Initial detail level (hidden, brief, or full)." }
 session_dir = { zh = "指定会话保存目录。", en = "Override the session storage directory." }
-port = { zh = "moc web 监听端口（默认优先 7432，被占用时改用随机端口，仅绑定 127.0.0.1）。", en = "Port for moc web (defaults to 7432, falls back to a random port; binds 127.0.0.1 only)." }
-token = { zh = "为 moc web 启用访问令牌，不带值时随机生成（默认免登录）。", en = "Require a token for moc web. Omit the value to generate one at startup. No login by default." }
+port = { zh = "moc web 监听端口（默认 7432，仅绑定 127.0.0.1）。", en = "Port for moc web (default 7432, binds 127.0.0.1 only)." }
+token = { zh = "为 moc web 启用访问令牌；省略值时随机生成。", en = "Require an access token for moc web; omit the value to generate one." }
 no_open = { zh = "启动 moc web 后不自动打开浏览器。", en = "Do not open a browser when moc web starts." }
 
+[cli.output_format]
+text = { zh = "只输出最终回答", en = "Print only the final answer" }
+json = { zh = "结束时输出汇总 JSON 对象", en = "Emit a summary JSON object on completion" }
+stream_json = { zh = "逐行输出 NDJSON 事件，末行输出汇总对象", en = "Emit one NDJSON event per line, ending with the summary object" }
+
 [cli.repl]
-no_prompt = { zh = "--print 未收到 prompt 或 stdin 输入", en = "--print received no prompt or stdin input" }
+no_prompt = { zh = "--print 未收到提示词或 stdin 输入", en = "--print received no prompt or stdin input" }
 signal_exit = { zh = "收到 %{signal}，正在退出", en = "Received %{signal}, exiting" }
 core_init_failed = { zh = "初始化 MOC core 失败", en = "Failed to initialize MOC core" }
 no_cwd = { zh = "无法打开工作目录 %{path}", en = "Cannot open working directory %{path}" }
@@ -94,10 +99,10 @@ disabled = { zh = "%{desc}（特性已禁用）", en = "%{desc} (feature disable
 alias_of = { zh = "%{desc}（/%{name} 的别名）", en = "%{desc} (alias of /%{name})" }
 
 [cli.commands.debuginfo]
-desc = { zh = "工具调用统计、成功率与上下文压缩次数", en = "Tool-call stats, success rates and context-compaction counts" }
+desc = { zh = "查看工具调用统计、成功率与上下文压缩次数", en = "Tool-call stats, success rates and context-compaction counts" }
 
 [cli.commands.session]
-desc = { zh = "当前会话身份、文件路径与分类存储大小", en = "Current session identity, file path and per-kind storage sizes" }
+desc = { zh = "查看当前会话身份、文件路径与分类存储大小", en = "Current session identity, file path and per-kind storage sizes" }
 
 [cli.commands.export]
 desc = { zh = "将会话历史脱敏导出为 Markdown", en = "Export redacted session history as Markdown" }
@@ -109,7 +114,7 @@ desc = { zh = "创建新会话", en = "Create a new session" }
 desc = { zh = "列出会话", en = "List sessions" }
 
 [cli.commands.pause]
-desc = { zh = "暂停当前会话及其子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
+desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
 
 [cli.commands.cancel]
 desc = { zh = "取消当前提示（运行中按 Ctrl+C）", en = "Cancel the current prompt (Ctrl+C while running)" }
@@ -118,23 +123,23 @@ desc = { zh = "取消当前提示（运行中按 Ctrl+C）", en = "Cancel the cu
 desc = { zh = "退出", en = "Quit" }
 
 [cli.commands.engine]
-desc = { zh = "切换会话引擎（跑过首条提示后引擎锁定）", en = "Switch session engine (locked after the first prompt)" }
+desc = { zh = "切换会话引擎（首条消息后锁定）", en = "Switch session engine (locked after the first message)" }
 
 [cli.commands.clm_experimental]
-desc = { zh = "启用 CLM 实验引擎；首次请求后引擎锁定", en = "Enable the CLM experimental engine; locked after the first request" }
+desc = { zh = "启用 CLM 实验引擎（首条消息后锁定）", en = "Enable the CLM experimental engine (locked after the first message)" }
 
 [cli.commands.autonomy]
-desc = { zh = "切换自主程度；无参数时循环切换", en = "Switch autonomy level; cycles when called without arguments" }
+desc = { zh = "切换自主程度（省略参数时循环切换）", en = "Switch autonomy level (cycles when omitted)" }
 
 [cli.commands.permission]
-desc = { zh = "切换命令权限或清空本会话 sandbox 授权", en = "Switch command permission or clear this session's sandbox grants" }
+desc = { zh = "切换命令权限或清空当前会话沙盒授权", en = "Switch command permission or clear this session's sandbox grants" }
 
 [cli.commands.plan]
 usage = { zh = "[prompt]", en = "[prompt]" }
-desc = { zh = "进入/退出 plan 模式；带 prompt 时进入并发送", en = "Enter/exit plan mode; enters and sends when given a prompt" }
+desc = { zh = "进入/退出 plan 模式；附带内容时进入并发送", en = "Enter/exit plan mode; enters and sends when given a prompt" }
 
 [cli.commands.goal]
-desc = { zh = "查看或设置会话目标；目标存在时每轮结束自动续跑，直到达成或叫停", en = "View or set the session goal; while set, each turn auto-continues until reached or stopped" }
+desc = { zh = "查看或设置会话目标（启用后自动续跑）", en = "View or set the session goal (auto-continues while active)" }
 
 [cli.commands.approve]
 usage = { zh = "<execute|compact|new [engine]|reject>", en = "<execute|compact|new [engine]|reject>" }
@@ -142,13 +147,13 @@ desc = { zh = "处理已提交的计划", en = "Handle a submitted plan" }
 
 [cli.commands.ask]
 usage = { zh = "<question>", en = "<question>" }
-desc = { zh = "仅本条消息按只读问答模式处理", en = "Handle only this message as read-only Q&A" }
+desc = { zh = "仅本条消息按只读问答处理", en = "Handle this message as read-only Q&A" }
 
 [cli.commands.retry]
-desc = { zh = "沿现有上下文继续执行（不追加用户消息，仅空闲时可用）", en = "Continue with the existing context (no new user message; only while idle)" }
+desc = { zh = "基于当前上下文继续执行", en = "Continue with the existing context" }
 
 [cli.commands.compact_skills]
-desc = { zh = "手动压缩 skills 目录或清理摘要缓存，不写会话历史", en = "Manually compact the skills catalog or clear the summary cache; does not write session history" }
+desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clear the summary cache" }
 
 [cli.commands.compact]
 desc = { zh = "压缩当前上下文", en = "Compact the current context" }
@@ -157,22 +162,22 @@ desc = { zh = "压缩当前上下文", en = "Compact the current context" }
 desc = { zh = "查看当前会话模型用量", en = "Show model usage of the current session" }
 
 [cli.commands.model]
-desc = { zh = "切换模型（装不下当前上下文时先询问再压缩）", en = "Switch model (asks before compacting when the context no longer fits)" }
+desc = { zh = "切换会话模型", en = "Switch session model" }
 
 [cli.commands.agents]
-desc = { zh = "列出当前会话的直接 subagent（创建、交流、停止均在 TUI 中完成）", en = "List direct subagents of the current session (create/talk/stop live in the TUI)" }
+desc = { zh = "列出当前会话的直接子代理", en = "List direct subagents of this session" }
 
 [cli.commands.mcp]
-desc = { zh = "查看当前工作区 MCP 服务状态；reconnect [server] 手动重连", en = "Show MCP server status for this workspace; reconnect [server] to retry" }
+desc = { zh = "查看 MCP 服务状态，或用 reconnect [server] 重连", en = "Show MCP server status or run reconnect [server]" }
 
 [cli.commands.plugins]
-desc = { zh = "查看已加载的 plugin；reload 重载宿主并重新发现", en = "Show loaded plugins; reload restarts the plugin host and rediscovers" }
+desc = { zh = "查看已加载插件，或用 reload 重新加载", en = "Show loaded plugins or run reload" }
 
 [cli.commands.help]
 desc = { zh = "显示本帮助", en = "Show this help" }
 
 [cli.commands.features]
-desc = { zh = "特性开关一览：阶段、状态与上下文开销", en = "Feature flags at a glance: stage, state and context cost" }
+desc = { zh = "查看特性开关的状态、阶段与上下文开销", en = "Show feature flags, stages and context cost" }
 
 # ---- 行式 REPL 命令回执与用法错误 ----
 
@@ -194,13 +199,13 @@ engine_locked = { zh = "会话引擎已锁定；更换引擎请新建会话", en
 clm_enabled = { zh = "CLM 实验引擎已启用；本会话首次请求后引擎锁定", en = "CLM experimental engine enabled; the engine locks after this session's first request" }
 usage_autonomy = { zh = "用法：/autonomy [default|dont_ask|unattended]", en = "Usage: /autonomy [default|dont_ask|unattended]" }
 usage_permission = { zh = "用法：/permission <full|workspace|workspace-only|clear>", en = "Usage: /permission <full|workspace|workspace-only|clear>" }
-grants_cleared = { zh = "已清空本会话的 sandbox 授权", en = "Cleared this session's sandbox grants" }
+grants_cleared = { zh = "已清空当前会话的沙盒授权", en = "Cleared this session's sandbox grants" }
 permission_set = { zh = "权限已切换为 %{mode}", en = "Permission switched to %{mode}" }
 plan_state = { zh = "Plan mode: %{state}", en = "Plan mode: %{state}" }
 usage_goal_edit = { zh = "用法：/goal edit <objective>", en = "Usage: /goal edit <objective>" }
 usage_ask = { zh = "用法：/ask <question>", en = "Usage: /ask <question>" }
 skills_working = { zh = "处理中：正在维护 skills 摘要（Ctrl+C 取消）", en = "Working: maintaining skills summaries (Ctrl+C to cancel)" }
-skills_busy = { zh = "skills 摘要操作尚未完成，输入未发送也未排队", en = "The skills operation has not finished; input was neither sent nor queued" }
+skills_busy = { zh = "skills 摘要仍在处理中，请稍后再试", en = "Skills summary maintenance is still running; try again shortly" }
 warning = { zh = "警告：%{msg}", en = "Warning: %{msg}" }
 compacted = { zh = "上下文压缩：%{method}，%{before} → %{after} tokens", en = "Context compacted: %{method}, %{before} → %{after} tokens" }
 trimmed = { zh = "上下文裁剪：%{before} → %{after} tokens（未生成摘要）", en = "Context trimmed: %{before} → %{after} tokens (no summary generated)" }
@@ -213,18 +218,18 @@ model_confirm = { zh = "是否切换到 %{model} 并压缩？[y/N] ", en = "Swit
 model_cancelled = { zh = "已取消切换，模型仍为 %{model}", en = "Switch cancelled; model stays %{model}" }
 model_compact_failed = { zh = "已切换到 %{model}，但上下文压缩失败", en = "Switched to %{model}, but context compaction failed" }
 model_switched = { zh = "模型已切换为 %{model}", en = "Model switched to %{model}" }
-plugins_reloaded = { zh = "plugin 已重载：%{ok} 个可用 / %{disabled} 个仍不可用", en = "Plugins reloaded: %{ok} available / %{disabled} still unavailable" }
-no_plugins = { zh = "当前工作区没有 plugin。将 plugin 放进 .moc/plugins/<name>/（或 $MOC_HOME/plugins）即可自动启用。", en = "No plugins in this workspace. Drop plugins into .moc/plugins/<name>/ (or $MOC_HOME/plugins) to enable them automatically." }
+plugins_reloaded = { zh = "插件已重载：%{ok} 个可用 / %{disabled} 个不可用", en = "Plugins reloaded: %{ok} available / %{disabled} unavailable" }
+no_plugins = { zh = "当前工作区暂无插件，放入 .moc/plugins/<name>/ 或 $MOC_HOME/plugins 即可启用。", en = "No plugins in this workspace. Add plugins under .moc/plugins/<name>/ or $MOC_HOME/plugins." }
 no_mcp = { zh = "当前工作区未配置任何 MCP 服务。", en = "No MCP servers configured for this workspace." }
 mcp_config_error = { zh = "MCP 配置解析失败：%{err}", en = "MCP config failed to load: %{err}" }
-mcp_header = { zh = "MCP servers（共 %{total} 个：%{connected} 已连接，%{connecting} 连接中，%{failed} 失败）：", en = "MCP servers (%{total} total: %{connected} connected, %{connecting} connecting, %{failed} failed):" }
-mcp_reconnected = { zh = "已触发 MCP 重连（共 %{total} 个：%{connected} connected，%{connecting} connecting，%{failed} failed）：", en = "Triggered MCP reconnect (%{total} total: %{connected} connected, %{connecting} connecting, %{failed} failed):" }
+mcp_header = { zh = "MCP 服务（共 %{total}：%{connected} 已连接，%{connecting} 连接中，%{failed} 失败）：", en = "MCP servers (%{total} total: %{connected} connected, %{connecting} connecting, %{failed} failed):" }
+mcp_reconnected = { zh = "已触发重连（共 %{total}：%{connected} 已连接，%{connecting} 连接中，%{failed} 失败）：", en = "Triggered MCP reconnect (%{total} total: %{connected} connected, %{connecting} connecting, %{failed} failed):" }
 mcp_connected = { zh = "已连接（%{tools} 个工具）", en = "connected (%{tools} tools)" }
-mcp_connecting = { zh = "connecting", en = "connecting" }
+mcp_connecting = { zh = "连接中", en = "connecting" }
 mcp_reconnecting = { zh = "第 %{attempts} 次重连：%{err}", en = "reconnecting #%{attempts}: %{err}" }
 mcp_failed = { zh = "失败：%{err}", en = "failed: %{err}" }
-mcp_disabled = { zh = "disabled", en = "disabled" }
-plugins_loaded = { zh = "已加载 %{n} 个 plugin：", en = "%{n} plugin(s) loaded:" }
+mcp_disabled = { zh = "已禁用", en = "disabled" }
+plugins_loaded = { zh = "已加载 %{n} 个插件：", en = "%{n} plugin(s) loaded:" }
 plugin_row = { zh = "- %{name}%{version} (%{source}) %{desc}", en = "- %{name}%{version} (%{source}) %{desc}" }
 plugin_unavailable = { zh = "  不可用：%{error}", en = "  unavailable: %{error}" }
 plugin_tool = { zh = "  tool %{name} [%{modes}]", en = "  tool %{name} [%{modes}]" }
@@ -247,9 +252,9 @@ todo_reminder = { zh = "\n[TodoReminder：仍有 %{open} 项未完成]", en = "\
 plan_submitted = { zh = "\n[Plan submitted (v%{version}): %{title} (%{id}), %{path}]", en = "\n[Plan submitted (v%{version}): %{title} (%{id}), %{path}]" }
 plan_status = { zh = "\n[Plan status: %{title} (%{id}) → %{status}]", en = "\n[Plan status: %{title} (%{id}) → %{status}]" }
 compacting = { zh = "\n[Compacting context...]", en = "\n[Compacting context...]" }
-compacted = { zh = "\n[Context 已压缩：%{method}，%{chain} tokens]", en = "\n[Context compacted: %{method}, %{chain} tokens]" }
-trimmed = { zh = "\n[Context 已裁剪：%{chain} tokens（未生成摘要）]", en = "\n[Context trimmed: %{chain} tokens (no summary generated)]" }
-compact_failed = { zh = "\n[Context 压缩失败：%{message}]", en = "\n[Context compaction failed: %{message}]" }
+compacted = { zh = "\n[上下文已压缩：%{method}，%{chain} tokens]", en = "\n[Context compacted: %{method}, %{chain} tokens]" }
+trimmed = { zh = "\n[上下文已裁剪：%{chain} tokens（未生成摘要）]", en = "\n[Context trimmed: %{chain} tokens (no summary generated)]" }
+compact_failed = { zh = "\n[上下文压缩失败：%{message}]", en = "\n[Context compaction failed: %{message}]" }
 job_finished = { zh = "\n[任务 %{id} 已结束：%{command} %{status}%{code}，日志 %{log}]", en = "\n[Job %{id} finished: %{command} %{status}%{code}, log %{log}]" }
 job_unexpected_exit = { zh = "意外退出", en = "exited unexpectedly" }
 field_model = { zh = "model", en = "model" }
@@ -282,7 +287,7 @@ rejected = { zh = "rejected", en = "rejected" }
 [cli.display]
 bad_engine = { zh = "引擎必须是 standard、ptc 或 clm；plan 模式请用 /plan，单条只读问答请用 /ask <question>", en = "Engine must be standard, ptc or clm; use /plan for plan mode and /ask <question> for one-shot Q&A" }
 over_window = { zh = "当前上下文 %{tokens} tokens 超过 %{selector} 的窗口 %{window} tokens", en = "Current context of %{tokens} tokens exceeds %{selector}'s window of %{window} tokens" }
-over_threshold = { zh = "当前上下文 %{tokens} tokens 超过 %{selector} 的压缩触发线 %{threshold} tokens（窗口 %{window} tokens）", en = "Current context of %{tokens} tokens exceeds %{selector}'s compaction threshold of %{threshold} tokens (window %{window} tokens)" }
+over_threshold = { zh = "上下文 %{tokens} tokens 超过 %{selector} 压缩阈值 %{threshold}（窗口 %{window}）", en = "Context of %{tokens} tokens exceeds %{selector}'s compaction threshold %{threshold} (window %{window})" }
 unknown = { zh = "unknown", en = "unknown" }
 time_split = { zh = " (generating %{gen}, network wait %{net})", en = " (generating %{gen}, network wait %{net})" }
 subagent_model = { zh = "%{model} (subagent)", en = "%{model} (subagent)" }

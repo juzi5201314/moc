@@ -510,7 +510,7 @@ function TabsOverflowButton({
   );
 }
 
-/** 面板布局与快捷操作菜单：收敛分屏、快速打开、新建终端与标签管理，保持顶栏安静清爽。 */
+/** 面板布局与快捷操作菜单：集合分屏、快速打开、新建终端与标签管理。 */
 function PanelActionsMenu({
   sessionId,
   split,

@@ -4,7 +4,7 @@ _version = 2
 default = { zh = "Ask", en = "Ask" }
 default_desc = { zh = "需要决策时向你询问，计划交由你审阅", en = "Asks you when input is needed and lets you review plans" }
 dont_ask = { zh = "Don't ask", en = "Don't ask" }
-dont_ask_desc = { zh = "不再向你提问，自动采用推荐选项；计划仍交由你审阅", en = "Auto-answers questions with recommended options; plans still wait for review" }
+dont_ask_desc = { zh = "提问自动采用推荐选项并自动继续执行，计划仍由你审阅", en = "Auto-answers questions with recommended options; plans still wait for review" }
 unattended = { zh = "Unattended", en = "Unattended" }
 unattended_desc = { zh = "自动应答提问，计划提交后自动压缩并执行", en = "Auto-answers questions and auto-approves submitted plans (compact and run)" }
 plan = { zh = "Plan", en = "Plan" }
@@ -29,18 +29,18 @@ mismatch_row = { zh = "- %{field}：请求 %{requested}，上游返回 %{reporte
 retry_title = { zh = "Auto retry", en = "Auto retry" }
 retry_body = { zh = "本次生成之前的输出已丢弃，已完成的工具结果保留。%{message}", en = "Earlier output of this generation was discarded; completed tool results are kept. %{message}" }
 guard_title = { zh = "Loop guard", en = "Loop guard" }
-plugin_disabled = { zh = "Plugin %{plugin} 已停用", en = "Plugin %{plugin} disabled" }
+plugin_disabled = { zh = "插件 %{plugin} 已停用", en = "Plugin %{plugin} disabled" }
 mismatch_title = { zh = "上游生效配置与请求不一致", en = "Upstream differs from request" }
 compacting = { zh = "Compacting context...", en = "Compacting context..." }
-compacted = { zh = "Context 压缩完成：%{chain} tokens", en = "Context compaction done: %{chain} tokens" }
-compact_failed = { zh = "Context 压缩失败", en = "Context compaction failed" }
+compacted = { zh = "上下文压缩完成：%{chain} tokens", en = "Context compaction done: %{chain} tokens" }
+compact_failed = { zh = "上下文压缩失败", en = "Context compaction failed" }
 error_title = { zh = "Prompt error", en = "Prompt error" }
 code_message = { zh = "%{code}: %{message}", en = "%{code}: %{message}" }
 
 [acp.err]
 unknown_mode = { zh = "未知会话模式：%{mode}", en = "Unknown session mode: %{mode}" }
 unsupported_config = { zh = "不支持的配置项：%{id}", en = "Unsupported config option: %{id}" }
-need_value_id = { zh = "model 选项需要 value id", en = "The model option requires a value id" }
+need_value_id = { zh = "模型选项需要 value id", en = "The model option requires a value id" }
 core_closed = { zh = "与后台服务的连接已断开", en = "Connection to the backend service closed" }
 blob_unsupported = { zh = "不支持二进制嵌入资源；请以文本或图片发送", en = "Binary embedded resources are not supported; send text or images instead" }
 resource_unsupported = { zh = "不支持该类型的嵌入资源", en = "Unsupported embedded resource type" }

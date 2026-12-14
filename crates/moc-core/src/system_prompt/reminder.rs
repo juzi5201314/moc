@@ -170,7 +170,7 @@ pub fn select<'a>(candidates: &'a [Reminder], known: &BTreeMap<String, String>) 
 /// 每个条目各自包一层 `<system-reminder>`：模型据此区分提醒与用户输入，人也认得。
 /// 角色本身已经是 `Custom`，所以重放与压缩不必再嗅探这个前缀。条目之间空一行。
 /// 自带系统级标签的条目（如 `<system-interrupt>`）不再套壳，保留原标签语义。
-/// 静默基线条目不进入消息正文，但其摘要一并写入 `items` 落盘。
+/// 静默基线条目不进入消息正文，但其摘要一并写入 `items` 持久化。
 pub fn render(selection: &Selection<'_>) -> (Message, Vec<ReminderItem>) {
     let text = selection
         .emit

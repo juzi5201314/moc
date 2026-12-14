@@ -1,7 +1,7 @@
 //! 图表栅格化：把 `moc_chart::ChartSpec` 生成透明 SVG 并交给 `resvg` 渲染为位图。
 //!
 //! 管线分层：
-//! - [`fonts`]：共享 `resvg::usvg::fontdb`（系统等宽字体优先，内嵌 CJK 子集兜底）与同源测宽；
+//! - [`fonts`]：共享 `resvg::usvg::fontdb`（系统等宽字体优先，内嵌 CJK 子集作为回退）与同源测宽；
 //! - [`draw`]：九种图型的矢量 SVG 生成（圆角胶囊条、圆点图例、分面小面板、无底色透明画布）；
 //! - `resvg` + `tiny-skia` 光栅化为直通 RGBA，封装成 [`Canvas`] 供 kitty (`f=32`) /
 //!   iTerm2 (RGBA PNG) / sixel (`P2=1` 透明索引) 编码。

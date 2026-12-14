@@ -1,5 +1,4 @@
-//! Tier 3: Cross-Feature Combinations (>=20 test cases)
-//! Verifying interactions, coexistence, and layout synchronization across multiple features.
+//! TUI 跨功能组合与状态联动测试。
 
 use super::common::*;
 use moc_protocol::SessionEngine;
@@ -207,7 +206,7 @@ fn test_combo_11_responsive_collapse_sidebar_and_btw() {
     let size = terminal.size().unwrap();
     assert_eq!(size.width, 70);
     assert_eq!(size.height, 20);
-    // At width 70, sidebar should be hidden (<100 threshold)
+    // 宽度低于 100 列时不显示侧栏。
     assert!(size.width < 100);
 }
 
@@ -329,7 +328,7 @@ fn test_combo_20_engine_menu_selection_updates_session_engine() {
     let (mut app, _rx, mut terminal) = create_test_terminal(100, 30);
     app.session = Some(sample_session_info("ses-test", "Session Test", "/tmp"));
     app.engine_menu = Some(EngineMenu {
-        selected: 1, // Ptc
+        selected: 1, // 对应 Ptc
         items: moc_tui::app::ENGINES.to_vec(),
         area: Rect::new(30, 10, 40, 8),
     });

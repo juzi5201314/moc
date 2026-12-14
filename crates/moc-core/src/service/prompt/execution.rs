@@ -83,7 +83,7 @@ pub(super) async fn run_prompt_locked(
     ) {
         // 重试与后台唤醒不落库用户消息，`prompt_sequence` 不会随 append 自增；
         // 这里显式推进一位，保证本次 `prompt_id` 与上一条提示不撞号（该计数由
-        // transcript 推导、不落盘，协议层也不解释它，重启后重新计数即可）。
+        // transcript 推导、不写入磁盘，协议层也不解释它，重启后重新计数即可）。
         state.prompt_sequence = state.prompt_sequence.saturating_add(1);
     }
     let prompt_id = crate::ids::prompt_id(state.prompt_sequence);
@@ -854,7 +854,7 @@ pub(super) async fn run_prompt_locked(
                 op.emit(SessionUpdate::GenerationStarted {
                     prompt_id: prompt_id.clone(),
                 });
-                // 每次生成（含重试）都有独立身份，流式块到落盘内容使用同一组 ID。
+                // 每次生成（含重试）都有独立身份，流式块与持久化内容使用同一组 ID。
                 let response_id = crate::ids::entry_id();
                 let mut interrupted = false;
                 let mut previews = super::preview::Previews::default();
@@ -1536,7 +1536,7 @@ pub(super) async fn run_prompt_locked(
         });
     }
 
-    // 休眠（进程级关闭或 `/pause`）触发的取消按可恢复挂起落盘，不污染为人工终止。
+    // 休眠（进程级关闭或 `/pause`）触发的取消按可恢复挂起保存，不覆盖为人工终止。
     if final_reason == FinishReason::Cancelled
         && guard.violation().is_none()
         && let Some(hibernate_reason) = inner.hibernate_reason(&params.session_id)

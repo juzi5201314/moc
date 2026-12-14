@@ -24,16 +24,11 @@ import {
 import { codePlugin } from "@/lib/streamdown-plugins";
 import { cn } from "@/lib/utils";
 
-// Shiki uses bitflags for font styles: 1=italic, 2=bold, 4=underline
-// oxlint-disable-next-line eslint(no-bitwise)
+// Shiki 字体样式位掩码：1=斜体，2=粗体，4=下划线
 const isItalic = (fontStyle: number | undefined) => fontStyle && fontStyle & 1;
-// oxlint-disable-next-line eslint(no-bitwise)
 const isBold = (fontStyle: number | undefined) => fontStyle && fontStyle & 2;
-const isUnderline = (fontStyle: number | undefined) =>
-  // oxlint-disable-next-line eslint(no-bitwise)
-  fontStyle && fontStyle & 4;
+const isUnderline = (fontStyle: number | undefined) => fontStyle && fontStyle & 4;
 
-// Token rendering component
 const TokenSpan = ({ token }: { token: ThemedToken }) => (
   <span
     className="dark:!bg-[var(--shiki-dark-bg)] dark:!text-[var(--shiki-dark)]"
@@ -52,7 +47,7 @@ const TokenSpan = ({ token }: { token: ThemedToken }) => (
   </span>
 );
 
-// Line number styles using CSS counters
+// 通过 CSS 计数器渲染行号
 const LINE_NUMBER_CLASSES = cn(
   "block",
   "before:content-[counter(line)]",
@@ -66,7 +61,6 @@ const LINE_NUMBER_CLASSES = cn(
   "before:select-none",
 );
 
-// Line rendering component
 const LineSpan = ({
   tokens,
   showLineNumbers,
@@ -84,7 +78,6 @@ const LineSpan = ({
   </span>
 );
 
-// Types
 type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string;
   language: BundledLanguage;
@@ -101,12 +94,11 @@ interface CodeBlockContextType {
   code: string;
 }
 
-// Context
 const CodeBlockContext = createContext<CodeBlockContextType>({
   code: "",
 });
 
-// 与 Markdown 共用插件的有界 token 缓存与高亮器，不再为同一语言重复创建实例。
+// 与 Markdown 共用插件的有界 token 缓存与高亮器，避免为同一语言重复创建实例。
 export const highlightCode = (
   code: string,
   language: BundledLanguage,
@@ -262,11 +254,11 @@ export const CodeBlockContent = ({
 }) => {
   const syncTokens = useMemo(() => highlightCode(code, language), [code, language]);
 
-  // Async highlighting result (populated after shiki loads)
+  // Shiki 异步加载完成后的高亮结果
   const [asyncTokens, setAsyncTokens] = useState<TokenizedCode | null>(null);
   const asyncKeyRef = useRef({ code, language });
 
-  // Invalidate stale async tokens synchronously during render
+  // 渲染阶段同步清除过期异步高亮结果
   if (asyncKeyRef.current.code !== code || asyncKeyRef.current.language !== language) {
     asyncKeyRef.current = { code, language };
     setAsyncTokens(null);

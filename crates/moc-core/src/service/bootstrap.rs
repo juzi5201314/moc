@@ -499,7 +499,7 @@ impl Core {
         Ok(Arc::new(Self { inner }))
     }
 
-    /// 优雅休眠并等待所有提示与子代理落盘，终止后台进程组和 MCP 连接，释放运行时状态。
+    /// 优雅休眠并等待所有提示与子代理保存状态，终止后台进程组和 MCP 连接，释放运行时状态。
     pub async fn shutdown(&self) {
         // 先置进程级休眠标志再发 shutdown 取消：所有在途提示与子代理将按可恢复 `Suspended` 保存。
         self.inner

@@ -550,7 +550,7 @@ function PickerPanel({
     [anchor, narrow],
   );
   const anchorFor = (value: string) => (value === active ? trackAnchor : undefined);
-  // 初始草稿：当前就是 Fusion 沿用两侧；否则取 models.fusion 默认；都没有就把当前值放进 lead。
+  // 初始草稿：当前已是 Fusion 时保持两侧；否则取 models.fusion 默认；都没有则把当前值放进 lead。
   const [draft, setDraft] = useState<FusionDraft>(
     () => fusion ?? fusionDefaults ?? { lead: effectiveSelector, sidekick: "" },
   );
@@ -590,7 +590,7 @@ function PickerPanel({
     return undefined;
   };
 
-  /** 该模型被选中时实际生效的思考等级：当前模型沿用其等级；`preferOff` 默认 `off`；
+  /** 该模型被选中时实际生效的思考等级：当前模型保持其等级；`preferOff` 默认 `off`；
    * 其余优先恢复该模型上次记忆等级，再回落到当前会话兼容等级。 */
   const levelFor = (model: ModelInfo): string | undefined => {
     const hasReasoning = reasoningLevels(model).length > 0;
@@ -1054,7 +1054,7 @@ export function RoleModelPicker({
   className,
   onChange,
 }: {
-  /** 当前显式 selector；空串表示未显式覆盖（沿用默认/继承值）。 */
+  /** 当前显式 selector；空串表示未显式覆盖（使用默认/继承值）。 */
   value: string;
   displayLabel: string;
   displayLevel?: string;

@@ -1,6 +1,6 @@
 //! 结构化文件 diff：`edit` / `write` 工具在执行时由 core 产出，随
 //! [`super::update::SessionUpdate::ToolFinished`] 与
-//! [`super::permission::PermissionRequestParams`] 透出，前端零猜测渲染。
+//! [`super::permission::PermissionRequestParams`] 传递给前端直接渲染。
 //!
 //! 表示是**行平铺 + hunk 分组**：每个 [`DiffHunk`] 是一段连续变更（含上下文行），
 //! hunk 之间是未变化的省略区；每行带 old/new 行号（`equal` 两者都有，`delete`
@@ -522,7 +522,7 @@ mod tests {
         assert!(!diff.files[0].hunks.is_empty());
     }
 
-    /// 文件很大但改动很小时不能被判成截断：改动位于旧 2000 行上限之后也一样。
+    /// 文件很大但改动很小时不判为截断，即使改动位于 `DIFF_MAX_LINES` 之后。
     #[test]
     fn small_change_in_large_file_is_not_truncated() {
         let changed_at = DIFF_MAX_LINES + 50;

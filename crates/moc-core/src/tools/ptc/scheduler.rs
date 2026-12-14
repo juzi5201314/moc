@@ -76,7 +76,7 @@ fn parallel(ctx: &ToolCtx, operation: &Operation) -> bool {
     }
 }
 
-/// 挂起重试沿用原调用 ID；已完成的工具、状态读取和发现结果直接交还脚本。
+/// 挂起重试保持原调用 ID；已完成的工具、状态读取和发现结果直接交还脚本。
 async fn perform_recorded(
     ctx: &ToolCtx,
     journal: &super::replay::Journal,

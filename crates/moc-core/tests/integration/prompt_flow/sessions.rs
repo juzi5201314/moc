@@ -332,7 +332,7 @@ async fn plan_new_session_uses_selected_execution_model() {
     h.close().await;
 }
 
-/// 保存配置后既有会话必须重新读取指令文件，而不是沿用首次提示的缓存。
+/// 保存配置后既有会话必须重新读取指令文件，而不是复用首次提示的缓存。
 #[tokio::test]
 async fn config_save_invalidates_the_session_instruction_cache() {
     let upstream = MockServer::builder().start().await;
@@ -726,7 +726,7 @@ input=['text']\n";
     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
     assert_eq!(h2.load(&id4).await.session.title, "用户手动标题");
 
-    // 场景 5：title = inherit 时沿用当前会话主模型并强制关闭思考。
+    // 场景 5：title = inherit 时继承当前会话主模型并强制关闭思考。
     title_delay_ms.store(0, std::sync::atomic::Ordering::Release);
     title_requests.lock().clear();
     set_title_role(&h2, "inherit").await;

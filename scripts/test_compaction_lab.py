@@ -1,4 +1,4 @@
-"""实验网关的关键约束：请求保真、离线拒绝漂移、鉴权不落盘。"""
+"""实验网关的关键约束：请求保真、离线拒绝漂移、鉴权信息不写入产物。"""
 import json
 from pathlib import Path
 import tempfile

@@ -1614,7 +1614,7 @@
           "type": "object"
         },
         {
-          "description": "旁路生成结束（含权威正文与用量；不落盘的旁路结果据此同步给所有订阅者）。",
+          "description": "旁路生成结束（含权威正文与用量；仅存内存的旁路结果据此同步给所有订阅者）。",
           "properties": {
             "result": {
               "$ref": "#/$defs/BtwResult"
@@ -3199,7 +3199,7 @@
         },
         {
           "const": "MaxTurns",
-          "description": "达到本次提示的轮数上限（`session/prompt` 的 `max_turns`），未再发起新请求。",
+          "description": "达到单次提示的轮数上限（`session/prompt` 的 `max_turns`），停止继续请求。",
           "type": "string"
         },
         {
@@ -3893,7 +3893,7 @@
     },
     "GoalRoundMeta": {
       "additionalProperties": false,
-      "description": "一轮 goal 续跑的落库标记：写进该轮用户消息条目，回放时按它累计\n[`GoalView::rounds_started`]。与 [`super::agent::AgentMessageMeta`] 同层，\n都是「这条用户消息不是人直接敲的」的来源标注。",
+      "description": "一轮 goal 续跑的持久化标记：写进该轮用户消息条目，回放时按它累计\n`GoalView::rounds_started`。与 [`crate::methods::agent::AgentMessageMeta`] 同层，\n标注该条用户消息由内核自动触发。",
       "properties": {
         "goal_id": {
           "description": "本轮归属的目标 ID（CAS 身份的一半）。",
@@ -6209,7 +6209,7 @@
     },
     "PermissionRequestParams": {
       "additionalProperties": false,
-      "description": "`session/request_permission` 的参数。",
+      "description": "工具权限请求载荷（经 `session/update` 广播）。",
       "properties": {
         "body": {
           "description": "详细内容（命令全文等）；`None` 表示无可展示的细节。",
@@ -6242,7 +6242,7 @@
               "type": "null"
             }
           ],
-          "description": "`edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；\n`None` 表示无 diff 可展示。\n\n该字段在 v1.1 加入。字段在旧前端的 `deny_unknown_fields` 下无法解析，\n反向请求会失败并被 core 按拒绝处理——core 与前端同仓库同步升级。"
+          "description": "`edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；\n`None` 表示无 diff 可展示。"
         },
         "options": {
           "description": "可选答案；前端必须回其中一个 `id`。",
@@ -6289,7 +6289,7 @@
     },
     "PermissionResult": {
       "additionalProperties": false,
-      "description": "`session/request_permission` 的结果。",
+      "description": "工具权限确认回复载荷（经 `session/interaction_reply` 提交）。",
       "properties": {
         "option_id": {
           "description": "前端选中的 `PermissionOption::id` 或其 `scopes` 内某项的 `id`。",
@@ -6797,11 +6797,11 @@
       "type": "object"
     },
     "PromptMode": {
-      "description": "单次提示的执行模式：只约束这一次 `session/prompt`，提示结束即失效。\n\n模式与 [`super::session::SessionEngine`] 引擎是两个正交轴：引擎决定交互\n形态且会话级锁定，模式只收紧本次提示的执行许可，不落库、不推送变更事件。",
+      "description": "单次提示的执行模式：仅约束该次 `session/prompt`，提示结束即失效。\n\n模式与 [`super::session::SessionEngine`] 引擎正交：引擎在会话级锁定，\n模式仅收紧该次提示的工具权限，不写入会话日志，也不推送变更事件。",
       "oneOf": [
         {
           "const": "ask",
-          "description": "只读问答：写工具与执行工具在本次提示内全部拒绝。",
+          "description": "只读问答：写工具与执行工具在该次提示内全部拒绝。",
           "type": "string"
         }
       ]
@@ -6819,7 +6819,7 @@
               "type": "null"
             }
           ],
-          "description": "本条输入是代理间消息：携带来源元信息，落库为 `Entry::Message.agent`。"
+          "description": "本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。"
         },
         "goal_round": {
           "anyOf": [
@@ -6830,7 +6830,7 @@
               "type": "null"
             }
           ],
-          "description": "本条输入是一轮 goal 续跑：携带来源元信息，落库为 `Entry::Message.goal`。\n只由 core 内部的续轮驱动设置，前端不直接传。"
+          "description": "本条输入是一轮 goal 续跑：携带来源元信息，写入 `Entry::Message.goal`。\n只由 core 内部的续轮驱动设置，前端不直接传。"
         },
         "input": {
           "description": "本条用户消息的输入；多模态按顺序排列。",
@@ -6840,7 +6840,7 @@
           "type": "array"
         },
         "max_turns": {
-          "description": "本次提示的模型请求轮数上限：达到后不再发起新请求，以\n[`crate::FinishReason::MaxTurns`] 结束。`None` 表示无限制（默认）。\n只约束这一次 `session/prompt`，不持久化。",
+          "description": "单次提示的模型请求轮数上限：达到后停止继续请求，以\n[`crate::FinishReason::MaxTurns`] 结束。`None` 表示无限制（默认）。\n仅约束该次 `session/prompt`，不持久化。",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -6857,7 +6857,7 @@
               "type": "null"
             }
           ],
-          "description": "仅本次提示生效的执行模式；`None` 沿用会话当前模式（plan 模式照常生效）。\n\n供 `/ask` 这类「只让这一条消息只读」的临时意图使用：core 以它收紧本次\n`session/prompt`（含其全部轮）的工具许可，结束后不持久化、不推送事件。"
+          "description": "仅对该次提示生效的执行模式；`None` 使用会话当前模式（plan 模式照常生效）。\n\n供 `/ask` 这类单条只读问答使用：core 据此收紧该次 `session/prompt`\n的工具权限，结束后不持久化，也不推送事件。"
         },
         "session_id": {
           "description": "目标会话。",
@@ -7603,7 +7603,7 @@
         },
         {
           "const": "Custom",
-          "description": "本地注入的运行时消息（提醒、中断通知）；不是用户输入，也不进对话展示。\n\n三协议都没有对应角色，编码时按各自能力降级：Chat 在支持时用 `developer`、\n否则用 `user`；Anthropic 并入相邻的 `user` 消息；Responses 用 `developer`。\n独立角色的意义在于本地区分——压缩按轮次切分、历史回放、前端展示都靠它\n把注入内容与真实用户输入分开，不必再嗅探正文前缀。",
+          "description": "本地注入的运行时消息（提醒、中断通知），不作为用户输入展示。\n\n各线上协议均无对应角色，编码时按协议映射：Chat 在支持时用 `developer`（否则 `user`），\nAnthropic 并入相邻 `user` 消息，Responses 用 `developer`，Gemini 映射为 `user`。\n独立角色用于在压缩、回放与前端展示中区分运行时注入与真实用户输入。",
           "type": "string"
         }
       ]
@@ -9018,7 +9018,7 @@
         },
         "fast_mode": {
           "default": false,
-          "description": "新会话初始 Fast Mode 开关（通常沿用上一个会话）。",
+          "description": "新会话初始 Fast Mode 开关（通常继承上一会话）。",
           "type": "boolean"
         },
         "model": {
@@ -9165,10 +9165,10 @@
               "type": "null"
             }
           ],
-          "description": "`execute_new_session` 的目标会话引擎；缺省沿用源会话引擎。\n其他动作下忽略。"
+          "description": "`execute_new_session` 的目标会话引擎；缺省继承源会话引擎。\n其他动作下忽略。"
         },
         "execution_model": {
-          "description": "`execute_new_session` 的目标模型 selector（可为 Fusion 组合串）；缺省沿用源会话当前模型。\n其他动作下忽略：原地执行与压缩执行始终使用源会话当前模型。",
+          "description": "`execute_new_session` 的目标模型 selector（可为 Fusion 组合串）；缺省继承源会话当前模型。\n其他动作下忽略：原地执行与压缩执行始终使用源会话当前模型。",
           "type": [
             "string",
             "null"
@@ -10321,7 +10321,7 @@
               "type": "string"
             },
             "user_entry_id": {
-              "description": "本次提示落库的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。",
+              "description": "该次提示写入的用户消息 entry ID；retry、后台唤醒或非用户消息为 `None`。",
               "type": [
                 "string",
                 "null"
@@ -10428,7 +10428,7 @@
           "type": "object"
         },
         {
-          "description": "本次提示在等这些 MCP server 完成首次握手；空列表、随后的\n[`SessionUpdate::GenerationStarted`] 或提示结束表示等待已结束。",
+          "description": "当前提示正在等待这些 MCP server 完成首次握手；空列表、随后的\n[`SessionUpdate::GenerationStarted`] 或提示结束表示等待已结束。",
           "properties": {
             "prompt_id": {
               "type": "string"
@@ -11328,10 +11328,10 @@
           "type": "object"
         },
         {
-          "description": "一条补充消息已经由 core 写入当前会话。\n\n前端在收到它之前只能把消息放在待发送区；收到后应把对应项移入转写。\n`id` 是 `session/steer` 返回的 core ID，`text` 仅用于事件先于 RPC\n响应到达时兜底展示。",
+          "description": "一条补充消息已经由 core 写入当前会话。\n\n前端收到前将该消息保留在待发送区，收到后移入转写。\n`id` 为 `session/steer` 返回的 core ID，`text` 用于事件先于 RPC 响应到达时直接展示。",
           "properties": {
             "entry_id": {
-              "description": "已写入会话的用户消息 entry ID；旧 core 缺省为 `None`。",
+              "description": "已写入会话的用户消息 entry ID；缺失时为 `None`。",
               "type": [
                 "string",
                 "null"
@@ -11344,7 +11344,7 @@
               "type": "integer"
             },
             "text": {
-              "description": "已写入会话的正文字本；图片消息可能为空。",
+              "description": "已写入会话的正文文本；图片消息可能为空。",
               "type": "string"
             },
             "type": {
@@ -11385,7 +11385,7 @@
           "type": "object"
         },
         {
-          "description": "`session/retry` 已经剪掉上一轮没跑完的尾巴：前端应把那条提示留下的块撤掉。\n\n只会紧跟在进行中的重试之前到达，被剪掉的内容已从会话文件里删除，重新加载后\n同样看不到。`replayed_tools` 表示那批工具调用被留下了、正在原样重放——此时\nassistant 消息仍在会话里，前端不能把它的正文当成失败内容撤掉。",
+          "description": "`session/retry` 已剪除前一次未完成的尾部输出，前端应撤回对应预览块。\n\n该事件紧跟在进行中的重试之前到达，被剪除内容已从会话日志中移除。\n`replayed_tools` 为 `true` 时表示对应工具调用保留重放，其所属 assistant 消息仍有效。",
           "properties": {
             "replayed_tools": {
               "type": "boolean"
@@ -13231,7 +13231,7 @@
           "description": "参数的 JSON Schema 对象。"
         },
         "strict": {
-          "description": "是否启用工具 schema 严格模式（三协议均支持，未指定时不强制开启）。",
+          "description": "是否启用工具 schema 严格模式（OpenAI Chat / Responses 与 Anthropic 支持；未指定时不强制开启）。",
           "type": [
             "boolean",
             "null"

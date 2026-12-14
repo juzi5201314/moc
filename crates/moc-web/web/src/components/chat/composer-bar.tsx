@@ -953,7 +953,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     });
   };
 
-  /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处；真实会话内同步落盘不可变版本。 */
+  /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处；真实会话内同步保存不可变版本。 */
   const applySketchResult = async (
     result: SketchResult,
     replaceTarget?: { id: string; sketchUri?: string },
@@ -1786,7 +1786,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     <ComposerDock inline={inline}>
       <div className="relative">
         {/* 会话输入区保留状态托盘；欢迎页状态条独立放在输入卡下方。 */}
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: 拖放区只承接文件，键盘用户走附件按钮 */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: 拖放区仅接收文件，键盘用户通过附件按钮操作 */}
         <div
           onDragOver={(event) => {
             if (!event.dataTransfer.types.includes("Files")) return;

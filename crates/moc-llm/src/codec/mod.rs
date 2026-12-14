@@ -1,7 +1,7 @@
 //! 协议编解码层。
 //!
-//! 三个协议编码器只实现纯函数与状态机，与网络交互全部由 [`crate::Client`] 与
-//! [`crate::ChatStream`] 承担，本模块负责分发：
+//! 四个协议编码器只实现纯函数与状态机，与网络交互全部由 [`crate::Client`] 与
+//! [`crate::ChatStream`] 承担，本模块负责分发。
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -88,7 +88,7 @@ impl HeaderBag {
     }
 }
 
-/// 组装三种协议共有的请求头。
+/// 组装四种协议共有的请求头。
 ///
 /// 优先级从低到高：协议默认头（由各协议在调用本函数后追加）<
 /// 鉴权头 < [`LlmConfig::headers`] < [`crate::RequestOptions::headers`]。
@@ -224,7 +224,7 @@ fn in_band_error(cfg: &LlmConfig, value: &Value, body: &[u8]) -> Option<ApiError
 
 /// 非 2xx 响应解码为 [`ApiError`]。
 ///
-/// 错误体解析失败时降级：分类由状态码兜底，`raw_body` 保留原文。
+/// 错误体解析失败时按状态码归类，`raw_body` 保留原文。
 pub(crate) fn decode_error(
     cfg: &LlmConfig,
     status: u16,

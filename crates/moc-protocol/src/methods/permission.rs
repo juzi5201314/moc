@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::diff::ToolDiff;
 
-/// `session/request_permission` 的参数。
+/// 工具权限请求载荷（经 `session/update` 广播）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -37,9 +37,6 @@ pub struct PermissionRequestParams {
     pub details: Option<PermissionDetails>,
     /// `edit` / `write` 的结构化 diff 预览（工具尚未执行，展示的是拟议变更）；
     /// `None` 表示无 diff 可展示。
-    ///
-    /// 该字段在 v1.1 加入。字段在旧前端的 `deny_unknown_fields` 下无法解析，
-    /// 反向请求会失败并被 core 按拒绝处理——core 与前端同仓库同步升级。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<ToolDiff>,
     /// 是否由危险命令护栏触发；前端可据此弱化允许引导，CLI `--allow-tools` 不自动放行。
@@ -152,7 +149,7 @@ pub struct PermissionOption {
 }
 
 impl PermissionOption {
-    /// 构造不带多档范围的普通选项。
+    /// 不带多档范围（`scopes` 为空）的普通选项。
     pub fn simple(
         id: impl Into<String>,
         label: impl Into<String>,
@@ -196,7 +193,7 @@ pub enum PermissionOptionKind {
     RejectOnce,
 }
 
-/// `session/request_permission` 的结果。
+/// 工具权限确认回复载荷（经 `session/interaction_reply` 提交）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

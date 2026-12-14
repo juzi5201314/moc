@@ -217,7 +217,7 @@ pub(super) fn history_namespace(
     }
 }
 
-/// transcript 在列表里的行；文件尚未落盘时为 `None`。
+/// transcript 在列表里的行；文件尚未创建时为 `None`。
 pub(super) fn history_transcript_row(context: &ResourceContext<'_>) -> Option<String> {
     let metadata = fs::metadata(&context.paths.transcript).ok()?;
     Some(format!(

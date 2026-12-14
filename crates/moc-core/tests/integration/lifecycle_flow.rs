@@ -1,5 +1,5 @@
-//! 2.0 共享执行生命周期集成验收：
-//! - 全部前端断线后 Core 操作持续跑完并在 `Core::shutdown` 前落盘；
+//! 共享执行生命周期集成验收：
+//! - 全部前端断线后 Core 操作持续跑完并在 `Core::shutdown` 前写入磁盘；
 //! - 断线中途重连经 `session/attach` 恢复 `LiveOperationSnapshot` 与跨连接带 `operation_id` 取消；
 //! - 交互跨断线存活、多控制端原子竞态结算与只读观察端被拒；
 //! - 慢订阅溢出触发 `session/subscription_lagged` 且不阻塞执行与健康兄弟订阅者；
@@ -258,7 +258,7 @@ async fn disconnect_mid_stream_completes_and_persists_before_shutdown() {
     let _ = release_tx.send(());
     upstream.await.unwrap();
 
-    // 在 Core::shutdown 之前重连客户端 B，等待终态并验证完整正文已落盘。
+    // 在 Core::shutdown 之前重连客户端 B，等待终态并验证完整正文已写入磁盘。
     let client_b = connect_client(&h, "client-b", true, 64 * 1024, None).await;
     let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -851,7 +851,7 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
     client_a.handle.close().await;
     client_a.conn.wait().await;
 
-    // 稍后新连接检查执行结果已落盘。
+    // 稍后新连接检查执行结果已写入磁盘。
     let client_b = connect_client(&h, "client-b", true, 64 * 1024, None).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

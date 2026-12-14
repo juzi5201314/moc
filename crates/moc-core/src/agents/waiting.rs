@@ -56,7 +56,7 @@ fn wait_snapshot_with_fallback(
     let elapsed_ms = |at| checkpoint_at.saturating_duration_since(at).as_millis() as u64;
     for (session, fallback_status, fallback_reason) in targets {
         let Some(runtime) = registry.items.get(&session.id) else {
-            // 进程重启后沿用落盘终态，挂起仍不是已完成结果。
+            // 进程重启后保持已写入终态，挂起仍不是已完成结果。
             let status = *fallback_status;
             settled |= terminal(status);
             rows.push(WaitRow {

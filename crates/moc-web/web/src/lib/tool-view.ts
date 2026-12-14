@@ -494,7 +494,7 @@ function summarizeWarningNotice(raw: string): string {
   }
   if (line.startsWith("[Output truncated; edit anchors ")) return t("tw.anchors_revoked");
 
-  // 兜底清洗：去掉外层括号与发给模型的续读参数尾巴，防止未来新增通知泄露原生指令。
+  // 默认清洗：去掉外层括号与发给模型的续读参数后缀，避免未知通知暴露原生指令。
   return line
     .replace(/^\[/, "")
     .replace(/\]$/, "")

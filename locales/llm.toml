@@ -2,23 +2,23 @@ _version = 2
 
 [llm.status.html_page]
 zh = "上游返回 HTML 错误页，原始响应已保留；请结合状态码和请求 ID 排查"
-en = "Upstream returned an HTML error page; the raw response is kept — check the status code and request ID"
+en = "Upstream returned an HTML error page (raw response kept); check status code and request ID"
 
 [llm.status.kind_quota]
 title = { zh = "额度耗尽", en = "Quota exhausted" }
-hint = { zh = "检查供应商账户余额、项目额度和消费上限；单纯等待或重试通常不能恢复额度。", en = "Check the provider account balance, project quota and spending caps; waiting or retrying alone usually won't restore quota." }
+hint = { zh = "请检查供应商账户余额、项目额度和消费上限。", en = "Check the provider account balance, project quota, and spending caps." }
 
 [llm.status.kind_context]
 title = { zh = "上下文超限", en = "Context length exceeded" }
-hint = { zh = "输入历史或输出预留超过模型上下文限制；请压缩历史或调整输出上限。这与 HTTP 请求体字节上限不同。", en = "Input history or reserved output exceeded the model context limit; compact history or lower the output cap. This is unrelated to the HTTP request body byte cap." }
+hint = { zh = "输入历史或输出预留超出模型上下文上限；请压缩历史或调低输出上限。", en = "Input history or reserved output exceeds the model context window; compact history or lower the output cap." }
 
 [llm.status.kind_thinking_sig]
 title = { zh = "思考签名验证失败", en = "Thinking signature invalid" }
-hint = { zh = "历史加密思考内容与当前上游渠道或 API Key 来源不一致；剥离旧思考块后重试，或切回原渠道。", en = "Historical encrypted thinking does not match the current upstream channel or API Key source; strip old thinking blocks and retry, or switch back to the original channel." }
+hint = { zh = "历史加密思考内容与当前渠道或 API Key 不匹配；请移除旧思考块后重试，或切回原渠道。", en = "Encrypted thinking does not match the current channel or API Key; strip old thinking blocks and retry, or switch back." }
 
 [llm.status.kind_filter]
 title = { zh = "内容策略拒绝", en = "Content policy rejected" }
-hint = { zh = "供应商明确报告内容策略限制；请查看上游说明并调整请求内容。", en = "The provider explicitly reported a content policy restriction; read the upstream note and adjust the request." }
+hint = { zh = "请求触发了供应商的内容策略限制；请查看上游说明并调整内容。", en = "Blocked by the provider's content policy; review the upstream note and adjust the request." }
 
 [llm.status.kind_auth]
 title = { zh = "认证失败", en = "Authentication failed" }
@@ -62,271 +62,271 @@ hint = { zh = "结合请求 ID 检查供应商状态和服务日志。", en = "C
 
 [llm.status.kind_timeout]
 title = { zh = "上游超时", en = "Upstream timeout" }
-hint = { zh = "核对请求耗时和超时设置；超时本身不能证明请求过大。", en = "Check request duration and timeout settings; a timeout alone doesn't prove the request was too large." }
+hint = { zh = "请检查请求耗时、网络链路与超时设置。", en = "Check request duration, network path, and timeout settings." }
 
 [llm.status.kind_unknown]
 title = { zh = "上游未分类错误", en = "Unclassified upstream error" }
-hint = { zh = "上游未提供可识别的 HTTP 状态或错误类型；请保留原始错误和请求 ID 排查。", en = "The upstream gave no recognizable HTTP status or error type; keep the raw error and request ID for debugging." }
+hint = { zh = "请结合原始错误正文和请求 ID 排查。", en = "Inspect the raw error body and request ID for details." }
 
 [llm.status.redirect]
 title = { zh = "接口重定向", en = "Endpoint redirect" }
-hint = { zh = "本次未取得预期 API 响应；检查 base_url、接口路径及代理重定向配置。", en = "No expected API response was received; check base_url, the endpoint path and proxy redirect settings." }
+hint = { zh = "接口返回重定向；请检查 base_url、接口路径和代理配置。", en = "Endpoint redirected; check base_url, endpoint path, and proxy settings." }
 
 [llm.status.cached]
 title = { zh = "收到缓存响应", en = "Cached response received" }
-hint = { zh = "模型生成接口未返回预期响应体；检查网关缓存与接口路径。", en = "The model endpoint didn't return the expected body; check gateway caching and the endpoint path." }
+hint = { zh = "收到缓存响应而非模型输出；请检查网关缓存与接口路径。", en = "Received a cached response instead of model output; check gateway caching and endpoint path." }
 
 [llm.status.bad_request]
 title = { zh = "请求参数错误", en = "Bad request parameters" }
-hint = { zh = "根据上游消息检查参数、模型及协议兼容配置；不要仅凭 400 判断是图片或上下文问题。", en = "Check parameters, model and protocol compatibility per the upstream message; don't assume 400 means an image or context problem." }
+hint = { zh = "请根据上游消息检查请求参数、模型与协议兼容配置。", en = "Check request parameters, model, and protocol compatibility per the upstream message." }
 
 [llm.status.unauthorized]
 title = { zh = "认证失败", en = "Authentication failed" }
-hint = { zh = "检查当前供应商 API Key/登录凭据是否有效，以及代理是否正确转发鉴权头。", en = "Check whether the provider API Key/credentials are valid and whether the proxy forwards auth headers correctly." }
+hint = { zh = "请检查 API Key 或登录凭据是否有效，以及代理是否正确转发鉴权头。", en = "Check API Key or credentials and confirm the proxy forwards auth headers." }
 
 [llm.status.payment]
 title = { zh = "付款或计费受限", en = "Payment or billing restricted" }
-hint = { zh = "供应商常用此码表示余额或付费权限不足；具体以账户状态和上游消息为准。", en = "Providers often use this code for insufficient balance or payment rights; rely on account status and the upstream message." }
+hint = { zh = "请检查账户余额、付费状态与上游错误消息。", en = "Check account balance, billing status, and the upstream error message." }
 
 [llm.status.forbidden]
 title = { zh = "访问被拒绝", en = "Access denied" }
-hint = { zh = "检查模型权限、账户/地区限制和网关访问规则；403 不一定表示 API Key 错误。", en = "Check model permissions, account/region limits and gateway access rules; 403 doesn't necessarily mean a bad API Key." }
+hint = { zh = "请检查模型权限、账户或地区限制以及网关访问规则。", en = "Check model permissions, account or region limits, and gateway access rules." }
 
 [llm.status.not_found]
 title = { zh = "接口或模型不存在", en = "Endpoint or model not found" }
-hint = { zh = "核对 base_url、API 路径、模型 ID 或部署名称；部分服务也用 404 隐藏无权访问的资源。", en = "Verify base_url, API path, model ID or deployment name; some services also use 404 to hide inaccessible resources." }
+hint = { zh = "请核对 base_url、接口路径、模型 ID、部署名及访问权限。", en = "Verify base_url, endpoint path, model ID, deployment name, and access permissions." }
 
 [llm.status.method]
 title = { zh = "请求方法不支持", en = "Method not allowed" }
-hint = { zh = "检查 API 路径及代理配置，确认该端点允许 POST。", en = "Check the API path and proxy config; confirm the endpoint allows POST." }
+hint = { zh = "请检查接口路径及代理配置，确认该端点允许 POST。", en = "Check the endpoint path and proxy config; confirm POST is allowed." }
 
 [llm.status.not_acceptable]
 title = { zh = "响应格式无法满足", en = "Response format not satisfiable" }
-hint = { zh = "检查 Accept 请求头及接口支持的响应格式。", en = "Check the Accept header and the formats the endpoint supports." }
+hint = { zh = "请检查 Accept 请求头及接口支持的响应格式。", en = "Check the Accept header and supported response formats." }
 
 [llm.status.proxy_auth]
 title = { zh = "代理认证失败", en = "Proxy authentication failed" }
-hint = { zh = "检查 HTTP 代理凭据；这是代理层认证，未必是模型 API Key 的问题。", en = "Check the HTTP proxy credentials; this is proxy-layer auth, not necessarily a model API Key issue." }
+hint = { zh = "请检查 HTTP 代理的认证凭据。", en = "Check your HTTP proxy credentials." }
 
 [llm.status.request_timeout]
 title = { zh = "接收请求超时", en = "Request receive timeout" }
-hint = { zh = "服务端未及时收完请求；检查上传链路和网关接收时限，不要与模型生成超时混淆。", en = "The server didn't finish receiving the request in time; check the upload path and gateway receive limits — don't confuse with model generation timeouts." }
+hint = { zh = "服务端接收请求超时；请检查上传链路和网关接收时限。", en = "Server timed out receiving the request; check the upload path and gateway receive limits." }
 
 [llm.status.conflict]
 title = { zh = "请求状态冲突", en = "Request state conflict" }
-hint = { zh = "检查并发操作、资源状态或幂等键，按上游说明解决冲突。", en = "Check concurrent operations, resource state or idempotency keys, and resolve per the upstream note." }
+hint = { zh = "请检查并发操作、资源状态或幂等键，并按上游说明重试。", en = "Check concurrent operations, resource state, or idempotency keys, and retry per the upstream note." }
 
 [llm.status.gone]
 title = { zh = "资源已移除", en = "Resource gone" }
-hint = { zh = "核对接口或模型是否停用，更新到供应商仍支持的地址和模型。", en = "Check whether the endpoint or model was retired; switch to addresses and models the provider still supports." }
+hint = { zh = "该接口或模型可能已停用；请更换为供应商仍支持的地址和模型。", en = "This endpoint or model may be retired; switch to a supported address and model." }
 
 [llm.status.length_required]
 title = { zh = "缺少内容长度", en = "Content-Length missing" }
-hint = { zh = "网关要求 Content-Length；检查代理是否改写请求体或传输方式。", en = "The gateway requires Content-Length; check whether the proxy rewrites the body or transfer mode." }
+hint = { zh = "网关要求提供 Content-Length；请检查代理是否改写请求传输方式。", en = "Gateway requires Content-Length; check whether the proxy alters request framing." }
 
 [llm.status.precondition_failed]
 title = { zh = "请求前置条件失败", en = "Precondition failed" }
-hint = { zh = "检查条件请求头和上游资源版本；原样重试通常不会改变条件。", en = "Check conditional headers and the upstream resource version; retrying as-is usually won't change the condition." }
+hint = { zh = "请检查条件请求头和上游资源版本后再重试。", en = "Update conditional headers or the upstream resource version before retrying." }
 
 [llm.status.payload_too_large]
 title = { zh = "请求体过大", en = "Payload too large" }
-hint = { zh = "上游明确拒绝了请求体大小；请按网关上限设置模型 max_request_bytes，并分批处理图片或压缩历史。", en = "The upstream explicitly rejected the body size; set the model's max_request_bytes within the gateway limit, batch images or compact history." }
+hint = { zh = "请按网关上限调低模型 max_request_bytes，分批发送图片或压缩历史。", en = "Lower the model's max_request_bytes to match the gateway limit, batch images, or compact history." }
 
 [llm.status.uri_too_long]
 title = { zh = "请求地址过长", en = "Request URI too long" }
-hint = { zh = "检查 base_url 和查询参数，确认消息内容没有被代理拼进 URL。", en = "Check base_url and query parameters; make sure message content isn't being folded into the URL by a proxy." }
+hint = { zh = "请检查 base_url 和查询参数，避免请求内容被拼入 URL。", en = "Check base_url and query parameters so request content is not appended to the URL." }
 
 [llm.status.unsupported_media]
 title = { zh = "媒体类型不支持", en = "Unsupported media type" }
-hint = { zh = "检查 Content-Type、请求编码与图片格式是否符合该接口要求。", en = "Check whether Content-Type, request encoding and image formats meet the endpoint's requirements." }
+hint = { zh = "请检查 Content-Type、请求编码与图片格式是否符合接口要求。", en = "Check that Content-Type, request encoding, and image formats match endpoint requirements." }
 
 [llm.status.range_not_satisfiable]
 title = { zh = "请求范围无效", en = "Range not satisfiable" }
-hint = { zh = "检查代理或接口附加的 Range 请求头。", en = "Check Range headers added by the proxy or endpoint." }
+hint = { zh = "请检查代理或接口附加的 Range 请求头。", en = "Check Range headers added by the proxy or endpoint." }
 
 [llm.status.expectation_failed]
 title = { zh = "请求期望无法满足", en = "Expectation failed" }
-hint = { zh = "检查 Expect 请求头以及代理对上传协商的支持。", en = "Check the Expect header and the proxy's support for upload negotiation." }
+hint = { zh = "请检查 Expect 请求头及代理的上传协商配置。", en = "Check the Expect header and proxy upload negotiation settings." }
 
 [llm.status.teapot]
 title = { zh = "保留状态码", en = "Reserved status code" }
-hint = { zh = "IANA 将 418 标为未使用；实际可能是服务自定义响应，请以上游原文为准。", en = "IANA marks 418 as unused; this may be a service-defined response — rely on the upstream text." }
+hint = { zh = "该状态码为服务端自定义响应；请查看上游错误正文。", en = "Service-defined response; inspect the upstream error body." }
 
 [llm.status.misdirected]
 title = { zh = "请求被发往错误服务", en = "Misdirected request" }
-hint = { zh = "检查域名、Host/SNI 和反向代理路由配置。", en = "Check the domain, Host/SNI and reverse-proxy routing config." }
+hint = { zh = "请检查域名、Host/SNI 和反向代理路由配置。", en = "Check the domain, Host/SNI, and reverse-proxy routing config." }
 
 [llm.status.unprocessable]
 title = { zh = "请求语义校验失败", en = "Unprocessable content" }
-hint = { zh = "请求格式可识别，但内容或参数未通过校验；查看上游给出的具体字段原因。", en = "The request format parsed, but content or params failed validation; see the specific field reason upstream gave." }
+hint = { zh = "请求内容未通过语义校验；请按上游说明修正对应字段。", en = "Request failed semantic validation; fix the fields noted in the upstream message." }
 
 [llm.status.locked]
 title = { zh = "资源被锁定", en = "Resource locked" }
-hint = { zh = "检查上游资源锁及并发操作状态。", en = "Check upstream resource locks and concurrent operation state." }
+hint = { zh = "上游资源已被锁定；请检查并发操作并稍后重试。", en = "Upstream resource is locked; check concurrent operations and retry later." }
 
 [llm.status.failed_dependency]
 title = { zh = "依赖操作失败", en = "Failed dependency" }
-hint = { zh = "查看上游依赖服务或前置操作的失败原因。", en = "Check the upstream dependency or prerequisite operation's failure reason." }
+hint = { zh = "上游依赖服务或前置操作失败；请查看上游说明。", en = "An upstream dependency or prerequisite failed; check the upstream note." }
 
 [llm.status.too_early]
 title = { zh = "拒绝过早发送的请求", en = "Too early" }
-hint = { zh = "服务担心请求被重放；检查 TLS early data 与代理配置。", en = "The server fears request replay; check TLS early data and proxy config." }
+hint = { zh = "服务端拒绝重放风险请求；请检查 TLS early data 与代理配置。", en = "Server rejected a potential replay; check TLS early data and proxy settings." }
 
 [llm.status.upgrade_required]
 title = { zh = "需要升级协议", en = "Upgrade required" }
-hint = { zh = "检查接口要求的 HTTP/TLS 协议及代理支持。", en = "Check the HTTP/TLS protocol the endpoint requires and proxy support." }
+hint = { zh = "请检查接口要求的 HTTP/TLS 版本及代理协议支持。", en = "Check the HTTP/TLS version required by the endpoint and proxy support." }
 
 [llm.status.precondition_required]
 title = { zh = "缺少请求前置条件", en = "Precondition required" }
-hint = { zh = "按接口要求设置条件请求头，核对资源版本。", en = "Set conditional headers as the endpoint requires and verify the resource version." }
+hint = { zh = "请按接口要求补充条件请求头并核对资源版本。", en = "Include the required conditional headers and verify the resource version." }
 
 [llm.status.rate_limited]
 title = { zh = "请求限流", en = "Rate limited" }
-hint = { zh = "降低并发、请求频率或 token 用量，并参考 Retry-After；若上游明确报告额度耗尽，应先处理账户额度。", en = "Reduce concurrency, request rate or token usage and follow Retry-After; if the upstream reports exhausted quota, handle the account quota first." }
+hint = { zh = "请降低并发、请求频率或 token 用量，按 Retry-After 等待；若额度耗尽请先充值。", en = "Lower concurrency, request rate, or token usage and follow Retry-After; top up quota if exhausted." }
 
 [llm.status.header_too_large]
 title = { zh = "请求头过大", en = "Request headers too large" }
-hint = { zh = "检查附加请求头、Cookie 和重复鉴权字段；压缩图片请求体不能解决请求头超限。", en = "Check extra headers, cookies and duplicated auth fields; compressing the image body won't fix oversized headers." }
+hint = { zh = "请精简自定义请求头、Cookie 及重复的鉴权字段。", en = "Trim custom headers, cookies, and duplicated auth fields." }
 
 [llm.status.legal]
 title = { zh = "法律原因限制访问", en = "Unavailable for legal reasons" }
-hint = { zh = "服务因法律要求限制资源访问；以上游说明为准。", en = "The service restricts the resource for legal reasons; rely on the upstream note." }
+hint = { zh = "该资源受法律政策限制无法访问；请查看上游说明。", en = "Access restricted for legal reasons; see the upstream note." }
 
 [llm.status.internal]
 title = { zh = "上游内部错误", en = "Upstream internal error" }
-hint = { zh = "上游处理失败；可按重试策略等待恢复，持续失败时提供请求 ID 给供应商排查。", en = "Upstream processing failed; wait per the retry policy, and give the provider the request ID if it persists." }
+hint = { zh = "上游处理失败；可稍后重试，持续出错时附请求 ID 联系供应商。", en = "Upstream processing failed; retry later, or send the request ID to the provider if it persists." }
 
 [llm.status.not_implemented]
 title = { zh = "接口能力未实现", en = "Not implemented" }
-hint = { zh = "服务不支持所需功能或方法；核对协议与端点，原样重试通常不能补齐能力。", en = "The service lacks the required capability or method; check the protocol and endpoint — retrying as-is won't add it." }
+hint = { zh = "服务端不支持该接口或方法；请核对协议类型与端点配置。", en = "Server does not support this endpoint or method; verify protocol and endpoint settings." }
 
 [llm.status.bad_gateway]
 title = { zh = "网关收到无效上游响应", en = "Bad gateway" }
-hint = { zh = "检查网关到供应商的连接、响应格式及供应商状态；不能直接归因于客户端输入。", en = "Check the gateway-to-provider connection, response format and provider status; can't be attributed to client input directly." }
+hint = { zh = "请检查网关到供应商的连接、响应格式与供应商服务状态。", en = "Check the gateway-to-provider connection, response format, and provider status." }
 
 [llm.status.unavailable]
 title = { zh = "服务暂不可用", en = "Service unavailable" }
-hint = { zh = "可能是维护、过载或依赖故障；参考 Retry-After 和供应商状态。", en = "Possibly maintenance, overload or a dependency failure; consult Retry-After and provider status." }
+hint = { zh = "上游可能正在维护或过载；请参考 Retry-After 和供应商状态后重试。", en = "Upstream may be under maintenance or overloaded; check Retry-After and provider status." }
 
 [llm.status.gateway_timeout]
 title = { zh = "网关等待上游超时", en = "Gateway timeout" }
-hint = { zh = "核对网关与源站的处理耗时和超时设置；状态码本身不能证明请求过大。", en = "Check gateway and origin processing times and timeout settings; the status alone doesn't prove the request was too large." }
+hint = { zh = "请检查网关与源站的处理耗时及超时设置。", en = "Check gateway and origin processing times and timeout settings." }
 
 [llm.status.http_version]
 title = { zh = "HTTP 版本不支持", en = "HTTP version not supported" }
-hint = { zh = "检查网关支持的 HTTP 版本与协议协商配置。", en = "Check the HTTP versions the gateway supports and the protocol negotiation config." }
+hint = { zh = "请检查网关支持的 HTTP 版本与协议协商配置。", en = "Check supported HTTP versions and protocol negotiation settings on the gateway." }
 
 [llm.status.variant_negotiates]
 title = { zh = "服务内容协商配置错误", en = "Variant negotiates" }
-hint = { zh = "上游内容协商形成内部配置冲突，需要服务管理员检查。", en = "Upstream content negotiation formed an internal config conflict; a service admin must check it." }
+hint = { zh = "上游内容协商配置冲突；请联系服务管理员排查。", en = "Upstream content negotiation is misconfigured; contact the service administrator." }
 
 [llm.status.insufficient_storage]
 title = { zh = "上游存储资源不足", en = "Insufficient storage" }
-hint = { zh = "服务无法完成所需存储操作；联系供应商检查其资源，不代表本机磁盘已满。", en = "The service can't complete the storage operation; ask the provider to check its resources — this doesn't mean your disk is full." }
+hint = { zh = "上游服务存储空间不足；请联系供应商排查其服务端资源。", en = "Upstream service is out of storage; contact the provider to check server capacity." }
 
 [llm.status.loop_detected]
 title = { zh = "上游检测到处理循环", en = "Loop detected" }
-hint = { zh = "检查服务或代理内部的循环依赖/路由，提供请求 ID 给管理员。", en = "Check for dependency loops/routing inside the service or proxy; give the request ID to the admin." }
+hint = { zh = "上游或代理存在循环路由；请将请求 ID 提供给管理员排查。", en = "Routing or dependency loop detected upstream; provide the request ID to the administrator." }
 
 [llm.status.not_extended]
 title = { zh = "已废弃的扩展状态码", en = "Deprecated extension status" }
-hint = { zh = "510 标准已废弃，旧服务可能仍使用；按上游说明检查接口扩展要求。", en = "Status 510 is deprecated but old services may still use it; check the endpoint's extension requirements per upstream docs." }
+hint = { zh = "请按上游文档检查该接口所需的扩展配置。", en = "Check the endpoint's extension requirements in the upstream docs." }
 
 [llm.status.network_auth]
 title = { zh = "网络访问需要认证", en = "Network authentication required" }
-hint = { zh = "检查网络入口或认证门户；通常不是模型 API 的认证问题。", en = "Check the network gateway or captive portal; usually not a model API auth problem." }
+hint = { zh = "请先完成当前网络入口或认证门户的登录。", en = "Sign in through the network gateway or captive portal first." }
 
 [llm.status.nonstd_auth]
-title = { zh = "非标准认证/会话错误", en = "Non-standard auth/session error" }
-hint = { zh = "部分服务用此码表示会话过期或校验失败；含义未统一，请核对上游文档和登录状态。", en = "Some services use this code for expired sessions or failed checks; the meaning isn't unified — verify against upstream docs and login state." }
+title = { zh = "认证或会话错误", en = "Auth or session error" }
+hint = { zh = "会话可能已过期或校验失败；请核对登录状态与上游文档。", en = "Session may have expired or failed validation; check login state and upstream docs." }
 
 [llm.status.nonstd_444]
-title = { zh = "非标准连接拒绝", en = "Non-standard connection refusal" }
-hint = { zh = "Nginx 的 444 表示不发送响应就关闭连接；客户端收到数值 444 时可能经过网关转译，请检查代理访问规则。", en = "Nginx's 444 closes the connection without a response; a client-observed 444 may be gateway-translated — check proxy access rules." }
+title = { zh = "连接被直接关闭", en = "Connection closed without response" }
+hint = { zh = "代理或网关拒绝了连接；请检查访问控制规则与代理日志。", en = "The proxy or gateway closed the connection; check access rules and proxy logs." }
 
 [llm.status.nonstd_494]
-title = { zh = "非标准请求头错误", en = "Non-standard header error" }
-hint = { zh = "Nginx 常用此码表示请求头过大；其他服务可能另有定义，请查看网关日志。", en = "Nginx often uses this code for oversized request headers; other services may define it differently — check gateway logs." }
+title = { zh = "请求头过大", en = "Request header too large" }
+hint = { zh = "请精简请求头与 Cookie，并查看网关日志。", en = "Trim request headers and cookies, and check gateway logs." }
 
 [llm.status.nonstd_cert]
-title = { zh = "非标准客户端证书错误", en = "Non-standard client certificate error" }
-hint = { zh = "Nginx 常用 495/496 表示客户端证书校验失败/缺失；检查 mTLS 和代理配置，具体以上游为准。", en = "Nginx often uses 495/496 for client certificate failures/absence; check mTLS and proxy config — rely on upstream specifics." }
+title = { zh = "客户端证书错误", en = "Client certificate error" }
+hint = { zh = "客户端证书缺失或校验失败；请检查 mTLS 与代理配置。", en = "Client certificate is missing or invalid; check mTLS and proxy settings." }
 
 [llm.status.nonstd_http_https]
-title = { zh = "非标准 HTTP/HTTPS 不匹配", en = "Non-standard HTTP/HTTPS mismatch" }
-hint = { zh = "Nginx 常用此码表示向 HTTPS 端口发送了 HTTP；核对 URL 协议与端口。", en = "Nginx often uses this code for HTTP sent to an HTTPS port; verify the URL scheme and port." }
+title = { zh = "HTTP/HTTPS 协议不匹配", en = "HTTP/HTTPS protocol mismatch" }
+hint = { zh = "请核对 URL 协议与目标端口配置。", en = "Verify the URL scheme and target port." }
 
 [llm.status.nonstd_499]
-title = { zh = "非标准请求取消", en = "Non-standard request cancellation" }
-hint = { zh = "Nginx 常用此码记录客户端提前断开；收到该响应也可能是中间代理转译，不能据此认定用户主动取消。", en = "Nginx often logs this for early client disconnects; receiving it may also be middle-proxy translation — don't assume the user cancelled." }
+title = { zh = "请求提前断开", en = "Client closed request" }
+hint = { zh = "客户端或代理在响应前断开了连接；请检查代理超时和链路日志。", en = "Client or proxy closed the connection before the response; check proxy timeouts and logs." }
 
 [llm.status.nonstd_520]
-title = { zh = "非标准源站响应错误", en = "Non-standard origin response error" }
-hint = { zh = "若由 Cloudflare 返回，表示源站响应为空、未知或异常；结合 Ray ID 检查源站和代理日志。", en = "If returned by Cloudflare, the origin response was empty, unknown or errored; check origin and proxy logs with the Ray ID." }
+title = { zh = "源站响应异常", en = "Origin response error" }
+hint = { zh = "网关收到异常或空源站响应；请结合 Ray ID 检查源站和代理日志。", en = "Gateway received an empty or invalid origin response; check origin and proxy logs with the Ray ID." }
 
 [llm.status.nonstd_521]
-title = { zh = "非标准源站连接被拒绝", en = "Non-standard origin connection refused" }
-hint = { zh = "若由 Cloudflare 返回，表示源站拒绝连接；检查源站是否运行、端口和防火墙规则。", en = "If returned by Cloudflare, the origin refused the connection; check whether the origin is running, its port and firewall rules." }
+title = { zh = "源站连接被拒绝", en = "Origin connection refused" }
+hint = { zh = "源站拒绝连接；请检查源站服务状态、端口与防火墙规则。", en = "Origin refused the connection; check origin service status, port, and firewall rules." }
 
 [llm.status.nonstd_522]
-title = { zh = "非标准源站连接超时", en = "Non-standard origin connect timeout" }
-hint = { zh = "若由 Cloudflare 返回，表示连接握手或请求确认超时；检查源站可达性、负载和防火墙。", en = "If returned by Cloudflare, the handshake or request ack timed out; check origin reachability, load and firewall." }
+title = { zh = "源站连接超时", en = "Origin connect timeout" }
+hint = { zh = "网关连接源站超时；请检查源站可达性、负载与防火墙设置。", en = "Gateway timed out connecting to the origin; check origin reachability, load, and firewall." }
 
 [llm.status.nonstd_523]
-title = { zh = "非标准源站不可达", en = "Non-standard origin unreachable" }
-hint = { zh = "若由 Cloudflare 返回，检查源站 IP、DNS 和网络路由。", en = "If returned by Cloudflare, check the origin IP, DNS and network routing." }
+title = { zh = "源站不可达", en = "Origin unreachable" }
+hint = { zh = "网关无法到达源站；请检查源站 IP、DNS 与网络路由。", en = "Gateway cannot reach the origin; check origin IP, DNS, and routing." }
 
 [llm.status.nonstd_524]
-title = { zh = "非标准网关读写超时", en = "Non-standard gateway read/write timeout" }
-hint = { zh = "Cloudflare 的 524 表示等待源站响应或向源站写入数据超时。不等于已确认请求体超限（超限通常为 413），不能仅凭请求含图片判断原因；请核对网关/源站日志及超时设置。", en = "Cloudflare's 524 means waiting for the origin response or writing to it timed out. It does not confirm a body-size violation (that's usually 413) — don't infer the cause from images alone; check gateway/origin logs and timeout settings." }
+title = { zh = "网关读写超时", en = "Gateway read/write timeout" }
+hint = { zh = "Cloudflare 等待源站响应或写入数据超时；请检查网关与源站超时设置及日志。", en = "Cloudflare timed out waiting for or writing to the origin; check gateway and origin timeout settings and logs." }
 
 [llm.status.nonstd_525]
-title = { zh = "非标准源站 TLS 握手失败", en = "Non-standard origin TLS handshake failure" }
-hint = { zh = "若由 Cloudflare 返回，检查 Cloudflare 到源站的 TLS 协议、证书及监听配置；不是要求关闭客户端证书校验。", en = "If returned by Cloudflare, check TLS protocol, certificates and listen config between Cloudflare and the origin; it isn't asking to disable client-cert checks." }
+title = { zh = "源站 TLS 握手失败", en = "Origin TLS handshake failed" }
+hint = { zh = "请检查网关到源站的 TLS 协议版本、证书与监听配置。", en = "Check TLS version, certificates, and listener config between the gateway and origin." }
 
 [llm.status.nonstd_526]
-title = { zh = "非标准源站证书无效", en = "Non-standard invalid origin certificate" }
-hint = { zh = "若由 Cloudflare 返回，检查源站证书的有效期、域名和证书链；应修复证书而非关闭校验。", en = "If returned by Cloudflare, check the origin certificate's validity, domain and chain; fix the certificate rather than disabling verification." }
+title = { zh = "源站证书无效", en = "Invalid origin certificate" }
+hint = { zh = "请检查并修复源站证书的有效期、域名与证书链。", en = "Check and fix the origin certificate's validity, domain, and chain." }
 
 [llm.status.nonstd_527]
-title = { zh = "非标准代理错误", en = "Non-standard proxy error" }
-hint = { zh = "部分代理使用此码，含义未统一；请保留上游原文和请求 ID，按该代理文档排查。", en = "Some proxies use this code with no unified meaning; keep the upstream text and request ID and debug per that proxy's docs." }
+title = { zh = "代理错误", en = "Proxy error" }
+hint = { zh = "请保留上游错误正文和请求 ID，并按对应代理文档排查。", en = "Keep the upstream error body and request ID, and check the proxy documentation." }
 
 [llm.status.nonstd_529]
-title = { zh = "非标准服务过载", en = "Non-standard service overload" }
-hint = { zh = "Anthropic 用此码表示服务过载；其他服务的定义可能不同，请结合上游消息和服务状态判断。", en = "Anthropic uses this code for service overload; other services may define it differently — judge by the upstream message and service status." }
+title = { zh = "服务过载", en = "Service overloaded" }
+hint = { zh = "上游服务过载；请稍后重试或查看供应商状态页。", en = "Upstream service is overloaded; retry later or check the provider status page." }
 
 [llm.status.nonstd_530]
-title = { zh = "非标准源站解析错误", en = "Non-standard origin resolution error" }
-hint = { zh = "若由 Cloudflare 返回，检查响应正文中的 1xxx 细分错误码及源站域名解析；530 本身不足以确定具体原因。", en = "If returned by Cloudflare, check the 1xxx sub-code in the response body and the origin's DNS resolution; 530 alone doesn't pin down the cause." }
+title = { zh = "源站解析错误", en = "Origin resolution error" }
+hint = { zh = "请检查响应正文中的 1xxx 细分错误码及源站 DNS 解析配置。", en = "Check the 1xxx error code in the response body and the origin's DNS configuration." }
 
 [llm.status.nonstd_598]
-title = { zh = "非标准网络超时", en = "Non-standard network timeout" }
-hint = { zh = "部分代理用 598/599 表示读超时或连接超时，定义未统一；请以上游原文和代理日志为准。", en = "Some proxies use 598/599 for read or connect timeouts with no unified definition; rely on the upstream text and proxy logs." }
+title = { zh = "网络超时", en = "Network timeout" }
+hint = { zh = "代理读写或连接超时；请结合上游正文与代理日志排查。", en = "Proxy read or connect timed out; check the upstream body and proxy logs." }
 
 [llm.status.other_info]
 title = { zh = "意外的信息响应", en = "Unexpected informational response" }
-hint = { zh = "未取得预期的最终 API 响应；检查代理协议处理。", en = "No expected final API response arrived; check proxy protocol handling." }
+hint = { zh = "未收到最终 API 响应；请检查代理协议处理。", en = "No final API response received; check proxy protocol handling." }
 
 [llm.status.other_success]
-title = { zh = "成功状态中包含错误", en = "Error inside a success status" }
-hint = { zh = "HTTP 状态看似成功，但响应内容报告失败；请以上游错误正文为准。", en = "The HTTP status looks successful but the body reports failure; rely on the upstream error text." }
+title = { zh = "成功状态中包含错误", en = "Error inside success status" }
+hint = { zh = "HTTP 状态为成功但响应正文报告失败；请查看上游错误正文。", en = "HTTP status succeeded but the body reported an error; inspect the upstream message." }
 
 [llm.status.other_redirect]
 title = { zh = "未识别的重定向响应", en = "Unrecognized redirect response" }
-hint = { zh = "检查 API 地址和代理路由，并保留原始状态码及响应正文。", en = "Check the API address and proxy routing, and keep the raw status code and body." }
+hint = { zh = "请检查接口地址和代理路由，并保留原始状态码与响应正文。", en = "Check the endpoint address and proxy routing, keeping the raw status and body." }
 
 [llm.status.other_client]
 title = { zh = "未识别的请求拒绝", en = "Unrecognized request rejection" }
-hint = { zh = "该状态码可能由供应商自定义；请以上游原文及文档为准，不能只凭数字确定根因。", en = "This status may be provider-defined; rely on the upstream text and docs — the number alone can't pin the root cause." }
+hint = { zh = "请结合上游错误正文和供应商文档排查。", en = "Check the upstream error body and provider documentation." }
 
 [llm.status.other_server]
 title = { zh = "未识别的服务端错误", en = "Unrecognized server error" }
-hint = { zh = "该状态码可能由供应商或代理自定义；结合请求 ID 和服务日志排查，不假定具体故障或自动重试资格。", en = "This status may be provider- or proxy-defined; debug with the request ID and service logs — don't assume a specific fault or retry eligibility." }
+hint = { zh = "请结合请求 ID 和服务日志排查上游错误。", en = "Check the upstream error with the request ID and service logs." }
 
 [llm.status.other_nonstd]
 title = { zh = "非标准状态码", en = "Non-standard status code" }
-hint = { zh = "此状态码不属于标准 HTTP 状态范围；请检查代理转译和供应商文档。", en = "This status is outside the standard HTTP range; check proxy translation and provider docs." }
+hint = { zh = "请检查代理转译配置和供应商文档。", en = "Check proxy translation settings and provider docs." }
 
 [llm.request]
 inference = { zh = "模型推理", en = "Model inference" }
@@ -345,7 +345,7 @@ provider = { zh = "\n供应商：%{name}", en = "\nProvider: %{name}" }
 model = { zh = "\n模型：%{name}", en = "\nModel: %{name}" }
 empty_body = { zh = "空响应体", en = "Empty response body" }
 not_found = { zh = "接口或资源未找到", en = "Endpoint or resource not found" }
-video_hint = { zh = "视频尚未提交给模型。请核对 base_url，并确认供应商或中转站支持 Files API 和 Responses 的 video_read 工具。若只需发送文件路径，可关闭该模型的 Video 输入。", en = "The video has not reached the model. Check base_url and confirm that your provider or gateway supports the Files API and the Responses video_read tool. Disable Video input to send only the path." }
+video_hint = { zh = "视频未上传：请核对 base_url 并确认支持 Files API 与 video_read；若仅发路径，可关闭 Video 输入。", en = "Video not uploaded: check base_url and Files API / video_read support, or disable Video input." }
 files_hint = { zh = "核对 base_url，并确认供应商或中转站开放了 Files API，且当前凭据有上传权限。", en = "Check base_url, Files API support on the provider or gateway, and upload permissions." }
 file_status_hint = { zh = "检查临时上传地址或文件引用是否过期，以及中转站是否支持分步上传和文件状态查询。", en = "Check whether the upload URL or file reference expired and whether the gateway supports resumable uploads and file status queries." }
 image_hint = { zh = "核对图片接口路径，确认供应商和模型支持所选的生成或编辑操作。", en = "Check the image endpoint and verify that the provider and model support the selected generation or edit operation." }
@@ -395,11 +395,11 @@ resp_cache_text = { zh = "Responses 的缓存断点只能落在文本内容块�
 cache_empty_msg = { zh = "缓存断点落在空消息上", en = "The cache breakpoint landed on an empty message" }
 role_block_kind = { zh = "%{role} 消息不允许出现 %{kind} 内容块", en = "%{role} messages cannot contain %{kind} content blocks" }
 resp_failed = { zh = "Responses 请求失败", en = "Responses request failed" }
-persistent_protocol = { zh = "persistent 仅适用于 OpenAI Responses，请选择其他思考等级。", en = "Persistent reasoning requires OpenAI Responses. Choose another reasoning level." }
+persistent_protocol = { zh = "持续推理仅支持 OpenAI Responses，请改用其他思考等级。", en = "Persistent reasoning requires OpenAI Responses; choose another thinking level." }
 persistent_tools = { zh = "持续推理需要在 tools 数组中添加 clock 工具。", en = "Persistent reasoning requires a tools array for the clock tool." }
-persistent_unconfirmed = { zh = "上游未确认持续推理已开启，本次请求已停止。\n未收到有效的 reasoning_deadline。请确认模型支持持续推理，且中转服务透传 reasoning.experimental.persistent、clock 工具和时间项，或改用其他思考等级。", en = "Persistent reasoning was not confirmed. The request was stopped.\nNo valid reasoning_deadline was returned. Check model support and gateway forwarding of reasoning.experimental.persistent, the clock tool and timing items, or choose another reasoning level." }
-persistent_expired = { zh = "持续推理已到截止时间。请开始新一轮任务。", en = "The persistent reasoning deadline has elapsed. Start a new turn." }
-persistent_rewritten = { zh = "上游改写了 Codex 持续推理所需的强度，本次请求已停止。\n请求值为 disabled，上游返回 %{effort}。请检查中转的思考等级映射。", en = "Upstream changed the effort required by Codex persistent reasoning. The request was stopped.\nRequested disabled but received %{effort}. Check the gateway’s effort mapping." }
+persistent_unconfirmed = { zh = "上游未确认持续推理已开启，已停止请求；请确认模型和中转支持持续推理，或改用其他思考等级。", en = "Persistent reasoning was not confirmed; request stopped. Check model and gateway support, or pick another thinking level." }
+persistent_expired = { zh = "持续推理已到截止时间，请开始新一轮任务。", en = "Persistent reasoning deadline elapsed; start a new turn." }
+persistent_rewritten = { zh = "上游将持续推理强度从 disabled 改写为 %{effort}，已停止请求；请检查中转思考等级映射。", en = "Upstream rewrote persistent reasoning effort from disabled to %{effort}; request stopped. Check gateway effort mapping." }
 resp_stream_json = { zh = "Responses 流数据不是合法 JSON：%{err}", en = "Responses stream data is not valid JSON: %{err}" }
 chat_cache_ttl = { zh = "Chat 协议的显式缓存只支持 30m，收到 %{value}", en = "The Chat protocol's explicit cache only supports 30m; got %{value}" }
 chat_index_missing = { zh = "Chat 工具调用增量缺少 index", en = "Chat tool-call delta is missing its index" }
@@ -452,11 +452,11 @@ diag_images = { zh = "，图片 %{images} 张", en = ", %{images} images" }
 diag_images_history = { zh = "，图片 %{images} 张（历史 %{history} 张）", en = ", %{images} images (%{history} from history)" }
 diag_wait = { zh = "，等待 %{wait}s", en = ", waited %{wait}s" }
 remote_note = { zh = "，含 %{count} 张远端 URL", en = ", %{count} remote URLs" }
-budget_short = { zh = "图片请求体预算不足，未发送：%{count} 张图片（历史 %{history} 张）共享 %{budget} 字节 Base64 预算，文本/工具/封套约 %{other} 字节；第 %{index} 张无法在保留细节的策略下压入预算。请分批处理、裁剪关注区域、压缩历史，或按网关实际限制调整模型 max_request_bytes。%{error}", en = "Image request budget too small, not sent: %{count} images (%{history} from history) share a %{budget}-byte Base64 budget, text/tools/envelope ~%{other} bytes; image #%{index} can't fit without dropping detail. Batch images, crop regions of interest, compact history, or set the model's max_request_bytes per the gateway's real limit. %{error}" }
-over_limit = { zh = "请求体超限，未发送：%{diagnostics}；图片 Base64 总预算 %{budget} 字节。请分批处理图片、压缩历史或按网关限制调整模型 max_request_bytes。", en = "Request body over the limit, not sent: %{diagnostics}; total image Base64 budget %{budget} bytes. Batch images, compact history, or set the model's max_request_bytes per the gateway limit." }
+budget_short = { zh = "图片请求体预算不足，未发送（%{count} 张，历史 %{history} 张；图预算 %{budget} B，其余 %{other} B；第 %{index} 张）：%{error}。请分批、压缩历史或调大 max_request_bytes。", en = "Image budget too small, not sent (%{count}, %{history} hist; %{budget}/%{other} B; #%{index}): %{error}. Batch, compact, or raise max_request_bytes." }
+over_limit = { zh = "请求体超限，未发送（%{diagnostics}，预算 %{budget} B）；请分批、压缩历史或调大 max_request_bytes。", en = "Request body over limit, not sent (%{diagnostics}; image budget %{budget} B). Batch images, compact history, or raise max_request_bytes." }
 data_url_base64 = { zh = "data URL 必须使用 Base64", en = "data URLs must use Base64" }
 preprocess = { zh = "图片预处理失败，未发送：%{message}", en = "Image preprocessing failed, not sent: %{message}" }
 image_too_large = { zh = "单张输入超过 20 MiB，请先裁剪或缩放", en = "A single input exceeds 20 MiB; crop or scale it first" }
 unrecognized = { zh = "无法识别图片格式", en = "Unrecognized image format" }
 pixels_cap = { zh = "解码像素超过 6400 万，请先裁剪或缩放", en = "Decoded pixels exceed 64 million; crop or scale first" }
-fit_note = { zh = "%{w}×%{h} 图片需要 %{need} 字节，分配到 %{have} 字节；已达到预览尺寸/质量下限，请裁剪关注区域或分批处理", en = "A %{w}×%{h} image needs %{need} bytes but only %{have} were allocated; already at the preview size/quality floor — crop regions of interest or batch images" }
+fit_note = { zh = "%{w}×%{h} 图片需 %{need} B，仅分得 %{have} B（已达最低清晰度）", en = "%{w}×%{h} image needs %{need} B, got %{have} B (at min quality)" }

@@ -50,7 +50,7 @@ pub fn side_entry<'a>(entries: &'a [ModelEntry], selector: &str) -> Option<&'a M
 }
 
 impl FusionDraft {
-    /// 两个应用入口都按当前目录检查组合，避免沿用已下线的预设或思考等级。
+    /// 两个应用入口都按当前目录校验组合，避免保留已下线的预设或思考等级。
     pub fn invalid_row(&self, entries: &[ModelEntry]) -> Option<DetailRow> {
         for (row, side) in [
             (DetailRow::Lead, &self.lead),

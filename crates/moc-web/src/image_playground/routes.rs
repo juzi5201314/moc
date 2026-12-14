@@ -1023,7 +1023,7 @@ pub async fn generate(
     };
 
     let error = final_error.expect("成功路径已提前返回");
-    // 失败或取消轮次仅在会话仍存在时落盘，便于用户原样查看报错并一键重试。
+    // 失败或取消轮次仅在会话仍存在时保存，便于用户原样查看报错并一键重试。
     let turn_error = TurnError {
         status: error.upstream_status(),
         message: error.to_string(),

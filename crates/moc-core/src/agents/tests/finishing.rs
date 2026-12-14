@@ -61,7 +61,7 @@ async fn stop_during_suspension_finish_remains_stopped_on_disk() {
     timeout(Duration::from_secs(10), finish_gate.wait())
         .await
         .unwrap();
-    // 提示已经落盘 Suspended，但注册表仍处于 Running；此时用户明确停止。
+    // 提示已经写入 Suspended，但注册表仍处于 Running；此时用户明确停止。
     h.client
         .call::<AgentStop>(AgentStopParams {
             session_id: parent.clone(),
@@ -94,7 +94,7 @@ async fn message_wakeup_waits_for_old_finish_before_replacing_agent() {
     let upstream = MockServer::builder().start().await;
     let first_gate = support::Gate::new();
     let second_gate = support::Gate::new();
-    // 断言失败也放行 wiremock 工作线程，避免失败用例卡到门控兜底超时。
+    // 断言失败也放行 wiremock 工作线程，避免失败用例卡到门控超时。
     let _open_gates = OpenGatesOnDrop([first_gate.clone(), second_gate.clone()]);
     let first_response = first_gate.clone();
     let second_response = second_gate.clone();

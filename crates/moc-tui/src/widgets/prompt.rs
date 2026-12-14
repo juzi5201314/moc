@@ -80,7 +80,7 @@ pub struct PromptState {
     pub images: Vec<ImageChip>,
     /// 已提交消息引用过的图片 chip：历史里的 `[image#N]` 召回时靠它还原。
     /// 以历史正文指纹为键，跨进程载入的同号占位不会错绑到别的图片；
-    /// 进程级数据，不落盘——重启后载入的旧条目占位只能显示成 `[图片]`。
+    /// 进程级内存数据，不持久化；重启后载入的旧条目占位仅显示为 `[图片]`。
     archived_images: Vec<(u128, ImageChip)>,
     histories: Vec<crate::history::HistoryText>,
     /// 当前浏览的历史位置；`None` = 编辑最新输入。
@@ -141,7 +141,7 @@ impl PromptState {
     /// 提交输入：把可复用的最终文本记入历史，再把草稿移交给调用方。
     ///
     /// 历史留在输入框自身（[`Self::take_draft`] 不带走历史）：草稿发送后即被丢弃，
-    /// 在草稿上记历史等于没记。返回的文本是本次真正写进历史的那条，供调用方落盘；
+    /// 在草稿上记历史等于没记。返回的文本是写入历史的那条，供调用方持久化；
     /// 连续重复或空输入返回 `None`。
     pub fn take_submitted_draft(&mut self) -> (Self, Option<String>) {
         let history = self.expanded_text();

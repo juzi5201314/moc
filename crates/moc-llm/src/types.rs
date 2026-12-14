@@ -1,8 +1,8 @@
 //! 协议无关的请求 / 响应类型。
 //!
-//! `moc-core` 只与本模块的类型打交道；三种线上协议（OpenAI Chat Completions、
-//! Anthropic Messages、OpenAI Responses）的字段差异全部在 [`crate::codec`] 内消化。
-//! 因此这里每个设计决定都必须在三协议下可表达，不偏向任一协议。
+//! `moc-core` 只与本模块的类型打交道；四种线上协议（OpenAI Chat Completions、
+//! OpenAI Responses、Anthropic Messages、Gemini GenerateContent）的字段差异全部在
+//! [`crate::codec`] 内消化。这里的类型设计保持协议中立，可在四协议下无损表达。
 
 use std::collections::BTreeMap;
 
@@ -26,12 +26,11 @@ pub enum Role {
     Assistant,
     /// 工具执行结果；一条消息恰好承载一个 [`ToolResult`]。
     Tool,
-    /// 本地注入的运行时消息（提醒、中断通知）；不是用户输入，也不进对话展示。
+    /// 本地注入的运行时消息（提醒、中断通知），不作为用户输入展示。
     ///
-    /// 三协议都没有对应角色，编码时按各自能力降级：Chat 在支持时用 `developer`、
-    /// 否则用 `user`；Anthropic 并入相邻的 `user` 消息；Responses 用 `developer`。
-    /// 独立角色的意义在于本地区分——压缩按轮次切分、历史回放、前端展示都靠它
-    /// 把注入内容与真实用户输入分开，不必再嗅探正文前缀。
+    /// 各线上协议均无对应角色，编码时按协议映射：Chat 在支持时用 `developer`（否则 `user`），
+    /// Anthropic 并入相邻 `user` 消息，Responses 用 `developer`，Gemini 映射为 `user`。
+    /// 独立角色用于在压缩、回放与前端展示中区分运行时注入与真实用户输入。
     Custom,
 }
 
@@ -297,7 +296,6 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
-    /// 构造一次工具调用。
     pub fn new(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -456,7 +454,7 @@ pub struct ToolDef {
     pub description: Option<String>,
     /// 参数的 JSON Schema 对象。
     pub parameters: serde_json::Value,
-    /// 是否启用工具 schema 严格模式（三协议均支持，未指定时不强制开启）。
+    /// 是否启用工具 schema 严格模式（OpenAI Chat / Responses 与 Anthropic 支持；未指定时不强制开启）。
     pub strict: Option<bool>,
 }
 
@@ -471,7 +469,6 @@ impl ToolDef {
         }
     }
 
-    /// 设置描述。
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
@@ -653,7 +650,7 @@ pub enum FinishReason {
     Interrupted,
     /// 本地检测到模型循环，当前提示不可自动继续。
     LoopDetected,
-    /// 达到本次提示的轮数上限（`session/prompt` 的 `max_turns`），未再发起新请求。
+    /// 达到单次提示的轮数上限（`session/prompt` 的 `max_turns`），停止继续请求。
     MaxTurns,
     /// 其余线上取值，原样保留。
     Other(String),
@@ -759,7 +756,7 @@ impl Usage {
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEcho {
     /// 按协议默认规则回传（见 [`crate::codec::echo`]）：Chat 仅在携带工具时回传，
-    /// Anthropic 与 Responses 总是回传。
+    /// Anthropic、Responses 与 Gemini 总是回传。
     #[default]
     Protocol,
     /// 无论协议规则如何都回传。
@@ -878,7 +875,7 @@ pub struct ChatResponse {
 
 impl Default for FinishReason {
     /// 派生不可用（带载荷的变体无法标注 `#[default]`）。取值与协议解码器在
-    /// 缺失结束原因时的兜底一致：`Other("unknown")`。
+    /// 缺失结束原因时的默认值一致：`Other("unknown")`。
     fn default() -> Self {
         FinishReason::Other("unknown".into())
     }
@@ -886,9 +883,10 @@ impl Default for FinishReason {
 
 /// 流式增量事件。
 ///
-/// [`StreamEvent::index`] 的语义是「同一响应内该内容块的位置」，取值由各协议
+/// 增量事件中的 `index` 表示同一响应内该内容块的位置，取值由各协议
 /// 自己的块序号给出（Chat 文本恒为 0、工具调用用 `tool_calls[].index`；
-/// Anthropic 用 `content_block` 的 `index`；Responses 用 `output_index`）。
+/// Anthropic 用 `content_block` 的 `index`；Responses 用 `output_index`；
+/// Gemini 按响应块顺序编号）。
 /// 消费方按 `(块种类, index)` 归组，因此取值差异不影响正确性。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StreamEvent {

@@ -277,7 +277,7 @@ pub fn description_text(key: &'static str) -> std::borrow::Cow<'static, str> {
     try_translate(key).unwrap_or(std::borrow::Cow::Borrowed(key))
 }
 
-/// 缺键探测（返回 `None` 而不是 `t!` 的 `locale.key` 兜底串）。
+/// 缺键探测（缺失时返回 `None`，而不像 `t!` 返回原始键名）。
 pub fn try_translate(key: &str) -> Option<std::borrow::Cow<'static, str>> {
     moc_i18n::try_t(key)
 }

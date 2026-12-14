@@ -1,4 +1,4 @@
-//! 图表字体与测宽：基于 `resvg::usvg::fontdb`，系统等宽字体优先，内嵌 CJK 子集兜底。
+//! 图表字体与测宽：基于 `resvg::usvg::fontdb`，系统等宽字体优先，内嵌 CJK 子集作为回退。
 //!
 //! 测宽与 `resvg` 的 `<text>` 排版共用同一个 [`fontdb::Database`] 实例：
 //! - 默认优先系统 `monospace` 与常见系统 CJK 字体，使拉丁字母/数字比例贴近终端正文；
@@ -37,7 +37,7 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    /// 加载系统字体库并注入内嵌兜底字体（进程内由 [`with_fonts`] 单例复用）。
+    /// 加载系统字体库并注入内嵌回退字体（进程内由 [`with_fonts`] 单例复用）。
     pub fn new() -> Self {
         let mut db = Database::new();
         db.load_system_fonts();
@@ -232,7 +232,7 @@ mod tests {
         });
     }
 
-    /// 共享字体库包含内嵌 CJK 兜底字体，无系统字体环境也能覆盖常用汉字与拉丁。
+    /// 共享字体库包含内嵌 CJK 回退字体，无系统字体环境也能覆盖常用汉字与拉丁。
     #[test]
     fn database_covers_embedded_cjk_fallback() {
         with_fonts(|fonts| {

@@ -1,8 +1,8 @@
 // 会话生命周期：attach（写租约 → 只读降级 + 同游标原子快照）、分页、关闭、新建、删除、重命名、回退、重连。
 //
-// 2.0：打开/重连全部经 `session/attach` 建立带 `(subscription_id, epoch, seq)` 的订阅并原子恢复
-// 历史页、运行中主操作、待决交互、btw、jobs、子代理 与全局 skills/compact 快照；
-// 断线仅标记待重同步，绝不中断 Core 操作、不伪造终态、不误发 `session/unload`。
+// 打开与重连均经 `session/attach` 建立带 `(subscription_id, epoch, seq)` 的订阅并原子恢复
+// 历史页、运行中主操作、待决交互、btw、jobs、子代理与全局 skills/compact 快照；
+// 断线时仅标记待重同步，保持当前运行状态等待重连恢复。
 
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
@@ -387,7 +387,7 @@ function applySnapshotToStores(
   if (snapshot.swarm?.phase === "pending" && snapshot.swarm.root_id === sessionId) {
     usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false });
   }
-  // 行的展开态与行高按块 ID 记忆，位置型 ID 换了内容就不能再沿用。
+  // 行的展开态与行高按块 ID 记忆，位置型 ID 内容变化后需重置缓存。
   if (staleRows) resetThreadWindows(sessionId);
 
   useTranscript.setState((state) => {
@@ -1495,7 +1495,7 @@ subscribeSessionUpdate(({ session_id: sessionId, update }) => {
 // ---------- 连接事件 ----------
 
 clientListeners.status.add((status) => {
-  // 2.0：离线只标记订阅待同步，保留当前视图、流式片段与交互卡片，绝不触发 `interruptAll()`。
+  // 离线仅标记订阅待同步，保留当前视图、流式片段与交互卡片，等待重连恢复。
   if (status === "offline") {
     markAllDisconnected();
   }

@@ -319,7 +319,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             ));
         }
     }
-    // 报时和历史一起追加，后续请求不再替换上一轮的尾部。压缩后两项都能补回。
+    // 报时随历史追加，后续请求保持原尾部不变；压缩后两项均可重新注入。
     if let Some(turn) = codex {
         candidates.push(Reminder::durable(
             reminder::key::PERSISTENT,

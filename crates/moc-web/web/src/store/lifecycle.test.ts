@@ -440,7 +440,7 @@ it("新草稿权限默认 full，记住上次切换，且未改动草稿会同�
   await setSessionPermission(previous.id, "workspace", true);
   expect(prefsMock.state.set).not.toHaveBeenCalled();
 
-  // 下次新建草稿沿用上次记住的权限。
+  // 下次新建草稿复用上次记住的权限。
   const next = createQuickSession();
   expect(next.permission).toBe("workspace");
   expect(useSessions.getState().draftSession?.permission).toBe("workspace");

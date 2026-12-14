@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use serde::Serialize;
 
-/// 一轮 goal 续跑的落库标记：写进该轮用户消息条目，回放时按它累计
-/// [`GoalView::rounds_started`]。与 [`super::agent::AgentMessageMeta`] 同层，
-/// 都是「这条用户消息不是人直接敲的」的来源标注。
+/// 一轮 goal 续跑的持久化标记：写进该轮用户消息条目，回放时按它累计
+/// `GoalView::rounds_started`。与 [`crate::methods::agent::AgentMessageMeta`] 同层，
+/// 标注该条用户消息由内核自动触发。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

@@ -53,8 +53,8 @@ impl SessionRecord {
     }
 }
 impl SessionTable {
-    /// 把内存里已缓冲、尚未落盘的条目（header 之后的簿记链）补写到刚创建的
-    /// transcript；后续 append 的 parent_id 才不会指向没落盘的条目。
+    /// 把内存里已缓冲、尚未写入磁盘的条目（header 之后的簿记链）补写到刚创建的
+    /// transcript；后续 append 的 parent_id 才不会指向未写入的条目。
     pub(super) async fn flush_buffered_entries(
         record: &Arc<SessionRecord>,
         file: &SessionFile,
@@ -164,7 +164,7 @@ impl SessionTable {
     /// transcript 文件还不存在时（新会话尚未写盘），非消息条目只应用到内存：
     /// 纯配置变更（换模型/权限/引擎等）的空会话不会在磁盘上留下 JSONL 文件，
     /// 也不会出现在 `session/list` 里。第一条消息到来时才把整链
-    /// （header + 已缓冲的簿记条目 + 本条消息）一并落盘。
+    /// （header + 已缓冲的簿记条目 + 本条消息）一并写入磁盘。
     pub async fn append(
         &self,
         session_id: &str,
@@ -490,11 +490,11 @@ impl SessionTable {
         .map_err(|error| CoreError::Session(error.to_string()))?
     }
 
-    /// 读回全部条目；`/retry` 用它裁剪上一轮没跑完的尾部。
+    /// 读回全部条目；`/retry` 用它裁剪未完结的尾部。
     ///
     /// 返回原始 [`Entry`]（含 `finish_reason` 与条目 ID），这是内存里那份投影掉的
     /// 信息；重写 transcript 需要按原样写回其余条目。
-    /// 会话尚未落盘时磁盘上没有 transcript，退回内存里已缓冲的条目链。
+    /// 会话尚未写盘时磁盘上没有 transcript，退回内存里已缓冲的条目链。
     pub async fn read_entries(&self, session_id: &str) -> Result<Vec<Entry>, CoreError> {
         let record = self.get(session_id).await?;
         if record.file.lock().await.is_none() {

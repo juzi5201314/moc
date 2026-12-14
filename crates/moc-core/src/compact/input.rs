@@ -38,7 +38,7 @@ impl<'a> SummaryView<'a> {
         }
     }
 
-    /// 容量换档与质量修复分别有界。修复沿用已经被上游接受的输入，不重试已拒绝的长前缀。
+    /// 容量换档与质量修复分别有界。修复复用已经被上游接受的输入，不重试已拒绝的长前缀。
     pub async fn sample(
         &mut self,
         sampler: &Sampler<'_>,

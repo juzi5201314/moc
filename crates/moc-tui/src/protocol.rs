@@ -2,7 +2,7 @@
 //!
 //! 连接样板与 moc-cli REPL 共用 `CoreServer` + `ClientBuilder`，区别只在：
 //! 通知处理器不做渲染，只把事件转投 UI 队列；
-//! 2.0 协议下授权与提问经 `SessionUpdate::InteractionRequested` 进入主循环，
+//! 授权与提问经 `SessionUpdate::InteractionRequested` 进入主循环，
 //! 答复通过 `session/interaction_reply` 回传 Core。
 
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use moc_protocol::{
 };
 use tokio::sync::mpsc::{Receiver, Sender, UnboundedSender, channel};
 
-/// 会话更新有界背压队列；2.0 起旁路问答事件统一经 `SessionUpdate::BtwEvent` 下发。
+/// 会话更新有界背压队列；旁路问答事件经 `SessionUpdate::BtwEvent` 下发。
 ///
 /// 队列容量固定为 256；`SessionUpdateParams` 是热路径上的逐 delta 消息，
 /// 装箱会让每次增量多一次分配，因此按值存放。队列上界固定，整体内存有界。

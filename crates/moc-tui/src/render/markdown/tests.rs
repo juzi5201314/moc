@@ -519,7 +519,7 @@ fn local_image_reserves_rows_and_registers_a_placement() {
     );
 }
 
-/// 文件不存在：回落 alt 文本，不留占位行（改动前的内联行为）。
+/// 文件不存在：回退为内联 alt 文本，不留占位行。
 #[test]
 fn missing_image_falls_back_to_alt_text() {
     let directory = tempfile::tempdir().expect("临时目录");
@@ -548,8 +548,7 @@ fn missing_image_falls_back_to_alt_text() {
 
 /// 回归：画不出图的图片不该把段落劈成两行。
 ///
-/// 远端图、不存在的本地文件都走 alt 文本；改动前 `Tag::Image` 无条件
-/// 结算 inline 缓冲，连「永远不会显示」的图片也会把句子截断。
+/// 远端图与不存在的本地文件均回退为 alt 文本，不会触发段落换行。
 #[test]
 fn non_renderable_image_keeps_the_paragraph_inline() {
     let rendered = render(

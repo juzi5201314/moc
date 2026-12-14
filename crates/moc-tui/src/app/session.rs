@@ -83,7 +83,7 @@ impl App {
         }
         self.tool_indices.clear();
         // 批次暂存只服务于当前视图的流：转写里已有批次归属的完整形态，
-        // 换会话后旧的批次表中的调用既无块可续、也可能被兜底补建误用。
+        // 换会话后旧批次表中的调用无对应块可续，清空避免被补建逻辑误用。
         self.tool_batches.clear();
         self.seen_user_entries.clear();
         for (index, entry) in self.blocks.iter().enumerate() {

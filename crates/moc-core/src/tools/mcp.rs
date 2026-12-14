@@ -56,11 +56,8 @@ impl Tool for McpTool {
         Tier::Exec
     }
 
-    /// 并行安全：同一 server 的在飞调用由 [`McpManager`] 的每 server 信号量串行化
-    /// （默认上限 1），跨 server 是独立进程、无共享状态，可安全并发。
-    ///
-    /// 同样不采信服务端声明：`readOnlyHint` 不影响并发度——串行化由本地机制保证，
-    /// 而不是相信 server 自述无状态；已知无状态的 server 由配置显式调高上限。
+    /// 同 server 调用由 [`McpManager`] 每 server 信号量串行化（默认上限 1），跨 server 独立并发。
+    /// 并发度由本地策略控制，不采信服务端 `readOnlyHint`。
     fn parallel_safe(&self) -> bool {
         true
     }
@@ -69,7 +66,7 @@ impl Tool for McpTool {
         ToolDef {
             name: self.info.qualified.clone(),
             description: Some(self.description().to_owned()),
-            // MCP 的 inputSchema 原样传给模型，三种协议的编码器都不需要特殊处理。
+            // MCP 的 inputSchema 原样传给模型，各协议编码器无需特殊处理。
             parameters: self.info.input_schema.clone(),
             strict: None,
         }
@@ -84,7 +81,7 @@ impl Tool for McpTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
-            // MRTR 履行端：server 在调用中索要输入时经 `session/request_ask` 问用户。
+            // MRTR 履行端：server 在调用中索要输入时通过 Core ask 交互询问用户。
             let input = super::mcp_input::fulfiller(ctx, &self.info);
             let output = match self
                 .manager

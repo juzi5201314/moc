@@ -154,7 +154,7 @@ pub(super) fn apply_reasked(
         &connection.client,
         app.session.as_ref().map(|session| session.id.clone()),
     );
-    // 2.0 `session/reask(auto_retry: true)` 已在 Core 侧原子接力续跑，前端不再重复发 `session/retry`。
+    // `session/reask(auto_retry: true)` 已在 Core 侧原子续跑，前端无需重复发送 `session/retry`。
     app.inflight_prompts.insert(session_id);
     app.prompt_running = true;
 }
