@@ -60,7 +60,7 @@ export const en: Record<MsgKey, string> = {
   "ac.title": "Add context",
   "ac.hint": "Add context. Paste or drop files, or type @ to search files and folders.",
   "ac.upload": "Upload files",
-  "ac.server": "Browse server…",
+  "ac.server": "Server files",
   "ac.draw_sketch": "Draw sketch",
   "ac.commands": "Commands",
   "ac.skills": "Skills",

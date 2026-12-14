@@ -170,7 +170,7 @@ it("已有会话只展示有内容的资源入口，切回草稿后不保留会�
   );
   vi.mocked(rpc.call).mockClear();
   open();
-  await view.findByRole("menuitem", { name: "Browse server…" });
+  await view.findByRole("menuitem", { name: "Server files" });
   expect(view.getAllByRole("menuitem")).toHaveLength(5);
   expect(view.getAllByRole("separator")).toHaveLength(1);
   expect(rpc.call).not.toHaveBeenCalledWith("resource/complete", expect.anything());

@@ -60,7 +60,7 @@ export const zh = {
   "ac.title": "Add context",
   "ac.hint": "添加上下文。可直接粘贴或拖入文件，输入 @ 搜索文件和目录。",
   "ac.upload": "Upload files",
-  "ac.server": "Browse server…",
+  "ac.server": "Server files",
   "ac.draw_sketch": "Draw sketch",
   "ac.commands": "Commands",
   "ac.skills": "Skills",
