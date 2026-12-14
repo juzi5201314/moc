@@ -123,6 +123,12 @@ impl Tool for WriteTool {
                 return Err(ToolError::new("E_ACCESS", error.to_string()));
             }
             let mut notes = String::new();
+            if ctx.catalog.scope.write_without_read() {
+                notes.push_str(
+                    "\n[This write succeeded and counts toward any call limit. Do not repeat it or probe by writing. \
+                     If the task is complete, return the result.]",
+                );
+            }
             if oversized_old {
                 notes.push_str(
                     "\n[The previous file exceeded the per-file read limit; it was replaced without diff or undo record.]",

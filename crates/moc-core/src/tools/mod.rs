@@ -501,6 +501,11 @@ impl ToolScope {
         documentation::deferred(name) && self.permits("read") && self.permits("execute")
     }
 
+    // 组件交付不是工作区写入。角色权限由会话快照决定，不随本轮执行模式变化。
+    fn write_without_read(&self) -> bool {
+        !self.widget_only && !self.permits("read") && self.permits("write")
+    }
+
     pub(crate) fn define(&self, tool: &dyn Tool) -> ToolDef {
         let mut definition = tool.def();
         if definition.description.is_none() {

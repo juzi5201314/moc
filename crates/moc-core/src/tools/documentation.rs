@@ -105,7 +105,18 @@ pub(crate) fn index(
     config: &ResolvedConfig,
 ) -> String {
     if !catalog.scope.permits("read") || !catalog.scope.permits("execute") {
-        return catalog.role_instructions();
+        let mut instructions = catalog.role_instructions();
+        if catalog.scope.write_without_read() {
+            if !instructions.is_empty() {
+                instructions.push('\n');
+            }
+            instructions.push_str(
+                "Role restriction: read is unavailable by design, not a tool failure. Earlier calls and archive links do not grant access. \
+                 Use supplied evidence for authorized deliverables. Read before editing applies to existing files, not new outputs. \
+                 Never use a write as a read or a probe. If blocked, state the exact non-secret prerequisite without writing.",
+            );
+        }
+        return instructions;
     }
     let mut text = String::from(
         "On-demand capabilities: read URI before first use (tools.read in PTC); re-read only if compacted out. Call deferred tools via execute (`await tools.<name>(args)`). Reading grants no permission.\n",
