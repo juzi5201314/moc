@@ -29,6 +29,7 @@ use crate::page_session::{BrowserSession, ScreencastSubscription};
 use crate::transport::CdpTransport;
 use crate::{BrowserConfig, BrowserError, BrowserStateSnapshot, ManagerEvent, ProfileMode};
 
+mod startup;
 /// `open_new_tab` 通过 `TargetRouter` 串行创建页签并精确认领 auto-attach 会话的回调类型。
 pub(crate) type TabCreateFn = Arc<
     dyn Fn(Value) -> BoxFuture<'static, Result<(String, String, bool), BrowserError>> + Send + Sync,
@@ -984,6 +985,7 @@ async fn resume_and_detach(cdp: &CdpClient, cdp_session_id: &str, waiting_for_de
 struct ManagedBrowser {
     cdp: CdpClient,
     child: Option<tokio::process::Child>,
+    _stderr_drain: tokio::task::JoinSet<()>,
     /// 是否正在驱动 WSL2 下的 Windows 宿主机浏览器（用于上传文件路径转换）。
     is_windows_host: bool,
     /// 启动时关联的宿主持久化 Profile 目录（供冲突检测与 `reset_profile` 精准匹配受影响实例）。
@@ -1666,6 +1668,7 @@ async fn launch_or_attach(
         return Ok(ManagedBrowser {
             cdp,
             child: None,
+            _stderr_drain: Default::default(),
             is_windows_host: false,
             persistent_profile_dir: None,
             idle_timeout_secs: cfg.idle_timeout_secs.max(10),
@@ -1784,6 +1787,7 @@ async fn launch_or_attach(
         return Ok(ManagedBrowser {
             cdp,
             child: Some(child),
+            _stderr_drain: Default::default(),
             is_windows_host: false,
             persistent_profile_dir,
             idle_timeout_secs: cfg.idle_timeout_secs.max(10),
@@ -1806,17 +1810,23 @@ async fn launch_or_attach(
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = command.spawn().map_err(|err| {
-        BrowserError::Launch(format!("failed to spawn `{}`: {err}", candidate.path))
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|err| BrowserError::Launch(format!("failed to spawn browser: {}", err.kind())))?;
 
     #[cfg(windows)]
     let job = child.id().and_then(WindowsJobObject::attach_pid);
 
-    let ws_url = match wait_devtools_active_port(&active_port_file, &mut child).await {
-        Ok(url) => url,
+    let (ws_url, stderr_drain) = match startup::wait_for_port(
+        &active_port_file,
+        &mut child,
+        Duration::from_secs(15),
+    )
+    .await
+    {
+        Ok(ready) => ready,
         Err(err) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -1826,16 +1836,16 @@ async fn launch_or_attach(
 
     let transport = match CdpTransport::connect_websocket(&ws_url).await {
         Ok(t) => t,
-        Err(err) => {
+        Err(_) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
             let hint = if is_windows_host {
-                " (WSL2 requires `networkingMode=mirrored` in C:\\Users\\<you>\\.wslconfig to reach Windows 127.0.0.1)"
+                "; check mirrored networking for WSL2"
             } else {
                 ""
             };
             return Err(BrowserError::Launch(format!(
-                "failed to connect to browser CDP endpoint `{ws_url}`{hint}: {err}"
+                "failed to connect to the browser debugging endpoint{hint}"
             )));
         }
     };
@@ -1845,6 +1855,7 @@ async fn launch_or_attach(
     Ok(ManagedBrowser {
         cdp,
         child: Some(child),
+        _stderr_drain: stderr_drain,
         is_windows_host,
         persistent_profile_dir,
         idle_timeout_secs: cfg.idle_timeout_secs.max(10),
@@ -1895,35 +1906,6 @@ async fn resolve_cdp_ws_url(raw: &str) -> Result<String, BrowserError> {
     Err(BrowserError::InvalidArgument(
         "cdp_url must start with http://, https://, ws://, or wss://".into(),
     ))
-}
-
-async fn wait_devtools_active_port(
-    file: &Path,
-    child: &mut tokio::process::Child,
-) -> Result<String, BrowserError> {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Ok(text) = tokio::fs::read_to_string(file).await {
-            let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-            if let (Some(port_str), Some(path)) = (lines.next(), lines.next())
-                && let Ok(port) = port_str.parse::<u16>()
-                && path.starts_with('/')
-            {
-                return Ok(format!("ws://127.0.0.1:{port}{path}"));
-            }
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(BrowserError::Launch(format!(
-                "browser exited prematurely ({status}) before writing DevToolsActivePort"
-            )));
-        }
-        if Instant::now() >= deadline {
-            return Err(BrowserError::Timeout(
-                "timed out waiting for DevToolsActivePort from launched browser".into(),
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(60)).await;
-    }
 }
 
 /// Windows 平台 Job Object：确保主进程退出或崩溃时自动终止托管浏览器子进程树。
@@ -2368,6 +2350,7 @@ mod tests {
             let external_browser = ManagedBrowser {
                 cdp: cdp.clone(),
                 child: None,
+                _stderr_drain: Default::default(),
                 is_windows_host: false,
                 persistent_profile_dir: None,
                 idle_timeout_secs: 60,
@@ -2456,6 +2439,7 @@ mod tests {
                 ManagedBrowser {
                     cdp: dead_cdp,
                     child: None,
+                    _stderr_drain: Default::default(),
                     is_windows_host: false,
                     persistent_profile_dir: Some(profile.clone()),
                     idle_timeout_secs: 60,
