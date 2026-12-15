@@ -857,7 +857,10 @@ pub(crate) async fn resume_suspended_descendants(
     capabilities: ClientCapabilitySnapshot,
     root_id: String,
 ) -> Result<Vec<moc_protocol::methods::AgentInfo>, CoreError> {
-    let sessions = inner.sessions.known_summaries().await?;
+    let sessions = inner.sessions.descendant_summaries(&root_id).await?;
+    if sessions.is_empty() {
+        return Ok(Vec::new());
+    }
     let registry_statuses: std::collections::HashMap<String, AgentStatus> = {
         let registry = inner.agents.lock().await;
         registry

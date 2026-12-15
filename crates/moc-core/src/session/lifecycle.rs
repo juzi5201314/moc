@@ -304,14 +304,37 @@ impl SessionTable {
     pub async fn known_summaries(
         &self,
     ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
-        let mut sessions: HashMap<String, super::store::PersistedSessionSummary> = self
-            .store
-            .list_summaries()
-            .await?
+        let summaries = self.store.list_summaries().await?;
+        Ok(self.merge_summaries(summaries, None).await)
+    }
+
+    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未落盘的子会话。
+    pub(crate) async fn descendant_summaries(
+        &self,
+        root_id: &str,
+    ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
+        let root = self.get(root_id).await?;
+        let sidecar = &root.paths.sidecar;
+        let summaries = self.store.descendant_summaries(sidecar).await?;
+        Ok(self.merge_summaries(summaries, Some(sidecar)).await)
+    }
+
+    async fn merge_summaries(
+        &self,
+        summaries: Vec<super::store::PersistedSessionSummary>,
+        sidecar: Option<&Path>,
+    ) -> Vec<super::store::PersistedSessionSummary> {
+        let mut sessions: HashMap<_, _> = summaries
             .into_iter()
             .map(|summary| (summary.info.id.clone(), summary))
             .collect();
-        let records: Vec<Arc<SessionRecord>> = self.records.read().values().cloned().collect();
+        let records: Vec<_> = self
+            .records
+            .read()
+            .values()
+            .filter(|record| sidecar.is_none_or(|root| record.paths.transcript.starts_with(root)))
+            .cloned()
+            .collect();
         for record in records {
             let state = record.state.lock().await;
             let info = state.session_info();
@@ -339,7 +362,7 @@ impl SessionTable {
                 .cmp(&right.info.created_at_ms)
                 .then_with(|| left.info.id.cmp(&right.info.id))
         });
-        Ok(sessions)
+        sessions
     }
 
     /// 已知会话：合并磁盘上的会话和内存里已加载的会话，内存记录优先。

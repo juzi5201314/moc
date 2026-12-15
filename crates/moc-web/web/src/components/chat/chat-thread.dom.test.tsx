@@ -1777,6 +1777,51 @@ it("空助手回复与历史空条目明确展示错误提示与重试按钮，�
   historyThread.unmount();
 });
 
+it("点击 Retry 立即显示工作状态，回撤失败回复期间不重复提交，启动失败后可再试", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u", text: "继续任务", images: [], atMs: 0 },
+    { kind: "footer", id: "f", finishReason: "Cancelled", atMs: 1 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const pending = Promise.withResolvers<unknown>();
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "session/retry") return pending.promise;
+    return { sessions: [] };
+  });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  fireEvent.click(thread.getByRole("button", { name: "Retry" }));
+  expect(call).toHaveBeenCalledWith("session/retry", { session_id: info.id });
+  expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(thread.getByText("Working")).toBeTruthy();
+  act(() => {
+    useTranscript.getState().mutate(info.id, (current) => {
+      applyUpdate(current, {
+        type: "operation_started",
+        kind: "retry",
+        operation_id: "op",
+        started_at_ms: 2,
+      });
+      applyUpdate(current, { type: "prompt_rewound", replayed_tools: false });
+    });
+    void actions.retrySession(info.id);
+  });
+  expect(thread.getByText("Working")).toBeTruthy();
+  expect(call.mock.calls.filter(([method]) => method === "session/retry")).toHaveLength(1);
+  await act(async () => pending.reject(new Error("启动失败")));
+  expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(thread.queryByText("Working")).toBeNull();
+  thread.unmount();
+});
+
 // 同一轮分别经实时尾注与历史协议恢复，均应在折叠外显示唯一的恢复入口。
 it.each([false, true])("中断原因与 Retry 常显，过程保持折叠，历史回放=%s", async (history) => {
   useI18n.setState({ locale: "zh" });

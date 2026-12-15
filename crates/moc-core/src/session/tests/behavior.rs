@@ -130,6 +130,15 @@ async fn spawned_child_session_lives_inside_the_parent_directory() {
         Some(parent.id.as_str())
     );
 
+    // 重试只查当前子树；即使子代理已卸载，也能从压缩日志恢复，且不含父会话自身。
+    table.unload(&child.id).await.expect("卸载子代理");
+    let descendants = table
+        .descendant_summaries(&parent.id)
+        .await
+        .expect("读取子树");
+    assert_eq!(descendants.len(), 1);
+    assert_eq!(descendants[0].info.id, child.id);
+
     table.delete(&parent.id).await.expect("删除父会话");
     assert!(!parent_paths.sidecar.exists());
     assert!(!child_paths.transcript.exists());

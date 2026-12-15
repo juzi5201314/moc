@@ -488,11 +488,7 @@ impl SessionTable {
         .map_err(|error| CoreError::Session(error.to_string()))?
     }
 
-    /// 读回全部条目；`/retry` 用它裁剪未完结的尾部。
-    ///
-    /// 返回原始 [`Entry`]（含 `finish_reason` 与条目 ID），这是内存里那份投影掉的
-    /// 信息；重写 transcript 需要按原样写回其余条目。
-    /// 会话尚未写盘时磁盘上没有 transcript，退回内存里已缓冲的条目链。
+    /// 已落盘时读回磁盘上的全部原始条目，包括其它进程的追加；未落盘时读取内存日志。
     pub async fn read_entries(&self, session_id: &str) -> Result<Vec<Entry>, CoreError> {
         let record = self.get(session_id).await?;
         if record.file.lock().await.is_none() {

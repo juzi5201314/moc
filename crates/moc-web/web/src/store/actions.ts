@@ -288,8 +288,12 @@ export async function retrySession(sessionId: string): Promise<void> {
     toast(t("act.skills_busy_retry"));
     return;
   }
-  if (isSessionSyncing(sessionId)) return;
-  useTranscript.getState().mutate(sessionId, (view) => {
+  const transcript = useTranscript.getState();
+  const current = transcript.bySession[sessionId];
+  if (isSessionSyncing(sessionId) || current?.readOnly || current?.running) return;
+  transcript.mutate(sessionId, (view) => {
+    // 先显示工作状态；真实提示 ID 和计时仍由 prompt_started 提供。
+    view.running = true;
     view.recoverable = null;
   });
   await ownPrompt(sessionId, async (reportError) => {

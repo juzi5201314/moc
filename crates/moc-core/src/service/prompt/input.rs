@@ -106,7 +106,7 @@ pub(super) async fn prepare(
             }
             // 用户显式恢复或重试时解除当前供应商的配额/鉴权熔断与共享冷却，允许立即探活。
             inner.provider_gate(&model.provider_id).clear_recovery_block();
-            match trim_failed_tail(inner, &params.session_id).await? {
+            match trim_failed_tail(inner, &params.session_id, record).await? {
                 RetryTrim::Nothing => {}
                 RetryTrim::Dropped => {
                     op.emit(SessionUpdate::PromptRewound {

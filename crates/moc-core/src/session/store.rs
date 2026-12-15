@@ -398,9 +398,17 @@ impl SessionStore {
     /// `ses_` 目录也能把 jobs、artifacts、plans、compaction 这些同级目录挡在外面。
     /// 维护扫描另外纳入恢复备份和 compaction 归档，保护仅在旧历史中引用的产物。
     pub(super) async fn journals(&self, include_archives: bool) -> Result<Vec<PathBuf>, CoreError> {
+        self.journals_under(&self.root, include_archives).await
+    }
+
+    async fn journals_under(
+        &self,
+        root: &Path,
+        include_archives: bool,
+    ) -> Result<Vec<PathBuf>, CoreError> {
         let mut found = Vec::new();
-        let mut pending = vec![(self.root.clone(), 0usize)];
-        while let Some((directory, depth)) = pending.pop() {
+        let mut pending = vec![root.to_owned()];
+        while let Some(directory) = pending.pop() {
             let mut entries = match fs::read_dir(&directory).await {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -409,13 +417,13 @@ impl SessionStore {
             while let Some(entry) = entries.next_entry().await? {
                 let path = entry.path();
                 if entry.file_type().await?.is_dir() {
-                    if depth == 0
+                    if directory == self.root
                         || is_session_directory(&path)
                         || (include_archives
                             && is_session_directory(&directory)
                             && entry.file_name() == "compaction")
                     {
-                        pending.push((path, depth + 1));
+                        pending.push(path);
                     }
                     continue;
                 }
@@ -573,6 +581,42 @@ impl SessionStore {
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        let mut result = self.summaries_for(paths).await;
+        if self
+            .listing_dirty
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            let cached = self.listings.read().clone();
+            let path = self.root.join(LISTING_CACHE);
+            let saved = tokio::task::spawn_blocking(move || write_listing_cache(&path, &cached))
+                .await
+                .map_err(|error| CoreError::Session(error.to_string()))?;
+            if let Err(error) = saved {
+                self.listing_dirty
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                tracing::debug!(%error, "会话列表缓存写回失败，下次仍可从日志重建");
+            }
+        }
+        result.sort_by(|left, right| {
+            right
+                .info
+                .updated_at_ms
+                .cmp(&left.info.updated_at_ms)
+                .then_with(|| left.info.id.cmp(&right.info.id))
+        });
+        Ok(result)
+    }
+
+    /// 局部查询共用日志版本缓存，不等待全库扫描，也不据局部结果淘汰其它会话。
+    pub(super) async fn descendant_summaries(
+        &self,
+        sidecar: &Path,
+    ) -> Result<Vec<PersistedSessionSummary>, CoreError> {
+        let paths = self.journals_under(sidecar, false).await?;
+        Ok(self.summaries_for(paths).await)
+    }
+
+    async fn summaries_for(&self, paths: Vec<PathBuf>) -> Vec<PersistedSessionSummary> {
         let mut result = Vec::with_capacity(paths.len());
         for path in paths {
             let revision = match fs::metadata(&path).await {
@@ -623,29 +667,7 @@ impl SessionStore {
                 retired_actor: item.retired_actor,
             });
         }
-        if self
-            .listing_dirty
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
-            let cached = self.listings.read().clone();
-            let path = self.root.join(LISTING_CACHE);
-            let saved = tokio::task::spawn_blocking(move || write_listing_cache(&path, &cached))
-                .await
-                .map_err(|error| CoreError::Session(error.to_string()))?;
-            if let Err(error) = saved {
-                self.listing_dirty
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                tracing::debug!(%error, "会话列表缓存写回失败，下次仍可从日志重建");
-            }
-        }
-        result.sort_by(|left, right| {
-            right
-                .info
-                .updated_at_ms
-                .cmp(&left.info.updated_at_ms)
-                .then_with(|| left.info.id.cmp(&right.info.id))
-        });
-        Ok(result)
+        result
     }
 
     /// 删除 transcript 和 sidecar；调用方须在删除期间持有写租约，结束后再释放。

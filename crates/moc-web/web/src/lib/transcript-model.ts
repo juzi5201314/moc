@@ -1490,12 +1490,11 @@ function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
   const rewind = view.rewindable;
   const ids = new Set(rewind?.blockIds ?? view.live?.generationBlockIds ?? []);
   if (rewind) ids.add(rewind.footerId);
-  if (ids.size === 0) {
-    view.live = null;
-    view.running = false;
-    view.rewindable = null;
-    return;
-  }
+  view.live = null;
+  // 重试在 operation_started 和 prompt_started 之间撤回旧回复，期间仍占用会话。
+  view.running = view.activeOperationKind === "retry";
+  view.rewindable = null;
+  if (ids.size === 0) return;
 
   const removedToolCalls = new Set<string>();
   const shouldRemove = (block: Block): boolean =>
@@ -1524,9 +1523,6 @@ function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
   if (removedToolCalls.size > 0) {
     view.diffs = view.diffs.filter((diff) => !removedToolCalls.has(diff.toolCallId));
   }
-  view.live = null;
-  view.running = false;
-  view.rewindable = null;
 }
 
 /** 权威正文覆盖时保留工具两侧的分段，避免把前段再次拼进最后一段。 */

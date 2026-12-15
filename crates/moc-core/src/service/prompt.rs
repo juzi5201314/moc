@@ -82,120 +82,126 @@ pub(crate) async fn run_retry(
     guard: OperationGuard,
     params: moc_protocol::methods::SessionRetryParams,
 ) -> Result<PromptResult, RpcError> {
-    let session_id = params.session_id.clone();
-    // 当顶层父会话自身前一回合已正常结束、但后台仍有挂起子代理时，
-    // 统一 `/resume` / `/retry` 直接拉起这些后台工作，不再消耗一次无意义的父模型请求。
-    if let Ok(record) = inner.sessions.get(&session_id).await {
-        let (is_subagent, prompt_seq, model_selector) = {
-            let state = record.state.lock().await;
-            (
-                state.session.is_subagent(),
-                state.prompt_sequence,
-                state.model.clone(),
-            )
-        };
-        if !is_subagent
-            && let Ok(entries) = inner.sessions.read_entries(&session_id).await
-            && turn_completed(&entries)
-        {
-            let _prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
-            inner
-                .sessions
-                .ensure_write_lease(&session_id, &record, &op_ctx.capabilities.frontend)
-                .await
-                .map_err(to_rpc)?;
-            if let Some((provider_id, _)) = model_selector.split_once('/') {
-                inner.provider_gate(provider_id).clear_recovery_block();
-            }
-            let resumed_swarm = crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities)
-                .await
-                .map_err(to_rpc)?;
-            let resumed_agents = crate::agents::resume_suspended_descendants(
-                Arc::clone(&inner),
-                op_ctx.capabilities.clone(),
-                session_id.clone(),
-            )
+    let session_id = params.session_id;
+    let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
+    let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
+    // 只读会话升级时先同步外部追加，随后直接检查内存中的日志尾部。
+    inner
+        .sessions
+        .ensure_write_lease(&session_id, &record, &op_ctx.capabilities.frontend)
+        .await
+        .map_err(to_rpc)?;
+    // 父回合已结束时只恢复挂起的后台工作，不再请求父模型。
+    let completed = {
+        let state = record.state.lock().await;
+        (!state.session.is_subagent() && retry::stored_turn_completed(&state.entries))
+            .then(|| (state.prompt_sequence, state.model.clone()))
+    };
+    if let Some((prompt_seq, model_selector)) = completed {
+        if let Some((provider_id, _)) = model_selector.split_once('/') {
+            inner.provider_gate(provider_id).clear_recovery_block();
+        }
+        let resumed_swarm = crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities)
             .await
             .map_err(to_rpc)?;
-            if !resumed_agents.is_empty() || resumed_swarm != 0 {
-                let has_active_goal = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
-                    goal.phase == moc_protocol::methods::GoalPhase::Active
-                });
-                if has_active_goal {
-                    inner.runtime(&session_id).await.goal_armed.set(true);
-                }
-                let prompt_id = crate::ids::prompt_id(prompt_seq);
-                let started_at_ms = crate::session::store::now_ms();
-                op_ctx.emit(moc_protocol::methods::SessionUpdate::OperationStarted {
+        let resumed_agents = crate::agents::resume_suspended_descendants(
+            Arc::clone(&inner),
+            op_ctx.capabilities.clone(),
+            session_id.clone(),
+        )
+        .await
+        .map_err(to_rpc)?;
+        if !resumed_agents.is_empty() || resumed_swarm != 0 {
+            let has_active_goal = record
+                .state
+                .lock()
+                .await
+                .goal
+                .as_ref()
+                .is_some_and(|goal| goal.phase == moc_protocol::methods::GoalPhase::Active);
+            if has_active_goal {
+                inner.runtime(&session_id).await.goal_armed.set(true);
+            }
+            let prompt_id = crate::ids::prompt_id(prompt_seq);
+            let started_at_ms = crate::session::store::now_ms();
+            op_ctx.emit(moc_protocol::methods::SessionUpdate::OperationStarted {
+                operation_id: op_ctx.operation_id.clone(),
+                kind: moc_protocol::methods::OperationKind::Retry,
+                prompt_id: Some(prompt_id.clone()),
+                started_at_ms,
+            });
+            let visible = resumed_agents
+                .iter()
+                .filter(|agent| crate::fusion_view::visible_agent(agent))
+                .count()
+                + resumed_swarm;
+            op_ctx.emit(moc_protocol::methods::SessionUpdate::GuardNotice {
+                prompt_id: prompt_id.clone(),
+                message: if visible == 0 {
+                    moc_i18n::t!("core.err.resumed_work").into_owned()
+                } else {
+                    moc_i18n::t!("core.err.resumed_background_summary", agents = visible)
+                        .into_owned()
+                },
+                terminal: true,
+                transient: false,
+            });
+            op_ctx.emit(moc_protocol::methods::SessionUpdate::PromptFinished {
+                prompt_id: prompt_id.clone(),
+                message: Message::default(),
+                finish_reason: moc_llm::FinishReason::Stop,
+                usage: moc_llm::Usage::default(),
+            });
+            op_ctx.emit(moc_protocol::methods::SessionUpdate::OperationFinished {
+                outcome: moc_protocol::methods::OperationOutcomeSummary {
                     operation_id: op_ctx.operation_id.clone(),
                     kind: moc_protocol::methods::OperationKind::Retry,
                     prompt_id: Some(prompt_id.clone()),
-                    started_at_ms,
-                });
-                let visible = resumed_agents
-                    .iter()
-                    .filter(|agent| crate::fusion_view::visible_agent(agent))
-                    .count()
-                    + resumed_swarm;
-                op_ctx.emit(moc_protocol::methods::SessionUpdate::GuardNotice {
-                    prompt_id: prompt_id.clone(),
-                    message: if visible == 0 {
-                        moc_i18n::t!("core.err.resumed_work").into_owned()
-                    } else {
-                        moc_i18n::t!("core.err.resumed_background_summary", agents = visible)
-                            .into_owned()
-                    },
-                    terminal: true,
-                    transient: false,
-                });
-                op_ctx.emit(moc_protocol::methods::SessionUpdate::PromptFinished {
-                    prompt_id: prompt_id.clone(),
-                    message: Message::default(),
-                    finish_reason: moc_llm::FinishReason::Stop,
-                    usage: moc_llm::Usage::default(),
-                });
-                op_ctx.emit(moc_protocol::methods::SessionUpdate::OperationFinished {
-                    outcome: moc_protocol::methods::OperationOutcomeSummary {
-                        operation_id: op_ctx.operation_id.clone(),
-                        kind: moc_protocol::methods::OperationKind::Retry,
-                        prompt_id: Some(prompt_id.clone()),
-                        phase: moc_protocol::methods::OperationPhase::Completed,
-                        finish_reason: Some(moc_llm::FinishReason::Stop),
-                        error: None,
-                        finished_at_ms: crate::session::store::now_ms(),
-                    },
-                });
-                drop(guard);
-                if resumed_swarm != 0
-                    && let Some(summary) = crate::swarm::summary(&inner, &session_id).await
-                {
-                    crate::swarm::kick(&inner, &session_id, &summary.swarm_id);
-                }
-                return Ok(PromptResult {
-                    session_id,
-                    prompt_id,
-                    message: Message::default(),
-                    finish_reason: moc_llm::FinishReason::Stop,
-                    usage: moc_llm::Usage::default(),
-                });
+                    phase: moc_protocol::methods::OperationPhase::Completed,
+                    finish_reason: Some(moc_llm::FinishReason::Stop),
+                    error: None,
+                    finished_at_ms: crate::session::store::now_ms(),
+                },
+            });
+            drop(guard);
+            if resumed_swarm != 0
+                && let Some(summary) = crate::swarm::summary(&inner, &session_id).await
+            {
+                crate::swarm::kick(&inner, &session_id, &summary.swarm_id);
             }
-            // 没有中断工作时直接拒绝，不要先登记协调者开工再把校验错误当作上游故障。
-            if record.state.lock().await.swarm_role().is_some() {
-                return Err(crate::service::invalid_params(
-                    moc_i18n::t!("core.err.retry_turn_completed").into_owned(),
-                ));
-            }
+            return Ok(PromptResult {
+                session_id,
+                prompt_id,
+                message: Message::default(),
+                finish_reason: moc_llm::FinishReason::Stop,
+                usage: moc_llm::Usage::default(),
+            });
+        }
+        // 没有中断工作时直接拒绝，不要先登记协调者开工再把校验错误当作上游故障。
+        if record.state.lock().await.swarm_role().is_some() {
+            return Err(crate::service::invalid_params(
+                moc_i18n::t!("core.err.retry_turn_completed").into_owned(),
+            ));
         }
     }
     let params = moc_protocol::methods::PromptParams {
-        session_id: params.session_id,
+        session_id,
         input: Vec::new(),
         mode: None,
         agent_message: None,
         goal_round: None,
         max_turns: None,
     };
-    run_prompt_entry(inner, op_ctx, guard, params, PromptRun::Retry).await
+    run_prompt_with_lock(
+        inner,
+        op_ctx,
+        guard,
+        params,
+        record,
+        prompt_lock,
+        PromptRun::Retry,
+    )
+    .await
 }
 
 /// 一轮请求需要的会话状态副本。
