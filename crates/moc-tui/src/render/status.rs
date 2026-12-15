@@ -381,6 +381,23 @@ pub(super) fn activity(app: &App) -> Option<Activity> {
             color: app.theme.accent_warning,
         });
     }
+    if let Some(wait) = app.provider_wait.as_ref() {
+        let label = match wait.kind {
+            moc_protocol::methods::ProviderWaitKind::Cooldown => t!("tui.status.rate_limited"),
+            moc_protocol::methods::ProviderWaitKind::Concurrency
+            | moc_protocol::methods::ProviderWaitKind::Probing => t!("tui.status.queued"),
+        };
+        return Some(Activity {
+            label,
+            color: app.theme.accent_warning,
+        });
+    }
+    if app.retry_wait.is_some() {
+        return Some(Activity {
+            label: t!("tui.status.retrying"),
+            color: app.theme.accent_warning,
+        });
+    }
     if !app.mcp_connecting.is_empty() {
         return Some(Activity {
             label: t!(

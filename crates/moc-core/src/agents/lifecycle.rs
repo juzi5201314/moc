@@ -821,7 +821,7 @@ pub(crate) async fn retry_agent(
     if !from_tool {
         inner.supervisor.remove(&agent_id);
         if let Some((provider_id, _)) = child.session.model.split_once('/') {
-            inner.provider_gate(provider_id).clear_quota_block();
+            inner.provider_gate(provider_id).clear_recovery_block();
         }
     }
     // 是否可重试看 transcript 正向标记，不依赖可能已清空的内存注册表（跨重启仍准确）。
@@ -922,7 +922,7 @@ pub(crate) async fn resume_suspended_descendants(
                 && touched_providers.insert(provider_id.to_owned())
             {
                 let gate = inner.provider_gate(provider_id);
-                gate.clear_quota_block();
+                gate.clear_recovery_block();
                 if burst {
                     gate.enable_burst_pacing(std::time::Duration::from_secs(10));
                 }

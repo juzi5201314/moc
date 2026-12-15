@@ -158,7 +158,7 @@ async fn run_inner(
     let mut question_once = Some(params.question.clone());
     let response = 'attempts: loop {
         emit_btw(question_once.take(), BtwUpdate::Waiting);
-        let permit = match inner.provider_permit(&model, &cancel).await {
+        let mut permit = match inner.provider_permit(&model, &cancel).await {
             Ok(permit) => permit,
             Err(crate::CoreError::Cancelled) => return Ok(result),
             Err(error) => return Err(to_rpc(error)),
@@ -174,7 +174,10 @@ async fn run_inner(
                 result.finish_reason = FinishReason::LoopDetected;
                 return Ok(result);
             }
-            Err(error) => return Err(llm_error(error)),
+            Err(error) => {
+                permit.report_llm_error(&error, &llm.retry);
+                return Err(llm_error(error));
+            }
         };
         emit_btw(None, BtwUpdate::Generating);
         let response = loop {
@@ -187,6 +190,9 @@ async fn run_inner(
                 }
                 event = stream.next_event() => match event {
                     Some(Ok(event)) => {
+                        if event.starts_output() {
+                            permit.report_success();
+                        }
                         let update = match event {
                             StreamEvent::TextDelta { text, .. } => Some(BtwUpdate::TextDelta { text }),
                             StreamEvent::ReasoningDelta { text, .. } => Some(BtwUpdate::ReasoningDelta { text }),
@@ -213,6 +219,7 @@ async fn run_inner(
                             {
                                 break Err(error);
                             }
+                            permit.report_success();
                             break Ok(response);
                         }
                         Err(error) => break Err(error),
@@ -220,6 +227,9 @@ async fn run_inner(
                 }
             }
         };
+        if let Err(error) = &response {
+            permit.report_llm_error(error, &llm.retry);
+        }
         drop(permit);
         match response {
             Ok(response) => break 'attempts response,

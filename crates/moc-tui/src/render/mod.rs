@@ -86,6 +86,11 @@ use status::draw_statusline;
 pub use status::format_tokens;
 pub use status::terminal_title;
 
+#[cfg(test)]
+pub(crate) fn status_activity_label(app: &App) -> Option<String> {
+    status::activity(app).map(|a| a.label.into_owned())
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App, view: &mut ScrollbackView) {
     app.plan_body_area = Rect::default();
     app.plan_row_map.clear();

@@ -1421,9 +1421,11 @@ function LiveWorkTitle({
 }) {
   const now = useNow(true);
   const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
+  const retryWait = useTranscript((state) => state.bySession[sessionId]?.live?.retryWait);
+  const providerWait = useTranscript((state) => state.bySession[sessionId]?.live?.providerWait);
   const focus = useMemo(
-    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp }),
-    [run.blocks, mcp],
+    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp, retryWait, providerWait }),
+    [run.blocks, mcp, retryWait, providerWait],
   );
   const origin = run.startMs ?? startedAt;
   const elapsedMs = origin !== undefined ? Math.max(0, now - origin) : undefined;
@@ -1615,9 +1617,11 @@ function LiveStatusLine({
 }) {
   const now = useNow(true);
   const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
+  const retryWait = useTranscript((state) => state.bySession[sessionId]?.live?.retryWait);
+  const providerWait = useTranscript((state) => state.bySession[sessionId]?.live?.providerWait);
   const focus = useMemo(
-    () => resolveLiveFocus([], { mcpConnecting: mcp, replying }),
-    [mcp, replying],
+    () => resolveLiveFocus([], { mcpConnecting: mcp, replying, retryWait, providerWait }),
+    [mcp, replying, retryWait, providerWait],
   );
   return (
     <div className="flex h-7 max-w-full items-center gap-1.5 text-ui text-muted-foreground">
@@ -2004,7 +2008,8 @@ function AssistantTurn({
   );
 }
 
-const RETRY_SECONDS = /\d+(?:\.\d+)?(?= 秒后自动重试|s 后重试|s \((?:attempt )?\d+\/\d+\))/;
+const RETRY_SECONDS =
+  /\d+(?:\.\d+)?(?= 秒后自动重试|s 后重试|s 后发送请求|s · provider |s \((?:attempt )?\d+\/\d+\))/;
 
 const LONG_NOTICE_CHARS = 240;
 
@@ -2032,7 +2037,7 @@ function NoticeRow({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const now = useNow(Boolean(block.retryWait));
+  const now = useNow(Boolean(block.retryWait || block.providerWait?.deadline !== undefined));
 
   const error = block.tone === "error";
   const parsed = splitNoticeText(block.text);
@@ -2054,6 +2059,12 @@ function NoticeRow({
       lead = t("th.retry_in", { n: seconds });
       secondary = parsed.summary;
     }
+  } else if (block.providerWait?.deadline !== undefined) {
+    const { deadline, startedAt } = block.providerWait;
+    const seconds = (Math.max(0, deadline - Math.max(now, startedAt)) / 1000).toFixed(1);
+    if (RETRY_SECONDS.test(parsed.summary)) {
+      lead = parsed.summary.replace(RETRY_SECONDS, seconds);
+    }
   }
 
   return (
@@ -2069,7 +2080,7 @@ function NoticeRow({
             className={cn(
               error
                 ? "text-destructive"
-                : block.retryWait
+                : block.retryWait || block.providerWait || block.transient
                   ? "tabular-nums text-warn"
                   : "text-muted-foreground",
             )}

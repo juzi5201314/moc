@@ -224,7 +224,7 @@ pub(crate) async fn resume(
 pub(super) fn pace(inner: &CoreInner, providers: HashSet<String>) {
     for provider in providers {
         let gate = inner.provider_gate(&provider);
-        gate.clear_quota_block();
+        gate.clear_recovery_block();
         gate.enable_burst_pacing(Duration::from_secs(10));
     }
 }

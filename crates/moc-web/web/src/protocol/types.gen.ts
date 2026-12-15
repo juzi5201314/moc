@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 1adea632c7fbdb82
+// schema sha256: 46d4101b82be5b4f
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -795,6 +795,13 @@ export type OperationPhase =
   | "cancelled"
   | "failed";
 /**
+ * 供应商调度门禁排队原因。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ProviderWaitKind".
+ */
+export type ProviderWaitKind = "cooldown" | "concurrency" | "probing";
+/**
  * 单个 MCP server 的连接阶段。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -856,7 +863,7 @@ export type Role = "System" | "Developer" | "User" | "Assistant" | "Tool" | "Cus
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionActivityKind".
  */
-export type SessionActivityKind = "working" | "retrying" | "compacting";
+export type SessionActivityKind = "working" | "retrying" | "rate_limited" | "queued" | "compacting";
 /**
  * `session/attach` 的访问模式。
  *
@@ -1156,6 +1163,11 @@ export type SessionUpdate =
       prompt_id: string;
       servers: string[];
       type: "mcp_connecting";
+    }
+  | {
+      prompt_id: string;
+      type: "provider_waiting";
+      wait?: LiveProviderWait | null;
     }
   | {
       prompt_id: string;
@@ -4481,6 +4493,7 @@ export interface LiveOperationSnapshot {
   persistent_local?: boolean;
   phase: OperationPhase;
   prompt_id?: string | null;
+  provider_wait?: LiveProviderWait | null;
   reasoning_started_at_ms?: number | null;
   retry_notice?: LiveRetryNotice | null;
   started_at_ms: number;
@@ -4648,6 +4661,33 @@ export interface ToolProgressRow {
    */
   suspend_reason?: SuspendReasonKind | null;
   title: string;
+}
+/**
+ * 正在供应商调度门禁中排队等待许可的运行态快照。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "LiveProviderWait".
+ */
+export interface LiveProviderWait {
+  at_ms: number;
+  /**
+   * 当前在飞请求数（并发/探活排队态有效）。
+   */
+  in_flight?: number | null;
+  kind: ProviderWaitKind;
+  /**
+   * 当前有效并发上限（并发/探活排队态有效）。
+   */
+  limit?: number | null;
+  /**
+   * 供不支持结构化渲染的前端直接展示的精简说明。
+   */
+  message: string;
+  provider: string;
+  /**
+   * 预计剩余等待毫秒数（冷却态有效）。
+   */
+  wait_ms?: number | null;
 }
 /**
  * 正在执行的模型请求自动重试倒计时快照。
@@ -7348,6 +7388,11 @@ export interface SessionUpdateParams {
         prompt_id: string;
         servers: string[];
         type: "mcp_connecting";
+      }
+    | {
+        prompt_id: string;
+        type: "provider_waiting";
+        wait?: LiveProviderWait | null;
       }
     | {
         prompt_id: string;

@@ -118,6 +118,10 @@ export function LiveFocusLabel({ focus, className }: { focus: LiveFocus; classNa
       <span className={cn("relative block min-w-0 flex-initial overflow-hidden", className)}>
         {shown.mode === "stream" ? (
           <StreamingTail text={shown.text} />
+        ) : shown.tone === "warn" ? (
+          <span className="inline-block max-w-full truncate align-bottom text-warn">
+            {shown.text}
+          </span>
         ) : (
           <Shimmer
             as="span"
@@ -145,6 +149,10 @@ export function LiveFocusLabel({ focus, className }: { focus: LiveFocus; classNa
         >
           {shown.mode === "stream" ? (
             <StreamingTail text={shown.text} />
+          ) : shown.tone === "warn" ? (
+            <span className="inline-block max-w-full truncate align-bottom text-warn">
+              {shown.text}
+            </span>
           ) : (
             <Shimmer
               as="span"

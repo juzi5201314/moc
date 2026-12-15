@@ -5247,6 +5247,16 @@
             "null"
           ]
         },
+        "provider_wait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveProviderWait"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "reasoning_started_at_ms": {
           "format": "uint64",
           "minimum": 0,
@@ -5282,6 +5292,61 @@
         "kind",
         "phase",
         "started_at_ms"
+      ],
+      "type": "object"
+    },
+    "LiveProviderWait": {
+      "additionalProperties": false,
+      "description": "正在供应商调度门禁中排队等待许可的运行态快照。",
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "in_flight": {
+          "description": "当前在飞请求数（并发/探活排队态有效）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ProviderWaitKind"
+        },
+        "limit": {
+          "description": "当前有效并发上限（并发/探活排队态有效）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "供不支持结构化渲染的前端直接展示的精简说明。",
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "wait_ms": {
+          "description": "预计剩余等待毫秒数（冷却态有效）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "kind",
+        "message",
+        "at_ms"
       ],
       "type": "object"
     },
@@ -6947,6 +7012,26 @@
       ],
       "type": "object"
     },
+    "ProviderWaitKind": {
+      "description": "供应商调度门禁排队原因。",
+      "oneOf": [
+        {
+          "const": "cooldown",
+          "description": "共享限流冷却中（带预计剩余等待毫秒数）。",
+          "type": "string"
+        },
+        {
+          "const": "concurrency",
+          "description": "供应商并发槽位已满，排队等待空位。",
+          "type": "string"
+        },
+        {
+          "const": "probing",
+          "description": "冷却结束后单探针在飞，排队等待探活确认。",
+          "type": "string"
+        }
+      ]
+    },
     "ReasoningBlock": {
       "description": "思维链块。",
       "oneOf": [
@@ -7654,6 +7739,8 @@
       "enum": [
         "working",
         "retrying",
+        "rate_limited",
+        "queued",
         "compacting"
       ],
       "type": "string"
@@ -10448,6 +10535,33 @@
             "type",
             "prompt_id",
             "servers"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "当前提示正在供应商调度门禁排队（限流冷却、并发上限或恢复探活）；\n`wait: None`、随后的 [`SessionUpdate::GenerationStarted`] 或提示结束表示等待已结束。",
+          "properties": {
+            "prompt_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "provider_waiting",
+              "type": "string"
+            },
+            "wait": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveProviderWait"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "prompt_id"
           ],
           "type": "object"
         },

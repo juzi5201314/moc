@@ -109,6 +109,7 @@ impl App {
         self.resolve_tool_previews(Vec::new());
         // 提示收尾或切会话：在途的重试倒数先定稿，不留悬挂状态。
         self.finish_retry_wait();
+        self.provider_wait = None;
         self.mcp_connecting.clear();
         self.persistent_deadline = None;
         self.thinking_started_at = None;

@@ -24,6 +24,8 @@ export type SessionDisplayKind =
   | "stopped_length"
   | "stopped_filtered"
   | "retrying"
+  | "rate_limited"
+  | "queued"
   | "compacting"
   | "working"
   | "todo"
@@ -366,6 +368,36 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
               max: summary.retry_max_attempts ?? 1,
             })
           : translate("sb.status_retrying"),
+        isTodo: todo,
+        isBlocking: false,
+        isRunning: true,
+        isAbnormal: false,
+        isUnread: unread,
+        canMarkDone: todo || unread,
+      };
+    }
+    if (summary?.activity_kind === "rate_limited") {
+      return {
+        kind: "rate_limited",
+        category: "running",
+        tone: "warn",
+        priority: 55,
+        label: translate("sb.status_rate_limited"),
+        isTodo: todo,
+        isBlocking: false,
+        isRunning: true,
+        isAbnormal: false,
+        isUnread: unread,
+        canMarkDone: todo || unread,
+      };
+    }
+    if (summary?.activity_kind === "queued") {
+      return {
+        kind: "queued",
+        category: "running",
+        tone: "warn",
+        priority: 54,
+        label: translate("sb.status_queued"),
         isTodo: todo,
         isBlocking: false,
         isRunning: true,

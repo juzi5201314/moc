@@ -1130,3 +1130,65 @@ fn connection_retry_before_generation_uses_existing_countdown() {
     );
     assert!(app.retry_wait.is_none());
 }
+
+#[test]
+fn provider_waiting_and_retry_override_working_status_with_warning_activity() {
+    use moc_protocol::methods::{LiveProviderWait, ProviderWaitKind};
+    let mut app = app_with_completion();
+    app.prompt_running = true;
+
+    apply_update(
+        &mut app,
+        SessionUpdate::ProviderWaiting {
+            prompt_id: "p".into(),
+            wait: Some(LiveProviderWait {
+                provider: "cpa-cx".into(),
+                kind: ProviderWaitKind::Cooldown,
+                wait_ms: Some(10_000),
+                in_flight: None,
+                limit: None,
+                message: "10.0s 后发送请求 · 供应商 cpa-cx 限流冷却中".into(),
+                at_ms: 100,
+            }),
+        },
+    );
+    assert!(app.provider_wait.is_some());
+    assert!(app.retry_wait.is_some());
+    assert_eq!(
+        crate::render::status_activity_label(&app).as_deref(),
+        Some("Rate-limited")
+    );
+
+    apply_update(
+        &mut app,
+        SessionUpdate::ProviderWaiting {
+            prompt_id: "p".into(),
+            wait: Some(LiveProviderWait {
+                provider: "cpa-cx".into(),
+                kind: ProviderWaitKind::Concurrency,
+                wait_ms: None,
+                in_flight: Some(1),
+                limit: Some(1),
+                message: "供应商 cpa-cx 并发已达上限（1/1），正在排队等待发送请求".into(),
+                at_ms: 101,
+            }),
+        },
+    );
+    assert_eq!(
+        crate::render::status_activity_label(&app).as_deref(),
+        Some("Queued")
+    );
+
+    apply_update(
+        &mut app,
+        SessionUpdate::ProviderWaiting {
+            prompt_id: "p".into(),
+            wait: None,
+        },
+    );
+    assert!(app.provider_wait.is_none());
+    assert_eq!(
+        crate::render::status_activity_label(&app).as_deref(),
+        Some("Working")
+    );
+}

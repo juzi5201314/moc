@@ -1,7 +1,7 @@
 //! 供应商请求和后台进程共享的并发许可；工作真正完成后才释放。
 
 mod provider;
-pub(crate) use provider::{ProviderGate, ProviderPermit, RequestPriority};
+pub(crate) use provider::{GateWait, ProviderGate, ProviderPermit, RequestPriority};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

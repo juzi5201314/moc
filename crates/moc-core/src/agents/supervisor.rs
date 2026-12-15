@@ -114,6 +114,12 @@ impl AgentSupervisor {
                     created
                 }
             };
+            let remaining_window = deadline.saturating_duration_since(now);
+            // 上游明确要求的等待时长已不小于整个剩余恢复窗口时，静默等待无意义，立即升级人工介入。
+            if request.retry_after.is_some_and(|ra| ra >= remaining_window) {
+                state.episodes.remove(&request.agent_id);
+                return None;
+            }
             let queue = state.queues.entry(request.provider_id.clone()).or_default();
             // 去重：同一子代理不会在队列里重复占位。
             queue
@@ -125,14 +131,14 @@ impl AgentSupervisor {
                 request.retry_after,
                 cooldown,
             );
-            let candidate_probe = (now + delay).min(deadline);
+            let candidate_probe = now
+                .checked_add(delay)
+                .map_or(deadline, |at| at.min(deadline));
+            let floor = now
+                .checked_add(request.retry_after.unwrap_or(Duration::ZERO).max(cooldown))
+                .map_or(deadline, |at| at.min(deadline));
             let next_probe = match queue.next_probe_at {
-                Some(existing) if existing > now => existing.max(
-                    now + request
-                        .retry_after
-                        .unwrap_or(Duration::ZERO)
-                        .max(cooldown),
-                ),
+                Some(existing) if existing > now => existing.max(floor),
                 _ => candidate_probe,
             }
             .min(deadline);
@@ -265,10 +271,13 @@ impl AgentSupervisor {
                         .map(|item| item.deadline)
                         .min()
                         .unwrap_or(now);
+                    let cooldown_at = now
+                        .checked_add(cooldown)
+                        .map_or(earliest_deadline, |at| at.min(earliest_deadline));
                     let target = queue
                         .next_probe_at
                         .unwrap_or(now)
-                        .max(now + cooldown)
+                        .max(cooldown_at)
                         .min(earliest_deadline);
                     queue.next_probe_at = Some(target);
                     Some(target)
@@ -361,7 +370,9 @@ impl AgentSupervisor {
                         .map(|item| item.deadline)
                         .min()
                         .unwrap_or(now);
-                    let next_at = (now + next_delay).min(earliest);
+                    let next_at = now
+                        .checked_add(next_delay)
+                        .map_or(earliest, |at| at.min(earliest));
                     queue.next_probe_at = Some(next_at);
                     let retry_at_ms = now_ms().saturating_add(
                         next_at

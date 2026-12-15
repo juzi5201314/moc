@@ -858,7 +858,7 @@ function SessionStatusIndicator({ status }: { status: ResolvedSessionStatus }) {
             ? "running"
             : status.category;
 
-  if (status.kind === "retrying") {
+  if (status.kind === "retrying" || status.kind === "rate_limited" || status.kind === "queued") {
     return (
       <span
         data-indicator={indicator}

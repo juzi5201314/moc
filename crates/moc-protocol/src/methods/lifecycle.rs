@@ -74,6 +74,40 @@ pub struct LiveRetryNotice {
     pub at_ms: u64,
 }
 
+/// 供应商调度门禁排队原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderWaitKind {
+    /// 共享限流冷却中（带预计剩余等待毫秒数）。
+    Cooldown,
+    /// 供应商并发槽位已满，排队等待空位。
+    Concurrency,
+    /// 冷却结束后单探针在飞，排队等待探活确认。
+    Probing,
+}
+
+/// 正在供应商调度门禁中排队等待许可的运行态快照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LiveProviderWait {
+    pub provider: String,
+    pub kind: ProviderWaitKind,
+    /// 预计剩余等待毫秒数（冷却态有效）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<u64>,
+    /// 当前在飞请求数（并发/探活排队态有效）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight: Option<u32>,
+    /// 当前有效并发上限（并发/探活排队态有效）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// 供不支持结构化渲染的前端直接展示的精简说明。
+    pub message: String,
+    pub at_ms: u64,
+}
+
 /// 正在进行中的循环护栏或慢请求提示。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -164,6 +198,8 @@ pub struct LiveOperationSnapshot {
     pub compacting: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_notice: Option<LiveRetryNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_wait: Option<LiveProviderWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_notice: Option<LiveGuardNotice>,
     /// 当前轮持续推理截止时间（RFC 3339）。
@@ -554,6 +590,8 @@ pub enum SessionWaitingKind {
 pub enum SessionActivityKind {
     Working,
     Retrying,
+    RateLimited,
+    Queued,
     Compacting,
 }
 

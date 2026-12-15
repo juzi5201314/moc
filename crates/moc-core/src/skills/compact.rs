@@ -237,12 +237,22 @@ async fn run_inner(
                     CacheAnchors::default(),
                 );
                 request.max_output_tokens = Some(output_budget);
-                let _permit = inner.provider_permit(model, cancel).await?;
+                let mut permit = inner.provider_permit(model, cancel).await?;
                 let response = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-                    response = inner.client.complete(&model.llm, &request) => response?,
+                    response = inner.client.complete(&model.llm, &request) => match response {
+                        Ok(response) => {
+                            permit.report_success();
+                            response
+                        }
+                        Err(error) => {
+                            permit.report_llm_error(&error, &model.llm.retry);
+                            return Err(error.into());
+                        }
+                    },
                 };
+                drop(permit);
                 if !matches!(
                     response.finish_reason,
                     FinishReason::Stop | FinishReason::StopSequence

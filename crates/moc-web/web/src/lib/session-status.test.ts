@@ -159,6 +159,25 @@ describe("resolveSessionStatus", () => {
     expect(
       resolve({
         state: "running",
+        activity_kind: "rate_limited",
+      }),
+    ).toMatchObject({
+      kind: "rate_limited",
+      category: "running",
+      tone: "warn",
+      label: "Rate-limited",
+    });
+
+    expect(
+      resolve({
+        state: "running",
+        activity_kind: "queued",
+      }),
+    ).toMatchObject({ kind: "queued", category: "running", tone: "warn", label: "Queued" });
+
+    expect(
+      resolve({
+        state: "running",
         activity_kind: "compacting",
       }),
     ).toMatchObject({ kind: "compacting", category: "running", label: "Compacting" });

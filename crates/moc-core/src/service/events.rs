@@ -14,8 +14,9 @@ use moc_protocol::methods::{
     AssistantDelta, BrowserControlMode, BtwTurnSnapshot, BtwTurnStatus, BtwUpdate,
     InteractionPayload, LiveAssistantBlock, LiveGuardNotice, LiveOperationSnapshot,
     LiveRetryNotice, LiveToolSnapshot, LiveToolStatus, MAX_BTW_HISTORY_TURNS, OperationKind,
-    OperationOutcomeSummary, OperationPhase, PendingInteraction, PlanStatus, SessionActivityKind,
-    SessionAttachMode, SessionOutcomeStatus, SessionRunState, SessionStatusSummary,
+    OperationOutcomeSummary, OperationPhase, PendingInteraction, PlanStatus, ProviderWaitKind,
+    SessionActivityKind, SessionAttachMode, SessionOutcomeStatus, SessionRunState,
+    SessionStatusSummary,
     SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
     SessionUpdate, SessionUpdateParams, SessionWaitingKind, SkillsCompactSnapshot, SkillsProgress,
 };
@@ -787,6 +788,14 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
                     retry.attempt,
                     retry.max_attempts,
                 )
+            } else if let Some(wait) = op.provider_wait.as_ref() {
+                let kind = match wait.kind {
+                    ProviderWaitKind::Cooldown => SessionActivityKind::RateLimited,
+                    ProviderWaitKind::Concurrency | ProviderWaitKind::Probing => {
+                        SessionActivityKind::Queued
+                    }
+                };
+                (Some(kind), None, None)
             } else if op.compacting || op.kind == OperationKind::Compact {
                 (Some(SessionActivityKind::Compacting), None, None)
             } else {
@@ -886,6 +895,7 @@ fn apply_update_to_projection(
                     fusion_wait: None,
                     compacting: *kind == OperationKind::Compact,
                     retry_notice: None,
+                    provider_wait: None,
                     guard_notice: None,
                     persistent_deadline: None,
                     persistent_local: false,
@@ -925,6 +935,7 @@ fn apply_update_to_projection(
                     OperationPhase::WaitingInteraction
                 };
                 op.retry_notice = None;
+                op.provider_wait = None;
                 op.guard_notice = None;
                 op.persistent_deadline = None;
                 op.persistent_local = false;
@@ -935,6 +946,7 @@ fn apply_update_to_projection(
                 op.mcp_connecting.clear();
                 op.fusion_wait = None;
                 op.retry_notice = None;
+                op.provider_wait = None;
                 if op.guard_notice.as_ref().is_some_and(|g| g.transient) {
                     op.guard_notice = None;
                 }
@@ -954,6 +966,7 @@ fn apply_update_to_projection(
                 op.pending_blocks.clear();
                 op.reasoning_started_at_ms = None;
                 op.active_tools.retain(|tool| tool.preview_id.is_none());
+                op.provider_wait = None;
                 op.retry_notice = Some(LiveRetryNotice {
                     message: message.clone(),
                     retry_in_ms: *retry_in_ms,
@@ -969,6 +982,11 @@ fn apply_update_to_projection(
                 op.mcp_connecting = servers.clone();
             }
         }
+        SessionUpdate::ProviderWaiting { wait, .. } => {
+            if let Some(op) = &mut state.active_operation {
+                op.provider_wait = wait.clone();
+            }
+        }
         SessionUpdate::FusionWait { agent_id, .. } => {
             if let Some(op) = &mut state.active_operation {
                 op.fusion_wait.clone_from(agent_id);
@@ -979,6 +997,7 @@ fn apply_update_to_projection(
         } => {
             if let Some(op) = &mut state.active_operation {
                 op.retry_notice = None;
+                op.provider_wait = None;
                 if op.guard_notice.as_ref().is_some_and(|g| g.transient) {
                     op.guard_notice = None;
                 }
@@ -1024,6 +1043,7 @@ fn apply_update_to_projection(
                 op.pending_blocks.clear();
                 op.reasoning_started_at_ms = None;
                 op.retry_notice = None;
+                op.provider_wait = None;
             }
         }
         SessionUpdate::ToolPreview {
@@ -1300,6 +1320,7 @@ fn apply_update_to_projection(
                 op.mcp_connecting.clear();
                 op.fusion_wait = None;
                 op.retry_notice = None;
+                op.provider_wait = None;
             }
         }
         _ => {}
@@ -1658,6 +1679,57 @@ mod tests {
         assert_eq!(summary.activity_kind, Some(SessionActivityKind::Retrying));
         assert_eq!(summary.retry_attempt, Some(2));
         assert_eq!(summary.retry_max_attempts, Some(4));
+
+        // 2b. 供应商限流冷却与并发排队态必须在状态摘要里显式区分，不得退化为普通 Working
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::GenerationStarted {
+                prompt_id: "p-1".into(),
+            },
+        );
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::ProviderWaiting {
+                prompt_id: "p-1".into(),
+                wait: Some(moc_protocol::methods::LiveProviderWait {
+                    provider: "cpa-cx".into(),
+                    kind: ProviderWaitKind::Cooldown,
+                    wait_ms: Some(12_000),
+                    in_flight: None,
+                    limit: None,
+                    message: "12.0s 后发送请求 · 供应商 cpa-cx 限流冷却中".into(),
+                    at_ms: 102,
+                }),
+            },
+        );
+        let summary = hub.status_summary().unwrap();
+        assert_eq!(summary.activity_kind, Some(SessionActivityKind::RateLimited));
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::ProviderWaiting {
+                prompt_id: "p-1".into(),
+                wait: Some(moc_protocol::methods::LiveProviderWait {
+                    provider: "cpa-cx".into(),
+                    kind: ProviderWaitKind::Concurrency,
+                    wait_ms: None,
+                    in_flight: Some(1),
+                    limit: Some(1),
+                    message: "供应商 cpa-cx 并发已达上限（1/1），正在排队等待发送请求".into(),
+                    at_ms: 103,
+                }),
+            },
+        );
+        let summary = hub.status_summary().unwrap();
+        assert_eq!(summary.activity_kind, Some(SessionActivityKind::Queued));
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::ProviderWaiting {
+                prompt_id: "p-1".into(),
+                wait: None,
+            },
+        );
+        let summary = hub.status_summary().unwrap();
+        assert_eq!(summary.activity_kind, Some(SessionActivityKind::Working));
 
         // 3. 浏览器暂停交回用户时进入 WaitingInteraction + waiting_kind = Browser
         hub.publish(

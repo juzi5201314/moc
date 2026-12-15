@@ -1214,6 +1214,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::PromptStarted { .. } => "prompt_started",
         SessionUpdate::GenerationStarted { .. } => "generation_started",
         SessionUpdate::McpConnecting { .. } => "mcp_connecting",
+        SessionUpdate::ProviderWaiting { .. } => "provider_waiting",
         SessionUpdate::GenerationRetry { .. } => "generation_retry",
         SessionUpdate::GuardNotice { .. } => "guard_notice",
         SessionUpdate::PluginNotice { .. } => "plugin_notice",

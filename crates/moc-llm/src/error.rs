@@ -676,10 +676,12 @@ impl ApiErrorKind {
             buf
         };
 
-        const QUOTA: [&str; 12] = [
+        const QUOTA: [&str; 14] = [
             "insufficient_quota",
             "enforced_spend_limit_reached",
             "quota_exceeded",
+            "usage_limit_reached",
+            "usage limit has been reached",
             "insufficient_balance",
             "insufficient balance",
             "credit balance is too low",
@@ -940,6 +942,17 @@ mod tests {
                 Some("insufficient_quota"),
                 "You exceeded your current quota"
             ),
+            ApiErrorKind::QuotaExceeded
+        );
+        assert_eq!(
+            ApiErrorKind::RateLimit.refine(
+                Some("usage_limit_reached"),
+                "The usage limit has been reached"
+            ),
+            ApiErrorKind::QuotaExceeded
+        );
+        assert_eq!(
+            ApiErrorKind::RateLimit.refine(None, "The usage limit has been reached"),
             ApiErrorKind::QuotaExceeded
         );
         assert_eq!(

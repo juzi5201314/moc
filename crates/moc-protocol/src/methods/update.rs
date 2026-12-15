@@ -260,6 +260,13 @@ pub enum SessionUpdate {
         prompt_id: String,
         servers: Vec<String>,
     },
+    /// 当前提示正在供应商调度门禁排队（限流冷却、并发上限或恢复探活）；
+    /// `wait: None`、随后的 [`SessionUpdate::GenerationStarted`] 或提示结束表示等待已结束。
+    ProviderWaiting {
+        prompt_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait: Option<super::lifecycle::LiveProviderWait>,
+    },
     /// 新一轮模型生成开始；前端据此限定失败预览的清除边界。
     GenerationStarted { prompt_id: String },
     /// 丢弃当前生成的未提交预览，等待自动重试；已完成的工具和会话内容不受影响。
@@ -1085,6 +1092,31 @@ mod tests {
                     entry_id: Some("entry_7".into()),
                 },
                 json!({ "type": "steering_applied", "id": 7, "text": "先保留原文件", "entry_id": "entry_7" }),
+            ),
+            (
+                SessionUpdate::ProviderWaiting {
+                    prompt_id: "prompt_1".into(),
+                    wait: Some(crate::methods::lifecycle::LiveProviderWait {
+                        provider: "cpa-cx".into(),
+                        kind: crate::methods::lifecycle::ProviderWaitKind::Cooldown,
+                        wait_ms: Some(12_000),
+                        in_flight: None,
+                        limit: None,
+                        message: "12.0s 后发送请求 · 供应商 cpa-cx 限流冷却中".into(),
+                        at_ms: 1_700_000_000_000,
+                    }),
+                },
+                json!({
+                    "type": "provider_waiting",
+                    "prompt_id": "prompt_1",
+                    "wait": {
+                        "provider": "cpa-cx",
+                        "kind": "cooldown",
+                        "wait_ms": 12_000,
+                        "message": "12.0s 后发送请求 · 供应商 cpa-cx 限流冷却中",
+                        "at_ms": 1_700_000_000_000u64
+                    }
+                }),
             ),
             (
                 SessionUpdate::GenerationRetry {

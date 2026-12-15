@@ -24,10 +24,12 @@ import type {
   ImageSource,
   JobInfo,
   LiveOperationSnapshot,
+  LiveProviderWait,
   Message,
   OperationKind,
   PlanInfo,
   PluginInfo,
+  ProviderWaitKind,
   RecoverableWorkSummary,
   SessionDebugInfoResult,
   SessionInfo,
@@ -248,6 +250,16 @@ export type Block =
         maxAttempts?: number;
         reason?: string;
       };
+      /** 供应商调度门禁排队状态（限流冷却、并发上限或恢复探活）；拿到许可或恢复生成后自动移除。 */
+      providerWait?: {
+        promptId: string;
+        kind: ProviderWaitKind;
+        startedAt: number;
+        deadline?: number;
+        provider: string;
+        inFlight?: number;
+        limit?: number;
+      };
       /** 瞬态过程提醒（如慢请求等待中）；恢复输出、重试或结束时自动移除。 */
       transient?: { promptId: string };
       /** 上下文压缩状态标记：渲染为对话流中的居中发丝分隔条而非普通活动行。 */
@@ -301,6 +313,10 @@ export type LiveTurn = {
   previewBatchId?: string;
   /** 正在等首次握手的 MCP server；生成开始即清空。 */
   mcpConnecting?: string[];
+  /** 当前活跃的自动重试进度；恢复生成或结束时清空。 */
+  retryWait?: { attempt?: number; maxAttempts?: number };
+  /** 正在供应商门禁排队的等待态；获批许可或恢复生成时清空。 */
+  providerWait?: LiveProviderWait;
   persistentDeadline?: string;
   persistentLocal?: boolean;
 };
@@ -1329,6 +1345,48 @@ function clearTransientNotice(view: SessionView, promptId?: string): void {
   view.blocks = view.blocks.filter((block) => !matches(block));
 }
 
+function clearProviderWaitNotice(view: SessionView, promptId?: string): void {
+  const matches = (block: Block): boolean =>
+    block.kind === "status" &&
+    Boolean(block.providerWait) &&
+    (promptId === undefined || block.providerWait?.promptId === promptId);
+  if (!view.blocks.some(matches)) return;
+  view.blocks = view.blocks.filter((block) => !matches(block));
+}
+
+function upsertProviderWaitNotice(
+  view: SessionView,
+  promptId: string,
+  wait: LiveProviderWait,
+  now: number,
+): void {
+  const startedAt = wait.at_ms ?? now;
+  const providerWait = {
+    promptId,
+    kind: wait.kind,
+    startedAt,
+    deadline: wait.wait_ms != null ? startedAt + wait.wait_ms : undefined,
+    provider: wait.provider,
+    inFlight: wait.in_flight ?? undefined,
+    limit: wait.limit ?? undefined,
+  };
+  const existing = view.blocks.find(
+    (block) => block.kind === "status" && block.providerWait?.promptId === promptId,
+  );
+  if (existing?.kind === "status") {
+    existing.text = wait.message;
+    existing.providerWait = providerWait;
+  } else {
+    view.blocks.push({
+      kind: "status",
+      id: nextId(view),
+      tone: "warn",
+      text: wait.message,
+      providerWait,
+    });
+  }
+}
+
 function isErrorFooter(block: Block): boolean {
   if (block.kind !== "footer") return false;
   const finish = block.finishReason;
@@ -1851,15 +1909,29 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         ? update.servers
         : undefined;
       break;
+    case "provider_waiting": {
+      const live = ensureLive(view, update.prompt_id, now);
+      if (update.wait) {
+        live.providerWait = update.wait;
+        upsertProviderWaitNotice(view, update.prompt_id, update.wait, now);
+      } else {
+        live.providerWait = undefined;
+        clearProviderWaitNotice(view, update.prompt_id);
+      }
+      break;
+    }
     case "fusion_wait":
       break;
     case "generation_started": {
       clearRetryNotice(view, update.prompt_id);
+      clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       closeReasoning(view, now);
       const live = ensureLive(view, update.prompt_id, now);
       live.mcpConnecting = undefined;
+      live.retryWait = undefined;
+      live.providerWait = undefined;
       live.reasoningId = undefined;
       live.reasoningIndex = undefined;
       live.reasoningSourceId = undefined;
@@ -1873,9 +1945,15 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "generation_retry": {
+      clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       const live = ensureLive(view, update.prompt_id, now);
+      live.providerWait = undefined;
+      live.retryWait = {
+        attempt: update.attempt ?? undefined,
+        maxAttempts: update.max_attempts ?? undefined,
+      };
       live.previewBatchId = undefined;
       if (!live.generationCommitted) {
         const ids = new Set(live.generationBlockIds);
@@ -1930,7 +2008,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           reasoning.tokens = delta.usage.reasoning_tokens;
         }
       } else if (delta.type === "reasoning") {
+        clearProviderWaitNotice(view, update.prompt_id);
         clearTransientNotice(view, update.prompt_id);
+        live.providerWait = undefined;
+        live.retryWait = undefined;
         const sourceId = update.block_id ?? undefined;
         const block = liveBlock(view, "reasoning");
         if (block?.kind === "reasoning" && block.durationMs === undefined) {
@@ -1962,7 +2043,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
       } else if (delta.type === "text") {
         if (!delta.delta) break;
+        clearProviderWaitNotice(view, update.prompt_id);
         clearTransientNotice(view, update.prompt_id);
+        live.providerWait = undefined;
+        live.retryWait = undefined;
         const block = liveBlock(view, "text", update.block_id ?? undefined);
         if (block?.kind !== "text") {
           const pending =
@@ -2212,6 +2296,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "prompt_finished": {
       clearRetryNotice(view, update.prompt_id);
+      clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
       resolveToolPreviews(view);
       closeReasoning(view, now);
@@ -2264,7 +2349,12 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "guard_notice":
       if (update.terminal) {
         clearRetryNotice(view, update.prompt_id);
+        clearProviderWaitNotice(view, update.prompt_id);
         clearTransientNotice(view, update.prompt_id);
+        if (view.live) {
+          view.live.retryWait = undefined;
+          view.live.providerWait = undefined;
+        }
         resolveToolPreviews(view);
       }
       if (update.transient && !update.terminal) {
@@ -2293,7 +2383,12 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "error":
       clearRetryNotice(view, update.prompt_id);
+      clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
+      if (view.live) {
+        view.live.retryWait = undefined;
+        view.live.providerWait = undefined;
+      }
       resolveToolPreviews(view);
       pushPromptStatus(view, update.prompt_id, "error", update.message, update.retryable);
       break;
@@ -2679,6 +2774,11 @@ export function hydrateLiveOperation(
   }
 
   if (op.retry_notice) {
+    const retryStartedAt = op.retry_notice.at_ms ?? now;
+    live.retryWait = {
+      attempt: op.retry_notice.attempt ?? undefined,
+      maxAttempts: op.retry_notice.max_attempts ?? undefined,
+    };
     view.blocks.push({
       kind: "status",
       id: nextId(view),
@@ -2686,13 +2786,18 @@ export function hydrateLiveOperation(
       text: op.retry_notice.message,
       retryWait: {
         promptId,
-        startedAt: now,
-        deadline: now + (op.retry_notice.retry_in_ms ?? 0),
+        startedAt: retryStartedAt,
+        deadline: retryStartedAt + (op.retry_notice.retry_in_ms ?? 0),
         attempt: op.retry_notice.attempt ?? undefined,
         maxAttempts: op.retry_notice.max_attempts ?? undefined,
         reason: op.retry_notice.reason ?? undefined,
       },
     });
+  }
+
+  if (op.provider_wait) {
+    live.providerWait = op.provider_wait;
+    upsertProviderWaitNotice(view, promptId, op.provider_wait, now);
   }
 
   if (op.guard_notice) {
@@ -2711,6 +2816,7 @@ export function hydrateLiveOperation(
 /** 断线时收尾：仅用于单元测试或明确本地中止场景；正常断线不再调用此函数。 */
 export function interruptLive(view: SessionView): void {
   clearRetryNotice(view);
+  clearProviderWaitNotice(view);
   clearTransientNotice(view);
   resolveToolPreviews(view);
   if (!view.live && !view.running) return;

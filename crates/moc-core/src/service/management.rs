@@ -345,6 +345,7 @@ pub(super) async fn manage(
             };
             *inner.config.write() = Arc::new(outcome.resolved);
             inner.project_configs.write().clear();
+            inner.reset_provider_gates();
 
             if browser_changed {
                 let latest = inner.config();
@@ -617,6 +618,7 @@ pub(crate) async fn persist_sandbox_rule(
     .map_err(|error| CoreError::Config(error.to_string()))??;
     *inner.config.write() = Arc::new(resolved);
     inner.project_configs.write().clear();
+    inner.reset_provider_gates();
     Ok(())
 }
 

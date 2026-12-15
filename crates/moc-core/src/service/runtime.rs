@@ -318,6 +318,66 @@ impl CoreInner {
         Arc::clone(gates.entry(provider_id.to_owned()).or_default())
     }
 
+    /// 配置保存重载后清空所有供应商的冷却与熔断状态（不破坏在飞并发计数）。
+    pub(crate) fn reset_provider_gates(&self) {
+        let gates: Vec<Arc<crate::concurrency::ProviderGate>> =
+            self.provider_gates.read().values().cloned().collect();
+        for gate in gates {
+            gate.reset_backoff();
+        }
+    }
+
+    /// 按优先级与估算输入 token 向供应商门控器申请发射许可，并在门禁阻塞时通知调用方。
+    pub(crate) async fn provider_permit_with_notice(
+        &self,
+        model: &crate::ResolvedModel,
+        priority: crate::concurrency::RequestPriority,
+        estimated_tokens: u64,
+        cancel: &tokio_util::sync::CancellationToken,
+        mut on_wait: impl FnMut(crate::concurrency::GateWait),
+    ) -> Result<crate::concurrency::ProviderPermit, CoreError> {
+        let gate = self.provider_gate(&model.provider_id);
+        let pacing_cap = std::time::Duration::from_millis(250).min(
+            std::time::Duration::from_secs_f64(model.llm.retry.max_backoff_secs.max(0.001)),
+        );
+        gate.acquire_with_notice(
+            model.max_concurrency,
+            priority,
+            estimated_tokens,
+            pacing_cap,
+            cancel,
+            |wait| {
+                match wait {
+                    crate::concurrency::GateWait::Cooldown(remaining) => {
+                        if remaining >= std::time::Duration::from_millis(200) {
+                            tracing::info!(
+                                provider = %model.provider_id,
+                                wait_ms = remaining.as_millis() as u64,
+                                "供应商处于共享限流冷却期，等待单探针放行"
+                            );
+                        }
+                    }
+                    crate::concurrency::GateWait::Concurrency {
+                        in_flight,
+                        limit,
+                        probing,
+                    } => {
+                        tracing::info!(
+                            provider = %model.provider_id,
+                            in_flight,
+                            limit,
+                            probing,
+                            "供应商并发槽位已满，排队等待发送请求"
+                        );
+                    }
+                }
+                on_wait(wait);
+            },
+        )
+        .await
+        .ok_or(CoreError::Cancelled)
+    }
+
     /// 按优先级与估算输入 token 向供应商门控器申请发射许可。
     pub(crate) async fn provider_permit_with(
         &self,
@@ -326,19 +386,8 @@ impl CoreInner {
         estimated_tokens: u64,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<crate::concurrency::ProviderPermit, CoreError> {
-        let gate = self.provider_gate(&model.provider_id);
-        let pacing_cap = std::time::Duration::from_millis(250).min(
-            std::time::Duration::from_secs_f64(model.llm.retry.max_backoff_secs.max(0.001)),
-        );
-        gate.acquire(
-            model.max_concurrency,
-            priority,
-            estimated_tokens,
-            pacing_cap,
-            cancel,
-        )
-        .await
-        .ok_or(CoreError::Cancelled)
+        self.provider_permit_with_notice(model, priority, estimated_tokens, cancel, |_| {})
+            .await
     }
 
     pub(crate) async fn provider_permit(

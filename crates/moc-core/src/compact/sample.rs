@@ -85,7 +85,7 @@ impl<'a> Sampler<'a> {
         if let Some(limit) = max_output_tokens {
             request.max_output_tokens = Some(limit);
         }
-        let permit = self.inner.provider_permit(self.model, cancel).await?;
+        let mut permit = self.inner.provider_permit(self.model, cancel).await?;
         // 换档和质量修复统一由摘要层计数，避免与供应商重试相乘。
         let mut llm = self.model.llm.clone();
         llm.retry.max_attempts = 1;
@@ -100,8 +100,12 @@ impl<'a> Sampler<'a> {
             biased;
             _ = cancel.cancelled() => return Err(CoreError::Cancelled),
             result = self.inner.client.complete(&llm, &request) => match result {
-                Ok(response) => response,
+                Ok(response) => {
+                    permit.report_success();
+                    response
+                }
                 Err(error) => {
+                    permit.report_llm_error(&error, &self.model.llm.retry);
                     if let Some(observation) = &mut observation {
                         observation.failed(&error);
                     }

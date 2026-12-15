@@ -104,7 +104,7 @@ pub(crate) async fn run_retry(
                 .await
                 .map_err(to_rpc)?;
             if let Some((provider_id, _)) = model_selector.split_once('/') {
-                inner.provider_gate(provider_id).clear_quota_block();
+                inner.provider_gate(provider_id).clear_recovery_block();
             }
             let resumed_swarm = crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities)
                 .await

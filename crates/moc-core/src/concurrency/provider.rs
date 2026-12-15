@@ -24,6 +24,25 @@ const SOFT_TPM_ACTIVE_WINDOW: Duration = Duration::from_secs(120);
 const SOFT_TPM_FLOOR: u64 = 16_000;
 /// 优先级老化步长：每等待 10 秒提升一档（最多 +2 档），防止子代理永久饥饿。
 const AGING_STEP_SECS: u64 = 10;
+/// 进程级共享冷却硬上限（15 秒）。
+///
+/// 共享冷却只用于短时抑制多会话/子代理惊群，到期后进入单探针模式只放行 1 个请求验证健康；
+/// 单次请求自身仍按 `RetryPolicy` 遵循更长的 `Retry-After`。必须硬封顶以防止周级配额重置
+/// 或异常响应头把整条供应商链路跨会话、跨模型长期锁死，同时避免 `Instant` 加法溢出。
+const MAX_SHARED_COOLDOWN: Duration = Duration::from_secs(15);
+
+/// 等待供应商调度门禁时的阻塞原因（供日志与前端提示展示）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GateWait {
+    /// 处于共享限流冷却期，距下次单探针放行的剩余时长。
+    Cooldown(Duration),
+    /// 并发槽位已满或单探针在飞，排队等待空位。
+    Concurrency {
+        in_flight: usize,
+        limit: usize,
+        probing: bool,
+    },
+}
 
 /// 供应商请求调度优先级；数值越高越先出队。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -224,7 +243,8 @@ impl ProviderGate {
         })
     }
 
-    /// 申请一次供应商请求许可；在共享冷却、并发上限、单探针或软 TPM 节流期间异步排队。
+    /// 申请一次供应商请求许可（无等待回调的测试便捷入口）。
+    #[cfg(test)]
     pub(crate) async fn acquire(
         self: &Arc<Self>,
         configured_limit: usize,
@@ -232,6 +252,27 @@ impl ProviderGate {
         estimated_tokens: u64,
         pacing_cap: Duration,
         cancel: &CancellationToken,
+    ) -> Option<ProviderPermit> {
+        self.acquire_with_notice(
+            configured_limit,
+            priority,
+            estimated_tokens,
+            pacing_cap,
+            cancel,
+            |_| {},
+        )
+        .await
+    }
+
+    /// 申请一次供应商请求许可，并在因冷却或并发槽位阻塞时通过 `on_wait` 通知调用方（持锁外触发）。
+    pub(crate) async fn acquire_with_notice(
+        self: &Arc<Self>,
+        configured_limit: usize,
+        priority: RequestPriority,
+        estimated_tokens: u64,
+        pacing_cap: Duration,
+        cancel: &CancellationToken,
+        mut on_wait: impl FnMut(GateWait),
     ) -> Option<ProviderPermit> {
         if cancel.is_cancelled() {
             return None;
@@ -254,13 +295,15 @@ impl ProviderGate {
             id,
             armed: true,
         };
+        let mut last_cooldown_until: Option<Instant> = None;
+        let mut notified_concurrency = false;
 
         loop {
             if cancel.is_cancelled() {
                 return None;
             }
             let notified = Arc::clone(&notify).notified_owned();
-            let sleep_until = {
+            let (sleep_until, wait_event) = {
                 let mut state = self.state.lock();
                 let now = Instant::now();
                 let is_top = state
@@ -270,11 +313,41 @@ impl ProviderGate {
 
                 if let Some(until) = state.cooldown_until {
                     if until > now {
-                        is_top.then_some(until)
+                        let event = (last_cooldown_until != Some(until)).then(|| {
+                            last_cooldown_until = Some(until);
+                            GateWait::Cooldown(until.saturating_duration_since(now))
+                        });
+                        if is_top {
+                            (Some(until), event)
+                        } else {
+                            // 非队首（或因优先级老化失去队首）必须唤醒当前队首接管冷却计时器，防止丢唤醒死锁。
+                            state.wake_top_waiter(now);
+                            (None, event)
+                        }
                     } else {
                         state.cooldown_until = None;
                         state.probing = true;
-                        if is_top && state.in_flight == 0 {
+                        if state.in_flight == 0 {
+                            if is_top {
+                                state.in_flight += 1;
+                                state.remove_waiter(id);
+                                state.record_tokens(now, estimated_tokens);
+                                guard.armed = false;
+                                return Some(ProviderPermit {
+                                    gate: Arc::clone(self),
+                                    configured_limit,
+                                    pacing_cap,
+                                    reported: false,
+                                });
+                            }
+                            // 冷却刚结束且无在飞请求但队首已易主，立刻唤醒新队首发起单探针。
+                            state.wake_top_waiter(now);
+                        }
+                        (None, None)
+                    }
+                } else if state.probing {
+                    if state.in_flight == 0 {
+                        if is_top {
                             state.in_flight += 1;
                             state.remove_waiter(id);
                             state.record_tokens(now, estimated_tokens);
@@ -286,31 +359,40 @@ impl ProviderGate {
                                 reported: false,
                             });
                         }
-                        None
-                    }
-                } else if state.probing {
-                    if is_top && state.in_flight == 0 {
-                        state.in_flight += 1;
-                        state.remove_waiter(id);
-                        state.record_tokens(now, estimated_tokens);
-                        guard.armed = false;
-                        return Some(ProviderPermit {
-                            gate: Arc::clone(self),
-                            configured_limit,
-                            pacing_cap,
-                            reported: false,
+                        state.wake_top_waiter(now);
+                        (None, None)
+                    } else {
+                        let event = (!notified_concurrency).then(|| {
+                            notified_concurrency = true;
+                            GateWait::Concurrency {
+                                in_flight: state.in_flight,
+                                limit: 1,
+                                probing: true,
+                            }
                         });
+                        (None, event)
                     }
-                    None
                 } else if state.in_flight >= eff_limit {
-                    None
+                    let event = (!notified_concurrency).then(|| {
+                        notified_concurrency = true;
+                        GateWait::Concurrency {
+                            in_flight: state.in_flight,
+                            limit: eff_limit,
+                            probing: false,
+                        }
+                    });
+                    (None, event)
+                } else if !is_top {
+                    // 不是队首但仍有空位（或即将到期的错峰/软 TPM 窗口）：交给当前队首推进，避免队列死等。
+                    state.wake_top_waiter(now);
+                    (None, None)
                 } else if let Some(until) = state.pacing_until.filter(|&until| until > now) {
-                    is_top.then_some(until)
+                    (Some(until), None)
                 } else {
                     state.pacing_until = None;
                     if let Some(tpm_wake) = state.soft_tpm_wait(now, estimated_tokens) {
-                        is_top.then_some(tpm_wake)
-                    } else if is_top {
+                        (Some(tpm_wake), None)
+                    } else {
                         state.in_flight += 1;
                         state.remove_waiter(id);
                         state.record_tokens(now, estimated_tokens);
@@ -330,13 +412,13 @@ impl ProviderGate {
                             pacing_cap,
                             reported: false,
                         });
-                    } else {
-                        // 不是队首但仍有空位：通知队首前进，避免队列空闲死等。
-                        state.wake_top_waiter(now);
-                        None
                     }
                 }
             };
+
+            if let Some(event) = wait_event {
+                on_wait(event);
+            }
 
             match sleep_until {
                 Some(deadline) => {
@@ -379,9 +461,30 @@ impl ProviderGate {
         self.state.lock().quota_blocked
     }
 
-    /// 清除配额熔断标记（用户手动重试或修改配置后调用）。
-    pub(crate) fn clear_quota_block(&self) {
-        self.state.lock().quota_blocked = false;
+    /// 清除配额熔断与共享限流冷却（用户显式重试/恢复时调用），并立即唤醒队首等待者。
+    pub(crate) fn clear_recovery_block(&self) {
+        let now = Instant::now();
+        let mut state = self.state.lock();
+        state.quota_blocked = false;
+        state.cooldown_until = None;
+        state.probing = false;
+        state.pacing_until = None;
+        state.wake_top_waiter(now);
+    }
+
+    /// 配置变更重载时重置退避与限流状态（保留在飞计数与等待队列），允许立即按新配置探活。
+    pub(crate) fn reset_backoff(&self) {
+        let now = Instant::now();
+        let mut state = self.state.lock();
+        state.quota_blocked = false;
+        state.cooldown_until = None;
+        state.probing = false;
+        state.pacing_until = None;
+        state.adaptive_limit = None;
+        state.healthy_streak = 0;
+        state.soft_tpm_limit = None;
+        state.last_rate_limit_at = None;
+        state.wake_top_waiter(now);
     }
 
     /// 当前剩余共享冷却时长。
@@ -442,7 +545,7 @@ impl ProviderPermit {
         self.gate.health_notify.notify_waiters();
     }
 
-    /// 上游返回 429/529 限流：触发共享冷却并执行 AIMD 乘性减（同冷却周期只折半一次）。
+    /// 上游返回 429/529 限流：触发有界共享冷却并执行 AIMD 乘性减（同冷却周期只折半一次）。
     pub(crate) fn report_rate_limit(
         &mut self,
         retry_after: Option<Duration>,
@@ -453,7 +556,10 @@ impl ProviderPermit {
         }
         self.reported = true;
         let now = Instant::now();
-        let delay = retry_after.unwrap_or(suggested_backoff).max(suggested_backoff);
+        let delay = retry_after
+            .unwrap_or(suggested_backoff)
+            .max(suggested_backoff)
+            .min(MAX_SHARED_COOLDOWN);
         let until = now + delay;
         let mut state = self.gate.state.lock();
         let already_cooling = state.cooldown_until.is_some_and(|existing| existing > now);
@@ -482,6 +588,21 @@ impl ProviderPermit {
             );
         }
         state.wake_top_waiter(now);
+    }
+
+    /// 按上游 LLM 错误类型自动归类并回报限流或配额/鉴权熔断。
+    pub(crate) fn report_llm_error(&mut self, error: &moc_llm::LlmError, retry: &moc_llm::RetryPolicy) {
+        if error.is_rate_limit() {
+            let fallback = Duration::from_secs_f64(
+                retry
+                    .initial_backoff_secs
+                    .min(retry.max_backoff_secs)
+                    .max(0.05),
+            );
+            self.report_rate_limit(error.retry_after(), fallback);
+        } else if error.is_quota_or_auth() {
+            self.report_quota_or_auth();
+        }
     }
 
     /// 上游返回账号级配额耗尽或鉴权错误：立即置熔断位并唤醒 Supervisor 升级人工介入。
@@ -597,5 +718,126 @@ mod tests {
         drop(holder);
         let _ = tokio::join!(sub, main);
         assert_eq!(*order.lock(), vec!["interactive", "subagent"]);
+    }
+
+    #[tokio::test]
+    async fn huge_retry_after_caps_shared_cooldown_and_clears_on_recovery() {
+        let gate = Arc::new(ProviderGate::default());
+        let cancel = CancellationToken::new();
+        let mut p = gate
+            .acquire(0, RequestPriority::Interactive, 0, Duration::ZERO, &cancel)
+            .await
+            .unwrap();
+        // 超大（甚至 Duration::MAX）Retry-After 不得溢出 panic，且共享冷却必须封顶。
+        p.report_rate_limit(Some(Duration::MAX), Duration::from_secs(1));
+        drop(p);
+
+        let remaining = gate.cooldown_remaining().expect("应进入有限共享冷却");
+        assert!(
+            remaining <= MAX_SHARED_COOLDOWN,
+            "共享冷却必须受 MAX_SHARED_COOLDOWN 封顶，实际 {remaining:?}"
+        );
+
+        let waited = Arc::new(Mutex::new(Vec::<GateWait>::new()));
+        let waited_ref = Arc::clone(&waited);
+        let g = Arc::clone(&gate);
+        let c = cancel.clone();
+        let task = tokio::spawn(async move {
+            g.acquire_with_notice(
+                0,
+                RequestPriority::Interactive,
+                0,
+                Duration::ZERO,
+                &c,
+                |event| waited_ref.lock().push(event),
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            waited
+                .lock()
+                .iter()
+                .any(|ev| matches!(ev, GateWait::Cooldown(_))),
+            "阻塞在共享冷却期时必须向上游报告可观测等待事件"
+        );
+
+        // 用户显式重试/恢复必须立即解除共享冷却并唤醒等待者。
+        gate.clear_recovery_block();
+        let permit = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("解除冷却后必须立即放行")
+            .unwrap();
+        assert!(permit.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn priority_aging_handoff_never_deadlocks_during_cooldown() {
+        let gate = Arc::new(ProviderGate::default());
+        let cancel = CancellationToken::new();
+
+        // 先设一次 15s 冷却，并让 Subagent 在 t=0 入队。
+        let mut trigger = gate
+            .acquire(0, RequestPriority::Interactive, 0, Duration::ZERO, &cancel)
+            .await
+            .unwrap();
+        trigger.report_rate_limit(Some(Duration::from_secs(15)), Duration::from_secs(1));
+        drop(trigger);
+
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let g1 = Arc::clone(&gate);
+        let c1 = cancel.clone();
+        let o1 = Arc::clone(&order);
+        let sub = tokio::spawn(async move {
+            let mut p = g1
+                .acquire(0, RequestPriority::Subagent, 0, Duration::ZERO, &c1)
+                .await
+                .unwrap();
+            o1.lock().push("subagent");
+            p.report_success();
+        });
+        tokio::task::yield_now().await;
+
+        // t=10s 续期冷却至 t=22s，再推进到 t=16s 让 Interactive 入队：
+        // - t=16s 时 Subagent 等待 16s（boost=1 -> 有效优先级 1）< Interactive（2），
+        //   Interactive 接管冷却定时器，随后唤醒 Subagent 让其丢弃旧定时器、仅挂在 notified 上；
+        // - t=22s 定时器到期时 Subagent 等待 22s（boost=2 -> 2），Interactive 等待 6s（boost=0 -> 2），
+        //   Subagent 凭更小 id 反超队首，Interactive 必须唤醒交棒而非双双死等。
+        tokio::time::advance(Duration::from_secs(10)).await;
+        {
+            let mut state = gate.state.lock();
+            state.cooldown_until = Some(Instant::now() + Duration::from_secs(12));
+        }
+        tokio::time::advance(Duration::from_secs(6)).await;
+
+        let g2 = Arc::clone(&gate);
+        let c2 = cancel.clone();
+        let o2 = Arc::clone(&order);
+        let main = tokio::spawn(async move {
+            let mut p = g2
+                .acquire(0, RequestPriority::Interactive, 0, Duration::ZERO, &c2)
+                .await
+                .unwrap();
+            o2.lock().push("interactive");
+            p.report_success();
+        });
+        tokio::task::yield_now().await;
+        // 触发一次普通唤醒让非队首的 Subagent 进入纯 notified 等待，确保 t=22s 只有 Interactive 持定时器。
+        {
+            let state = gate.state.lock();
+            for waiter in &state.waiters {
+                waiter.notify.notify_one();
+            }
+        }
+        tokio::task::yield_now().await;
+
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let (r1, r2) = tokio::join!(sub, main);
+            r1.unwrap();
+            r2.unwrap();
+        })
+        .await
+        .expect("优先级老化易主后不得发生冷却丢唤醒死锁");
+        assert_eq!(*order.lock(), vec!["subagent", "interactive"]);
     }
 }

@@ -321,6 +321,8 @@ pub struct App {
     pub compaction_progress: Option<CompactionProgress>,
     /// 等待自动重试的倒数便签；`None` = 当前不在重试等待中。
     pub retry_wait: Option<RetryWait>,
+    /// 当前提示正在供应商调度门禁排队（限流冷却、并发上限或恢复探活）。
+    pub provider_wait: Option<moc_protocol::methods::LiveProviderWait>,
     /// 当前提示正在等待首次握手的 MCP server；生成开始或提示结束时清空。
     pub mcp_connecting: Vec<String>,
     /// 已确认的持续推理截止时间，按本地时间展示。
@@ -660,6 +662,7 @@ impl App {
             prompt_started_at: None,
             compaction_progress: None,
             retry_wait: None,
+            provider_wait: None,
             mcp_connecting: Vec::new(),
             persistent_deadline: None,
             mcp_status: None,

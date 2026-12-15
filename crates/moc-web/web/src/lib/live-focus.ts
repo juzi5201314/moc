@@ -6,6 +6,7 @@ import { t } from "@/lib/i18n";
 import { grepTarget, parseArgs, toolDisplayName, toolHeadline } from "@/lib/tool-view";
 import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { activityKind, activitySnippet, isStreamingReasoning } from "@/lib/turn";
+import type { LiveProviderWait } from "@/protocol/types";
 
 export type LiveFocus = {
   /** 标题行展示的单行文案。 */
@@ -20,6 +21,8 @@ export type LiveFocus = {
   key: string;
   /** 是否为无具体来源时的默认回退态（`Working`），供前端做防闪烁宽限。 */
   fallback?: boolean;
+  /** 告警等待态（自动重试、限流冷却、并发排队）：以 `text-warn` 区分于常规工作态。 */
+  tone?: "warn";
 };
 
 /** 连续自然语言思考尾部采样窗口，限制每次流式增量的字符串清理为 O(1)。 */
@@ -358,12 +361,59 @@ function findActiveWork(blocks: readonly Block[]): { id: string; text: string } 
 
 /**
  * 推导当前活跃段的实时标题。
- * 优先级：MCP 握手 → 正在输出正文 → 活跃工具 → 活跃思考 → 默认 `Working`。
+ * 优先级：自动重试 → 供应商门禁等待（冷却/探活/排队） → MCP 握手 → 正在输出正文 → 活跃工具 → 活跃思考 → 默认 `Working`。
  */
 export function resolveLiveFocus(
   blocks: readonly Block[],
-  options: { mcpConnecting?: readonly string[]; replying?: boolean } = {},
+  options: {
+    mcpConnecting?: readonly string[];
+    replying?: boolean;
+    retryWait?: { attempt?: number; maxAttempts?: number };
+    providerWait?: LiveProviderWait;
+  } = {},
 ): LiveFocus {
+  if (options.retryWait) {
+    const { attempt, maxAttempts } = options.retryWait;
+    const text =
+      attempt !== undefined && maxAttempts !== undefined
+        ? t("th.retrying_attempt", { attempt, max: maxAttempts })
+        : t("th.retrying");
+    return {
+      text,
+      mode: "discrete",
+      key: `retrying:${attempt ?? ""}:${maxAttempts ?? ""}`,
+      tone: "warn",
+    };
+  }
+  if (options.providerWait) {
+    const { kind, in_flight: inFlight, limit } = options.providerWait;
+    if (kind === "cooldown") {
+      return {
+        text: t("th.rate_limited"),
+        mode: "discrete",
+        key: "provider-wait:cooldown",
+        tone: "warn",
+      };
+    }
+    if (kind === "probing") {
+      return {
+        text: t("th.probing"),
+        mode: "discrete",
+        key: "provider-wait:probing",
+        tone: "warn",
+      };
+    }
+    const text =
+      inFlight != null && limit != null
+        ? t("th.queued_slots", { n: inFlight, limit })
+        : t("th.queued");
+    return {
+      text,
+      mode: "discrete",
+      key: `provider-wait:concurrency:${inFlight ?? ""}:${limit ?? ""}`,
+      tone: "warn",
+    };
+  }
   if (options.mcpConnecting && options.mcpConnecting.length > 0) {
     const servers = options.mcpConnecting.join(", ");
     return {

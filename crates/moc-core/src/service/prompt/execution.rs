@@ -583,10 +583,91 @@ pub(super) async fn run_prompt_locked(
                         .await;
                     }
                     // 在申请供应商许可期间不消耗重试预算；退避等待前会释放许可，避免阻塞其它就绪请求。
-                    let mut permit = match inner
-                        .provider_permit_with(&model, priority, context_tokens, &cancel)
-                        .await
-                    {
+                    let mut notified_provider_wait = false;
+                    let permit_res = inner
+                        .provider_permit_with_notice(
+                            &model,
+                            priority,
+                            context_tokens,
+                            &cancel,
+                            |wait| {
+                                let live_wait = match wait {
+                                    crate::concurrency::GateWait::Cooldown(remaining)
+                                        if remaining >= std::time::Duration::from_millis(200) =>
+                                    {
+                                        let wait_ms =
+                                            u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
+                                        Some(moc_protocol::methods::LiveProviderWait {
+                                            provider: model.provider_id.clone(),
+                                            kind: moc_protocol::methods::ProviderWaitKind::Cooldown,
+                                            wait_ms: Some(wait_ms),
+                                            in_flight: None,
+                                            limit: None,
+                                            message: t!(
+                                                "core.err.provider_cooldown_wait",
+                                                secs = format!("{:.1}", remaining.as_secs_f64()),
+                                                provider = &model.provider_id
+                                            )
+                                            .into_owned(),
+                                            at_ms: now_ms(),
+                                        })
+                                    }
+                                    crate::concurrency::GateWait::Cooldown(_) => None,
+                                    crate::concurrency::GateWait::Concurrency {
+                                        in_flight,
+                                        limit,
+                                        probing,
+                                    } => {
+                                        let in_flight_u32 =
+                                            u32::try_from(in_flight).unwrap_or(u32::MAX);
+                                        let limit_u32 = u32::try_from(limit).unwrap_or(u32::MAX);
+                                        let message = if probing {
+                                            t!(
+                                                "core.err.provider_probing_wait",
+                                                provider = &model.provider_id
+                                            )
+                                            .into_owned()
+                                        } else {
+                                            t!(
+                                                "core.err.provider_concurrency_wait",
+                                                provider = &model.provider_id,
+                                                in_flight = in_flight_u32,
+                                                limit = limit_u32
+                                            )
+                                            .into_owned()
+                                        };
+                                        Some(moc_protocol::methods::LiveProviderWait {
+                                            provider: model.provider_id.clone(),
+                                            kind: if probing {
+                                                moc_protocol::methods::ProviderWaitKind::Probing
+                                            } else {
+                                                moc_protocol::methods::ProviderWaitKind::Concurrency
+                                            },
+                                            wait_ms: None,
+                                            in_flight: Some(in_flight_u32),
+                                            limit: Some(limit_u32),
+                                            message,
+                                            at_ms: now_ms(),
+                                        })
+                                    }
+                                };
+                                if let Some(wait) = live_wait {
+                                    notified_provider_wait = true;
+                                    op.emit(SessionUpdate::ProviderWaiting {
+                                        prompt_id: prompt_id.clone(),
+                                        wait: Some(wait),
+                                    });
+                                }
+                            },
+                        )
+                        .await;
+                    if notified_provider_wait {
+                        op.emit(SessionUpdate::ProviderWaiting {
+                            prompt_id: prompt_id.clone(),
+                            wait: None,
+                        });
+                    }
+                    let mut permit = match permit_res {
                         Ok(permit) => Some(permit),
                         Err(crate::CoreError::Cancelled) => {
                             final_reason = FinishReason::Cancelled;
@@ -622,17 +703,8 @@ pub(super) async fn run_prompt_locked(
                             observation.failed(error);
                         }
                         drop(observation.take());
-                        if error.is_rate_limit() {
-                            let fallback = std::time::Duration::from_secs_f64(
-                                model.llm.retry.initial_backoff_secs.max(0.05),
-                            );
-                            if let Some(p) = permit.as_mut() {
-                                p.report_rate_limit(error.retry_after(), fallback);
-                            }
-                        } else if error.is_quota_or_auth() {
-                            if let Some(p) = permit.as_mut() {
-                                p.report_quota_or_auth();
-                            }
+                        if let Some(p) = permit.as_mut() {
+                            p.report_llm_error(error, &model.llm.retry);
                         }
                         // 错误恢复或退避等待可能耗时较长或再次请求同一供应商，必须先归还名额。
                         permit.take();
@@ -1016,19 +1088,10 @@ pub(super) async fn run_prompt_locked(
                 if response.is_err() || interrupted || guard.violation().is_some() {
                     previews.resolve(op, &prompt_id, &[]);
                 }
-                if let Err(StreamRecovery::Retry(error, _)) = &response {
-                    if error.is_rate_limit() {
-                        let fallback = std::time::Duration::from_secs_f64(
-                            model.llm.retry.initial_backoff_secs.max(0.05),
-                        );
-                        if let Some(p) = request_permit.as_mut() {
-                            p.report_rate_limit(error.retry_after(), fallback);
-                        }
-                    } else if error.is_quota_or_auth()
-                        && let Some(p) = request_permit.as_mut()
-                    {
-                        p.report_quota_or_auth();
-                    }
+                if let Err(StreamRecovery::Retry(error, _)) = &response
+                    && let Some(p) = request_permit.as_mut()
+                {
+                    p.report_llm_error(error, &model.llm.retry);
                 }
                 drop(request_warning);
                 drop(request_permit);

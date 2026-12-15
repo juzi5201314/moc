@@ -233,8 +233,12 @@ impl App {
 /// 前缀是消息头，其后第一个占位符前的字面量是秒数终止标记。任一缺失返回 `None`，
 /// 调用方按静态便签处理。
 fn retry_note_parts(message: &str) -> Option<(String, String)> {
-    ["core.err.retry_notice", "core.err.request_retry_notice"]
-        .into_iter()
+    [
+        "core.err.retry_notice",
+        "core.err.request_retry_notice",
+        "core.err.provider_cooldown_wait",
+    ]
+    .into_iter()
         .find_map(|key| {
             let template = moc_protocol::commands::try_translate(key)?;
             let (before, after) = template.split_once("%{secs}")?;

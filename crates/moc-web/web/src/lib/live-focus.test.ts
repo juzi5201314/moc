@@ -158,5 +158,46 @@ describe("formatToolFocus & resolveLiveFocus", () => {
       text: "Working",
       fallback: true,
     });
+
+    // 自动重试与供应商门禁等待态不得退化为普通 Working。
+    expect(resolveLiveFocus([], { retryWait: { attempt: 2, maxAttempts: 10 } })).toMatchObject({
+      text: "Retrying (2/10)",
+      tone: "warn",
+    });
+    expect(
+      resolveLiveFocus([], {
+        providerWait: {
+          provider: "cpa-cx",
+          kind: "cooldown",
+          wait_ms: 12000,
+          message: "12.0s 后发送请求",
+          at_ms: 100,
+        },
+      }),
+    ).toMatchObject({ text: "Rate-limited", tone: "warn" });
+    expect(
+      resolveLiveFocus([], {
+        providerWait: {
+          provider: "cpa-cx",
+          kind: "concurrency",
+          in_flight: 1,
+          limit: 1,
+          message: "排队中",
+          at_ms: 100,
+        },
+      }),
+    ).toMatchObject({ text: "Queued (1/1)", tone: "warn" });
+    expect(
+      resolveLiveFocus([], {
+        providerWait: {
+          provider: "cpa-cx",
+          kind: "probing",
+          in_flight: 1,
+          limit: 1,
+          message: "探活中",
+          at_ms: 100,
+        },
+      }),
+    ).toMatchObject({ text: "Probing", tone: "warn" });
   });
 });

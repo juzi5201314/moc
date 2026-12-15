@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 
 /// 退避下限：抖动可能把时长压到接近 0，最低保留 1ms，避免紧凑重试风暴。
 const MIN_DELAY_SECS: f64 = 0.001;
+/// 上游 `Retry-After` 自动等待的最低容忍上限（覆盖常规 1 分钟 RPM/TPM 窗口）。
+const MIN_RETRY_AFTER_CEILING: Duration = Duration::from_secs(60);
+/// 上游 `Retry-After` 自动等待的绝对硬上限（10 分钟；防止周级配额重置或异常头把请求挂死）。
+const MAX_RETRY_AFTER_CEILING: Duration = Duration::from_secs(600);
 
 /// 重试策略。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,12 +38,28 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// 第 `attempt` 次（1 基）尝试失败后的等待时长；已无重试机会时返回 `None`。
+    /// 允许自动等待的上游 `Retry-After` 最大时长。
     ///
-    /// 退避为 `initial * 2^(attempt-1)` 并以 `max_backoff_secs` 封顶；上游给出
-    /// `retry_after` 时取两者较大值（上游指令优先）。
+    /// 以 `max_backoff_secs` 为基准，向下不低于 60 秒（覆盖常规分钟级 RPM/TPM 限流），
+    /// 向上封顶 600 秒，避免长周期配额重置或畸形响应头导致长时间卡死或时钟溢出。
+    pub fn max_retry_after(&self) -> Duration {
+        let configured = if self.max_backoff_secs.is_finite() && self.max_backoff_secs > 0.0 {
+            Duration::try_from_secs_f64(self.max_backoff_secs).unwrap_or(MAX_RETRY_AFTER_CEILING)
+        } else {
+            Duration::ZERO
+        };
+        configured.clamp(MIN_RETRY_AFTER_CEILING, MAX_RETRY_AFTER_CEILING)
+    }
+
+    /// 第 `attempt` 次（1 基）尝试失败后的等待时长；已无重试机会或上游要求等待超过上限时返回 `None`。
+    ///
+    /// 退避为 `initial * 2^(attempt-1)` 并以 `max_backoff_secs` 封顶；上游给出合理
+    /// `retry_after` 时取两者较大值（上游指令优先），超出 [`Self::max_retry_after`] 则快速失败。
     pub fn delay(&self, attempt: u32, retry_after: Option<Duration>) -> Option<Duration> {
         if attempt >= self.max_attempts {
+            return None;
+        }
+        if retry_after.is_some_and(|wait| wait > self.max_retry_after()) {
             return None;
         }
         let exponent = attempt.saturating_sub(1).min(30);
@@ -296,11 +316,27 @@ mod tests {
     }
 
     #[test]
-    fn huge_retry_after_preserves_duration() {
-        let retry_after = parse_retry_after(Some("18446744073709551615")).unwrap();
+    fn excessive_retry_after_fails_fast_without_panicking() {
+        let huge = parse_retry_after(Some("18446744073709551615")).unwrap();
+        assert_eq!(policy(0.5, 20.0, 3).delay(1, Some(huge)), None);
         assert_eq!(
-            policy(0.5, 20.0, 3).delay(1, Some(retry_after)),
-            Some(retry_after)
+            policy(0.5, 300.0, 10).delay(1, Some(Duration::from_secs(383_794))),
+            None,
+            "超过退避上限的周级 Retry-After 应立即停止重试"
+        );
+        // 常规分钟级 RPM 限流在最小 60s 兜底上限内仍受尊重，超过上限则快速失败。
+        assert_eq!(
+            policy(0.5, 10.0, 3).delay(1, Some(Duration::from_secs(45))),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(
+            policy(0.5, 10.0, 3).delay(1, Some(Duration::from_secs(61))),
+            None
+        );
+        // 即使配置超大 max_backoff_secs，Retry-After 仍受绝对硬上限约束。
+        assert_eq!(
+            policy(0.5, 9999.0, 3).delay(1, Some(Duration::from_secs(601))),
+            None
         );
     }
 

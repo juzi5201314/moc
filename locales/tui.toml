@@ -1355,6 +1355,9 @@ total_fmt = { zh = "total %{total}", en = "total %{total}" }
 needs_human_fmt = { zh = "● %{base} · needs input", en = "● %{base} · needs input" }
 read_only = { zh = "Read-only", en = "Read-only" }
 stopping = { zh = "Stopping", en = "Stopping" }
+retrying = { zh = "Retrying", en = "Retrying" }
+rate_limited = { zh = "Rate-limited", en = "Rate-limited" }
+queued = { zh = "Queued", en = "Queued" }
 working = { zh = "Working", en = "Working" }
 waiting = { zh = "Waiting", en = "Waiting" }
 running = { zh = "Running", en = "Running" }

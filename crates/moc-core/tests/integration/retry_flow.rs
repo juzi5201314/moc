@@ -741,3 +741,114 @@ async fn unsupported_image_is_rejected_before_persisting_user_message() {
     );
     h.close().await;
 }
+
+/// 线上事故回归：上游返回带超长 Retry-After（如 4.4 天）的 429 时，不得无限挂起当前请求，
+/// 更不得把同供应商的新会话或显式 `/retry` 锁死在进程级冷却门禁里。
+#[tokio::test]
+async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let upstream = MockServer::builder().start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_: &Request| match counter.fetch_add(1, Ordering::SeqCst) {
+            0 => ResponseTemplate::new(429)
+                .insert_header("retry-after", "383794")
+                .set_body_json(json!({
+                    "error": {
+                        "type": "usage_limit_reached",
+                        "message": "The usage limit has been reached"
+                    }
+                })),
+            1 => ResponseTemplate::new(200)
+                .set_body_raw(text_stream("新会话立即成功"), "text/event-stream"),
+            2 => ResponseTemplate::new(429)
+                .insert_header("retry-after", "383794")
+                .set_body_json(json!({
+                    "error": {
+                        "type": "rate_limit_exceeded",
+                        "message": "Rate limit exceeded"
+                    }
+                })),
+            _ => ResponseTemplate::new(200)
+                .set_body_raw(text_stream("手动重试立即恢复"), "text/event-stream"),
+        })
+        .mount(&upstream)
+        .await;
+
+    let extra = format!(
+        "[providers.rl]\napi='openai_chat'\nbase_url='{}/v1'\napi_key=''\n\
+         retry={{max_attempts=5,initial_backoff_secs=0.05,max_backoff_secs=300,jitter=false}}\n\
+         [providers.rl.models.model]\ncontext_window=100000\n[compaction]\nenabled=false\n",
+        upstream.uri()
+    );
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "rl/model:off",
+        "rl/model:off",
+        &extra,
+    )
+    .await;
+
+    // 1. 配额耗尽（usage_limit_reached + 4.4 天 Retry-After）：必须立即报错，且不影响新会话立刻发往上游。
+    let s1 = h.session(SessionEngine::Standard).await;
+    let err1 = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.client.call::<SessionPrompt>(PromptParams {
+            session_id: s1.clone(),
+            input: vec![InputPart::Text {
+                text: "第一次触发周配额".into(),
+            }],
+            mode: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        }),
+    )
+    .await
+    .expect("usage_limit_reached 必须快速失败，不得等待 4.4 天")
+    .expect_err("应返回错误");
+    assert!(err1.to_string().contains("usage limit"), "{err1}");
+
+    let s2 = h.session(SessionEngine::Standard).await;
+    let ok2 = tokio::time::timeout(Duration::from_secs(5), h.prompt(&s2, "新会话验证"))
+        .await
+        .expect("配额错误不得给供应商门禁上锁，新会话必须立即发出");
+    assert_eq!(ok2.message.text(), "新会话立即成功");
+
+    // 2. 普通 429 + 4.4 天 Retry-After：必须快速失败，且显式 /retry 立即清除冷却并成功送达上游。
+    let s3 = h.session(SessionEngine::Standard).await;
+    let _err3 = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.client.call::<SessionPrompt>(PromptParams {
+            session_id: s3.clone(),
+            input: vec![InputPart::Text {
+                text: "触发超长普通429".into(),
+            }],
+            mode: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        }),
+    )
+    .await
+    .expect("超出退避上限的 429 必须快速失败")
+    .expect_err("应返回错误");
+
+    let retried = tokio::time::timeout(
+        Duration::from_secs(5),
+        h.client.call::<SessionRetry>(SessionRetryParams {
+            session_id: s3.clone(),
+        }),
+    )
+    .await
+    .expect("显式 /retry 必须清除共享冷却并立刻发出请求")
+    .unwrap();
+    assert_eq!(retried.message.text(), "手动重试立即恢复");
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    h.close().await;
+}

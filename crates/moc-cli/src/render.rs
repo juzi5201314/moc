@@ -103,6 +103,12 @@ impl Renderer {
                 );
             }
             SessionUpdate::McpConnecting { .. } => {}
+            SessionUpdate::ProviderWaiting {
+                wait: Some(wait), ..
+            } => {
+                let _ = writeln!(out, "{}", t!("cli.render.retry", message = wait.message));
+            }
+            SessionUpdate::ProviderWaiting { wait: None, .. } => {}
             SessionUpdate::PromptStarted { .. } => state.calls.clear(),
             SessionUpdate::GenerationStarted { .. } => {}
             SessionUpdate::GenerationRetry { message, .. } => {

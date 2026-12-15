@@ -1315,7 +1315,7 @@ async fn request_model_title(
         request.options.cache = None;
         request.max_output_tokens = Some(max_output_tokens);
 
-        let permit = inner.provider_permit(model, cancel).await?;
+        let mut permit = inner.provider_permit(model, cancel).await?;
         tracing::info!(
             retry_attempt = retry_attempt + 1,
             overflow_shrinks,
@@ -1334,6 +1334,10 @@ async fn request_model_title(
             validate_model_title(&response)
         }
         .await;
+        match &result {
+            Ok(_) => permit.report_success(),
+            Err(error) => permit.report_llm_error(error, &model.llm.retry),
+        }
         // 退避期间释放供应商并发名额，让主会话正常请求。
         drop(permit);
         let error = match result {

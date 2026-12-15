@@ -1579,6 +1579,9 @@ blocked_response_refusal = { zh = "模型拒绝了本次请求（未输出内容
 blocked_response_filter = { zh = "上游内容安全策略拦截了本次响应（未输出内容）%{detail}", en = "Upstream content filter blocked this response (no output)%{detail}" }
 blocked_response_detail = { zh = "：%{detail}", en = ": %{detail}" }
 slow_request_warn = { zh = "已等待模型响应 %{secs}s，请求仍在进行", en = "Waiting %{secs}s for model response; request continues" }
+provider_cooldown_wait = { zh = "%{secs}s 后发送请求 · 供应商 %{provider} 限流冷却中", en = "Sending in %{secs}s · provider %{provider} rate-limit cooldown" }
+provider_concurrency_wait = { zh = "供应商 %{provider} 并发已达上限（%{in_flight}/%{limit}），正在排队等待发送请求", en = "Provider %{provider} concurrency limit reached (%{in_flight}/%{limit}); queued before sending" }
+provider_probing_wait = { zh = "供应商 %{provider} 限流恢复探活中，正在排队等待发送请求", en = "Provider %{provider} is probing recovery; queued before sending" }
 tool_loop_redirect = { zh = "检测到无进展的工具循环，已引导模型一次：%{detail}", en = "No-progress tool loop detected; redirected model once: %{detail}" }
 thinking_sig_stripped = { zh = "上游拒绝了历史思考签名，已移除旧思考块并重试", en = "Upstream rejected historical thinking signature; stripped old thinking blocks and retried" }
 # 权限请求：标题与预览头全英文，说明正文走双语 i18n

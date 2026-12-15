@@ -2005,3 +2005,63 @@ it("会话私有工件改动不进入 view.diffs 与 historyDiffs，真实工作
   expect(view.diffs).toHaveLength(0);
   expect(historyDiffs(view.blocks)).toHaveLength(0);
 });
+
+it("provider_waiting 实时更新/清理门禁状态，且快照恢复保留原始 at_ms 倒计时基准", () => {
+  const view = createView(INFO);
+  applyUpdate(view, { type: "prompt_started", prompt_id: "p1", model: "m1", at_ms: 1000 });
+  applyUpdate(view, {
+    type: "provider_waiting",
+    prompt_id: "p1",
+    wait: {
+      provider: "cpa-cx",
+      kind: "cooldown",
+      wait_ms: 12000,
+      message: "12.0s 后发送请求 · 供应商 cpa-cx 限流冷却中",
+      at_ms: 1500,
+    },
+  });
+  expect(view.live?.providerWait?.kind).toBe("cooldown");
+  expect(view.blocks.filter((b) => b.kind === "status")).toMatchObject([
+    {
+      tone: "warn",
+      providerWait: { kind: "cooldown", startedAt: 1500, deadline: 13500 },
+    },
+  ]);
+
+  applyUpdate(view, { type: "provider_waiting", prompt_id: "p1", wait: null });
+  expect(view.live?.providerWait).toBeUndefined();
+  expect(view.blocks.filter((b) => b.kind === "status")).toHaveLength(0);
+
+  // 快照水合时 retry_notice 与 provider_wait 均应以服务端 at_ms 计算截止时间，切标签不重置倒计时。
+  const hydrated = createView(INFO);
+  hydrateLiveOperation(hydrated, {
+    operation_id: "op1",
+    kind: "prompt",
+    phase: "running",
+    started_at_ms: 1000,
+    prompt_id: "p2",
+    model: "m1",
+    retry_notice: {
+      message: "30.0s 后重试（2/10）· HTTP 429",
+      retry_in_ms: 30000,
+      attempt: 2,
+      max_attempts: 10,
+      reason: "HTTP 429",
+      at_ms: 2000,
+    },
+    provider_wait: {
+      provider: "cpa-cx",
+      kind: "concurrency",
+      in_flight: 1,
+      limit: 1,
+      message: "并发已满",
+      at_ms: 2500,
+    },
+  });
+  expect(hydrated.live?.retryWait).toEqual({ attempt: 2, maxAttempts: 10 });
+  expect(hydrated.live?.providerWait?.kind).toBe("concurrency");
+  expect(hydrated.blocks.filter((b) => b.kind === "status")).toMatchObject([
+    { retryWait: { startedAt: 2000, deadline: 32000, attempt: 2, maxAttempts: 10 } },
+    { providerWait: { kind: "concurrency", startedAt: 2500, inFlight: 1, limit: 1 } },
+  ]);
+});

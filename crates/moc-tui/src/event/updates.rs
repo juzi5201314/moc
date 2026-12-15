@@ -460,9 +460,32 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             app.register_tool_batch(batch_id, calls.into_iter().map(|call| call.tool_call_id));
         }
         SessionUpdate::McpConnecting { servers, .. } => app.mcp_connecting = servers,
+        SessionUpdate::ProviderWaiting { wait, .. } => {
+            let had_cooldown = app
+                .provider_wait
+                .as_ref()
+                .is_some_and(|prev| prev.wait_ms.is_some());
+            app.provider_wait = wait.clone();
+            match wait {
+                Some(wait) => {
+                    if let Some(delay_ms) = wait.wait_ms {
+                        app.start_retry_wait(wait.message.clone(), delay_ms);
+                    } else {
+                        if had_cooldown {
+                            app.finish_retry_wait();
+                        }
+                        app.push_note(wait.message.clone(), NoteTone::Warn);
+                    }
+                    app.set_warning(wait.message);
+                }
+                None if had_cooldown => app.finish_retry_wait(),
+                None => {}
+            }
+        }
         SessionUpdate::FusionWait { .. } => {}
         SessionUpdate::GenerationStarted { .. } => {
             // 新一轮尝试开始：重试倒数便签定稿回 core 原文。
+            app.provider_wait = None;
             app.finish_retry_wait();
             app.start_generation();
         }
@@ -471,6 +494,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             retry_in_ms,
             ..
         } => {
+            app.provider_wait = None;
             app.discard_generation();
             app.start_retry_wait(message.clone(), retry_in_ms);
             app.set_warning(message);
