@@ -148,6 +148,9 @@ fn edit_key(
     mods: KeyModifiers,
     code: KeyCode,
 ) -> bool {
+    if code == KeyCode::Char('r') && panel.load_choices(app, connection, true) {
+        return false;
+    }
     let Some(mut edit) = panel.edit.take() else {
         return false;
     };

@@ -49,6 +49,8 @@ pub struct SelectEditor {
     pub scroll: ModelScroll,
     /// 当前值对应的候选。
     pub current: Option<usize>,
+    pub executable: Option<moc_protocol::ExecutableKind>,
+    pub pending: Option<tokio::task::Id>,
 }
 
 pub struct ListEditor {
@@ -255,11 +257,14 @@ impl Editor {
                 ]);
                 items
             }
-            Editor::Select(_) => vec![
-                ("↑↓", h("tui.hint.choose")),
-                ("enter", h("tui.hint.apply")),
-                ("esc", h("tui.hint.cancel")),
-            ],
+            Editor::Select(editor) => {
+                let mut items = vec![("↑↓", h("tui.hint.choose")), ("enter", h("tui.hint.apply"))];
+                if editor.executable.is_some() {
+                    items.push(("r", h("tui.hint.refresh")));
+                }
+                items.push(("esc", h("tui.hint.cancel")));
+                items
+            }
             Editor::List(editor) => match &editor.draft {
                 Some(_) if matches!(editor.spec.custom, Some(Entry::Key)) => {
                     vec![("", h("tui.hint.press_key")), ("esc", h("tui.hint.cancel"))]
@@ -357,6 +362,8 @@ impl SelectEditor {
             scroll: Default::default(),
             current,
             picks,
+            executable: None,
+            pending: None,
         }
     }
 

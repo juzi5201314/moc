@@ -24,6 +24,8 @@ use crate::protocol::EmbeddedConnection;
 use moc_i18n::t;
 use moc_protocol::ConfigAction;
 use moc_protocol::ConfigManage;
+use moc_protocol::ConfigReply;
+use moc_protocol::ExecutableKind;
 use moc_protocol::FieldKind;
 use serde_json::Value;
 use serde_json::json;
@@ -133,7 +135,17 @@ impl SettingsPanel {
                 }
                 return;
             }
-            Control::Select(picks) => Editor::Select(SelectEditor::new(picks, &value)),
+            Control::Select(picks) => {
+                let mut select = SelectEditor::new(picks, &value);
+                select.executable = if is_bash_shell(&field.path) {
+                    Some(ExecutableKind::Shell)
+                } else if is_browser_executable(&field.path) {
+                    Some(ExecutableKind::Browser)
+                } else {
+                    None
+                };
+                Editor::Select(select)
+            }
             Control::List(spec) => Editor::List(ListEditor::new(spec, &value)),
             Control::Record(spec) => Editor::Record(RecordEditor::new(spec, &value)),
             Control::Input(kind) => {
@@ -149,6 +161,101 @@ impl SettingsPanel {
             title: field.label,
             note: String::new(),
         });
+        self.load_choices(app, connection, false);
+    }
+
+    // 不占用面板的 busy/pending，用户可以直接输入自定义路径或关闭选择器。
+    pub(super) fn load_choices(
+        &mut self,
+        app: &App,
+        connection: &EmbeddedConnection,
+        refresh: bool,
+    ) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        let Editor::Select(select) = &mut edit.editor else {
+            return false;
+        };
+        let Some(kind) = select.executable else {
+            return false;
+        };
+        if select.pending.is_some() {
+            return true;
+        }
+        edit.note = t!("tui.settings.discovering").into_owned();
+        let client = connection.client.clone();
+        let events = app.events.clone();
+        let panel = self.id;
+        let task = tokio::spawn(async move {
+            let result = client
+                .call::<ConfigManage>(ConfigAction::ExecutableChoices { kind, refresh })
+                .await
+                .map_err(anyhow::Error::from);
+            let job = Job::ExecutableChoices(tokio::task::id());
+            let _ = events.send(AppEvent::SettingsResponse { panel, job, result });
+        });
+        select.pending = Some(task.id());
+        true
+    }
+
+    pub(super) fn choices_response(
+        &mut self,
+        task: tokio::task::Id,
+        result: anyhow::Result<ConfigReply>,
+    ) {
+        let Some(EditState {
+            target: EditTarget::Field(path),
+            editor: Editor::Select(select),
+            note,
+            ..
+        }) = &mut self.edit
+        else {
+            return;
+        };
+        if select.pending != Some(task) {
+            return;
+        }
+        select.pending = None;
+        note.clear();
+        let options = match result {
+            Ok(ConfigReply::ExecutableChoices(options)) => options,
+            Err(err) => {
+                *note = err.to_string();
+                return;
+            }
+            _ => return,
+        };
+        let Some(index) = self.fields.iter().position(|field| field.path == *path) else {
+            return;
+        };
+        let field = &mut self.fields[index];
+        field.kind = FieldKind::Choice(options);
+        self.controls[index] = controls::control(field);
+        let Control::Select(picks) = &self.controls[index] else {
+            return;
+        };
+        let value = get(&self.effective, path).unwrap_or(&Value::Null);
+        let current = controls::current_pick(picks, value);
+        // 已主动移过光标时按值保留高亮，不能让新插入的候选接管下一次回车。
+        let selected = if Some(select.selected) == select.current {
+            current
+        } else {
+            select
+                .picks
+                .get(select.selected)
+                .and_then(|pick| match &pick.action {
+                    PickAction::Set(value) => controls::current_pick(picks, value),
+                    PickAction::Custom => picks
+                        .iter()
+                        .position(|p| matches!(p.action, PickAction::Custom)),
+                    _ => None,
+                })
+        };
+        select.selected = selected.unwrap_or_default();
+        select.current = current;
+        select.picks.clone_from(picks);
+        select.scroll.reveal_selection = true;
     }
 
     /// Space：单选字段原地轮换到下一个候选，不打开弹窗；其余字段返回 `false`。
@@ -164,6 +271,10 @@ impl SettingsPanel {
             return false;
         }
         let field = &self.fields[index];
+        // 尚未发现候选时，空格打开选择器，避免直接跳进自定义输入。
+        if (is_bash_shell(&field.path) || is_browser_executable(&field.path)) && picks.len() == 2 {
+            return false;
+        }
         let value = self.value(&field.path).unwrap_or(&Value::Null);
         let next =
             controls::current_pick(picks, value).map_or(0, |current| (current + 1) % picks.len());

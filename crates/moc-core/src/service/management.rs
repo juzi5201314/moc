@@ -523,6 +523,12 @@ pub(super) async fn manage(
                 result = discovery::test_provider(&id, provider) => result.map(ConfigReply::ProviderTest),
             }
         }
+        ConfigAction::ExecutableChoices { kind, refresh } => {
+            super::executables::choices(kind, refresh)
+                .await
+                .map(ConfigReply::ExecutableChoices)
+                .map_err(CoreError::Config)
+        }
         ConfigAction::TestShell { shell } => {
             let cancel = ctx.cancel();
             tokio::select! {

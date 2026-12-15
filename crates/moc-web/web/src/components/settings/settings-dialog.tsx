@@ -28,8 +28,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { EASE_OUT_EXPO, EASE_STANDARD } from "@/components/common/motion";
-import { ImagePlaygroundSettingsSection } from "@/components/image-playground/playground-settings";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { type MsgKey, useI18n, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ConfigField, ConfigScope, SettingsDocument } from "@/protocol/types";
@@ -37,10 +36,7 @@ import { useConnection } from "@/store/connection";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { type SettingsSection, useUi } from "@/store/ui";
-import { BrowserSection } from "./browser-section";
 import { FieldList } from "./field";
-import { ProvidersSection } from "./providers";
-import { SandboxSection } from "./sandbox-section";
 import {
   GeneralSection,
   isRoleField,
@@ -51,7 +47,17 @@ import {
   SwarmSection,
 } from "./sections";
 import { SegmentedControl } from "./settings-controls";
+import { SettingsContent, SettingsLoading, settingsModule } from "./settings-loading";
 import { flushSettings, loadSettings, useSettings } from "./settings-store";
+
+const providers = settingsModule(() => import("./providers").then((m) => m.ProvidersSection));
+const browser = settingsModule(() => import("./browser-section").then((m) => m.BrowserSection));
+const sandbox = settingsModule(() => import("./sandbox-section").then((m) => m.SandboxSection));
+const imagePlayground = settingsModule(() =>
+  import("@/components/image-playground/playground-settings").then(
+    (m) => m.ImagePlaygroundSettingsSection,
+  ),
+);
 
 type SectionMeta = {
   id: SettingsSection;
@@ -442,12 +448,14 @@ function SearchResults({
   query,
   doc,
   cwd,
+  pending,
   onJumpSection,
   onJumpProvider,
 }: {
   query: string;
   doc?: SettingsDocument;
   cwd?: string;
+  pending: boolean;
   onJumpSection: (section: SettingsSection) => void;
   onJumpProvider: (providerId: string, modelId?: string) => void;
 }) {
@@ -519,6 +527,7 @@ function SearchResults({
   }, [doc, needle]);
 
   if (localHits.length === 0 && providerHits.length === 0 && groups.length === 0) {
+    if (pending) return <SettingsLoading />;
     return (
       <p className="py-16 text-center text-ui text-text-tertiary">{t("sd.no_match", { query })}</p>
     );
@@ -578,7 +587,9 @@ function SearchResults({
             {section.id === "swarm" ? (
               <SwarmSection doc={doc} fields={fields} />
             ) : section.id === "sandbox" ? (
-              <SandboxSection doc={doc} fields={fields} cwd={cwd} onlyMatched />
+              <SettingsContent source={sandbox}>
+                {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} onlyMatched />}
+              </SettingsContent>
             ) : (
               <FieldList fields={fields} doc={doc} includeAdvanced />
             )}
@@ -593,20 +604,22 @@ export function SettingsDialog() {
   const locale = useI18n((state) => state.locale);
   const reducedMotion = useReducedMotion();
   const settings = useUi((state) => state.settings);
-  const [section, setSection] = useState<SettingsSection>("general");
+  const [section, setSection] = useState<SettingsSection>(settings.section ?? "general");
   const [query, setQuery] = useState("");
-  const returnFocus = useRef<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scope = useSettings((state) => state.scope);
-  const doc = useSettings((state) => state.docs[state.scope]);
-  const error = useSettings((state) => state.errors[state.scope]);
-  const loading = useSettings((state) => state.loading);
   // 项目范围跟随当前会话的工作目录。
   const activeCwd = useTranscript(
     (state) => state.bySession[useTabs.getState().active ?? ""]?.info.cwd,
   );
   const coreCwd = useConnection((state) => state.config?.cwd);
   const cwd = activeCwd || coreCwd || "";
+  const doc = useSettings((state) => (!cwd || state.cwd === cwd ? state.docs[scope] : undefined));
+  const error = useSettings((state) =>
+    !cwd || state.cwd === cwd ? state.errors[scope] : undefined,
+  );
+  const loading = useSettings((state) => state.loading[scope]);
+  const pending = !doc && !error && Boolean(cwd || loading);
 
   useEffect(() => {
     if (!settings.open) {
@@ -639,6 +652,7 @@ export function SettingsDialog() {
           query={query}
           doc={doc}
           cwd={cwd}
+          pending={pending}
           onJumpSection={(target) => {
             setSection(target);
             setQuery("");
@@ -651,28 +665,44 @@ export function SettingsDialog() {
         />
       );
     }
-    if (section === "general") return <GeneralSection />;
+    if (section === "general") return <GeneralSection activeCwd={cwd} />;
     if (section === "shortcuts") return <ShortcutsSection />;
-    if (section === "image_playground") return <ImagePlaygroundSettingsSection />;
-    if (error)
+    if (section === "image_playground")
+      return (
+        <SettingsContent source={imagePlayground}>
+          {(ImageSettings) => <ImageSettings />}
+        </SettingsContent>
+      );
+    if (!doc && error)
       return (
         <p className="rounded-lg bg-destructive/5 px-3 py-2 text-ui text-destructive">
           {t("sd.load_failed", { error })}
         </p>
       );
-    if (!doc) {
+    if (pending) return <SettingsLoading />;
+    if (!doc)
       return (
-        <div className="flex justify-center py-16 text-text-tertiary">
-          {loading ? <Loader2Icon className="size-5 animate-spin" /> : t("sd.not_connected")}
-        </div>
+        <p className="py-16 text-center text-ui text-text-tertiary">{t("sd.not_connected")}</p>
       );
-    }
-    if (section === "providers") return <ProvidersSection doc={doc} />;
+    if (section === "providers")
+      return (
+        <SettingsContent source={providers}>
+          {(Providers) => <Providers doc={doc} />}
+        </SettingsContent>
+      );
     if (section === "roles") return <RolesSection doc={doc} />;
     if (section === "swarm") return <SwarmSection doc={doc} />;
-    if (section === "browser") return <BrowserSection doc={doc} />;
+    if (section === "browser")
+      return (
+        <SettingsContent source={browser}>{(Browser) => <Browser doc={doc} />}</SettingsContent>
+      );
     const fields = meta.fields ? doc.fields.filter(meta.fields) : [];
-    if (section === "sandbox") return <SandboxSection doc={doc} fields={fields} cwd={cwd} />;
+    if (section === "sandbox")
+      return (
+        <SettingsContent source={sandbox}>
+          {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} />}
+        </SettingsContent>
+      );
     return (
       <div className="space-y-6">
         {section === "plugins" && <PluginsOverview />}
@@ -687,144 +717,122 @@ export function SettingsDialog() {
   })();
 
   return (
-    <Dialog
-      open={settings.open}
-      onOpenChange={(open) => useUi.getState().set({ settings: { open } })}
-    >
-      <DialogContent
-        className="flex h-[min(760px,88vh)] w-[min(1040px,94vw)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none md:flex-row"
-        onOpenAutoFocus={() => {
-          returnFocus.current =
-            document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        }}
-        onCloseAutoFocus={(event) => {
-          const target = returnFocus.current;
-          returnFocus.current = null;
-          if (!target?.isConnected) return;
-          event.preventDefault();
-          target.focus();
-        }}
-        onPointerDownOutside={(event) => {
-          if (event.target instanceof Element && event.target.closest("[data-sonner-toaster]")) {
-            event.preventDefault();
-          }
-        }}
-        onInteractOutside={(event) => {
-          if (event.target instanceof Element && event.target.closest("[data-sonner-toaster]")) {
-            event.preventDefault();
-          }
-        }}
-      >
-        <nav className="flex min-h-0 w-full shrink-0 flex-col border-b border-border-subtle bg-panel md:w-[220px] md:border-r md:border-b-0">
-          <div className="p-3 pr-14 pb-2 md:pr-3">
-            <label className="flex h-8 items-center gap-2 rounded-lg bg-accent/65 px-2.5 transition-colors hover:bg-accent focus-within:bg-accent">
-              <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
-              <input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={t("sd.search_ph")}
-                className="min-w-0 flex-1 bg-transparent text-ui outline-none placeholder:text-text-tertiary"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  aria-label="Clear"
-                  className="text-text-tertiary transition-colors hover:text-foreground"
-                >
-                  <XIcon className="size-3.5" />
-                </button>
-              )}
-            </label>
-          </div>
-          <div className="flex min-h-0 gap-2 overflow-x-auto px-2 pb-3 md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
-            {NAV.map((group) => (
-              <div key={group.group} className="flex shrink-0 md:block">
-                <div className="hidden px-2.5 pb-1 text-2xs font-medium text-text-tertiary md:block">
-                  {t(group.group)}
-                </div>
-                {group.items.map((item) => {
-                  const active = item.id === section && !query;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-current={active ? "page" : undefined}
-                      onClick={() => {
-                        setSection(item.id);
-                        setQuery("");
-                      }}
+    <>
+      <nav className="flex min-h-0 w-full shrink-0 flex-col border-b border-border-subtle bg-panel md:w-[220px] md:border-r md:border-b-0">
+        <div className="p-3 pr-14 pb-2 md:pr-3">
+          <label className="flex h-8 items-center gap-2 rounded-lg bg-accent/65 px-2.5 transition-colors hover:bg-accent focus-within:bg-accent">
+            <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t("sd.search_ph")}
+              className="min-w-0 flex-1 bg-transparent text-ui outline-none placeholder:text-text-tertiary"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="Clear"
+                className="text-text-tertiary transition-colors hover:text-foreground"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            )}
+          </label>
+        </div>
+        <div className="flex min-h-0 gap-2 overflow-x-auto px-2 pb-3 md:block md:flex-1 md:space-y-4 md:overflow-y-auto">
+          {NAV.map((group) => (
+            <div key={group.group} className="flex shrink-0 md:block">
+              <div className="hidden px-2.5 pb-1 text-2xs font-medium text-text-tertiary md:block">
+                {t(group.group)}
+              </div>
+              {group.items.map((item) => {
+                const active = item.id === section && !query;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => {
+                      setSection(item.id);
+                      setQuery("");
+                    }}
+                    className={cn(
+                      "relative flex h-8 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-ui whitespace-nowrap transition-colors md:w-full [&_svg]:size-4",
+                      active
+                        ? "font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                    )}
+                  >
+                    {active &&
+                      (reducedMotion ? (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
+                        />
+                      ) : (
+                        <motion.span
+                          layoutId="settings-nav-active"
+                          aria-hidden="true"
+                          transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                          className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
+                        />
+                      ))}
+                    <span
                       className={cn(
-                        "relative flex h-8 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-ui whitespace-nowrap transition-colors md:w-full [&_svg]:size-4",
-                        active
-                          ? "font-medium text-foreground"
-                          : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                        "relative z-10 transition-colors",
+                        active ? "text-foreground" : "text-text-tertiary",
                       )}
                     >
-                      {active &&
-                        (reducedMotion ? (
-                          <span
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
-                          />
-                        ) : (
-                          <motion.span
-                            layoutId="settings-nav-active"
-                            aria-hidden="true"
-                            transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
-                            className="pointer-events-none absolute inset-0 rounded-lg bg-accent"
-                          />
-                        ))}
-                      <span
-                        className={cn(
-                          "relative z-10 transition-colors",
-                          active ? "text-foreground" : "text-text-tertiary",
-                        )}
-                      >
-                        {item.icon}
-                      </span>
-                      <span className="relative z-10">{t(item.label)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        </nav>
+                      {item.icon}
+                    </span>
+                    <span className="relative z-10">{t(item.label)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </nav>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex shrink-0 flex-col items-start justify-between gap-2.5 border-b border-border-subtle px-4 pt-4 pb-3 lg:flex-row lg:items-center lg:gap-4 md:px-7 md:pt-5 md:pr-14 md:pb-4">
-            <div className="min-w-0 flex-1">
-              <DialogTitle>{query ? t("sd.search_title") : t(meta.label)}</DialogTitle>
-              {query || meta.description ? (
-                <DialogDescription className="mt-0.5 text-xs leading-5">
-                  {query
-                    ? t("sd.search_scope", {
-                        scope: t(scope === "global" ? "sd.scope_global" : "sd.scope_project_short"),
-                      })
-                    : meta.description
-                      ? t(meta.description)
-                      : null}
-                </DialogDescription>
-              ) : (
-                <DialogDescription className="sr-only">{t(meta.label)}</DialogDescription>
-              )}
-            </div>
-            <div className="flex min-w-0 max-w-full items-center gap-2.5 lg:shrink-0">
-              <SaveStatus />
-              {!local && <ScopeSwitch doc={doc} />}
-            </div>
-          </header>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="flex shrink-0 flex-col items-start justify-between gap-2.5 border-b border-border-subtle px-4 pt-4 pb-3 lg:flex-row lg:items-center lg:gap-4 md:px-7 md:pt-5 md:pr-14 md:pb-4">
+          <div className="min-w-0 flex-1">
+            <DialogTitle>{query ? t("sd.search_title") : t(meta.label)}</DialogTitle>
+            {query || meta.description ? (
+              <DialogDescription className="mt-0.5 text-xs leading-5">
+                {query
+                  ? t("sd.search_scope", {
+                      scope: t(scope === "global" ? "sd.scope_global" : "sd.scope_project_short"),
+                    })
+                  : meta.description
+                    ? t(meta.description)
+                    : null}
+              </DialogDescription>
+            ) : (
+              <DialogDescription className="sr-only">{t(meta.label)}</DialogDescription>
+            )}
+          </div>
+          <div className="flex min-w-0 max-w-full items-center gap-2.5 lg:shrink-0">
+            <SaveStatus />
+            {!local && <ScopeSwitch doc={doc} />}
+          </div>
+        </header>
+        <div
+          ref={scrollRef}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] md:px-7 md:py-5"
+        >
+          {error && (doc || query) && !local && (
+            <p className="mb-3 text-xs text-destructive">{t("sd.load_failed", { error })}</p>
+          )}
           <div
-            ref={scrollRef}
-            className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] md:px-7 md:py-5"
+            key={query ? "__search__" : pending && !local ? "loading" : section}
+            className="moc-fade-in"
           >
-            <div key={query ? "__search__" : section} className="moc-fade-in">
-              {body}
-            </div>
+            {body}
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </>
   );
 }

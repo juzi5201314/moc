@@ -1901,6 +1901,8 @@ export const en: Record<MsgKey, string> = {
   "ss.server": "Server",
   "ss.shell_apply": "Verify & Apply",
   "ss.shell_checking": "Checking availability…",
+  "ss.shell_scanning": "Looking for available shells…",
+  "ss.shell_rescan": "Rescan shells",
   "ss.shell_custom": "Custom shell path",
   "ss.shell_custom_err": "Shell path must not contain control characters or newlines.",
   "ss.shell_custom_ph": "Enter shell path, e.g. /bin/zsh",

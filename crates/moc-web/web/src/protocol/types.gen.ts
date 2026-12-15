@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 46d4101b82be5b4f
+// schema sha256: e43fe7e53c063723
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -441,6 +441,11 @@ export type ConfigAction =
       provider: unknown;
     }
   | {
+      action: "executable_choices";
+      kind: ExecutableKind;
+      refresh: boolean;
+    }
+  | {
       action: "test_shell";
       shell: string;
     }
@@ -463,6 +468,13 @@ export type ConfigAction =
  * via the `definition` "ConfigScope".
  */
 export type ConfigScope = "global" | "project";
+/**
+ * 只在编辑可执行文件时查询宿主机，配置文档不包含探测结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ExecutableKind".
+ */
+export type ExecutableKind = "shell" | "browser";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "FieldKind".
@@ -531,6 +543,10 @@ export type ConfigReply =
   | {
       data: ProviderTestResult;
       kind: "provider_test";
+    }
+  | {
+      data: ChoiceOption[];
+      kind: "executable_choices";
     }
   | {
       data: ShellTestResult;
@@ -2381,12 +2397,14 @@ export interface BrowserTabInfo {
   url: string;
 }
 /**
- * `browser/probe` 参数（空对象）。
+ * 浏览器设置页复用探测结果，手动刷新时重新扫描。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "BrowserProbeParams".
  */
-export interface BrowserProbeParams {}
+export interface BrowserProbeParams {
+  refresh?: boolean;
+}
 /**
  * `browser/probe` 响应。
  *

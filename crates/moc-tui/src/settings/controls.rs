@@ -24,12 +24,14 @@ pub enum Control {
 }
 
 /// 单选候选。
+#[derive(Clone)]
 pub struct Pick {
     pub label: String,
     pub action: PickAction,
 }
 
 /// 选中候选后写回什么。
+#[derive(Clone)]
 pub enum PickAction {
     Set(Value),
     /// 删除该项：回到继承值 / 自动判断。

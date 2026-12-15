@@ -9,9 +9,9 @@ import {
   RefreshCwIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { FoldPanel } from "@/components/common/motion";
+import { AnimatedHeight, FoldPanel, useDelayedFlag } from "@/components/common/motion";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,14 +32,15 @@ import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
 import type {
   BrowserCandidateInfo,
-  BrowserProbeResult,
   BrowserResetProfileResult,
   BrowserTestResult,
   SettingsDocument,
 } from "@/protocol/types";
+import { useBrowserProbe } from "./discovery";
 import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { Card, ModelSelectorRow } from "./sections";
 import { SegmentedControl } from "./settings-controls";
+import { SettingsLoading } from "./settings-loading";
 import { useSettings, writeField, writeSettings } from "./settings-store";
 
 function errorText(error: unknown): string {
@@ -56,9 +57,8 @@ function testSummary(res: BrowserTestResult, fallback: string): string {
 export function BrowserSection({ doc }: { doc: SettingsDocument }) {
   const t = useT();
   const scope = useSettings((state) => state.scope);
-  const [probe, setProbe] = useState<BrowserProbeResult | null>(null);
-  const [probing, setProbing] = useState(false);
-  const [probeError, setProbeError] = useState<string | null>(null);
+  const { data: probe, loading: probing, error: probeError, load: runProbe } = useBrowserProbe();
+  const showRefresh = useDelayedFlag(probing && Boolean(probe));
 
   // 自定义可执行路径与外部 CDP URL 草稿态
   const enabledVal = fieldValues(doc, ["tools", "browser", "enabled"]);
@@ -101,6 +101,8 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
   const [testingExec, setTestingExec] = useState(false);
   const [execFeedback, setExecFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingCdp, setTestingCdp] = useState(false);
+  const showExecTest = useDelayedFlag(testingExec);
+  const showCdpTest = useDelayedFlag(testingCdp);
   const [cdpFeedback, setCdpFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Profile 重置确认对话（分常规确认与运行中强制关闭二次确认）
@@ -121,19 +123,6 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
     setHeightDraft(String(viewportHeight));
     setIdleDraft(String(idleTimeout));
   }, [viewportWidth, viewportHeight, idleTimeout]);
-
-  const runProbe = useCallback(async () => {
-    setProbing(true);
-    setProbeError(null);
-    try {
-      const result = await rpc.call<BrowserProbeResult>("browser/probe", {});
-      setProbe(result);
-    } catch (error) {
-      setProbeError(t("brs.probe_failed", { error: errorText(error) }));
-    } finally {
-      setProbing(false);
-    }
-  }, [t]);
 
   useEffect(() => {
     void runProbe();
@@ -267,56 +256,68 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
               </Badge>
             )}
           </div>
-          <Button size="xs" variant="secondary" disabled={probing} onClick={() => void runProbe()}>
-            {probing ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+          <Button
+            size="xs"
+            variant="secondary"
+            disabled={probing}
+            onClick={() => void runProbe(true)}
+          >
+            <RefreshCwIcon className={showRefresh ? "animate-spin" : undefined} />
             {t("brs.rescan")}
           </Button>
         </div>
 
         <Card>
-          <div className="py-3.5">
-            {probing && !probe ? (
-              <div className="flex items-center gap-2 text-ui text-muted-foreground">
-                <Loader2Icon className="size-3.5 animate-spin" />
-                <span>{t("brs.scanning")}</span>
-              </div>
-            ) : probeError ? (
-              <p className="text-ui text-destructive">{probeError}</p>
-            ) : resolved ? (
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <CheckCircle2Icon className="size-4 shrink-0 text-success" />
-                  <span className="text-sm font-medium text-foreground">
-                    {resolved.name}
-                    {resolved.version ? ` ${resolved.version}` : ""}
-                  </span>
-                  <span className="rounded-md bg-success/10 px-1.5 py-0.5 text-2xs font-medium text-success">
-                    {t("brs.detected_ok")}
-                  </span>
-                  <Badge variant="secondary">
-                    {resolved.origin === "windows_host"
-                      ? t("brs.origin_windows")
-                      : t("brs.origin_local")}
-                  </Badge>
-                </div>
-                <p className="truncate font-mono text-xs text-text-tertiary" title={resolved.path}>
-                  {resolved.path}
+          <AnimatedHeight>
+            <div className="flex min-h-[4.5rem] flex-col justify-center py-3.5" aria-busy={probing}>
+              {probeError && (
+                <p className="text-ui text-destructive">
+                  {t("brs.probe_failed", { error: probeError })}
                 </p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <AlertTriangleIcon className="size-4 shrink-0 text-warn" />
-                  <span className="text-sm font-medium text-warn">{t("brs.detected_none")}</span>
-                </div>
-                {probe?.guidance && (
-                  <p className="rounded-lg bg-warn/10 px-3 py-2 text-xs leading-5 whitespace-pre-wrap text-muted-foreground">
-                    {probe.guidance}
+              )}
+              {!probe ? (
+                !probeError && (
+                  <SettingsLoading label={t("brs.scanning")} className="justify-start py-0" />
+                )
+              ) : resolved ? (
+                <div className="moc-fade-in space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CheckCircle2Icon className="size-4 shrink-0 text-success" />
+                    <span className="text-sm font-medium text-foreground">
+                      {resolved.name}
+                      {resolved.version ? ` ${resolved.version}` : ""}
+                    </span>
+                    <span className="rounded-md bg-success/10 px-1.5 py-0.5 text-2xs font-medium text-success">
+                      {t("brs.detected_ok")}
+                    </span>
+                    <Badge variant="secondary">
+                      {resolved.origin === "windows_host"
+                        ? t("brs.origin_windows")
+                        : t("brs.origin_local")}
+                    </Badge>
+                  </div>
+                  <p
+                    className="truncate font-mono text-xs text-text-tertiary"
+                    title={resolved.path}
+                  >
+                    {resolved.path}
                   </p>
-                )}
-              </div>
-            )}
-          </div>
+                </div>
+              ) : (
+                <div className="moc-fade-in space-y-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangleIcon className="size-4 shrink-0 text-warn" />
+                    <span className="text-sm font-medium text-warn">{t("brs.detected_none")}</span>
+                  </div>
+                  {probe?.guidance && (
+                    <p className="rounded-lg bg-warn/10 px-3 py-2 text-xs leading-5 whitespace-pre-wrap text-muted-foreground">
+                      {probe.guidance}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </AnimatedHeight>
         </Card>
       </section>
 
@@ -356,77 +357,79 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
           >
             <div className="space-y-2.5">
               {/* Auto + 已探测候选列表 */}
-              <div className="divide-y divide-border-subtle rounded-lg bg-background ring-1 ring-inset ring-border-subtle">
-                <button
-                  type="button"
-                  onClick={() => void handleSelectExecutable("auto")}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors hover:bg-surface-hover",
-                    executable === "auto" && "bg-accent",
-                  )}
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium text-foreground">{t("brs.auto_option")}</div>
-                    {resolved && (
-                      <div className="truncate font-mono text-2xs text-text-tertiary">
-                        {resolved.name}
-                        {resolved.version ? ` ${resolved.version}` : ""} · {resolved.path}
-                      </div>
+              <AnimatedHeight className="rounded-lg bg-background ring-1 ring-inset ring-border-subtle">
+                <div className="divide-y divide-border-subtle">
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectExecutable("auto")}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors hover:bg-surface-hover",
+                      executable === "auto" && "bg-accent",
                     )}
-                  </div>
-                  {executable === "auto" && (
-                    <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                </button>
-
-                {candidates.map((cand) => {
-                  const selected = executable === cand.path;
-                  return (
-                    <button
-                      key={`${cand.origin}:${cand.path}`}
-                      type="button"
-                      disabled={!cand.usable}
-                      onClick={() => void handleSelectExecutable(cand.path)}
-                      className={cn(
-                        "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors",
-                        cand.usable ? "hover:bg-surface-hover" : "cursor-not-allowed opacity-60",
-                        selected && "bg-accent",
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-foreground">{t("brs.auto_option")}</div>
+                      {resolved && (
+                        <div className="truncate font-mono text-2xs text-text-tertiary">
+                          {resolved.name}
+                          {resolved.version ? ` ${resolved.version}` : ""} · {resolved.path}
+                        </div>
                       )}
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-foreground">
-                            {cand.name}
-                            {cand.version ? ` ${cand.version}` : ""}
-                          </span>
-                          <Badge variant="secondary">
-                            {cand.origin === "windows_host"
-                              ? t("brs.origin_windows")
-                              : t("brs.origin_local")}
-                          </Badge>
-                          {!cand.usable && (
-                            <span className="rounded-md bg-warn/10 px-1.5 py-0.5 text-2xs text-warn">
-                              {t("brs.unusable_badge")}
+                    </div>
+                    {executable === "auto" && (
+                      <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                  </button>
+
+                  {candidates.map((cand) => {
+                    const selected = executable === cand.path;
+                    return (
+                      <button
+                        key={`${cand.origin}:${cand.path}`}
+                        type="button"
+                        disabled={!cand.usable}
+                        onClick={() => void handleSelectExecutable(cand.path)}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors",
+                          cand.usable ? "hover:bg-surface-hover" : "cursor-not-allowed opacity-60",
+                          selected && "bg-accent",
+                        )}
+                      >
+                        <div className="moc-fade-in min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-foreground">
+                              {cand.name}
+                              {cand.version ? ` ${cand.version}` : ""}
                             </span>
+                            <Badge variant="secondary">
+                              {cand.origin === "windows_host"
+                                ? t("brs.origin_windows")
+                                : t("brs.origin_local")}
+                            </Badge>
+                            {!cand.usable && (
+                              <span className="rounded-md bg-warn/10 px-1.5 py-0.5 text-2xs text-warn">
+                                {t("brs.unusable_badge")}
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className="truncate font-mono text-2xs text-text-tertiary"
+                            title={cand.path}
+                          >
+                            {cand.path}
+                          </div>
+                          {cand.note && (
+                            <div className="text-2xs text-muted-foreground">{cand.note}</div>
                           )}
                         </div>
-                        <div
-                          className="truncate font-mono text-2xs text-text-tertiary"
-                          title={cand.path}
-                        >
-                          {cand.path}
-                        </div>
-                        {cand.note && (
-                          <div className="text-2xs text-muted-foreground">{cand.note}</div>
+                        {selected && (
+                          <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         )}
-                      </div>
-                      {selected && (
-                        <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </AnimatedHeight>
 
               {/* 自定义路径 + Test / Apply */}
               <div className="flex flex-wrap items-center gap-2">
@@ -447,7 +450,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                   disabled={testingExec || !customPath.trim()}
                   onClick={() => void handleTestExecutable(customPath, false)}
                 >
-                  {testingExec && <Loader2Icon className="animate-spin" />}
+                  {showExecTest && <Loader2Icon className="animate-spin" />}
                   {t("brs.test")}
                 </Button>
                 <Button
@@ -504,7 +507,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                   disabled={testingCdp || !cdpDraft.trim()}
                   onClick={() => void handleTestCdp()}
                 >
-                  {testingCdp && <Loader2Icon className="animate-spin" />}
+                  {showCdpTest && <Loader2Icon className="animate-spin" />}
                   {t("brs.test")}
                 </Button>
               </div>

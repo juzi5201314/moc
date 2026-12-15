@@ -1052,7 +1052,13 @@
     },
     "BrowserProbeParams": {
       "additionalProperties": false,
-      "description": "`browser/probe` 参数（空对象）。",
+      "description": "浏览器设置页复用探测结果，手动刷新时重新扫描。",
+      "properties": {
+        "refresh": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "BrowserProbeResult": {
@@ -2166,6 +2172,28 @@
         },
         {
           "additionalProperties": false,
+          "description": "获取可执行文件下拉选项；主动刷新时重新扫描。",
+          "properties": {
+            "action": {
+              "const": "executable_choices",
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/ExecutableKind"
+            },
+            "refresh": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action",
+            "kind",
+            "refresh"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "检测指定的 bash shell 路径在当前宿主环境是否可用。",
           "properties": {
             "action": {
@@ -2446,6 +2474,25 @@
             },
             "kind": {
               "const": "provider_test",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/$defs/ChoiceOption"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "executable_choices",
               "type": "string"
             }
           },
@@ -2972,6 +3019,14 @@
       "additionalProperties": false,
       "description": "`ping` 的参数：空对象。",
       "type": "object"
+    },
+    "ExecutableKind": {
+      "description": "只在编辑可执行文件时查询宿主机，配置文档不包含探测结果。",
+      "enum": [
+        "shell",
+        "browser"
+      ],
+      "type": "string"
     },
     "FieldKind": {
       "oneOf": [

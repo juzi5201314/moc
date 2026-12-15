@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
@@ -8,6 +8,7 @@ import { usePrefs } from "@/store/prefs";
 import { useUi } from "@/store/ui";
 import { KeyValueEditor, PricingEditor, ThinkingLevelsEditor } from "./provider-widgets";
 import { SettingsDialog } from "./settings-dialog";
+import { SettingsFrame } from "./settings-loading";
 import * as settingsStore from "./settings-store";
 import { flushSettings, useSettings, writeField } from "./settings-store";
 
@@ -30,7 +31,7 @@ const doc: SettingsDocument = {
 beforeEach(() => {
   useI18n.setState({ locale: "zh" });
   useUi.setState({ settings: { open: true, section: "general" } });
-  useSettings.setState({ docs: {}, errors: {}, loading: false });
+  useSettings.setState({ docs: {}, errors: {}, loading: {} });
 });
 
 afterEach(() => {
@@ -44,7 +45,9 @@ afterEach(() => {
 function openDialog() {
   const result = render(
     <TooltipProvider>
-      <SettingsDialog />
+      <SettingsFrame>
+        <SettingsDialog />
+      </SettingsFrame>
     </TooltipProvider>,
   );
   return within(result.getByRole("dialog"));
@@ -107,14 +110,14 @@ it("分类在窄屏横向滚动，内容与控件占满一行，桌面保留侧�
   ).toBe("page");
 });
 
-it("空分区和读取错误仍可导航，供应商表单使用可收缩的单列布局", () => {
+it("空分区和读取错误仍可导航，供应商表单使用可收缩的单列布局", async () => {
   useSettings.setState({ docs: { global: doc } });
   const view = openDialog();
   const nav = within(view.getByRole("navigation"));
   fireEvent.click(nav.getByRole("button", { name: "Tools" }));
   expect(view.getByText("当前分区暂无可编辑的配置项。")).toBeTruthy();
   fireEvent.click(nav.getByRole("button", { name: "Providers" }));
-  const input = view.getByPlaceholderText("https://api.example.com/v1");
+  const input = await view.findByPlaceholderText("https://api.example.com/v1");
   expect(input.parentElement?.className).toContain("min-w-0");
   expect(input.parentElement?.parentElement?.className).toContain("grid-cols-1");
   expect(view.getByTitle(doc.path).className).toContain("min-w-0");
@@ -166,14 +169,14 @@ it("加载失败或未连接时保留完整分类导航", () => {
   expect(view.getByRole("button", { name: "Dark" })).toBeTruthy();
 });
 
-it("新建供应商支持预设自动填充、URL 协议校验与 API Key 显隐/env 徽标", () => {
+it("新建供应商支持预设自动填充、URL 协议校验与 API Key 显隐/env 徽标", async () => {
   useSettings.setState({ docs: { global: doc } });
   const view = openDialog();
   const nav = within(view.getByRole("navigation"));
   fireEvent.click(nav.getByRole("button", { name: "Providers" }));
 
   // 点击 OpenAI 预设自动填入 ID / URL / env:OPENAI_API_KEY，且 env: 引用默认明文并带 ENV 徽标
-  fireEvent.click(view.getByRole("button", { name: "OpenAI" }));
+  fireEvent.click(await view.findByRole("button", { name: "OpenAI" }));
   const urlInput = view.getByPlaceholderText("https://api.example.com/v1") as HTMLInputElement;
   expect(urlInput.value).toBe("https://api.openai.com/v1");
   const keyInput = view.getByDisplayValue("env:OPENAI_API_KEY") as HTMLInputElement;
@@ -191,7 +194,7 @@ it("新建供应商支持预设自动填充、URL 协议校验与 API Key 显隐
   expect(view.getByText("Base URL 必须以 http:// 或 https:// 开头。")).toBeTruthy();
 });
 
-it("搜索可直达供应商与模型，详情支持模型钻取、通配默认规则与按需添加参数", () => {
+it("搜索可直达供应商与模型，详情支持模型钻取、通配默认规则与按需添加参数", async () => {
   const providerDoc: SettingsDocument = {
     ...doc,
     document: {
@@ -298,7 +301,7 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   // 全局搜索命中供应商与模型并直接跳转至模型编辑器
   fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "gpt-5" } });
   fireEvent.click(view.getByRole("button", { name: /acme \/ gpt-5/ }));
-  expect(view.getByRole("heading", { name: "gpt-5" })).toBeTruthy();
+  expect(await view.findByRole("heading", { name: "gpt-5" })).toBeTruthy();
   // 定价结构化 4 格输入存在，不再是 JSON 文本框
   expect(view.getByLabelText("pricing input")).toBeTruthy();
   // 思考等级芯片可见（已选展示为芯片，未选内置等级可点击添加）
@@ -434,7 +437,7 @@ it("通配默认规则支持在列表与详情中重命名并保留原配置，�
     const view = openDialog();
     const nav = within(view.getByRole("navigation"));
     fireEvent.click(nav.getByRole("button", { name: "Providers" }));
-    fireEvent.click(view.getByRole("button", { name: /Defaults/ }));
+    fireEvent.click(await view.findByRole("button", { name: /Defaults/ }));
 
     // 列表行内点击重命名：未改动直接保存不发请求
     const renameButtons = view.getAllByRole("button", { name: "Rename pattern" });
@@ -503,11 +506,7 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
         description: "Shell used by bash tool.",
         kind: {
           type: "choice",
-          options: [
-            { value: "auto", label: "Auto（bash (/bin/bash)）" },
-            { value: "/bin/bash", label: "bash (/bin/bash)" },
-            { value: "/bin/zsh", label: "zsh (/bin/zsh)" },
-          ],
+          options: [{ value: "auto", label: "Auto" }],
         },
         advanced: false,
       },
@@ -516,6 +515,7 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
   useSettings.setState({ docs: { global: shellDoc }, cwd: "/work" });
 
   const tested: string[] = [];
+  const choices = Promise.withResolvers<unknown>();
   const savedDocs: Record<string, unknown>[] = [];
   const callSpy = vi
     .spyOn(rpc, "call")
@@ -526,6 +526,7 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
           shell?: string;
           document?: Record<string, unknown>;
         };
+        if (action.action === "executable_choices") return choices.promise;
         if (action.action === "test_shell") {
           tested.push(action.shell ?? "");
           if (action.shell === "/bad/shell") {
@@ -566,15 +567,31 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
     fireEvent.click(nav.getByRole("button", { name: "Tools" }));
 
     const trigger = view.getByRole("combobox", { name: "Shell" });
+    expect(callSpy).not.toHaveBeenCalled();
     fireEvent.click(trigger);
-
-    // 下拉包含探测到的 shell 选项及末项自定义输入框
-    expect(document.body.textContent).toContain("/bin/bash");
-    expect(document.body.textContent).toContain("/bin/zsh");
-    const customInput = document.body.querySelector(
-      'input[aria-label="自定义 Shell 路径"]',
-    ) as HTMLInputElement;
-    expect(customInput).not.toBeNull();
+    expect(callSpy).toHaveBeenCalledWith("config/manage", {
+      action: "executable_choices",
+      kind: "shell",
+      refresh: false,
+    });
+    expect(screen.queryByText("正在查找可用的 Shell…")).toBeNull();
+    const customInput = screen.getByLabelText<HTMLInputElement>("自定义 Shell 路径");
+    customInput.focus();
+    fireEvent.change(customInput, { target: { value: "/opt/bin" } });
+    expect(await screen.findByText("正在查找可用的 Shell…")).toBeTruthy();
+    choices.resolve({
+      kind: "executable_choices",
+      data: [
+        { value: "auto", label: "Auto（bash (/bin/bash)）" },
+        { value: "/bin/bash", label: "bash (/bin/bash)" },
+        { value: "/bin/zsh", label: "zsh (/bin/zsh)" },
+      ],
+    });
+    expect(await screen.findByText("/bin/bash")).toBeTruthy();
+    expect(screen.getByText("/bin/zsh")).toBeTruthy();
+    expect(document.activeElement).toBe(customInput);
+    expect(customInput.value).toBe("/opt/bin");
+    expect(screen.queryByText("正在查找可用的 Shell…")).toBeNull();
 
     // 输入不可用路径：当场检测失败、不保存且提示错误
     fireEvent.change(customInput, { target: { value: "/bad/shell" } });
@@ -662,12 +679,14 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
   };
   useSettings.setState({ docs: { global: browserDoc }, cwd: "/work" });
 
+  const probe = Promise.withResolvers<unknown>();
+  const refresh = Promise.withResolvers<unknown>();
   const savedDocs: Record<string, unknown>[] = [];
   const callSpy = vi
     .spyOn(rpc, "call")
     .mockImplementation(async (method: string, params?: unknown) => {
       if (method === "browser/probe") {
-        return { resolved: null, candidates: [], wsl_mode: "not_wsl", guidance: null };
+        return (params as { refresh: boolean }).refresh ? refresh.promise : probe.promise;
       }
       if (method === "config/manage") {
         const action = params as { action: string; document?: Record<string, unknown> };
@@ -701,7 +720,16 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
 
     // Browser 专题页内可直接选择 Subagent Model 并写入 models.roles.browser
     fireEvent.click(nav.getByRole("button", { name: "Browser" }));
-    const picker = view.getByRole("button", { name: "Subagent Model" });
+    const picker = await view.findByRole("button", { name: "Subagent Model" });
+    expect(view.queryByText("未检测到可用浏览器")).toBeNull();
+    expect(await view.findByText("正在探测可用浏览器…")).toBeTruthy();
+    const report = { resolved: null, candidates: [], wsl_mode: "not_wsl", guidance: null };
+    probe.resolve(report);
+    expect(await view.findByText("未检测到可用浏览器")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Rescan" }));
+    expect(callSpy).toHaveBeenCalledWith("browser/probe", { refresh: true });
+    expect(view.getByText("未检测到可用浏览器")).toBeTruthy();
+    refresh.resolve(report);
     fireEvent.click(picker);
     const disableItem = await waitFor(() => within(document.body).getByText("禁用 Browser 子代理"));
     fireEvent.click(disableItem);
@@ -717,6 +745,53 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
   }
 });
 
+it("项目配置未就绪时仍能切换范围和搜索，不闪现离线或空结果", async () => {
+  useSettings.setState({ docs: { global: doc }, loading: { project: true } });
+  const view = openDialog();
+  fireEvent.click(within(view.getByRole("navigation")).getByRole("button", { name: "Tools" }));
+  fireEvent.click(view.getByRole("button", { name: "Project" }));
+  expect(view.queryByText("Offline")).toBeNull();
+  expect(view.queryByText("Loading…")).toBeNull();
+  const search = view.getByPlaceholderText("搜索设置");
+  fireEvent.change(search, { target: { value: "unknown-setting" } });
+  expect(await view.findByText("Loading…")).toBeTruthy();
+  expect(view.queryByText(/没有匹配/)).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: "Global" }));
+  expect(view.getByText(/没有匹配/)).toBeTruthy();
+  expect(view.queryByText("Loading…")).toBeNull();
+});
+it("全局先到即可编辑，后台重读不清空快照，也不能覆盖保存结果", async () => {
+  const project = Promise.withResolvers<unknown>();
+  const stale = Promise.withResolvers<unknown>();
+  const reply = { kind: "settings", data: doc };
+  const call = vi
+    .spyOn(rpc, "call")
+    .mockResolvedValueOnce(reply)
+    .mockReturnValueOnce(project.promise)
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(reply)
+    .mockResolvedValueOnce({
+      kind: "settings",
+      data: { ...doc, revision: "2", document: { language: "zh" } },
+    })
+    .mockResolvedValue(reply);
+  try {
+    const first = settingsStore.loadSettings("/work");
+    await waitFor(() => expect(useSettings.getState().docs.global).toBe(doc));
+    expect(useSettings.getState().loading).toEqual({ global: false, project: true });
+    project.resolve(reply);
+    await first;
+    const reload = settingsStore.loadSettings("/work");
+    expect(useSettings.getState().docs.global).toBe(doc);
+    await writeField(["language"], "zh");
+    await waitFor(() => expect(useSettings.getState().docs.global?.revision).toBe("2"));
+    stale.resolve(reply);
+    await reload;
+    expect(useSettings.getState().docs.global?.document).toEqual({ language: "zh" });
+  } finally {
+    call.mockRestore();
+  }
+});
 it("开关改动 0ms 乐观生效、在途连点合并为单次尾随同步且不被慢回包覆盖", async () => {
   const switchesDoc: SettingsDocument = {
     ...doc,
@@ -791,19 +866,19 @@ it("开关改动 0ms 乐观生效、在途连点合并为单次尾随同步且�
     expect(calls).toHaveLength(1);
 
     // 慢回包 #1 仅包含第一次改动，返回后不得把仍在领先的第二个开关回弹成 false
-    calls[0].deferred.resolve({
-      kind: "settings",
-      data: {
-        ...switchesDoc,
-        revision: "rev-2",
-        document: calls[0].document,
-        effective: {
-          tools: { report: { enabled: true }, bash: { prefer_builtin: false } },
+    await act(async () => {
+      calls[0].deferred.resolve({
+        kind: "settings",
+        data: {
+          ...switchesDoc,
+          revision: "rev-2",
+          document: calls[0].document,
+          effective: {
+            tools: { report: { enabled: true }, bash: { prefer_builtin: false } },
+          },
         },
-      },
+      });
     });
-    await Promise.resolve();
-    await Promise.resolve();
     expect(builtinSwitch.getAttribute("aria-checked")).toBe("true");
 
     // 立即冲刷：把期间所有连点合并为第 2 次保存，携带最新 revision="rev-2" 与最终状态
@@ -939,7 +1014,7 @@ it("模型详情支持原地重命名现有模型 ID 并同步重写 roles 与 f
     fireEvent.click(
       within(view.getByRole("navigation")).getByRole("button", { name: "Providers" }),
     );
-    fireEvent.click(view.getByRole("button", { name: /gpt-5/ }));
+    fireEvent.click(await view.findByRole("button", { name: /gpt-5/ }));
     expect(view.getByRole("heading", { name: "gpt-5" })).toBeTruthy();
 
     fireEvent.click(view.getByRole("button", { name: "Rename model" }));

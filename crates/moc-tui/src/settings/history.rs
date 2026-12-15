@@ -227,6 +227,7 @@ impl SettingsPanel {
                 self.rebuild();
             }
             Ok(ConfigReply::Models(_))
+            | Ok(ConfigReply::ExecutableChoices(_))
             | Ok(ConfigReply::ProviderTest(_))
             | Ok(ConfigReply::ShellTest(_)) => {}
             Ok(ConfigReply::Maintenance(report)) => {

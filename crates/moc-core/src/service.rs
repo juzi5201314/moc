@@ -283,6 +283,7 @@ mod compression_tests;
 mod bash;
 mod btw;
 mod context;
+mod executables;
 mod history;
 mod management;
 pub(crate) mod mode;

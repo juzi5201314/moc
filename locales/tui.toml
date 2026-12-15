@@ -194,6 +194,7 @@ opt_interrupt = { zh = "interrupt", en = "interrupt" }
 opt_global = { zh = "global", en = "global" }
 opt_project = { zh = "project", en = "project" }
 loading = { zh = "正在加载设置…", en = "Loading settings…" }
+discovering = { zh = "正在查找可用程序…", en = "Finding installed programs…" }
 no_match = { zh = "没有匹配的设置项；按 / 修改搜索词，或按 Esc 清空过滤。", en = "No matching settings; press / to edit search or Esc to clear filter." }
 empty_models = { zh = "暂无可用模型，请先到 Providers 页添加，或按 Ctrl+D 添加默认规则。", en = "No models yet; add one under Providers, or press Ctrl+D to add default rules." }
 empty_providers = { zh = "尚未配置任何 provider。", en = "No providers configured yet." }

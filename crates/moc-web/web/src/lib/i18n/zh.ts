@@ -1853,6 +1853,8 @@ export const zh = {
   "ss.server": "Server",
   "ss.shell_apply": "检测并应用",
   "ss.shell_checking": "正在检测可用性…",
+  "ss.shell_scanning": "正在查找可用的 Shell…",
+  "ss.shell_rescan": "重新查找 Shell",
   "ss.shell_custom": "自定义 Shell 路径",
   "ss.shell_custom_err": "Shell 路径不能包含控制字符或换行。",
   "ss.shell_custom_ph": "输入 shell 路径，如 /bin/zsh",

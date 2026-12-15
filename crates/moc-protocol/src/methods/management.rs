@@ -14,6 +14,15 @@ pub enum ConfigScope {
     Project,
 }
 
+/// 只在编辑可执行文件时查询宿主机，配置文档不包含探测结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutableKind {
+    Shell,
+    Browser,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -36,6 +45,11 @@ pub enum ConfigAction {
     TestProvider {
         id: String,
         provider: Value,
+    },
+    /// 获取可执行文件下拉选项；主动刷新时重新扫描。
+    ExecutableChoices {
+        kind: ExecutableKind,
+        refresh: bool,
     },
     /// 检测指定的 bash shell 路径在当前宿主环境是否可用。
     TestShell {
@@ -204,6 +218,7 @@ pub enum ConfigReply {
     Settings(Box<SettingsDocument>),
     Models(Vec<CatalogModel>),
     ProviderTest(ProviderTestResult),
+    ExecutableChoices(Vec<ChoiceOption>),
     ShellTest(ShellTestResult),
     Maintenance(MaintenanceReport),
     Updated(String),

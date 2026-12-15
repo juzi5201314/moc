@@ -1,6 +1,5 @@
 // 插件页：标签栏里的独立页面，复用设置里的插件概览与 plugins.* 配置字段。
 
-import { Loader2Icon } from "lucide-react";
 import { useEffect } from "react";
 import { useT } from "@/lib/i18n";
 import { useConnection } from "@/store/connection";
@@ -9,13 +8,14 @@ import { useTranscript } from "@/store/transcript";
 import { FieldList } from "./field";
 import { PluginsOverview } from "./sections";
 import { SaveStatus, ScopeSwitch } from "./settings-dialog";
+import { SettingsLoading } from "./settings-loading";
 import { loadSettings, useSettings } from "./settings-store";
 
 export function PluginsPage() {
   const t = useT();
   const doc = useSettings((state) => state.docs[state.scope]);
   const error = useSettings((state) => state.errors[state.scope]);
-  const loading = useSettings((state) => state.loading);
+  const loading = useSettings((state) => state.loading[state.scope]);
   const activeCwd = useTranscript(
     (state) => state.bySession[useTabs.getState().active ?? ""]?.info.cwd,
   );
@@ -42,17 +42,21 @@ export function PluginsPage() {
           {/* 页头已有「插件」标题，正文只留一句说明，不再重复大标题。 */}
           <p className="text-sm text-muted-foreground">{t("sd.plugins_desc")}</p>
           <PluginsOverview />
-          {error ? (
+          {error && (
             <p className="rounded-lg bg-destructive/5 px-3 py-2 text-ui text-destructive">
               {t("sd.load_failed", { error })}
             </p>
-          ) : !doc ? (
-            <div className="flex justify-center py-10 text-text-tertiary">
-              {loading ? <Loader2Icon className="size-5 animate-spin" /> : t("sd.not_connected")}
-            </div>
-          ) : (
-            fields.length > 0 && <FieldList fields={fields} doc={doc} />
           )}
+          {!doc
+            ? !error &&
+              (loading || cwd ? (
+                <SettingsLoading />
+              ) : (
+                <p className="py-10 text-center text-ui text-text-tertiary">
+                  {t("sd.not_connected")}
+                </p>
+              ))
+            : fields.length > 0 && <FieldList fields={fields} doc={doc} />}
         </div>
       </div>
     </div>

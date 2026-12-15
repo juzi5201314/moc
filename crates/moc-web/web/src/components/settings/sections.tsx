@@ -21,7 +21,7 @@ import { Kbd } from "@/components/common/icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useI18n, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { modelName, parseSelector } from "@/lib/models";
 import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 import { type DetailLevel, LEVEL_LABEL } from "@/lib/tool-view";
@@ -54,6 +54,7 @@ import { useTabs } from "@/store/tabs";
 import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { FontPicker } from "./font-picker";
 import { SegmentedControl } from "./settings-controls";
+import { SettingsLoading } from "./settings-loading";
 import { useSettings, writeField } from "./settings-store";
 
 const DETAIL_OPTIONS = (["hidden", "brief", "full"] as const).map((value) => ({
@@ -149,21 +150,21 @@ function PixelStepper({
 
 // ---------- 通用 ----------
 
-export function GeneralSection() {
+export function GeneralSection({ activeCwd }: { activeCwd: string }) {
   const t = useT();
   const prefs = usePrefs();
-  const locale = useI18n((state) => state.locale);
   const server = useConnection((state) => state.server);
   const online = useConnection((state) => state.status === "online");
   const cwd = useConnection((state) => state.config?.cwd);
-  const globalDoc = useSettings((state) => state.docs.global);
+  const globalDoc = useSettings((state) =>
+    !activeCwd || state.cwd === activeCwd ? state.docs.global : undefined,
+  );
+  const globalError = useSettings((state) => state.errors.global);
   const langField = globalDoc?.fields.find(
     (field) => field.path.length === 1 && field.path[0] === "language",
   );
   const langValues = globalDoc ? fieldValues(globalDoc, ["language"]) : null;
-  const langCurrent = langField
-    ? String(langValues?.explicit ?? langValues?.fallback ?? "auto") || "auto"
-    : locale;
+  const langCurrent = String(langValues?.explicit ?? langValues?.fallback ?? "auto") || "auto";
   const showLanguageRow = Boolean(langField || (online && !globalDoc));
 
   const toggleNotify = async (on: boolean) => {
@@ -220,17 +221,22 @@ export function GeneralSection() {
               label={langField?.label || t("ss.language")}
               description={langField?.description || t("ss.language_desc")}
               compactControl
+              error={globalError && t("sd.load_failed", { error: globalError })}
             >
-              <SegmentedControl
-                value={langCurrent}
-                ariaLabel={langField?.label || t("ss.language")}
-                onChange={(value) => void writeField(["language"], value, "global")}
-                options={[
-                  { value: "auto", label: t("common.auto") },
-                  { value: "zh", label: "中文" },
-                  { value: "en", label: "English" },
-                ]}
-              />
+              {!globalDoc ? (
+                !globalError && <SettingsLoading className="h-8 py-0" />
+              ) : (
+                <SegmentedControl
+                  value={langCurrent}
+                  ariaLabel={langField?.label || t("ss.language")}
+                  onChange={(value) => void writeField(["language"], value, "global")}
+                  options={[
+                    { value: "auto", label: t("common.auto") },
+                    { value: "zh", label: "中文" },
+                    { value: "en", label: "English" },
+                  ]}
+                />
+              )}
             </SettingRow>
           )}
           <SettingRow label={t("ss.font")} description={t("ss.font_desc")}>

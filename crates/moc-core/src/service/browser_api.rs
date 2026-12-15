@@ -14,10 +14,10 @@ use super::CoreInner;
 
 pub use moc_shared::browser_dto::{map_action_hint, map_state_snapshot, probe_report};
 
-pub(super) async fn probe(_params: BrowserProbeParams) -> Result<BrowserProbeResult, RpcError> {
-    tokio::task::spawn_blocking(probe_report)
+pub(super) async fn probe(params: BrowserProbeParams) -> Result<BrowserProbeResult, RpcError> {
+    super::executables::browsers(params.refresh)
         .await
-        .map_err(|err| RpcError::new(RpcErrorCode::InternalError.code(), err.to_string()))
+        .map_err(|err| RpcError::new(RpcErrorCode::InternalError.code(), err))
 }
 
 pub(super) async fn test(params: BrowserTestParams) -> Result<BrowserTestResult, RpcError> {

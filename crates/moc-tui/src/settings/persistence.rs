@@ -22,7 +22,9 @@ pub fn response(
         return;
     }
     let mut panel = app.settings.take().expect("回执属于当前设置页");
-    if let Job::Models(generation) = job {
+    if let Job::ExecutableChoices(task) = job {
+        panel.choices_response(task, result);
+    } else if let Job::Models(generation) = job {
         panel.models_response(generation, result);
     } else if let Job::TestProvider(generation) = job {
         panel.test_provider_response(generation, result);

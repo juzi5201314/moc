@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from "react";
 import { Kbd } from "@/components/common/icon-button";
 import { MocLogo } from "@/components/common/moc-logo";
+import { settingsDialog } from "@/components/settings/settings-entry";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { type AppRoute, navigate, useRoute } from "@/lib/route";
@@ -26,6 +27,7 @@ function RailButton({
   active,
   pressed,
   badge,
+  preload,
   onClick,
   children,
 }: {
@@ -36,6 +38,7 @@ function RailButton({
   /** 开关型按钮（折叠）：只表达按下态，不是当前页。 */
   pressed?: boolean;
   badge?: "waiting" | "error" | "todo" | "unread" | null;
+  preload?: () => void;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -47,6 +50,8 @@ function RailButton({
           aria-label={label}
           aria-current={active ? "page" : undefined}
           aria-pressed={pressed}
+          onPointerEnter={preload}
+          onFocus={preload}
           onClick={onClick}
           className={cn(
             "relative flex size-9 items-center justify-center rounded-[10px] transition-colors outline-none [&>svg]:size-5",
@@ -146,6 +151,7 @@ export function AppRail({ hasSidebar }: { hasSidebar: boolean }) {
       <div className="flex flex-col items-center gap-1">
         <RailButton
           label={t("sb.settings")}
+          preload={settingsDialog.preload}
           onClick={() => openSettings(route === "image" ? "image_playground" : undefined)}
         >
           <SettingsIcon />

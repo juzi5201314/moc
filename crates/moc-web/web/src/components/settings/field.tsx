@@ -6,9 +6,15 @@
 // - 字符串列表自动使用 StringListEditor 支持多条增删与多行粘贴；
 // - 高级选项位于按钮正下方，通过 FoldPanel 原地展开，避免向已滚过区域插入。
 
-import { ArrowRightIcon, CheckIcon, ChevronDownIcon, Loader2Icon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  Loader2Icon,
+  RefreshCwIcon,
+} from "lucide-react";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
-import { FoldPanel } from "@/components/common/motion";
+import { AnimatedHeight, FoldPanel, useDelayedFlag } from "@/components/common/motion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,6 +48,7 @@ import type {
   SettingsDocument,
 } from "@/protocol/types";
 import { useUi } from "@/store/ui";
+import { useBrowserChoices, useShellChoices } from "./discovery";
 import {
   ApiKeyInput,
   EndpointEditor,
@@ -58,6 +65,7 @@ import {
   SegmentedControl,
   StringListEditor,
 } from "./settings-controls";
+import { SettingsLoading } from "./settings-loading";
 import { useSettings, writeField } from "./settings-store";
 
 const CUSTOM_LANG = "__custom__";
@@ -111,38 +119,35 @@ function BashShellEditor({
 }) {
   const t = useT();
   const scope = useSettings((state) => state.scope);
-  const options = useMemo(
-    () => (field.kind.type === "choice" ? field.kind.options : []),
-    [field.kind],
-  );
+  const { data, loading, error, load } = useShellChoices();
+  const showRefresh = useDelayedFlag(loading && Boolean(data));
+  const options = data ?? (field.kind.type === "choice" ? field.kind.options : []);
   const autoOption = options.find((option) => option.value === "auto");
-  const detectedOptions = useMemo(
-    () => options.filter((option) => option.value !== "auto"),
-    [options],
-  );
-  const detectedValues = useMemo(
-    () => new Set(detectedOptions.map((option) => option.value)),
-    [detectedOptions],
-  );
+  const detectedOptions = options.filter((option) => option.value !== "auto");
 
   const explicitText = typeof explicit === "string" ? explicit.trim() : "";
   const overridden = explicit !== undefined;
   const fallbackText = typeof fallback === "string" && fallback.trim() ? fallback.trim() : "auto";
   const effectiveText = overridden ? explicitText || "auto" : fallbackText;
   const isCustomExplicit =
-    explicitText !== "" && explicitText !== "auto" && !detectedValues.has(explicitText);
+    explicitText !== "" &&
+    explicitText !== "auto" &&
+    !detectedOptions.some((item) => item.value === explicitText);
 
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(isCustomExplicit ? explicitText : "");
+  const [draftOverride, setDraft] = useState<string | null>(null);
+  const draft = draftOverride ?? (isCustomExplicit ? explicitText : "");
   const [testing, setTesting] = useState<string | null>(null);
+  const showTesting = useDelayedFlag(testing !== null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [verified, setVerified] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraft(isCustomExplicit ? explicitText : "");
+    void explicitText;
+    setDraft(null);
     setLocalError(null);
     if (!overridden) setVerified(null);
-  }, [explicitText, isCustomExplicit, overridden]);
+  }, [explicitText, overridden]);
 
   const optionLabel = (value: string) => {
     if (value === "auto") {
@@ -219,7 +224,10 @@ function BashShellEditor({
         onOpenChange={(next) => {
           if (testing !== null) return;
           setOpen(next);
-          if (next) setLocalError(null);
+          if (next) {
+            setLocalError(null);
+            void load();
+          }
         }}
       >
         <PopoverTrigger asChild>
@@ -235,7 +243,7 @@ function BashShellEditor({
             )}
           >
             <span className="min-w-0 truncate">{triggerLabel}</span>
-            {testing !== null ? (
+            {showTesting ? (
               <Loader2Icon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
             ) : (
               <ChevronDownIcon className="size-4 shrink-0 opacity-50" />
@@ -247,12 +255,12 @@ function BashShellEditor({
           sideOffset={4}
           className="w-[max(var(--radix-popover-trigger-width),288px)] max-w-[min(420px,calc(100vw-2rem))] rounded-[10px] bg-popover/95 p-1 backdrop-blur-md shadow-[var(--elevation-popover)]"
         >
-          <div className="max-h-60 overflow-y-auto">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               disabled={testing !== null}
               onClick={() => void selectAuto()}
-              className="relative flex w-full cursor-default items-center justify-between gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
+              className="relative flex min-w-0 flex-1 cursor-default items-center justify-between gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
             >
               <span className="min-w-0 truncate">{optionLabel("auto")}</span>
               {fallbackText === "auto" && (
@@ -264,44 +272,69 @@ function BashShellEditor({
                 <CheckIcon className="absolute right-2 size-4 text-muted-foreground" />
               )}
             </button>
-            {detectedOptions.map((option) => {
-              const { name, path } = splitShellOption(option);
-              const active = effectiveText === option.value;
-              const isFallback = fallbackText === option.value;
-              const busy = testing === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  disabled={testing !== null}
-                  onClick={() => void testAndCommit(option.value, option.value)}
-                  className="relative flex w-full cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
-                >
-                  <span className="shrink-0 font-medium text-foreground">{name}</span>
-                  {path && (
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                      {path}
-                    </span>
-                  )}
-                  {isFallback && (
-                    <span className="shrink-0 text-2xs text-text-tertiary">
-                      {scope === "project" ? t("sd.scope_global") : t("common.default")}
-                    </span>
-                  )}
-                  {busy ? (
-                    <Loader2Icon className="absolute right-2 size-3.5 animate-spin text-muted-foreground" />
-                  ) : active ? (
-                    <CheckIcon className="absolute right-2 size-4 text-muted-foreground" />
-                  ) : null}
-                </button>
-              );
-            })}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={loading}
+              aria-label={t("ss.shell_rescan")}
+              title={t("ss.shell_rescan")}
+              onClick={() => void load(true)}
+            >
+              <RefreshCwIcon className={showRefresh ? "animate-spin" : undefined} />
+            </Button>
           </div>
+          <AnimatedHeight>
+            {loading && !data && (
+              <SettingsLoading
+                label={t("ss.shell_scanning")}
+                className="h-8 justify-start px-2 py-0"
+              />
+            )}
+            {error && <p className="break-words px-2 py-1 text-xs text-destructive">{error}</p>}
+            <div
+              className={cn("max-h-52 overflow-y-auto", data && "moc-fade-in")}
+              aria-busy={loading}
+            >
+              {detectedOptions.map((option) => {
+                const { name, path } = splitShellOption(option);
+                const active = effectiveText === option.value;
+                const isFallback = fallbackText === option.value;
+                const busy = showTesting && testing === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    disabled={testing !== null}
+                    onClick={() => void testAndCommit(option.value, option.value)}
+                    className="relative flex w-full cursor-default items-center gap-2 rounded-md py-1.5 pr-8 pl-2 text-left text-ui transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:opacity-50"
+                  >
+                    <span className="shrink-0 font-medium text-foreground">{name}</span>
+                    {path && (
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                        {path}
+                      </span>
+                    )}
+                    {isFallback && (
+                      <span className="shrink-0 text-2xs text-text-tertiary">
+                        {scope === "project" ? t("sd.scope_global") : t("common.default")}
+                      </span>
+                    )}
+                    {busy ? (
+                      <Loader2Icon className="absolute right-2 size-3.5 animate-spin text-muted-foreground" />
+                    ) : active ? (
+                      <CheckIcon className="absolute right-2 size-4 text-muted-foreground" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </AnimatedHeight>
           <div className="my-1 h-px bg-border-subtle" />
           <div className="space-y-1.5 p-1.5">
             <div className="flex items-center justify-between text-2xs font-medium text-text-tertiary">
               <span>{t("ss.shell_custom")}</span>
-              {isCustomExplicit && <CheckIcon className="size-3.5 text-muted-foreground" />}
+              {data && isCustomExplicit && <CheckIcon className="size-3.5 text-muted-foreground" />}
             </div>
             <div className="flex items-center gap-1.5">
               <Input
@@ -332,14 +365,14 @@ function BashShellEditor({
                 onClick={() => void testAndCommit(draft, "__custom__")}
                 className="h-7.5 shrink-0 px-2.5 text-xs"
               >
-                {testing === "__custom__" ? (
+                {showTesting && testing === "__custom__" ? (
                   <Loader2Icon className="size-3.5 animate-spin" />
                 ) : (
                   t("ss.shell_apply")
                 )}
               </Button>
             </div>
-            {testing !== null && (
+            {showTesting && (
               <p className="text-xs text-muted-foreground">{t("ss.shell_checking")}</p>
             )}
             {localError && (
@@ -713,16 +746,23 @@ function shouldUseSegmented(field: ConfigField, options: ChoiceOption[]): boolea
   return maxLen <= 16 && totalLen <= 44;
 }
 
+// 浏览器分区使用完整探测报告，搜索命中的路径行才需要单独订阅下拉候选。
+function BrowserExecutableRow({ field, doc }: { field: ConfigField; doc: SettingsDocument }) {
+  const browser = useBrowserChoices();
+  return <FieldRow field={field} doc={doc} browser={browser} />;
+}
 export function FieldRow({
   field,
   doc,
   labelOverride,
   descriptionOverride,
+  browser,
 }: {
   field: ConfigField;
   doc: SettingsDocument;
   labelOverride?: ReactNode;
   descriptionOverride?: string;
+  browser?: ReturnType<typeof useBrowserChoices.getState>;
 }) {
   const t = useT();
   const scope = useSettings((state) => state.scope);
@@ -934,12 +974,12 @@ export function FieldRow({
     );
   } else if (kind.type === "choice") {
     wide = false;
-    const options = kind.options;
+    const options = browser?.data ?? kind.options;
     const fallbackText = formatField(fallback, kind);
     const effectiveText = explicit !== undefined ? formatField(explicit, kind) : fallbackText;
     const isDefaultState = !overridden;
 
-    if (shouldUseSegmented(field, options)) {
+    if (!browser && shouldUseSegmented(field, options)) {
       compactControl = true;
       editor = (
         <SegmentedControl
@@ -961,6 +1001,9 @@ export function FieldRow({
       editor = (
         <Select
           value={effectiveText || undefined}
+          onOpenChange={(open) => {
+            if (open && browser) void browser.load();
+          }}
           onValueChange={(value) => {
             const shouldClear = scope === "global" && value === fallbackText;
             void writeField(field.path, shouldClear ? undefined : value);
@@ -991,6 +1034,12 @@ export function FieldRow({
                 </span>
               </SelectItem>
             ))}
+            {browser?.loading && !browser.data && (
+              <SettingsLoading label={t("brs.scanning")} className="h-8 justify-start px-2 py-0" />
+            )}
+            {browser?.error && (
+              <p className="px-2 py-1 text-xs text-destructive">{browser.error}</p>
+            )}
           </SelectContent>
         </Select>
       );
@@ -1155,9 +1204,14 @@ function GroupedCards({
             </h3>
           )}
           <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
-            {group.fields.map((field) => (
-              <FieldRow key={field.path.join("\0")} field={field} doc={doc} />
-            ))}
+            {group.fields.map((field) => {
+              const key = field.path.join("\0");
+              return key === "tools\0browser\0executable" ? (
+                <BrowserExecutableRow key={key} field={field} doc={doc} />
+              ) : (
+                <FieldRow key={key} field={field} doc={doc} />
+              );
+            })}
           </div>
         </section>
       ))}

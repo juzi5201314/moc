@@ -68,11 +68,14 @@ pub struct BrowserCandidateInfo {
     pub note: Option<String>,
 }
 
-/// `browser/probe` 参数（空对象）。
+/// 浏览器设置页复用探测结果，手动刷新时重新扫描。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct BrowserProbeParams {}
+pub struct BrowserProbeParams {
+    #[serde(default)]
+    pub refresh: bool,
+}
 
 /// `browser/probe` 响应。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

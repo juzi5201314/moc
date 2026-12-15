@@ -158,6 +158,8 @@ pub enum Job {
     Models(u64),
     /// 测试供应商连通性。
     TestProvider(u64),
+    /// 仅更新发起请求的选择框，不占用面板读写状态。
+    ExecutableChoices(tokio::task::Id),
     /// 检测所选或自定义 bash shell 的可用性，通过后再写入配置。
     TestShell {
         path: Vec<String>,

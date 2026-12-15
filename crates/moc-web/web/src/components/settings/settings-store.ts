@@ -22,7 +22,7 @@ type SettingsState = {
   scope: ConfigScope;
   docs: Partial<Record<ConfigScope, SettingsDocument>>;
   errors: Partial<Record<ConfigScope, string>>;
-  loading: boolean;
+  loading: Partial<Record<ConfigScope, boolean>>;
   /** 存在待保存或在途同步的 scope 数；>0 时顶栏显示「保存中」。 */
   saving: number;
   savedAt: number | null;
@@ -38,7 +38,7 @@ export const useSettings = create<SettingsState>()((set) => ({
   scope: "global",
   docs: {},
   errors: {},
-  loading: false,
+  loading: {},
   saving: 0,
   savedAt: null,
   providerFocus: null,
@@ -150,22 +150,36 @@ async function readScope(scope: ConfigScope, cwd: string): Promise<SettingsDocum
   return reply.data;
 }
 
-/** 另一层配置保存后静默刷新当前层继承值，跳过存在未保存改动的 scope。 */
-async function refreshOtherScopeIfClean(cwd: string, scope: ConfigScope): Promise<void> {
-  const state = useSettings.getState();
-  if (state.cwd !== cwd || !state.docs[scope]) return;
-  const key = slotKey(cwd, scope);
-  const existing = slots.get(key);
-  if (existing && isSlotPending(existing)) return;
+// 一次只展示一个工作目录。每次重读独立标记两个范围，旧回包不能覆盖新读取或本地保存。
+const reads: Partial<Record<ConfigScope, Promise<SettingsDocument>>> = {};
+
+async function refreshScope(cwd: string, scope: ConfigScope): Promise<void> {
+  const initial = useSettings.getState();
+  const slot = slots.get(slotKey(cwd, scope));
+  if (initial.cwd !== cwd || (slot && isSlotPending(slot))) return;
+  const request = readScope(scope, cwd);
+  reads[scope] = request;
+  useSettings.setState((state) => ({
+    loading: { ...state.loading, [scope]: true },
+    errors: { ...state.errors, [scope]: undefined },
+  }));
+  let fresh: SettingsDocument | undefined;
+  let error: string | undefined;
   try {
-    const fresh = await readScope(scope, cwd);
-    const latestSlot = slots.get(key);
-    if (latestSlot && isSlotPending(latestSlot)) return;
-    if (useSettings.getState().cwd !== cwd) return;
-    useSettings.setState((prev) => ({ docs: { ...prev.docs, [scope]: fresh } }));
-  } catch {
-    // 后台刷新继承值失败不影响主流程。
+    fresh = await request;
+  } catch (reason) {
+    error = errorText(reason);
   }
+  if (reads[scope] !== request) return;
+  delete reads[scope];
+  const state = useSettings.getState();
+  if (state.cwd !== cwd) return;
+  const unchanged = state.docs[scope] === initial.docs[scope];
+  useSettings.setState({
+    loading: { ...state.loading, [scope]: false },
+    ...(unchanged && fresh && { docs: { ...state.docs, [scope]: fresh } }),
+    ...(unchanged && error && { errors: { ...state.errors, [scope]: error } }),
+  });
 }
 
 function shouldFlushImmediately(slot: ScopeSync): boolean {
@@ -251,7 +265,10 @@ async function runFlight(slot: ScopeSync): Promise<void> {
         .refreshConfig()
         .catch(() => undefined);
       const otherScope: ConfigScope = slot.scope === "global" ? "project" : "global";
-      void refreshOtherScopeIfClean(slot.cwd, otherScope);
+      const state = useSettings.getState();
+      if (state.docs[otherScope] || state.loading[otherScope]) {
+        void refreshScope(slot.cwd, otherScope);
+      }
     }
   } catch (error) {
     failed = true;
@@ -300,35 +317,19 @@ async function runFlight(slot: ScopeSync): Promise<void> {
   }
 }
 
-/** 打开设置或切换工作目录时重读两份文档；已有未保存本地改动的 scope 不被覆盖。 */
+/** 同目录重开沿用已显示的文档，两个范围各自就绪即可编辑。 */
 export async function loadSettings(cwd: string): Promise<void> {
-  const cwdChanged = useSettings.getState().cwd !== cwd;
-  if (cwdChanged) {
-    const seeded: SettingsState["docs"] = {};
-    for (const scope of ["global", "project"] as ConfigScope[]) {
+  const scopes = ["global", "project"] as const;
+  if (useSettings.getState().cwd !== cwd) {
+    const docs: SettingsState["docs"] = {};
+    for (const scope of scopes) {
+      delete reads[scope];
       const slot = slots.get(slotKey(cwd, scope));
-      if (slot && isSlotPending(slot)) seeded[scope] = slot.local;
+      if (slot && isSlotPending(slot)) docs[scope] = slot.local;
     }
-    useSettings.setState({ cwd, docs: seeded, loading: true, errors: {} });
-  } else {
-    useSettings.setState({ cwd, loading: true, errors: {} });
+    useSettings.setState({ cwd, docs, loading: {}, errors: {} });
   }
-  const scopes: ConfigScope[] = ["global", "project"];
-  const results = await Promise.allSettled(scopes.map((scope) => readScope(scope, cwd)));
-  if (useSettings.getState().cwd !== cwd) return;
-  const docs: SettingsState["docs"] = {};
-  const errors: SettingsState["errors"] = {};
-  results.forEach((result, index) => {
-    const scope = scopes[index];
-    const slot = slots.get(slotKey(cwd, scope));
-    if (slot && isSlotPending(slot)) {
-      docs[scope] = slot.local;
-      return;
-    }
-    if (result.status === "fulfilled") docs[scope] = result.value;
-    else errors[scope] = errorText(result.reason);
-  });
-  useSettings.setState({ docs, errors, loading: false });
+  await Promise.all(scopes.map((scope) => refreshScope(cwd, scope)));
 }
 
 /** 立即冲刷所有处于尾随合并窗口的待保存改动（如关闭设置弹窗时调用）。 */

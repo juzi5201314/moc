@@ -11,6 +11,8 @@ import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dia
 import { AppFrame } from "@/components/layout/AppFrame";
 import { InspectorPanel } from "@/components/panels/inspector-panel";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
+import { settingsDialog } from "@/components/settings/settings-entry";
+import { SettingsContent, SettingsFrame } from "@/components/settings/settings-loading";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
 import { SketchModalHost } from "@/components/sketch/sketch-host";
 import { Toaster } from "@/components/ui/sonner";
@@ -33,9 +35,6 @@ const ImagePlaygroundApp = lazy(() => import("@/components/image-playground/play
 const ReportsPage = lazy(() => import("@/components/reports/reports-page"));
 const PluginsPage = lazy(() =>
   import("@/components/settings/plugins-page").then((m) => ({ default: m.PluginsPage })),
-);
-const SettingsDialog = lazy(() =>
-  import("@/components/settings/settings-dialog").then((m) => ({ default: m.SettingsDialog })),
 );
 const ContextDialog = lazy(() =>
   import("@/components/context/context-dialog").then((m) => ({ default: m.ContextDialog })),
@@ -299,7 +298,11 @@ export function App() {
             </>
           )}
           <LazyModal active={settingsOpen}>
-            <SettingsDialog />
+            <SettingsFrame>
+              <SettingsContent source={settingsDialog} dialog>
+                {(Settings) => <Settings />}
+              </SettingsContent>
+            </SettingsFrame>
           </LazyModal>
           <SketchModalHost />
           <Toaster />

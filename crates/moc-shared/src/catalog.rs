@@ -519,54 +519,11 @@ fn walk(
         ],
         _ => &[],
     };
-    let mut description = description;
-    let kind = if path.as_slice() == ["tools", "bash", "shell"] {
-        let auto_label = match crate::shell::detect() {
-            Some(shell) => t!("core.shell.auto_detected", shell = shell.display_summary()),
-            None => t!("core.shell.auto_unavailable"),
-        };
-        let mut choices = vec![ChoiceOption::new("auto", &auto_label)];
-        for shell in crate::shell::available() {
-            let value = shell.program.to_string_lossy().into_owned();
-            let label = shell.display_summary();
-            choices.push(ChoiceOption { value, label });
-        }
-        FieldKind::Choice(choices)
-    } else if path.as_slice() == ["tools", "browser", "executable"] {
-        let probe = moc_browser::discovery::probe_cached();
-        let auto_label = match &probe.recommended {
-            Some(resolved) => {
-                let ver = resolved
-                    .version
-                    .as_deref()
-                    .map(|v| format!(" {v}"))
-                    .unwrap_or_default();
-                t!(
-                    "core.browser.auto_detected",
-                    browser = format!("{}{ver}", resolved.name)
-                )
-            }
-            None => t!("core.browser.auto_unavailable"),
-        };
-        if probe.recommended.is_none() && !probe.guidance.is_empty() {
-            description = Cow::Owned(format!("{description}\n{}", probe.guidance.join("\n")));
-        }
-        let mut choices = vec![ChoiceOption::new("auto", &auto_label)];
-        for cand in probe.candidates {
-            if !cand.usable {
-                continue;
-            }
-            let ver = cand
-                .version
-                .as_deref()
-                .map(|v| format!(" {v}"))
-                .unwrap_or_default();
-            choices.push(ChoiceOption {
-                value: cand.path.clone(),
-                label: format!("{}{ver} ({})", cand.name, cand.path),
-            });
-        }
-        FieldKind::Choice(choices)
+    // 读写配置和 TUI 本地重建字段都经过这里；宿主机候选只在用户编辑时查询。
+    let kind = if path.as_slice() == ["tools", "bash", "shell"]
+        || path.as_slice() == ["tools", "browser", "executable"]
+    {
+        FieldKind::Choice(vec![ChoiceOption::new("auto", "Auto")])
     } else if !options.is_empty() {
         FieldKind::Choice(
             options

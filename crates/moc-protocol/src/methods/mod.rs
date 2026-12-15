@@ -119,7 +119,7 @@ pub use lifecycle::{
 };
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
-    FieldKind, MaintenanceReport, ProviderTestResult, SessionSteer, SessionUnsteer,
+    ExecutableKind, FieldKind, MaintenanceReport, ProviderTestResult, SessionSteer, SessionUnsteer,
     SettingsDocument, ShellTestResult, SteerParams, SteerResult, UnsteerParams, UnsteerResult,
 };
 pub use mcp::{
