@@ -1428,6 +1428,12 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         assert_eq!(result.full, index == 0);
         assert_eq!(result.method, "soft");
         let paths = store.find(&id).await.unwrap().unwrap();
+        let adoption = moc_core::compact::diagnostics::Adoption::load(
+            &paths,
+            result.entry_id.as_deref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(adoption.is_some(), index == 0, "纯裁剪不能继承采纳记录");
         let state = store.read_state(&paths).await.unwrap();
         if index == 0 {
             durable.clone_from(&state.summary);
@@ -1551,6 +1557,12 @@ async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event()
     let id = h.session(SessionEngine::Standard).await;
     let loaded = h.prompt(&id, "读取长文件").await;
     assert_eq!(loaded.message.text(), "已读取");
+    // 诊断目录不可写时，已提交的 soft 不能被当成摘要失败而再提交一次 shake。
+    let store = moc_core::session::store::SessionStore::new(h.root.path().join("sessions"));
+    let paths = store.find(&id).await.unwrap().unwrap();
+    std::fs::create_dir_all(&paths.sidecar).unwrap();
+    std::fs::write(paths.compaction_diagnostics(), "不是目录").unwrap();
+    let requests = upstream.received_requests().await.unwrap().len();
 
     let compacted = h
         .client
@@ -1562,6 +1574,10 @@ async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event()
         .expect("先裁剪后摘要");
     assert_eq!(compacted.method, "soft", "裁剪没腾出空间时应继续摘要");
     assert!(compacted.full);
+    assert_eq!(
+        upstream.received_requests().await.unwrap().len(),
+        requests + 1
+    );
     // 一次压缩只落一条 checkpoint：阶段链首尾相接，记下 shake 与摘要各自的贡献。
     let stages: Vec<_> = compacted
         .stages

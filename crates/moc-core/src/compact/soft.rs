@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use moc_llm::{ContentPart, Message, Role};
 use tracing::Instrument;
 
+use super::diagnostics::{Adoption, AdoptionPath, Review, SCHEMA_VERSION};
 use super::input::SummaryView;
 use super::replay::visible_history_start;
 use super::{SoftInput, digest, guard};
@@ -55,7 +56,7 @@ const SUMMARY_SECTIONS: &[&str] = &[
     "Critical Context",
 ];
 /// 最多尝试次数：一次生成 + 两次带缺口清单的修复。
-const SOFT_MAX_ATTEMPTS: u32 = 3;
+pub(super) const SOFT_MAX_ATTEMPTS: u32 = 3;
 /// 只限制输出；触发窗口不用于推测上游剩余输入额度。
 const SUMMARY_MAX_OUTPUT_TOKENS: u32 = 32_768;
 /// 用户与助手分别取窗口，避免一段长报告把前面的用户要求全部挤掉。
@@ -166,17 +167,16 @@ pub(crate) async fn compact(
         .map(|job| job.job_id.as_str())
         .collect();
     let mut view = SummaryView::new(messages);
-    if instructions.is_none()
+    let repeated_payload_projection = instructions.is_none()
         && tokens_before.saturating_sub(fixed_tokens) >= super::sparse::MIN_HISTORY
-    {
-        view.condense(state, counter);
-    }
+        && view.condense(state, counter);
     let mut best: Option<Candidate> = None;
     let mut repair: Option<Repair> = None;
     let mut accepted: Option<Candidate> = None;
-    let mut attempts = 0;
+    // 每次评审追加且只追加一项；容量拒绝不消耗候选名额。
+    let mut candidates = Vec::with_capacity(SOFT_MAX_ATTEMPTS as usize);
     for attempt in 1..=SOFT_MAX_ATTEMPTS {
-        attempts = attempt;
+        debug_assert_eq!(candidates.len() + 1, attempt as usize);
         let prompt = summary_prompt(
             state,
             instructions,
@@ -197,7 +197,8 @@ pub(crate) async fn compact(
         let mut cleaned = guard::unwrap_checkpoint(&raw);
         cleaned.truncate(digest::Evidence::without_sources(&cleaned).len());
         let mut verdict = guard::evaluate(&cleaned, &anchors, &required, SUMMARY_SECTIONS);
-        if guard::complete_locations(&verdict, &anchors, &mut cleaned) {
+        let locations_completed = guard::complete_locations(&verdict, &anchors, &mut cleaned);
+        if locations_completed {
             verdict = guard::Verdict::Ok;
         }
         if !verdict.is_structural()
@@ -214,7 +215,17 @@ pub(crate) async fn compact(
             summary: cleaned,
             attempt,
         };
-        tracing::info!(session = %state.session.id, attempt, stage = ?view.stage, verdict = verdict.kind(),
+        let kind = verdict.kind();
+        candidates.push(Review {
+            verdict: kind,
+            anchor_hits: candidate.hits,
+            reported_missing_required: candidate.missing_required,
+            locations_completed,
+            sampler_request: view.requests,
+            input_stage: view.stage,
+            omitted_user_turns: view.omitted,
+        });
+        tracing::info!(session = %state.session.id, attempt, stage = ?view.stage, verdict = kind.as_str(),
             hits = candidate.hits, missing_required = candidate.missing_required,
             "摘要检查点校验完成");
         if matches!(verdict, guard::Verdict::Ok) {
@@ -251,20 +262,29 @@ pub(crate) async fn compact(
             missing,
         });
     }
-    let chosen = accepted.or_else(|| {
-        best.filter(|candidate| {
-            candidate.hits >= guard::acceptable_hits(anchors.len())
-                && candidate.missing_required == 0
-        })
-    });
-    let selected_attempt = chosen.as_ref().map(|candidate| candidate.attempt);
-    let mut summary = match chosen {
-        Some(candidate) => candidate.summary,
-        None => {
-            tracing::warn!(session = %state.session.id, attempts,
-                "模型未生成合格的检查点，改用确定性事实摘要");
-            digest::fallback_checkpoint(state, &history, previous_summary, plan)
-        }
+    let attempts = candidates.len() as u32;
+    let (mut summary, path, selected_attempt) = if let Some(candidate) = accepted {
+        (
+            candidate.summary,
+            AdoptionPath::GuardAccepted,
+            Some(candidate.attempt),
+        )
+    } else if let Some(candidate) = best.filter(|candidate| {
+        candidate.hits >= guard::acceptable_hits(anchors.len()) && candidate.missing_required == 0
+    }) {
+        (
+            candidate.summary,
+            AdoptionPath::CoverageRelaxed,
+            Some(candidate.attempt),
+        )
+    } else {
+        tracing::warn!(session = %state.session.id, attempts,
+            "模型未生成合格的检查点，改用确定性事实摘要");
+        (
+            digest::fallback_checkpoint(state, &history, previous_summary, plan),
+            AdoptionPath::DeterministicFallback,
+            None,
+        )
     };
     evidence.append_pointers(&mut summary);
     evidence.append_quotes(
@@ -300,7 +320,7 @@ pub(crate) async fn compact(
         input_messages = messages.len(), input_stage = ?view.stage, omitted_prompts = view.omitted,
         "摘要检查点已选定");
     let (method, summary) = snapshot.summary.expect("上面已构造摘要回放视图");
-    record_compaction(
+    let result = record_compaction(
         inner,
         &state.session.id,
         super::Checkpoint {
@@ -318,7 +338,30 @@ pub(crate) async fn compact(
             pruned_tokens: None,
         },
     )
-    .await
+    .await?;
+    // 提交后只写诊断。这里的错误不能回到上层的摘要失败分支，否则会再提交一次 shake。
+    if let Some(entry_id) = &result.entry_id {
+        let adoption = Adoption {
+            schema_version: SCHEMA_VERSION,
+            entry_id: entry_id.clone(),
+            path,
+            attempts,
+            selected_attempt,
+            sampler_requests: view.requests,
+            repeated_payload_projection,
+            anchor_total: anchors.len(),
+            required_hits: guard::required_hits(anchors.len()),
+            acceptable_hits: guard::acceptable_hits(anchors.len()),
+            required_total: required.len(),
+            missing_required_report_limit: guard::MAX_REPORTED_MISSING,
+            candidates,
+        };
+        if let Err(error) = adoption.persist(&record.paths).await {
+            tracing::warn!(session = %state.session.id, entry_id, %error,
+                "检查点已提交，摘要采纳诊断写入失败");
+        }
+    }
+    Ok(result)
 }
 
 /// 从末尾往前累计字符数，返回最近 `budget` 个字符窗口的起始下标。

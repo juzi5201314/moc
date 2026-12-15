@@ -138,6 +138,11 @@ impl SessionPaths {
         self.sidecar.join("compaction")
     }
 
+    /// 诊断不属于模型可以回查的 `history://compaction/` 归档。
+    pub fn compaction_diagnostics(&self) -> PathBuf {
+        self.sidecar.join("compaction-diagnostics")
+    }
+
     /// 一个插件在本会话里的 KV 状态文件；插件之间使用独立文件隔离。
     pub fn plugin_state(&self, plugin: &str) -> PathBuf {
         self.sidecar.join("plugins").join(format!("{plugin}.json"))

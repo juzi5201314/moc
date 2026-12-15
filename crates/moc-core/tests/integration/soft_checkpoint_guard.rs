@@ -1,5 +1,6 @@
 //! soft 压缩的 checkpoint 校验：退化回复被拒收、按缺口重试、失败时确定性回退。
 
+mod diagnostics;
 use crate::support;
 
 use std::sync::Arc;
@@ -249,6 +250,13 @@ async fn anchor_gaps_are_fed_back_and_repaired() {
         .await
         .expect("锚点缺口必须通过重试修好，而不是让压缩失败");
     assert_eq!(compacted.method, "soft");
+    let record = diagnostics::load(&harness, &session, &compacted).await;
+    assert_eq!(record["path"], "guard_accepted");
+    assert_eq!(record["selected_attempt"], 2);
+    assert_eq!(record["sampler_requests"], 2);
+    // “不要碰 legacy.rs”先触发必需短语检查，修复清单还会列出锚点缺口。
+    assert_eq!(record["candidates"][0]["verdict"], "required");
+    assert_eq!(record["candidates"][1]["verdict"], "ok");
 
     let summaries = summary_requests(&upstream).await;
     assert_eq!(summaries.len(), 2, "一次生成加一次定向修复");
@@ -361,7 +369,7 @@ async fn fallback_preserves_the_previous_checkpoint_across_generations() {
             "把 crates/ingest/src/window.rs 的 WINDOW_TTL_MS 改成 45_000，不要碰 legacy.rs。",
         )
         .await;
-    harness
+    let first = harness
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
@@ -371,7 +379,7 @@ async fn fallback_preserves_the_previous_checkpoint_across_generations() {
         .expect("第一次压缩成功");
 
     harness.prompt(&session, "继续第 3 步。").await;
-    harness
+    let second = harness
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
@@ -379,6 +387,24 @@ async fn fallback_preserves_the_previous_checkpoint_across_generations() {
         })
         .await
         .expect("第二次压缩即使模型退化也必须成功");
+
+    harness
+        .client
+        .call::<moc_protocol::SessionUnload>(moc_protocol::SessionUnloadParams {
+            session_id: session.clone(),
+        })
+        .await
+        .unwrap();
+    harness.load(&session).await;
+    let direct = diagnostics::load(&harness, &session, &first).await;
+    assert_eq!(direct["path"], "guard_accepted");
+    assert_eq!(direct["attempts"], 1);
+    assert_eq!(direct["selected_attempt"], 1);
+    let fallback = diagnostics::load(&harness, &session, &second).await;
+    assert_eq!(fallback["path"], "deterministic_fallback");
+    assert_eq!(fallback["attempts"], 3);
+    assert!(fallback["selected_attempt"].is_null());
+    assert_eq!(summaries.load(Ordering::SeqCst), 4);
 
     let context = prompt_and_text(&harness, &session, "继续", &upstream).await;
     assert!(
@@ -443,6 +469,13 @@ async fn rejected_options_and_plan_steps_are_repaired_not_dropped() {
         .await
         .expect("丢掉被否决方案时必须重试修好，而不是接受");
     assert_eq!(compacted.method, "soft");
+    let record = diagnostics::load(&harness, &session, &compacted).await;
+    assert_eq!(record["missing_required_report_limit"], 24);
+    assert_eq!(record["candidates"][0]["verdict"], "required");
+    let missing = &record["candidates"][0]["reported_missing_required"];
+    assert!(missing.as_u64().unwrap() >= 2);
+    assert_eq!(record["candidates"][1]["reported_missing_required"], 0);
+    assert!(!record.to_string().contains("Redis"));
 
     let summaries = summary_requests(&upstream).await;
     assert_eq!(

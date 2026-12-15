@@ -81,7 +81,28 @@ out="$HOME/compaction-$(date +%Y%m%d-%H%M%S)"
 - 同级的 `delivery-NN/`、`direct/`、`retrieval/`：请求、权限、回放、`updates.jsonl`、`calls.json`、回复或错误及 `work/` 真实产物。
 - `by_phase`：分列摘要、质量修复、容量降档、重试、交付和探针等实际发生的阶段。未缓存输入 = 完整输入 − 缓存读取。`observed` 是可观测部分的和，`missing` 是缺失次数。首 token 时延取在线流式事件；缺失标为 `null` 或 `—`。token 不是账单金额。
 
-人工核对每轮摘要时，按原始消息区分用户决定、工具观察和助手推断，再检查对象、状态、先后顺序和版本范围。可在对应 `round-NN/` 下添加 `review.json`，每项附出处。未填写的维度和未提供的摘要采纳路径标为未知。
+### 摘要采纳诊断
+
+`moc` 生成 `soft` 检查点时，`round-NN/adoption.json` 保存该轮的选择过程。复评按 `entry_id` 与 `result.json` 中的检查点配对，写入 `report.json` 的 `rounds[].adoption`。**这些字段解释宿主为何接受摘要，不能证明摘要的语义正确。**
+
+| `path` | 含义 |
+| --- | --- |
+| `guard_accepted` | 候选通过校验。`selected_attempt = 1` 表示直接通过，大于 1 表示修复后通过。 |
+| `coverage_relaxed` | 修复次数用尽，从符合结构和必需短语要求的候选中采纳达到宽松覆盖线的一份，可能不是最后一份。 |
+| `deterministic_fallback` | 未采纳模型候选，宿主按历史事实构造摘要。`selected_attempt` 为 `null`。 |
+
+`schema_version = 1` 的计数口径：
+
+- `attempts` 是评审的候选数，最多 3 份。`sampler_requests` 是摘要层调用 `Sampler::sample` 的次数，包含容量拒绝，不是 HTTP 请求数或供应商重试数。例如采样 3 次、评审 2 份，表示发生了 1 次容量降档和 1 次质量修复。
+- `candidates` 按评审顺序排列。每份的 `sampler_request` 是生成它的采样序号；`input_stage` 是当时的输入阶段（`initial`、`less_output`、`tools`、`recent`、`essentials`），`omitted_user_turns` 是累计略去的早期用户轮数。`repeated_payload_projection` 标明初始输入是否实际折叠了重复载荷。
+- `verdict` 是宿主补录定位符并检查状态冲突后的判定，`locations_completed` 标明是否补录。`anchor_hits` 与整轮共用的 `anchor_total`、正常门槛 `required_hits`、宽松门槛 `acceptable_hits` 对照。这里的锚点由宿主提取，区别于场景的 `anchors`。
+- `required_total` 是必需短语数。`reported_missing_required` 仅统计判定中列出的缺失短语，最多 `missing_required_report_limit` 条（24 条）。零表示未报告，不能据此推断所有短语均已检查并命中。
+
+`adoption_status` 为 `recorded` 时有可用记录。纯 `shake`、`eocc` 和 `grok_build` 标为 `not_applicable`。缺少诊断、版本不支持或 ID 不符时标为 `unknown`，导出或读取失败分别标为 `export_failed`、`read_failed`。这些状态下 `adoption` 均为 `null`，压缩结果仍看 `status`。
+
+### 人工核对与复评
+
+人工核对每轮摘要时，按原始消息区分用户决定、工具观察和助手推断，再检查对象、状态、先后顺序和版本范围。可在对应 `round-NN/` 下添加 `review.json`，每项附出处。未填写的维度标为未知。
 
 ```json
 {

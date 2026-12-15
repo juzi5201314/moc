@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use moc_core::Core;
+use moc_core::compact::diagnostics::Adoption;
 use moc_core::service::ModelCall;
 use moc_core::session::SessionTable;
 use moc_core::session::entries::Entry;
@@ -102,6 +103,16 @@ impl Events {
         }
         Ok(())
     }
+}
+
+fn export_adoption(paths: &SessionPaths, dir: &Path, compact: &CompactResult) -> Result<()> {
+    // 纯 shake 可能沿用 soft 的方法名和摘要，但本轮没有评审候选。
+    if compact.full && compact.method == "soft" {
+        let id = compact.entry_id.as_deref().context("检查点缺少条目 ID")?;
+        let adoption = Adoption::load(paths, id)?.context("未找到本轮的摘要采纳诊断")?;
+        save(dir.join("adoption.json"), &adoption)?;
+    }
+    Ok(())
 }
 
 impl Session<'_> {
@@ -264,11 +275,20 @@ impl Session<'_> {
             .filter(|entry| matches!(entry, Entry::Compaction { .. } | Entry::Usage { .. }))
             .collect();
         save(dir.join("checkpoints-and-usage.json"), &checkpoints)?;
+        let adoption_export_failed = if let Ok(compact) = &result
+            && let Err(error) = export_adoption(&self.paths, dir, compact)
+        {
+            eprintln!("{}：压缩已提交，采纳诊断导出失败：{error}", dir.display());
+            true
+        } else {
+            false
+        };
         save(
             dir.join("result.json"),
             &json!({
                 "status": if result.is_ok() { "completed" } else { "failed" },
                 "error":result.as_ref().err().map(ToString::to_string), "compact":result.as_ref().ok(),
+                "adoption_export_failed":adoption_export_failed,
                 "tokens_before":before.total_tokens, "tokens_after":after.total_tokens, "elapsed_ms":elapsed_ms,
             }),
         )?;

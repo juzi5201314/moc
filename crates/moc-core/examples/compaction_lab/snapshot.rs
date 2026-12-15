@@ -77,12 +77,19 @@ pub(super) fn fork(source: &Path, session: &Session<'_>, work: &Path, kind: Kind
 }
 
 pub(super) fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+    copy_except(source, destination, None)
+}
+
+fn copy_except(source: &Path, destination: &Path, skip: Option<&Path>) -> Result<()> {
     if !source.exists() {
         return Ok(());
     }
     fs::create_dir_all(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
+        if skip.is_some_and(|path| entry.path() == path) {
+            continue;
+        }
         let target = destination.join(entry.file_name());
         if entry.file_type()?.is_dir() {
             copy_tree(&entry.path(), &target)?;
@@ -205,6 +212,11 @@ pub(super) async fn snapshot(
         &paths.transcript,
         output.join(format!("{stage}-session.jsonl")),
     )?;
-    copy_tree(&paths.sidecar, &output.join(format!("{stage}-sidecar")))?;
+    // 诊断按本轮 ID 单独导出，不随历史累积、进入续做副本或阻断回放快照。
+    copy_except(
+        &paths.sidecar,
+        &output.join(format!("{stage}-sidecar")),
+        Some(&paths.compaction_diagnostics()),
+    )?;
     Ok(usage)
 }

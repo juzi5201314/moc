@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Result, ensure};
+use moc_core::compact::diagnostics::{Adoption, AdoptionPath};
 use moc_core::service::{CallOutcome, CallPhase, ModelCall};
 use moc_protocol::methods::PromptResult;
 use serde::{Deserialize, Serialize};
@@ -204,6 +205,50 @@ fn anchors(case: &Case, text: &str) -> Value {
     json!({"hits":hits, "total":case.anchors.len()})
 }
 
+fn adoption(
+    dir: &Path,
+    key: &str,
+    result: &Value,
+    md: &mut String,
+) -> Result<(&'static str, Option<Adoption>)> {
+    let compact = &result["compact"];
+    let (status, label) = if compact["full"] == false
+        || matches!(compact["method"].as_str(), Some("eocc" | "grok_build"))
+    {
+        ("not_applicable", "不适用")
+    } else if result["adoption_export_failed"] == true {
+        ("export_failed", "未知（导出失败）")
+    } else if compact["full"] == true
+        && compact["method"] == "soft"
+        && let Some(id) = compact["entry_id"].as_str()
+    {
+        match Adoption::read(&dir.join("adoption.json"), id) {
+            Ok(Some(record)) => {
+                let path = match record.path {
+                    AdoptionPath::GuardAccepted => "通过校验",
+                    AdoptionPath::CoverageRelaxed => "放宽覆盖率后采纳",
+                    AdoptionPath::DeterministicFallback => "确定性回退",
+                };
+                let selected = record
+                    .selected_attempt
+                    .map_or_else(String::new, |n| format!("，选中第 {n} 份"));
+                writeln!(
+                    md,
+                    "  - [摘要采纳]({key}/adoption.json)：{path}，{} 份候选{selected}，{} 次摘要采样。",
+                    record.attempts, record.sampler_requests
+                )?;
+                return Ok(("recorded", Some(record)));
+            }
+            Ok(None) => ("unknown", "未知"),
+            Err(_) => ("read_failed", "未知（诊断读取失败）"),
+        }
+    } else {
+        ("unknown", "未知")
+    };
+    writeln!(md, "  - 摘要采纳：{label}")?;
+    Ok((status, None))
+}
+
 fn rounds(
     root: &Path,
     case: &Case,
@@ -222,7 +267,7 @@ fn rounds(
         let (calls, cost) = group.calls(&dir, "压缩期间对话")?;
         let compact = &result["compact"];
         let checkpoints = optional(&dir.join("checkpoints-and-usage.json"))?;
-        let diagnostic = checkpoints
+        let summary_anchors = checkpoints
             .as_array()
             .and_then(|entries| {
                 entries.iter().find(|entry| {
@@ -247,10 +292,11 @@ fn rounds(
             "- 第 {round} 轮：{stages}，{} → {} tokens，{} 次调用。[调用]({key}/calls.json) · [摘要与用量]({key}/checkpoints-and-usage.json) · [实际回放]({key}/post-context.json) · [事件]({key}/updates.jsonl)",
             result["tokens_before"], result["tokens_after"], cost.calls
         )?;
+        let (adoption_status, adoption) = adoption(&dir, &key, &result, md)?;
         let review = manual(&dir, md)?;
         rows.push(json!({"round":round, "evidence":key, "status":result["status"], "error":result["error"],
             "compact":compact, "elapsed_ms":result["elapsed_ms"], "calls":observations(&calls)?, "cost":cost,
-            "summary_anchors":diagnostic, "adoption":null, "manual":review}));
+            "summary_anchors":summary_anchors, "adoption_status":adoption_status, "adoption":adoption, "manual":review}));
     }
     Ok(rows)
 }
@@ -361,7 +407,7 @@ pub fn generate(root: &Path) -> Result<()> {
         manifest.context_window,
         manifest.reasoning
     );
-    md.push_str("首答按每份交接的第一次交付统计。只读问答不计分；未执行与不可比单列。用量为观测值，缺失不补零，非账单金额。耗时和首 token 时延单位为毫秒，均取自原始调用。摘要采纳路径未知。\n\n");
+    md.push_str("首答按每份交接的第一次交付统计。只读问答不计分；未执行与不可比单列。用量为观测值，缺失不补零，非账单金额。耗时和首 token 时延单位为毫秒，均取自原始调用。摘要采纳只说明宿主如何选择候选，不代表交接内容正确。\n\n");
     let mut cases = BTreeMap::new();
     for case in &suite.cases {
         ensure!(

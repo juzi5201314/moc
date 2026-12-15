@@ -29,11 +29,18 @@ fn requires_runtime_selection_and_confines_scenario_paths() {
 #[tokio::test]
 async fn independent_copies_keep_control_history_and_expose_all_costs() -> Result<()> {
     let server = MockServer::start().await;
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("results");
+    let second_round = output.join("once/candidate/01/handoff/round-02");
     let samples = AtomicUsize::new(0);
     let deliveries = AtomicUsize::new(0);
     Mock::given(method("POST")).respond_with(move |request: &wiremock::Request| {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
         if body["stream"] != true {
+            // 只阻断第二轮诊断文件的导出，仍应完成交接并按原计划续做。
+            if second_round.is_dir() {
+                fs::create_dir_all(second_round.join("adoption.json")).unwrap();
+            }
             let summary = match samples.fetch_add(1, Ordering::SeqCst) {
                 0 => return ResponseTemplate::new(400).set_body_json(json!({"error":{
                     "message":"maximum context length exceeded", "code":"context_length_exceeded"
@@ -72,9 +79,7 @@ async fn independent_copies_keep_control_history_and_expose_all_costs() -> Resul
         let frame = json!({"id":"answer","model":"fixture","choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
         ResponseTemplate::new(200).set_body_raw(format!("data: {frame}\n\ndata: [DONE]\n\n"), "text/event-stream")
     }).mount(&server).await;
-    let temp = tempfile::tempdir()?;
     let config = temp.path().join("config.toml");
-    let output = temp.path().join("results");
     fs::write(
         &config,
         format!(
@@ -117,6 +122,8 @@ async fn independent_copies_keep_control_history_and_expose_all_costs() -> Resul
             "--probes",
             "--baseline",
             "eocc",
+            "--candidate",
+            "moc",
         ]
         .into_iter()
         .map(str::to_owned),
@@ -145,6 +152,22 @@ async fn independent_copies_keep_control_history_and_expose_all_costs() -> Resul
         60
     );
     assert_eq!(groups["candidate"]["all"]["passed"], 2);
+    let rounds = &groups["candidate"]["generations"][0]["rounds"];
+    let path = output.join("once/candidate/01/handoff/round-01/adoption.json");
+    let adoption: Value = read(&path)?;
+    assert_eq!(rounds[0]["adoption"], adoption);
+    assert_eq!(adoption["entry_id"], rounds[0]["compact"]["entry_id"]);
+    assert_eq!(adoption["path"], "deterministic_fallback");
+    assert_eq!(rounds[0]["adoption_status"], "recorded");
+    assert_eq!(rounds[1]["adoption_status"], "export_failed");
+    assert_eq!(rounds[1]["status"], "completed");
+    assert_eq!(rounds[1]["cost"]["calls"], 3);
+    assert_eq!(
+        baseline["generations"][0]["rounds"][0]["adoption_status"],
+        "not_applicable"
+    );
+    let sidecar = path.with_file_name("post-sidecar");
+    assert!(!sidecar.join("compaction-diagnostics").exists());
     let mut sessions = BTreeSet::new();
     for arm in ["original", "baseline", "candidate"] {
         for mode in ["delivery-01", "delivery-02", "direct", "retrieval"] {
@@ -221,6 +244,13 @@ async fn independent_copies_keep_control_history_and_expose_all_costs() -> Resul
     fs::remove_file(config)?;
     report::generate(&output)?;
     assert_eq!(read::<Value>(output.join("report.json"))?, data);
+    // 即使摘要本身带有确定性回退的标签，也不能用它补全缺失的实验记录。
+    fs::remove_file(path)?;
+    report::generate(&output)?;
+    let rescored: Value = read(output.join("report.json"))?;
+    let first = &rescored["cases"]["once"]["candidate"]["generations"][0]["rounds"][0];
+    assert_eq!(first["adoption_status"], "unknown");
+    assert!(first["adoption"].is_null());
     assert_eq!(server.received_requests().await.unwrap().len(), count);
     Ok(())
 }

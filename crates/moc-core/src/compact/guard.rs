@@ -43,17 +43,43 @@ pub(crate) enum Verdict {
     },
 }
 
-impl Verdict {
-    /// 只记录拒收类别，避免把用户事实、路径和完整修复提示写进日志。
-    pub(crate) fn kind(&self) -> &'static str {
+/// 日志和采纳诊断只保留类别，不携带缺口原文或任务标识。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum VerdictKind {
+    Ok,
+    Short,
+    Sections,
+    Required,
+    TerminalJob,
+    ConflictingWork,
+    Coverage,
+}
+
+impl VerdictKind {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
-            Self::Short(_) => "short",
-            Self::Sections(_) => "sections",
-            Self::Required(_) => "required",
-            Self::TerminalJob(_) => "terminal_job",
+            Self::Short => "short",
+            Self::Sections => "sections",
+            Self::Required => "required",
+            Self::TerminalJob => "terminal_job",
             Self::ConflictingWork => "conflicting_work",
-            Self::Coverage { .. } => "coverage",
+            Self::Coverage => "coverage",
+        }
+    }
+}
+
+impl Verdict {
+    pub(super) fn kind(&self) -> VerdictKind {
+        match self {
+            Self::Ok => VerdictKind::Ok,
+            Self::Short(_) => VerdictKind::Short,
+            Self::Sections(_) => VerdictKind::Sections,
+            Self::Required(_) => VerdictKind::Required,
+            Self::TerminalJob(_) => VerdictKind::TerminalJob,
+            Self::ConflictingWork => VerdictKind::ConflictingWork,
+            Self::Coverage { .. } => VerdictKind::Coverage,
         }
     }
     /// 重试提示词里写的拒收原因。

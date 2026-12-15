@@ -12,7 +12,8 @@ use crate::ResolvedModel;
 use crate::error::CoreError;
 use crate::session::state::SessionState;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Stage {
     Initial,
     /// 上游按输入加输出上限校验时，先让出输出预留，不改任何一条消息。
@@ -41,7 +42,7 @@ impl<'a> SummaryView<'a> {
     }
 
     /// 不为零星收益破坏上游缓存前缀。只有重复载荷占历史过半才换用稀疏视图。
-    pub fn condense(&mut self, state: &SessionState, counter: TokenCounter) {
+    pub fn condense(&mut self, state: &SessionState, counter: TokenCounter) -> bool {
         let projected = project_tools(&self.messages, state, Projection::Repeated);
         let before = super::cached_messages_tokens_with(state, &self.messages, counter);
         let kept = super::cached_messages_tokens_with(state, &projected, counter);
@@ -49,7 +50,9 @@ impl<'a> SummaryView<'a> {
             let removed = before - kept;
             tracing::info!(session = %state.session.id, removed, kept, "摘要输入折叠重复工具载荷");
             self.messages = Cow::Owned(projected);
+            return true;
         }
+        false
     }
 
     /// 容量换档与质量修复分别有界。修复复用已经被上游接受的输入，不重试已拒绝的长前缀。

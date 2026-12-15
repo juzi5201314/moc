@@ -5,6 +5,7 @@
 
 pub mod archive;
 pub(crate) mod checkpoint;
+pub mod diagnostics;
 mod digest;
 mod eocc;
 pub mod grok_build;
