@@ -642,6 +642,17 @@ mod tests {
         let catalog = catalog_with(Vec::new());
         let rendered = render_signatures(&catalog, SessionEngine::Ptc, false, &config)
             .expect("PTC 模式应渲染核心签名");
+        for constraint in [
+            "persistent requires async=true and no timeout_secs",
+            "append requires phase and non-empty items",
+            "move requires a different file and its tag",
+            "terminal_only?: boolean",
+        ] {
+            assert!(
+                rendered.contains(constraint),
+                "PTC 工具签名缺少 {constraint}"
+            );
+        }
         assert!(
             rendered.contains(
                 r#"edits?: { delete?: Array<{ from: number, to: number }>, insert?: Array<{ after: number, text: string }>, replace?: Array<{ from: number, text: string, to: number }> }"#

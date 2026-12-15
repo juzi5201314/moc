@@ -120,6 +120,69 @@ async fn ptc_execute_executes_worker_in_normal_mode() {
 }
 
 #[tokio::test]
+async fn ptc_grep_literals_preserve_special_characters_and_byte_positions() {
+    assert!(support::require_moc_bin("PTC 多字面量检索"));
+    let upstream = MockServer::builder().start().await;
+    let search = support::tool_stream(vec![(
+        "search",
+        "execute",
+        json!({
+            "description": "检查多字面量命中位置",
+            "code": r#"
+            const hit = await tools.grep({path:'sample.txt',
+                literals:['open(', 'close(', '左|右', 'x\\y'], positions:true});
+            return hit.structuredContent.reads.map(r => `${r.offset}:${r.byte_offset}`).join(',');
+        "#
+        }),
+    )]);
+    support::mount_tool_rounds(&upstream, [search]).await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    std::fs::write(
+        h.root.path().join("work/sample.txt"),
+        "左|右 open( x\\y\nclose(\n左 右 xy",
+    )
+    .unwrap();
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.prompt(&id, "检索特殊字符").await;
+    let results = support::tool_result_texts(&h.load(&id).await);
+    assert_eq!(results, ["1:0,1:8,1:14,2:0"]);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn ptc_todo_append_requires_phase_and_nonempty_items() {
+    assert!(support::require_moc_bin("PTC 追加任务"));
+    let upstream = MockServer::builder().start().await;
+    let append = support::tool_stream(vec![(
+        "append",
+        "execute",
+        json!({
+            "description": "核对追加任务的声明和校验",
+            "code": r#"
+            const {phase, items} = (await catalog.describe('todo')).inputSchema.properties;
+            if (!phase.description.includes('Required for append') || !items.description.includes('non-empty'))
+                throw Error('missing append constraints');
+            for (const args of [{items:['bad']}, {phase:'p', items:[]}]) {
+                try { await tools.todo({op:'append', ...args}); }
+                catch (e) { if (e.code === 'E_BAD_PAYLOAD') continue; throw e; }
+                throw Error('invalid append accepted');
+            }
+            await tools.todo({op:'append', phase:'p', items:['ok']});
+            return 'accepted';
+        "#
+        }),
+    )]);
+    support::mount_tool_rounds(&upstream, [append]).await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let id = h.session(moc_protocol::SessionEngine::Ptc).await;
+    h.prompt(&id, "检查追加参数").await;
+    let loaded = h.load(&id).await;
+    assert_eq!(support::tool_result_texts(&loaded), ["accepted"]);
+    assert_eq!(loaded.todos[0].items.len(), 1);
+    h.close().await;
+}
+
+#[tokio::test]
 async fn ptc_stops_repeated_reads_but_allows_long_line_progress() {
     assert!(support::require_moc_bin("PTC 循环保护"));
     let upstream = MockServer::builder().start().await;

@@ -94,7 +94,7 @@ impl Tool for TodoTool {
         "todo"
     }
     fn description(&self) -> &'static str {
-        "Track multi-step work (3+ steps, multi-file, or itemized requests; skip single-step work). Mark each task done before moving on (auto-advances next); batch with other tool calls when possible."
+        "Track multi-step work; append requires phase and non-empty items. Use for 3+ steps, multi-file or itemized requests; skip single-step work. Mark each task done before moving on (auto-advances next); batch with other tool calls when possible."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -112,8 +112,8 @@ impl Tool for TodoTool {
                     "op":{"type":"string","enum":["init","start","done","drop","block","unblock","append","view","rm"],"description":"init replaces the whole list; start/done/drop/block/unblock/rm target a task or phase; append adds tasks; view reads without writing"},
                     "list":{"type":"array","description":"phases for init","items":{"type":"object","properties":{"phase":{"type":"string"},"items":{"type":"array","items":{"type":"string"}}},"required":["phase","items"],"additionalProperties":false}},
                     "task":{"type":"string","description":"verbatim task content, not an id"},
-                    "phase":{"type":"string","description":"phase name; append creates it lazily"},
-                    "items":{"type":"array","items":{"type":"string"},"description":"tasks for a flat init or append"},
+                    "phase":{"type":"string","description":"Required for append; a new phase name creates that phase."},
+                    "items":{"type":"array","items":{"type":"string"},"description":"Tasks for a flat init. Required and non-empty for append."},
                     "reason":{"type":"string","description":"blocker note for block"}
                 }),
                 &["op"],

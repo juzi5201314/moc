@@ -18,5 +18,5 @@ pub(crate) fn resolve_scan_root(cwd: &Path, requested: Option<&str>) -> Result<P
         cwd.join(requested)
     };
     fs::canonicalize(&candidate)
-        .map_err(|error| ToolError::new("E_ACCESS", format!("{}: {error}", candidate.display())))
+        .map_err(|error| super::read::map_read_error(&candidate.to_string_lossy(), error))
 }

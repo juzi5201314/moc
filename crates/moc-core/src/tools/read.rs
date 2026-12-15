@@ -475,7 +475,7 @@ fn read_image(
     Ok(outcome)
 }
 
-fn map_read_error(path: &str, error: std::io::Error) -> ToolError {
+pub(super) fn map_read_error(path: &str, error: std::io::Error) -> ToolError {
     let text = error.to_string();
     let code = if text.contains("E_BINARY") {
         "E_BINARY"

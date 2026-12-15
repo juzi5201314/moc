@@ -159,13 +159,13 @@ fn validate_description(args: &BashArgs) -> Result<(), ToolError> {
 pub(crate) fn description_for(shell: Option<&crate::shell::ShellChoice>) -> String {
     match shell {
         Some(shell) => format!(
-            "Run a shell command. The active shell is {} ({}); write {} commands. {BACKGROUND_NOTE}",
+            "{COMMAND_SUMMARY} The active shell is {} ({}); write {} commands. {BACKGROUND_NOTE}",
             shell.label(),
             shell.program.display(),
             crate::shell::dialect(shell),
         ),
         None => format!(
-            "Run a shell command. No supported shell was found on this platform. {BACKGROUND_NOTE}"
+            "{COMMAND_SUMMARY} No supported shell was found on this platform. {BACKGROUND_NOTE}"
         ),
     }
 }
@@ -177,7 +177,7 @@ impl Tool for BashTool {
         "bash"
     }
     fn description(&self) -> &'static str {
-        "Run a shell command in the platform shell; see the environment section for the active shell and dialect."
+        COMMAND_SUMMARY
     }
     fn tier(&self) -> Tier {
         Tier::Exec
@@ -321,8 +321,10 @@ impl Tool for BashTool {
     }
 }
 
+const COMMAND_SUMMARY: &str =
+    "Run a shell command; lifecycle=persistent requires async=true and no timeout_secs.";
 /// 工具描述里关于自动转后台的说明：模型应当预先知道长命令不会一直阻塞。
-const BACKGROUND_NOTE: &str = "Long foreground commands move to background automatically after tools.bash.foreground_after_secs. Prefer narrow, non-interactive commands; start known-long runs with async=true. Only long-lived services use lifecycle=persistent; set async=true and omit timeout_secs.";
+const BACKGROUND_NOTE: &str = "Long foreground commands move to background automatically after tools.bash.foreground_after_secs. Prefer narrow, non-interactive commands; start known-long runs with async=true. Reserve persistent for long-lived services.";
 
 /// 转入后台时附在结果里的输出尾部行数。
 const BACKGROUNDED_TAIL_LINES: usize = 20;

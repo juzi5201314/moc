@@ -28,6 +28,73 @@ async fn harness_with(support: SandboxSupport) -> Harness {
 }
 
 #[tokio::test]
+async fn scans_distinguish_missing_roots_from_denied_paths_and_empty_results() {
+    use crate::support;
+    use serde_json::json;
+    use wiremock::MockServer;
+
+    let upstream = MockServer::builder().start().await;
+    let h = Harness::with_sandbox_support(
+        &upstream.uri(),
+        "openai_chat",
+        "test/gpt-test:off",
+        "test/gpt-test:off",
+        "[sandbox]\ndefault_mode='workspace_only'\non_denied='deny'",
+        all_modes(),
+    )
+    .await;
+    let missing = h.root.path().join("work/missing");
+    let calls = support::tool_stream(vec![
+        ("read", "read", json!({"path":"missing"})),
+        ("grep", "grep", json!({"path":"missing", "pattern":"x"})),
+        ("find", "find", json!({"path":"missing", "glob":["*"]})),
+        ("grep_abs", "grep", json!({"path":missing, "pattern":"x"})),
+        ("find_abs", "find", json!({"path":missing, "glob":["*"]})),
+        (
+            "denied_present",
+            "grep",
+            json!({"path":"../home", "pattern":"x"}),
+        ),
+        (
+            "denied_missing",
+            "find",
+            json!({"path":"../missing", "glob":["*"]}),
+        ),
+        ("grep_empty", "grep", json!({"path":".", "pattern":"x"})),
+        (
+            "find_empty",
+            "find",
+            json!({"path":".", "glob":["*.absent"]}),
+        ),
+    ]);
+    support::mount_tool_rounds(&upstream, [calls]).await;
+    let id = h.session(SessionEngine::Standard).await;
+    h.prompt(&id, "核对搜索根").await;
+    let loaded = h.load(&id).await;
+    let results: Vec<_> = loaded
+        .entries
+        .iter()
+        .flat_map(|e| e.message.tool_results())
+        .collect();
+    assert_eq!(results.len(), 9);
+    for result in results {
+        let text = &result.content;
+        match result.tool_call_id.as_str() {
+            "denied_present" | "denied_missing" => {
+                assert!(text.starts_with("[E_SANDBOX_DENIED]"), "{text}")
+            }
+            "grep_empty" => assert_eq!(text, "No matches found"),
+            "find_empty" => assert_eq!(text, "No files found matching pattern"),
+            _ => assert!(
+                text.starts_with("[E_NOT_FOUND]") && text.contains("missing"),
+                "{text}"
+            ),
+        }
+    }
+    h.close().await;
+}
+
+#[tokio::test]
 async fn set_permission_accepts_only_supported_modes_and_clear_grants() {
     let harness = harness_with(all_modes()).await;
     let id = harness.session(SessionEngine::Standard).await;
