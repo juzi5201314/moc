@@ -637,6 +637,174 @@ fn persistent_allowed_dirs_and_commands_exempt_scoped_targets_without_bypassing_
     assert!(matches!(eval_with("rm -r /var/cache/build-42 && echo hi", "/work"), GuardVerdict::Confirm(_)), "单段命令正则不放行复合链");
 }
 
+#[test]
+fn posix_for_loop_resolves_static_targets_and_aggregates_common_grant_dirs() {
+    let patterns = defaults();
+    let cmd = r#"r=/tmp/moc-xl-PHFIWMXl; test -d $r && test -O $r && ! test -L $r || exit 2; for p in vdesct1K vdesct1F zmainD zmainB; do rm -rf -- "$r/$p" "$r/w$p" || exit 5; done; du -sh "$r""#;
+
+    // 1. 未豁免时应聚合为 OutsideWorkspace 的批量静态路径（而非删除动态/未知路径）
+    let verdict = eval_in(cmd, Some(ShellKind::Bash), "/work/proj", "/work/proj", &patterns);
+    let GuardVerdict::Confirm(finding) = verdict else {
+        panic!("工作区外 for 循环批量删除应触发确认: {verdict:?}");
+    };
+    assert_eq!(finding.summary, t!("core.err.guard_summary_outside"));
+    assert!(finding.allow_session);
+    assert!(finding.reason.contains('8'), "应汇总 8 个目标: {}", finding.reason);
+    assert!(
+        finding.reason.contains("/tmp/moc-xl-PHFIWMXl"),
+        "说明应包含共同父目录: {}",
+        finding.reason
+    );
+    assert!(
+        finding.snippet.contains(r#"rm -rf -- "$r/$p" "$r/w$p""#),
+        "高亮片段应指向循环内 rm 语句: {}",
+        finding.snippet
+    );
+    match &finding.kind {
+        DangerKind::DeletePaths { risk, normalized } => {
+            assert_eq!(*risk, TargetRisk::OutsideWorkspace);
+            assert_eq!(normalized.len(), 8);
+            let common = common_safe_grant_dirs(normalized);
+            let displays: Vec<String> = common.iter().map(|d| d.display_string()).collect();
+            assert_eq!(displays, vec!["/tmp/moc-xl-PHFIWMXl", "/tmp"]);
+        }
+        other => panic!("期望聚合为 DeletePaths，实际: {other:?}"),
+    }
+
+    // 2. 授予共同父目录 DeleteWithin(/tmp/moc-xl-PHFIWMXl) 后整条循环命令直接放行
+    let scoped_dir = paths::normalize_target(
+        "/tmp/moc-xl-PHFIWMXl",
+        false,
+        Path::new("/work/proj"),
+        Path::new("/work/proj"),
+    )
+    .unwrap();
+    let grants = vec![DangerousGrant::DeleteWithin(scoped_dir)];
+    let ctx = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: Path::new("/work/proj"),
+        cwd: Path::new("/work/proj"),
+        safety_guard: true,
+        deny_patterns: &patterns,
+        grants: &grants,
+        allowed_dirs: &[],
+        allowed_commands: &[],
+    };
+    assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow);
+
+    // 3. 工作区内安全子目录的 for 循环直接静默放行
+    let safe_loop =
+        r#"base=./build; for sub in cache tmp-{1..3} out_{a,b}; do rm -rf "$base/$sub"; done"#;
+    assert_eq!(
+        eval_in(
+            safe_loop,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Allow
+    );
+
+    // 4. for 循环中混入根目录或系统目录必须按 Critical 拦住且禁止会话级放行
+    let crit_loop = r#"for d in /tmp/ok /etc; do rm -rf "$d"; done"#;
+    let crit_verdict = eval_in(
+        crit_loop,
+        Some(ShellKind::Bash),
+        "/work/proj",
+        "/work/proj",
+        &patterns,
+    );
+    assert!(
+        matches!(crit_verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+        "循环中任一目标命中系统目录必须按 Critical 拦: {crit_verdict:?}"
+    );
+
+    // 5. for 循环中存在空串候选拼出根目录触发 R2 硬拒
+    let trap_loop = r#"for d in dist ""; do rm -rf "$d/"; done"#;
+    let trap_verdict = eval_in(
+        trap_loop,
+        Some(ShellKind::Bash),
+        "/work/proj",
+        "/work/proj",
+        &patterns,
+    );
+    assert!(
+        matches!(
+            trap_verdict,
+            GuardVerdict::Reject {
+                code: "E_BASH_GUARD",
+                ..
+            }
+        ),
+        "循环变量含空串拼出根目录必须硬拒: {trap_verdict:?}"
+    );
+
+    // 6. for 列表内命令替换也必须递归扫描
+    let subst_loop = r#"for x in $(rm -rf /); do echo "$x"; done"#;
+    assert!(matches!(
+        eval_in(
+            subst_loop,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Confirm(ref f) if !f.allow_session
+    ));
+}
+
+#[test]
+fn posix_control_flow_joins_branch_variables_soundly() {
+    let patterns = defaults();
+    // 1. if/else 两分支均为工作区安全子目录 -> 合并后静默放行
+    let safe_if = r#"if [ -n "$CI" ]; then dir=dist; else dir=build; fi; rm -rf "$dir""#;
+    assert_eq!(
+        eval_in(
+            safe_if,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Allow
+    );
+
+    // 2. then 分支赋值为系统目录而 else 覆盖为安全目录 -> 汇合后必须保留 /etc 风险，不能被 else 覆盖漏报
+    let unsafe_if = r#"if [ -n "$CI" ]; then dir=/etc; else dir=dist; fi; rm -rf "$dir""#;
+    let verdict = eval_in(
+        unsafe_if,
+        Some(ShellKind::Bash),
+        "/work/proj",
+        "/work/proj",
+        &patterns,
+    );
+    assert!(
+        matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+        "then 分支的系统目录赋值不可被 else 覆盖漏报: {verdict:?}"
+    );
+
+    // 3. 无 else 的 if 仅在条件成立时赋非空安全值，未成立时若变量未定义可能为空拼根 -> 必须硬拒
+    let partial_if = r#"if [ -n "$CI" ]; then dir=dist; fi; rm -rf "$dir/""#;
+    let partial_verdict = eval_in(
+        partial_if,
+        Some(ShellKind::Bash),
+        "/work/proj",
+        "/work/proj",
+        &patterns,
+    );
+    assert!(
+        matches!(
+            partial_verdict,
+            GuardVerdict::Reject {
+                code: "E_BASH_GUARD",
+                ..
+            }
+        ),
+        "未覆盖分支的变量必须退回动态并触发空变量删根检查: {partial_verdict:?}"
+    );
+}
+
 fn encode_base64_for_test(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();

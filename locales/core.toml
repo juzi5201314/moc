@@ -1600,6 +1600,9 @@ guard_summary_recursive_force = { zh = "强制递归删除", en = "forced recurs
 guard_reason_root = { zh = "检测到针对系统/盘符根或顶层系统目录的破坏性操作，目标：%{target}。此操作不可按会话永久放行。", en = "Detected destructive action targeting a root, drive, home, or top-level system path: %{target}. Session-wide exemption is disabled." }
 guard_reason_workspace_root = { zh = "检测到针对当前工作区根目录自身的删除操作，目标：%{target}。", en = "Detected deletion targeting the workspace root itself: %{target}." }
 guard_reason_outside = { zh = "检测到作用于当前工作区之外的删除操作，目标：%{target}。", en = "Detected deletion targeting a path outside the workspace: %{target}." }
+guard_reason_outside_multi_in_dir = { zh = "检测到作用于当前工作区之外的批量删除操作，共 %{count} 个目标位于 %{dir} 下（%{sample} 等）。", en = "Detected bulk deletion outside the workspace targeting %{count} paths under %{dir} (%{sample}, etc.)." }
+guard_reason_outside_multi = { zh = "检测到作用于当前工作区之外的批量删除操作，共 %{count} 个目标（%{sample} 等）。", en = "Detected bulk deletion outside the workspace targeting %{count} paths (%{sample}, etc.)." }
+guard_reason_workspace_root_multi = { zh = "检测到包含当前工作区根目录的批量删除操作，共 %{count} 个目标（%{sample} 等）。", en = "Detected bulk deletion including the workspace root across %{count} paths (%{sample}, etc.)." }
 guard_reason_dynamic = { zh = "检测到目标无法静态确定的破坏性删除操作（含未解析变量或通配符）：%{target}。", en = "Detected destructive deletion with an unresolved dynamic or wildcard target: %{target}." }
 guard_reason_destructive = { zh = "检测到高危系统/磁盘/镜像清空操作：%{detail}。", en = "Detected destructive system, disk, or mirror-wipe operation: %{detail}." }
 guard_reason_encoded_ps = { zh = "检测到使用 -EncodedCommand 的 PowerShell 命令，且无法解码审计其内容。", en = "Detected a PowerShell -EncodedCommand invocation whose payload could not be decoded for safety inspection." }

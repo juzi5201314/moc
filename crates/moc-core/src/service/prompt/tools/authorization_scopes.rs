@@ -154,7 +154,11 @@ pub(super) fn plan_dangerous_scopes(
             *path_span,
             *prefix_highlightable,
         ),
-        DangerKind::DeletePath { .. } | DangerKind::DeleteDynamic => {
+        DangerKind::DeletePaths {
+            risk: TargetRisk::OutsideWorkspace,
+            normalized,
+        } => plan_delete_paths_scopes(command, finding.snippet_span, normalized),
+        DangerKind::DeletePath { .. } | DangerKind::DeletePaths { .. } | DangerKind::DeleteDynamic => {
             // 工作区根删除与动态路径删除绝不放宽到父目录、不提供持久化、不放宽为 `rm *`，只给整条精确命令。
             vec![PlannedScope {
                 scope: session_scope(
@@ -256,6 +260,67 @@ fn plan_delete_path_scopes(
     // 持久化快捷项排在全部会话范围之后，确保默认项永远是会话级且不干扰代码段悬停触发。
     for (scope_id, dir_display, target, highlight, grant) in persist_entries {
         push_dir_persist_pair(&mut out, &scope_id, &dir_display, target, highlight, grant);
+    }
+
+    out
+}
+
+fn plan_delete_paths_scopes(
+    command: &str,
+    snippet_span: Option<(usize, usize)>,
+    normalized: &[guard::NormalizedPath],
+) -> Vec<PlannedScope<DangerousGrant>> {
+    let snippet_highlight = snippet_span.map(to_span);
+    let snippet_target = snippet_highlight.map(|_| PermissionSpanTarget::Command);
+    let mut out = Vec::new();
+    let mut persist_entries: Vec<(String, String, DangerousGrant)> = Vec::new();
+
+    for dir in common_safe_grant_dirs(normalized) {
+        let depth = dir.segments().len();
+        let scope_id = format!("allow_session_dir:{depth}");
+        let dir_display = dir.display_string();
+        let grant = DangerousGrant::DeleteWithin(dir);
+        out.push(PlannedScope {
+            scope: session_scope(
+                scope_id.clone(),
+                t!(
+                    "protocol.perm.allow_delete_within",
+                    dir = compact_path_label(&dir_display)
+                )
+                .into_owned(),
+                Some(dir_wildcard_display(&dir_display)),
+                snippet_target,
+                snippet_highlight,
+                None,
+            ),
+            grant: grant.clone(),
+            persist: None,
+        });
+        persist_entries.push((scope_id, dir_display, grant));
+    }
+
+    out.push(PlannedScope {
+        scope: session_scope(
+            "allow_session".to_owned(),
+            t!("protocol.perm.allow_command").into_owned(),
+            Some(compact_inline(command.trim(), 72)),
+            snippet_target,
+            snippet_highlight,
+            None,
+        ),
+        grant: DangerousGrant::ExactCommand(command.trim_start().to_owned()),
+        persist: None,
+    });
+
+    for (scope_id, dir_display, grant) in persist_entries {
+        push_dir_persist_pair(
+            &mut out,
+            &scope_id,
+            &dir_display,
+            snippet_target,
+            snippet_highlight,
+            grant,
+        );
     }
 
     out
@@ -791,6 +856,40 @@ mod tests {
                 .any(|p| matches!(p.grant, DangerousGrant::CommandPrefix(_))),
             "删除命令绝不允许生成动词前缀授权"
         );
+    }
+
+    #[test]
+    fn multi_target_for_loop_delete_plans_common_safe_directory_scopes() {
+        let command = r#"r=/tmp/moc-xl-PHFIWMXl; for p in vdesct1K zmainB; do rm -rf -- "$r/$p" "$r/w$p"; done"#;
+        let ctx = GuardContext {
+            shell_kind: Some(ShellKind::Bash),
+            workspace: Path::new("/home/alice/project"),
+            cwd: Path::new("/home/alice/project"),
+            safety_guard: true,
+            deny_patterns: &[],
+            grants: &[],
+            allowed_dirs: &[],
+            allowed_commands: &[],
+        };
+        let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
+            panic!("应命中批量工作区外删除确认");
+        };
+        let planned = plan_dangerous_scopes(command, &finding);
+        let session: Vec<_> = planned.iter().filter(|p| p.persist.is_none()).collect();
+        let persisted: Vec<_> = planned.iter().filter(|p| p.persist.is_some()).collect();
+
+        assert_eq!(session.len(), 3, "应提供两级共同安全父目录 + 整条命令精确授权");
+        assert_eq!(session[0].scope.id, "allow_session_dir:2");
+        assert_eq!(
+            session[0].scope.summary.as_deref(),
+            Some("/tmp/moc-xl-PHFIWMXl/*")
+        );
+        assert!(matches!(session[0].grant, DangerousGrant::DeleteWithin(_)));
+        assert_eq!(session[1].scope.id, "allow_session_dir:1");
+        assert_eq!(session[1].scope.summary.as_deref(), Some("/tmp/*"));
+        assert_eq!(session[2].scope.id, "allow_session");
+        assert!(matches!(session[2].grant, DangerousGrant::ExactCommand(_)));
+        assert_eq!(persisted.len(), 4, "两级安全目录各有项目/全局两项永久允许");
     }
 
     #[test]

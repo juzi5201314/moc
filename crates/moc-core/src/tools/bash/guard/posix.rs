@@ -26,6 +26,89 @@ const WRAPPERS: &[&str] = &[
 ];
 
 /// POSIX / Git Bash 护栏入口。
+/// 静态变量/词展开的候选集合上限，防止病态花括号或循环展开导致组合爆炸。
+const MAX_STATIC_SET_LEN: usize = 1024;
+
+/// 有限静态抽象值域：跟踪单个确定字符串，或来自 `for` 循环 / 花括号 / 分支合并的有限候选集。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AbsVal {
+    Exact(String),
+    OneOf(Vec<String>),
+}
+
+impl AbsVal {
+    fn from_values(values: Vec<String>) -> Option<Self> {
+        let mut deduped = Vec::new();
+        for v in values {
+            if !deduped.contains(&v) {
+                deduped.push(v);
+                if deduped.len() > MAX_STATIC_SET_LEN {
+                    return None;
+                }
+            }
+        }
+        match deduped.len() {
+            0 => None,
+            1 => Some(Self::Exact(deduped.pop().unwrap())),
+            _ => Some(Self::OneOf(deduped)),
+        }
+    }
+
+    fn as_slice(&self) -> &[String] {
+        match self {
+            Self::Exact(s) => std::slice::from_ref(s),
+            Self::OneOf(list) => list.as_slice(),
+        }
+    }
+
+    fn exact(&self) -> Option<&str> {
+        match self {
+            Self::Exact(s) => Some(s.as_str()),
+            Self::OneOf(_) => None,
+        }
+    }
+
+    fn join(a: &Self, b: &Self) -> Option<Self> {
+        if a == b {
+            return Some(a.clone());
+        }
+        let mut merged = Vec::with_capacity(a.as_slice().len() + b.as_slice().len());
+        merged.extend(a.as_slice().iter().cloned());
+        merged.extend(b.as_slice().iter().cloned());
+        Self::from_values(merged)
+    }
+}
+
+type VarEnv = HashMap<String, AbsVal>;
+
+/// 在控制流汇合点合并多条分支的变量环境；仅保留在所有可达分支中均有界静态已知的变量。
+fn join_var_envs(envs: &[VarEnv]) -> VarEnv {
+    let Some((first, rest)) = envs.split_first() else {
+        return VarEnv::new();
+    };
+    let mut out = VarEnv::new();
+    for (name, val) in first {
+        let mut acc = val.clone();
+        let mut ok = true;
+        for other in rest {
+            let Some(other_val) = other.get(name) else {
+                ok = false;
+                break;
+            };
+            let Some(joined) = AbsVal::join(&acc, other_val) else {
+                ok = false;
+                break;
+            };
+            acc = joined;
+        }
+        if ok {
+            out.insert(name.clone(), acc);
+        }
+    }
+    out
+}
+
+/// POSIX / Git Bash 护栏入口。
 pub(super) fn inspect_posix(
     source: &str,
     workspace: &Path,
@@ -74,8 +157,8 @@ struct Walker<'a> {
     workspace: &'a Path,
     cwd: &'a Path,
     depth: usize,
-    /// 同命令内已知的静态变量值；赋值为动态表达时移除键，显式赋空保留 `""`。
-    vars: HashMap<String, String>,
+    /// 同命令内已知的静态变量值/有限候选集；赋值为动态表达时移除键，显式赋空保留 `Exact("")`。
+    vars: VarEnv,
     reject: Option<(&'static str, String)>,
     findings: Vec<DangerFinding>,
 }
@@ -169,36 +252,191 @@ impl<'a> Walker<'a> {
 
     fn walk_compound(&mut self, compound: &ast::CompoundCommand) {
         match compound {
-            ast::CompoundCommand::Subshell(c) => self.walk_list(&c.list),
+            ast::CompoundCommand::Subshell(c) => {
+                let saved = self.vars.clone();
+                self.walk_list(&c.list);
+                self.vars = saved;
+            }
             ast::CompoundCommand::BraceGroup(c) => self.walk_list(&c.list),
-            ast::CompoundCommand::ForClause(c) => self.walk_list(&c.body.list),
-            ast::CompoundCommand::ArithmeticForClause(c) => self.walk_list(&c.body.list),
+            ast::CompoundCommand::ForClause(c) => self.walk_for_clause(c),
+            ast::CompoundCommand::ArithmeticForClause(c) => {
+                self.walk_loop_list(None, &c.body.list)
+            }
             ast::CompoundCommand::WhileClause(c) | ast::CompoundCommand::UntilClause(c) => {
-                self.walk_list(&c.0);
-                self.walk_list(&c.1.list);
+                self.walk_loop_list(Some(&c.0), &c.1.list);
             }
-            ast::CompoundCommand::IfClause(c) => {
-                self.walk_list(&c.condition);
-                self.walk_list(&c.then);
-                if let Some(elses) = &c.elses {
-                    for clause in elses {
-                        if let Some(cond) = &clause.condition {
-                            self.walk_list(cond);
-                        }
-                        self.walk_list(&clause.body);
-                    }
-                }
+            ast::CompoundCommand::IfClause(c) => self.walk_if_clause(c),
+            ast::CompoundCommand::CaseClause(c) => self.walk_case_clause(c),
+            ast::CompoundCommand::Coprocess(c) => {
+                let saved = self.vars.clone();
+                self.walk_command(&c.body, false);
+                self.vars = saved;
             }
-            ast::CompoundCommand::CaseClause(c) => {
-                for case in &c.cases {
-                    if let Some(body) = &case.cmd {
-                        self.walk_list(body);
-                    }
-                }
-            }
-            ast::CompoundCommand::Coprocess(c) => self.walk_command(&c.body, false),
             ast::CompoundCommand::Arithmetic(_) => {}
         }
+    }
+
+    fn walk_for_clause(&mut self, c: &ast::ForClauseCommand) {
+        if let Some(values) = &c.values {
+            for word in values {
+                self.scan_word_substitutions(word);
+            }
+        }
+        if self.reject.is_some() {
+            return;
+        }
+        // 空列表 `for x in ; do ... done` 不会执行循环体
+        if c.values.as_ref().is_some_and(Vec::is_empty) {
+            return;
+        }
+
+        let pre_env = self.vars.clone();
+        let iter_bound = if is_shell_ident(&c.variable_name) {
+            if let Some(values) = &c.values
+                && let Some(iter_val) = self.resolve_for_values(values)
+            {
+                self.vars.insert(c.variable_name.clone(), iter_val.clone());
+                Some(iter_val)
+            } else {
+                self.vars.remove(&c.variable_name);
+                None
+            }
+        } else {
+            None
+        };
+
+        self.walk_list(&c.body.list);
+        if self.reject.is_some() {
+            return;
+        }
+
+        // 若循环体修改了循环变量以外的变量，做一次不动点合并以捕获跨迭代回边风险
+        let mut body_entry = pre_env.clone();
+        if let Some(iter_val) = &iter_bound {
+            body_entry.insert(c.variable_name.clone(), iter_val.clone());
+        } else if is_shell_ident(&c.variable_name) {
+            body_entry.remove(&c.variable_name);
+        }
+        let widened_body = join_var_envs(&[body_entry.clone(), self.vars.clone()]);
+        if widened_body != body_entry {
+            self.vars = widened_body.clone();
+            self.walk_list(&c.body.list);
+            if self.reject.is_some() {
+                return;
+            }
+            self.vars = join_var_envs(&[widened_body, self.vars.clone()]);
+        }
+
+        self.vars = join_var_envs(&[pre_env, self.vars.clone()]);
+    }
+
+    fn walk_loop_list(&mut self, cond: Option<&ast::CompoundList>, body: &ast::CompoundList) {
+        let pre_env = self.vars.clone();
+        if let Some(cond) = cond {
+            self.walk_list(cond);
+            if self.reject.is_some() {
+                return;
+            }
+        }
+        self.walk_list(body);
+        if self.reject.is_some() {
+            return;
+        }
+        let widened = join_var_envs(&[pre_env, self.vars.clone()]);
+        if widened != self.vars {
+            self.vars = widened.clone();
+            if let Some(cond) = cond {
+                self.walk_list(cond);
+                if self.reject.is_some() {
+                    return;
+                }
+            }
+            self.walk_list(body);
+            if self.reject.is_some() {
+                return;
+            }
+            self.vars = join_var_envs(&[widened, self.vars.clone()]);
+        }
+    }
+
+    fn walk_if_clause(&mut self, c: &ast::IfClauseCommand) {
+        self.walk_list(&c.condition);
+        if self.reject.is_some() {
+            return;
+        }
+        let after_cond_env = self.vars.clone();
+        let mut branch_envs: Vec<VarEnv> = Vec::new();
+        let mut has_unconditional_else = false;
+
+        self.vars = after_cond_env.clone();
+        self.walk_list(&c.then);
+        if self.reject.is_some() {
+            return;
+        }
+        branch_envs.push(self.vars.clone());
+
+        if let Some(elses) = &c.elses {
+            let mut fallthrough_env = after_cond_env;
+            for clause in elses {
+                self.vars = fallthrough_env.clone();
+                if let Some(cond) = &clause.condition {
+                    self.walk_list(cond);
+                    if self.reject.is_some() {
+                        return;
+                    }
+                    fallthrough_env = self.vars.clone();
+                } else {
+                    has_unconditional_else = true;
+                }
+                self.walk_list(&clause.body);
+                if self.reject.is_some() {
+                    return;
+                }
+                branch_envs.push(self.vars.clone());
+            }
+            if !has_unconditional_else {
+                branch_envs.push(fallthrough_env);
+            }
+        } else {
+            branch_envs.push(after_cond_env);
+        }
+
+        self.vars = join_var_envs(&branch_envs);
+    }
+
+    fn walk_case_clause(&mut self, c: &ast::CaseClauseCommand) {
+        self.scan_word_substitutions(&c.value);
+        if self.reject.is_some() {
+            return;
+        }
+        let base_env = self.vars.clone();
+        let mut branch_envs: Vec<VarEnv> = Vec::new();
+        let mut has_wildcard = false;
+
+        for case in &c.cases {
+            for pat in &case.patterns {
+                self.scan_word_substitutions(pat);
+                if self.resolve_word_static(pat).as_deref() == Some("*") {
+                    has_wildcard = true;
+                }
+            }
+            if self.reject.is_some() {
+                return;
+            }
+            self.vars = base_env.clone();
+            if let Some(body) = &case.cmd {
+                self.walk_list(body);
+                if self.reject.is_some() {
+                    return;
+                }
+            }
+            branch_envs.push(self.vars.clone());
+        }
+
+        if !has_wildcard {
+            branch_envs.push(base_env);
+        }
+        self.vars = join_var_envs(&branch_envs);
     }
 
     fn walk_redirect(&mut self, redirect: &ast::IoRedirect) {
@@ -276,7 +514,8 @@ impl<'a> Walker<'a> {
                     && let Some((lhs, rhs)) = val.split_once('=')
                     && is_shell_ident(lhs)
                 {
-                    self.vars.insert(lhs.to_owned(), rhs.to_owned());
+                    self.vars
+                        .insert(lhs.to_owned(), AbsVal::Exact(rhs.to_owned()));
                 } else if let Some((lhs, _)) = arg.value.split_once('=')
                     && is_shell_ident(lhs)
                 {
@@ -465,27 +704,35 @@ impl<'a> Walker<'a> {
                 ));
                 return;
             }
-            let (resolved, dynamic) = self.resolve_word_for_path(operand);
-            let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
-            if risk != TargetRisk::SafeInWorkspace {
-                let normalized = paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
-                let path_span = self.word_char_span(operand);
-                let prefix_highlightable = single_operand
-                    && matches!(
-                        (snippet_span, path_span),
-                        (Some((_, clause_end)), Some((_, word_end))) if clause_end == word_end
-                    );
-                self.record_finding(finding_for_target_risk(
-                    risk,
-                    &resolved,
-                    normalized,
-                    snippet,
-                    snippet_span,
-                    path_span,
-                    prefix_highlightable,
-                    "safety_guard:posix_rm",
-                    true,
-                ));
+            let targets = self.resolve_word_for_paths(operand);
+            let single_target = single_operand && targets.len() == 1;
+            for (resolved, dynamic) in targets {
+                let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
+                if risk != TargetRisk::SafeInWorkspace {
+                    let normalized =
+                        paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
+                    let path_span = if single_target {
+                        self.word_char_span(operand)
+                    } else {
+                        None
+                    };
+                    let prefix_highlightable = single_target
+                        && matches!(
+                            (snippet_span, path_span),
+                            (Some((_, clause_end)), Some((_, word_end))) if clause_end == word_end
+                        );
+                    self.record_finding(finding_for_target_risk(
+                        risk,
+                        &resolved,
+                        normalized,
+                        snippet,
+                        snippet_span,
+                        path_span,
+                        prefix_highlightable,
+                        "safety_guard:posix_rm",
+                        true,
+                    ));
+                }
             }
         }
     }
@@ -563,22 +810,24 @@ impl<'a> Walker<'a> {
                 ));
                 return;
             }
-            let (resolved, dynamic) = self.resolve_word_for_path(operand);
-            let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
-            if risk != TargetRisk::SafeInWorkspace {
-                let normalized = paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
-                let path_span = self.word_char_span(operand);
-                self.record_finding(finding_for_target_risk(
-                    risk,
-                    &resolved,
-                    normalized,
-                    snippet,
-                    snippet_span,
-                    path_span,
-                    false,
-                    "safety_guard:posix_find",
-                    true,
-                ));
+            for (resolved, dynamic) in self.resolve_word_for_paths(operand) {
+                let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
+                if risk != TargetRisk::SafeInWorkspace {
+                    let normalized =
+                        paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
+                    let path_span = self.word_char_span(operand);
+                    self.record_finding(finding_for_target_risk(
+                        risk,
+                        &resolved,
+                        normalized,
+                        snippet,
+                        snippet_span,
+                        path_span,
+                        false,
+                        "safety_guard:posix_find",
+                        true,
+                    ));
+                }
             }
         }
     }
@@ -626,21 +875,23 @@ impl<'a> Walker<'a> {
                 ));
                 return;
             }
-            let (resolved, dynamic) = self.resolve_word_for_path(operand);
-            let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
-            if risk == TargetRisk::Critical {
-                let normalized = paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
-                self.record_finding(finding_for_target_risk(
-                    risk,
-                    &resolved,
-                    normalized,
-                    snippet,
-                    snippet_span,
-                    self.word_char_span(operand),
-                    false,
-                    "safety_guard:posix_perm",
-                    false,
-                ));
+            for (resolved, dynamic) in self.resolve_word_for_paths(operand) {
+                let risk = paths::classify_target(&resolved, dynamic, self.workspace, self.cwd);
+                if risk == TargetRisk::Critical {
+                    let normalized =
+                        paths::normalize_target(&resolved, dynamic, self.workspace, self.cwd);
+                    self.record_finding(finding_for_target_risk(
+                        risk,
+                        &resolved,
+                        normalized,
+                        snippet,
+                        snippet_span,
+                        self.word_char_span(operand),
+                        false,
+                        "safety_guard:posix_perm",
+                        false,
+                    ));
+                }
             }
         }
     }
@@ -648,49 +899,61 @@ impl<'a> Walker<'a> {
     /// 第一层 R2 硬拒：检测词里存在未保护变量展开，且假设变量为空串时折叠结果落入根/系统路径。
     fn check_empty_var_root_trap(&self, word: &ast::Word) -> Option<(String, String)> {
         let pieces = word::parse(&word.value, self.options).ok()?;
-        let mut collapsed = String::new();
         let mut unguarded_var: Option<String> = None;
-        self.collapse_pieces(&pieces, &mut collapsed, &mut unguarded_var);
+        let candidates = self.expand_trap_candidates(&pieces, &mut unguarded_var);
         let var_name = unguarded_var?;
-        if collapsed.is_empty() {
-            return None;
-        }
-        if paths::is_critical_path_literal(&collapsed) {
-            return Some((var_name, collapsed));
+        for collapsed in candidates {
+            if !collapsed.is_empty() && paths::is_critical_path_literal(&collapsed) {
+                return Some((var_name, collapsed));
+            }
         }
         None
     }
 
-    fn collapse_pieces(
+    fn expand_trap_candidates(
         &self,
         pieces: &[WordPieceWithSource],
-        out: &mut String,
         unguarded_var: &mut Option<String>,
-    ) {
+    ) -> Vec<String> {
+        let mut acc = vec![String::new()];
         for piece in pieces {
-            match &piece.piece {
-                WordPiece::Text(t)
-                | WordPiece::SingleQuotedText(t)
-                | WordPiece::EscapeSequence(t) => out.push_str(t),
-                WordPiece::DoubleQuotedSequence(inner)
-                | WordPiece::GettextDoubleQuotedSequence(inner) => {
-                    self.collapse_pieces(inner, out, unguarded_var);
-                }
-                WordPiece::TildeExpansion(tilde) => {
-                    append_tilde(tilde, out);
-                }
-                WordPiece::ParameterExpansion(expr) => {
-                    if let Some(guarded_val) = self.eval_param_for_trap(expr, unguarded_var) {
-                        out.push_str(&guarded_val);
-                    }
-                }
-                WordPiece::CommandSubstitution(_)
-                | WordPiece::BackquotedCommandSubstitution(_)
-                | WordPiece::ArithmeticExpression(_)
-                | WordPiece::AnsiCQuotedText(_) => {
-                    out.push_str("__DYNAMIC__");
+            let piece_opts = self.trap_piece_options(&piece.piece, unguarded_var);
+            if let Some(next) = cartesian_concat(&acc, &piece_opts) {
+                acc = next;
+            } else {
+                // 候选组合超过上限时退化为首项单路径检查，保证仍能命中未防空删根陷阱
+                let first_piece = piece_opts.into_iter().next().unwrap_or_default();
+                for item in &mut acc {
+                    item.push_str(&first_piece);
                 }
             }
+        }
+        acc
+    }
+
+    fn trap_piece_options(
+        &self,
+        piece: &WordPiece,
+        unguarded_var: &mut Option<String>,
+    ) -> Vec<String> {
+        match piece {
+            WordPiece::Text(t)
+            | WordPiece::SingleQuotedText(t)
+            | WordPiece::EscapeSequence(t) => vec![t.clone()],
+            WordPiece::DoubleQuotedSequence(inner)
+            | WordPiece::GettextDoubleQuotedSequence(inner) => {
+                self.expand_trap_candidates(inner, unguarded_var)
+            }
+            WordPiece::TildeExpansion(tilde) => {
+                let mut s = String::new();
+                append_tilde(tilde, &mut s);
+                vec![s]
+            }
+            WordPiece::ParameterExpansion(expr) => self.eval_param_for_trap(expr, unguarded_var),
+            WordPiece::CommandSubstitution(_)
+            | WordPiece::BackquotedCommandSubstitution(_)
+            | WordPiece::ArithmeticExpression(_)
+            | WordPiece::AnsiCQuotedText(_) => vec!["__DYNAMIC__".to_owned()],
         }
     }
 
@@ -698,11 +961,11 @@ impl<'a> Walker<'a> {
         &self,
         expr: &word::ParameterExpr,
         unguarded_var: &mut Option<String>,
-    ) -> Option<String> {
+    ) -> Vec<String> {
         match expr {
             // `${var:?...}` / `${var?...}` / `${var:+...}` 已具备非空断言或保护分支
             word::ParameterExpr::IndicateErrorIfNullOrUnset { .. }
-            | word::ParameterExpr::UseAlternativeValue { .. } => Some("__GUARDED__".to_owned()),
+            | word::ParameterExpr::UseAlternativeValue { .. } => vec!["__GUARDED__".to_owned()],
             // `${var:-default}` / `${var:=default}`：若默认值非空且非根则安全；
             // 若默认值本身是根/系统路径（如 `${target:-/}`），在变量为空时将直接落到该危险默认值。
             word::ParameterExpr::UseDefaultValues {
@@ -719,20 +982,20 @@ impl<'a> Walker<'a> {
                     && !def.is_empty()
                 {
                     if !paths::is_critical_path_literal(def) {
-                        return Some(def.to_owned());
+                        return vec![def.to_owned()];
                     }
-                    // 若变量未在同命令赋非空值，展开结果即为危险默认值
-                    if let Some(known) = self.collapse_bare_param(parameter, unguarded_var) {
-                        return Some(known);
+                    let bare = self.collapse_bare_param(parameter, unguarded_var);
+                    if bare.iter().any(|v| !v.is_empty()) {
+                        return bare;
                     }
-                    return Some(def.to_owned());
+                    return vec![def.to_owned()];
                 }
                 self.collapse_bare_param(parameter, unguarded_var)
             }
             word::ParameterExpr::Parameter { parameter, .. } => {
                 self.collapse_bare_param(parameter, unguarded_var)
             }
-            _ => Some("__DYNAMIC__".to_owned()),
+            _ => vec!["__DYNAMIC__".to_owned()],
         }
     }
 
@@ -740,27 +1003,28 @@ impl<'a> Walker<'a> {
         &self,
         parameter: &word::Parameter,
         unguarded_var: &mut Option<String>,
-    ) -> Option<String> {
+    ) -> Vec<String> {
         let word::Parameter::Named(name) = parameter else {
-            return Some("__DYNAMIC__".to_owned());
+            return vec!["__DYNAMIC__".to_owned()];
         };
         // `$HOME` 本身属于 Critical 目标而非空变量拼根陷阱，留给第二层确认
         if name == "HOME" {
-            return Some("$HOME".to_owned());
+            return vec!["$HOME".to_owned()];
         }
-        if let Some(static_val) = self.vars.get(name) {
-            if !static_val.is_empty() {
-                return Some(static_val.clone());
+        if let Some(abs_val) = self.vars.get(name) {
+            let mut out = Vec::with_capacity(abs_val.as_slice().len());
+            for v in abs_val.as_slice() {
+                if v.is_empty() && unguarded_var.is_none() {
+                    *unguarded_var = Some(name.clone());
+                }
+                out.push(v.clone());
             }
-            if unguarded_var.is_none() {
-                *unguarded_var = Some(name.clone());
-            }
-            return None;
+            return out;
         }
         if unguarded_var.is_none() {
             *unguarded_var = Some(name.clone());
         }
-        None
+        vec![String::new()]
     }
 
     fn record_assignment(&mut self, assign: &ast::Assignment, word: &ast::Word) {
@@ -774,7 +1038,7 @@ impl<'a> Walker<'a> {
         let _ = word;
         match value {
             Some(v) => {
-                self.vars.insert(name.clone(), v);
+                self.vars.insert(name.clone(), AbsVal::Exact(v));
             }
             None => {
                 self.vars.remove(name);
@@ -900,12 +1164,152 @@ impl<'a> Walker<'a> {
             }
             WordPiece::ParameterExpansion(expr) => {
                 let name = bare_param_name(expr)?;
-                let val = self.vars.get(name)?;
+                let val = self.vars.get(name)?.exact()?;
                 out.push_str(val);
             }
             _ => return None,
         }
         Some(())
+    }
+
+    /// 展开 `for x in ...` 列表中的静态词（支持花括号展开与变量引用）。
+    fn resolve_for_values(&self, words: &[ast::Word]) -> Option<AbsVal> {
+        let mut all = Vec::new();
+        for word in words {
+            let expanded = self.expand_word_candidates(word, true)?;
+            for item in expanded {
+                all.push(item);
+                if all.len() > MAX_STATIC_SET_LEN {
+                    return None;
+                }
+            }
+        }
+        AbsVal::from_values(all)
+    }
+
+    /// 展开单个词的所有有限静态候选值；若含未知动态表达式或组合超限则返回 `None`。
+    fn expand_word_candidates(&self, word: &ast::Word, allow_brace: bool) -> Option<Vec<String>> {
+        let pieces = word::parse(&word.value, self.options).ok()?;
+        self.expand_pieces_candidates(&pieces, allow_brace)
+    }
+
+    fn expand_pieces_candidates(
+        &self,
+        pieces: &[WordPieceWithSource],
+        allow_brace: bool,
+    ) -> Option<Vec<String>> {
+        let mut acc = vec![String::new()];
+        for piece in pieces {
+            let opts = self.expand_piece_candidates(&piece.piece, allow_brace)?;
+            acc = cartesian_concat(&acc, &opts)?;
+        }
+        Some(acc)
+    }
+
+    fn expand_piece_candidates(
+        &self,
+        piece: &WordPiece,
+        allow_brace: bool,
+    ) -> Option<Vec<String>> {
+        match piece {
+            WordPiece::Text(t) => {
+                if allow_brace {
+                    expand_unquoted_braces(t)
+                } else {
+                    Some(vec![t.clone()])
+                }
+            }
+            WordPiece::SingleQuotedText(t) | WordPiece::EscapeSequence(t) => Some(vec![t.clone()]),
+            WordPiece::DoubleQuotedSequence(inner)
+            | WordPiece::GettextDoubleQuotedSequence(inner) => {
+                // 双引号内保留变量候选集展开，但不触发未加引号的花括号展开
+                self.expand_pieces_candidates(inner, false)
+            }
+            WordPiece::ParameterExpansion(expr) => self.eval_param_candidates(expr),
+            _ => None,
+        }
+    }
+
+    fn eval_param_candidates(&self, expr: &word::ParameterExpr) -> Option<Vec<String>> {
+        match expr {
+            word::ParameterExpr::Parameter {
+                parameter: word::Parameter::Named(name),
+                indirect: false,
+            } => self.vars.get(name).map(|v| v.as_slice().to_vec()),
+            word::ParameterExpr::UseDefaultValues {
+                parameter: word::Parameter::Named(name),
+                default_value,
+                ..
+            } => {
+                let abs = self.vars.get(name)?;
+                let def = default_value.as_deref().unwrap_or_default();
+                let mut out = Vec::with_capacity(abs.as_slice().len());
+                for val in abs.as_slice() {
+                    if val.is_empty() {
+                        out.push(def.to_owned());
+                    } else {
+                        out.push(val.clone());
+                    }
+                }
+                Some(out)
+            }
+            word::ParameterExpr::RemoveSmallestSuffixPattern {
+                parameter: word::Parameter::Named(name),
+                pattern,
+                ..
+            }
+            | word::ParameterExpr::RemoveLargestSuffixPattern {
+                parameter: word::Parameter::Named(name),
+                pattern,
+                ..
+            } => {
+                let abs = self.vars.get(name)?;
+                let pat = pattern.as_deref().unwrap_or_default();
+                if pat.contains(['*', '?', '[']) {
+                    return None;
+                }
+                Some(
+                    abs.as_slice()
+                        .iter()
+                        .map(|v| v.strip_suffix(pat).unwrap_or(v).to_owned())
+                        .collect(),
+                )
+            }
+            word::ParameterExpr::RemoveSmallestPrefixPattern {
+                parameter: word::Parameter::Named(name),
+                pattern,
+                ..
+            }
+            | word::ParameterExpr::RemoveLargestPrefixPattern {
+                parameter: word::Parameter::Named(name),
+                pattern,
+                ..
+            } => {
+                let abs = self.vars.get(name)?;
+                let pat = pattern.as_deref().unwrap_or_default();
+                if pat.contains(['*', '?', '[']) {
+                    return None;
+                }
+                Some(
+                    abs.as_slice()
+                        .iter()
+                        .map(|v| v.strip_prefix(pat).unwrap_or(v).to_owned())
+                        .collect(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// 供路径分级器使用：优先将变量与花括号展开为有限静态路径集（`dynamic = false`），
+    /// 若含真动态表达或超出组合上限则退化为单条带占位符的动态路径（`dynamic = true`）。
+    fn resolve_word_for_paths(&self, word: &ast::Word) -> Vec<(String, bool)> {
+        if let Some(candidates) = self.expand_word_candidates(word, true)
+            && !candidates.is_empty()
+        {
+            return candidates.into_iter().map(|c| (c, false)).collect();
+        }
+        vec![self.resolve_word_for_path(word)]
     }
 
     /// 供路径分级器使用：尽量解析静态部分与变量表，无法解析的片段保留原文并标 `dynamic = true`。
@@ -945,7 +1349,7 @@ impl<'a> Walker<'a> {
                 }
                 WordPiece::ParameterExpansion(expr) => {
                     if let Some(name) = bare_param_name(expr)
-                        && let Some(val) = self.vars.get(name)
+                        && let Some(val) = self.vars.get(name).and_then(AbsVal::exact)
                     {
                         out.push_str(val);
                     } else if let Some(name) = bare_param_name(expr) {
@@ -1049,4 +1453,186 @@ fn bare_param_name(expr: &word::ParameterExpr) -> Option<&str> {
         return None;
     };
     Some(name.as_str())
+}
+
+fn cartesian_concat(prefixes: &[String], suffixes: &[String]) -> Option<Vec<String>> {
+    let total = prefixes.len().checked_mul(suffixes.len())?;
+    if total > MAX_STATIC_SET_LEN {
+        return None;
+    }
+    let mut out = Vec::with_capacity(total);
+    for p in prefixes {
+        for s in suffixes {
+            let mut joined = String::with_capacity(p.len() + s.len());
+            joined.push_str(p);
+            joined.push_str(s);
+            out.push(joined);
+        }
+    }
+    Some(out)
+}
+
+/// 展开未加引号的 Bash 花括号表达式（如 `{a,b,c}`、`{1..5}`、`{A..Z}`）；
+/// 无逗号且非合法序列的 `{foo}` 按 Bash 规则保留字面量，超限返回 `None`。
+fn expand_unquoted_braces(text: &str) -> Option<Vec<String>> {
+    let mut open_idx = None;
+    let mut close_idx = None;
+    let mut depth = 0usize;
+    for (idx, ch) in text.char_indices() {
+        match ch {
+            '{' => {
+                if depth == 0 {
+                    open_idx = Some(idx);
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    close_idx = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(open) = open_idx else {
+        return Some(vec![text.to_owned()]);
+    };
+    let Some(close) = close_idx else {
+        let head = &text[..open + 1];
+        let tail = expand_unquoted_braces(&text[open + 1..])?;
+        return cartesian_concat(&[head.to_owned()], &tail);
+    };
+
+    let prefix = &text[..open];
+    let inner = &text[open + 1..close];
+    let suffix = &text[close + 1..];
+
+    let parts = split_top_level_commas(inner);
+    if parts.len() >= 2 {
+        let mut items = Vec::new();
+        for part in parts {
+            for expanded in expand_unquoted_braces(part)? {
+                items.push(expanded);
+                if items.len() > MAX_STATIC_SET_LEN {
+                    return None;
+                }
+            }
+        }
+        let suffix_items = expand_unquoted_braces(suffix)?;
+        let with_prefix = cartesian_concat(&[prefix.to_owned()], &items)?;
+        return cartesian_concat(&with_prefix, &suffix_items);
+    }
+
+    if let Some(seq_items) = parse_brace_sequence(inner) {
+        let suffix_items = expand_unquoted_braces(suffix)?;
+        let with_prefix = cartesian_concat(&[prefix.to_owned()], &seq_items)?;
+        return cartesian_concat(&with_prefix, &suffix_items);
+    }
+
+    // 不构成有效花括号列表或序列，按字面保留 `{inner}` 并继续向后扫描
+    let literal_head = &text[..=close];
+    let suffix_items = expand_unquoted_braces(suffix)?;
+    cartesian_concat(&[literal_head.to_owned()], &suffix_items)
+}
+
+fn split_top_level_commas(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&inner[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&inner[start..]);
+    parts
+}
+
+fn parse_brace_sequence(inner: &str) -> Option<Vec<String>> {
+    let parts: Vec<&str> = inner.split("..").collect();
+    if !(parts.len() == 2 || parts.len() == 3) || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let step_explicit: Option<i64> = if parts.len() == 3 {
+        let s = parts[2].parse::<i64>().ok()?;
+        if s == 0 {
+            return None;
+        }
+        Some(s)
+    } else {
+        None
+    };
+
+    // 整数序列（支持前导零对齐，如 `{01..05}`）
+    if let (Ok(start), Ok(end)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
+        let width = detect_zero_pad_width(parts[0]).max(detect_zero_pad_width(parts[1]));
+        let step_mag = step_explicit.map(i64::unsigned_abs).unwrap_or(1);
+        if step_mag == 0 {
+            return None;
+        }
+        let dir: i64 = if start <= end { 1 } else { -1 };
+        let signed_step = dir.checked_mul(step_mag as i64)?;
+        let mut out = Vec::new();
+        let mut cur = start;
+        while (dir > 0 && cur <= end) || (dir < 0 && cur >= end) {
+            if width > 0 {
+                out.push(format!("{cur:0width$}"));
+            } else {
+                out.push(cur.to_string());
+            }
+            if out.len() > MAX_STATIC_SET_LEN {
+                return None;
+            }
+            cur = match cur.checked_add(signed_step) {
+                Some(next) => next,
+                None => break,
+            };
+        }
+        return (!out.is_empty()).then_some(out);
+    }
+
+    // 单 ASCII 字母同大小写序列（如 `{a..f}`、`{Z..W}`）
+    if parts[0].len() == 1 && parts[1].len() == 1 {
+        let a = parts[0].as_bytes()[0];
+        let b = parts[1].as_bytes()[0];
+        let same_case = (a.is_ascii_lowercase() && b.is_ascii_lowercase())
+            || (a.is_ascii_uppercase() && b.is_ascii_uppercase());
+        if same_case {
+            let step = step_explicit.map(i64::unsigned_abs).unwrap_or(1) as i16;
+            if step == 0 {
+                return None;
+            }
+            let dir: i16 = if a <= b { 1 } else { -1 };
+            let mut out = Vec::new();
+            let mut cur = a as i16;
+            let target = b as i16;
+            while (dir > 0 && cur <= target) || (dir < 0 && cur >= target) {
+                out.push((cur as u8 as char).to_string());
+                if out.len() > MAX_STATIC_SET_LEN {
+                    return None;
+                }
+                cur += dir * step;
+            }
+            return (!out.is_empty()).then_some(out);
+        }
+    }
+
+    None
+}
+
+fn detect_zero_pad_width(s: &str) -> usize {
+    let digits = s.strip_prefix('-').or_else(|| s.strip_prefix('+')).unwrap_or(s);
+    if digits.len() > 1 && digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit()) {
+        s.len()
+    } else {
+        0
+    }
 }

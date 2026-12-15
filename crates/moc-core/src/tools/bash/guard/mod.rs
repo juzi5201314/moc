@@ -125,6 +125,11 @@ pub(crate) enum DangerKind {
         /// 目标路径位于危险子句末尾且无尾随不同操作数，可连续高亮 `[clause_start, seg_end)`。
         prefix_highlightable: bool,
     },
+    /// 跨平台删除/清空类操作，作用于多个已解析的静态路径目标（同风险级别聚合）。
+    DeletePaths {
+        risk: TargetRisk,
+        normalized: Vec<NormalizedPath>,
+    },
     /// 删除类操作但目标为动态/未知路径（绝不开放 `rm *`）。
     DeleteDynamic,
     /// 非删除类规则（自定义 `deny_patterns` 等）；单段简单非高危命令可按 token 放宽。
@@ -279,7 +284,7 @@ pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVer
         .filter(|finding| !is_finding_exempted(finding, command, ctx))
         .collect();
 
-    if let Some(best_semantic) = pick_highest_risk(unexempted_semantic) {
+    if let Some(best_semantic) = summarize_unexempted_findings(unexempted_semantic) {
         return Ok(GuardVerdict::Confirm(best_semantic));
     }
 
@@ -304,23 +309,40 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
         return false;
     }
     // 1. 持久化允许文件夹：视同扩展工作目录，放行其严格子项删除（不放行目录本身及 WorkspaceRoot）。
-    if let DangerKind::DeletePath {
-        risk: TargetRisk::OutsideWorkspace,
-        normalized,
-        ..
-    } = &finding.kind
-        && ctx
+    match &finding.kind {
+        DangerKind::DeletePath {
+            risk: TargetRisk::OutsideWorkspace,
+            normalized,
+            ..
+        } if ctx
             .allowed_dirs
             .iter()
-            .any(|rule| rule.matches_delete_target(normalized))
-    {
-        return true;
+            .any(|rule| rule.matches_delete_target(normalized)) =>
+        {
+            return true;
+        }
+        DangerKind::DeletePaths {
+            risk: TargetRisk::OutsideWorkspace,
+            normalized,
+        } if !normalized.is_empty()
+            && normalized.iter().all(|path| {
+                ctx.allowed_dirs
+                    .iter()
+                    .any(|rule| rule.matches_delete_target(path))
+            }) =>
+        {
+            return true;
+        }
+        _ => {}
     }
     // 2. 持久化允许命令：前缀仅用于非删除规则；单段正则可放行非 Critical/非 WorkspaceRoot 项。
     if !ctx.allowed_commands.is_empty() {
         let is_workspace_root = matches!(
             finding.kind,
             DangerKind::DeletePath {
+                risk: TargetRisk::WorkspaceRoot,
+                ..
+            } | DangerKind::DeletePaths {
                 risk: TargetRisk::WorkspaceRoot,
                 ..
             }
@@ -346,22 +368,30 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
     let trimmed_cmd = command.trim_start();
     ctx.grants.iter().any(|grant| match grant {
         DangerousGrant::ExactCommand(exact) => trimmed_cmd == exact,
-        DangerousGrant::DeleteTarget(allowed) => matches!(
-            &finding.kind,
+        DangerousGrant::DeleteTarget(allowed) => match &finding.kind {
             DangerKind::DeletePath {
                 risk: TargetRisk::OutsideWorkspace,
                 normalized,
                 ..
-            } if normalized.is_same_or_descendant(allowed)
-        ),
-        DangerousGrant::DeleteWithin(dir) => matches!(
-            &finding.kind,
+            } => normalized.is_same_or_descendant(allowed),
+            DangerKind::DeletePaths {
+                risk: TargetRisk::OutsideWorkspace,
+                normalized,
+            } => !normalized.is_empty() && normalized.iter().all(|p| p.is_same_or_descendant(allowed)),
+            _ => false,
+        },
+        DangerousGrant::DeleteWithin(dir) => match &finding.kind {
             DangerKind::DeletePath {
                 risk: TargetRisk::OutsideWorkspace,
                 normalized,
                 ..
-            } if normalized.is_strict_descendant(dir)
-        ),
+            } => normalized.is_strict_descendant(dir),
+            DangerKind::DeletePaths {
+                risk: TargetRisk::OutsideWorkspace,
+                normalized,
+            } => !normalized.is_empty() && normalized.iter().all(|p| p.is_strict_descendant(dir)),
+            _ => false,
+        },
         DangerousGrant::CommandPrefix(prefix) => {
             matches!(finding.kind, DangerKind::Other)
                 && prefix
@@ -372,19 +402,116 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
     })
 }
 
-/// 在未豁免的危险项中选取最严重的一条呈现给用户（不可豁免的最高危优先，其次按出现顺序）。
-fn pick_highest_risk(findings: Vec<DangerFinding>) -> Option<DangerFinding> {
-    let mut best: Option<DangerFinding> = None;
-    for candidate in findings {
-        let replace = match &best {
-            None => true,
-            Some(existing) => !candidate.allow_session && existing.allow_session,
-        };
-        if replace {
-            best = Some(candidate);
-        }
+/// 在未豁免的危险项中选取最严重的一条呈现给用户；同属工作区外或工作区根的多目标静态删除
+/// 会合并为一条 `DangerKind::DeletePaths`，以便弹窗展示总目标数并计算共同安全授权目录。
+fn summarize_unexempted_findings(findings: Vec<DangerFinding>) -> Option<DangerFinding> {
+    if findings.is_empty() {
+        return None;
     }
-    best
+    // 1. 不可按会话豁免的最高危项（Critical 根/系统路径、高危磁盘/混淆命令等）优先，原样返回第一条。
+    if let Some(strict) = findings.iter().find(|f| !f.allow_session) {
+        return Some(strict.clone());
+    }
+
+    // 2. 尝试聚合可会话豁免的同风险静态删除目标（`OutsideWorkspace` 优先，其次 `WorkspaceRoot`）。
+    for target_risk in [TargetRisk::OutsideWorkspace, TargetRisk::WorkspaceRoot] {
+        let matching: Vec<&DangerFinding> = findings
+            .iter()
+            .filter(|f| match &f.kind {
+                DangerKind::DeletePath { risk, .. } | DangerKind::DeletePaths { risk, .. } => {
+                    *risk == target_risk
+                }
+                _ => false,
+            })
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        let mut unique_paths: Vec<NormalizedPath> = Vec::new();
+        for item in &matching {
+            match &item.kind {
+                DangerKind::DeletePath { normalized, .. } => {
+                    if !unique_paths.contains(normalized) {
+                        unique_paths.push(normalized.clone());
+                    }
+                }
+                DangerKind::DeletePaths { normalized, .. } => {
+                    for path in normalized {
+                        if !unique_paths.contains(path) {
+                            unique_paths.push(path.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if unique_paths.len() <= 1 {
+            return Some(matching[0].clone());
+        }
+        let first = matching[0];
+        let common_dirs = common_safe_grant_dirs(&unique_paths);
+        let base_prefix = common_dirs.first().map(|dir| dir.display_string());
+        let sample = format_target_sample(&unique_paths, base_prefix.as_deref());
+        let count = unique_paths.len();
+        let reason = match (target_risk, base_prefix) {
+            (TargetRisk::OutsideWorkspace, Some(dir)) => t!(
+                "core.err.guard_reason_outside_multi_in_dir",
+                count = count,
+                dir = dir,
+                sample = sample
+            )
+            .into_owned(),
+            (TargetRisk::OutsideWorkspace, None) => t!(
+                "core.err.guard_reason_outside_multi",
+                count = count,
+                sample = sample
+            )
+            .into_owned(),
+            (TargetRisk::WorkspaceRoot, _) => t!(
+                "core.err.guard_reason_workspace_root_multi",
+                count = count,
+                sample = sample
+            )
+            .into_owned(),
+            _ => first.reason.clone(),
+        };
+        return Some(DangerFinding {
+            summary: first.summary.clone(),
+            snippet: first.snippet.clone(),
+            snippet_span: first.snippet_span,
+            reason,
+            source: first.source.clone(),
+            allow_session: true,
+            kind: DangerKind::DeletePaths {
+                risk: target_risk,
+                normalized: unique_paths,
+            },
+        });
+    }
+
+    findings.into_iter().next()
+}
+
+fn format_target_sample(paths: &[NormalizedPath], base_prefix: Option<&str>) -> String {
+    const MAX_SAMPLES: usize = 3;
+    let trimmed_base = base_prefix.map(|b| b.trim_end_matches(['/', '\\']));
+    paths
+        .iter()
+        .take(MAX_SAMPLES)
+        .map(|p| {
+            let full = p.display_string();
+            if let Some(base) = trimmed_base
+                && let Some(rest) = full.strip_prefix(base)
+            {
+                let rel = rest.trim_start_matches(['/', '\\']);
+                if !rel.is_empty() {
+                    return rel.to_owned();
+                }
+            }
+            full
+        })
+        .collect::<Vec<_>>()
+        .join("、")
 }
 
 /// 将 UTF-8 字节区间转换为 Unicode 标量值（`char`）区间。
