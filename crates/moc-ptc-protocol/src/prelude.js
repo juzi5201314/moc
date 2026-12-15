@@ -46,22 +46,38 @@
     for (const c of s) { const p = c.codePointAt(0); n += p < 128 ? 1 : p < 2048 ? 2 : p < 65536 ? 3 : 4; }
     return n;
   }
-  function json(value, code, seen = new Set()) {
+  function json(value, code, seen = new Set(), path = []) {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value !== 'object' || seen.has(value)) throw fail(code, 'value must be strict JSON without cycles');
-    if (code === 'E_SERIALIZE' && errors.has(value)) return json(value.toJSON(), code, seen);
+    if (code === 'E_SERIALIZE' && errors.has(value)) return json(value.toJSON(), code, seen, path);
     const array = Array.isArray(value);
     const proto = Object.getPrototypeOf(value);
-    if (!array && proto !== Object.prototype && proto !== null) throw fail(code, 'objects must be plain JSON objects');
+    if (!array && proto !== Object.prototype && proto !== null) {
+      if (value instanceof Promise) {
+        // 只在出错时拼路径，动态键可能包含 URL 等实际数据。
+        const field = path.map(key => typeof key === 'number' ? '[' + key + ']'
+          : /^[a-zA-Z_$][\w$]{0,63}$/.test(key) ? '.' + key : '[?]').join('');
+        throw fail(code, 'Promise at $' + field + '; await the call before including its result in JSON.');
+      }
+      throw fail(code, 'objects must be plain JSON objects');
+    }
     if (Object.getOwnPropertySymbols(value).length) throw fail(code, 'JSON objects cannot have symbol properties');
     seen.add(value);
     const out = array ? [] : Object.create(null);
     if (array) {
       if (Object.keys(value).length !== value.length) throw fail(code, 'JSON arrays cannot have holes or extra properties');
-      for (let i = 0; i < value.length; i++) out.push(json(value[i], code, seen));
+      for (let i = 0; i < value.length; i++) {
+        path.push(i);
+        out.push(json(value[i], code, seen, path));
+        path.pop();
+      }
     } else {
-      for (const key of Object.keys(value)) out[key] = json(value[key], code, seen);
+      for (const key of Object.keys(value)) {
+        path.push(key);
+        out[key] = json(value[key], code, seen, path);
+        path.pop();
+      }
     }
     seen.delete(value);
     return out;

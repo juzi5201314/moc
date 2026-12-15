@@ -356,7 +356,7 @@ impl Tool for BrowserRunTool {
     }
 
     fn description(&self) -> &'static str {
-        "Execute a Playwright-compatible JavaScript snippet against the active browser session. Globals provided: `page`, `context`, and `console.log`. Batch multiple browser actions (goto, locators, click, fill, press, waitFor, evaluate, screenshot, snapshot) into one script and return concise structured JSON."
+        "Run Playwright-style JavaScript with page, context and console.log. Host queries including page.url(), page.title() and page.viewportSize() are asynchronous. Await them before building JSON: return {url: await page.url()};"
     }
 
     fn tier(&self) -> Tier {
@@ -374,7 +374,7 @@ impl Tool for BrowserRunTool {
                 json!({
                     "code": {
                         "type": "string",
-                        "description": "Async JavaScript body using `page` and `context` (Playwright-style API: page.goto, page.getByRole, page.getByLabel, page.getByPlaceholder, page.getByText, page.getByTestId, page.locator, page.frameLocator (including nested cross-origin iframes), page.byRef (including framed refs such as f1.e2), locator.click/fill/press/selectOption/check/setInputFiles/textContent/innerText/inputValue/waitFor/screenshot, page.keyboard, page.mouse, page.evaluate, page.screenshot, page.snapshot, context.pages/newPage). Return a JSON-serializable value."
+                        "description": "Async JavaScript body using `page` and `context` (Playwright-style API: page.goto, page.getByRole, page.getByLabel, page.getByPlaceholder, page.getByText, page.getByTestId, page.locator, page.frameLocator (including nested cross-origin iframes), page.byRef (including framed refs such as f1.e2), locator.click/fill/press/selectOption/check/setInputFiles/textContent/innerText/inputValue/waitFor/screenshot, page.keyboard, page.mouse, page.evaluate, page.screenshot, page.snapshot, context.pages/newPage). Await host queries, even page.url() and page.viewportSize(). Return strict JSON, e.g. return {url: await page.url(), title: await page.title()};"
                     },
                     "description": {
                         "type": "string",
@@ -602,7 +602,12 @@ impl Tool for BrowserRunTool {
                     Ok(outcome)
                 }
                 Err(error) => {
-                    let mut text = format!("[{}] {}", error.code, error.message);
+                    if error.code == "E_SERIALIZE" {
+                        // 只返回序列化诊断，不附带控制台输出、页面快照或截图。
+                        let message = error.message.lines().next().unwrap_or_default();
+                        return Ok(ToolOutcome::failure(&error.code, message));
+                    }
+                    let mut text = error.message;
                     let _ = attach_screenshots(ctx, &screenshots, &mut text, &mut images).await;
                     if want_snapshot && error.code != "E_CANCELLED" {
                         text.push_str("\n\n");

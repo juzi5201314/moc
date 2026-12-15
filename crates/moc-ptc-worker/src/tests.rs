@@ -402,3 +402,51 @@ fn setup_prelude_can_expose_custom_facade_and_hide_tools() {
     ));
     done(&steps[1], json!({ "ok": true, "hasTools": "undefined" }));
 }
+
+#[test]
+fn reports_unawaited_query_paths_without_return_values() {
+    let script = |code: &str| {
+        let mut request = start(code);
+        request.setup =
+            Some("globalThis.page = { url: () => tools.__browser_op({op:'url'}) };".into());
+        request
+    };
+    for (code, path) in [
+        ("return {url: page.url()};", "$.url"),
+        (
+            "return {tabs: [{title:'hidden', url:page.url()}]};",
+            "$.tabs[0].url",
+        ),
+        (
+            "return {['https://hidden']: Promise.resolve('hidden')};",
+            "$[?]",
+        ),
+    ] {
+        let steps = run_with(script(code), &[]);
+        let GuestState::Failed { error } = &steps[0].state else {
+            panic!("应拒绝含 Promise 的返回值");
+        };
+        assert_eq!(error.code, "E_SERIALIZE");
+        assert!(
+            error.message.contains(path) && error.message.contains("await"),
+            "{error:?}"
+        );
+        assert!(!error.message.contains("hidden"));
+    }
+    let steps = run_with(
+        script("return {url: await page.url()};"),
+        &[vec![HostCompletion {
+            id: 0,
+            result: Ok(json!("about:blank")),
+        }]],
+    );
+    assert_eq!(steps[0].requests.len(), 1);
+    done(&steps[1], json!({"url":"about:blank"}));
+    for code in [
+        "return new Date()",
+        "return [NaN]",
+        "const x = {}; x.x = x; return x",
+    ] {
+        failed_with(&run_with(start(code), &[])[0], "E_SERIALIZE");
+    }
+}
