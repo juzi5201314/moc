@@ -8,6 +8,7 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::hashline::{content_hash, tag_of};
 use delivery::SavedFile;
+pub(crate) use delivery::{Revoked, append_missing_range};
 
 mod delivery;
 mod persistence;
@@ -221,16 +222,12 @@ impl ServedFile {
         self.versions[version].len
     }
 
-    /// 返回本会话一次编辑之后的状态，不修改当前状态。
-    ///
-    /// 已展示位图按位移表搬到新坐标（被删除的行丢弃），版本链压入新版本；
-    /// `epoch` 原样保留，由提交阶段覆盖。
-    pub fn advanced(&self, moves: &[(usize, isize)], lines: &[String]) -> Self {
+    fn shifted_seen(&self, moves: &[(usize, isize)], len: usize) -> Vec<u64> {
         debug_assert!(
             moves.windows(2).all(|pair| pair[0].0 <= pair[1].0),
             "位移表必须按起始位置升序"
         );
-        let len = lines.len();
+
         let mut seen = vec![0u64; len.div_ceil(64)];
         for (word_index, &word) in self.seen.iter().enumerate() {
             let mut bits = word;
@@ -245,6 +242,16 @@ impl ServedFile {
                 }
             }
         }
+        seen
+    }
+
+    /// 返回本会话一次编辑之后的状态，不修改当前状态。
+    ///
+    /// 已展示位图按位移表搬到新坐标（被删除的行丢弃），版本链压入新版本；
+    /// `epoch` 原样保留，由提交阶段覆盖。
+    pub fn advanced(&self, moves: &[(usize, isize)], lines: &[String]) -> Self {
+        let len = lines.len();
+        let seen = self.shifted_seen(moves, len);
         let mut versions = self.versions.clone();
         if let Some(last) = versions.last_mut() {
             last.moves = moves.to_vec();
@@ -341,13 +348,13 @@ impl AnchorRollbackGuard<'_> {
     /// 返回受影响的路径数量。
     pub fn rollback(mut self) -> usize {
         self.active = false;
-        self.store.rollback_scope(&[])
+        self.store.rollback_scope(&[]).files
     }
 
-    /// 只保留完整出现在预览头部或尾部的读取页和搜索分组。
-    pub(crate) fn retain_visible(mut self, head: &str, tail: &str) -> usize {
+    /// 每段必须独立包含完整页面，不能跨越截断标记拼接。
+    pub(crate) fn retain_visible(mut self, parts: &[&str]) -> Revoked {
         self.active = false;
-        self.store.rollback_scope(&[head, tail])
+        self.store.rollback_scope(parts)
     }
 }
 
@@ -434,17 +441,18 @@ impl AnchorStore {
         }
     }
 
-    fn rollback_scope(&self, visible: &[&str]) -> usize {
+    fn rollback_scope(&self, visible: &[&str]) -> Revoked {
         let mut files = self.files.write();
+        let mut revoked = Revoked::default();
         let Some(saved) = self.rollback.lock().take() else {
-            return 0;
+            return revoked;
         };
+
         if saved.is_empty() {
-            return 0;
+            return revoked;
         }
         let mut dirty = self.dirty.lock();
         let mut removed = self.removed.lock();
-        let mut count = 0;
         // 原有路径和本次可见的新路径相加也不能突破会话上限。
         let original_count = files.len() - saved.keys().filter(|p| files.contains_key(*p)).count()
             + saved
@@ -452,7 +460,7 @@ impl AnchorStore {
                 .filter(|entry| entry.before.is_some())
                 .count();
         let mut available = MAX_FILES.saturating_sub(original_count);
-        for (path, entry) in saved {
+        for (path, mut entry) in saved {
             let previous = if !visible.is_empty()
                 && (entry.before.is_some() || available > 0)
                 && let Some(current) = files.get(&path)
@@ -470,9 +478,12 @@ impl AnchorStore {
                 }
                 restored
             } else {
-                entry.before
+                entry.before.take()
             };
-            count += 1;
+            if let (Some(display), Some(current)) = (entry.display.as_deref(), files.get(&path)) {
+                revoked.record(display, current, previous.as_ref());
+            }
+            revoked.files += 1;
             match previous {
                 Some(served) => {
                     files.insert(path.clone(), served);
@@ -486,7 +497,7 @@ impl AnchorStore {
                 }
             }
         }
-        count
+        revoked
     }
 
     fn capture_before_mutation(
@@ -551,7 +562,8 @@ impl AnchorStore {
         if let Some((text, offset)) = display {
             text.replace_range(offset..offset + 4, &crate::hashline::tag_text(tag));
             if let Some(saved) = rollback.as_mut().and_then(|scope| scope.get_mut(&path)) {
-                saved.track(epoch, windows, text);
+                // 路径取宿主生成的 [path#TAG]，不暴露资源的内部存储路径。
+                saved.track(epoch, windows, text, &text[1..offset - 1]);
             }
         }
         self.removed.lock().remove(&path);
@@ -572,9 +584,32 @@ impl AnchorStore {
             }
         }
         Self::capture_before_mutation(&mut rollback, &files, &path);
+        if let Some(entry) = rollback.as_mut().and_then(|saved| saved.get_mut(&path)) {
+            entry.advance(files.get(&path), &served);
+        }
         files.insert(path.clone(), served);
         self.removed.lock().remove(&path);
         self.dirty.lock().insert(path);
+    }
+
+    /// 差异文本中的资源路径由工具层替换，必须等最终标题确定后再登记。
+    pub(crate) fn track_diff(
+        &self,
+        path: &Path,
+        display: &str,
+        output: &str,
+        windows: impl FnOnce() -> Vec<std::ops::Range<usize>>,
+    ) {
+        let files = self.files.read();
+        if let Some(entry) = self
+            .rollback
+            .lock()
+            .as_mut()
+            .and_then(|saved| saved.get_mut(path))
+            && let Some(epoch) = files.get(path).and_then(|file| file.epoch)
+        {
+            entry.track(epoch, &windows(), output, display);
+        }
     }
 
     pub fn observe_edit(&self, payload: String, changed: bool) -> usize {
@@ -875,11 +910,64 @@ mod tests {
         let shown = serde_json::to_string(&page(1)).unwrap();
         let partial = page(2);
         assert_eq!(
-            guard.retain_visible(&shown, &partial[..partial.len() - 1]),
+            guard
+                .retain_visible(&[&shown, &partial[..partial.len() - 1]])
+                .files,
             1
         );
         let served = store.served(&path).unwrap();
         assert!(served.is_seen(0));
         assert!(!served.is_seen(1), "相同 tag 的残缺页不能继承另一页的权限");
+    }
+
+    #[test]
+    fn transformed_or_omitted_pages_cannot_grant_unseen_lines() {
+        let store = AnchorStore::new();
+        let path = PathBuf::from("sample");
+        let guard = store.begin_rollback_scope();
+        let mut block = "[sample#0000]\n1│one\n2│two".to_owned();
+        store.record_page(path.clone(), id(1), 2, || 9, &[0..2], Some((&mut block, 8)));
+        let forged = block.replace("two", "changed");
+        let revoked = guard.retain_visible(&[&forged]);
+        assert_eq!(revoked.files, 1);
+        assert!(revoked.missing.contains("path=sample, offset=1, limit=2"));
+        assert!(store.served(&path).is_none());
+    }
+
+    #[test]
+    fn omitted_read_before_an_edit_only_keeps_prior_lines_at_their_new_positions() {
+        let store = AnchorStore::new();
+        let path = PathBuf::from("f");
+        let original = rows(&["one", "two"]);
+        let tag = store.record_page(
+            path.clone(),
+            id(1),
+            2,
+            || content_hash(&original),
+            &[1..2],
+            None,
+        );
+        let guard = store.begin_rollback_scope();
+        let mut page = "[f#0000]\n1│one".to_owned();
+        store.record_page(
+            path.clone(),
+            id(1),
+            2,
+            || unreachable!(),
+            &[0..1],
+            Some((&mut page, 3)),
+        );
+        let lines = rows(&["new", "one", "two"]);
+        let mut edited = store.served(&path).unwrap().advanced(&[(0, 1)], &lines);
+        edited.epoch = Some(id(2));
+        edited.serve(id(2), &lines, &[0..1]);
+        store.commit_edit(path.clone(), edited);
+        store.track_diff(&path, "f", "[f#1234]\n+ 1│new", || vec![0..1]);
+        guard.retain_visible(&["done"]);
+        let kept = store.served(&path).unwrap();
+        assert_eq!(kept.epoch, Some(id(2)));
+        assert_eq!(kept.map_line(kept.resolve(tag).unwrap(), 1), Some(2));
+        assert!(kept.is_seen(2));
+        assert!(!kept.is_seen(0) && !kept.is_seen(1));
     }
 }

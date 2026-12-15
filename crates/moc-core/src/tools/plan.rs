@@ -294,7 +294,7 @@ async fn apply_edits(
                 )
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
-            Ok(saved_draft(output, &base_path, &plan))
+            Ok(saved_draft(ctx, output, &base_path, &base_path, &plan))
         }
         EditTarget::Seed(base) => {
             let edit_plan = match plan_edit(&ctx.cwd, &request, &served, None, max_edits, max_bytes)
@@ -357,11 +357,13 @@ async fn apply_edits(
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
             Ok(saved_draft(
+                ctx,
                 EditOutput {
                     content: edit_plan.output,
                     diff: Some(edit_plan.diff),
                 },
                 &base_path,
+                &crate::tools::normalized(&path),
                 &plan,
             ))
         }
@@ -381,11 +383,14 @@ fn observe_noop(ctx: &ToolCtx, payload: String, changed: bool) -> Result<(), Too
 }
 
 fn saved_draft(
+    ctx: &ToolCtx,
     mut output: EditOutput,
     base_path: &std::path::Path,
+    draft_path: &std::path::Path,
     plan: &PlanInfo,
 ) -> ToolOutcome {
     redirect_output(&mut output, base_path, &plan.path);
+    super::edit::track_diff(ctx, &output, &[draft_path]);
     let mut outcome = ToolOutcome::success(format!(
         "{}\n\nPlan draft {} saved at {}. Use the shown lines for further edits or call exit_plan to submit.",
         output.content, plan.plan_id, plan.path

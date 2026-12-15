@@ -150,6 +150,61 @@ async fn ptc_grep_literals_preserve_special_characters_and_byte_positions() {
 }
 
 #[tokio::test]
+async fn nested_edit_retry_requires_delivered_feedback() {
+    assert!(support::require_moc_bin("嵌套编辑回显"));
+    let upstream = MockServer::builder().start().await;
+    let tag = moc_core::hashline::tag_text(moc_core::hashline::tag_of(
+        moc_core::hashline::content_hash(&["one".into(), "two".into()]),
+    ));
+    let edit =
+        json!({"path":"f", "tag":tag, "edits":{"replace":[{"from":2,"to":2,"text":"changed"}]}});
+    let nested = |id, result: &str| {
+        support::tool_stream(vec![(
+            id,
+            "execute",
+            json!({
+                "description":"尝试编辑未展示的行",
+                "code":format!("try {{ await tools.edit({edit}); }} catch(e) {{ return {result}; }}")
+            }),
+        )])
+    };
+    support::mount_tool_rounds(
+        &upstream,
+        [
+            support::tool_stream(vec![("read", "read", json!({"path":"f","limit":1}))]),
+            nested("hidden", "e.code"),
+            nested("shown", "e.result.content"),
+            support::tool_stream(vec![
+                ("retry", "edit", edit),
+                (
+                    "binary",
+                    "edit",
+                    json!({
+                        "path":"binary", "tag":"bad", "edits":{"delete":[{"from":1,"to":1}]}
+                    }),
+                ),
+            ]),
+        ],
+    )
+    .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let file = h.root.path().join("work/f");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    std::fs::write(h.root.path().join("work/binary"), b"a\0b").unwrap();
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.prompt(&id, "仅在回显送达后允许重试").await;
+    let results = support::tool_result_texts(&h.load(&id).await);
+    assert_eq!(results[1], "E_UNSEEN");
+    assert!(
+        results[2].contains("E_UNSEEN") && results[2].contains("2│two"),
+        "{results:?}"
+    );
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "one\nchanged\n");
+    assert!(results[4].contains("Could not re-read"), "{results:?}");
+    assert!(!results[4].contains("retry with this tag"));
+    h.close().await;
+}
+#[tokio::test]
 async fn ptc_todo_append_requires_phase_and_nonempty_items() {
     assert!(support::require_moc_bin("PTC 追加任务"));
     let upstream = MockServer::builder().start().await;
@@ -729,6 +784,18 @@ async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
         "{}",
         exec_result.content
     );
+    assert!(
+        exec_result
+            .content
+            .contains("path=kept.txt, offset=2, limit=2")
+    );
+    assert!(
+        exec_result
+            .content
+            .contains("path=fresh.txt, offset=1, limit=2")
+    );
+    assert!(!exec_result.content.contains("path=head.txt,"));
+    assert!(!exec_result.content.contains("path=tail.txt,"));
 
     // 卸载会话后重新加载，确认撤销结果已持久化到磁盘。
     harness

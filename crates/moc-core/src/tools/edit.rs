@@ -11,7 +11,7 @@ use super::{Tier, Tool, ToolControl, ToolCtx, ToolError, ToolOutcome, resolve_to
 use crate::hashline::apply::{
     EditBatch, EditError, EditOp, EditOutput, EditRequest, MoveRequest, apply_edit,
 };
-use crate::hashline::{numbered_line, parse_tag, tag_text};
+use crate::hashline::{content_hash, numbered_line, parse_tag};
 use crate::resources::ResourceRouter;
 
 /// 这些错误会在结果里附上当前文件的行与新 tag；其它错误原样返回。
@@ -273,6 +273,19 @@ pub(crate) fn redirect_output(output: &mut EditOutput, path: &std::path::Path, u
     }
 }
 
+/// 移动操作的两份差异共用一段输出；只有整段可见时才授予其中新增的行。
+pub(super) fn track_diff(ctx: &ToolCtx, output: &EditOutput, paths: &[&std::path::Path]) {
+    if ctx.nested
+        && let Some(diff) = &output.diff
+    {
+        for (file, path) in diff.files.iter().zip(paths) {
+            ctx.anchors
+                .track_diff(path, &file.path, &output.content, || {
+                    crate::hashline::apply::diff_windows(&file.hunks)
+                });
+        }
+    }
+}
 async fn apply_one(
     ctx: &ToolCtx,
     mut request: EditRequest,
@@ -334,6 +347,11 @@ async fn apply_one(
         Ok(mut output) => {
             if let Some(uri) = &display_uri {
                 redirect_output(&mut output, &source_path, uri);
+            }
+            if let Some(target) = &target_path {
+                track_diff(ctx, &output, &[&source_path, target]);
+            } else {
+                track_diff(ctx, &output, &[&source_path]);
             }
             Ok(Ok(output))
         }
@@ -470,45 +488,43 @@ fn append_current_lines(
             ctx.config.tools.read.line_max_bytes,
             &mut body_budget,
         );
-        let current = ctx
-            .anchors
-            .record_served(path.to_path_buf(), &snapshot, &windows);
-        let _ = write!(content, "\n\nCurrent [{display}#{}]", tag_text(current));
-        if !windows.is_empty() {
-            content.push_str(" (shown lines are editable):");
+        let mut page = format!("[{display}#0000]");
+        if !windows.is_empty() && !ctx.nested {
+            page.push_str(" (shown lines are editable):");
         }
         if len == 0 {
-            content.push_str("\n(empty file)");
+            page.push_str("\n(empty file)");
         }
         for (index, window) in windows.iter().enumerate() {
             if index > 0 {
-                content.push_str("\n…");
+                page.push_str("\n…");
             }
             for position in window.clone() {
-                content.push('\n');
-                content.push_str(&numbered_line(position + 1, &snapshot.lines[position]));
+                page.push('\n');
+                page.push_str(&numbered_line(position + 1, &snapshot.lines[position]));
             }
         }
-        // 展示顺序以失败位置为先，计算缺口时仍需按文件坐标遍历。
+        ctx.anchors.record_page(
+            path.to_path_buf(),
+            snapshot.epoch,
+            len,
+            || content_hash(&snapshot.lines),
+            &windows,
+            Some((&mut page, display.len() + 2)),
+        );
+        content.push_str("\n\nCurrent ");
+        content.push_str(&page);
+        // 回显只补一部分时，也要扣掉请求之前就已展示的行。
         windows.sort_unstable_by_key(|range| range.start);
-        let before_missing = content.len();
-        for range in ranges {
-            let mut start = range.start;
-            for shown in &windows {
-                if shown.end <= start || shown.start >= range.end {
-                    continue;
-                }
-                if shown.start > start {
-                    append_missing_range(content, &display, start..shown.start);
-                }
-                start = start.max(shown.end).min(range.end);
+        let missing = missing_feedback(&display, ranges, &windows, served.as_ref());
+        if !missing.is_empty() {
+            content.push_str(&missing);
+        } else if !windows.is_empty() {
+            if ctx.nested {
+                content.push_str("\nIf the entire block above is visible, review these lines and retry with this tag.");
+            } else {
+                content.push_str("\nReview these lines and retry with this tag.");
             }
-            if start < range.end {
-                append_missing_range(content, &display, start..range.end);
-            }
-        }
-        if before_missing == content.len() && !windows.is_empty() {
-            content.push_str("\nReview these lines and retry with this tag.");
         }
     }
 }
@@ -538,13 +554,41 @@ fn target_hints(movement: &MoveRequest) -> Vec<std::ops::Range<usize>> {
     vec![after.saturating_sub(1)..after.max(1)]
 }
 
-fn append_missing_range(content: &mut String, path: &str, range: std::ops::Range<usize>) {
-    let _ = write!(
-        content,
-        "\nRead omitted range before retrying: path={path}, offset={}, limit={}.",
-        range.start + 1,
-        range.len()
-    );
+fn missing_feedback(
+    path: &str,
+    ranges: Vec<std::ops::Range<usize>>,
+    windows: &[std::ops::Range<usize>],
+    served: Option<&crate::hashline::store::ServedFile>,
+) -> String {
+    let mut notes = String::new();
+    for range in ranges {
+        let mut line = range.start;
+        let mut shown = windows.iter().peekable();
+        while line < range.end {
+            while shown.peek().is_some_and(|window| window.end <= line) {
+                shown.next();
+            }
+            if let Some(window) = shown.peek().filter(|window| window.start <= line) {
+                line = window.end;
+                continue;
+            }
+            if served.is_some_and(|file| file.is_seen(line)) {
+                line += 1;
+                continue;
+            }
+            let end = shown
+                .peek()
+                .map_or(range.end, |window| range.end.min(window.start));
+            let next = served
+                .and_then(|file| (line + 1..end).find(|&i| file.is_seen(i)))
+                .unwrap_or(end);
+            if !crate::hashline::store::append_missing_range(&mut notes, path, line..next) {
+                return notes;
+            }
+            line = next;
+        }
+    }
+    notes
 }
 
 /// 行数预算先限定候选规模；字节预算紧张时，失败锚点和操作正文优先于上下文。
@@ -745,6 +789,20 @@ mod tests {
         }))
         .expect_err("缺少 tag 必须拒绝");
         assert!(error.message.contains("tag"), "{}", error.message);
+    }
+
+    #[test]
+    fn feedback_skips_previously_seen_lines_inside_a_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test");
+        std::fs::write(&path, "a\nb\nc\nd\ne\nf\n").unwrap();
+        let snapshot = crate::hashline::served::read_snapshot(&path, 1024).unwrap();
+        let mut seen = crate::hashline::ServedFile::new();
+        seen.serve(snapshot.epoch, &snapshot.lines, &[0..1, 3..4]);
+        let notes = missing_feedback("test", vec![0..5, 5..6], &[1..2, 5..6], Some(&seen));
+        assert_eq!(notes.matches("Read omitted range").count(), 2);
+        assert!(notes.contains("offset=3, limit=1"));
+        assert!(notes.contains("offset=5, limit=1"));
     }
 
     #[test]

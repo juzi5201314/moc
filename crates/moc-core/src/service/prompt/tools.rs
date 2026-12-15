@@ -162,7 +162,8 @@ async fn commit_prepared(
     observation: Option<(u128, bool, bool)>,
     anchor_scope: Option<crate::hashline::store::AnchorRollbackGuard<'_>>,
 ) -> Result<CommittedTool, CoreError> {
-    let (mut content, revoked_anchors, mut display) =
+    let mut revoked = crate::hashline::store::Revoked::default();
+    let (mut content, mut display, truncated) =
         match crate::tools::output::prepare_outcome_with_meta(
             &outcome,
             &ctx.config.tools.output,
@@ -171,45 +172,49 @@ async fn commit_prepared(
         .await
         {
             Ok(prepared) => {
-                // JS 可以重排结果。仅按真正送达的两段原文核对整页，不能跨省略标记拼接。
-                let revoked = match (anchor_scope, prepared.truncated) {
-                    (Some(scope), true) => match &outcome.content {
-                        ToolOutput::Text(text) if outcome.structured_content.is_none() => {
-                            let (head, tail) =
-                                crate::tools::output::preview_parts(text, &ctx.config.tools.output);
-                            scope.retain_visible(head, tail)
-                        }
-                        _ => scope.rollback(),
-                    },
-                    _ => 0,
-                };
-                (prepared.content, revoked, prepared.display)
+                if let Some(scope) = anchor_scope {
+                    revoked = if !prepared.truncated {
+                        scope.retain_visible(&[&prepared.content])
+                    } else if let ToolOutput::Text(text) = &outcome.content
+                        && outcome.structured_content.is_none()
+                    {
+                        let (head, tail) =
+                            crate::tools::output::preview_parts(text, &ctx.config.tools.output);
+                        scope.retain_visible(&[head, tail])
+                    } else {
+                        scope.retain_visible(&[])
+                    };
+                }
+                (prepared.content, prepared.display, prepared.truncated)
             }
             Err(error) => {
-                let revoked =
-                    anchor_scope.map_or(0, crate::hashline::store::AnchorRollbackGuard::rollback);
+                if let Some(scope) = anchor_scope {
+                    revoked = scope.retain_visible(&[]);
+                }
                 outcome.is_error = true;
                 outcome.error_code = Some("E_ARTIFACT".into());
                 (
                     format!(
                         "[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}"
                     ),
-                    revoked,
                     None,
+                    false,
                 )
             }
         };
-    if revoked_anchors > 0 {
+    if revoked.files > 0 {
         ctx.anchors.flush().await.map_err(|error| {
-            CoreError::Tool(format!(
-                "Tool output was truncated, and revoked edit anchors could not be saved: {error}"
-            ))
+            CoreError::Tool(format!("Could not save revoked edit anchors: {error}"))
         })?;
-        if outcome.error_code.as_deref() != Some("E_ARTIFACT") {
-            let note = "\n[Output truncated; edit anchors for omitted or partial results were revoked. Re-read only incomplete pages or file groups before editing.]";
+        // 脚本可以只返回计算结果；未截断时不能把 JSON 等结果改成带提示的文本。
+        if truncated {
+            let note =
+                "\n[Output truncated; edit anchors for omitted or partial results were revoked.]";
             content.push_str(note);
+            content.push_str(&revoked.missing);
             if let Some(display) = &mut display {
                 display.push_str(note);
+                display.push_str(&revoked.missing);
             }
         }
     }
