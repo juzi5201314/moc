@@ -236,6 +236,95 @@ async fn disabled_jobs_keep_slow_commands_in_the_foreground() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn background_wait_survives_sixteen_foreground_commands() {
+    use serde_json::json;
+    use std::io::Write;
+    use std::time::Duration;
+
+    let upstream = MockServer::builder().start().await;
+    let ids: Vec<_> = (0..16).map(|i| format!("short_{i}")).collect();
+    let mut calls = vec![(
+        "long",
+        "bash",
+        json!({"command":"read -r line < gate; printf '%s' \"$line\"; exit 7", "async":true, "description":"等待完成信号"}),
+    )];
+    for id in &ids {
+        calls.push((
+            id,
+            "bash",
+            json!({"command":format!("printf {id}"), "description":"执行短命令"}),
+        ));
+    }
+    calls.push((
+        "wait",
+        "job",
+        json!({"op":"wait", "job_id":"job_1", "terminal_only":true}),
+    ));
+    let tail = support::tool_stream(vec![(
+        "tail",
+        "job",
+        json!({"op":"output", "job_id":"job_1"}),
+    )]);
+    support::mount_tool_rounds(&upstream, [support::tool_stream(calls), tail]).await;
+    let harness = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nenabled=false\n",
+    )
+    .await;
+    let gate = harness.root.path().join("work/gate");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // 保持读端打开，即使子进程提前退出，发信号也不会阻塞在打开管道上。
+    let mut signal = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(gate)
+        .unwrap();
+    let id = harness.session(SessionEngine::Standard).await;
+    let mut events = harness.events.subscribe();
+    let release = async {
+        loop {
+            if let SessionUpdate::ToolStarted { tool_call_id, .. } = events.recv().await.unwrap()
+                && tool_call_id == "wait"
+            {
+                signal.write_all(b"long-job-done\n").unwrap();
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(harness.prompt(&id, "等待后台任务"), release);
+    })
+    .await
+    .unwrap();
+    let loaded = harness.load(&id).await;
+    let results: Vec<_> = loaded
+        .entries
+        .iter()
+        .flat_map(|e| e.message.tool_results())
+        .collect();
+    assert_eq!(results.len(), 19);
+    assert!(results.iter().all(|r| !r.is_error));
+    assert!(results[17].content.contains("exit 7"));
+    assert!(results[17].content.contains("long-job-done"));
+    assert!(results[18].content.contains("long-job-done"));
+    assert!(
+        loaded
+            .entries
+            .iter()
+            .all(|entry| entry.job_notice.is_none())
+    );
+    harness.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn background_job_finished_during_last_request_wakes_after_prompt_unlocks() {
     for engine in [SessionEngine::Standard, SessionEngine::ClmExperimental] {
         background_job_during_last_request(engine, moc_protocol::FinishReason::Stop, false).await;

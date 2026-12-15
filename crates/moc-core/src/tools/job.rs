@@ -366,6 +366,8 @@ struct JobArgs {
     job_id: Option<String>,
     tail_lines: Option<usize>,
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    terminal_only: bool,
 }
 
 pub struct JobTool;
@@ -389,7 +391,7 @@ impl Tool for JobTool {
         "job"
     }
     fn description(&self) -> &'static str {
-        "Manage background shell jobs. Use list, output (recent logs immediately), kill, or wait (return new logs on completion, timeout, or a new stall warning)."
+        "Use output for progress or wait with terminal_only=true when blocked on a job's exit. Otherwise keep working; completion is reported automatically. Use list or kill to manage jobs. Check persistent services with output."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -405,7 +407,8 @@ impl Tool for JobTool {
                     "op":{"type":"string","enum":["list","output","kill","wait"]},
                     "job_id":{"type":"string","description":"Exact job ID from bash, list or a notice in this session (e.g. job_1)"},
                     "tail_lines":{"type":"integer","minimum":1,"maximum":2000,"description":"Log lines to return; default 200"},
-                    "timeout_secs":{"type":"integer","minimum":1,"description":"Seconds to wait (default 60, capped by tools.job.max_wait_secs). Normal output does not end the wait. Silence or repetitive output can return a warning once per stall. Neither a warning nor a wait timeout stops the job."}
+                    "timeout_secs":{"type":"integer","minimum":1,"description":"Seconds to wait (default 60, capped by tools.job.max_wait_secs). A timeout does not stop the job."},
+                    "terminal_only":{"type":"boolean","default":false,"description":"wait only: ignore stall warnings until exit or timeout. By default, silence or repetitive output can end a wait once per stall. Normal output never ends a wait."}
                 }),
                 &["op"],
             ),
@@ -467,7 +470,12 @@ impl Tool for JobTool {
                         .clamp(1, ctx.config.tools.job.max_wait_secs);
                     let waited = ctx
                         .jobs
-                        .wait(&id, Duration::from_secs(timeout), tail_lines)
+                        .wait(
+                            &id,
+                            Duration::from_secs(timeout),
+                            tail_lines,
+                            args.terminal_only,
+                        )
                         .await?;
                     let (reason, message) = if waited.info.status.is_terminal() {
                         ctx.jobs.mark_reported(&ctx.state, &id).await;
@@ -505,7 +513,12 @@ impl Tool for JobTool {
                         "output_elided": waited.info.output_elided,
                         "message": message,
                     });
-                    let mut header = format!("{:?}\n{message}\n", waited.info.status);
+                    let mut header = match waited.info.exit_code {
+                        Some(code) => {
+                            format!("{:?}\n{message} (exit {code})\n", waited.info.status)
+                        }
+                        None => format!("{:?}\n{message}\n", waited.info.status),
+                    };
                     if waited.skipped_bytes > 0 {
                         header.push_str(&format!(
                             "[... {} earlier bytes omitted. Use the job log for retained output ...]\n",
@@ -590,7 +603,7 @@ mod tests {
         let timeout = Duration::from_secs(20);
         log.append(b"Starting\nCompiling a\n").unwrap();
         let start = tokio::time::Instant::now();
-        let waiting = manager.wait(id, timeout, 2);
+        let waiting = manager.wait(id, timeout, 2, false);
         tokio::pin!(waiting);
         assert!(futures_util::poll!(&mut waiting).is_pending());
         tokio::time::advance(Duration::from_secs(19)).await;
@@ -603,7 +616,7 @@ mod tests {
         assert_eq!(result.text, "Compiling a\nCompiling b");
         assert!(result.skipped_bytes > 0);
 
-        let waiting = manager.wait(id, timeout, 10);
+        let waiting = manager.wait(id, timeout, 10, false);
         tokio::pin!(waiting);
         assert!(futures_util::poll!(&mut waiting).is_pending());
         log.append(b"Finished\n").unwrap();
@@ -613,6 +626,40 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(21));
         assert_eq!(result.info.status, JobStatus::Exited);
         assert_eq!(result.text, "Finished\n");
+    }
+
+    #[tokio::test]
+    async fn terminal_only_preserves_stall_and_unread_output_until_return() {
+        tokio::time::pause();
+        let directory = tempfile::tempdir().unwrap();
+        let id = "job_1";
+        let (manager, log) = running_job(&directory, id);
+        let timeout = Duration::from_secs(10);
+        let waiting = manager.wait(id, timeout, 10, true);
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        log.append(b"progress\n").unwrap();
+        {
+            let mut jobs = manager.jobs.lock();
+            let job = jobs.get_mut(id).unwrap();
+            job.stalled = true;
+            job.pending_stall = Some(monitor::Warning {
+                reason: "no_output",
+                message: "stalled".into(),
+            });
+        }
+        manager.changed.notify_waiters();
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert_eq!(manager.jobs.lock()[id].read_cursor, 0);
+        let result = waiting.await.unwrap();
+        assert!(result.warning.is_none());
+        assert_eq!(result.info.status, JobStatus::Running);
+        assert_eq!(result.text, "progress\n");
+        let default = manager.wait(id, timeout, 10, false).await.unwrap();
+        assert_eq!(default.warning.unwrap().reason, "no_output");
+        assert!(default.text.is_empty());
+        let unknown = manager.wait("job_missing", timeout, 10, true).await;
+        assert_eq!(unknown.err().unwrap().code, "E_JOB_NOT_FOUND");
     }
 
     #[tokio::test]
@@ -639,7 +686,7 @@ mod tests {
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut monitor = monitor::Monitor::new(Duration::from_secs(3), start);
         let timeout = Duration::from_secs(60);
-        let waiting = manager.wait(id, timeout, 5);
+        let waiting = manager.wait(id, timeout, 5, false);
         tokio::pin!(waiting);
         assert!(futures_util::poll!(&mut waiting).is_pending());
 
@@ -660,7 +707,7 @@ mod tests {
         assert!(warning.message.contains("hi") && warning.message.contains("2 B/s"));
         log.append(b"hi\n").unwrap();
         assert!(monitor.sample(&log, at(4)).1.is_none());
-        let waiting = manager.wait(id, timeout, 5);
+        let waiting = manager.wait(id, timeout, 5, false);
         tokio::pin!(waiting);
         assert!(futures_util::poll!(&mut waiting).is_pending());
 

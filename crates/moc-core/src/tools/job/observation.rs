@@ -115,15 +115,16 @@ impl JobManager {
         }))
     }
 
-    /// 任务结束、等待超时或首次收到停滞提醒时读取自上次展示以来的增量。
+    /// 返回自上次展示以来的增量。仅等终态时保留停滞提醒，供普通等待或会话通知送达。
     pub(crate) async fn wait(
         &self,
         id: &str,
         timeout: Duration,
         tail_lines: usize,
+        terminal_only: bool,
     ) -> Result<WaitOutcome, ToolError> {
         // 到期和任务结束可能同时发生，返回原因以读取增量时的任务状态为准。
-        let warning = tokio::time::timeout(timeout, self.wait_for_job(id, true))
+        let warning = tokio::time::timeout(timeout, self.wait_for_job(id, !terminal_only))
             .await
             .ok()
             .flatten();

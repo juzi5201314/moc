@@ -404,6 +404,18 @@ pub fn tool_stream(calls: Vec<(&str, &str, Value)>) -> String {
     )
 }
 
+/// 依次返回预设的工具调用，调用用尽后以文本结束对话。
+pub async fn mount_tool_rounds<const N: usize>(upstream: &MockServer, rounds: [String; N]) {
+    let replies = Mutex::new(rounds.into_iter());
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let reply = replies.lock().next().unwrap_or_else(|| text_stream("完成"));
+            ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream")
+        })
+        .mount(upstream)
+        .await;
+}
+
 pub fn complete(text: &str) -> Value {
     json!({"id":"summary","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}]})
 }
