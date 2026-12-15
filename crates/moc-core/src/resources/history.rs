@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{InternalUri, ResourceError};
@@ -98,6 +99,29 @@ impl<'a> Selection<'a> {
                     }
                     return Ok(());
                 };
+                if parts.is_empty()
+                    && role.eq_ignore_ascii_case("custom")
+                    && (exact || matches!(self, Self::Index | Self::Role("custom")))
+                {
+                    let reason = &entry["finish_reason"];
+                    if reason["Other"] == "error" {
+                        // 不直接输出原始 JSON 字段，避免把旧日志中的任意内容混入诊断。
+                        let summary = entry
+                            .get("failure")
+                            .and_then(|data| {
+                                crate::session::entries::PromptFailure::deserialize(data).ok()
+                            })
+                            .map(|failure| {
+                                serde_json::to_string(&failure).expect("诊断只含枚举和数值")
+                            })
+                            .unwrap_or_default();
+                        self.record(out, id, "prompt", Some("error"), &summary)?;
+                        found = true;
+                    } else if reason == "Cancelled" {
+                        self.record(out, id, "prompt", Some("cancelled"), "")?;
+                        found = true;
+                    }
+                }
                 for part in parts {
                     if let Some(call) = part.get("ToolCall") {
                         let call_id = call["id"].as_str().unwrap_or_default();
@@ -231,6 +255,9 @@ mod tests {
                 json!({"type":"message","id":"a1","message":{"role":"Assistant","content":[{"Reasoning":{"Item":{"encrypted_content":"opaque".repeat(10000)}}},{"Text":"visible answer"},{"ToolCall":{"id":"c1","name":"ask","arguments":"question"}}]}}),
                 json!({"type":"message","id":"t1","message":{"role":"Tool","content":[{"ToolResult":{"tool_call_id":"c1","content":"chosen answer","is_error":false}}]}}),
                 json!({"type":"child_tool","id":"t2","call":{"name":"read","status":"completed","arguments":"{}","result":"read body".repeat(10000)}}),
+                json!({"type":"message","id":"f1","message":{"role":"Custom","content":[]},"finish_reason":{"Other":"error"},"failure":{"category":"api","phase":"request","attempts":2,"retryable":true,"http_status":503}}),
+                json!({"type":"message","id":"old","message":{"role":"Custom","content":[]},"finish_reason":{"Other":"error"}}),
+                json!({"type":"message","id":"cancelled","message":{"role":"Custom","content":[]},"finish_reason":"Cancelled"}),
             ];
             let raw = records.iter().map(|r| format!("{r}\n")).collect::<String>();
             let bytes = if compressed {
@@ -250,6 +277,17 @@ mod tests {
             );
             assert!(index.lines().all(|line| line.len() < 4096));
             assert!(!index.contains("opaqueopaque"));
+            assert!(index.contains("prompt · error") && index.contains("prompt · cancelled"));
+            let failure = view(Selection::Entry("f1"));
+            assert!(
+                failure.contains("request")
+                    && failure.contains("503")
+                    && failure.contains("attempts")
+            );
+            let old = view(Selection::Entry("old"));
+            assert!(old.contains("error") && !old.contains("attempts"));
+            let cancelled = view(Selection::Entry("cancelled"));
+            assert!(cancelled.contains("cancelled") && !cancelled.contains("retryable"));
             let user = view(Selection::Role("user"));
             assert!(user.contains(&answer));
             assert!(!user.contains("read body") && !user.contains("chosen answer"));

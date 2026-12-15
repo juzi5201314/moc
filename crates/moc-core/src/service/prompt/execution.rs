@@ -3,6 +3,7 @@ use super::MAX_THINKING_REDIRECTS;
 use super::PromptRun;
 use super::ReplayCall;
 use super::RequestWarning;
+use super::failure::PromptError;
 use super::flush_reminders;
 use super::guard::CycleAction;
 use super::guard::ToolCycles;
@@ -28,6 +29,7 @@ use crate::service::CoreInner;
 use crate::service::flush_plugin_notices;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
+use crate::session::entries::FailurePhase;
 use crate::session::store::now_ms;
 use crate::system_prompt::build;
 use crate::system_prompt::reminder;
@@ -37,7 +39,6 @@ use moc_llm::FinishReason;
 use moc_llm::Message;
 use moc_llm::Usage;
 use moc_protocol::RpcError;
-use moc_protocol::RpcErrorCode;
 use moc_protocol::methods::PromptResult;
 use moc_protocol::methods::SessionUpdate;
 use moc_protocol::methods::ToolStatus;
@@ -50,7 +51,7 @@ pub(super) async fn run_prompt_locked(
     mut params: moc_protocol::methods::PromptParams,
     record: Arc<crate::session::SessionRecord>,
     run: PromptRun,
-) -> Result<PromptResult, RpcError> {
+) -> Result<PromptResult, PromptError> {
     let input::Prepared {
         state_snapshot,
         project_config,
@@ -100,8 +101,7 @@ pub(super) async fn run_prompt_locked(
                 &current,
                 &initial,
             )
-            .await
-            .map_err(to_rpc)?;
+            .await?;
         } else if let Some(user_message) = &user_message {
             crate::tools::clm::append_message(
                 &inner.sessions,
@@ -109,8 +109,7 @@ pub(super) async fn run_prompt_locked(
                 &params.session_id,
                 user_message,
             )
-            .await
-            .map_err(to_rpc)?;
+            .await?;
         }
     }
 
@@ -153,8 +152,7 @@ pub(super) async fn run_prompt_locked(
     // 一次提示内按每轮边界同步 MCP 状态与工具变更；宽限期内未完成握手的慢服务在后台继续连接。
     let mut mcp = inner
         .project_mcp(std::path::Path::new(&state_snapshot.session.cwd))
-        .await
-        .map_err(to_rpc)?;
+        .await?;
     mcp.start().await;
     let connecting = mcp.connecting();
     let notified_mcp = !connecting.is_empty();
@@ -166,7 +164,7 @@ pub(super) async fn run_prompt_locked(
     }
     mcp.wait_ready_within(&cancel, MCP_PROMPT_GRACE)
         .await
-        .map_err(|_| to_rpc(crate::CoreError::Cancelled))?;
+        .map_err(|_| crate::CoreError::Cancelled)?;
     if notified_mcp {
         // 宽限等待已结束：后续可能进入工具重放、自动压缩或请求重试，不能等 GenerationStarted 再清。
         op.emit(SessionUpdate::McpConnecting {
@@ -211,11 +209,12 @@ pub(super) async fn run_prompt_locked(
                 plugin_tools.clone(),
                 tool_scope.clone(),
             )
-            .map_err(|error| to_rpc(crate::CoreError::Tool(error.to_string())))?,
+            .map_err(|error| crate::CoreError::Tool(error.to_string()))?,
     );
-    let skills = inner
-        .session_skills(std::path::Path::new(&state_snapshot.session.cwd), skill_flags)
-        .map_err(to_rpc)?;
+    let skills = inner.session_skills(
+        std::path::Path::new(&state_snapshot.session.cwd),
+        skill_flags,
+    )?;
     let ask_supported =
         inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
     let tools_available = inner.tools.definitions(
@@ -326,8 +325,7 @@ pub(super) async fn run_prompt_locked(
                         &project_config,
                         join,
                     )
-                    .await
-                    .map_err(to_rpc)?
+                    .await?
                     {
                         collection::Next::Ready => {}
                         collection::Next::Parallel => parallel = true,
@@ -351,8 +349,7 @@ pub(super) async fn run_prompt_locked(
                 let first_turn = std::mem::take(&mut is_first_turn);
                 for entry in
                     super::super::management::drain_steering(&inner, &params.session_id, false)
-                        .await
-                        .map_err(to_rpc)?
+                        .await?
                 {
                     op.emit(SessionUpdate::SteeringApplied {
                         id: entry.id,
@@ -360,9 +357,7 @@ pub(super) async fn run_prompt_locked(
                         entry_id: Some(entry.entry_id),
                     });
                 }
-                crate::agents::drain_inbox(&inner, op, &params.session_id, false)
-                    .await
-                    .map_err(to_rpc)?;
+                crate::agents::drain_inbox(&inner, op, &params.session_id, false).await?;
                 if let Ok(latest_mcp) = inner.project_mcp(&cwd).await
                     && !Arc::ptr_eq(&mcp, &latest_mcp)
                 {
@@ -556,10 +551,7 @@ pub(super) async fn run_prompt_locked(
                     Ok(prepared) => prepared,
                     Err(error) => {
                         emit_fatal(op, &prompt_id, &error.to_string());
-                        return Err(RpcError::new(
-                            RpcErrorCode::InternalError.code(),
-                            error.to_string(),
-                        ));
+                        return Err(PromptError::model(error, FailurePhase::Preparation, None));
                     }
                 };
                 let mut notified_before_call = false;
@@ -673,12 +665,16 @@ pub(super) async fn run_prompt_locked(
                             final_reason = FinishReason::Cancelled;
                             break 'turns;
                         }
-                        Err(error) => return Err(to_rpc(error)),
+                        Err(error) => return Err(error.into()),
                     };
                     if codex.is_some_and(|turn| turn.expired()) {
                         let message = moc_i18n::t!("llm.err.persistent_expired").into_owned();
                         emit_fatal(op, &prompt_id, &message);
-                        return Err(RpcError::new(RpcErrorCode::InternalError.code(), message));
+                        return Err(PromptError::model(
+                            moc_llm::LlmError::Persistent(message),
+                            FailurePhase::Preparation,
+                            None,
+                        ));
                     }
                     let request_started = Instant::now();
                     first_token_ms = None;
@@ -716,8 +712,7 @@ pub(super) async fn run_prompt_locked(
                             request_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
                             None,
                         )
-                        .await
-                        .map_err(to_rpc)?;
+                        .await?;
                     }
                     match streamed {
                         Ok(stream) => break (stream, permit, request_started, observation),
@@ -758,10 +753,13 @@ pub(super) async fn run_prompt_locked(
                                         "{error}; overflow recovery did not create enough context space"
                                     );
                                     emit_fatal(op, &prompt_id, &message);
-                                    return Err(RpcError::new(
-                                        RpcErrorCode::InternalError.code(),
-                                        message,
-                                    ));
+                                    let mut failure = PromptError::model(
+                                        error,
+                                        FailurePhase::Compaction,
+                                        Some(retry_budget.attempts()),
+                                    );
+                                    failure.rpc.message = message;
+                                    return Err(failure);
                                 }
                                 Err(crate::CoreError::Llm(error))
                                     if suspend_member(&error) && !cancel.is_cancelled() =>
@@ -781,10 +779,12 @@ pub(super) async fn run_prompt_locked(
                                         "{error}; overflow recovery failed: {compact_error}"
                                     );
                                     emit_fatal(op, &prompt_id, &message);
-                                    return Err(RpcError::new(
-                                        RpcErrorCode::InternalError.code(),
+                                    let mut failure = PromptError::compaction(compact_error);
+                                    failure.rpc = RpcError::new(
+                                        moc_protocol::RpcErrorCode::InternalError.code(),
                                         message,
-                                    ));
+                                    );
+                                    return Err(failure);
                                 }
                             }
                             if !project_config.compaction.auto_continue {
@@ -816,9 +816,10 @@ pub(super) async fn run_prompt_locked(
                                 Ok(prepared) => prepared,
                                 Err(error) => {
                                     emit_fatal(op, &prompt_id, &error.to_string());
-                                    return Err(RpcError::new(
-                                        RpcErrorCode::InternalError.code(),
-                                        error.to_string(),
+                                    return Err(PromptError::model(
+                                        error,
+                                        FailurePhase::Preparation,
+                                        None,
                                     ));
                                 }
                             };
@@ -856,9 +857,10 @@ pub(super) async fn run_prompt_locked(
                                     Ok(prepared) => prepared,
                                     Err(error) => {
                                         emit_fatal(op, &prompt_id, &error.to_string());
-                                        return Err(RpcError::new(
-                                            RpcErrorCode::InternalError.code(),
-                                            error.to_string(),
+                                        return Err(PromptError::model(
+                                            error,
+                                            FailurePhase::Preparation,
+                                            None,
                                         ));
                                     }
                                 };
@@ -919,9 +921,10 @@ pub(super) async fn run_prompt_locked(
                                             .pending_suspend
                                             .lock() = Some(meta);
                                     }
-                                    return Err(RpcError::new(
-                                        RpcErrorCode::InternalError.code(),
-                                        error.to_string(),
+                                    return Err(PromptError::model(
+                                        error,
+                                        FailurePhase::Request,
+                                        Some(retry_budget.attempts()),
                                     ));
                                 }
                             }
@@ -1115,8 +1118,7 @@ pub(super) async fn run_prompt_locked(
                             active_ms,
                             first_token_ms,
                         )
-                        .await
-                        .map_err(to_rpc)?;
+                        .await?;
                         crate::service::plugin_events::after_model_call(
                             &plugins,
                             &plugin_context,
@@ -1151,9 +1153,10 @@ pub(super) async fn run_prompt_locked(
                                         .pending_suspend
                                         .lock() = Some(meta);
                                 }
-                                return Err(RpcError::new(
-                                    RpcErrorCode::InternalError.code(),
-                                    error.to_string(),
+                                return Err(PromptError::model(
+                                    error,
+                                    FailurePhase::Stream,
+                                    Some(retry_budget.attempts()),
                                 ));
                             }
                         };
@@ -1208,7 +1211,7 @@ pub(super) async fn run_prompt_locked(
                                 final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                 break 'turns;
                             }
-                            Err(error) => return Err(to_rpc(error)),
+                            Err(error) => return Err(PromptError::compaction(error)),
                         };
                         if !compact_report.created_headroom {
                             final_reason = FinishReason::Length;
@@ -1248,9 +1251,10 @@ pub(super) async fn run_prompt_locked(
                         )
                         .await;
                         emit_fatal(op, &prompt_id, &error.to_string());
-                        return Err(RpcError::new(
-                            RpcErrorCode::InternalError.code(),
-                            error.to_string(),
+                        return Err(PromptError::model(
+                            error,
+                            FailurePhase::Stream,
+                            Some(retry_budget.attempts()),
                         ));
                     }
                 };
@@ -1368,8 +1372,7 @@ pub(super) async fn run_prompt_locked(
                             },
                             context_anchor,
                         )
-                        .await
-                        .map_err(to_rpc)?;
+                        .await?;
                 }
                 let mismatches = upstream_mismatches(&model, &request, &response);
                 if !mismatches.is_empty() {
@@ -1387,8 +1390,7 @@ pub(super) async fn run_prompt_locked(
                     active_ms,
                     first_token_ms,
                 )
-                .await
-                .map_err(to_rpc)?;
+                .await?;
                 crate::service::plugin_events::after_model_call(
                     &plugins,
                     &plugin_context,
@@ -1424,8 +1426,7 @@ pub(super) async fn run_prompt_locked(
                         &params.session_id,
                         &response.message,
                     )
-                    .await
-                    .map_err(to_rpc)?;
+                    .await?;
                 }
 
                 previews.resolve(op, &prompt_id, &preview_identities);
@@ -1442,8 +1443,7 @@ pub(super) async fn run_prompt_locked(
                                 ToolStatus::Cancelled,
                                 0,
                             )
-                            .await
-                            .map_err(to_rpc)?;
+                            .await?;
                         }
                     } else if final_reason == FinishReason::Length
                         && length_continues < project_config.limits.max_length_continues
@@ -1459,8 +1459,7 @@ pub(super) async fn run_prompt_locked(
                         None,
                         None,
                     )
-                    .await
-                    .map_err(to_rpc)?;
+                    .await?;
                         continue 'turns;
                     } else if final_reason == FinishReason::Length {
                         tracing::warn!(session_id = %params.session_id, "模型连续输出达到长度上限");
@@ -1495,8 +1494,7 @@ pub(super) async fn run_prompt_locked(
                                     None,
                                     None,
                                 )
-                                .await
-                                .map_err(to_rpc)?;
+                                .await?;
                             continue 'turns;
                         }
                         let mut steering = runtime.steering.lock().await;
@@ -1560,7 +1558,9 @@ pub(super) async fn run_prompt_locked(
             call_grants: crate::sandbox::SandboxGrants::default(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };
-        let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls).await?;
+        let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls)
+            .await
+            .map_err(PromptError::tool)?;
         if batch.suspend_turn {
             waiting_on_children = true;
             final_reason = FinishReason::Other(FINISH_SUSPENDED.into());

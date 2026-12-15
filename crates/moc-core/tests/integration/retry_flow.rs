@@ -13,6 +13,24 @@ use wiremock::{
     matchers::{method, path},
 };
 
+async fn terminal_record(h: &Harness, id: &str) -> Value {
+    crate::support::transcript_entries(h, id)
+        .await
+        .into_iter()
+        .rev()
+        .find_map(|entry| {
+            let moc_core::session::entries::Entry::Message {
+                finish_reason: Some(_),
+                ..
+            } = &entry
+            else {
+                return None;
+            };
+            Some(serde_json::to_value(entry).unwrap())
+        })
+        .expect("应有提示终态")
+}
+
 /// 上游 HTTP 200 但空内容拒绝：显式重试应剪掉拒绝消息并真正请求上游。
 #[tokio::test]
 async fn retry_recovers_from_empty_anthropic_refusal() {
@@ -188,6 +206,9 @@ async fn retry_drops_the_interrupted_turn_before_asking_again() {
         .unwrap();
     let cancelled = prompt.await.unwrap().expect("取消收尾为正常返回");
     assert_eq!(cancelled.finish_reason, FinishReason::Cancelled);
+    let cancelled = terminal_record(&h, &id).await;
+    assert_eq!(cancelled["finish_reason"], "Cancelled");
+    assert!(cancelled.get("failure").is_none());
 
     let result = h
         .client
@@ -593,7 +614,21 @@ async fn empty_stop_response_retries_and_errors_without_persisting_empty_assista
             .any(|u| matches!(u, SessionUpdate::Error { .. })),
         "重试耗尽后必须发出 Error 更新：{updates:?}"
     );
+    let h = h.restart().await;
+    let terminal = terminal_record(&h, &id).await;
+    assert_eq!(
+        terminal["failure"],
+        serde_json::json!({
+            "category":"stream", "phase":"stream", "retryable":true, "attempts":2
+        })
+    );
+    assert_eq!(terminal["message"]["content"], serde_json::json!([]));
     let entries = h.load(&id).await.entries;
+    let terminal = entries
+        .iter()
+        .find(|e| e.finish_reason == Some(FinishReason::Other("error".into())))
+        .unwrap();
+    assert!(terminal.context_message().is_none());
     assert!(
         !entries.iter().any(|e| e.message.role == Role::Assistant),
         "空响应不得写入空 assistant 历史：{entries:?}"
@@ -813,6 +848,14 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
     .expect("usage_limit_reached 必须快速失败，不得等待 4.4 天")
     .expect_err("应返回错误");
     assert!(err1.to_string().contains("usage limit"), "{err1}");
+    let terminal = terminal_record(&h, &s1).await;
+    assert_eq!(
+        terminal["failure"],
+        json!({
+            "category":"api", "phase":"request", "retryable":false, "attempts":1, "http_status":429
+        })
+    );
+    assert!(!terminal.to_string().contains("usage limit"));
 
     let s2 = h.session(SessionEngine::Standard).await;
     let ok2 = tokio::time::timeout(Duration::from_secs(5), h.prompt(&s2, "新会话验证"))

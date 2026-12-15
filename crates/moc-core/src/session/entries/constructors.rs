@@ -72,7 +72,24 @@ impl Entry {
     pub fn from_payload(payload: EntryPayload, parent_id: String, at_ms: u64) -> Self {
         let id = ids::entry_id();
         let parent_id = Some(parent_id);
-        let (payload, user_input) = match payload {
+        let (payload, user_input, failure) = match payload {
+            EntryPayload::PromptEnd {
+                finish_reason,
+                failure,
+            } => (
+                EntryPayload::Message {
+                    message: Message {
+                        role: moc_llm::Role::Custom,
+                        content: Vec::new().into(),
+                    },
+                    tool: None,
+                    finish_reason: Some(finish_reason),
+                    agent: None,
+                    goal: None,
+                },
+                None,
+                failure,
+            ),
             EntryPayload::UserInput { message, source } => (
                 EntryPayload::Message {
                     message,
@@ -82,8 +99,9 @@ impl Entry {
                     goal: None,
                 },
                 Some(source),
+                None,
             ),
-            other => (other, None),
+            other => (other, None, None),
         };
         match payload {
             EntryPayload::Message {
@@ -99,6 +117,7 @@ impl Entry {
                 message,
                 tool,
                 finish_reason,
+                failure,
                 bash: None,
                 agent,
                 agent_result: None,
@@ -109,7 +128,9 @@ impl Entry {
                 user_input,
                 context_anchor: None,
             },
-            EntryPayload::UserInput { .. } => unreachable!("输入来源已提取"),
+            EntryPayload::UserInput { .. } | EntryPayload::PromptEnd { .. } => {
+                unreachable!("消息元数据已提取")
+            }
             EntryPayload::Response {
                 message,
                 finish_reason,
@@ -122,6 +143,7 @@ impl Entry {
                 message,
                 tool: None,
                 finish_reason: Some(finish_reason),
+                failure: None,
                 bash: None,
                 agent: None,
                 agent_result: None,
@@ -139,6 +161,7 @@ impl Entry {
                 message: Message::custom(report),
                 tool: None,
                 finish_reason: None,
+                failure: None,
                 bash: None,
                 agent: None,
                 agent_result: Some(meta),
@@ -156,6 +179,7 @@ impl Entry {
                 message,
                 tool: None,
                 finish_reason: None,
+                failure: None,
                 bash: None,
                 agent: None,
                 agent_result: None,
@@ -173,6 +197,7 @@ impl Entry {
                 message: Message::custom(body),
                 tool: None,
                 finish_reason: None,
+                failure: None,
                 bash: None,
                 agent: None,
                 agent_result: None,
@@ -194,6 +219,7 @@ impl Entry {
                 message: Message::user_text(output),
                 tool: Some(tool),
                 finish_reason: None,
+                failure: None,
                 bash: Some(command),
                 agent: None,
                 agent_result: None,

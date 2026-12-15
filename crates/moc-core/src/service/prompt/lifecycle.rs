@@ -212,7 +212,7 @@ pub(crate) async fn run_prompt_with_lock(
                 .sessions
                 .append_message(&session_id, message.clone(), None, Some(reason.clone()))
                 .await
-                .map_err(to_rpc)?;
+                .map_err(super::failure::PromptError::from)?;
             op_ctx.emit(SessionUpdate::GuardNotice {
                 prompt_id: prompt_id.clone(),
                 message: message.text(),
@@ -281,18 +281,21 @@ pub(crate) async fn run_prompt_with_lock(
     if needs_finish {
         inner
             .sessions
-            .append_message(
+            .append(
                 &session_id,
-                Message {
-                    role: moc_llm::Role::Custom,
-                    content: Vec::new().into(),
+                crate::session::entries::EntryPayload::PromptEnd {
+                    finish_reason: finish_reason.clone(),
+                    failure: result
+                        .as_ref()
+                        .err()
+                        .filter(|_| finish_reason != FinishReason::Cancelled)
+                        .map(|error| error.failure),
                 },
-                None,
-                Some(finish_reason.clone()),
             )
             .await
             .map_err(to_rpc)?;
     }
+    let result = result.map_err(|error| error.rpc);
     for entry in super::super::management::drain_steering(&inner, &session_id, true)
         .await
         .map_err(to_rpc)?
