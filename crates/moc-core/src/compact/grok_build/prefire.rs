@@ -243,14 +243,19 @@ async fn run_pass1(
 ) {
     let prompt = prompt::build_summary_prompt(None);
     let mut prefix = messages;
-    let mut sampled = sampler.sample(cancel, prefix, &prompt, None).await;
+    use crate::service::CallPhase;
+    let mut sampled = sampler
+        .sample(cancel, prefix, &prompt, None, CallPhase::Prefire)
+        .await;
     if let Err(crate::CoreError::Llm(error)) = &sampled
         && error.is_capacity_error()
         && let Some(split) =
             split_conversation_for_two_pass(messages, TWO_PASS_DEFAULT_SPLIT_FRACTION)
     {
         prefix = &messages[..split];
-        sampled = sampler.sample(cancel, prefix, &prompt, None).await;
+        sampled = sampler
+            .sample(cancel, prefix, &prompt, None, CallPhase::CapacityRetry)
+            .await;
     }
     match sampled {
         Ok(raw) => {

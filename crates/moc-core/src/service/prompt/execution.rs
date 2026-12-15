@@ -23,6 +23,7 @@ use super::warnings::emit_request_retry;
 use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
+use crate::service::{CallOutcome, CallPhase};
 use crate::service::CoreInner;
 use crate::service::flush_plugin_notices;
 use crate::service::operation::OperationContext;
@@ -562,7 +563,7 @@ pub(super) async fn run_prompt_locked(
                     }
                 };
                 let mut notified_before_call = false;
-                let (mut stream, mut request_permit, request_started) = loop {
+                let (mut stream, mut request_permit, request_started, mut observation) = loop {
                     if !notified_before_call {
                         attempt += 1;
                         notified_before_call = true;
@@ -601,6 +602,12 @@ pub(super) async fn run_prompt_locked(
                     let request_started = Instant::now();
                     first_token_ms = None;
                     retry_budget.begin_attempt();
+                    let mut observation = inner.observe_call(
+                        &params.session_id,
+                        CallPhase::Prompt,
+                        request.max_output_tokens,
+                        request_started,
+                    );
                     let streamed = tokio::select! {
                         _ = cancel.cancelled() => {
                             final_reason = FinishReason::Cancelled;
@@ -611,6 +618,10 @@ pub(super) async fn run_prompt_locked(
                         ) => result,
                     };
                     if let Err(error) = &streamed {
+                        if let Some(observation) = &mut observation {
+                            observation.failed(error);
+                        }
+                        drop(observation.take());
                         if error.is_rate_limit() {
                             let fallback = std::time::Duration::from_secs_f64(
                                 model.llm.retry.initial_backoff_secs.max(0.05),
@@ -637,7 +648,7 @@ pub(super) async fn run_prompt_locked(
                         .map_err(to_rpc)?;
                     }
                     match streamed {
-                        Ok(stream) => break (stream, permit, request_started),
+                        Ok(stream) => break (stream, permit, request_started, observation),
                         Err(moc_llm::LlmError::Guard(violation)) => {
                             guard.stop(violation);
                             final_reason = guard.reason();
@@ -884,6 +895,9 @@ pub(super) async fn run_prompt_locked(
                                             request_started.elapsed().as_millis().min(u64::MAX as u128)
                                                 as u64,
                                         );
+                                        if let Some(observation) = &mut observation {
+                                            observation.call.ttft_ms = first_token_ms;
+                                        }
                                         if let Some(p) = request_permit.as_mut() {
                                             p.report_success();
                                         }
@@ -906,6 +920,11 @@ pub(super) async fn run_prompt_locked(
                                             deadline: deadline.to_owned(),
                                             local: false,
                                         });
+                                    }
+                                    if matches!(event, moc_llm::StreamEvent::Usage(_))
+                                        && let Some(observation) = &mut observation
+                                    {
+                                        observation.call.usage = Some(stream.usage());
                                     }
                                     // 直到整轮结束才能区分并行工具调用与抢先给出的最终答复。
                                     if !parallel || matches!(event, moc_llm::StreamEvent::Usage(_)) {
@@ -980,6 +999,20 @@ pub(super) async fn run_prompt_locked(
                         }
                     }
                 };
+                if let Some(observation) = &mut observation {
+                    match &response {
+                        Ok(response) => observation.finished(response),
+                        Err(StreamRecovery::Retry(error, usage)) => {
+                            observation.failed(error);
+                            observation.call.usage = Some(*usage);
+                        }
+                        Err(StreamRecovery::Overflow) => {
+                            observation.call.outcome = CallOutcome::CapacityRejected;
+                        }
+                        Err(StreamRecovery::StripReasoning(error)) => observation.failed(error),
+                    }
+                }
+                drop(observation);
                 if response.is_err() || interrupted || guard.violation().is_some() {
                     previews.resolve(op, &prompt_id, &[]);
                 }

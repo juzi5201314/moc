@@ -13,7 +13,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
   - CI 等价命令：`cargo nextest run --workspace --locked && cargo test --workspace --locked --doc && cargo test -p moc-protocol --features schema --locked --test protocol_schema`
 - **前端（`crates/moc-web/web/`）**：`pnpm lint`（biome）/ `pnpm build`（tsc + vite）/ `pnpm test`（vitest）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。
-- **压缩用量诊断**：`cargo run --locked -p moc-core --example compaction_lab -- --cache-cost <会话日志>…`（见 `docs/compaction-lab.md`）。
+- **上下文压缩测评**：`cargo test --locked -p moc-core --example compaction_lab` 离线验证。`cargo run --locked -p moc-core --example compaction_lab -- --help` 查看交付对照、只读探针、复评和缓存诊断。在线运行必须现场指定 `--model`，结果放在仓库外（见 `docs/compaction-lab.md`）。
 
 ## 运行与发布要点
 
@@ -47,7 +47,8 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 - `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点与内嵌 PTC worker 入口
 - `webui` — `crates/moc-web/web` 的 symlink
 - `docs/` — 专题文档
-- `scripts/` — 发布脚本（`release.py`）、WebUI 静态资源预打包（`pack_web_assets.py`，Brotli）与压缩实验脚本（`test_*.py`）
+- `crates/moc-core/examples/compaction_lab/` — 压缩测评套件、场景和离线测试
+- `scripts/` — 发布脚本（`release.py`）与 WebUI 静态资源预打包（`pack_web_assets.py`，Brotli）
 - `distribution/` / `deploy/` — 安装脚本与 Cloudflare 静态资源部署配置
 - `.agents/skills/` — 项目内 Agent Skill（`release/` 发版与补发、`de-slop/` 自然语言与文案净化）
 

@@ -9,6 +9,13 @@ use serde::Serialize;
 
 const MAX_GAP_MS: u64 = 120_000;
 
+pub(super) fn uncached(usage: moc_llm::Usage) -> Option<u64> {
+    if usage.input_tokens == 0 {
+        return None;
+    }
+    usage.input_tokens.checked_sub(usage.cached_input_tokens?)
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 struct Measurement {
     input_tokens: u64,
@@ -196,23 +203,23 @@ impl Scan {
                     usage.cached_input_tokens,
                     ttft_ms,
                 ) {
-                    (1, Some(cached), Some(ttft_ms))
-                        if usage.input_tokens > 0 && cached <= usage.input_tokens =>
-                    {
-                        Ok(Request {
-                            at_ms,
-                            model,
-                            measurement: Measurement {
-                                input_tokens: usage.input_tokens,
-                                uncached_input_tokens: usage.input_tokens - cached,
-                                cache_hit_ratio: cached as f64 / usage.input_tokens as f64,
-                                ttft_ms,
-                            },
-                        })
-                    }
+                    (1, Some(cached), Some(ttft_ms)) => uncached(usage).map_or(
+                        Err("输入或缓存用量无效"),
+                        |uncached_input_tokens| {
+                            Ok(Request {
+                                at_ms,
+                                model,
+                                measurement: Measurement {
+                                    input_tokens: usage.input_tokens,
+                                    uncached_input_tokens,
+                                    cache_hit_ratio: cached as f64 / usage.input_tokens as f64,
+                                    ttft_ms,
+                                },
+                            })
+                        },
+                    ),
                     (1, None, _) => Err("缺少缓存用量"),
                     (1, _, None) => Err("缺少首 token 时延"),
-                    (1, _, _) => Err("输入或缓存用量无效"),
                     _ => Err("用量与助手响应未一一对应"),
                 };
                 if let Some(cycle) = &mut self.active {

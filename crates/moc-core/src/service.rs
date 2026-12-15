@@ -88,6 +88,8 @@ pub(crate) use plugin_support::flush_plugin_notices;
 pub(crate) use plugin_support::plugin_context;
 pub(crate) use plugin_support::plugin_tools_of;
 mod bootstrap;
+mod observation;
+pub use observation::{CallOutcome, CallPhase, ModelCall};
 mod errors;
 mod runtime;
 pub(crate) use errors::invalid_params;
@@ -102,6 +104,7 @@ pub(crate) struct CoreInner {
     pub config_epoch: tokio::sync::RwLock<()>,
     pub provider_gates: RwLock<HashMap<String, Arc<crate::concurrency::ProviderGate>>>,
     pub client: Client,
+    model_observer: std::sync::OnceLock<observation::Observer>,
     pub context_views: parking_lot::Mutex<context::Views>,
     pub history_transfers: parking_lot::Mutex<history::Transfers>,
     pub sessions: Arc<SessionTable>,

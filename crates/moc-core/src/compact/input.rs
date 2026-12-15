@@ -61,6 +61,12 @@ impl<'a> SummaryView<'a> {
         prompt: &str,
         output: u32,
     ) -> Result<String, CoreError> {
+        use crate::service::CallPhase;
+        let mut phase = if self.requests == 0 {
+            CallPhase::Summary
+        } else {
+            CallPhase::QualityRepair
+        };
         loop {
             let prompt = if matches!(self.stage, Stage::Initial | Stage::LessOutput) {
                 Cow::Borrowed(prompt)
@@ -77,10 +83,11 @@ impl<'a> SummaryView<'a> {
             };
             self.requests += 1;
             match sampler
-                .sample(cancel, &self.messages, &prompt, Some(limit))
+                .sample(cancel, &self.messages, &prompt, Some(limit), phase)
                 .await
             {
                 Err(CoreError::Llm(error)) if error.is_capacity_error() => {
+                    phase = CallPhase::CapacityRetry;
                     if self.stage == Stage::Initial
                         && output > 8192
                         && error

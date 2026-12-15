@@ -14,6 +14,7 @@ use moc_llm::Message;
 
 use crate::ResolvedModel;
 use crate::error::CoreError;
+use crate::service::CallPhase;
 use crate::session::state::SessionState;
 
 use super::sample::Sampler;
@@ -63,6 +64,7 @@ pub(crate) async fn compact(
         ));
     }
     let prompt = prompt::build_summary_prompt(instructions);
+    let mut phase = CallPhase::Summary;
     let mut attempts = 0u32;
     let note = inner
         .runtime(&state.session.id)
@@ -77,7 +79,10 @@ pub(crate) async fn compact(
             carrier_from_raw(&note1)
         );
         attempts += 1;
-        match sampler.sample(cancel, messages, &pass2_prompt, None).await {
+        match sampler
+            .sample(cancel, messages, &pass2_prompt, None, phase)
+            .await
+        {
             Ok(raw) if !prompt::is_degenerate_summary(&raw) => {
                 return finish(
                     sampler,
@@ -102,12 +107,16 @@ pub(crate) async fn compact(
                 "Grok Build 预火摘要失败，回退到单遍压缩"
             ),
         }
+        phase = CallPhase::Retry;
     }
     let mut view = super::input::SummaryView::new(messages);
     // 预火第二遍、换档和退化重试共享本次压缩的三次采样预算。
     loop {
         attempts += 1;
-        match sampler.sample(cancel, &view.messages, &prompt, None).await {
+        match sampler
+            .sample(cancel, &view.messages, &prompt, None, phase)
+            .await
+        {
             Ok(raw) if !prompt::is_degenerate_summary(&raw) => {
                 return finish(
                     sampler,
@@ -119,6 +128,7 @@ pub(crate) async fn compact(
                 .await;
             }
             Ok(raw) => {
+                phase = CallPhase::QualityRepair;
                 tracing::warn!(
                     session_id = %state.session.id,
                     chars = raw.chars().count(),
@@ -145,11 +155,13 @@ pub(crate) async fn compact(
                         "Grok Build 摘要输入超窗"
                     );
                     if view.reduce(state, model) {
+                        phase = CallPhase::CapacityRetry;
                         continue;
                     }
                     return Err(error);
                 }
                 SampleFailure::Transient => {
+                    phase = CallPhase::Retry;
                     tracing::warn!(
                         session_id = %state.session.id,
                         attempts,

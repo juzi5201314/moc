@@ -56,6 +56,7 @@ impl<'a> Sampler<'a> {
         messages: &[Message],
         prompt: &str,
         max_output_tokens: Option<u32>,
+        phase: crate::service::CallPhase,
     ) -> Result<String, CoreError> {
         let PromptSkeleton {
             system,
@@ -89,12 +90,22 @@ impl<'a> Sampler<'a> {
         let mut llm = self.model.llm.clone();
         llm.retry.max_attempts = 1;
         let request_started = Instant::now();
+        let mut observation = self.inner.observe_call(
+            self.session_id,
+            phase,
+            request.max_output_tokens,
+            request_started,
+        );
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(CoreError::Cancelled),
             result = self.inner.client.complete(&llm, &request) => match result {
                 Ok(response) => response,
                 Err(error) => {
+                    if let Some(observation) = &mut observation {
+                        observation.failed(&error);
+                    }
+                    drop(observation);
                     if let moc_llm::LlmError::Guard(violation) = &error
                         && let Some(guard) =
                             self.inner.runtime(self.session_id).await.guard.lock().clone()
@@ -106,6 +117,10 @@ impl<'a> Sampler<'a> {
             },
         };
         drop(permit);
+        if let Some(observation) = &mut observation {
+            observation.finished(&response);
+        }
+        drop(observation);
         let active_ms = u64::try_from(request_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::info!(session = self.session_id, model = %self.model.selector,
             input = response.usage.input_tokens, cached = response.usage.cached_input_tokens,

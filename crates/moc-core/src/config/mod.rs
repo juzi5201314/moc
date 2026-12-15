@@ -128,12 +128,23 @@ pub struct ResolvedConfig {
 impl ResolvedConfig {
     /// 读取内置默认、全局配置与命令行覆盖层。
     pub fn load(config: &CoreConfig) -> Result<Self, CoreError> {
+        Self::load_with_settings(config, None)
+    }
+
+    pub(crate) fn load_with_settings(
+        config: &CoreConfig,
+        settings: Option<Value>,
+    ) -> Result<Self, CoreError> {
         let home = expand_home_path(&config.home);
         let mut base_raw: Value =
             toml::from_str(include_str!("defaults.toml")).map_err(|error| {
                 CoreError::Config(t!("core.err.defaults_invalid", error = error).into_owned())
             })?;
-        merge_optional_file(&mut base_raw, &home.join("config.toml"))?;
+        if let Some(settings) = settings {
+            merge_value(&mut base_raw, settings);
+        } else {
+            merge_optional_file(&mut base_raw, &home.join("config.toml"))?;
+        }
         let legacy_model = base_raw
             .get("models")
             .and_then(|models| models.get("roles"))

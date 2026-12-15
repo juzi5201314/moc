@@ -355,8 +355,18 @@ impl Core {
         config: CoreConfig,
         sandbox_support: crate::sandbox::SandboxSupport,
     ) -> anyhow::Result<Arc<Self>> {
+        Self::new_with_settings(config, sandbox_support, None)
+    }
+
+    /// 允许嵌入方用内存中的配置代替全局文件，不必把供应商凭据写入隔离目录。
+    /// 项目配置和显式覆盖层仍按正常顺序合并。
+    pub fn new_with_settings(
+        config: CoreConfig,
+        sandbox_support: crate::sandbox::SandboxSupport,
+        settings: Option<toml::Value>,
+    ) -> anyhow::Result<Arc<Self>> {
         crate::sandbox::register_detector();
-        let mut resolved = ResolvedConfig::load(&config)?;
+        let mut resolved = ResolvedConfig::load_with_settings(&config, settings)?;
         // 进程级语言初始化由前端入口（moc-cli）在启动 Core 后调用，避免库构造在并发测试中竞争全局 locale。
         if resolved.sandbox.default_mode != moc_protocol::SessionPermission::Full
             && !sandbox_support.supports(resolved.sandbox.default_mode)
@@ -386,6 +396,7 @@ impl Core {
             config_epoch: tokio::sync::RwLock::new(()),
             provider_gates: RwLock::new(HashMap::new()),
             client: config.client,
+            model_observer: Default::default(),
             context_views: parking_lot::Mutex::new(context::Views::default()),
             history_transfers: parking_lot::Mutex::new(history::Transfers::default()),
             sessions,
