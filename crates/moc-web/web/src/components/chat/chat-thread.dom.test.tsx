@@ -2195,6 +2195,104 @@ it.each([
   note.unmount();
 });
 
+function mockThreadResize() {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        observers.set(target, this.callback);
+      }
+      unobserve(target: Element) {
+        observers.delete(target);
+      }
+      disconnect() {}
+    },
+  );
+  return observers;
+}
+
+it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读时不抢位置", async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const observers = mockThreadResize();
+  const view = createView(info);
+  view.running = true;
+  view.blocks = [{ kind: "user", id: "u", text: "长任务", images: [], atMs: 1 }];
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+    const content = scroller?.firstElementChild;
+    const resize = content && observers.get(content);
+    if (!scroller || !resize) throw new Error("缺少滚动容器或内容高度观察器");
+    let height = 2600;
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 600 },
+      scrollHeight: { get: () => height },
+    });
+    scroller.style.overflow = "auto";
+    const measure = () =>
+      act(() => {
+        resize([{ contentRect: { height } } as ResizeObserverEntry], {} as ResizeObserver);
+      });
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    height = 3600;
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(48));
+    expect(scroller.scrollTop).toBeGreaterThan(2000);
+    expect(scroller.scrollTop).toBeLessThan(3000);
+
+    // 弹簧还没停就切走；后台没有动画帧，也没有新的高度通知。
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    height = 5600;
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(scroller.scrollTop).toBe(5000);
+
+    focused.mockReturnValue(false);
+    fireEvent(window, new Event("blur"));
+    height = 6600;
+    focused.mockReturnValue(true);
+    fireEvent(window, new Event("focus"));
+    expect(scroller.scrollTop).toBe(6000);
+
+    fireEvent(window, new Event("pagehide"));
+    height = 7600;
+    fireEvent(window, new Event("pageshow"));
+    expect(scroller.scrollTop).toBe(7000);
+
+    act(() => useSubscriptions.setState({ syncing: { [info.id]: true } }));
+    await act(() => vi.advanceTimersByTimeAsync(800));
+    height = 8600;
+    act(() => useSubscriptions.setState({ syncing: {} }));
+    expect(scroller.scrollTop).toBe(8000);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    height = 9100;
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(48));
+    expect(scroller.scrollTop).toBeGreaterThan(8000);
+    expect(scroller.scrollTop).toBeLessThan(8500);
+
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    scroller.scrollTop = 3200;
+    fireEvent(window, new Event("blur"));
+    height = 9600;
+    fireEvent(window, new Event("focus"));
+    expect(scroller.scrollTop).toBe(3200);
+  } finally {
+    thread.unmount();
+    useSubscriptions.setState({ syncing: {} });
+  }
+});
+
 it("切换长会话时首帧直达底部、切回保留上次阅读位置，并在 drop 时清理快照", async () => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -2421,6 +2519,18 @@ it("切换长会话时首帧直达底部、切回保留上次阅读位置，并�
     });
     expect(thread.getByText("第 99 轮回答")).toBeTruthy();
     expect(thread.queryByText("第 19 轮回答")).toBeNull();
+
+    // 没有滚动快照时也不能根据缓存的空闲状态提前显示旧内容。
+    expect(getThreadScroll(otherInfo.id, false)).toBeUndefined();
+    useSubscriptions.setState({ syncing: { [otherInfo.id]: true } });
+    thread.rerender(
+      <TooltipProvider>
+        <ChatThread sessionId={otherInfo.id} />
+      </TooltipProvider>,
+    );
+    expect(thread.queryByText("短回复")).toBeNull();
+    act(() => useSubscriptions.setState({ syncing: {} }));
+    expect(thread.getByText("短回复")).toBeTruthy();
   } finally {
     thread.unmount();
     useSubscriptions.setState({ syncing: {} });
@@ -2443,23 +2553,7 @@ it.each([
   [false, 0],
 ] as const)("向上滚动补偿行高变化并保留跨页续接轮，后续页=%s，偏移=%s", async (hasMore, offset) => {
   vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
-  const rowCallbacks = new Map<Element, ResizeObserverCallback>();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      cb: ResizeObserverCallback;
-      constructor(cb: ResizeObserverCallback) {
-        this.cb = cb;
-      }
-      observe(target: Element) {
-        rowCallbacks.set(target, this.cb);
-      }
-      unobserve(target: Element) {
-        rowCallbacks.delete(target);
-      }
-      disconnect() {}
-    },
-  );
+  const rowCallbacks = mockThreadResize();
   vi.stubGlobal(
     "IntersectionObserver",
     class {

@@ -28,7 +28,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
-import { useStickToBottomContext } from "use-stick-to-bottom";
+import { type StickToBottomContext, useStickToBottomContext } from "use-stick-to-bottom";
 import { useShallow } from "zustand/react/shallow";
 import {
   Attachment,
@@ -137,8 +137,8 @@ const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
 /** 用户消息超过这么多字符或行数时默认折叠。 */
 const CLAMP_CHARS = 700;
 const CLAMP_LINES = 14;
-/** 贴底进入会话后的首屏沉降窗口：期间以 instant 吸收末尾行初测与图片解码撑高，避免二次平滑滚动。 */
-const INITIAL_SCROLL_SETTLE_MS = 350;
+/** 首次显示或恢复前台后，先直接吸收虚拟行实测和图片解码引起的高度变化。 */
+const SCROLL_SETTLE_MS = 350;
 /** 离开会话时距底部不超过该像素即视为贴底，切回时直接贴底。 */
 const AT_BOTTOM_THRESHOLD_PX = 8;
 /** 流式增长追底弹簧：严格临界阻尼（无过冲），约 160ms 稳定，与活动行 180ms 展开节拍一致。 */
@@ -483,6 +483,56 @@ type RowsView = {
   liveStartedAt?: number;
 };
 
+function alignThreadBottom({ scrollRef, state }: StickToBottomContext) {
+  const el = scrollRef.current;
+  if (!el || !state.isAtBottom || state.escapedFromLock || !el.clientHeight) return;
+  const target = Math.max(0, el.scrollHeight - el.clientHeight);
+  if (Math.abs(el.scrollTop - target) > 1) state.scrollTop = target;
+}
+
+function useThreadScrollRecovery(syncing: boolean) {
+  const contextRef = useRef<StickToBottomContext>(null);
+  const [settled, setSettled] = useState(false);
+  useLayoutEffect(() => {
+    let frame = 0;
+    let timer = 0;
+    const cancel = () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+    const pause = () => {
+      cancel();
+      setSettled(false);
+    };
+    const restore = () => {
+      pause();
+      if (document.hidden) return;
+      // 后台暂停的弹簧可能先于 ResizeObserver 继续执行，不能等下一帧再对齐。
+      if (contextRef.current) alignThreadBottom(contextRef.current);
+      if (syncing || !document.hasFocus()) return;
+      frame = requestAnimationFrame(() => {
+        if (contextRef.current) alignThreadBottom(contextRef.current);
+        timer = window.setTimeout(() => setSettled(true), SCROLL_SETTLE_MS);
+      });
+    };
+    restore();
+    document.addEventListener("visibilitychange", restore);
+    window.addEventListener("blur", pause);
+    window.addEventListener("focus", restore);
+    window.addEventListener("pagehide", pause);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      cancel();
+      document.removeEventListener("visibilitychange", restore);
+      window.removeEventListener("blur", pause);
+      window.removeEventListener("focus", restore);
+      window.removeEventListener("pagehide", pause);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [syncing]);
+  return { contextRef, settled: settled && !syncing };
+}
+
 /** 按会话隔离滚动容器：切回时恢复上次阅读位置，首次或上次贴底时首帧直达底部而非从头滚动。 */
 function SessionConversation({
   sessionId,
@@ -506,17 +556,13 @@ function SessionConversation({
   );
   useLayoutEffect(() => watchHistory(sessionId), [sessionId]);
   const startAtBottom = !initialSnapshot || initialSnapshot.atBottom;
-  // 切回运行中的会话时，缓存末尾可能已经过时。只在本次挂载等首个快照，
-  // 避免以旧高度启动虚拟器；固定阅读位置和已挂载后的重同步仍保留原视图。
+  // 缓存里的运行状态和末尾都可能过时。贴底挂载时等首个快照，阅读历史和原地重同步时保留视图。
   const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
   const online = useConnection((state) => state.status === "online");
-  const [waiting, setWaiting] = useState(() =>
-    Boolean(initialSnapshot?.atBottom && context.running && syncing && online),
-  );
+  const [waiting, setWaiting] = useState(() => startAtBottom && syncing && online);
   if (waiting && (!syncing || !online)) setWaiting(false);
   const showSpinner = useDelayedFlag(waiting);
-  const settled =
-    useDelayedFlag(startAtBottom && !waiting, INITIAL_SCROLL_SETTLE_MS) || !startAtBottom;
+  const { contextRef, settled } = useThreadScrollRecovery(syncing);
   const tailTurnId = turnIds[turnIds.length - 1];
   const [initialTail] = useState(() => ({ tailTurnId, permCount: permissions.length }));
   const reducedMotion = useReducedMotion();
@@ -541,6 +587,7 @@ function SessionConversation({
   return (
     <Conversation
       className="flex-1"
+      contextRef={contextRef}
       initial={startAtBottom ? "instant" : false}
       resize={smoothResize && !reducedMotion ? STREAM_RESIZE_SPRING : "instant"}
     >
@@ -593,13 +640,8 @@ function TranscriptRows({
   settled: boolean;
   smoothResize: boolean;
 }) {
-  const {
-    contentRef,
-    scrollRef,
-    stopScroll,
-    state: stickState,
-    isAtBottom,
-  } = useStickToBottomContext();
+  const stick = useStickToBottomContext();
+  const { contentRef, scrollRef, stopScroll, state: stickState, isAtBottom } = stick;
   const viewport = useMemo(
     () => ({
       scroller: () => scrollRef.current,
@@ -760,17 +802,11 @@ function TranscriptRows({
     }
   }, [startAtBottom, initialOffset, scrollRef, stickState]);
 
-  // 贴底沉降期：首帧及末尾行初测/图片解码撑高时同步贴底，消除 ResizeObserver + rAF 的延迟闪顶与二次滚动。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: totalSize 变化时在首屏沉降期内同步贴底
+  // 恢复后的实测高度可能分多次提交，按当前跟随状态对齐，不打断手动阅读。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: totalSize 变化时须在绘制前重新对齐
   useLayoutEffect(() => {
-    if (!startAtBottom || settled) return;
-    const el = scrollRef.current;
-    if (!el || !stickState.isAtBottom || stickState.escapedFromLock) return;
-    const target = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (Math.abs(el.scrollTop - target) > 1) {
-      stickState.scrollTop = target;
-    }
-  }, [startAtBottom, settled, totalSize, scrollRef, stickState]);
+    if (!settled) alignThreadBottom(stick);
+  }, [settled, totalSize, stick]);
 
   saveScrollRef.current = () => {
     const el = scrollRef.current;
