@@ -387,22 +387,30 @@ pub(crate) async fn subagent_prompt(inner: &CoreInner, session_id: &str) -> Opti
             .then_with(|| left.session.id.cmp(&right.session.id))
     });
     let mut block = String::from(
-        "<subagent>\nYou are a subagent. Finish by calling `yield` with your complete report (sent verbatim to parent); never end with a plain message unless impossible.\nUse `message_agent` (target: \"parent\", sibling id, or \"all\" for running siblings); incoming messages arrive as <agent-message from=\"...\" id=\"...\">. Message parent only for blockers/decisions; reports go via `yield`.\n",
+        "<subagent>\nYou are a subagent. Finish by calling `yield` with your complete report (sent verbatim to parent); never end with a plain message unless impossible.\n",
     );
-    if let Some(meta) = &meta {
-        if let Some(prompt) = &meta.prompt {
-            block.push('\n');
-            block.push_str(prompt);
-            block.push('\n');
-        }
-        if let Some(schema) = &meta.output_schema {
-            // schema 是会话级静态内容，附在系统块里不影响前缀缓存。
-            block.push_str(
-                "\nOutput contract: `yield` must include `result` matching this `output_schema`, plus `report`.\nSchema: ",
-            );
-            block.push_str(&schema.to_string());
-            block.push('\n');
-        }
+    if meta
+        .as_ref()
+        .and_then(|meta| meta.tool_policy.as_ref())
+        .is_none_or(|policy| policy.permits("message_agent"))
+    {
+        block.push_str("Use `message_agent` (target: \"parent\", sibling id, or \"all\" for running siblings); incoming messages arrive as <agent-message from=\"...\" id=\"...\">. Message parent only for blockers/decisions; reports go via `yield`.\n");
+    } else {
+        block.push_str(
+            "If blocked, include the blocker and any decision needed in your `yield` report.\n",
+        );
+    }
+    if let Some(prompt) = meta.as_ref().and_then(|meta| meta.prompt.as_deref()) {
+        block.push('\n');
+        block.push_str(prompt);
+        block.push('\n');
+    }
+    if let Some(schema) = meta.as_ref().and_then(|meta| meta.output_schema.as_ref()) {
+        block.push_str("\nOutput contract: `yield` must include `result` matching this `output_schema`, plus `report`.\nSchema: ");
+        block.push_str(&schema.to_string());
+        block.push('\n');
+    } else {
+        block.push_str("Call `yield` with only `report`.\n");
     }
     block.push_str("</subagent>");
 

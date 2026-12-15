@@ -1546,7 +1546,6 @@ pub(super) async fn run_prompt_locked(
             subagent,
             user_initiated: agent_meta.is_none() && goal_meta.is_none(),
             goal_round: goal_meta.clone(),
-            tool_policy: state_snapshot.tool_policy.clone(),
             nested: false,
             jobs: Arc::clone(&runtime.jobs),
             mcp: Arc::clone(&mcp),

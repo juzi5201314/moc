@@ -1,5 +1,90 @@
 use super::*;
 
+#[tokio::test]
+async fn browser_report_and_yield_follow_the_session_contract() {
+    for enabled in [true, false] {
+        let upstream = MockServer::builder().start().await;
+        let calls = AtomicUsize::new(0);
+        mount_router(&upstream, move |body| {
+            if !is_subagent_request(body) {
+                return text_response("OK");
+            }
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return ResponseTemplate::new(200).set_body_raw(
+                    support::tool_stream(vec![
+                        (
+                            "feedback",
+                            "report",
+                            json!({"tool":"browser_run", "kind":"usability", "summary":"合成反馈"}),
+                        ),
+                        (
+                            "bad_yield",
+                            "yield",
+                            json!({"report":"错误交付", "result":null}),
+                        ),
+                    ]),
+                    "text/event-stream",
+                );
+            }
+            yield_call("done", "完成")
+        })
+        .await;
+        let h = Harness::new(
+            &upstream.uri(),
+            "openai_chat",
+            &format!("[tools.report]\nenabled={enabled}"),
+        )
+        .await;
+        let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+        let child = h
+            .client
+            .call::<AgentSpawn>(AgentSpawnParams {
+                session_id: parent.clone(),
+                task: "检查工具".into(),
+                title: None,
+                role: "browser".into(),
+            })
+            .await
+            .unwrap()
+            .agent
+            .id;
+        let done = wait_children(&h, &parent, Some(vec![child.clone()]), Some(10)).await;
+        assert_eq!(done.agents[0].message.as_ref().unwrap().text(), "完成");
+        let requests = upstream.received_requests().await.unwrap();
+        let body: Value = requests
+            .iter()
+            .filter_map(|r| serde_json::from_slice(&r.body).ok())
+            .find(is_subagent_request)
+            .unwrap();
+        assert_eq!(tool_names(&body).contains(&"report"), enabled);
+        let params = &body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["function"]["name"] == "yield")
+            .unwrap()["function"]["parameters"];
+        assert!(params["properties"].get("result").is_none());
+        assert!(!body["messages"].to_string().contains("`message_agent`"));
+        let results = support::tool_result_texts(&h.load(&child).await);
+        let expected = if enabled {
+            "Reported."
+        } else {
+            "E_TOOL_DISABLED"
+        };
+        assert!(results[0].contains(expected), "{results:?}");
+        assert!(results[1].contains("no output_schema"), "{results:?}");
+        let h = h.restart().await;
+        let reports =
+            moc_core::tools::report::read_report_month(&h.root.path().join("home"), None).unwrap();
+        assert_eq!(reports.records.len(), usize::from(enabled));
+        if enabled {
+            assert_eq!(reports.records[0].role.as_deref(), Some("browser"));
+            assert_eq!(reports.records[0].tool, "browser_run");
+        }
+        h.close().await;
+    }
+}
+
 /// Explorer 保留调查工具，包括 shell，同时禁止直接编辑与再次委托。
 #[tokio::test]
 async fn explorer_role_preserves_reconnaissance_tools() {
@@ -524,5 +609,11 @@ async fn custom_role_uses_configured_model_when_explorer_disabled() {
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["read", "yield"]);
+    assert!(!body["messages"].to_string().contains("`message_agent`"));
+    assert!(
+        body["tools"][1]["function"]["parameters"]["properties"]
+            .get("result")
+            .is_none()
+    );
     harness.close().await;
 }

@@ -306,7 +306,6 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         subagent: false,
         user_initiated: true,
         goal_round: None,
-        tool_policy: None,
         nested: false,
         jobs: Arc::clone(&runtime.jobs),
         mcp,

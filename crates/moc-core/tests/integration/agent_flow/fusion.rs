@@ -64,6 +64,28 @@ async fn fusion_handoff_changes_survive_reload_but_do_not_leak_into_the_next_rep
     h.prompt(&parent, "只检查").await;
     let next = handoff(&h.load(&parent).await.entries, "next");
     assert_eq!(first["agent_id"], next["agent_id"]);
+    let requests = upstream.received_requests().await.unwrap();
+    let contracts: Vec<Value> = requests
+        .iter()
+        .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap())
+        .filter(|body| body["model"] == "gpt-cheap")
+        .map(|body| {
+            body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["function"]["name"] == "yield")
+                .unwrap()["function"]["parameters"]
+                .clone()
+        })
+        .collect();
+    assert!(contracts.len() >= 3);
+    assert!(contracts.iter().all(|contract| contract == &contracts[0]));
+    assert_eq!(contracts[0]["required"], json!(["report", "result"]));
+    assert_eq!(
+        contracts[0]["properties"]["result"]["properties"]["status"]["type"],
+        "string"
+    );
     assert_eq!(
         next["report"], "SECOND_REPORT",
         "只读交接不能把上一轮的写入报为新改动"

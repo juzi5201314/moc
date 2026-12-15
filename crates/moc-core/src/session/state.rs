@@ -112,6 +112,7 @@ pub(crate) struct SessionMetadata {
     pub prompt_sequence: u64,
     pub has_history: bool,
     pub tool_policy: Option<crate::agents::ToolPolicy>,
+    pub yield_schema: Option<Arc<serde_json::Value>>,
     pub swarm: Option<crate::swarm::Role>,
 }
 
@@ -332,6 +333,11 @@ impl SessionState {
                 .agent
                 .as_ref()
                 .and_then(|meta| meta.tool_policy.clone()),
+            yield_schema: self
+                .agent
+                .as_ref()
+                .and_then(|meta| meta.output_schema.clone())
+                .map(Arc::new),
         }
     }
 

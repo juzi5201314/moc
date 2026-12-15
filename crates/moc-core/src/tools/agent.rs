@@ -71,7 +71,13 @@ struct WaitArgs {
 #[serde(deny_unknown_fields)]
 struct YieldArgs {
     report: String,
+    #[serde(default, deserialize_with = "yield_result")]
     result: Option<Value>,
+}
+
+// 显式 null 也是交付值，只有省略字段才表示没有 result。
+fn yield_result<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -654,10 +660,7 @@ impl Tool for YieldTool {
     fn def(&self) -> ToolDef {
         ToolDef::new(
             "yield",
-            schema(
-                serde_json::json!({"report":{"type":"string"}, "result":{}}),
-                &["report"],
-            ),
+            schema(serde_json::json!({"report":{"type":"string"}}), &["report"]),
         )
     }
     fn run<'a>(

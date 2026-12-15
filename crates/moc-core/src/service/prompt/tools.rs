@@ -279,10 +279,6 @@ fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
         ctx.catalog.scope_permits(name)
             && tool.permitted_in(ctx.execution_engine(), ctx.mode)
             && crate::service::mode::tool_enabled(name, tool.origin(), false, &ctx.config)
-            && ctx
-                .tool_policy
-                .as_ref()
-                .is_none_or(|policy| policy.permits(name))
     })
 }
 
@@ -642,17 +638,6 @@ async fn execute_tool(
             "Subagents cannot create or control other subagents",
         ));
     }
-    // preset 快照策略：普通、嵌套（PTC）与批量路径共用这一道门，藏 schema 只是附带效果。
-    if ctx
-        .tool_policy
-        .as_ref()
-        .is_some_and(|policy| !policy.permits(name))
-    {
-        return Ok(ToolOutcome::failure(
-            "E_TOOL_DISABLED",
-            "This tool is not available under the active agent preset",
-        ));
-    }
     if name == "yield" && !ctx.subagent {
         return Ok(ToolOutcome::failure(
             "E_MODE",
@@ -666,6 +651,12 @@ async fn execute_tool(
             return Ok(ToolOutcome::failure(
                 "E_TOOL_DISABLED",
                 "Browser tools are only available to the browser subagent",
+            ));
+        }
+        if ctx.subagent {
+            return Ok(ToolOutcome::failure(
+                "E_TOOL_DISABLED",
+                "This tool is not available under the active agent preset",
             ));
         }
         return Ok(ToolOutcome::failure(

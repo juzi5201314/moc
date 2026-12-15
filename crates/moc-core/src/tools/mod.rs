@@ -226,8 +226,6 @@ pub struct ToolCtx {
     pub user_initiated: bool,
     /// 本轮提示的 goal 续跑来源标记；非续跑轮为 `None`。
     pub goal_round: Option<moc_protocol::methods::GoalRoundMeta>,
-    /// preset 快照的工具面策略；嵌套（PTC）调用经 ToolCtx 克隆原样继承。
-    pub tool_policy: Option<crate::agents::ToolPolicy>,
     pub nested: bool,
     pub cancel: CancellationToken,
     pub(crate) guard: Arc<crate::service::prompt::guard::PromptGuard>,
@@ -396,6 +394,8 @@ pub struct ToolScope {
     pub fusion: bool,
     /// preset 快照的工具面策略；`None` 表示不限（普通会话与旧子代理）。
     pub policy: Option<crate::agents::ToolPolicy>,
+    /// 来自子会话头，恢复时不按角色名推断交付格式。
+    yield_schema: Option<Arc<Value>>,
     /// 当前提示可派发的固定角色；不包含 sidekick。
     pub roles: std::collections::BTreeMap<String, String>,
     /// 本次会话实际使用的 bash shell（随 `[tools.bash].shell` 决定）；用于生成 bash 工具描述。
@@ -412,6 +412,7 @@ impl ToolScope {
             subagent: false,
             fusion: false,
             policy: None,
+            yield_schema: None,
             roles: [(
                 crate::agents::preset::EXPLORER_ROLE.to_owned(),
                 crate::agents::preset::EXPLORER_DESCRIPTION.to_owned(),
@@ -449,6 +450,7 @@ impl ToolScope {
                 && !state.session.is_subagent()
                 && crate::config::model::is_fusion_selector(&state.model),
             policy: state.tool_policy.clone(),
+            yield_schema: state.yield_schema.clone(),
             roles,
             bash_shell: crate::shell::resolve_configured(&config.tools.bash.shell).ok(),
         }
@@ -521,6 +523,12 @@ impl ToolScope {
         }
         if tool.name() == "bash" {
             definition.description = Some(bash::description_for(self.bash_shell.as_ref()));
+        }
+        if tool.name() == "yield"
+            && let Some(schema) = &self.yield_schema
+        {
+            definition.parameters["properties"]["result"] = schema.as_ref().clone();
+            definition.parameters["required"] = serde_json::json!(["report", "result"]);
         }
         if tool.name() == "spawn_agent" {
             let roles = serde_json::json!(self.roles.keys().collect::<Vec<_>>());
