@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEmptyDocument } from "@/components/sketch/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
 import { createView } from "@/lib/transcript-model";
@@ -11,6 +12,7 @@ import { buildAskResult, useAsk } from "@/store/ask";
 import { askDraftKey, useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { usePrefs } from "@/store/prefs";
+import { useSketchModal } from "@/store/sketch";
 import * as transcript from "@/store/transcript";
 import { useTranscript } from "@/store/transcript";
 import { ComposerBar } from "./composer-bar";
@@ -506,6 +508,50 @@ it.each([false, true])("纯文本模型发送时保留图片，附带文字：%s
     {},
   );
   expect(useComposer.getState().drafts[SESSION_ID].images).toEqual([]);
+});
+
+it("从 Ask 附件绘图可原位替换，再次打开保留矢量稿和当前题的附件编号", async () => {
+  const request = multiAsk();
+  useTranscript.setState({ asks: { [SESSION_ID]: [request] } });
+  const key = askDraftKey(request.request_id, request.questions[0].id);
+  const image = { id: "map", name: "map.png", source: { Url: "data:image/png;base64,AA==" } };
+  useComposer.getState().restore(key, { text: "#1", images: [image], files: [] });
+  useComposer.getState().setText(SESSION_ID, "会话草稿");
+  const view = render(<ComposerBar sessionId={SESSION_ID} />, { wrapper: TooltipProvider });
+  try {
+    fireEvent.click(view.getByRole("button", { name: t("ic.comment") }));
+    expect(view.getByRole("button", { name: t("ic.comment") }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    fireEvent.click(view.getByRole("button", { name: t("sk.annotate") }));
+    expect(view.queryByRole("dialog")).toBeNull();
+    const sketch = useSketchModal.getState().request;
+    expect(sketch).toMatchObject({
+      backgroundImage: { src: image.source.Url },
+      allowReplace: true,
+    });
+    const document = createEmptyDocument();
+    await act(async () => {
+      await sketch?.onConfirm({
+        mode: "replace",
+        document,
+        file: new File(["new"], image.name, { type: "image/png" }),
+        dataUrl: "data:image/png;base64,bmV3",
+        base64: "bmV3",
+        mediaType: "image/png",
+      });
+      useSketchModal.getState().close();
+    });
+    expect(useComposer.getState().drafts[key]).toMatchObject({
+      text: "#1",
+      images: [{ id: image.id, sketch: document, source: { Base64: { data: "bmV3" } } }],
+    });
+    expect(useComposer.getState().drafts[SESSION_ID].text).toBe("会话草稿");
+    fireEvent.click(view.getByRole("button", { name: t("sk.edit_sketch") }));
+    expect(useSketchModal.getState().request?.initialDocument).toBe(document);
+  } finally {
+    useSketchModal.getState().close();
+  }
 });
 
 it("Ask 回车不提交纯图片回答，有文字时提交回答并将图片留在普通输入框", async () => {

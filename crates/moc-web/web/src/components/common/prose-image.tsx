@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { ImageCommentSurface } from "@/components/chat/image-comments";
-import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import { ImagePreview } from "@/components/chat/image-preview-dialog";
 import { useT } from "@/lib/i18n";
 
 export function ProseImage({
@@ -25,7 +25,6 @@ export function ProseImage({
   const t = useT();
   const id = useId();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const [preview, setPreview] = useState(false);
   const label = alt || title || t("th.image_preview");
 
   if (!src || failedSrc === src) {
@@ -45,43 +44,44 @@ export function ProseImage({
     : undefined;
   const size = "block h-auto max-h-[70dvh] w-auto max-w-full object-contain";
   return (
-    <>
-      {selectable && commentTarget ? (
-        <ImageCommentSurface
-          target={commentTarget}
-          src={src}
-          alt={alt}
-          className={size}
-          onPreview={() => setPreview(true)}
-          onError={() => setFailedSrc(src)}
-        />
-      ) : (
-        <button
-          type="button"
-          aria-label={label}
-          title={title ?? t("th.image_preview")}
-          className="my-2 block max-w-full cursor-zoom-in overflow-hidden rounded-lg"
-          onClick={() => setPreview(true)}
-        >
-          <img
-            data-streamdown="image"
+    <ImagePreview
+      src={src}
+      alt={label}
+      title={label}
+      placement={selectable ? "file" : "inline"}
+      className={selectable ? undefined : "my-2"}
+      commentTarget={commentTarget}
+    >
+      {(preview) =>
+        selectable && commentTarget ? (
+          <ImageCommentSurface
+            target={commentTarget}
             src={src}
             alt={alt}
-            loading="lazy"
-            decoding="async"
             className={size}
+            onPreview={preview}
             onError={() => setFailedSrc(src)}
           />
-        </button>
-      )}
-      <ImagePreviewDialog
-        open={preview}
-        src={src}
-        alt={label}
-        title={label}
-        commentTarget={commentTarget}
-        onOpenChange={setPreview}
-      />
-    </>
+        ) : (
+          <button
+            type="button"
+            aria-label={label}
+            title={title ?? t("th.image_preview")}
+            className="block max-w-full cursor-zoom-in overflow-hidden rounded-lg"
+            onClick={preview}
+          >
+            <img
+              data-streamdown="image"
+              src={src}
+              alt={alt}
+              loading="lazy"
+              decoding="async"
+              className={size}
+              onError={() => setFailedSrc(src)}
+            />
+          </button>
+        )
+      }
+    </ImagePreview>
   );
 }

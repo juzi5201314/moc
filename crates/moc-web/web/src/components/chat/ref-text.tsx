@@ -2,16 +2,14 @@
 // 其余原样输出。复制时控件带出原始 token，粘贴回输入框不丢引用。
 
 import { memo, useState } from "react";
-import { imageSrc } from "@/components/chat/activity";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { LineBlocks, splitInlineNodesByLine } from "@/components/common/plain-lines";
 import { RefChip, type RefChipData } from "@/components/common/ref-chip";
 import { isResourceUri } from "@/lib/file-target";
 import { useT } from "@/lib/i18n";
-import { messageImageTarget } from "@/lib/image-attachments";
+import { imageSrc, messageImageTarget } from "@/lib/image-attachments";
 import { useRefInfo } from "@/lib/ref-inspect";
 import { scanRefs } from "@/lib/refs";
-import { openSessionSketch } from "@/lib/sketch-actions";
 import type { UserAttachment } from "@/lib/transcript-model";
 import type { ImageSource } from "@/protocol/types";
 import { openFile, revealDir } from "@/store/files";
@@ -116,15 +114,6 @@ export const RefText = memo(function RefText({
           preview && messageId ? messageImageTarget(sessionId, messageId, preview.index) : undefined
         }
         onOpenChange={(open) => !open && setPreview(null)}
-        onAnnotate={
-          preview
-            ? () => {
-                const src = preview.src;
-                setPreview(null);
-                openSessionSketch(sessionId, { backgroundImage: { src } });
-              }
-            : undefined
-        }
       />
     </>
   );

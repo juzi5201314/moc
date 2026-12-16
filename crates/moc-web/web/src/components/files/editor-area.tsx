@@ -473,7 +473,7 @@ function ContentView({
   if (tab.encoding === "binary") {
     if (isImageFile(target)) {
       return (
-        <div className="flex h-full flex-col items-center justify-center gap-2 p-4">
+        <div className="relative flex h-full flex-col items-center justify-center gap-2 p-4">
           {!readOnly && <span className="text-xs text-muted-foreground">{t("ic.hint")}</span>}
           <div className="moc-checkerboard flex max-w-full items-center justify-center rounded-xl p-2">
             <FileImage

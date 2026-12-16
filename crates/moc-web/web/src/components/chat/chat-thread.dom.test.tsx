@@ -1301,6 +1301,20 @@ it("用户多行消息按显式换行拆分为独立行块，保留空行与引�
   expect(rows[2].classList.contains("moc-text-line-empty")).toBe(true);
   expect(rows[2].querySelector("br")).not.toBeNull();
   expect(rows[3].textContent).toBe("空行后第三行");
+  expect(thread.getByRole("button", { name: "Comment" })).toBeTruthy();
+  expect(thread.getByRole("button", { name: "Annotate" })).toBeTruthy();
+  act(() =>
+    useTranscript.getState().mutate(info.id, (session) => {
+      session.readOnly = true;
+    }),
+  );
+  expect(thread.queryByRole("button", { name: "Comment" })).toBeNull();
+  expect(thread.queryByRole("button", { name: "Annotate" })).toBeNull();
+  fireEvent.click(rows[0].querySelector("button") as HTMLButtonElement);
+  expect(thread.getByRole("dialog").querySelector("img")?.getAttribute("src")).toBe(
+    "data:image/png;base64,AA==",
+  );
+  expect(thread.queryByRole("button", { name: "Annotate" })).toBeNull();
   thread.unmount();
 });
 

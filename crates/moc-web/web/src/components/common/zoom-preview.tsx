@@ -246,18 +246,20 @@ function ZoomStage({
   );
 }
 
-/** 预览右上角的圆形操作钮，悬停给出文字提示。 */
+/** 图片与大图预览的圆形操作钮，悬停给出文字提示。 */
 export function PreviewAction({
   label,
   onClick,
   disabled,
   pressed,
+  tooltipSide = "bottom",
   children,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
   pressed?: boolean;
+  tooltipSide?: "top" | "bottom";
   children: ReactNode;
 }) {
   const hasProvider = useHasTooltipProvider();
@@ -276,9 +278,11 @@ export function PreviewAction({
   );
   if (!hasProvider) return button;
   return (
-    <Tooltip>
+    <Tooltip disableHoverableContent>
       <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent side="bottom">{label}</TooltipContent>
+      <TooltipContent side={tooltipSide} className="pointer-events-none">
+        {label}
+      </TooltipContent>
     </Tooltip>
   );
 }

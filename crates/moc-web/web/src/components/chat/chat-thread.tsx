@@ -46,7 +46,6 @@ import { WIDGET_INTERACTIVE_GROW_EVENT } from "@/components/ai-elements/widget-c
 import {
   ActivityGroup,
   childCount,
-  imageSrc,
   JobNoticeGroup,
   toggleKeepingHeader,
   turnDiffTotal,
@@ -63,7 +62,7 @@ import {
 } from "@/components/chat/history-content";
 import { HistoryLoader } from "@/components/chat/history-loader";
 import { HistoryWindow } from "@/components/chat/history-window";
-import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import { ImagePreview } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, LiveFocusLabel } from "@/components/chat/live-focus-label";
 import { CompactionDivider, NoteBlockCard } from "@/components/chat/note-block";
 import { RefText } from "@/components/chat/ref-text";
@@ -88,11 +87,10 @@ import { Button } from "@/components/ui/button";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
-import { messageImageTarget } from "@/lib/image-attachments";
+import { imageSrc, messageImageTarget } from "@/lib/image-attachments";
 import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
 import { PLAN_STATUS_META } from "@/lib/plan-annotation";
-import { openSessionSketch } from "@/lib/sketch-actions";
 import { isSubagentActive, subagentDurationMs } from "@/lib/subagents";
 import {
   type Block,
@@ -1216,62 +1214,52 @@ const ImageThumbs = memo(function ImageThumbs({
   className?: string;
 }) {
   const t = useT();
-  const [preview, setPreview] = useState<{ src: string; index: number } | null>(null);
   if (images.length === 0 && pending === 0) return null;
   return (
-    <>
-      <div className={cn("flex flex-wrap gap-2", className)}>
-        {images.map((image, index) => (
-          <button
-            // biome-ignore lint/suspicious/noArrayIndexKey: 消息附件只读不重排，且没有稳定 id
-            key={index}
-            type="button"
-            onClick={() => setPreview({ src: imageSrc(image), index })}
-            className="relative overflow-hidden rounded-xl bg-card ring-1 ring-inset ring-border-subtle transition-opacity hover:opacity-90"
+    <div className={cn("flex flex-wrap gap-2", className)}>
+      {images.map((image, index) => {
+        const src = imageSrc(image);
+        const target = messageImageTarget(sessionId, messageId, index);
+        return (
+          <ImagePreview
+            key={target.origin}
+            src={src}
+            alt={t("th.image_preview")}
+            title={t("th.image_preview")}
+            commentTarget={target}
           >
-            <img
-              src={imageSrc(image)}
-              alt={t("th.image_attachment")}
-              loading="lazy"
-              decoding="async"
-              className="h-24 max-w-[200px] object-cover"
-            />
-            {/* 正文用 `#N` 指代这张图（core 按同一顺序给模型编号） */}
-            <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
-              #{index + 1}
-            </span>
-          </button>
-        ))}
-        {Array.from({ length: pending }, (_, index) => (
-          <div
-            // biome-ignore lint/suspicious/noArrayIndexKey: 占位只按数量渲染
-            key={`pending:${index}`}
-            role="img"
-            aria-label={t("th.image_attachment")}
-            className="h-24 w-32 rounded-xl bg-card ring-1 ring-inset ring-border-subtle"
-          />
-        ))}
-      </div>
-      <ImagePreviewDialog
-        open={preview !== null}
-        src={preview?.src ?? null}
-        alt={t("th.image_preview")}
-        title={t("th.image_preview")}
-        commentTarget={
-          preview ? messageImageTarget(sessionId, messageId, preview.index) : undefined
-        }
-        onOpenChange={(open) => !open && setPreview(null)}
-        onAnnotate={
-          preview
-            ? () => {
-                const { src } = preview;
-                setPreview(null);
-                openSessionSketch(sessionId, { backgroundImage: { src } });
-              }
-            : undefined
-        }
-      />
-    </>
+            {(preview) => (
+              <button
+                type="button"
+                onClick={preview}
+                className="relative block overflow-hidden rounded-xl bg-card ring-1 ring-inset ring-border-subtle transition-opacity hover:opacity-90"
+              >
+                <img
+                  src={src}
+                  alt={t("th.image_attachment")}
+                  loading="lazy"
+                  decoding="async"
+                  className="h-24 max-w-[200px] object-cover"
+                />
+                {/* 正文用 `#N` 指代这张图（core 按同一顺序给模型编号） */}
+                <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
+                  #{index + 1}
+                </span>
+              </button>
+            )}
+          </ImagePreview>
+        );
+      })}
+      {Array.from({ length: pending }, (_, index) => (
+        <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: 占位只按数量渲染
+          key={`pending:${index}`}
+          role="img"
+          aria-label={t("th.image_attachment")}
+          className="h-24 w-32 rounded-xl bg-card ring-1 ring-inset ring-border-subtle"
+        />
+      ))}
+    </div>
   );
 });
 

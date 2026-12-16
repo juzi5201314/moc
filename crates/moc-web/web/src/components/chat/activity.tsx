@@ -25,7 +25,7 @@ import {
   HistoryReadStatus,
   hasDeferredTool,
 } from "@/components/chat/history-content";
-import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import { ImagePreview } from "@/components/chat/image-preview-dialog";
 import { FOLD_HEIGHT_LIMIT, FoldPanel, StreamRow } from "@/components/chat/live-focus-label";
 import { ThreadWindow, useThreadRowState } from "@/components/chat/thread-window";
 import { NoticeScope, toolBody, useAncestorNotices } from "@/components/chat/tool-views";
@@ -54,6 +54,7 @@ import {
 import { parseLinkTarget } from "@/lib/file-target";
 import { clockTime, formatDuration } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
+import { imageSrc } from "@/lib/image-attachments";
 import {
   jobActive,
   jobFailed,
@@ -63,7 +64,6 @@ import {
   jobStatusLabel,
   jobUnexpectedPersistentExit,
 } from "@/lib/job-view";
-import { openSessionSketch } from "@/lib/sketch-actions";
 import {
   type ActivityItem,
   BRIEF_BODY_ROWS,
@@ -96,7 +96,7 @@ import { historyChildBlock } from "@/lib/transcript-model";
 import { activitySnippet, isStreamingReasoning } from "@/lib/turn";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type { HistoryFileStat, ImageSource, JobResult } from "@/protocol/types";
+import type { HistoryFileStat, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
 import { openFile, targetKey, useFiles } from "@/store/files";
 import { HISTORY_CHILD_ROWS, useHistoryView } from "@/store/history-view";
@@ -109,11 +109,6 @@ import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts"
 
 const keyedActivity = (item: { id: string }) => item.id;
 const toolRowEstimate = (tool: ToolBlock) => 28 * (1 + Math.min(childCount(tool), 24));
-export function imageSrc(source: ImageSource): string {
-  return "Url" in source
-    ? source.Url
-    : `data:${source.Base64.media_type};base64,${source.Base64.data}`;
-}
 
 /** 尾注里的耗时：与 TUI `labels::duration` 一致，不足 1 秒按毫秒展示。 */
 function Duration({ ms }: { ms?: number }) {
@@ -1187,7 +1182,6 @@ function ToolExtras({
   showProgress: boolean;
 }) {
   const t = useT();
-  const [preview, setPreview] = useState<{ src: string; index: number } | null>(null);
   return (
     <>
       {showProgress && tool.progress && tool.progress.length > 0 && (
@@ -1223,51 +1217,36 @@ function ToolExtras({
         <div className="flex flex-wrap gap-2">
           {tool.images.map((image, index) => {
             const src = imageSrc(image);
+            const origin = `tool:${tool.toolCallId}:${index}`;
+            const name =
+              (tool.name === "read" && toolHeadline(tool).target) ||
+              `${tool.name} output image ${index + 1}`;
             return (
-              <button
-                // biome-ignore lint/suspicious/noArrayIndexKey: 工具结果的图片列表只读不重排，且没有稳定 id
-                key={index}
-                type="button"
-                onClick={() => setPreview({ src, index })}
-                className="cursor-zoom-in overflow-hidden rounded-lg bg-code transition-opacity hover:opacity-90"
+              <ImagePreview
+                key={origin}
+                src={src}
+                alt={t("act.tool_image")}
+                title={t("act.tool_image")}
+                commentTarget={{ draftKey: sessionId, origin, name }}
               >
-                <img
-                  src={src}
-                  alt={t("act.tool_image")}
-                  className="max-h-48 max-w-[240px] object-contain"
-                />
-              </button>
+                {(preview) => (
+                  <button
+                    type="button"
+                    onClick={preview}
+                    className="block cursor-zoom-in overflow-hidden rounded-lg bg-code transition-opacity hover:opacity-90"
+                  >
+                    <img
+                      src={src}
+                      alt={t("act.tool_image")}
+                      className="max-h-48 max-w-[240px] object-contain"
+                    />
+                  </button>
+                )}
+              </ImagePreview>
             );
           })}
         </div>
       )}
-      <ImagePreviewDialog
-        open={preview !== null}
-        src={preview?.src ?? null}
-        alt={t("act.tool_image")}
-        title={t("act.tool_image")}
-        commentTarget={
-          preview
-            ? {
-                draftKey: sessionId,
-                origin: `tool:${tool.toolCallId}:${preview.index}`,
-                name:
-                  (tool.name === "read" && toolHeadline(tool).target) ||
-                  `${tool.name} output image ${preview.index + 1}`,
-              }
-            : undefined
-        }
-        onOpenChange={(open) => !open && setPreview(null)}
-        onAnnotate={
-          preview
-            ? () => {
-                const { src } = preview;
-                setPreview(null);
-                openSessionSketch(sessionId, { backgroundImage: { src } });
-              }
-            : undefined
-        }
-      />
     </>
   );
 }

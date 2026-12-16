@@ -31,7 +31,7 @@ import {
   Attachments,
 } from "@/components/ai-elements/attachments";
 import { ImageCommentChip } from "@/components/chat/image-comments";
-import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
+import { ImagePreview } from "@/components/chat/image-preview-dialog";
 import { FoldPanel, useFrozenValue } from "@/components/common/motion";
 import type { SketchResult } from "@/components/sketch/types";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -58,7 +58,7 @@ import {
 } from "@/lib/command-params";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { useT } from "@/lib/i18n";
-import { readImage } from "@/lib/image-attachments";
+import { imageSrc, readImage } from "@/lib/image-attachments";
 import { leadSelector, parseSelector } from "@/lib/models";
 import {
   createPaste,
@@ -173,9 +173,87 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function imageUrl(source: ImageSource): string {
-  if ("Url" in source) return source.Url;
-  return `data:${source.Base64.media_type};base64,${source.Base64.data}`;
+function DraftImage({
+  draftKey,
+  image,
+  index,
+  acceptsImages,
+  onAnnotate,
+}: {
+  draftKey: string;
+  image: ComposerAttachment;
+  index: number;
+  acceptsImages: boolean;
+  onAnnotate: () => void;
+}) {
+  const t = useT();
+  const src = imageSrc(image.source);
+  const annotateLabel = t(image.sketch ? "sk.edit_sketch" : "sk.annotate");
+  const remove = () => useComposer.getState().removeImage(draftKey, image.id);
+  return (
+    <ImagePreview
+      placement="attachment"
+      src={src}
+      alt={image.name}
+      title={t("th.image_preview")}
+      commentTarget={{ draftKey, origin: `draft:${image.id}`, name: image.name }}
+      annotateLabel={annotateLabel}
+      onAnnotate={onAnnotate}
+    >
+      {(preview) => (
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <Attachment
+              data={{
+                id: image.id,
+                type: "file",
+                filename: image.name,
+                mediaType: "Base64" in image.source ? image.source.Base64.media_type : "image/*",
+                url: src,
+              }}
+              onRemove={remove}
+              data-disabled={!acceptsImages || undefined}
+              className={cn(image.comment && "flex w-auto max-w-56 bg-code")}
+              title={!acceptsImages ? t("cb.model_no_images") : undefined}
+            >
+              <button
+                type="button"
+                onClick={preview}
+                aria-label={t("th.image_preview")}
+                className={cn(
+                  "size-10 shrink-0 rounded-lg outline-none",
+                  !acceptsImages && "opacity-40 grayscale",
+                )}
+              >
+                <AttachmentPreview />
+              </button>
+              {/* 正文用 `#N` 指代这张图 */}
+              <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
+                #{index + 1}
+              </span>
+              {image.comment && <ImageCommentChip draftKey={draftKey} image={image} />}
+              <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />
+            </Attachment>
+          </ContextMenuTrigger>
+          <ContextMenuContent className="w-44 rounded-xl border-0 bg-popover p-1 shadow-[var(--elevation-popover)]">
+            <ContextMenuItem className="rounded-lg text-ui" onSelect={preview}>
+              <EyeIcon className="size-4" />
+              {t("th.image_preview")}
+            </ContextMenuItem>
+            <ContextMenuItem className="rounded-lg text-ui" onSelect={onAnnotate}>
+              <PenToolIcon className="size-4" />
+              {annotateLabel}
+            </ContextMenuItem>
+            <ContextMenuSeparator className="bg-border-subtle" />
+            <ContextMenuItem variant="destructive" className="rounded-lg text-ui" onSelect={remove}>
+              <Trash2Icon className="size-4" />
+              {t("common.remove")}
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+      )}
+    </ImagePreview>
+  );
 }
 
 /** 光标所在的空白分隔 token；以 `//`、`scheme:/` 或含 `://` 时视为资源 URI 前缀；
@@ -260,7 +338,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   };
   /** 逐字键入中的光标位置：覆盖它的引用还在输入，不成形为控件；移动光标或非键入改动即清除。 */
   const [typingAt, setTypingAt] = useState<number | null>(null);
-  const [previewId, setPreviewId] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -327,7 +404,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const text = draft?.text ?? "";
   const images = draft?.images ?? EMPTY_IMAGES;
-  const previewImage = previewId ? images.find((image) => image.id === previewId) : undefined;
   const files = draft?.files ?? EMPTY_FILES;
   const pastes = draft?.pastes ?? EMPTY_PASTES;
   const textPastes = useMemo(() => pasteSpans(text, pastes), [text, pastes]);
@@ -474,7 +550,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   kind: "image",
                   label: span.token,
                   detail: image.name,
-                  thumb: imageUrl(image.source),
+                  thumb: imageSrc(image.source),
                 },
               },
             ]
@@ -1008,12 +1084,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const editDraftImage = (image: ComposerAttachment) => {
     const targetKey = draftKey;
     const realSession = !isDraft && targetKey === sessionId ? sessionId : undefined;
-    setPreviewId(null);
     openSketch({
       sessionId: realSession,
       sourceUri: image.sketchUri,
       initialDocument: image.sketch,
-      backgroundImage: image.sketch ? undefined : { src: imageUrl(image.source), name: image.name },
+      backgroundImage: image.sketch ? undefined : { src: imageSrc(image.source), name: image.name },
       defaultCanvasMode: "infinite",
       draftScope: "chat",
       defaultName: image.name,
@@ -1901,67 +1976,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             {images.length > 0 && (
               <Attachments variant="grid" className="px-3 pt-3">
                 {images.map((image, index) => (
-                  <ContextMenu key={image.id}>
-                    <ContextMenuTrigger asChild>
-                      <Attachment
-                        data={{
-                          id: image.id,
-                          type: "file",
-                          filename: image.name,
-                          mediaType:
-                            "Base64" in image.source ? image.source.Base64.media_type : "image/*",
-                          url: imageUrl(image.source),
-                        }}
-                        onRemove={() => useComposer.getState().removeImage(draftKey, image.id)}
-                        data-disabled={!acceptsImages || undefined}
-                        className={cn(image.comment && "flex w-auto max-w-56 bg-code")}
-                        title={!acceptsImages ? t("cb.model_no_images") : undefined}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setPreviewId(image.id)}
-                          aria-label={t("th.image_preview")}
-                          className={cn(
-                            "size-10 shrink-0 rounded-lg outline-none",
-                            !acceptsImages && "opacity-40 grayscale",
-                          )}
-                        >
-                          <AttachmentPreview />
-                        </button>
-                        {/* 正文用 `#N` 指代这张图 */}
-                        <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
-                          #{index + 1}
-                        </span>
-                        {image.comment && <ImageCommentChip draftKey={draftKey} image={image} />}
-                        <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />
-                      </Attachment>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent className="w-44 rounded-xl border-0 bg-popover p-1 shadow-[var(--elevation-popover)]">
-                      <ContextMenuItem
-                        className="rounded-lg text-ui"
-                        onSelect={() => setPreviewId(image.id)}
-                      >
-                        <EyeIcon className="size-4" />
-                        {t("th.image_preview")}
-                      </ContextMenuItem>
-                      <ContextMenuItem
-                        className="rounded-lg text-ui"
-                        onSelect={() => editDraftImage(image)}
-                      >
-                        <PenToolIcon className="size-4" />
-                        {image.sketch ? t("sk.edit_sketch") : t("sk.annotate")}
-                      </ContextMenuItem>
-                      <ContextMenuSeparator className="bg-border-subtle" />
-                      <ContextMenuItem
-                        variant="destructive"
-                        className="rounded-lg text-ui"
-                        onSelect={() => useComposer.getState().removeImage(draftKey, image.id)}
-                      >
-                        <Trash2Icon className="size-4" />
-                        {t("common.remove")}
-                      </ContextMenuItem>
-                    </ContextMenuContent>
-                  </ContextMenu>
+                  <DraftImage
+                    key={image.id}
+                    draftKey={draftKey}
+                    image={image}
+                    index={index}
+                    acceptsImages={acceptsImages}
+                    onAnnotate={() => editDraftImage(image)}
+                  />
                 ))}
               </Attachments>
             )}
@@ -2331,20 +2353,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               </div>
             </div>
           </div>
-          <ImagePreviewDialog
-            open={Boolean(previewImage)}
-            src={previewImage ? imageUrl(previewImage.source) : null}
-            alt={previewImage?.name ?? t("th.image_preview")}
-            title={t("th.image_preview")}
-            commentTarget={
-              previewImage
-                ? { draftKey, origin: `draft:${previewImage.id}`, name: previewImage.name }
-                : undefined
-            }
-            onOpenChange={(open) => !open && setPreviewId(null)}
-            annotateLabel={previewImage?.sketch ? t("sk.edit_sketch") : t("sk.annotate")}
-            onAnnotate={previewImage ? () => editDraftImage(previewImage) : undefined}
-          />
         </div>
       </div>
     </ComposerDock>

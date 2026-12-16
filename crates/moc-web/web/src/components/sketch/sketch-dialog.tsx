@@ -106,14 +106,24 @@ import {
   type WheelMode,
 } from "./types";
 
-function readFileAsDataUrl(file: File): Promise<string> {
+function readImageDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () =>
-      typeof reader.result === "string" ? resolve(reader.result) : reject(new Error(file.name));
-    reader.onerror = () => reject(new Error(file.name));
+      typeof reader.result === "string" ? resolve(reader.result) : reject(reader.error);
+    reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
+}
+
+async function loadBackgroundImage(src: string) {
+  // 文件预览地址可能含临时鉴权参数，画板文档和导出文件只保留图片内容。
+  if (src.startsWith("/fs/raw?")) {
+    const response = await fetch(src);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    src = await readImageDataUrl(await response.blob());
+  }
+  return { src, img: await loadHtmlImage(src) };
 }
 
 function detectAspect(doc: SketchDocument): AspectPreset | null {
@@ -330,10 +340,10 @@ export default function SketchDialog({
     const bg = request.backgroundImage;
     if (!bg || request.initialDocument) return;
     let alive = true;
-    void loadHtmlImage(bg.src)
-      .then((img) => {
+    void loadBackgroundImage(bg.src)
+      .then(({ src, img }) => {
         if (!alive) return;
-        imageCacheRef.current.set(bg.src, img);
+        imageCacheRef.current.set(src, img);
         const { width, height } = fitBackgroundCanvasSize(img.naturalWidth, img.naturalHeight, 0);
         setHistory(
           createHistory({
@@ -344,7 +354,7 @@ export default function SketchDialog({
             height,
             background: "white",
             backgroundImage: {
-              src: bg.src,
+              src,
               naturalWidth: img.naturalWidth,
               naturalHeight: img.naturalHeight,
               rotate: 0,
@@ -428,7 +438,7 @@ export default function SketchDialog({
     async (file: File) => {
       if (!file.type.startsWith("image/")) return;
       try {
-        const src = await readFileAsDataUrl(file);
+        const src = await readImageDataUrl(file);
         const img = await loadHtmlImage(src);
         imageCacheRef.current.set(src, img);
         setImageRevision((n) => n + 1);

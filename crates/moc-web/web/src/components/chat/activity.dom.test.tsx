@@ -8,6 +8,7 @@ import { rpc } from "@/protocol/client";
 import { useFiles } from "@/store/files";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { usePrefs } from "@/store/prefs";
+import { useSketchModal } from "@/store/sketch";
 import { ActivityGroup, turnDiffTotal } from "./activity";
 
 beforeEach(() => {
@@ -241,6 +242,28 @@ function tool(name: string, extra: Partial<ToolBlock> = {}): ToolBlock {
     ...extra,
   };
 }
+
+it("工具截图逐张提供批注和绘图，第二张打开画板时保留所属会话和底图", () => {
+  usePrefs.setState({ toolDetail: "full" });
+  const images = [{ Url: "first.png" }, { Url: "second.png" }];
+  const view = render(
+    <ActivityGroup blocks={[tool("read", { images })]} live sessionId="tool-images" />,
+    { wrapper: TooltipProvider },
+  );
+  try {
+    expect(view.getAllByRole("button", { name: "Comment" })).toHaveLength(2);
+    fireEvent.click(view.getAllByRole("button", { name: "Annotate" })[1]);
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(useSketchModal.getState().request).toMatchObject({
+      sessionId: "tool-images",
+      backgroundImage: { src: "second.png" },
+      allowReplace: false,
+    });
+  } finally {
+    view.unmount();
+    useSketchModal.getState().close();
+  }
+});
 
 it("各档警告收敛为尾注静默图标，不打断工具流或分组合并，悬停显示聚合摘要", async () => {
   const notice = "[… 2048 bytes omitted; full output: artifact://large]";

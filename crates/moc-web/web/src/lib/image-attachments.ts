@@ -1,6 +1,13 @@
 import { nanoid } from "nanoid";
 import { t } from "@/lib/i18n";
+import type { ImageSource } from "@/protocol/types";
 import type { Attachment as ComposerAttachment } from "@/store/composer";
+
+export function imageSrc(source: ImageSource): string {
+  return "Url" in source
+    ? source.Url
+    : `data:${source.Base64.media_type};base64,${source.Base64.data}`;
+}
 
 /** origin 仅供草稿定位原图。发给模型的 name 是文件路径、资源 URI 或图片说明，不能用带鉴权的预览地址。 */
 export type ImageCommentTarget = { draftKey: string; origin: string; name: string };
