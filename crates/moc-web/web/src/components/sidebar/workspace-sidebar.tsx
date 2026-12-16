@@ -58,8 +58,13 @@ import {
   renameSession,
 } from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
-import { type DropEdge, moveSessionId, useSessionMeta } from "@/store/session-meta";
-import { groupWorkspaces, useSessions } from "@/store/sessions";
+import {
+  type DropEdge,
+  moveSessionId,
+  moveSessionIdInGroup,
+  useSessionMeta,
+} from "@/store/session-meta";
+import { groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
@@ -170,6 +175,7 @@ export function WorkspaceSidebar() {
   const workspaces = usePrefs((state) => state.workspaces);
   const defaultWorkspace = useConnection((state) => state.config?.default_workspace);
   const orderByCwd = useSessionMeta((state) => state.orderByCwd);
+  const todos = useSessionMeta((state) => state.todos);
   const workspaceOrder = useSessionMeta((state) => state.workspaceOrder);
   const recentWorkspaces = useSessionMeta((state) => state.recentWorkspaces);
   const expandedWorkspaces = useLayout((state) => state.expandedWorkspaces);
@@ -201,12 +207,12 @@ export function WorkspaceSidebar() {
     updateDropTarget(null);
   };
 
-  const commitDrop = (cwd: string, groupIds: readonly string[]) => {
+  const commitDrop = (cwd: string, baseIds: readonly string[]) => {
     const source = dragSourceRef.current;
     const target = dropTargetRef.current;
     clearDrag();
     if (!source || !target || source.cwd !== cwd || target.cwd !== cwd) return;
-    useSessionMeta.getState().reorder(cwd, groupIds, source.id, target.id, target.edge);
+    useSessionMeta.getState().reorder(cwd, baseIds, source.id, target.id, target.edge);
   };
 
   // 工作区整组拖动排序：与会话行拖动分开记录来源，两者互不响应。
@@ -237,7 +243,7 @@ export function WorkspaceSidebar() {
     useSessionMeta.getState().reorderWorkspaces(cwds, source, target.cwd, target.edge);
   };
 
-  const groups = useMemo(
+  const baseGroups = useMemo(
     () =>
       groupWorkspaces(
         [...Object.values(extra), ...list],
@@ -257,6 +263,14 @@ export function WorkspaceSidebar() {
       workspaceOrder,
       recentWorkspaces,
     ],
+  );
+  const groups = useMemo(
+    () =>
+      baseGroups.map((group) => {
+        const sessions = pinTodoSessions(group.sessions, todos);
+        return sessions === group.sessions ? group : { ...group, sessions };
+      }),
+    [baseGroups, todos],
   );
   const groupCwds = groups.map((group) => group.cwd);
   const canDragWorkspaces = !query.trim() && groups.length > 1;
@@ -393,15 +407,23 @@ export function WorkspaceSidebar() {
                 ))}
               </div>
             )}
-            {groups.map((group) => {
+            {groups.map((group, groupIndex) => {
               const isFolded = expandedWorkspaces[group.cwd] !== true;
-              const base = query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS;
+              let todoCount = 0;
+              for (const item of group.sessions) {
+                if (todos[item.id]) todoCount += 1;
+                else break;
+              }
+              const normalCount = group.sessions.length - todoCount;
+              const base = Math.max(
+                query.trim() ? SEARCH_VISIBLE_SESSIONS : VISIBLE_SESSIONS,
+                todoCount,
+              );
               const extraCount = extraShown[group.cwd] ?? 0;
               const visible = group.sessions.slice(0, base + extraCount);
               const hidden = group.sessions.length - visible.length;
               const canCollapse = !isFolded && extraCount > 0 && visible.length > base;
-              const canDrag = !query.trim() && group.sessions.length > 1;
-              const groupIds = group.sessions.map((item) => item.id);
+              const baseIds = baseGroups[groupIndex].sessions.map((item) => item.id);
               return (
                 /* biome-ignore lint/a11y/noStaticElementInteractions: 分组容器仅作为工作区拖动排序的原生落点 */
                 <div
@@ -554,74 +576,80 @@ export function WorkspaceSidebar() {
                       onDrop={(event) => {
                         if (dragSourceRef.current?.cwd !== group.cwd) return;
                         event.preventDefault();
-                        commitDrop(group.cwd, groupIds);
+                        commitDrop(group.cwd, baseIds);
                       }}
                     >
-                      {visible.map((session) => (
-                        <SessionRow
-                          key={session.id}
-                          session={session}
-                          active={session.id === active}
-                          draggable={canDrag}
-                          dragging={draggingId === session.id}
-                          dropEdge={
-                            dropTarget?.cwd === group.cwd && dropTarget.id === session.id
-                              ? dropTarget.edge
-                              : null
-                          }
-                          onDragStart={(event) => {
-                            if (!canDrag) {
-                              event.preventDefault();
-                              return;
+                      {visible.map((session) => {
+                        const canDragRow =
+                          !query.trim() && (todos[session.id] ? todoCount > 1 : normalCount > 1);
+                        return (
+                          <SessionRow
+                            key={session.id}
+                            session={session}
+                            active={session.id === active}
+                            draggable={canDragRow}
+                            dragging={draggingId === session.id}
+                            dropEdge={
+                              dropTarget?.cwd === group.cwd && dropTarget.id === session.id
+                                ? dropTarget.edge
+                                : null
                             }
-                            if (
-                              event.target instanceof Element &&
-                              event.target.closest("[data-session-menu]")
-                            ) {
+                            onDragStart={(event) => {
+                              if (!canDragRow) {
+                                event.preventDefault();
+                                return;
+                              }
+                              if (
+                                event.target instanceof Element &&
+                                event.target.closest("[data-session-menu]")
+                              ) {
+                                event.preventDefault();
+                                return;
+                              }
+                              dragSourceRef.current = { cwd: group.cwd, id: session.id };
+                              setDraggingId(session.id);
+                              if (event.dataTransfer) {
+                                event.dataTransfer.effectAllowed = "move";
+                                event.dataTransfer.setData("application/x-moc-session", session.id);
+                                const rect = event.currentTarget.getBoundingClientRect();
+                                event.dataTransfer.setDragImage?.(
+                                  event.currentTarget,
+                                  event.clientX - rect.left,
+                                  event.clientY - rect.top,
+                                );
+                              }
+                            }}
+                            onDragOver={(event) => {
+                              const source = dragSourceRef.current;
+                              if (!source || source.cwd !== group.cwd) return;
                               event.preventDefault();
-                              return;
-                            }
-                            dragSourceRef.current = { cwd: group.cwd, id: session.id };
-                            setDraggingId(session.id);
-                            if (event.dataTransfer) {
-                              event.dataTransfer.effectAllowed = "move";
-                              event.dataTransfer.setData("application/x-moc-session", session.id);
+                              event.stopPropagation();
+                              if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+                              if (source.id === session.id) {
+                                updateDropTarget(null);
+                                return;
+                              }
                               const rect = event.currentTarget.getBoundingClientRect();
-                              event.dataTransfer.setDragImage?.(
-                                event.currentTarget,
-                                event.clientX - rect.left,
-                                event.clientY - rect.top,
-                              );
-                            }
-                          }}
-                          onDragOver={(event) => {
-                            const source = dragSourceRef.current;
-                            if (!source || source.cwd !== group.cwd) return;
-                            event.preventDefault();
-                            event.stopPropagation();
-                            if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-                            if (source.id === session.id) {
-                              updateDropTarget(null);
-                              return;
-                            }
-                            const rect = event.currentTarget.getBoundingClientRect();
-                            const edge: DropEdge =
-                              event.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                            if (moveSessionId(groupIds, source.id, session.id, edge)) {
-                              updateDropTarget({ cwd: group.cwd, id: session.id, edge });
-                            } else {
-                              updateDropTarget(null);
-                            }
-                          }}
-                          onDrop={(event) => {
-                            if (dragSourceRef.current?.cwd !== group.cwd) return;
-                            event.preventDefault();
-                            event.stopPropagation();
-                            commitDrop(group.cwd, groupIds);
-                          }}
-                          onDragEnd={clearDrag}
-                        />
-                      ))}
+                              const edge: DropEdge =
+                                event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                              if (
+                                moveSessionIdInGroup(baseIds, todos, source.id, session.id, edge)
+                              ) {
+                                updateDropTarget({ cwd: group.cwd, id: session.id, edge });
+                              } else {
+                                updateDropTarget(null);
+                              }
+                            }}
+                            onDrop={(event) => {
+                              if (dragSourceRef.current?.cwd !== group.cwd) return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              commitDrop(group.cwd, baseIds);
+                            }}
+                            onDragEnd={clearDrag}
+                          />
+                        );
+                      })}
                       <SessionPagingRow
                         hidden={hidden}
                         canCollapse={canCollapse}

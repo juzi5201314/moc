@@ -270,9 +270,32 @@ export function allSessions(state: Pick<SessionsState, "list" | "extra">): Sessi
     .sort((a, b) => b.updated_at_ms - a.updated_at_ms);
 }
 
+/** 把手动标记为 Todo 的会话稳定置顶，其余会话保持既有顺序。 */
+export function pinTodoSessions(
+  sessions: SessionInfo[],
+  todos: Readonly<Record<string, true>>,
+): SessionInfo[] {
+  let hasTodo = false;
+  for (const session of sessions) {
+    if (todos[session.id]) {
+      hasTodo = true;
+      break;
+    }
+  }
+  if (!hasTodo) return sessions;
+  const pinned: SessionInfo[] = [];
+  const rest: SessionInfo[] = [];
+  for (const session of sessions) {
+    if (todos[session.id]) pinned.push(session);
+    else rest.push(session);
+  }
+  return [...pinned, ...rest];
+}
+
 /**
  * 按 cwd 分组。手动添加的目录即使还没有会话也列出；
  * 搜索时只保留标题或路径命中的会话。会话和工作区按侧栏记录的顺序排列；
+ * 手动标记为 Todo 的会话始终置顶于组内顶部，其余会话保持正常排序；
  * 会话活动仅调整组内顺序，工作区保持原位，新工作区追加到末尾。
  */
 export function groupWorkspaces(
@@ -282,6 +305,7 @@ export function groupWorkspaces(
   orderByCwd: Record<string, string[]> = {},
   workspaceOrder: readonly string[] = [],
   recentWorkspaces: readonly string[] = [],
+  todos: Readonly<Record<string, true>> = {},
 ): Workspace[] {
   const needle = query.trim().toLowerCase();
   const groups = new Map<string, Workspace>();
@@ -309,11 +333,12 @@ export function groupWorkspaces(
   }
 
   for (const group of groups.values()) {
-    group.sessions = applyStoredOrder(
+    const ordered = applyStoredOrder(
       group.sessions,
       orderByCwd[group.cwd],
       (session) => session.id,
     );
+    group.sessions = pinTodoSessions(ordered, todos);
   }
 
   const visible = [...groups.values()].filter(

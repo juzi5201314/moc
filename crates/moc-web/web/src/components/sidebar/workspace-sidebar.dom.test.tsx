@@ -807,3 +807,109 @@ it("待审计划可通过标为已完成清除，且新计划恢复待审提示"
     call.mockRestore();
   }
 });
+
+it("手动标记 Todo 的会话保持置顶，不跨区拖动，标为 Done 后恢复正常排序", () => {
+  const make = (id: string, title: string, updatedAt: number): SessionInfo => ({
+    id,
+    title,
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: updatedAt,
+    updated_at_ms: updatedAt,
+  });
+  const sessions = Array.from({ length: 8 }, (_, index) =>
+    make(`s-${index + 1}`, `会话 ${index + 1}`, 800 - index * 100),
+  );
+  useSessions.setState({ list: sessions, extra: {}, draftSession: null });
+  useSessionMeta.getState().trackSessions(sessions);
+
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  fireEvent.click(sidebar.getByRole("button", { name: "moc" }));
+
+  const visibleTitles = () =>
+    sidebar
+      .getAllByRole("button", { name: /^会话 \d+$/ })
+      .map((el) => el.getAttribute("aria-label"));
+  expect(visibleTitles()).toEqual(["会话 1", "会话 2", "会话 3", "会话 4", "会话 5", "会话 6"]);
+
+  // 原本折叠在 More 后的会话 8 标为 Todo 后立即置顶可见。
+  act(() => useSessionMeta.getState().markTodo("s-8"));
+  expect(visibleTitles()).toEqual(["会话 8", "会话 1", "会话 2", "会话 3", "会话 4", "会话 5"]);
+
+  // 新建会话或已有会话活跃上提时，Todo 会话仍稳居最顶。
+  act(() => {
+    useSessions.getState().upsert(make("s-9", "会话 9", 900));
+    useSessions.getState().bumpSession("s-2");
+  });
+  expect(visibleTitles()).toEqual(["会话 8", "会话 2", "会话 9", "会话 1", "会话 3", "会话 4"]);
+
+  // 单个 Todo 不可拖入常规区，且常规区内部拖动不破坏 Todo 原本在底层顺序中的位置。
+  const rowOf = (name: string) => {
+    const row = sidebar.getByRole("button", { name }).parentElement;
+    if (!row) throw new Error(`会话行缺失: ${name}`);
+    row.getBoundingClientRect = () =>
+      ({
+        top: 100,
+        height: 44,
+        bottom: 144,
+        left: 0,
+        right: 200,
+        width: 200,
+        x: 0,
+        y: 100,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    return row;
+  };
+  expect(rowOf("会话 8").getAttribute("draggable")).toBe("false");
+  fireEvent.dragStart(rowOf("会话 9"));
+  fireEvent(
+    rowOf("会话 8"),
+    new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
+  );
+  fireEvent.drop(rowOf("会话 8"));
+  expect(visibleTitles()).toEqual(["会话 8", "会话 2", "会话 9", "会话 1", "会话 3", "会话 4"]);
+
+  // 常规区内部可正常拖拽：把会话 9 拖到会话 2 上方。
+  fireEvent.dragStart(rowOf("会话 9"));
+  fireEvent(
+    rowOf("会话 2"),
+    new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
+  );
+  fireEvent.drop(rowOf("会话 2"));
+  expect(visibleTitles()).toEqual(["会话 8", "会话 9", "会话 2", "会话 1", "会话 3", "会话 4"]);
+
+  // 标为 Done 后立即按底层顺序回到原位（会话 8 回到 More 之后）。
+  act(() => useSessionMeta.getState().markDone("s-8"));
+  expect(visibleTitles()).toEqual(["会话 9", "会话 2", "会话 1", "会话 3", "会话 4", "会话 5"]);
+
+  // 多个 Todo 之间可互相拖拽排序，标为 Done 后按调整后的相对顺序参与常规排序。
+  act(() => {
+    useSessionMeta.getState().markTodo("s-8");
+    useSessionMeta.getState().markTodo("s-3");
+  });
+  expect(visibleTitles()).toEqual(["会话 3", "会话 8", "会话 9", "会话 2", "会话 1", "会话 4"]);
+  fireEvent.dragStart(rowOf("会话 8"));
+  fireEvent(
+    rowOf("会话 3"),
+    new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }),
+  );
+  fireEvent.drop(rowOf("会话 3"));
+  expect(visibleTitles()).toEqual(["会话 8", "会话 3", "会话 9", "会话 2", "会话 1", "会话 4"]);
+
+  act(() => {
+    useSessionMeta.getState().markDone("s-8");
+    useSessionMeta.getState().markDone("s-3");
+  });
+  expect(visibleTitles()).toEqual(["会话 9", "会话 2", "会话 1", "会话 8", "会话 3", "会话 4"]);
+});

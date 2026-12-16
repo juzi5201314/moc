@@ -214,6 +214,26 @@ export function moveSessionId(
   return next;
 }
 
+/**
+ * 在同分区（Todo 置顶区 / 常规区）内重排会话，并把变动写回未置顶的基础顺序：
+ * - 跨分区拖动返回 `null`（Todo 会话固定在常规会话之上）；
+ * - 同分区视觉位置不变返回 `null`，避免出现无效落点线；
+ * - 仅将源会话移至目标相邻位置，不牵动其他会话的相对顺序。
+ */
+export function moveSessionIdInGroup(
+  baseIds: readonly string[],
+  todos: Readonly<Record<string, true>>,
+  fromId: string,
+  targetId: string,
+  edge: DropEdge,
+): string[] | null {
+  const fromTodo = Boolean(todos[fromId]);
+  if (fromTodo !== Boolean(todos[targetId])) return null;
+  const zoneIds = baseIds.filter((id) => Boolean(todos[id]) === fromTodo);
+  if (!moveSessionId(zoneIds, fromId, targetId, edge)) return null;
+  return moveSessionId(baseIds, fromId, targetId, edge);
+}
+
 function sameList(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -303,7 +323,7 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
 
   reorder: (cwd, currentIds, fromId, targetId, edge) => {
     if (!cwd) return;
-    const moved = moveSessionId(currentIds, fromId, targetId, edge);
+    const moved = moveSessionIdInGroup(currentIds, get().todos, fromId, targetId, edge);
     if (!moved || moved.length <= 1) return;
     const orderByCwd = { ...get().orderByCwd, [cwd]: moved };
     persistOrder(orderByCwd);
