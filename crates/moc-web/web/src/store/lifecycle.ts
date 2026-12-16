@@ -13,6 +13,7 @@ import {
   attachEntryIds,
   entriesToBlocks,
   historyDiffs,
+  hydrateLastOutcome,
   hydrateLiveOperation,
   joinHistoryPages,
   mergeLocalNotes,
@@ -379,6 +380,9 @@ function applySnapshotToStores(
     view.agents = nextAgents;
     view.recoverable = snapshot.active_operation ? null : (snapshot.recoverable ?? null);
     hydrateLiveOperation(view, snapshot.active_operation);
+    if (!snapshot.active_operation) {
+      hydrateLastOutcome(view, snapshot.last_outcome);
+    }
     if (previous) {
       view.blocks = mergeLocalNotes(previous, view.blocks);
       staleRows = reusedBlockIds(previous, view.blocks);

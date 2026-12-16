@@ -12,7 +12,10 @@ use moc_i18n::t;
 
 use super::entries::Entry;
 use super::entries::PtcStateChange;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 pub(crate) fn ptc_value_bytes(key: &str, value: &serde_json::Value) -> usize {
     key.len()
@@ -456,6 +459,31 @@ impl SessionState {
             replayed.tool_calls_since_todo = self.tool_calls_since_todo;
             replayed.last_todo_reminder_interval = self.last_todo_reminder_interval;
         }
+        let runtime_errors: HashMap<String, String> = self
+            .transcript
+            .iter()
+            .filter_map(|entry| entry.error.as_ref().map(|err| (entry.id.clone(), err.clone())))
+            .collect();
+        if !runtime_errors.is_empty() {
+            let log_indices = Arc::clone(&replayed.transcript_log_indices);
+            let transcript = Arc::make_mut(&mut replayed.transcript);
+            let entries = Arc::make_mut(&mut replayed.entries);
+            for (idx, item) in transcript.iter_mut().enumerate() {
+                let Some(err) = runtime_errors.get(&item.id) else {
+                    continue;
+                };
+                let mut cloned = (**item).clone();
+                cloned.error = Some(err.clone());
+                let updated = Arc::new(cloned);
+                *item = Arc::clone(&updated);
+                if let Some(&log_idx) = log_indices.get(idx)
+                    && let Some(super::stored::StoredEntry::Message { entry, .. }) =
+                        entries.get_mut(log_idx)
+                {
+                    *entry = updated;
+                }
+            }
+        }
         *self = replayed;
     }
 
@@ -471,8 +499,22 @@ impl SessionState {
 
     /// 把已写入的 entry 应用到会话状态。
     pub fn apply_entry(&mut self, entry: Entry) {
+        self.apply_entry_with_error(entry, None);
+    }
+
+    /// 把已写入的 entry 应用到会话状态，并可选地为内存中的 `TranscriptEntry` 附着有界报错正文。
+    pub(super) fn apply_entry_with_error(
+        &mut self,
+        entry: Entry,
+        runtime_error: Option<String>,
+    ) {
         self.session.updated_at_ms = self.session.updated_at_ms.max(entry.at_ms());
-        let projected = entry.transcript_entry().map(Arc::new);
+        let projected = entry.transcript_entry().map(|mut projected| {
+            if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
+                projected.error = Some(error);
+            }
+            Arc::new(projected)
+        });
         match &entry {
             Entry::Header { .. } => {}
             Entry::Message {
@@ -1170,6 +1212,26 @@ fn replay_agent_result_notice(
             meta.title, meta.agent_id
         ),
     ))
+}
+
+/// 规范化进程内保留的提示报错正文：去首尾空白并限制字节上限，避免异常巨型报文常驻内存。
+fn bound_runtime_error(raw: &str) -> Option<String> {
+    const MAX_RUNTIME_ERROR_BYTES: usize = 8 * 1024;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() <= MAX_RUNTIME_ERROR_BYTES {
+        return Some(trimmed.to_owned());
+    }
+    let mut end = MAX_RUNTIME_ERROR_BYTES;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + '…'.len_utf8());
+    out.push_str(trimmed[..end].trim_end());
+    out.push('…');
+    Some(out)
 }
 
 #[cfg(test)]

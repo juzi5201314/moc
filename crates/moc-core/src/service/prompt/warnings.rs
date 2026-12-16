@@ -30,9 +30,26 @@ pub(super) fn emit_request_retry(
 }
 
 pub(super) fn emit_fatal(op: &OperationContext, prompt_id: &str, message: &str) {
+    const MAX_FATAL_BYTES: usize = 8 * 1024;
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let bounded = if trimmed.len() <= MAX_FATAL_BYTES {
+        trimmed.to_owned()
+    } else {
+        let mut end = MAX_FATAL_BYTES;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut out = String::with_capacity(end + '…'.len_utf8());
+        out.push_str(trimmed[..end].trim_end());
+        out.push('…');
+        out
+    };
     op.emit(SessionUpdate::Error {
         prompt_id: prompt_id.to_owned(),
-        message: message.to_owned(),
+        message: bounded,
         retryable: false,
     });
 }

@@ -76,6 +76,7 @@ impl Entry {
             EntryPayload::PromptEnd {
                 finish_reason,
                 failure,
+                ..
             } => (
                 EntryPayload::Message {
                     message: Message {
@@ -600,6 +601,7 @@ impl Entry {
                 message,
                 tool,
                 finish_reason,
+                failure,
                 bash,
                 agent,
                 agent_result,
@@ -622,6 +624,8 @@ impl Entry {
                 response: response.clone(),
                 compaction: None,
                 finish_reason: finish_reason.clone(),
+                failure: *failure,
+                error: None,
             }),
             Self::Compaction {
                 id,
@@ -657,6 +661,8 @@ impl Entry {
                 job_notice: None,
                 response: None,
                 finish_reason: None,
+                failure: None,
+                error: None,
             }),
             _ => None,
         }

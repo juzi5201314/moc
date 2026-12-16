@@ -477,6 +477,8 @@ pub struct App {
     generation_start: Option<usize>,
     /// 已通过 `session/attach` 订阅的会话：`session_id -> subscription_id`。
     pub attached_sessions: HashMap<String, String>,
+    /// `session/attach` 附带的最近一次操作终态，供紧随其后的 `Loaded` 补全缺失的报错便签。
+    pub attached_last_outcome: HashMap<String, moc_protocol::methods::OperationOutcomeSummary>,
     /// 当前会话已展示的用户消息 entry ID，用于 `UserMessageCommitted` 与 `SteeringApplied` 去重。
     pub seen_user_entries: std::collections::HashSet<String>,
     /// Core 托管中的活跃交互：`interaction_id -> (request_id, resolved_cancel)`。
@@ -750,6 +752,7 @@ impl App {
             tool_batches: HashMap::new(),
             tool_indices: HashMap::new(),
             attached_sessions: HashMap::new(),
+            attached_last_outcome: HashMap::new(),
             seen_user_entries: std::collections::HashSet::new(),
             active_interactions: HashMap::new(),
         }

@@ -373,6 +373,8 @@ fn transcript(session_id: &str) -> Vec<TranscriptEntry> {
             reminder: None,
             agent_result: None,
             finish_reason: None,
+            failure: None,
+            error: None,
         })
         .collect()
 }
@@ -570,6 +572,8 @@ impl ScriptedService {
                     job_notice: None,
                     response: None,
                     finish_reason: Some(result.finish_reason.clone()),
+                    failure: None,
+                    error: None,
                 });
             }
         });

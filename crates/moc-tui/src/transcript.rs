@@ -508,6 +508,10 @@ impl Block {
             | Block::JobNotice { .. }
             | Block::GoalRound { .. } => true,
             Block::Tool(tool) => tool.expandable(),
+            Block::Note {
+                tone: NoteTone::Error,
+                text,
+            } => text.contains('\n') || text.chars().count() > 120,
             Block::User { .. } | Block::Assistant { .. } | Block::Note { .. } => false,
         }
     }

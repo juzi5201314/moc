@@ -128,6 +128,58 @@ pub struct CompactionInfo {
     pub stages: Vec<CompactStage>,
 }
 
+/// 提示终态的脱敏诊断字段；只接受有限枚举与数值，不接受异常原文或请求内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PromptFailure {
+    pub category: FailureCategory,
+    pub phase: FailurePhase,
+    /// 表示根因是否允许重新尝试，不代表本轮还剩自动重试预算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    /// 含首次请求；未进入请求阶段时不填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+}
+
+/// 提示失败的根因类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCategory {
+    Transport,
+    Api,
+    Stream,
+    Decode,
+    Encode,
+    Capacity,
+    Persistent,
+    Guard,
+    Validation,
+    Session,
+    Io,
+    Protocol,
+    Tool,
+    Unknown,
+}
+
+/// 提示失败所处的执行阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FailurePhase {
+    Preparation,
+    Request,
+    Stream,
+    Compaction,
+    ToolDispatch,
+    Local,
+    Unknown,
+}
+
 /// 一条 transcript 条目。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -173,6 +225,12 @@ pub struct TranscriptEntry {
     /// 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<moc_llm::FinishReason>,
+    /// 提示失败终态的脱敏诊断元数据；随 JSONL 持久化，仅供展示与排查，不进入模型上下文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<PromptFailure>,
+    /// 进程内保留的提示失败报错正文；不写入 JSONL 日志，也不进入模型上下文，供同进程回放与切换会话展示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl TranscriptEntry {

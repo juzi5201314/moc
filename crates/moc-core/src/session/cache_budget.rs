@@ -13,7 +13,6 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 parent_id,
                 user_input,
                 context_anchor,
-                failure,
             } => message_storage_bytes(&entry.message).saturating_add(serialized_bytes(&(
                 &entry.id,
                 parent_id,
@@ -24,7 +23,8 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 &entry.reminder,
                 user_input,
                 context_anchor,
-                failure,
+                &entry.failure,
+                &entry.error,
             ))),
             StoredEntry::Other(entry) => {
                 let bytes = serialized_bytes(entry).saturating_mul(2);

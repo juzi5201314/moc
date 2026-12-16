@@ -27,8 +27,10 @@ import type {
   LiveProviderWait,
   Message,
   OperationKind,
+  OperationOutcomeSummary,
   PlanInfo,
   PluginInfo,
+  PromptFailure,
   ProviderWaitKind,
   RecoverableWorkSummary,
   SessionDebugInfoResult,
@@ -281,6 +283,8 @@ export type Block =
       finishReason?: FinishReason;
       /** 历史回放中记录到无可见内容的空 assistant 回复，用于明确提示而非静默留白。 */
       empty?: boolean;
+      /** 提示失败终态的脱敏诊断元数据（冷重启无报错正文时仍可展示原因）。 */
+      failure?: PromptFailure;
       atMs: number;
     };
 
@@ -891,11 +895,23 @@ export function entriesToBlocks(
     }
     // 没有模型响应可承载终态时，core 写入只供展示的空 Custom 记录。
     if (message.role === "Custom" && entry.finish_reason) {
+      const errorDetail = entry.error?.trim();
+      if (errorDetail) {
+        blocks.push({
+          kind: "status",
+          id: nextId(),
+          entryId: entry.id,
+          tone: "error",
+          text: errorDetail,
+          retryable: entry.failure?.retryable ?? undefined,
+        });
+      }
       blocks.push({
         kind: "footer",
         id: nextId(),
         atMs: entry.at_ms,
         finishReason: entry.finish_reason,
+        failure: entry.failure ?? undefined,
       });
       continue;
     }
@@ -1419,6 +1435,32 @@ function clearTrailingTurnErrors(view: SessionView): void {
   if (changed) view.blocks = [...view.blocks.slice(0, turnStart), ...tail];
 }
 
+/** 当前末尾轮次（最后一条用户消息/命令之后）是否已有错误通知块。 */
+function hasTrailingTurnError(blocks: readonly Block[]): boolean {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.kind === "user" || block.kind === "bash") return false;
+    if (block.kind === "status" && block.tone === "error") return true;
+  }
+  return false;
+}
+
+/** 将兜底错误通知插在末尾错误尾注之前（无错误尾注则追加至末尾），保证轮次分组与重试按钮锚定一致。 */
+function insertTrailingTurnError(view: SessionView, text: string): void {
+  const id = nextId(view);
+  const block: Extract<Block, { kind: "status" }> = {
+    kind: "status",
+    id,
+    tone: "error",
+    text,
+  };
+  let insertAt = view.blocks.length;
+  while (insertAt > 0 && isErrorFooter(view.blocks[insertAt - 1])) {
+    insertAt -= 1;
+  }
+  view.blocks.splice(insertAt, 0, block);
+}
+
 function liveBlock(
   view: SessionView,
   kind: "text" | "reasoning",
@@ -1805,13 +1847,24 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.activeOperationId = update.operation_id;
       view.activeOperationKind = update.kind;
       break;
-    case "operation_finished":
+    case "operation_finished": {
       if (!view.activeOperationId || view.activeOperationId === update.outcome.operation_id) {
         view.activeOperationId = null;
         view.activeOperationKind = null;
         if (!view.live) view.running = false;
       }
+      const outcome = update.outcome;
+      const errorText = outcome.error?.trim();
+      if (
+        outcome.phase === "failed" &&
+        errorText &&
+        (outcome.kind === "prompt" || outcome.kind === "retry") &&
+        !hasTrailingTurnError(view.blocks)
+      ) {
+        insertTrailingTurnError(view, errorText);
+      }
       break;
+    }
     case "user_message_committed": {
       if (!isPlainUserEntry(update.entry)) break;
       const already = view.blocks.some(
@@ -2377,7 +2430,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         );
       }
       break;
-    case "error":
+    case "error": {
       clearRetryNotice(view, update.prompt_id);
       clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
@@ -2386,8 +2439,12 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         view.live.providerWait = undefined;
       }
       resolveToolPreviews(view);
-      pushPromptStatus(view, update.prompt_id, "error", update.message, update.retryable);
+      const message = update.message.trim();
+      if (message) {
+        pushPromptStatus(view, update.prompt_id, "error", message, update.retryable);
+      }
       break;
+    }
     case "plugin_notice":
       view.pluginNotice = { plugin: update.plugin, code: update.code, message: update.message };
       pushStatus(
@@ -2809,6 +2866,30 @@ export function hydrateLiveOperation(
   }
 }
 
+/**
+ * 用 `session/attach` 的 `last_outcome` 为末尾失败轮次补齐报错正文。
+ * 历史条目已自带进程内 `entry.error` 或末尾轮次已正常完成时不重复注入。
+ */
+export function hydrateLastOutcome(
+  view: SessionView,
+  outcome: OperationOutcomeSummary | null | undefined,
+): void {
+  if (!outcome || view.running || view.live) return;
+  if (outcome.phase !== "failed") return;
+  if (outcome.kind !== "prompt" && outcome.kind !== "retry") return;
+  const message = outcome.error?.trim();
+  if (!message || hasTrailingTurnError(view.blocks)) return;
+  for (let index = view.blocks.length - 1; index >= 0; index--) {
+    const block = view.blocks[index];
+    if (block.kind === "user" || block.kind === "bash") break;
+    if (block.kind === "footer") {
+      if (!isErrorFooter(block)) return;
+      break;
+    }
+  }
+  insertTrailingTurnError(view, message);
+}
+
 /** 断线时收尾：仅用于单元测试或明确本地中止场景；正常断线不再调用此函数。 */
 export function interruptLive(view: SessionView): void {
   clearRetryNotice(view);
@@ -2946,14 +3027,79 @@ export function finishLabel(reason: FinishReason | undefined): string {
   return key ? t(key) : ["Stop", "StopSequence", "ToolCalls"].includes(reason) ? "" : reason;
 }
 
+const FAILURE_CATEGORY_KEY: Partial<Record<PromptFailure["category"], MsgKey>> = {
+  transport: "th.failure_cat_transport",
+  api: "th.failure_cat_api",
+  stream: "th.failure_cat_stream",
+  decode: "th.failure_cat_decode",
+  encode: "th.failure_cat_encode",
+  capacity: "th.failure_cat_capacity",
+  persistent: "th.failure_cat_persistent",
+  guard: "th.failure_cat_guard",
+  validation: "th.failure_cat_validation",
+  session: "th.failure_cat_session",
+  io: "th.failure_cat_io",
+  protocol: "th.failure_cat_protocol",
+  tool: "th.failure_cat_tool",
+};
+
+const FAILURE_PHASE_KEY: Partial<Record<PromptFailure["phase"], MsgKey>> = {
+  preparation: "th.failure_phase_preparation",
+  request: "th.failure_phase_request",
+  stream: "th.failure_phase_stream",
+  compaction: "th.failure_phase_compaction",
+  tool_dispatch: "th.failure_phase_tool_dispatch",
+  local: "th.failure_phase_local",
+};
+
+/** 将持久化的脱敏诊断字段拼成紧凑的一行说明；全为 unknown 且无附加字段时返回空串。 */
+export function formatPromptFailure(failure: PromptFailure): string {
+  const parts: string[] = [];
+  if (failure.http_status != null) {
+    parts.push(`HTTP ${failure.http_status}`);
+  }
+  const catKey = FAILURE_CATEGORY_KEY[failure.category];
+  if (catKey) parts.push(t(catKey));
+  const redundantPhase =
+    (failure.category === "stream" && failure.phase === "stream") ||
+    (failure.category === "tool" && failure.phase === "tool_dispatch") ||
+    (failure.category === "api" && failure.phase === "request") ||
+    ((failure.category === "validation" ||
+      failure.category === "io" ||
+      failure.category === "session") &&
+      failure.phase === "local");
+  const phaseKey = !redundantPhase ? FAILURE_PHASE_KEY[failure.phase] : undefined;
+  if (phaseKey) parts.push(t(phaseKey));
+  if (failure.attempts != null && failure.attempts > 0) {
+    parts.push(
+      failure.attempts === 1
+        ? t("th.failure_attempt_one")
+        : t("th.failure_attempts", { n: failure.attempts }),
+    );
+  }
+  if (failure.retryable != null) {
+    parts.push(t(failure.retryable ? "th.failure_retryable" : "th.failure_non_retryable"));
+  }
+  return parts.join(" · ");
+}
+
 /** 异常结束或中断轮次的外层单行提示文案与语义级别。 */
-export function incompleteNoticeInfo(reason: FinishReason | undefined): {
+export function incompleteNoticeInfo(
+  reason: FinishReason | undefined,
+  failure?: PromptFailure,
+): {
   text: string;
   tone: "warn" | "error";
 } {
   if (!reason) return { text: t("th.incomplete_interrupted"), tone: "warn" };
   if (typeof reason === "object") {
-    if (reason.Other === "error") return { text: t("th.incomplete_error"), tone: "error" };
+    if (reason.Other === "error") {
+      const detail = failure ? formatPromptFailure(failure) : "";
+      return {
+        text: detail ? `${t("th.incomplete_error")} · ${detail}` : t("th.incomplete_error"),
+        tone: "error",
+      };
+    }
     if (reason.Other === "compacted") return { text: t("th.incomplete_compacted"), tone: "warn" };
     if (reason.Other === "suspended") return { text: t("th.incomplete_suspended"), tone: "warn" };
     return { text: t("th.incomplete_reason", { reason: reason.Other }), tone: "warn" };

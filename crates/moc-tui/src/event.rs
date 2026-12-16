@@ -557,6 +557,7 @@ async fn event_loop(
                         pending_interactions,
                         recoverable,
                         swarm,
+                        last_outcome,
                     }) => {
                         if let Some(old_sub) = app
                             .attached_sessions
@@ -575,6 +576,15 @@ async fn event_loop(
                                     )
                                     .await;
                             });
+                        }
+                        if let Some(outcome) = last_outcome {
+                            app.attached_last_outcome
+                                .insert(session_id.clone(), outcome.clone());
+                            if app.session.as_ref().is_some_and(|s| s.id == session_id) {
+                                updates::apply_failed_outcome_note(app, &outcome);
+                            }
+                        } else {
+                            app.attached_last_outcome.remove(&session_id);
                         }
                         swarm::attached(app, connection, &session_id, swarm);
                         for interaction in pending_interactions {
@@ -649,6 +659,9 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     let id = info.id.clone();
     let lock_holder = info.lock.clone();
     app.switch_session(info, blocks);
+    if let Some(outcome) = app.attached_last_outcome.remove(&id) {
+        updates::apply_failed_outcome_note(app, &outcome);
+    }
     bootstrap::detach_unused_subscriptions(app, connection);
     app.goal = goal;
     app.read_only = read_only;

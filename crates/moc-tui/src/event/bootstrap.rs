@@ -135,13 +135,14 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     match outcome {
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
-                let (pending, recoverable, swarm) = match attached.snapshot {
+                let (pending, recoverable, swarm, last_outcome) = match attached.snapshot {
                     SessionAttachSnapshotPayload::Inline { snapshot } => (
                         snapshot.pending_interactions,
                         snapshot.recoverable,
                         snapshot.swarm,
+                        snapshot.last_outcome,
                     ),
-                    SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None, None),
+                    SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None, None, None),
                 };
                 let _ = app.events.send(AppEvent::SessionAttached {
                     session_id: info.id.clone(),
@@ -149,6 +150,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                     pending_interactions: pending,
                     recoverable,
                     swarm,
+                    last_outcome,
                 });
                 app.attached_sessions
                     .insert(info.id.clone(), attached.subscription_id);
@@ -203,13 +205,14 @@ pub(crate) async fn attach_and_notify(
     read_only: bool,
 ) -> Result<(), moc_protocol::RpcCallError> {
     let attached = attach_session(client, session_id, read_only).await?;
-    let (pending_interactions, recoverable, swarm) = match attached.snapshot {
+    let (pending_interactions, recoverable, swarm, last_outcome) = match attached.snapshot {
         SessionAttachSnapshotPayload::Inline { snapshot } => (
             snapshot.pending_interactions,
             snapshot.recoverable,
             snapshot.swarm,
+            snapshot.last_outcome,
         ),
-        SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None, None),
+        SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None, None, None),
     };
     let _ = events.send(AppEvent::SessionAttached {
         session_id: session_id.to_owned(),
@@ -217,6 +220,7 @@ pub(crate) async fn attach_and_notify(
         pending_interactions,
         recoverable,
         swarm,
+        last_outcome,
     });
     Ok(())
 }

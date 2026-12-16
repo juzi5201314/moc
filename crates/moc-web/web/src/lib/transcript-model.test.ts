@@ -16,7 +16,9 @@ import {
   createView,
   entriesToBlocks,
   historyDiffs,
+  hydrateLastOutcome,
   hydrateLiveOperation,
+  incompleteNoticeInfo,
   interruptLive,
   joinHistoryPages,
   mergeLocalNotes,
@@ -2064,4 +2066,101 @@ it("provider_waiting 实时更新/清理门禁状态，且快照恢复保留原�
     { retryWait: { startedAt: 2000, deadline: 32000, attempt: 2, maxAttempts: 10 } },
     { providerWait: { kind: "concurrency", startedAt: 2500, inFlight: 1, limit: 1 } },
   ]);
+});
+
+it("终态错误详情经回放/快照/operation_finished 多路径恢复且不重复，冷重启回退结构化诊断", () => {
+  // 1. 历史回放带运行时 error 与持久化 failure：同时还原 status(error) 与 footer.failure
+  const blocks = entriesToBlocks([
+    { id: "u1", at_ms: 1, message: { role: "User", content: [{ Text: "帮我检查" }] } },
+    {
+      id: "end1",
+      at_ms: 2,
+      message: { role: "Custom", content: [] },
+      finish_reason: { Other: "error" },
+      failure: {
+        category: "api",
+        phase: "request",
+        retryable: false,
+        attempts: 1,
+        http_status: 429,
+      },
+      error: "Upstream usage limit reached",
+    },
+  ]);
+  expect(blocks.filter((b) => b.kind === "status")).toMatchObject([
+    { tone: "error", text: "Upstream usage limit reached" },
+  ]);
+  expect(blocks.find((b) => b.kind === "footer")).toMatchObject({
+    finishReason: { Other: "error" },
+    failure: { category: "api", http_status: 429, retryable: false, attempts: 1 },
+  });
+
+  // 2. hydrateLastOutcome：末轮无错误块时补回，已有错误块时不重复，正常 Stop 轮不误挂
+  const withFooterOnly = createView(INFO);
+  withFooterOnly.blocks = [
+    { kind: "user", id: "u1", text: "你好", images: [], atMs: 1 },
+    { kind: "footer", id: "f1", finishReason: { Other: "error" }, atMs: 2 },
+  ];
+  const failedOutcome = {
+    operation_id: "op1",
+    kind: "prompt" as const,
+    phase: "failed" as const,
+    finished_at_ms: 10,
+    error: "HTTP 502 Bad Gateway",
+  };
+  hydrateLastOutcome(withFooterOnly, failedOutcome);
+  expect(withFooterOnly.blocks.filter((b) => b.kind === "status")).toMatchObject([
+    { tone: "error", text: "HTTP 502 Bad Gateway" },
+  ]);
+  hydrateLastOutcome(withFooterOnly, failedOutcome);
+  expect(withFooterOnly.blocks.filter((b) => b.kind === "status")).toHaveLength(1);
+
+  const completedView = createView(INFO);
+  completedView.blocks = [
+    { kind: "user", id: "u2", text: "完成", images: [], atMs: 1 },
+    { kind: "text", id: "t2", text: "好的" },
+    { kind: "footer", id: "f2", finishReason: "Stop", atMs: 2 },
+  ];
+  hydrateLastOutcome(completedView, failedOutcome);
+  expect(completedView.blocks.filter((b) => b.kind === "status")).toHaveLength(0);
+
+  // 3. operation_finished 兜底：若中间路径未发 SessionUpdate::Error，结束时仍补错误块
+  const live = createView(INFO);
+  live.blocks = [{ kind: "user", id: "u3", text: "执行", images: [], atMs: 1 }];
+  applyUpdate(live, { type: "prompt_started", prompt_id: "p3", model: "m1", at_ms: 2 });
+  applyUpdate(live, {
+    type: "prompt_finished",
+    prompt_id: "p3",
+    message: { role: "Assistant", content: [] },
+    finish_reason: { Other: "error" },
+    usage: { input_tokens: 0, output_tokens: 0 },
+  });
+  applyUpdate(live, {
+    type: "operation_finished",
+    outcome: {
+      operation_id: "op3",
+      kind: "prompt",
+      phase: "failed",
+      finished_at_ms: 5,
+      error: "compaction failed: timeout",
+    },
+  });
+  expect(live.blocks.filter((b) => b.kind === "status")).toMatchObject([
+    { tone: "error", text: "compaction failed: timeout" },
+  ]);
+
+  // 4. 冷重启仅有持久化 PromptFailure 时，incompleteNoticeInfo 输出结构化诊断而非裸错误
+  const diag = incompleteNoticeInfo(
+    { Other: "error" },
+    {
+      category: "api",
+      phase: "request",
+      retryable: false,
+      attempts: 3,
+      http_status: 429,
+    },
+  );
+  expect(diag.tone).toBe("error");
+  expect(diag.text).toContain("HTTP 429");
+  expect(diag.text).toContain("3");
 });

@@ -41,6 +41,7 @@ pub enum AppEvent {
         pending_interactions: Vec<moc_protocol::PendingInteraction>,
         recoverable: Option<moc_protocol::methods::RecoverableWorkSummary>,
         swarm: Option<moc_protocol::methods::SwarmSummary>,
+        last_outcome: Option<moc_protocol::methods::OperationOutcomeSummary>,
     },
     BtwReturned {
         session_id: String,

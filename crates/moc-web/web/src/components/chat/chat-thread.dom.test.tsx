@@ -2833,3 +2833,61 @@ it.each([true, false])("快速上滚触顶后前插历史仍锚定原正文，�
     useTranscript.getState().drop(pageInfo.id);
   }
 });
+
+it("超长单行或多行首行报错自动裁切摘要并在可滚动详情卡中展开完整原文，冷重启错误展示结构化诊断", async () => {
+  useI18n.setState({ locale: "zh" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const longFirstLine = `Upstream gateway error: ${"detail-token-".repeat(20)}TAIL_MARKER`;
+  const multiLineLong = `${longFirstLine}\nsecond diagnostic line`;
+  const view = createView({ ...info, id: "long-error-session" });
+  view.blocks = [
+    { kind: "user", id: "u1", text: "第一问", images: [], atMs: 1 },
+    { kind: "status", id: "err-long", tone: "error", text: multiLineLong },
+    { kind: "footer", id: "f1", finishReason: { Other: "error" }, atMs: 2 },
+    { kind: "user", id: "u2", text: "第二问", images: [], atMs: 3 },
+    {
+      kind: "footer",
+      id: "f2",
+      finishReason: { Other: "error" },
+      atMs: 4,
+      failure: {
+        category: "api",
+        phase: "request",
+        retryable: false,
+        attempts: 1,
+        http_status: 429,
+      },
+    },
+  ];
+  view.running = false;
+  useTranscript.setState({ bySession: { [view.info.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={view.info.id} />
+    </TooltipProvider>,
+  );
+  try {
+    await act(async () => {});
+    // 超长首行默认裁切，不把完整 TAIL_MARKER 直接塞进摘要行
+    expect(thread.queryByText(/TAIL_MARKER/)).toBeNull();
+    // 展开 Details 后在限高滚动容器中看到完整首行与后续行
+    fireEvent.click(thread.getByRole("button", { name: "Details" }));
+    const detailEl = thread.getByText(/TAIL_MARKER/);
+    expect(detailEl.textContent).toContain("second diagnostic line");
+    expect(detailEl.className).toContain("max-h-72");
+    expect(detailEl.className).toContain("overflow-y-auto");
+    // 零活动错误轮次显示结构化诊断而非「模型未返回任何内容（error）」
+    expect(thread.getByText(/任务因错误中断 · HTTP 429/)).toBeTruthy();
+    expect(thread.queryByText(/模型未返回任何内容/)).toBeNull();
+  } finally {
+    thread.unmount();
+    useTranscript.getState().drop(view.info.id);
+  }
+});

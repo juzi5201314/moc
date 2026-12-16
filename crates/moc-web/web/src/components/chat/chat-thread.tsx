@@ -1683,14 +1683,19 @@ function AssistantTurn({
       : undefined;
   const finish = turn.footer?.finishReason;
   const finishText = finishLabel(finish);
+  const promptTerminalReason =
+    typeof finish === "object" &&
+    (finish.Other === "error" || finish.Other === "suspended" || finish.Other === "compacted");
   const errorNotice = segments.findLast(
     (segment) => segment.kind === "notice" && segment.block.tone === "error",
   );
   const hasErrorNotice = Boolean(errorNotice);
   // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白（本地 Note 不算模型输出）。
+  // 提示级终态（error / suspended / compacted）交给 incompleteNotice 呈现具体错误或挂起说明，不误报为「模型未返回任何内容」。
   const emptyReplyNotice =
     !live &&
     !hasErrorNotice &&
+    !promptTerminalReason &&
     segments.every((segment) => segment.kind === "note") &&
     turn.texts.length === 0 &&
     Boolean(turn.footer && (finishText || turn.footer.empty));
@@ -1717,7 +1722,9 @@ function AssistantTurn({
     !hasErrorNotice &&
     !emptyReplyNotice &&
     (Boolean(finishText) || (last && !turn.footer && hasModelOrUserTurn));
-  const incompleteInfo = incompleteNotice ? incompleteNoticeInfo(finish) : undefined;
+  const incompleteInfo = incompleteNotice
+    ? incompleteNoticeInfo(finish, turn.footer?.failure)
+    : undefined;
 
   const wasLiveRef = useRef(live);
   const justFinished = wasLiveRef.current && !live;
@@ -2008,21 +2015,66 @@ function AssistantTurn({
 const RETRY_SECONDS =
   /\d+(?:\.\d+)?(?= 秒后自动重试|s 后重试|s 后发送请求|s · provider |s \((?:attempt )?\d+\/\d+\))/;
 
-const LONG_NOTICE_CHARS = 240;
+/** 默认单行摘要的视觉列宽上限（东亚宽字符按 2 列计，英文按 1 列计），控制首行在 1–2 行内。 */
+const NOTICE_SUMMARY_WIDTH = 140;
+const RETRY_REASON_WIDTH = 90;
 
-/** 将多行或超长单行通知拆成默认展示的单行摘要与可折叠详情；短单行时 detail 为 undefined。 */
+function charDisplayWidth(codePoint: number): number {
+  if (
+    (codePoint >= 0x1100 && codePoint <= 0x115f) ||
+    (codePoint >= 0x2e80 && codePoint <= 0xa4cf) ||
+    (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+    (codePoint >= 0xfe10 && codePoint <= 0xfe6f) ||
+    (codePoint >= 0xff00 && codePoint <= 0xff60) ||
+    (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
+    codePoint >= 0x1f300
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function clipNoticeLine(
+  line: string,
+  maxWidth = NOTICE_SUMMARY_WIDTH,
+): { text: string; clipped: boolean } {
+  let width = 0;
+  let cutIndex = 0;
+  let breakIndex = -1;
+  let index = 0;
+  for (const ch of line) {
+    const step = charDisplayWidth(ch.codePointAt(0) ?? 0);
+    if (width + step > maxWidth) {
+      const target = breakIndex > cutIndex * 0.65 ? breakIndex : cutIndex;
+      return { text: `${line.slice(0, target).trimEnd()}…`, clipped: true };
+    }
+    width += step;
+    index += ch.length;
+    cutIndex = index;
+    if (/[\s,;:，；：·|)]/.test(ch)) {
+      breakIndex = index;
+    }
+  }
+  return { text: line, clipped: false };
+}
+
+/** 将多行或超长通知拆成默认展示的紧凑摘要与可折叠详情；短单行时 detail 为 undefined。 */
 function splitNoticeText(text: string): { summary: string; detail?: string } {
-  const trimmed = text.trim();
+  const trimmed = text.replace(/\r\n?/g, "\n").trim();
   const newline = trimmed.indexOf("\n");
   if (newline < 0) {
-    if (trimmed.length > LONG_NOTICE_CHARS) {
-      return { summary: `${trimmed.slice(0, 200).trimEnd()}…`, detail: trimmed };
-    }
-    return { summary: trimmed };
+    const clipped = clipNoticeLine(trimmed);
+    return clipped.clipped ? { summary: clipped.text, detail: trimmed } : { summary: trimmed };
   }
-  const summary = trimmed.slice(0, newline).trim();
-  const detail = trimmed.slice(newline + 1).trim();
-  return detail ? { summary, detail } : { summary };
+  const firstLine = trimmed.slice(0, newline).trim();
+  const rest = trimmed.slice(newline + 1).trim();
+  const clipped = clipNoticeLine(firstLine);
+  if (clipped.clipped) {
+    // 首行本身被截断时，详情保留完整原文（含未截断的首行与后续行），避免展开后仍丢失前半段。
+    return { summary: clipped.text, detail: trimmed };
+  }
+  return rest ? { summary: firstLine, detail: rest } : { summary: firstLine };
 }
 
 function NoticeRow({
@@ -2040,14 +2092,22 @@ function NoticeRow({
   const parsed = splitNoticeText(block.text);
   let lead = parsed.summary;
   let secondary: string | undefined;
-  const detail = parsed.detail;
+  let detail = parsed.detail;
 
   if (block.retryWait) {
     const { deadline, startedAt, attempt, maxAttempts, reason } = block.retryWait;
     const seconds = (Math.max(0, deadline - Math.max(now, startedAt)) / 1000).toFixed(1);
     if (attempt !== undefined && maxAttempts !== undefined) {
       lead = t("th.retry_attempt", { n: seconds, attempt, max: maxAttempts });
-      secondary = reason?.trim() || undefined;
+      const rawReason = reason?.replace(/\r\n?/g, "\n").trim();
+      if (rawReason) {
+        const firstReason = rawReason.split("\n", 1)[0].trim();
+        const clipped = clipNoticeLine(firstReason, RETRY_REASON_WIDTH);
+        secondary = clipped.text;
+        if (!detail && (clipped.clipped || rawReason.includes("\n"))) {
+          detail = rawReason;
+        }
+      }
     } else if (!parsed.summary) {
       lead = t("th.retry_in", { n: seconds });
     } else if (RETRY_SECONDS.test(parsed.summary)) {
@@ -2072,7 +2132,7 @@ function NoticeRow({
         ) : (
           <AlertTriangleIcon className="mt-[3px] size-3.5 shrink-0 text-warn" />
         )}
-        <div className="min-w-0 flex-1 break-words">
+        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
           <span
             className={cn(
               error
@@ -2125,8 +2185,10 @@ function NoticeRow({
       </div>
       {detail && (
         <FoldPanel open={open}>
-          <div className="group/ndetail relative ml-[22px] whitespace-pre-wrap break-words rounded-xl bg-code px-3.5 py-2.5 pr-9 text-xs leading-5 text-muted-foreground">
-            {detail}
+          <div className="group/ndetail relative ml-[22px] rounded-xl bg-code">
+            <div className="max-h-72 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-3.5 py-2.5 pr-9 text-xs leading-5 text-muted-foreground">
+              {detail}
+            </div>
             <div className="absolute top-1.5 right-1.5 opacity-0 transition-opacity group-hover/ndetail:opacity-100 focus-within:opacity-100">
               <CopyButton text={detail} />
             </div>

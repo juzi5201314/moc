@@ -1051,3 +1051,49 @@ fn notice_tones_separate_paging_info_from_warnings() {
         );
     }
 }
+
+#[test]
+fn long_error_note_folds_in_brief_and_matches_height_estimate() {
+    use crate::transcript::NoteTone;
+
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(crate::theme::Theme::global(), events);
+    let long_error = (1..=10)
+        .map(|i| format!("line {i}: upstream gateway failure detail payload"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.push_note(long_error, NoteTone::Error);
+    assert!(app.blocks[0].block.foldable(), "超长错误便签应支持折叠展开");
+
+    let width = 80;
+    let axis = app.block_level(&app.blocks[0].block);
+    let brief_lines = render_entry(0, &app.blocks[0], &app, width).lines;
+    assert_eq!(
+        estimate_entry_height_at(&app, 0, width),
+        brief_lines.len(),
+        "简略态估算高度必须与渲染一致"
+    );
+    // 4 行预览 + 1 行省略提示 + 1 空行 = 6 行
+    assert_eq!(brief_lines.len(), 6, "默认应只展示 4 行预览与折叠提示");
+
+    // 点击展开到完整态
+    app.blocks[0].toggle_level(axis);
+    let full_lines = render_entry(0, &app.blocks[0], &app, width).lines;
+    assert_eq!(
+        estimate_entry_height_at(&app, 0, width),
+        full_lines.len(),
+        "完整态估算高度必须与渲染一致"
+    );
+    assert!(
+        full_lines.len() >= 11,
+        "完整态应展开全部错误行：{}",
+        full_lines.len()
+    );
+
+    // 再次点击收回到默认简略态
+    app.blocks[0].toggle_level(axis);
+    assert_eq!(app.blocks[0].level_override, None);
+    let collapsed = render_entry(0, &app.blocks[0], &app, width).lines;
+    assert_eq!(collapsed.len(), 6);
+    assert_eq!(estimate_entry_height_at(&app, 0, width), collapsed.len());
+}

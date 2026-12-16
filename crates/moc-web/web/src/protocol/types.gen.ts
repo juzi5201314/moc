@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 5bf408d7d151865f
+// schema sha256: 3c0d4a6a361165bb
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -567,6 +567,41 @@ export type ConfigReply =
  * via the `definition` "DiffLineKind".
  */
 export type DiffLineKind = "equal" | "delete" | "insert";
+/**
+ * 提示失败的根因类别。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FailureCategory".
+ */
+export type FailureCategory =
+  | "transport"
+  | "api"
+  | "stream"
+  | "decode"
+  | "encode"
+  | "capacity"
+  | "persistent"
+  | "guard"
+  | "validation"
+  | "session"
+  | "io"
+  | "protocol"
+  | "tool"
+  | "unknown";
+/**
+ * 提示失败所处的执行阶段。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FailurePhase".
+ */
+export type FailurePhase =
+  | "preparation"
+  | "request"
+  | "stream"
+  | "compaction"
+  | "tool_dispatch"
+  | "local"
+  | "unknown";
 /**
  * 目录项类型。
  *
@@ -3874,6 +3909,14 @@ export interface TranscriptEntry {
    */
   compaction?: CompactionInfo | null;
   /**
+   * 进程内保留的提示失败报错正文；不写入 JSONL 日志，也不进入模型上下文，供同进程回放与切换会话展示。
+   */
+  error?: string | null;
+  /**
+   * 提示失败终态的脱敏诊断元数据；随 JSONL 持久化，仅供展示与排查，不进入模型上下文。
+   */
+  failure?: PromptFailure | null;
+  /**
    * 该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。
    * 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
    */
@@ -3906,6 +3949,25 @@ export interface TranscriptEntry {
    * 该消息对应的工具执行状态；`None` 表示与工具无关。
    */
   tool?: ToolExecution | null;
+}
+/**
+ * 提示终态的脱敏诊断字段；只接受有限枚举与数值，不接受异常原文或请求内容。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PromptFailure".
+ */
+export interface PromptFailure {
+  /**
+   * 含首次请求；未进入请求阶段时不填。
+   */
+  attempts?: number | null;
+  category: FailureCategory;
+  http_status?: number | null;
+  phase: FailurePhase;
+  /**
+   * 表示根因是否允许重新尝试，不代表本轮还剩自动重试预算。
+   */
+  retryable?: boolean | null;
 }
 /**
  * 一个任务的快照。

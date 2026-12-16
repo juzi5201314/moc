@@ -624,6 +624,8 @@ mod tests {
             job_notice: None,
             response: None,
             finish_reason: None,
+            failure: None,
+            error: None,
         }
     }
 

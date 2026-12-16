@@ -245,6 +245,15 @@ pub(crate) async fn run_prompt_with_lock(
         Ok(result) => result.prompt_id.clone(),
         Err(_) => crate::ids::prompt_id(record.state.lock().await.prompt_sequence),
     };
+    if let Err(error) = &result
+        && finish_reason != FinishReason::Cancelled
+        && !error.notified
+    {
+        let message = error.rpc.message.trim();
+        if !message.is_empty() {
+            super::warnings::emit_fatal(&op_ctx, &final_prompt_id, message);
+        }
+    }
     match &result {
         Ok(result) => {
             op_ctx.emit(SessionUpdate::PromptFinished {
@@ -290,6 +299,12 @@ pub(crate) async fn run_prompt_with_lock(
                         .err()
                         .filter(|_| finish_reason != FinishReason::Cancelled)
                         .map(|error| error.failure),
+                    error: result
+                        .as_ref()
+                        .err()
+                        .filter(|_| finish_reason != FinishReason::Cancelled)
+                        .map(|error| error.rpc.message.clone())
+                        .filter(|msg| !msg.trim().is_empty()),
                 },
             )
             .await

@@ -808,19 +808,22 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             // 在途的重试倒数同样定稿——错误便签才是这次失败的终态。
             app.finish_retry_wait();
             app.discard_generation();
-            app.push_note(
+            let trimmed = message.trim();
+            let text = if trimmed.is_empty() {
+                t!("tui.event.incomplete_error").into_owned()
+            } else {
                 t!(
                     "tui.event.error_fmt",
-                    message = message.as_str(),
+                    message = trimmed,
                     retryable = if retryable {
                         t!("tui.event.retryable")
                     } else {
                         "".into()
                     }
                 )
-                .into_owned(),
-                NoteTone::Error,
-            );
+                .into_owned()
+            };
+            app.push_note(text, NoteTone::Error);
         }
         SessionUpdate::PromptRewound { replayed_tools } => {
             app.rewind_failed_turn(replayed_tools);
@@ -836,6 +839,9 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         }
         SessionUpdate::BrowserActionHint { .. } => {}
         SessionUpdate::OperationStarted { kind, .. } => {
+            if let Some(id) = app.session.as_ref().map(|s| s.id.as_str()) {
+                app.attached_last_outcome.remove(id);
+            }
             if matches!(
                 kind,
                 moc_protocol::OperationKind::Prompt
@@ -848,8 +854,10 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
         }
         SessionUpdate::AssistantResponseCommitted { .. } => app.commit_generation(),
-        SessionUpdate::OperationFinished { .. }
-        | SessionUpdate::HistoryReset { .. }
+        SessionUpdate::OperationFinished { outcome } => {
+            apply_failed_outcome_note(app, &outcome);
+        }
+        SessionUpdate::HistoryReset { .. }
         | SessionUpdate::InteractionRequested { .. }
         | SessionUpdate::InteractionResolved { .. }
         | SessionUpdate::BtwEvent { .. }
@@ -950,6 +958,43 @@ fn background_job_finish_note(job: &moc_protocol::methods::JobInfo) -> (String, 
             NoteTone::Info,
         ),
     }
+}
+
+/// 失败的提示/重试操作结束或会话重连附着时，若当前轮次尚未展示错误便签，则补写返回的报错详情。
+pub(super) fn apply_failed_outcome_note(
+    app: &mut App,
+    outcome: &moc_protocol::methods::OperationOutcomeSummary,
+) {
+    use moc_protocol::methods::{OperationKind, OperationPhase};
+    if outcome.phase != OperationPhase::Failed
+        || !matches!(outcome.kind, OperationKind::Prompt | OperationKind::Retry)
+    {
+        return;
+    }
+    let Some(message) = outcome.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let already_notified = app
+        .blocks
+        .iter()
+        .rev()
+        .take_while(|entry| !matches!(entry.block, Block::User { .. }))
+        .any(|entry| {
+            matches!(
+                entry.block,
+                Block::Note {
+                    tone: NoteTone::Error,
+                    ..
+                }
+            )
+        });
+    if already_notified {
+        return;
+    }
+    app.push_note(
+        t!("tui.event.error_fmt", message = message, retryable = "").into_owned(),
+        NoteTone::Error,
+    );
 }
 
 /// 本轮以非正常终态收尾且尚未展示错误/告警便签时，补写一条可见提示，避免静默停机。

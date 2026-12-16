@@ -198,6 +198,11 @@ impl SessionTable {
                     "SESSION_NOT_FOUND: 会话已卸载或删除".into(),
                 ));
             }
+            let mut payload = payload;
+            let runtime_error = match &mut payload {
+                EntryPayload::PromptEnd { error, .. } => error.take(),
+                _ => None,
+            };
             let entry = {
                 let state = record.state.lock().await;
                 if let EntryPayload::SwarmCommit { commit } = &payload
@@ -225,7 +230,7 @@ impl SessionTable {
             }
             let freeze_old = {
                 let mut state = record.state.lock().await;
-                state.apply_entry(entry.clone());
+                state.apply_entry_with_error(entry.clone(), runtime_error);
                 // 在持有 `record.state` 锁期间同步触发提交钩子，保证历史与运行投影切换无空窗。
                 if let Some(hook) = &commit_hook {
                     hook(

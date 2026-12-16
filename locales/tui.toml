@@ -1228,6 +1228,31 @@ job_persistent_exited_fmt = { zh = "常驻后台任务意外退出：%{cmd}%{det
 job_no_exit_code = { zh = "（无退出码）", en = " (no exit code)" }
 error_fmt = { zh = "错误：%{message}%{retryable}", en = "Error: %{message}%{retryable}" }
 retryable = { zh = "（可重试）", en = " (retryable)" }
+incomplete_error = { zh = "任务因错误中断", en = "Task stopped due to an error" }
+failure_cat_transport = { zh = "网络传输错误", en = "Transport error" }
+failure_cat_api = { zh = "上游 API 错误", en = "Upstream API error" }
+failure_cat_stream = { zh = "响应流中断或异常", en = "Stream interrupted or invalid" }
+failure_cat_decode = { zh = "响应解析失败", en = "Failed to decode response" }
+failure_cat_encode = { zh = "请求构造失败", en = "Failed to encode request" }
+failure_cat_capacity = { zh = "上下文或请求体超限", en = "Context or payload limit exceeded" }
+failure_cat_persistent = { zh = "持续推理会话已失效", en = "Persistent reasoning session expired" }
+failure_cat_guard = { zh = "触发运行保护", en = "Runtime guard triggered" }
+failure_cat_validation = { zh = "参数或配置校验失败", en = "Validation failed" }
+failure_cat_session = { zh = "会话状态异常", en = "Session error" }
+failure_cat_io = { zh = "本地读写失败", en = "Local I/O error" }
+failure_cat_protocol = { zh = "协议通信异常", en = "Protocol error" }
+failure_cat_tool = { zh = "工具执行分发失败", en = "Tool dispatch failed" }
+failure_phase_preparation = { zh = "请求准备阶段", en = "preparation" }
+failure_phase_request = { zh = "发送请求阶段", en = "request" }
+failure_phase_stream = { zh = "流式接收阶段", en = "stream" }
+failure_phase_compaction = { zh = "上下文压缩阶段", en = "compaction" }
+failure_phase_tool_dispatch = { zh = "工具调度阶段", en = "tool dispatch" }
+failure_phase_local = { zh = "本地处理阶段", en = "local" }
+failure_attempt_one = { zh = "已尝试 1 次", en = "1 attempt" }
+failure_attempts_fmt = { zh = "已尝试 %{n} 次", en = "%{n} attempts" }
+failure_retryable = { zh = "可重试", en = "retryable" }
+failure_non_retryable = { zh = "不可重试", en = "non-retryable" }
+error_omitted_fmt = { zh = "…（已省略 %{count} 行；点击展开详情）", en = "… (+%{count} lines omitted; click for details)" }
 empty_finish_reason_fmt = { zh = "模型未返回任何内容（%{reason}），可使用 /retry 重试。", en = "Model returned no output (%{reason}); run /retry to try again." }
 finish_reason_fmt = { zh = "本轮响应非正常结束（%{reason}）。", en = "Turn ended abnormally (%{reason})." }
 session_unloaded = { zh = "会话已关闭，编辑锁已释放，旁路记录已清空。", en = "Session closed; edit lock released and aside memory cleared." }

@@ -79,7 +79,35 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
             continue;
         }
         match message.role {
-            Role::Custom => {}
+            Role::Custom => {
+                if matches!(
+                    &record.finish_reason,
+                    Some(moc_protocol::FinishReason::Other(kind)) if kind == "error"
+                ) {
+                    if let Some(error) = record.error.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        blocks.push(Entry::new(Block::Note {
+                            text: moc_i18n::t!(
+                                "tui.event.error_fmt",
+                                message = error,
+                                retryable = ""
+                            )
+                            .into_owned(),
+                            tone: crate::transcript::NoteTone::Error,
+                        }));
+                    } else if let Some(failure) = record.failure {
+                        blocks.push(Entry::new(Block::Note {
+                            text: format_prompt_failure(failure),
+                            tone: crate::transcript::NoteTone::Error,
+                        }));
+                    } else {
+                        blocks.push(Entry::new(Block::Note {
+                            text: moc_i18n::t!("tui.event.incomplete_error").into_owned(),
+                            tone: crate::transcript::NoteTone::Error,
+                        }));
+                    }
+                }
+            }
             Role::User => {
                 let text = content_text(&message.content);
                 if !text.is_empty() {
@@ -279,6 +307,86 @@ pub(crate) fn content_text(parts: &[ContentPart]) -> String {
     out
 }
 
+/// 将持久化的脱敏失败诊断字段拼成紧凑的一行说明；无有效字段时回退通用错误提示。
+fn format_prompt_failure(failure: moc_protocol::methods::PromptFailure) -> String {
+    use moc_protocol::methods::{FailureCategory, FailurePhase};
+
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(status) = failure.http_status {
+        parts.push(format!("HTTP {status}"));
+    }
+    let category = match failure.category {
+        FailureCategory::Transport => Some(moc_i18n::t!("tui.event.failure_cat_transport")),
+        FailureCategory::Api => Some(moc_i18n::t!("tui.event.failure_cat_api")),
+        FailureCategory::Stream => Some(moc_i18n::t!("tui.event.failure_cat_stream")),
+        FailureCategory::Decode => Some(moc_i18n::t!("tui.event.failure_cat_decode")),
+        FailureCategory::Encode => Some(moc_i18n::t!("tui.event.failure_cat_encode")),
+        FailureCategory::Capacity => Some(moc_i18n::t!("tui.event.failure_cat_capacity")),
+        FailureCategory::Persistent => Some(moc_i18n::t!("tui.event.failure_cat_persistent")),
+        FailureCategory::Guard => Some(moc_i18n::t!("tui.event.failure_cat_guard")),
+        FailureCategory::Validation => Some(moc_i18n::t!("tui.event.failure_cat_validation")),
+        FailureCategory::Session => Some(moc_i18n::t!("tui.event.failure_cat_session")),
+        FailureCategory::Io => Some(moc_i18n::t!("tui.event.failure_cat_io")),
+        FailureCategory::Protocol => Some(moc_i18n::t!("tui.event.failure_cat_protocol")),
+        FailureCategory::Tool => Some(moc_i18n::t!("tui.event.failure_cat_tool")),
+        FailureCategory::Unknown => None,
+    };
+    if let Some(label) = category {
+        parts.push(label.into_owned());
+    }
+    let redundant_phase = matches!(
+        (failure.category, failure.phase),
+        (FailureCategory::Stream, FailurePhase::Stream)
+            | (FailureCategory::Tool, FailurePhase::ToolDispatch)
+            | (FailureCategory::Api, FailurePhase::Request)
+            | (
+                FailureCategory::Validation | FailureCategory::Io | FailureCategory::Session,
+                FailurePhase::Local
+            )
+    );
+    if !redundant_phase {
+        let phase = match failure.phase {
+            FailurePhase::Preparation => Some(moc_i18n::t!("tui.event.failure_phase_preparation")),
+            FailurePhase::Request => Some(moc_i18n::t!("tui.event.failure_phase_request")),
+            FailurePhase::Stream => Some(moc_i18n::t!("tui.event.failure_phase_stream")),
+            FailurePhase::Compaction => Some(moc_i18n::t!("tui.event.failure_phase_compaction")),
+            FailurePhase::ToolDispatch => {
+                Some(moc_i18n::t!("tui.event.failure_phase_tool_dispatch"))
+            }
+            FailurePhase::Local => Some(moc_i18n::t!("tui.event.failure_phase_local")),
+            FailurePhase::Unknown => None,
+        };
+        if let Some(label) = phase {
+            parts.push(label.into_owned());
+        }
+    }
+    if let Some(attempts) = failure.attempts
+        && attempts > 0
+    {
+        parts.push(if attempts == 1 {
+            moc_i18n::t!("tui.event.failure_attempt_one").into_owned()
+        } else {
+            moc_i18n::t!("tui.event.failure_attempts_fmt", n = attempts).into_owned()
+        });
+    }
+    if let Some(retryable) = failure.retryable {
+        parts.push(
+            if retryable {
+                moc_i18n::t!("tui.event.failure_retryable")
+            } else {
+                moc_i18n::t!("tui.event.failure_non_retryable")
+            }
+            .into_owned(),
+        );
+    }
+    let prefix = moc_i18n::t!("tui.event.incomplete_error");
+    if parts.is_empty() {
+        prefix.into_owned()
+    } else {
+        format!("{prefix} · {}", parts.join(" · "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +408,8 @@ mod tests {
             job_notice: None,
             response: None,
             finish_reason: None,
+            failure: None,
+            error: None,
         }
     }
 
@@ -482,6 +592,75 @@ mod tests {
                 reasoning_tokens: Some(320),
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn restores_prompt_end_error_detail_and_structured_failure() {
+        use crate::transcript::NoteTone;
+        use moc_protocol::FinishReason;
+        use moc_protocol::methods::{FailureCategory, FailurePhase, PromptFailure};
+
+        let mut with_error = entry(
+            Message {
+                role: Role::Custom,
+                content: moc_protocol::message_content![],
+            },
+            None,
+        );
+        with_error.finish_reason = Some(FinishReason::Other("error".into()));
+        with_error.error = Some("HTTP 502 Bad Gateway".into());
+
+        let mut with_failure = entry(
+            Message {
+                role: Role::Custom,
+                content: moc_protocol::message_content![],
+            },
+            None,
+        );
+        with_failure.finish_reason = Some(FinishReason::Other("error".into()));
+        with_failure.failure = Some(PromptFailure {
+            category: FailureCategory::Api,
+            phase: FailurePhase::Request,
+            retryable: Some(false),
+            attempts: Some(2),
+            http_status: Some(429),
+        });
+
+        let mut bare = entry(
+            Message {
+                role: Role::Custom,
+                content: moc_protocol::message_content![],
+            },
+            None,
+        );
+        bare.finish_reason = Some(FinishReason::Other("error".into()));
+
+        let blocks = blocks_from_entries(&[with_error, with_failure, bare]);
+        assert_eq!(blocks.len(), 3);
+        match &blocks[0].block {
+            Block::Note {
+                text,
+                tone: NoteTone::Error,
+            } => assert!(text.contains("HTTP 502 Bad Gateway"), "{text}"),
+            other => panic!("预期错误便签：{other:?}"),
+        }
+        match &blocks[1].block {
+            Block::Note {
+                text,
+                tone: NoteTone::Error,
+            } => {
+                assert!(text.contains("HTTP 429"), "{text}");
+                assert!(text.contains("2"), "{text}");
+            }
+            other => panic!("预期结构化失败便签：{other:?}"),
+        }
+        assert!(matches!(
+            &blocks[2].block,
+            Block::Note {
+                tone: NoteTone::Error,
+                text,
+            } if !text.is_empty()
         ));
     }
 }

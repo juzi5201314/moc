@@ -198,6 +198,12 @@ pub(super) fn project_entry(entry: &mut TranscriptEntry) -> EntryPreview {
     if let Some(tool) = entry.tool.as_mut() {
         tool.display = display;
     }
+    if let Some(error) = entry.error.as_mut() {
+        const ERROR_PREVIEW_BYTES: usize = 4 * 1024;
+        if error.len() > ERROR_PREVIEW_BYTES {
+            *error = truncate_text(error, ERROR_PREVIEW_BYTES).0;
+        }
+    }
     projection
 }
 

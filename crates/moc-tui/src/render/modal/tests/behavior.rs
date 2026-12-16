@@ -27,6 +27,8 @@ fn rewind_modal_draws_omp_timeline_and_dock_in_buffer() {
                 job_notice: None,
                 response: None,
                 finish_reason: None,
+                failure: None,
+                error: None,
             },
             TranscriptEntry {
                 compaction: None,
@@ -42,6 +44,8 @@ fn rewind_modal_draws_omp_timeline_and_dock_in_buffer() {
                 job_notice: None,
                 response: None,
                 finish_reason: None,
+                failure: None,
+                error: None,
             },
         ],
         vec![],

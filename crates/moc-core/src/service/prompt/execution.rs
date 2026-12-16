@@ -547,7 +547,8 @@ pub(super) async fn run_prompt_locked(
                     Ok(prepared) => prepared,
                     Err(error) => {
                         emit_fatal(op, &prompt_id, &error.to_string());
-                        return Err(PromptError::model(error, FailurePhase::Preparation, None));
+                        return Err(PromptError::model(error, FailurePhase::Preparation, None)
+                            .mark_notified());
                     }
                 };
                 let mut notified_before_call = false;
@@ -670,7 +671,8 @@ pub(super) async fn run_prompt_locked(
                             moc_llm::LlmError::Persistent(message),
                             FailurePhase::Preparation,
                             None,
-                        ));
+                        )
+                        .mark_notified());
                     }
                     let request_started = Instant::now();
                     first_token_ms = None;
@@ -753,7 +755,8 @@ pub(super) async fn run_prompt_locked(
                                         error,
                                         FailurePhase::Compaction,
                                         Some(retry_budget.attempts()),
-                                    );
+                                    )
+                                    .mark_notified();
                                     failure.rpc.message = message;
                                     return Err(failure);
                                 }
@@ -775,7 +778,8 @@ pub(super) async fn run_prompt_locked(
                                         "{error}; overflow recovery failed: {compact_error}"
                                     );
                                     emit_fatal(op, &prompt_id, &message);
-                                    let mut failure = PromptError::compaction(compact_error);
+                                    let mut failure =
+                                        PromptError::compaction(compact_error).mark_notified();
                                     failure.rpc = RpcError::new(
                                         moc_protocol::RpcErrorCode::InternalError.code(),
                                         message,
@@ -816,7 +820,8 @@ pub(super) async fn run_prompt_locked(
                                         error,
                                         FailurePhase::Preparation,
                                         None,
-                                    ));
+                                    )
+                                    .mark_notified());
                                 }
                             };
                             retry_budget = moc_llm::retry::RetryBudget::default();
@@ -857,7 +862,8 @@ pub(super) async fn run_prompt_locked(
                                             error,
                                             FailurePhase::Preparation,
                                             None,
-                                        ));
+                                        )
+                                        .mark_notified());
                                     }
                                 };
                                 retry_budget = moc_llm::retry::RetryBudget::default();
@@ -921,7 +927,8 @@ pub(super) async fn run_prompt_locked(
                                         error,
                                         FailurePhase::Request,
                                         Some(retry_budget.attempts()),
-                                    ));
+                                    )
+                                    .mark_notified());
                                 }
                             }
                         }
@@ -1153,7 +1160,8 @@ pub(super) async fn run_prompt_locked(
                                     error,
                                     FailurePhase::Stream,
                                     Some(retry_budget.attempts()),
-                                ));
+                                )
+                                .mark_notified());
                             }
                         };
                         let next_attempt = retry_budget.attempts() + 1;
@@ -1251,7 +1259,8 @@ pub(super) async fn run_prompt_locked(
                             error,
                             FailurePhase::Stream,
                             Some(retry_budget.attempts()),
-                        ));
+                        )
+                        .mark_notified());
                     }
                 };
                 retry_budget = moc_llm::retry::RetryBudget::default();

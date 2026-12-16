@@ -856,6 +856,35 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
         })
     );
     assert!(!terminal.to_string().contains("usage limit"));
+    // 同进程 session/load 应投影出运行期错误文本与结构化诊断，且不影响磁盘脱敏。
+    let loaded_s1 = h.load(&s1).await;
+    let terminal_s1 = loaded_s1
+        .entries
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.message.role == Role::Custom
+                && entry.finish_reason == Some(FinishReason::Other("error".into()))
+        })
+        .expect("session/load 应返回错误终态条目");
+    assert_eq!(
+        terminal_s1.failure,
+        Some(PromptFailure {
+            category: FailureCategory::Api,
+            phase: FailurePhase::Request,
+            retryable: Some(false),
+            attempts: Some(1),
+            http_status: Some(429),
+        })
+    );
+    assert!(
+        terminal_s1
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("usage limit")),
+        "运行期 session/load 应带回完整错误详情：{:?}",
+        terminal_s1.error
+    );
 
     let s2 = h.session(SessionEngine::Standard).await;
     let ok2 = tokio::time::timeout(Duration::from_secs(5), h.prompt(&s2, "新会话验证"))
@@ -893,5 +922,20 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
     .unwrap();
     assert_eq!(retried.message.text(), "手动重试立即恢复");
     assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+    // 冷重启后重读 s1：脱敏结构化 failure 保留，原始报错不落盘故 error 为 None。
+    let h = h.restart().await;
+    let reloaded_s1 = h.load(&s1).await;
+    let cold_terminal = reloaded_s1
+        .entries
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.message.role == Role::Custom
+                && entry.finish_reason == Some(FinishReason::Other("error".into()))
+        })
+        .expect("冷重启后仍应保留错误终态条目");
+    assert_eq!(cold_terminal.failure, terminal_s1.failure);
+    assert_eq!(cold_terminal.error, None);
     h.close().await;
 }

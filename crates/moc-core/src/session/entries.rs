@@ -94,52 +94,7 @@ pub struct PersistedContextAnchor {
     pub estimated_input_tokens: u64,
 }
 
-/// 提示终态的诊断字段只接受有限枚举与数值，不接受异常原文或请求内容。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PromptFailure {
-    pub category: FailureCategory,
-    pub phase: FailurePhase,
-    /// 表示根因是否允许重新尝试，不代表本轮还剩自动重试预算。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retryable: Option<bool>,
-    /// 含首次请求；未进入请求阶段时不填。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attempts: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http_status: Option<u16>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FailureCategory {
-    Transport,
-    Api,
-    Stream,
-    Decode,
-    Encode,
-    Capacity,
-    Persistent,
-    Guard,
-    Validation,
-    Session,
-    Io,
-    Protocol,
-    Tool,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FailurePhase {
-    Preparation,
-    Request,
-    Stream,
-    Compaction,
-    ToolDispatch,
-    Local,
-    Unknown,
-}
+pub use moc_protocol::methods::{FailureCategory, FailurePhase, PromptFailure};
 /// 一个会话 JSONL 文件的一行记录。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -447,9 +402,11 @@ pub enum Entry {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntryPayload {
     /// 提示级终态，保留空 Custom 消息用于既有回放和重试判定。
+    /// `error` 仅保留在进程内投影供前端展示，不写入磁盘 JSONL。
     PromptEnd {
         finish_reason: FinishReason,
         failure: Option<PromptFailure>,
+        error: Option<String>,
     },
     Message {
         message: Message,

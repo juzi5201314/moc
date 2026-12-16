@@ -176,6 +176,7 @@ impl Session<'_> {
                 message,
                 tool: None,
                 finish_reason: None,
+                failure: None,
                 bash: None,
                 agent: None,
                 goal: None,

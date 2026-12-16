@@ -23,6 +23,8 @@ fn rewind_modal_panels_render_with_rounded_borders() {
                 job_notice: None,
                 response: None,
                 finish_reason: None,
+                failure: None,
+                error: None,
             },
             TranscriptEntry {
                 compaction: None,
@@ -38,6 +40,8 @@ fn rewind_modal_panels_render_with_rounded_borders() {
                 job_notice: None,
                 response: None,
                 finish_reason: None,
+                failure: None,
+                error: None,
             },
         ],
         vec![],

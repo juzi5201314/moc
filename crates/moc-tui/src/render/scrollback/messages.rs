@@ -585,11 +585,15 @@ pub(super) fn goal_round_block(
     lines
 }
 
+/// 默认视图下超长错误便签最多展示的折行数；超出时收起并提示展开。
+const BRIEF_ERROR_ROWS: usize = 4;
+
 /// 系统提示：错误 `✘`、警告 `▲`、普通 `»` 落在块标记列，正文落在正文列。
 pub(super) fn note_block(
     text: &str,
     tone: crate::transcript::NoteTone,
     width: usize,
+    level: DetailLevel,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     use crate::transcript::NoteTone;
@@ -598,8 +602,17 @@ pub(super) fn note_block(
         NoteTone::Warn => ("▲ ", theme.accent_warning),
         NoteTone::Info => ("» ", theme.gray_bright),
     };
-    let mut lines: Vec<Line<'static>> = wrap_text(text, prose_width(width))
-        .into_iter()
+    let wrapped = wrap_text(text, prose_width(width));
+    let fold_error = tone == NoteTone::Error
+        && level != DetailLevel::Full
+        && wrapped.len() > BRIEF_ERROR_ROWS;
+    let visible = if fold_error {
+        &wrapped[..BRIEF_ERROR_ROWS]
+    } else {
+        &wrapped[..]
+    };
+    let mut lines: Vec<Line<'static>> = visible
+        .iter()
         .enumerate()
         .map(|(index, row)| {
             Line::from(vec![
@@ -609,10 +622,20 @@ pub(super) fn note_block(
                 } else {
                     Span::raw("  ")
                 },
-                Span::styled(row, Style::new().fg(color)),
+                Span::styled(row.clone(), Style::new().fg(color)),
             ])
         })
         .collect();
+    if fold_error {
+        let omitted = wrapped.len() - BRIEF_ERROR_ROWS;
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(TITLE_INDENT + 2)),
+            Span::styled(
+                t!("tui.event.error_omitted_fmt", count = omitted).into_owned(),
+                Style::new().fg(theme.gray_dim),
+            ),
+        ]));
+    }
     lines.push(Line::default());
     lines
 }

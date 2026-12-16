@@ -3028,6 +3028,39 @@
       ],
       "type": "string"
     },
+    "FailureCategory": {
+      "description": "提示失败的根因类别。",
+      "enum": [
+        "transport",
+        "api",
+        "stream",
+        "decode",
+        "encode",
+        "capacity",
+        "persistent",
+        "guard",
+        "validation",
+        "session",
+        "io",
+        "protocol",
+        "tool",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "FailurePhase": {
+      "description": "提示失败所处的执行阶段。",
+      "enum": [
+        "preparation",
+        "request",
+        "stream",
+        "compaction",
+        "tool_dispatch",
+        "local",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "FieldKind": {
       "oneOf": [
         {
@@ -6913,6 +6946,48 @@
         "name",
         "description",
         "modes"
+      ],
+      "type": "object"
+    },
+    "PromptFailure": {
+      "additionalProperties": false,
+      "description": "提示终态的脱敏诊断字段；只接受有限枚举与数值，不接受异常原文或请求内容。",
+      "properties": {
+        "attempts": {
+          "description": "含首次请求；未进入请求阶段时不填。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "category": {
+          "$ref": "#/$defs/FailureCategory"
+        },
+        "http_status": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/FailurePhase"
+        },
+        "retryable": {
+          "description": "表示根因是否允许重新尝试，不代表本轮还剩自动重试预算。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "category",
+        "phase"
       ],
       "type": "object"
     },
@@ -13949,6 +14024,24 @@
             }
           ],
           "description": "压缩 checkpoint 的展示投影，message 为空 Custom 消息。"
+        },
+        "error": {
+          "description": "进程内保留的提示失败报错正文；不写入 JSONL 日志，也不进入模型上下文，供同进程回放与切换会话展示。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PromptFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "提示失败终态的脱敏诊断元数据；随 JSONL 持久化，仅供展示与排查，不进入模型上下文。"
         },
         "finish_reason": {
           "anyOf": [

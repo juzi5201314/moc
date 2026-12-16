@@ -235,6 +235,8 @@ fn rewind_navigation_moves_within_turns_and_between_users() {
         job_notice: None,
         response: None,
         finish_reason: None,
+        failure: None,
+        error: None,
     };
     let mut state = RewindState::default();
     state.set_entries(
@@ -275,6 +277,8 @@ fn test_rewind_omp_style_navigation_and_filtering() {
         job_notice: None,
         response: None,
         finish_reason: None,
+        failure: None,
+        error: None,
     };
     let mut state = RewindState::default();
     state.set_entries(
