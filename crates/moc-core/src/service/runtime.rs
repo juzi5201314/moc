@@ -129,6 +129,7 @@ impl CoreInner {
 pub(crate) struct BuiltinSkillFlags {
     pub web_widgets: bool,
     pub web_sketches: bool,
+    pub image_gen: bool,
     pub swarm: Option<crate::swarm::Role>,
 }
 
@@ -1282,6 +1283,7 @@ impl CoreInner {
         BuiltinSkillFlags {
             web_widgets: web.widgets,
             web_sketches: web.sketches,
+            image_gen: !subagent,
             swarm: None,
         }
     }
@@ -1297,7 +1299,7 @@ impl CoreInner {
         self.builtin_skill_flags_for_caps(&caps, subagent)
     }
 
-    /// 会话级 skill 索引：按需注入内置 `generative-ui` 与 `vector-sketch`
+    /// 会话级 skill 索引：按需注入内置 `generative-ui`、`vector-sketch` 与 `image-gen`
     ///（只在对应能力开启的会话出现；未开启原样返回——零泄漏）。
     pub(crate) fn session_skills(
         &self,
@@ -1305,13 +1307,17 @@ impl CoreInner {
         flags: BuiltinSkillFlags,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let index = self.project_skills(cwd)?;
-        if !flags.web_widgets && !flags.web_sketches && flags.swarm.is_none() {
+        if !flags.web_widgets && !flags.web_sketches && !flags.image_gen && flags.swarm.is_none() {
             return Ok(index);
         }
         let config = self.project_config(cwd)?;
         let inject_widgets = flags.web_widgets && config.skills.enabled;
         let inject_sketches = flags.web_sketches && config.skills.enabled;
-        if !inject_widgets && !inject_sketches && flags.swarm.is_none() {
+        let inject_image_gen = flags.image_gen
+            && flags.swarm.is_none()
+            && config.skills.enabled
+            && config.image_gen_enabled();
+        if !inject_widgets && !inject_sketches && !inject_image_gen && flags.swarm.is_none() {
             return Ok(index);
         }
         let mut cloned = (*index).clone();
@@ -1320,6 +1326,9 @@ impl CoreInner {
         }
         if inject_sketches {
             crate::skills::builtin::inject_vector_sketch(&mut cloned, &config.home);
+        }
+        if inject_image_gen {
+            crate::skills::builtin::inject_image_gen(&mut cloned, &config.home);
         }
         if let Some(role) = flags.swarm {
             crate::skills::builtin::inject_swarm(&mut cloned, &config.home, role);

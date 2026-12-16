@@ -316,3 +316,32 @@ fn alpha_over_125kib_prefers_png_and_base64_allows_whitespace() {
         .is_err()
     );
 }
+
+#[test]
+fn inspect_image_bytes_and_tool_preview_downscale_large_images() {
+    let big = image::RgbaImage::from_fn(1600, 900, |x, y| {
+        image::Rgba([(x % 251) as u8, (y % 251) as u8, ((x + y) % 251) as u8, 255])
+    });
+    let mut raw = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(big)
+        .write_to(&mut raw, ImageFormat::Png)
+        .unwrap();
+    let bytes = raw.into_inner();
+
+    let info = inspect_image_bytes(&bytes, Some("image/jpeg"));
+    assert_eq!(info.mime_type, "image/png");
+    assert_eq!(info.extension, "png");
+    assert_eq!(info.width, Some(1600));
+    assert_eq!(info.height, Some(900));
+
+    let preview = make_tool_preview_image(&bytes, Some("image/png")).expect("应生成轻量预览图");
+    let ImageSource::Base64 { media_type, data } = preview else {
+        panic!("预览图应为 Base64")
+    };
+    assert!(matches!(media_type.as_str(), "image/png" | "image/jpeg" | "image/webp"));
+    let decoded_bytes = STANDARD.decode(&data).unwrap();
+    assert!(decoded_bytes.len() <= 350 * 1024);
+    let preview_info = inspect_image_bytes(&decoded_bytes, Some(&media_type));
+    assert!(preview_info.width.unwrap() <= 1024);
+    assert!(preview_info.height.unwrap() <= 1024);
+}

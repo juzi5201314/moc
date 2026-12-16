@@ -297,7 +297,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
     if (isDraft) return;
     setLoading(true);
     try {
-      const [agentList, artList, widgetList, sketchList] = await Promise.all([
+      const [agentList, artList, widgetList, sketchList, imageList] = await Promise.all([
         rpc.call<AgentListResult>("agent/list", { session_id: sessionId }).catch(() => null),
         rpc
           .call<ResourceListResult>("resource/list", {
@@ -315,6 +315,12 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
           .call<ResourceListResult>("resource/list", {
             session_id: sessionId,
             uri: "artifact://sketches",
+          })
+          .catch(() => null),
+        rpc
+          .call<ResourceListResult>("resource/list", {
+            session_id: sessionId,
+            uri: "artifact://images",
           })
           .catch(() => null),
       ]);
@@ -341,6 +347,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
       pushResources(artList?.entries, "artifact");
       pushResources(widgetList?.entries, "widget");
       pushResources(sketchList?.entries, "sketch");
+      pushResources(imageList?.entries, "artifact");
       rememberResourceTitles(sessionId, nextResources);
       setResourceEntries(nextResources);
     } finally {

@@ -574,6 +574,125 @@ pub fn validate_image(source: &ImageSource) -> Result<(), LlmError> {
     Ok(())
 }
 
+/// 从原始图片字节探测出的格式与像素尺寸。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageBytesInfo {
+    pub mime_type: &'static str,
+    pub extension: &'static str,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+fn format_meta(format: ImageFormat) -> Option<(&'static str, &'static str)> {
+    match format {
+        ImageFormat::Png => Some(("image/png", "png")),
+        ImageFormat::Jpeg => Some(("image/jpeg", "jpg")),
+        ImageFormat::WebP => Some(("image/webp", "webp")),
+        ImageFormat::Gif => Some(("image/gif", "gif")),
+        _ => None,
+    }
+}
+
+fn hint_meta(hint: Option<&str>) -> Option<(&'static str, &'static str)> {
+    let raw = hint?.split(';').next()?.trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "image/png" | "png" => Some(("image/png", "png")),
+        "image/jpeg" | "image/jpg" | "jpeg" | "jpg" => Some(("image/jpeg", "jpg")),
+        "image/webp" | "webp" => Some(("image/webp", "webp")),
+        "image/gif" | "gif" => Some(("image/gif", "gif")),
+        _ => None,
+    }
+}
+
+/// 仅读文件头探测格式与宽高（不做全像素解码），供生图工具落盘与展示元信息复用。
+pub fn inspect_image_bytes(bytes: &[u8], mime_hint: Option<&str>) -> ImageBytesInfo {
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok();
+    let detected = reader.as_ref().and_then(ImageReader::format);
+    let dims = reader.and_then(|r| r.into_dimensions().ok());
+    let (mime_type, extension) = detected
+        .and_then(format_meta)
+        .or_else(|| hint_meta(mime_hint))
+        .unwrap_or(("image/png", "png"));
+    ImageBytesInfo {
+        mime_type,
+        extension,
+        width: dims.map(|(w, _)| w),
+        height: dims.map(|(_, h)| h),
+    }
+}
+
+/// 生成适合嵌入工具结果的轻量预览图（长边 ≤1024px、字节 ≤350 KiB），
+/// 供多模态主模型自检与 TUI 展示，同时避免 4K 原图 Base64 撑爆会话日志与 WS 帧。
+pub fn make_tool_preview_image(bytes: &[u8], mime_hint: Option<&str>) -> Option<ImageSource> {
+    const PREVIEW_MAX_EDGE: u32 = 1024;
+    const PREVIEW_BUDGET_BYTES: usize = 350 * 1024;
+
+    let (format, orientation, mut image) = decode_image_bytes(bytes).ok()?;
+    image.apply_orientation(orientation);
+    let (w, h) = (image.width(), image.height());
+    let max_edge = w.max(h);
+    let resized = max_edge > PREVIEW_MAX_EDGE;
+    let (target_w, target_h) = if resized {
+        let scale = f64::from(PREVIEW_MAX_EDGE) / f64::from(max_edge);
+        (
+            (f64::from(w) * scale).round().max(1.0) as u32,
+            (f64::from(h) * scale).round().max(1.0) as u32,
+        )
+    } else {
+        (w, h)
+    };
+    let original_ok = !resized
+        && orientation == image::metadata::Orientation::NoTransforms
+        && matches!(
+            format,
+            ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+        );
+    if original_ok && bytes.len() <= PREVIEW_BUDGET_BYTES {
+        let (mime, _) = format_meta(format)
+            .or_else(|| hint_meta(mime_hint))
+            .unwrap_or(("image/png", "png"));
+        return Some(ImageSource::Base64 {
+            media_type: mime.into(),
+            data: STANDARD.encode(bytes),
+        });
+    }
+    if resized {
+        image = image.resize_exact(target_w, target_h, image::imageops::FilterType::Lanczos3);
+    }
+    let alpha =
+        image.color().has_alpha() && image.to_rgba8().pixels().any(|pixel| pixel.0[3] != 255);
+    let original = original_ok.then(|| (bytes.to_vec(), format.to_mime_type()));
+    let mut best = encode_candidates(&image, alpha, original, PREVIEW_BUDGET_BYTES).ok()?;
+    for scale in [0.75, 0.55] {
+        if best.0.len() <= PREVIEW_BUDGET_BYTES {
+            break;
+        }
+        let sw = (f64::from(target_w) * scale).round().max(1.0) as u32;
+        let sh = (f64::from(target_h) * scale).round().max(1.0) as u32;
+        let smaller = image.resize_exact(sw, sh, image::imageops::FilterType::Lanczos3);
+        if let Ok(candidate) = encode_candidates(&smaller, alpha, None, PREVIEW_BUDGET_BYTES)
+            && candidate.0.len() < best.0.len()
+        {
+            best = candidate;
+        }
+    }
+    if alpha && best.0.len() > PREVIEW_BUDGET_BYTES {
+        let mut webp = Cursor::new(Vec::new());
+        if image.write_to(&mut webp, ImageFormat::WebP).is_ok() {
+            let webp_bytes = webp.into_inner();
+            if webp_bytes.len() < best.0.len() {
+                best = (webp_bytes, "image/webp");
+            }
+        }
+    }
+    Some(ImageSource::Base64 {
+        media_type: best.1.into(),
+        data: STANDARD.encode(best.0),
+    })
+}
+
 /// 校验原始图片字节可被本地解码且未超过体积与像素上限。
 pub fn validate_image_bytes(bytes: &[u8]) -> Result<(), LlmError> {
     decode_image_bytes(bytes)?;

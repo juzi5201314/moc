@@ -467,6 +467,24 @@ pub(super) fn summary_spans(
                 .unwrap_or_default();
             push_joined(urls, theme.gray_bright)
         }
+        "image_gen" => {
+            let mut spans = Vec::new();
+            let prompt = arg_str("prompt")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !prompt.is_empty() {
+                spans.push(styled(prompt, theme.gray_bright));
+            }
+            let out = path_str("output_path");
+            if !out.is_empty() {
+                if !spans.is_empty() {
+                    spans.push(styled(labels::SEP.to_owned(), theme.gray_dim));
+                }
+                spans.push(styled(out, theme.gray));
+            }
+            spans
+        }
         "spawn_agent" => {
             if let Some(tasks) = args.get("tasks").and_then(Value::as_array) {
                 let titles = tasks

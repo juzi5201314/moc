@@ -144,6 +144,11 @@ pub(super) fn context_artifact_candidates(
             "namespace",
         ));
         values.push(namespace(
+            "artifact://images/",
+            "current session generated images",
+            "namespace",
+        ));
+        values.push(namespace(
             "artifact://outputs/",
             "current session archived tool & web outputs",
             "namespace",

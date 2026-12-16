@@ -802,6 +802,8 @@ const ASK_MODE_TOOLS: &[&str] = &[
     "clm_context",
     "execute",
     "web_fetch",
+    // 生图工具默认仅写入会话私有 artifact://images/；带 output_path 写工作区时在执行前拦截。
+    "image_gen",
     // 目标是只读可取的会话状态：读它不改写任何东西。
     "get_goal",
     "report",
@@ -822,6 +824,7 @@ const PLAN_MODE_TOOLS: &[&str] = &[
     "exit_plan",
     "execute",
     "web_fetch",
+    "image_gen",
     "get_goal",
     "report",
 ];
@@ -880,6 +883,7 @@ pub fn allowed_tools(engine: SessionEngine) -> &'static [&'static str] {
             "browser_screenshot",
             "browser_pause_for_user",
             "browser_close",
+            "image_gen",
             "report",
         ],
         SessionEngine::Ptc => &["execute"],
@@ -948,6 +952,7 @@ pub fn tool_enabled(
         "job" => config.tools.job.enabled,
         "skill" => config.skills.enabled,
         "web_fetch" => config.web_fetch.enabled,
+        "image_gen" => config.image_gen_enabled(),
         "report" => config.tools.report.enabled,
         name if crate::tools::browser::BROWSER_TOOLS.contains(&name) => {
             config.tools.browser.enabled

@@ -114,6 +114,7 @@ impl ArtifactStore {
             ("artifacts", self.paths.artifacts()),
             ("widgets", self.paths.widgets()),
             ("sketches", self.paths.sketches()),
+            ("images", self.paths.images()),
             ("browser", self.paths.browser()),
         ] {
             let Ok(root) = fs::canonicalize(&root) else {
@@ -141,6 +142,7 @@ impl ArtifactStore {
                 ("artifact://artifacts", self.paths.artifacts()),
                 ("artifact://widgets", self.paths.widgets()),
                 ("artifact://sketches", self.paths.sketches()),
+                ("artifact://images", self.paths.images()),
                 ("artifact://outputs", self.paths.outputs()),
                 ("artifact://jobs", self.paths.jobs()),
                 ("artifact://browser", self.paths.browser()),
@@ -157,6 +159,7 @@ impl ArtifactStore {
                         ("artifact://artifacts/".to_owned(), self.paths.artifacts()),
                         ("artifact://widgets/".to_owned(), self.paths.widgets()),
                         ("artifact://sketches/".to_owned(), self.paths.sketches()),
+                        ("artifact://images/".to_owned(), self.paths.images()),
                         ("artifact://outputs/".to_owned(), self.paths.outputs()),
                         ("artifact://jobs/".to_owned(), self.paths.jobs()),
                         ("artifact://browser/".to_owned(), self.paths.browser()),
@@ -172,6 +175,7 @@ impl ArtifactStore {
             "artifacts" => ("artifacts", self.paths.artifacts()),
             "widgets" => ("widgets", self.paths.widgets()),
             "sketches" => ("sketches", self.paths.sketches()),
+            "images" => ("images", self.paths.images()),
             "browser" => ("browser", self.paths.browser()),
             _ => return Err(ResourceError::new("E_ARTIFACT_URI", artifact_shape())),
         };
@@ -321,6 +325,7 @@ impl ArtifactStore {
             ("artifacts", paths.artifacts()),
             ("widgets", paths.widgets()),
             ("sketches", paths.sketches()),
+            ("images", paths.images()),
             ("browser", paths.browser()),
         ]
         .into_iter()
@@ -348,6 +353,7 @@ impl ArtifactStore {
                     "artifacts" => "user-facing session artifact".into(),
                     "widgets" => "interactive widget HTML for the current session".into(),
                     "sketches" => "editable vector sketch JSON for the current session".into(),
+                    "images" => "generated image artifact for the current session".into(),
                     "outputs" => "read-only archived tool or web output".into(),
                     "browser" => "read-only browser artifact for the current session".into(),
                     _ => "read-only job log for the current session".into(),
@@ -660,7 +666,7 @@ pub(crate) fn is_valid_sketch_filename(name: &str) -> bool {
 
 /// artifact URI 的合法形状；错误信息直接带上它，模型据此一次改对。
 fn artifact_shape() -> String {
-    "artifact URI must be artifact://artifacts/<name>, artifact://widgets/<name>.html, artifact://sketches/<name>.json, artifact://outputs/<file>, artifact://jobs/<file>, or artifact://browser/<file>; copy output/job URIs from notices or `job` op=list".to_owned()
+    "artifact URI must be artifact://artifacts/<name>, artifact://widgets/<name>.html, artifact://sketches/<name>.json, artifact://images/<file>, artifact://outputs/<file>, artifact://jobs/<file>, or artifact://browser/<file>; copy output/job URIs from notices or `job` op=list".to_owned()
 }
 
 /// 目录里的文件条目（非隐藏普通文件）：mtime 降序、同名按 URI 升序。

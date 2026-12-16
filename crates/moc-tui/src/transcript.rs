@@ -591,7 +591,7 @@ pub(crate) fn tool_body_policy(name: &str) -> ToolBody {
         "execute"
         | "browser_run"
             => ToolBody::FullOnly,
-        "read" | "grep" | "find" | "web_fetch" => ToolBody::Summary,
+        "read" | "grep" | "find" | "web_fetch" | "image_gen" => ToolBody::Summary,
         "spawn_agent" | "yield" => ToolBody::AgentPreview,
         "todo" => ToolBody::Todo,
         "TodoReminder" | "skill" | "clm_context" | "list_agents" | "stop_agent" | "plan"

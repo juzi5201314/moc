@@ -11,6 +11,7 @@ pub mod edit;
 pub mod find;
 pub mod goal;
 pub mod grep;
+pub mod image_gen;
 mod scope;
 pub(crate) use scope::{normalized, resolve_scan_root};
 pub(crate) mod clm;
@@ -584,6 +585,7 @@ impl ToolRegistry {
                 Arc::new(browser::BrowserScreenshotTool),
                 Arc::new(browser::BrowserPauseForUserTool),
                 Arc::new(browser::BrowserCloseTool),
+                Arc::new(image_gen::ImageGenTool),
                 Arc::new(report::ReportTool),
             ],
         }

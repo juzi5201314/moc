@@ -5,6 +5,7 @@
 import { CheckIcon, CopyIcon, Loader2Icon } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { ImageGenCard } from "@/components/chat/image-gen-card";
 import { Ansi } from "@/components/common/ansi";
 import { TodoPhases } from "@/components/common/todo-phases";
 import { DiffBody, DiffStat, diffStats } from "@/components/panels/diff-file";
@@ -29,6 +30,7 @@ import {
   type PreferBuiltinHint,
   parseArgs,
   parseAskAnswers,
+  parseImageGenResult,
   parseMessageReceipts,
   parsePartialArgs,
   parseSidekickResult,
@@ -799,6 +801,7 @@ export function toolBody(
   level: DetailLevel,
   onExpand: () => void,
   onOpenAgent?: (agentId: string) => void,
+  sessionId?: string,
 ): ReactNode {
   if (tool.preview) {
     if (level === "hidden") return null;
@@ -869,6 +872,9 @@ export function toolBody(
         />
       );
     }
+    if (tool.name === "image_gen") {
+      return <ImageGenCard tool={tool} parsed={null} level={level} sessionId={sessionId} />;
+    }
     // 其余工具在简略档只保留单行标题（不把未闭合的 raw JSON 塞进活动流），
     // 仅在用户主动展开到完整档时展示增量解析后的键值表。
     if (level !== "full") return null;
@@ -917,6 +923,13 @@ export function toolBody(
   }
 
   if (failed && result) return <PlainOutput text={result} error />;
+
+  if (tool.name === "image_gen") {
+    const parsed = parseImageGenResult(result);
+    if (running || parsed) {
+      return <ImageGenCard tool={tool} parsed={parsed} level={level} sessionId={sessionId} />;
+    }
+  }
 
   const codeSpec = codeArgToolSpec(tool.name);
   if (codeSpec) {

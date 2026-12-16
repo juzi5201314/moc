@@ -118,6 +118,26 @@ impl SandboxGrants {
         }
     }
 
+    /// 合并另一份单次调用授权中的路径与命令许可（去重）。
+    pub fn merge(&mut self, other: Self) {
+        for path in other.read_paths {
+            if !self.read_paths.contains(&path) {
+                self.read_paths.push(path);
+            }
+        }
+        for path in other.write_paths {
+            if !self.write_paths.contains(&path) {
+                self.write_paths.push(path);
+            }
+        }
+        for grant in other.commands {
+            self.insert_command_grant(grant.pattern, grant.mode);
+        }
+        for grant in other.dangerous {
+            self.grant_dangerous(grant);
+        }
+    }
+
     /// 记录一条精确命令授权；同一规则只保留更宽的模式。
     pub fn grant_command_exact(&mut self, command: &str, mode: SessionPermission) {
         self.insert_command_grant(CommandPattern::Exact(command.trim_start().to_owned()), mode);

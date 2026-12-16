@@ -684,6 +684,15 @@ async fn execute_tool(
             return Ok(ToolOutcome::failure("E_MODE", message));
         }
     }
+    if ctx.mode.read_only()
+        && name == "image_gen"
+        && !crate::tools::image_gen::is_session_artifact_only(arguments)
+    {
+        return Ok(ToolOutcome::failure(
+            "E_MODE",
+            "In read-only mode, image_gen cannot write to output_path; omit output_path to save under artifact://images/ instead",
+        ));
+    }
     let caps = inner
         .effective_session_capabilities(&ctx.session_id, &ctx.op.capabilities)
         .await;

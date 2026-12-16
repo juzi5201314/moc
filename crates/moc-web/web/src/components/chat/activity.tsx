@@ -938,15 +938,15 @@ function ToolRowCore({
         tool={tool}
         render={(full) => (
           <>
-            {toolBody(full, level, () => {}, openAgent)}
-            {full.images !== tool.images && full.images.length > 0 && (
+            {toolBody(full, level, () => {}, openAgent, sessionId)}
+            {full.images !== tool.images && full.images.length > 0 && full.name !== "image_gen" && (
               <ToolExtras tool={full} sessionId={sessionId} showProgress={false} />
             )}
           </>
         )}
       />
     ) : (
-      toolBody(tool, level, () => setLevel("full"), openAgent)
+      toolBody(tool, level, () => setLevel("full"), openAgent, sessionId)
     );
   // 单目标子代理工具：点击标题直接进入 Full View，不再追加行尾 Open 按钮。
   const targetAgentId = (() => {
@@ -1004,10 +1004,15 @@ function ToolRowCore({
   // wait_agent / sidekick 的进度行已由 toolBody 渲染，避免在 ToolExtras 中重复展示。
   const showExtraProgress =
     tool.name !== "wait_agent" && tool.name !== "sidekick" && Boolean(tool.progress?.length);
+  // image_gen（以及包含已完成 image_gen 子调用的 execute）已由 ImageGenCard 展示高清图，避免重复缩略图。
+  const suppressToolImages =
+    (!failed && tool.name === "image_gen") ||
+    (tool.name === "execute" &&
+      tool.children.some((child) => child.name === "image_gen" && !toolFailed(child)));
   const extras =
     level !== "hidden" &&
     (level === "full" || bodyPolicy(tool.name) !== "summary" || tool.name === "web_fetch") &&
-    (tool.images.length > 0 || showExtraProgress);
+    ((!suppressToolImages && tool.images.length > 0) || showExtraProgress);
   const canBackground = tool.job?.origin === "foreground" && tool.job.status === "running";
   const background = () => {
     if (!tool.job) return;
@@ -1118,7 +1123,12 @@ function ToolRowCore({
       <FoldPanel open={Boolean(body || extras)} className="space-y-1.5 pt-0.5 pb-2">
         {body}
         {extras && (
-          <ToolExtras tool={tool} sessionId={sessionId} showProgress={showExtraProgress} />
+          <ToolExtras
+            tool={tool}
+            sessionId={sessionId}
+            showProgress={showExtraProgress}
+            showImages={!suppressToolImages}
+          />
         )}
       </FoldPanel>
       {/* 执行中重新 attach 时，快照前完成的子调用只有历史计数，之后的子调用由实时事件追加；两者按先后共用一棵树。 */}
@@ -1176,10 +1186,12 @@ function ToolExtras({
   tool,
   sessionId,
   showProgress,
+  showImages = true,
 }: {
   tool: ToolBlock;
   sessionId: string;
   showProgress: boolean;
+  showImages?: boolean;
 }) {
   const t = useT();
   return (
@@ -1213,7 +1225,7 @@ function ToolExtras({
           ))}
         </div>
       )}
-      {tool.images.length > 0 && (
+      {showImages && tool.images.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {tool.images.map((image, index) => {
             const src = imageSrc(image);

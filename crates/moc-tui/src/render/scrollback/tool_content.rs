@@ -730,6 +730,25 @@ pub(super) fn fixed_tool_rows(
                         .map(|row| Line::from(Span::styled(row, Style::new().fg(color)))),
                 );
             }
+        } else if tool.name == "image_gen" && !warnings_only {
+            for line in result.lines() {
+                if let Some(entry) = line.strip_prefix("- ") {
+                    rows.extend(
+                        wrap_text(entry, width)
+                            .into_iter()
+                            .map(|row| Line::from(Span::styled(row, Style::new().fg(theme.gray_bright)))),
+                    );
+                } else if level == DetailLevel::Full
+                    && let Some(revised) = line.trim_start().strip_prefix("revised_prompt: ")
+                {
+                    let note = format!("revised: {revised}");
+                    rows.extend(
+                        wrap_text(&note, width)
+                            .into_iter()
+                            .map(|row| Line::from(Span::styled(row, Style::new().fg(theme.gray_dim)))),
+                    );
+                }
+            }
         }
         rows.extend(super::notices::rows(tool, app, width, level));
     }

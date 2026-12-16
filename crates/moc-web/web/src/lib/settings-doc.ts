@@ -210,6 +210,7 @@ const MODEL_REF_PATHS: readonly { label: string; path: string[] }[] = [
   { label: "models.roles.explore", path: ["models", "roles", "explore"] },
   { label: "models.roles.title", path: ["models", "roles", "title"] },
   { label: "models.roles.browser", path: ["models", "roles", "browser"] },
+  { label: "models.roles.image_gen", path: ["models", "roles", "image_gen"] },
   { label: "models.fusion.lead", path: ["models", "fusion", "lead"] },
   { label: "models.fusion.sidekick", path: ["models", "fusion", "sidekick"] },
   ...["explore", "execute", "review", "verify", "docs", "browser", "monitor", "narrator"].map(

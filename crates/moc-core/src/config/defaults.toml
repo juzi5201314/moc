@@ -20,6 +20,7 @@ recent = 5
 explore = "inherit"
 title = "inherit"
 browser = "inherit"
+image_gen = "none"
 
 # Fusion：Lead 主导并复核，Sidekick 按需执行。两侧分别使用 供应商/模型[:等级]；
 # 都配置后才能用 fusion 别名，也可直接指定 fusion:<lead>+<sidekick>。见 docs/fusion.md。

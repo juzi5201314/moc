@@ -150,6 +150,7 @@ pub(super) async fn authorize(
             authorize_read(ctx, tool_call_id, tool_name, arguments, &policy).await
         }
         "write" | "edit" => authorize_write(ctx, tool_call_id, tool_name, arguments, &policy).await,
+        "image_gen" => authorize_image_gen(ctx, tool_call_id, arguments, &policy).await,
         _ => Ok(Authorization::Allowed(AllowedExecution::current(ctx))),
     }
 }
@@ -312,6 +313,114 @@ pub(super) async fn authorize_write(
         diff,
     )
     .await
+}
+
+/// `image_gen` 的沙盒授权：检查本地参考图读权限与显式 `output_path` 写权限。
+async fn authorize_image_gen(
+    ctx: &ToolCtx,
+    tool_call_id: &str,
+    arguments: &Value,
+    policy: &crate::sandbox::SandboxPolicy,
+) -> Result<Authorization, CoreError> {
+    let (read_targets, write_targets) =
+        crate::tools::image_gen::sandbox_paths(&ctx.cwd, &ctx.paths, arguments);
+    let mut ask_reads = Vec::new();
+    for target in read_targets {
+        match policy.check(&target, crate::sandbox::Access::Read) {
+            crate::sandbox::Decision::Allow => {}
+            crate::sandbox::Decision::Deny => {
+                return Ok(Authorization::SandboxDenied(format!(
+                    "read access to {} is denied by sandbox.deny_read_paths",
+                    target.display()
+                )));
+            }
+            crate::sandbox::Decision::Ask => ask_reads.push(target),
+        }
+    }
+    let mut allowed = AllowedExecution::current(ctx);
+    if !ask_reads.is_empty() {
+        let path_list: Vec<String> = ask_reads
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        let details = moc_protocol::methods::PermissionDetails {
+            heading: Some(t!("core.err.sandbox_read_heading").into_owned()),
+            paths: path_list.clone(),
+            ..Default::default()
+        };
+        match request_paths(
+            ctx,
+            tool_call_id,
+            "image_gen",
+            ask_reads,
+            crate::sandbox::Access::Read,
+            t!("core.err.sandbox_read", target = path_list.join(", ")).into_owned(),
+            None,
+            Some(details),
+            None,
+        )
+        .await?
+        {
+            Authorization::Allowed(granted) => {
+                allowed.call_grants.merge(granted.call_grants);
+            }
+            other => return Ok(other),
+        }
+    }
+
+    let mut ask_writes = Vec::new();
+    for target in write_targets {
+        match policy.check(&target, crate::sandbox::Access::Write) {
+            crate::sandbox::Decision::Allow => {}
+            crate::sandbox::Decision::Deny => {
+                return Ok(Authorization::SandboxDenied(format!(
+                    "write access to {} is denied by sandbox.deny_write_paths",
+                    target.display()
+                )));
+            }
+            crate::sandbox::Decision::Ask => ask_writes.push(target),
+        }
+    }
+    if !ask_writes.is_empty() {
+        let path_list: Vec<String> = ask_writes
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        let paths = path_list.join("\n");
+        let title = t!("core.err.perm_write_title", paths = path_list.join(", ")).into_owned();
+        let body = t!(
+            "core.err.perm_write_body",
+            paths = paths,
+            perm = ctx.permission.as_str()
+        )
+        .into_owned();
+        let details = moc_protocol::methods::PermissionDetails {
+            heading: Some(t!("core.err.perm_write_heading").into_owned()),
+            summary: Some(t!("core.err.perm_write_summary").into_owned()),
+            paths: path_list,
+            note: Some(t!("core.err.perm_write_note", perm = ctx.permission.as_str()).into_owned()),
+            ..Default::default()
+        };
+        match request_paths(
+            ctx,
+            tool_call_id,
+            "image_gen",
+            ask_writes,
+            crate::sandbox::Access::Write,
+            title,
+            Some(body),
+            Some(details),
+            None,
+        )
+        .await?
+        {
+            Authorization::Allowed(granted) => {
+                allowed.call_grants.merge(granted.call_grants);
+            }
+            other => return Ok(other),
+        }
+    }
+    Ok(Authorization::Allowed(allowed))
 }
 
 #[allow(clippy::too_many_arguments)]

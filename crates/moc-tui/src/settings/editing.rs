@@ -154,12 +154,19 @@ impl SettingsPanel {
             }
         };
         let popup = !matches!(&editor, Editor::Text(text) if !text.multiline());
+        let note = if field.path.as_slice() == ["models", "roles", "image_gen"]
+            && matches!(&editor, Editor::Select(select) if select.picks.len() <= 1)
+        {
+            t!("tui.settings.no_image_models_hint").into_owned()
+        } else {
+            String::new()
+        };
         self.edit = Some(EditState {
             target: EditTarget::Field(field.path),
             editor,
             popup,
             title: field.label,
-            note: String::new(),
+            note,
         });
         self.load_choices(app, connection, false);
     }

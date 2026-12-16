@@ -15,6 +15,21 @@ pub const VECTOR_SKETCH_NAME: &str = "vector-sketch";
 pub const VECTOR_SKETCH_DESCRIPTION: &str = "Draw editable vector architecture diagrams, flowcharts, module/data flows, wireframes, and screenshot callout annotations inline in WebUI";
 pub const VECTOR_SKETCH_WHEN_TO_USE: &str = "when drawing architectures, flowcharts, module/data flows, concept diagrams, wireframes, or screenshot callout annotations (prefer over mermaid/svg for these; reserve mermaid for sequence/gantt/git graphs and svg for exact geometry)";
 
+pub const IMAGE_GEN_NAME: &str = "image-gen";
+
+const IMAGE_GEN_SKILL_MD: &str = include_str!("builtin/image-gen/SKILL.md");
+const IMAGE_GEN_BUNDLE: &[(&str, &str)] = &[
+    ("SKILL.md", IMAGE_GEN_SKILL_MD),
+    (
+        "references/prompting.md",
+        include_str!("builtin/image-gen/references/prompting.md"),
+    ),
+    (
+        "references/sample-prompts.md",
+        include_str!("builtin/image-gen/references/sample-prompts.md"),
+    ),
+];
+
 /// `generative-ui` 完整编写规范（模型可见，英文）。
 pub const GENERATIVE_UI_BODY: &str = concat!(
     "# generative-ui\n\n",
@@ -127,13 +142,23 @@ fn materialize(
 }
 
 fn materialize_markdown(home: &Path, name: &str, skill_md: &str) -> PathBuf {
+    materialize_bundle(home, name, &[("SKILL.md", skill_md)])
+}
+
+/// 幂等物化含多文件（如 `SKILL.md` 与 `references/*.md`）的内置 skill 目录；单文件内容未变时不重复写盘。
+fn materialize_bundle(home: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = home.join("builtin-skills").join(name);
-    let skill_path = dir.join("SKILL.md");
-    let needs_write = std::fs::read_to_string(&skill_path)
-        .map(|existing| existing != skill_md)
-        .unwrap_or(true);
-    if needs_write && std::fs::create_dir_all(&dir).is_ok() {
-        let _ = std::fs::write(&skill_path, skill_md);
+    for (relative, content) in files {
+        let path = dir.join(relative);
+        let needs_write = std::fs::read_to_string(&path)
+            .map(|existing| existing != *content)
+            .unwrap_or(true);
+        if needs_write
+            && let Some(parent) = path.parent()
+            && std::fs::create_dir_all(parent).is_ok()
+        {
+            let _ = std::fs::write(&path, content);
+        }
     }
     dir
 }
@@ -207,6 +232,24 @@ pub fn inject_vector_sketch(index: &mut SkillIndex, home: &Path) {
             VECTOR_SKETCH_WHEN_TO_USE,
             VECTOR_SKETCH_BODY,
         ),
+        source: "builtin".into(),
+    });
+}
+
+/// 注入 `image-gen` 内置 skill（仅在 `[models.roles].image_gen` 显式启用生图模型时调用），
+/// 同时物化 `references/prompting.md` 与 `references/sample-prompts.md` 供按需渐进式读取。
+pub fn inject_image_gen(index: &mut SkillIndex, home: &Path) {
+    let parsed = super::frontmatter::parse(IMAGE_GEN_SKILL_MD).expect("内置 image-gen 技能格式有效");
+    index.insert_builtin(SkillMeta {
+        name: IMAGE_GEN_NAME.into(),
+        description: parsed
+            .frontmatter
+            .description
+            .expect("内置 image-gen 技能有描述"),
+        when_to_use: parsed.frontmatter.when_to_use,
+        globs: Vec::new(),
+        model_invocable: parsed.frontmatter.disable_model_invocation != Some(true),
+        base_dir: materialize_bundle(home, IMAGE_GEN_NAME, IMAGE_GEN_BUNDLE),
         source: "builtin".into(),
     });
 }

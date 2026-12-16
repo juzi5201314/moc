@@ -172,6 +172,12 @@ fn translate(note: &str) -> String {
 /// 字段的基础控件：只看路径与字段类型，不依赖运行时状态。
 pub fn control(field: &ConfigField) -> Control {
     let path = field.path.as_slice();
+    if path == ["models", "roles", "image_gen"] {
+        return Control::Select(vec![Pick::set(
+            json!("none"),
+            t!("tui.settings.role_image_gen_none").into_owned(),
+        )]);
+    }
     if let Some(role) = model_role(path) {
         return Control::Model(role_specials(role));
     }
@@ -357,9 +363,50 @@ pub fn control(field: &ConfigField) -> Control {
     }
 }
 
+/// 从生效配置文档中收集所有已启用且标记 `image_gen = true` 的生图模型，供 `models.roles.image_gen` 挑选。
+pub fn image_gen_picks(effective: &Value) -> Vec<Pick> {
+    let mut picks = vec![Pick::set(
+        json!("none"),
+        t!("tui.settings.role_image_gen_none").into_owned(),
+    )];
+    let Some(providers) = effective.get("providers").and_then(Value::as_object) else {
+        return picks;
+    };
+    let mut selectors = Vec::new();
+    for (provider_id, provider) in providers {
+        if provider.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(models) = provider.get("models").and_then(Value::as_object) else {
+            continue;
+        };
+        for (model_id, model) in models {
+            if model.get("enabled").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            if model.get("image_gen").and_then(Value::as_bool) == Some(true) {
+                selectors.push(format!("{provider_id}/{model_id}"));
+            }
+        }
+    }
+    selectors.sort();
+    for selector in selectors {
+        picks.push(Pick::set(json!(selector), selector));
+    }
+    picks
+}
+
+/// 带生效配置视图的控件：为 `models.roles.image_gen` 实时填充已配置的生图模型候选。
+pub fn control_for(field: &ConfigField, effective: &Value) -> Control {
+    if field.path.as_slice() == ["models", "roles", "image_gen"] {
+        return Control::Select(image_gen_picks(effective));
+    }
+    control(field)
+}
+
 /// 打开编辑器时的控件：在基础控件上补运行时才知道的候选。
 pub fn resolve(field: &ConfigField, panel: &SettingsPanel, app: &App) -> Control {
-    let mut control = control(field);
+    let mut control = control_for(field, &panel.effective);
     let path = field.path.as_slice();
     match &mut control {
         Control::List(spec)

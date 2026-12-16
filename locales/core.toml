@@ -170,6 +170,10 @@ desc = { zh = "自动生成会话标题的模型。", en = "Model used for autom
 label = { zh = "Browser", en = "Browser" }
 desc = { zh = "Browser 子代理使用的模型。", en = "Model used by the Browser subagent." }
 
+[core.config.fields.models_roles_image_gen]
+label = { zh = "Image Generation", en = "Image Generation" }
+desc = { zh = "Agent 生图工具默认使用的图片生成模型（none 表示禁用）。", en = "Default image generation model used by the Agent image_gen tool (none disables)." }
+
 [core.config.fields.models_fusion_lead]
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
 desc = { zh = "负责规划、调查与评审的主导模型。", en = "Lead model for planning, investigation, and review." }
@@ -1519,6 +1523,7 @@ label_unparsable = { zh = "%{label} 无法解析：%{detail}", en = "%{label} ca
 explore_agent_unparsable = { zh = "Explore 子代理模型无法解析：%{detail}", en = "Explore subagent model cannot be resolved: %{detail}" }
 title_model_unparsable = { zh = "会话标题模型无法解析：%{detail}", en = "Session title model cannot be resolved: %{detail}" }
 browser_agent_unparsable = { zh = "Browser 子代理模型无法解析：%{detail}", en = "Browser subagent model cannot be resolved: %{detail}" }
+image_gen_model_unparsable = { zh = "图片生成模型无法解析：%{detail}", en = "Image generation model cannot be resolved: %{detail}" }
 selection_invalid = { zh = "模型选择记录无效：%{error}", en = "Model selection record is invalid: %{error}" }
 no_model_list = { zh = "上游服务未返回模型列表", en = "The upstream service returned no model list" }
 model_entry_no_id = { zh = "模型列表中存在缺少 ID 的条目", en = "An entry in the model list is missing its ID" }

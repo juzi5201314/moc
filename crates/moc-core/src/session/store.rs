@@ -111,6 +111,11 @@ impl SessionPaths {
         self.sidecar.join("sketches")
     }
 
+    /// 会话生成的图片产物目录：`<sidecar>/images/<name>.<ext>`，经 `artifact://images/<name>` 只读访问。
+    pub fn images(&self) -> PathBuf {
+        self.sidecar.join("images")
+    }
+
     /// 沿 `ses_` 目录链向上回溯至顶层根会话的 sidecar 目录（代理树与目录树同构）。
     pub fn root_sidecar(&self) -> &Path {
         let mut current = self.sidecar.as_path();

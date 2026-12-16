@@ -67,7 +67,11 @@ impl SettingsPanel {
             }
         }
         self.fields.extend(crate::config::fields());
-        self.controls = self.fields.iter().map(controls::control).collect();
+        self.controls = self
+            .fields
+            .iter()
+            .map(|field| controls::control_for(field, &self.effective))
+            .collect();
         self.effective["tui"] = self.tui.clone();
         self.rebuild_rows();
     }

@@ -68,6 +68,7 @@ const POLICY: Record<string, BodyPolicy> = {
   message_agent: "preview",
   wait_agent: "preview",
   sidekick: "preview",
+  image_gen: "preview",
 };
 
 export function bodyPolicy(name: string): BodyPolicy {
@@ -139,6 +140,7 @@ const BUILTIN_TOOL_NAMES: Record<string, string> = {
   browser_screenshot: "BrowserScreenshot",
   browser_pause_for_user: "BrowserPause",
   browser_close: "BrowserClose",
+  image_gen: "ImageGen",
 };
 
 /** 工具标题名：内置工具用 PascalCase，手动 bash 与 IRC/Sidekick 与 TUI 对齐，MCP/插件原样展示。 */
@@ -1105,6 +1107,14 @@ export function toolHeadline(tool: ToolBlock): Headline {
     if (tool.name === "message_agent") {
       return { target: target ? `▶ ${target}` : summary };
     }
+    if (tool.name === "image_gen") {
+      const prompt = str(parsedArgs, "prompt").replace(/\s+/g, " ").trim();
+      return {
+        verb: "Generating",
+        target: prompt || target || summary,
+        scope: str(parsedArgs, "output_path") || undefined,
+      };
+    }
     return { target: target || summary };
   }
   const args = parseArgs(tool.arguments);
@@ -1244,6 +1254,19 @@ export function toolHeadline(tool: ToolBlock): Headline {
       return {
         target: target ? (kind ? `${target} · ${kind}` : target) : summary,
         scope: target && summary ? summary : undefined,
+      };
+    }
+    case "image_gen": {
+      const prompt = str(args, "prompt").replace(/\s+/g, " ").trim();
+      const parsed = !failed ? parseImageGenResult(result) : null;
+      const running =
+        tool.status === "running" || tool.status === "generating" || tool.status === "queued";
+      const verb = running ? "Generating" : parsed?.mode === "edit" ? "Edited" : "Generated";
+      return {
+        verb,
+        target: prompt,
+        scope: str(args, "output_path") || undefined,
+        stat: parsed ? count(parsed.images.length, "image", "images") : undefined,
       };
     }
     case "stop_agent":
@@ -2250,6 +2273,61 @@ export function toolGroupSummary(name: string, tools: readonly ToolBlock[]): Gro
     }
   }
 }
+export type ImageGenParsedItem = {
+  target: string;
+  dimensions?: string;
+  mimeType?: string;
+  size?: string;
+  revisedPrompt?: string;
+};
+
+export type ImageGenParsedResult = {
+  model: string;
+  mode: "generate" | "edit";
+  images: ImageGenParsedItem[];
+};
+
+const IMAGE_GEN_HEADER_RE = /^Generated \d+ images? \((.+), (generate|edit)\):$/;
+const IMAGE_GEN_ITEM_RE = /^- (\S+) \(([^)]+)\)$/;
+
+/** 解析内置 `image_gen` 工具的文本结果，提取模型、模式、每张图的目标路径/URI、尺寸与修订提示词。 */
+export function parseImageGenResult(result?: string): ImageGenParsedResult | null {
+  if (!result) return null;
+  const lines = result.split(/\r?\n/);
+  const header = IMAGE_GEN_HEADER_RE.exec(lines[0]?.trim() ?? "");
+  if (!header) return null;
+  const model = header[1];
+  const mode = header[2] as "generate" | "edit";
+  const images: ImageGenParsedItem[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const raw = lines[i];
+    const itemMatch = IMAGE_GEN_ITEM_RE.exec(raw);
+    if (itemMatch) {
+      const target = itemMatch[1];
+      const parts = itemMatch[2].split(",").map((p) => p.trim());
+      let dimensions: string | undefined;
+      let mimeType: string | undefined;
+      let size: string | undefined;
+      if (parts.length >= 3 && /^\d+x\d+$/i.test(parts[0])) {
+        dimensions = parts[0].replace(/x/i, "×");
+        mimeType = parts[1];
+        size = parts[2];
+      } else if (parts.length >= 2) {
+        mimeType = parts[0];
+        size = parts[1];
+      }
+      images.push({ target, dimensions, mimeType, size });
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("revised_prompt: ") && images.length > 0) {
+      const last = images[images.length - 1];
+      last.revisedPrompt = trimmed.slice("revised_prompt: ".length).trim();
+    }
+  }
+  return images.length > 0 ? { model, mode, images } : null;
+}
+
 export type ActivityItem =
   | { kind: "block"; block: Block }
   | { kind: "group"; id: string; name: string; tools: ToolBlock[] };

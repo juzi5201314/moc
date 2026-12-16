@@ -65,6 +65,8 @@ impl Default for ModelCatalog {
 
 /// 模型角色选择器：继承当前/父会话模型。
 pub const ROLE_INHERIT: &str = "inherit";
+/// 模型角色选择器：禁用该角色能力。
+pub const ROLE_NONE: &str = "none";
 /// 会话标题角色选择器：不调用模型，使用本地规则生成。
 pub const ROLE_LOCAL: &str = "local";
 
@@ -119,6 +121,7 @@ pub struct ModelRoles {
     pub explore: String,
     pub title: String,
     pub browser: String,
+    pub image_gen: String,
 }
 
 impl Default for ModelRoles {
@@ -127,6 +130,7 @@ impl Default for ModelRoles {
             explore: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
             browser: ROLE_INHERIT.into(),
+            image_gen: ROLE_NONE.into(),
         }
     }
 }
@@ -1102,10 +1106,17 @@ pub(super) fn validate_models(
             )
         })?;
     }
-    if !matches!(catalog.roles.browser.as_str(), ROLE_INHERIT | "none") {
+    if !matches!(catalog.roles.browser.as_str(), ROLE_INHERIT | ROLE_NONE) {
         resolve_selector(providers, &catalog.fusion, &catalog.roles.browser).map_err(|error| {
             CoreError::Config(
                 t!("core.err.browser_agent_unparsable", detail = error.detail()).into_owned(),
+            )
+        })?;
+    }
+    if catalog.roles.image_gen != ROLE_NONE {
+        resolve_image_one(providers, &catalog.roles.image_gen).map_err(|error| {
+            CoreError::Config(
+                t!("core.err.image_gen_model_unparsable", detail = error.detail()).into_owned(),
             )
         })?;
     }

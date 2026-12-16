@@ -122,7 +122,7 @@ fn artifact_namespaces_list_files_and_expose_scan_entries() {
     };
     assert_eq!(
         listing,
-        "artifact://artifacts  1 files\nartifact://widgets  0 files\nartifact://sketches  0 files\nartifact://outputs  0 files\nartifact://jobs  1 files\nartifact://browser  0 files"
+        "artifact://artifacts  1 files\nartifact://widgets  0 files\nartifact://sketches  0 files\nartifact://images  0 files\nartifact://outputs  0 files\nartifact://jobs  1 files\nartifact://browser  0 files"
     );
     assert_eq!(
         entries,
@@ -130,6 +130,7 @@ fn artifact_namespaces_list_files_and_expose_scan_entries() {
             ("artifact://artifacts/".to_owned(), paths.artifacts()),
             ("artifact://widgets/".to_owned(), paths.widgets()),
             ("artifact://sketches/".to_owned(), paths.sketches()),
+            ("artifact://images/".to_owned(), paths.images()),
             ("artifact://outputs/".to_owned(), paths.outputs()),
             ("artifact://jobs/".to_owned(), paths.jobs()),
             ("artifact://browser/".to_owned(), paths.browser()),
@@ -433,6 +434,7 @@ fn list_exposes_namespaces_as_structured_entries() {
             ("artifact://artifacts", true),
             ("artifact://widgets", true),
             ("artifact://sketches", true),
+            ("artifact://images", true),
             ("artifact://outputs", true),
             ("artifact://jobs", true),
             ("artifact://browser", true),

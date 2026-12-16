@@ -693,3 +693,50 @@ fn advanced_group_collapses_by_default_and_expands_on_filter() {
         RowKind::Field(index) if panel.fields[*index].label == "最大并发"
     )));
 }
+
+#[test]
+fn image_gen_role_control_lists_none_and_enabled_image_models_only() {
+    let effective = json!({
+        "providers": {
+            "oa": {
+                "enabled": true,
+                "models": {
+                    "gpt-5": { "enabled": true, "image_gen": false },
+                    "gpt-image-1": { "enabled": true, "image_gen": true },
+                    "disabled-img": { "enabled": false, "image_gen": true }
+                }
+            },
+            "off": {
+                "enabled": false,
+                "models": {
+                    "hidden-img": { "enabled": true, "image_gen": true }
+                }
+            },
+            "gem": {
+                "enabled": true,
+                "models": {
+                    "nano-banana": { "enabled": true, "image_gen": true }
+                }
+            }
+        }
+    });
+    let field = ConfigField {
+        path: vec!["models".into(), "roles".into(), "image_gen".into()],
+        tab: "Models".into(),
+        label: "Image Generation".into(),
+        description: String::new(),
+        kind: FieldKind::Text,
+        advanced: false,
+    };
+    let controls::Control::Select(picks) = controls::control_for(&field, &effective) else {
+        panic!("models.roles.image_gen 应使用 Select 控件");
+    };
+    let values: Vec<&str> = picks
+        .iter()
+        .filter_map(|p| match &p.action {
+            controls::PickAction::Set(Value::String(s)) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(values, vec!["none", "gem/nano-banana", "oa/gpt-image-1"]);
+}

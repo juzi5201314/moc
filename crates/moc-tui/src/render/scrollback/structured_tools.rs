@@ -56,6 +56,17 @@ pub(super) fn tool_count_spans(
             t!("tui.tool.file_one").as_ref(),
             t!("tui.tool.file_many").as_ref(),
         )]),
+        "image_gen" => {
+            let count = result
+                .lines()
+                .filter(|line| line.starts_with("- "))
+                .count();
+            Some(vec![count_span(
+                count,
+                t!("tui.tool.image_one").as_ref(),
+                t!("tui.tool.image_many").as_ref(),
+            )])
+        }
         _ => None,
     }
 }

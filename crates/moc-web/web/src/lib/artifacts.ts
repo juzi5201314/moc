@@ -67,13 +67,13 @@ const GENERIC_LINK_LABELS = new Set([
 ]);
 
 const ARTIFACT_LINK_RE =
-  /!?\[([^\]]+)\]\(\s*(artifact:\/\/(?:artifacts|widgets|sketches)\/[^)\s]+)\s*\)/g;
+  /!?\[([^\]]+)\]\(\s*(artifact:\/\/(?:artifacts|widgets|sketches|images)\/[^)\s]+)\s*\)/g;
 
 export function artifactKindOf(uri: string): UserArtifactKind | null {
   if (/^local:\/\/[^/]+\.md$/i.test(uri)) return "plan";
   if (/^artifact:\/\/widgets\/[^/]+\.html$/i.test(uri)) return "widget";
   if (/^artifact:\/\/sketches\/[^/]+\.json$/i.test(uri)) return "sketch";
-  if (/^artifact:\/\/artifacts\/[^/]+$/i.test(uri)) return "artifact";
+  if (/^artifact:\/\/(?:artifacts|images)\/[^/]+$/i.test(uri)) return "artifact";
   return null;
 }
 

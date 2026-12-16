@@ -377,9 +377,22 @@ impl ResolvedConfig {
         all_image_models(&self.providers)
     }
 
-    /// 解析 Image Playground 的图片生成模型（格式 `provider/model`）。
+    /// 解析 Image Playground 或 `image_gen` 工具的图片生成模型（格式 `provider/model`）。
     pub fn resolve_image_model(&self, selector: &str) -> Result<ResolvedModel, CoreError> {
         resolve_image_one(&self.providers, selector)
+    }
+
+    /// 解析 Agent `image_gen` 角色配置的默认图片生成模型；未启用（`none`）时返回 `None`。
+    pub fn image_gen_model(&self) -> Option<ResolvedModel> {
+        if self.roles.image_gen == model::ROLE_NONE {
+            return None;
+        }
+        self.resolve_image_model(&self.roles.image_gen).ok()
+    }
+
+    /// Agent 侧图片生成工具与内置 `image-gen` Skill 是否可用（需在 `[models.roles].image_gen` 显式选定生图模型）。
+    pub fn image_gen_enabled(&self) -> bool {
+        self.image_gen_model().is_some()
     }
 
     /// 返回指定模型的协议配置；输出上限由模型自身配置决定。
