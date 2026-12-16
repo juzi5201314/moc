@@ -436,6 +436,7 @@ function FileView({
             wrap={wrap}
             markdownPreview={isMarkdown && markdownPreview}
             isResource={isResource}
+            readOnly={readOnly}
           />
         )}
       </div>
@@ -449,12 +450,14 @@ function ContentView({
   wrap,
   markdownPreview,
   isResource,
+  readOnly,
 }: {
   sessionId: string;
   tab: OpenFile;
   wrap: boolean;
   markdownPreview: boolean;
   isResource: boolean;
+  readOnly: boolean;
 }) {
   const t = useT();
   const key = targetKey(tab.target);
@@ -471,9 +474,14 @@ function ContentView({
     if (isImageFile(target)) {
       return (
         <div className="flex h-full flex-col items-center justify-center gap-2 p-4">
-          {/* 棋盘格垫背：透明图也能看清边缘。点击图片复用正文灯箱。 */}
+          {!readOnly && <span className="text-xs text-muted-foreground">{t("ic.hint")}</span>}
           <div className="moc-checkerboard flex max-w-full items-center justify-center rounded-xl p-2">
-            <FileImage sessionId={sessionId} target={target} alt={tabTitle(tab)} />
+            <FileImage
+              sessionId={sessionId}
+              target={target}
+              alt={tabTitle(tab)}
+              selectable={!readOnly}
+            />
           </div>
           <span className="text-xs text-text-tertiary">{formatBytes(tab.size)}</span>
         </div>

@@ -3,6 +3,7 @@
 import { nanoid } from "nanoid";
 import { create } from "zustand";
 import type { SketchDocument } from "@/components/sketch/types";
+import type { ImageComment } from "@/lib/image-attachments";
 import { createPaste, pasteToken, type TextPaste } from "@/lib/pastes";
 import { remapFileRefs, remapImageRefs, uniqueRefName } from "@/lib/refs";
 import type { ImageSource, InputPart, PromptMode } from "@/protocol/types";
@@ -11,6 +12,8 @@ export type Attachment = {
   id: string;
   name: string;
   source: ImageSource;
+  /** 选区裁图和批注一起排队、编辑或删除，发送时再按最终图片顺序编号。 */
+  comment?: ImageComment;
   /** 草图矢量源数据：仅在前端内存保留，用于发送前无损二次编辑，不发给后端。 */
   sketch?: SketchDocument;
   /** 若该草图已保存为不可变会话画板，记录其 URI（如 `artifact://sketches/sketch-v1.json`）便于后续版本递增。 */
@@ -308,9 +311,31 @@ export function toAttachments(images: Attachment[], files: ComposerFile[]): Inpu
   return parts;
 }
 
+function originalImageIndex(images: Attachment[], origin: string): number {
+  if (!origin.startsWith("draft:")) return -1;
+  const id = origin.slice("draft:".length);
+  return images.findIndex((image) => image.id === id);
+}
+
+/** 批注作为普通正文发送；来源不使用 @ 引用，否则 core 会把整张原图也展开。 */
+export function withImageComments(text: string, images: Attachment[]): string {
+  for (const [index, image] of images.entries()) {
+    if (!image.comment) continue;
+    const { origin, name, region, text: body } = image.comment;
+    const { x, y, width, height, imageWidth, imageHeight } = region;
+    const parent = originalImageIndex(images, origin);
+    const source = parent >= 0 ? `#${parent + 1}` : JSON.stringify(name);
+    const note = `#${index + 1} (crop of ${source}, ${imageWidth}×${imageHeight} px, top-left x=${x} y=${y}, width=${width} height=${height}): ${body}`;
+    // 文件名和批注里的 @ 也是字面内容，按 core 的引用规则转义。
+    text += (text ? "\n" : "") + note.replace(/(\s)@/g, "$1@@");
+  }
+  return text;
+}
+
 /** 发送输入：正文、全部图片（core 按顺序编号对上 `#N`）、已有路径的引用文件。 */
 export function toInput(text: string, images: Attachment[], files: ComposerFile[]): InputPart[] {
   const parts: InputPart[] = [];
+  text = withImageComments(text, images);
   if (text) parts.push({ type: "text", text });
   parts.push(...toAttachments(images, files));
   return parts;
@@ -326,16 +351,28 @@ function sameImage(left: ImageSource, right: ImageSource): boolean {
 
 /**
  * 把另一份内容（队列项、剪贴板）的图片与文件并入草稿，并改写其文本里的引用：
- * 图片接在已有图片之后（同内容复用原序号），文件同路径复用、重名改名。
+ * 普通图片同内容复用原序号，裁图保留各自的批注，文件同路径复用、重名改名。
  */
 export function absorbRefs(base: Draft, extra: Draft): Draft {
   const images = [...base.images];
   const imageMap = new Map<number, number>();
   extra.images.forEach((image, index) => {
-    const same = images.findIndex((existing) => sameImage(existing.source, image.source));
+    const same = image.comment
+      ? -1
+      : images.findIndex(
+          (existing) => !existing.comment && sameImage(existing.source, image.source),
+        );
     if (same < 0) images.push({ ...image, id: nanoid() });
     imageMap.set(index + 1, same < 0 ? images.length : same + 1);
   });
+  // 若原图一并取回，选区跟随它的新附件 ID。
+  for (let i = base.images.length; i < images.length; i++) {
+    const { comment } = images[i];
+    if (!comment) continue;
+    const parent = originalImageIndex(extra.images, comment.origin);
+    const mapped = imageMap.get(parent + 1);
+    if (mapped) images[i].comment = { ...comment, origin: `draft:${images[mapped - 1].id}` };
+  }
   const files = [...base.files];
   const fileMap = new Map<string, string>();
   for (const file of extra.files) {

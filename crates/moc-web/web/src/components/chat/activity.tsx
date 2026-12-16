@@ -1187,7 +1187,7 @@ function ToolExtras({
   showProgress: boolean;
 }) {
   const t = useT();
-  const [preview, setPreview] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ src: string; index: number } | null>(null);
   return (
     <>
       {showProgress && tool.progress && tool.progress.length > 0 && (
@@ -1228,7 +1228,7 @@ function ToolExtras({
                 // biome-ignore lint/suspicious/noArrayIndexKey: 工具结果的图片列表只读不重排，且没有稳定 id
                 key={index}
                 type="button"
-                onClick={() => setPreview(src)}
+                onClick={() => setPreview({ src, index })}
                 className="cursor-zoom-in overflow-hidden rounded-lg bg-code transition-opacity hover:opacity-90"
               >
                 <img
@@ -1243,14 +1243,25 @@ function ToolExtras({
       )}
       <ImagePreviewDialog
         open={preview !== null}
-        src={preview}
+        src={preview?.src ?? null}
         alt={t("act.tool_image")}
         title={t("act.tool_image")}
+        commentTarget={
+          preview
+            ? {
+                draftKey: sessionId,
+                origin: `tool:${tool.toolCallId}:${preview.index}`,
+                name:
+                  (tool.name === "read" && toolHeadline(tool).target) ||
+                  `${tool.name} output image ${preview.index + 1}`,
+              }
+            : undefined
+        }
         onOpenChange={(open) => !open && setPreview(null)}
         onAnnotate={
           preview
             ? () => {
-                const src = preview;
+                const { src } = preview;
                 setPreview(null);
                 openSessionSketch(sessionId, { backgroundImage: { src } });
               }

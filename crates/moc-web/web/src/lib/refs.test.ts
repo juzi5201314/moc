@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { absorbRefs } from "@/store/composer";
+import { absorbRefs, splitDraftImages, withImageComments } from "@/store/composer";
 import { remapImageRefs, scanRefs, uniqueRefName } from "./refs";
 
 const image = (data: string) => ({
@@ -57,5 +57,26 @@ describe("引用扫描", () => {
     expect(merged.text).toBe("#2 #1 #a.txt #b.txt");
     expect(merged.images.map((entry) => entry.name)).toEqual(["x", "y"]);
     expect(merged.files.map((entry) => entry.path)).toEqual(["/p/a.txt", "/q/b.txt"]);
+  });
+
+  it("取回排队批注时按当前顺序编号，内容相同的裁图不合并，纯文本模式保留整条批注", () => {
+    const region = { x: 0, y: 2, width: 5, height: 4, imageWidth: 10, imageHeight: 20 };
+    const crop = (text: string) => ({
+      ...image("same"),
+      id: text,
+      comment: { origin: "draft:original", name: "map.png", text, region },
+    });
+    const merged = absorbRefs(
+      { text: "", images: [image("other")], files: [] },
+      { text: "#1", images: [image("original"), crop("左"), crop("右")], files: [] },
+    );
+    const { send, keep } = splitDraftImages(merged, false);
+    expect(send.images).toEqual([]);
+    expect(send.text).toBe("");
+    expect(withImageComments(merged.text, keep.images).split("\n")).toEqual([
+      "#2",
+      expect.stringMatching(/^#3 \(crop of #2, .*: 左$/),
+      expect.stringMatching(/^#4 \(crop of #2, .*: 右$/),
+    ]);
   });
 });

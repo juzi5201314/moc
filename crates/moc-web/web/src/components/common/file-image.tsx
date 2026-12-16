@@ -16,11 +16,13 @@ export function FileImage({
   target,
   alt,
   title,
+  selectable,
 }: {
   sessionId: string | null;
   target: FileTarget;
   alt?: string;
   title?: string;
+  selectable?: boolean;
 }) {
   const uri = target.kind === "resource" ? target.uri : null;
   const tokens = useMemo(() => (uri ? [uri] : []), [uri]);
@@ -44,5 +46,16 @@ export function FileImage({
       src = rawFileUrl(state.info.detail);
     }
   }
-  return <ProseImage key={src ?? uri} src={src} alt={alt} title={title} pending={pending} />;
+  return (
+    <ProseImage
+      key={src ?? uri}
+      src={src}
+      alt={alt}
+      title={title}
+      pending={pending}
+      sessionId={sessionId}
+      file={target.kind === "fs" ? target.path : target.uri}
+      selectable={selectable}
+    />
+  );
 }

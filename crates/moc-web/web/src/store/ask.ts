@@ -5,7 +5,7 @@
 import { create } from "zustand";
 import { expandPastes } from "@/lib/pastes";
 import type { AskParams, AskQuestion, AskResult } from "@/protocol/types";
-import { askDraftKey, type Draft, toAttachments, useComposer } from "./composer";
+import { askDraftKey, type Draft, toAttachments, useComposer, withImageComments } from "./composer";
 
 export type AskSessionState = {
   /** 当前展示的题目下标。 */
@@ -161,7 +161,8 @@ export function buildAskResult(
     answers: request.questions.map((question) => {
       const picked = selected[question.id] ?? [];
       const draft = drafts[askDraftKey(request.request_id, question.id)];
-      const custom = expandPastes(draft?.text.trim() ?? "", draft?.pastes);
+      const text = expandPastes(draft?.text.trim() ?? "", draft?.pastes);
+      const custom = draft ? withImageComments(text, draft.images) : text;
       const attachments = draft ? toAttachments(draft.images, draft.files) : [];
       return {
         id: question.id,

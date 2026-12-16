@@ -1,6 +1,10 @@
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { FileImage } from "@/components/common/file-image";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { t } from "@/lib/i18n";
+import { toInput, useComposer } from "@/store/composer";
 import { ImagePreviewDialog } from "./image-preview-dialog";
 
 function PreviewHarness({ src }: { src: string }) {
@@ -100,4 +104,96 @@ it("clamps pan within stage bounds and resets offset on double-click or zoom-out
     fireEvent.wheel(stage, { deltaY: 100 });
   }
   expect(image.getAttribute("style")).toContain("translate3d(0px, 0px, 0) scale(1)");
+});
+
+function selectRegion(image: HTMLElement) {
+  defineSizes(image, { naturalWidth: 1000, naturalHeight: 600 });
+  vi.spyOn(image, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 20, 500, 300));
+  fireEvent.pointerDown(image, { pointerId: 1, button: 0, clientX: 440, clientY: 230 });
+  fireEvent.pointerMove(image, { pointerId: 1, clientX: 140, clientY: 80 });
+  fireEvent.pointerUp(image, { pointerId: 1, clientX: -10, clientY: 80 });
+  fireEvent.click(image, { detail: 1 });
+}
+
+it("文件反向拖选按原图裁切，批注可编辑、删除，不附加整图或预览地址", async () => {
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage,
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => {
+    done(new Blob(["crop"], { type: "image/png" }));
+  });
+  const sessionId = "file-comment";
+  const target = { kind: "fs", path: "/repo/shot.png" } as const;
+  useComposer.getState().setText(sessionId, "对齐地图");
+  const view = render(<FileImage target={target} sessionId={sessionId} alt="地图" selectable />, {
+    wrapper: TooltipProvider,
+  });
+  try {
+    const image = view.getByAltText("地图");
+    selectRegion(image);
+    expect(drawImage).toHaveBeenCalledWith(image, 0, 120, 800, 300, 0, 0, 800, 300);
+    expect(view.queryByRole("dialog", { name: "地图" })).toBeNull();
+    const editor = view.getByRole("textbox");
+    const add = view.getByRole("button", { name: t("ic.add") });
+    expect(add.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(editor, { target: { value: "挪到左边" } });
+    await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(add);
+    const marker = view.getByRole("button", { name: t("ic.edit", { text: "挪到左边" }) });
+    expect(marker.style.top).toBe("20%");
+    expect(marker.style.width).toBe("80%");
+    fireEvent.click(marker);
+    const edit = view.getByRole("textbox");
+    fireEvent.change(edit, { target: { value: "  改成草地  " } });
+    fireEvent.keyDown(edit, { key: "Enter" });
+    const { text, images, files } = useComposer.getState().drafts[sessionId];
+    expect(text).toBe("对齐地图");
+    expect(toInput(text, images, files)).toEqual([
+      {
+        type: "text",
+        text: '对齐地图\n#1 (crop of "/repo/shot.png", 1000×600 px, top-left x=0 y=120, width=800 height=300): 改成草地',
+      },
+      { type: "image", source: { Base64: { media_type: "image/png", data: btoa("crop") } } },
+    ]);
+    fireEvent.click(view.getByRole("button", { name: t("ic.edit", { text: "改成草地" }) }));
+    fireEvent.click(view.getByRole("button", { name: t("common.delete") }));
+    expect(useComposer.getState().drafts[sessionId].images).toEqual([]);
+  } finally {
+    view.unmount();
+    useComposer.getState().dropSession(sessionId);
+    vi.restoreAllMocks();
+  }
+});
+
+it("灯箱切换批注时保留缩放；裁图失败不入草稿，Esc 只取消选区", async () => {
+  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const onOpenChange = vi.fn();
+  const view = render(
+    <ImagePreviewDialog
+      open
+      src="shot.png"
+      alt="地图"
+      title="地图"
+      onOpenChange={onOpenChange}
+      commentTarget={{ draftKey: "zoom-comment", origin: "tool:1", name: "地图" }}
+    />,
+    { wrapper: TooltipProvider },
+  );
+  try {
+    fireEvent.doubleClick(view.getByAltText("地图"));
+    const toggle = view.getByRole("button", { name: t("ic.comment") });
+    fireEvent.click(toggle);
+    selectRegion(view.getByAltText("地图"));
+    expect((await view.findByRole("alert")).textContent).toBe(t("ic.crop_failed"));
+    fireEvent.keyDown(view.getByRole("textbox"), { key: "Escape" });
+    expect(view.queryByRole("textbox")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(useComposer.getState().drafts["zoom-comment"]).toBeUndefined();
+    fireEvent.click(toggle);
+    expect(scaleOf(view.getByAltText("地图"))).toBe(2);
+  } finally {
+    view.unmount();
+    context.mockRestore();
+  }
 });

@@ -126,19 +126,17 @@ export function MarkdownImage({
   title?: string;
   node?: unknown;
 }) {
-  const { inspectSessionId, cwd } = useMarkdownSession();
+  const { sessionId, cwd } = useMarkdownSession();
   const source =
     src?.startsWith(`/${FS_SENTINEL}`) || src?.startsWith(`/${RESOURCE_SENTINEL}`)
       ? src.slice(1)
       : src;
   const parsed = resolveAnchorTarget(source, cwd);
   if (parsed) {
-    return (
-      <FileImage sessionId={inspectSessionId} target={parsed.target} alt={alt} title={title} />
-    );
+    return <FileImage sessionId={sessionId} target={parsed.target} alt={alt} title={title} />;
   }
   const imageSrc = src && /^(?:https?:\/\/|data:image\/|blob:)/i.test(src) ? src : undefined;
-  return <ProseImage key={imageSrc} src={imageSrc} alt={alt} title={title} />;
+  return <ProseImage key={imageSrc} src={imageSrc} alt={alt} title={title} sessionId={sessionId} />;
 }
 
 function openParsedTarget(sessionId: string | null, parsed: ParsedLink) {

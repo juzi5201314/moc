@@ -8,6 +8,7 @@ import { LineBlocks, splitInlineNodesByLine } from "@/components/common/plain-li
 import { RefChip, type RefChipData } from "@/components/common/ref-chip";
 import { isResourceUri } from "@/lib/file-target";
 import { useT } from "@/lib/i18n";
+import { messageImageTarget } from "@/lib/image-attachments";
 import { useRefInfo } from "@/lib/ref-inspect";
 import { scanRefs } from "@/lib/refs";
 import { openSessionSketch } from "@/lib/sketch-actions";
@@ -17,19 +18,21 @@ import { openFile, revealDir } from "@/store/files";
 
 export const RefText = memo(function RefText({
   sessionId,
+  messageId,
   text,
   images,
   attachments,
   className,
 }: {
   sessionId: string;
+  messageId?: string;
   text: string;
   images: ImageSource[];
   attachments: UserAttachment[];
   className?: string;
 }) {
   const t = useT();
-  const [preview, setPreview] = useState<{ src: string; title: string } | null>(null);
+  const [preview, setPreview] = useState<{ src: string; index: number } | null>(null);
   const canNavigate = sessionId !== "draft-session";
   const files = attachments.flatMap((attachment) =>
     attachment.ref ? [{ name: attachment.ref.slice(1), path: attachment.path }] : [],
@@ -51,7 +54,7 @@ export const RefText = memo(function RefText({
       const n = Number(span.token.slice(1));
       const src = imageSrc(images[n - 1]);
       chip = { kind: "image", label: span.token, thumb: src, interactive: true };
-      onClick = () => setPreview({ src, title: span.token });
+      onClick = () => setPreview({ src, index: n - 1 });
     } else if (span.kind === "file-ref") {
       const file = files.find((entry) => entry.name === span.token.slice(1));
       if (file) {
@@ -108,7 +111,10 @@ export const RefText = memo(function RefText({
         open={preview !== null}
         src={preview?.src ?? null}
         alt={t("th.image_preview")}
-        title={preview?.title ?? t("th.image_preview")}
+        title={preview ? `#${preview.index + 1}` : t("th.image_preview")}
+        commentTarget={
+          preview && messageId ? messageImageTarget(sessionId, messageId, preview.index) : undefined
+        }
         onOpenChange={(open) => !open && setPreview(null)}
         onAnnotate={
           preview

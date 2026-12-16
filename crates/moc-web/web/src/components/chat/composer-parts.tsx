@@ -499,7 +499,9 @@ export function PendingList({
                   </TooltipContent>
                 </Tooltip>
                 <span className="min-w-0 flex-1 truncate">
-                  {item.text || t("q.image")}
+                  {item.text ||
+                    item.images.find((image) => image.comment)?.comment?.text ||
+                    t("q.image")}
                   {item.images.length > 0 && (
                     <span className="text-text-tertiary">
                       {t("q.images_n", { n: item.images.length })}

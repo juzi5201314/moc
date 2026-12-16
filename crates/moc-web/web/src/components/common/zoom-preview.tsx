@@ -12,7 +12,12 @@ import {
   useState,
 } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  useHasTooltipProvider,
+} from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -114,7 +119,7 @@ function ZoomStage({
   maxZoom: number;
   doubleClickZoom: number;
   onClose: () => void;
-  children: (content: ZoomContentProps) => ReactNode;
+  children: (content: ZoomContentProps, zoom: number) => ReactNode;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLElement | null>(null);
@@ -236,7 +241,7 @@ function ZoomStage({
         }
       }}
     >
-      {children(content)}
+      {children(content, transform.zoom)}
     </div>
   );
 }
@@ -246,26 +251,33 @@ export function PreviewAction({
   label,
   onClick,
   disabled,
+  pressed,
   children,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  pressed?: boolean;
   children: ReactNode;
 }) {
+  const hasProvider = useHasTooltipProvider();
+  const button = (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pressed}
+      title={hasProvider ? undefined : label}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(ACTION_CLASS, pressed && "text-brand")}
+    >
+      {children}
+    </button>
+  );
+  if (!hasProvider) return button;
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={label}
-          disabled={disabled}
-          onClick={onClick}
-          className={ACTION_CLASS}
-        >
-          {children}
-        </button>
-      </TooltipTrigger>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>
     </Tooltip>
   );
@@ -290,7 +302,7 @@ export function ZoomPreviewDialog({
   doubleClickZoom?: number;
   /** 排在关闭钮左侧的额外操作，通常是若干 `PreviewAction`。 */
   actions?: ReactNode;
-  children: (content: ZoomContentProps) => ReactNode;
+  children: (content: ZoomContentProps, zoom: number) => ReactNode;
 }) {
   const t = useT();
 

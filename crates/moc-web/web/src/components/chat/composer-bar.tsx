@@ -30,6 +30,7 @@ import {
   AttachmentRemove,
   Attachments,
 } from "@/components/ai-elements/attachments";
+import { ImageCommentChip } from "@/components/chat/image-comments";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { FoldPanel, useFrozenValue } from "@/components/common/motion";
 import type { SketchResult } from "@/components/sketch/types";
@@ -56,7 +57,8 @@ import {
   stepEnabledIndex,
 } from "@/lib/command-params";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
-import { t, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
+import { readImage } from "@/lib/image-attachments";
 import { leadSelector, parseSelector } from "@/lib/models";
 import {
   createPaste,
@@ -176,27 +178,6 @@ function imageUrl(source: ImageSource): string {
   return `data:${source.Base64.media_type};base64,${source.Base64.data}`;
 }
 
-function readImage(file: File): Promise<ComposerAttachment> {
-  const { promise, resolve, reject } = Promise.withResolvers<ComposerAttachment>();
-  const reader = new FileReader();
-  reader.onload = () => {
-    const match =
-      typeof reader.result === "string" ? /^data:([^;]+);base64,(.*)$/s.exec(reader.result) : null;
-    if (!match) {
-      reject(new Error(file.name));
-      return;
-    }
-    resolve({
-      id: nanoid(),
-      name: file.name || t("cb.pasted_image"),
-      source: { Base64: { media_type: match[1], data: match[2] } },
-    });
-  };
-  reader.onerror = () => reject(new Error(file.name));
-  reader.readAsDataURL(file);
-  return promise;
-}
-
 /** 光标所在的空白分隔 token；以 `//`、`scheme:/` 或含 `://` 时视为资源 URI 前缀；
  * `@` 开头（非 `@@`）视为工作区文件引用，`$` 开头（非 `$$`）搜索技能；bash 模式禁用这两种补全。 */
 function resourceToken(
@@ -279,7 +260,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   };
   /** 逐字键入中的光标位置：覆盖它的引用还在输入，不成形为控件；移动光标或非键入改动即清除。 */
   const [typingAt, setTypingAt] = useState<number | null>(null);
-  const [previewImage, setPreviewImage] = useState<ComposerAttachment | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -346,6 +327,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const text = draft?.text ?? "";
   const images = draft?.images ?? EMPTY_IMAGES;
+  const previewImage = previewId ? images.find((image) => image.id === previewId) : undefined;
   const files = draft?.files ?? EMPTY_FILES;
   const pastes = draft?.pastes ?? EMPTY_PASTES;
   const textPastes = useMemo(() => pasteSpans(text, pastes), [text, pastes]);
@@ -1026,7 +1008,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const editDraftImage = (image: ComposerAttachment) => {
     const targetKey = draftKey;
     const realSession = !isDraft && targetKey === sessionId ? sessionId : undefined;
-    setPreviewImage(null);
+    setPreviewId(null);
     openSketch({
       sessionId: realSession,
       sourceUri: image.sketchUri,
@@ -1035,7 +1017,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       defaultCanvasMode: "infinite",
       draftScope: "chat",
       defaultName: image.name,
-      allowReplace: true,
+      allowReplace: !image.comment,
       onConfirm: (result) =>
         applySketchResult(result, { id: image.id, sketchUri: image.sketchUri }, targetKey),
       onSaveVersion: realSession
@@ -1932,14 +1914,15 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                         }}
                         onRemove={() => useComposer.getState().removeImage(draftKey, image.id)}
                         data-disabled={!acceptsImages || undefined}
+                        className={cn(image.comment && "flex w-auto max-w-56 bg-code")}
                         title={!acceptsImages ? t("cb.model_no_images") : undefined}
                       >
                         <button
                           type="button"
-                          onClick={() => setPreviewImage(image)}
+                          onClick={() => setPreviewId(image.id)}
                           aria-label={t("th.image_preview")}
                           className={cn(
-                            "size-full rounded-lg outline-none",
+                            "size-10 shrink-0 rounded-lg outline-none",
                             !acceptsImages && "opacity-40 grayscale",
                           )}
                         >
@@ -1949,13 +1932,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                         <span className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-background/85 px-1 text-2xs leading-4 font-medium text-foreground tabular-nums">
                           #{index + 1}
                         </span>
+                        {image.comment && <ImageCommentChip draftKey={draftKey} image={image} />}
                         <AttachmentRemove label={t("cb.remove_image", { name: image.name })} />
                       </Attachment>
                     </ContextMenuTrigger>
                     <ContextMenuContent className="w-44 rounded-xl border-0 bg-popover p-1 shadow-[var(--elevation-popover)]">
                       <ContextMenuItem
                         className="rounded-lg text-ui"
-                        onSelect={() => setPreviewImage(image)}
+                        onSelect={() => setPreviewId(image.id)}
                       >
                         <EyeIcon className="size-4" />
                         {t("th.image_preview")}
@@ -2348,11 +2332,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             </div>
           </div>
           <ImagePreviewDialog
-            open={previewImage !== null}
+            open={Boolean(previewImage)}
             src={previewImage ? imageUrl(previewImage.source) : null}
             alt={previewImage?.name ?? t("th.image_preview")}
             title={t("th.image_preview")}
-            onOpenChange={(open) => !open && setPreviewImage(null)}
+            commentTarget={
+              previewImage
+                ? { draftKey, origin: `draft:${previewImage.id}`, name: previewImage.name }
+                : undefined
+            }
+            onOpenChange={(open) => !open && setPreviewId(null)}
             annotateLabel={previewImage?.sketch ? t("sk.edit_sketch") : t("sk.annotate")}
             onAnnotate={previewImage ? () => editDraftImage(previewImage) : undefined}
           />

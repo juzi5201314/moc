@@ -1,10 +1,15 @@
-// 图片大图预览模态：缩放、平移与关闭交互见 ZoomPreviewDialog，这里只放图与可选的涂鸦入口。
+// 灯箱默认拖拽平移，切换到批注模式后在同一缩放位置框选。
 
-import { PenToolIcon } from "lucide-react";
+import { MessageSquarePlusIcon, PenToolIcon } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
 import { useFrozenValue } from "@/components/common/motion";
 import { PreviewAction, ZoomPreviewDialog } from "@/components/common/zoom-preview";
 import { useT } from "@/lib/i18n";
+import type { ImageCommentTarget } from "@/lib/image-attachments";
 import { cn } from "@/lib/utils";
+import { useTranscript } from "@/store/transcript";
+import { ImageCommentSurface } from "./image-comments";
 
 type ImagePreviewDialogProps = {
   open: boolean;
@@ -15,6 +20,7 @@ type ImagePreviewDialogProps = {
   /** 可选涂鸦/编辑入口：点击在画板中打开此图。 */
   onAnnotate?: () => void;
   annotateLabel?: string;
+  commentTarget?: ImageCommentTarget;
 };
 
 export function ImagePreviewDialog({
@@ -25,39 +31,88 @@ export function ImagePreviewDialog({
   onOpenChange,
   onAnnotate,
   annotateLabel,
+  commentTarget,
 }: ImagePreviewDialogProps) {
   const t = useT();
   const displaySrc = useFrozenValue(src);
   const displayTitle = useFrozenValue(src ? title : null) ?? title;
   const displayAlt = useFrozenValue(src ? alt : null) ?? alt;
   const actionLabel = annotateLabel ?? t("sk.annotate");
+  const [commenting, setCommenting] = useState(false);
+  const readOnly = useTranscript((state) =>
+    Boolean(commentTarget && state.bySession[commentTarget.draftKey]?.readOnly),
+  );
+  const target = readOnly ? undefined : commentTarget;
 
   return (
     <ZoomPreviewDialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!next) setCommenting(false);
+        onOpenChange(next);
+      }}
       title={displayTitle}
       resetKey={displaySrc ?? ""}
       actions={
-        onAnnotate &&
-        displaySrc && (
-          <PreviewAction label={actionLabel} onClick={onAnnotate}>
-            <PenToolIcon />
-          </PreviewAction>
-        )
+        <>
+          {target && displaySrc && (
+            <PreviewAction
+              label={t("ic.comment")}
+              pressed={commenting}
+              onClick={() => setCommenting((active) => !active)}
+            >
+              <MessageSquarePlusIcon />
+            </PreviewAction>
+          )}
+          {onAnnotate && displaySrc && (
+            <PreviewAction
+              label={actionLabel}
+              onClick={() => {
+                setCommenting(false);
+                onAnnotate();
+              }}
+            >
+              <PenToolIcon />
+            </PreviewAction>
+          )}
+        </>
       }
     >
-      {(content) =>
-        displaySrc && (
+      {(content, zoom) => {
+        if (!displaySrc) return null;
+        const size = "block max-h-[86dvh] max-w-[92dvw] object-contain";
+        if (commenting && target) {
+          return (
+            <>
+              <span className="pointer-events-none absolute top-4 left-4 z-10 max-w-[calc(100%-11rem)] rounded-xl bg-popover/90 px-3 py-2 text-ui shadow-[var(--elevation-popover)]">
+                {t("ic.hint")}
+              </span>
+              <ImageCommentSurface
+                key={target.origin}
+                target={target}
+                src={displaySrc}
+                alt={displayAlt}
+                className={size}
+                content={content}
+                zoom={zoom}
+                onError={() => {
+                  setCommenting(false);
+                  toast.error(t("ic.crop_failed"));
+                }}
+              />
+            </>
+          );
+        }
+        return (
           <img
             {...content}
             src={displaySrc}
             alt={displayAlt}
             draggable={false}
-            className={cn("max-h-[86dvh] max-w-[92dvw] object-contain", content.className)}
+            className={cn(size, content.className)}
           />
-        )
-      }
+        );
+      }}
     </ZoomPreviewDialog>
   );
 }

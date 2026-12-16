@@ -88,6 +88,7 @@ import { Button } from "@/components/ui/button";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
 import { t, useT } from "@/lib/i18n";
+import { messageImageTarget } from "@/lib/image-attachments";
 import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
 import { PLAN_STATUS_META } from "@/lib/plan-annotation";
@@ -1124,6 +1125,7 @@ function InitialParentTask({
 
       <ImageThumbs
         sessionId={context.sessionId}
+        messageId={block.entryId ?? block.id}
         images={body.images}
         pending={body.imagesPending}
         className="mb-2"
@@ -1201,18 +1203,20 @@ function InitialParentTask({
 
 const ImageThumbs = memo(function ImageThumbs({
   sessionId,
+  messageId,
   images,
   pending = 0,
   className,
 }: {
   sessionId: string;
+  messageId: string;
   images: ImageSource[];
   /** 轻量历史里尚未补回的图片；先占位，避免补回后正文被推动。 */
   pending?: number;
   className?: string;
 }) {
   const t = useT();
-  const [preview, setPreview] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ src: string; index: number } | null>(null);
   if (images.length === 0 && pending === 0) return null;
   return (
     <>
@@ -1222,7 +1226,7 @@ const ImageThumbs = memo(function ImageThumbs({
             // biome-ignore lint/suspicious/noArrayIndexKey: 消息附件只读不重排，且没有稳定 id
             key={index}
             type="button"
-            onClick={() => setPreview(imageSrc(image))}
+            onClick={() => setPreview({ src: imageSrc(image), index })}
             className="relative overflow-hidden rounded-xl bg-card ring-1 ring-inset ring-border-subtle transition-opacity hover:opacity-90"
           >
             <img
@@ -1250,14 +1254,17 @@ const ImageThumbs = memo(function ImageThumbs({
       </div>
       <ImagePreviewDialog
         open={preview !== null}
-        src={preview}
+        src={preview?.src ?? null}
         alt={t("th.image_preview")}
         title={t("th.image_preview")}
+        commentTarget={
+          preview ? messageImageTarget(sessionId, messageId, preview.index) : undefined
+        }
         onOpenChange={(open) => !open && setPreview(null)}
         onAnnotate={
           preview
             ? () => {
-                const src = preview;
+                const { src } = preview;
                 setPreview(null);
                 openSessionSketch(sessionId, { backgroundImage: { src } });
               }
@@ -1290,6 +1297,7 @@ function UserMessage({
     <div className="group/user flex flex-col items-end gap-1">
       <ImageThumbs
         sessionId={context.sessionId}
+        messageId={block.entryId ?? block.id}
         images={body.images}
         pending={body.imagesPending}
         className="justify-end"
@@ -1341,6 +1349,7 @@ function UserMessage({
                 "max-h-[280px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent)]",
             )}
             sessionId={context.sessionId}
+            messageId={block.entryId ?? block.id}
             text={body.text}
             images={body.images}
             attachments={block.attachments ?? []}
