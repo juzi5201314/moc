@@ -14310,6 +14310,11 @@
           "default": "brief",
           "description": "工具块的显示档位：隐藏只留标题行，简略按工具给少量预览，完整显示全部输出。"
         },
+        "visual_boost": {
+          "default": false,
+          "description": "开启后向顶层 WebUI 会话的系统提示词追加可视化倾向提醒，按复杂度引导选用 Mermaid、矢量画板或 HTML 组件。",
+          "type": "boolean"
+        },
         "widgets": {
           "default": true,
           "description": "允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露内置 `generative-ui` skill。",

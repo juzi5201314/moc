@@ -317,9 +317,7 @@ async fn snapshot(
         .await
         .map_err(to_rpc)?;
     let state = record.state.lock().await;
-    let webui = !state.session.is_subagent() && ctx.client().frontend == "webui";
-    let web_widgets = inner.web_widgets_enabled(ctx, state.session.is_subagent());
-    let web_sketches = inner.web_sketches_enabled(ctx, state.session.is_subagent());
+    let web_render = inner.web_render_options(ctx, state.session.is_subagent());
     let pieces = crate::system_prompt::pieces(
         &config,
         &model,
@@ -330,10 +328,8 @@ async fn snapshot(
         &tool_declarations,
         &plugin_prompt,
         subagent.as_ref().map(|p| p.block.as_str()),
-        webui,
         ctx.client().frontend.as_str(),
-        web_widgets,
-        web_sketches,
+        web_render,
     );
     let system = crate::system_prompt::compose(pieces.clone());
     let tools = inner.tools.definitions(

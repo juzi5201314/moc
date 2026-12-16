@@ -1934,6 +1934,9 @@ export const en: Record<MsgKey, string> = {
   "ss.sketches_desc": "Render editable vector diagrams and annotations inline.",
   "ss.sketch_style": "Sketch Style",
   "ss.sketch_style_desc": "Default visual preset for vector sketches.",
+  "ss.visual_boost": "Visual Boost",
+  "ss.visual_boost_desc":
+    "Add a system prompt cue encouraging visuals (Mermaid, Vector Sketches, HTML Widgets) ordered by complexity.",
   "ss.context_indicator": "Context Indicator",
   "ss.context_indicator_desc": "Style of the context usage indicator in the composer status bar.",
   "ss.context_indicator_classic": "Classic",

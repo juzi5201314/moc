@@ -1,8 +1,9 @@
 //! webui 前端状态：界面偏好与用户手动添加的工作区目录。
 //!
 //! 状态保存在 core 的 `config_home()/web.toml`，与 `tui.toml` 同类：是前端
-//! 自己的文件，不进入 core 项目配置合并；其中 `widgets` / `sketches` 也用于控制顶层 webui
-//! 会话是否向模型暴露内置 `generative-ui` / `vector-sketch` skill。多浏览器经
+//! 自己的文件，不进入 core 项目配置合并；其中 `widgets` / `sketches` / `visual_boost`
+//! 同时决定顶层 webui 会话是否向模型暴露内置 `generative-ui` / `vector-sketch` skill
+//! 及可视化倾向增强提示词。多浏览器经
 //! `web/state` / `web/state_save` 读写同一份文件，写以 `revision` 乐观锁互斥。
 //!
 //! 布局、标签页这类设备态仍在浏览器侧，不走这两个方法。
@@ -119,6 +120,8 @@ pub struct WebState {
     pub sketches: bool,
     /// 全局画板默认视觉风格预设（Agent 出图与手动开画板共用）。
     pub sketch_style: WebSketchStyle,
+    /// 开启后向顶层 WebUI 会话的系统提示词追加可视化倾向提醒，按复杂度引导选用 Mermaid、矢量画板或 HTML 组件。
+    pub visual_boost: bool,
     /// 输入框状态条上下文占用指示器的样式。
     pub context_indicator: WebContextIndicator,
     /// 侧栏「工作区」里用户手动添加的目录，按添加先后排列。
@@ -155,6 +158,7 @@ impl Default for WebState {
             widgets: true,
             sketches: true,
             sketch_style: WebSketchStyle::HandDrawn,
+            visual_boost: false,
             context_indicator: WebContextIndicator::Zones,
             workspaces: Vec::new(),
         }
@@ -290,6 +294,7 @@ mod tests {
                 widgets: false,
                 sketches: false,
                 sketch_style: WebSketchStyle::Clean,
+                visual_boost: true,
                 context_indicator: WebContextIndicator::Pie,
                 workspaces: vec!["/repo".into()],
             },
@@ -315,6 +320,7 @@ mod tests {
                     "widgets": false,
                     "sketches": false,
                     "sketch_style": "clean",
+                    "visual_boost": true,
                     "context_indicator": "pie",
                     "workspaces": ["/repo"],
                 },

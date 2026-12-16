@@ -343,6 +343,17 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
             />
           </SettingRow>
           <SettingRow
+            label={t("ss.visual_boost")}
+            description={t("ss.visual_boost_desc")}
+            compactControl
+          >
+            <Switch
+              aria-label={t("ss.visual_boost")}
+              checked={prefs.visualBoost}
+              onCheckedChange={(visualBoost) => prefs.set({ visualBoost })}
+            />
+          </SettingRow>
+          <SettingRow
             label={t("ss.context_indicator")}
             description={t("ss.context_indicator_desc")}
             compactControl

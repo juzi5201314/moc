@@ -45,6 +45,45 @@ const TUI_RENDER_PIECE: &str = "Do not use `widget` fences.";
 /// WebUI 矢量画板启发式入口，仅在启用了画板与技能的顶层 webui 会话追加到 `webui render` 片段。
 /// 完整声明式 DSL、ELK 自动布局、底图归一化标注与版本保留规范按需由内置 `vector-sketch` skill 渐进披露。
 pub const WEB_SKETCH_PIECE: &str = "WebUI supports editable vector diagrams and screenshot annotations (prefer over mermaid/svg for architectures, flowcharts, wireframes, and callouts); load skill `vector-sketch` before authoring one.";
+/// WebUI 可视化倾向增强的头部说明，仅在 `web.toml` 的 `visual_boost = true` 且处于顶层 WebUI 会话时注入。
+pub const WEB_VISUAL_BOOST_HEADER: &str = "Default to visual output whenever any part of your response can be expressed visually; use visuals as much as possible instead of plain text or tables, and keep surrounding prose brief. Pick the lightest format that fits, ordered from lowest to highest generation and expressive complexity:";
+const WEB_VISUAL_BOOST_MERMAID: &str = "Mermaid (```mermaid): lowest cost; compact flows, sequences, states, dependencies, and quick graphs.";
+const WEB_VISUAL_BOOST_SVG: &str = "Inline SVG (```svg): higher expressive control; custom layouts, geometry, and visuals Mermaid cannot express.";
+const WEB_VISUAL_BOOST_SKETCH: &str = "Vector sketch (load skill `vector-sketch`): richer editable canvas; architectures, layered flows, wireframes, concept maps, and screenshot callouts.";
+const WEB_VISUAL_BOOST_WIDGET: &str = "HTML widget (load skill `generative-ui`): highest expressiveness; interactive UI, mockups/comparisons, live simulations, calculators, and rich charts.";
+
+/// WebUI 会话的可视化渲染与提示词增强开关（仅顶层 WebUI 会话生效）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebRenderOptions {
+    /// 是否处于顶层 WebUI 会话（非子代理且前端为 `webui`）。
+    pub webui: bool,
+    /// 允许内联交互组件并向模型暴露 `generative-ui`。
+    pub widgets: bool,
+    /// 允许矢量画板并向模型暴露 `vector-sketch`。
+    pub sketches: bool,
+    /// 向系统提示词追加可视化倾向提醒，按生成与表达复杂度引导选用 Mermaid、画板或 HTML 组件。
+    pub visual_boost: bool,
+}
+
+/// 按当前顶层 WebUI 会话实际可用的可视化能力，按生成与表达复杂度从低到高拼装可视化倾向提醒。
+pub fn web_visual_boost_piece(sketches: bool, widgets: bool) -> String {
+    let mut tiers = vec![WEB_VISUAL_BOOST_MERMAID];
+    if sketches {
+        tiers.push(WEB_VISUAL_BOOST_SKETCH);
+    }
+    if widgets {
+        tiers.push(WEB_VISUAL_BOOST_WIDGET);
+    }
+    if !sketches && !widgets {
+        tiers.push(WEB_VISUAL_BOOST_SVG);
+    }
+    let mut out = String::from(WEB_VISUAL_BOOST_HEADER);
+    for (index, tier) in tiers.into_iter().enumerate() {
+        out.push('\n');
+        out.push_str(&format!("{}. {tier}", index + 1));
+    }
+    out
+}
 /// 模型写给用户看的文本的语言要求；语言名按 `language` 配置解析后拼接。
 const USER_TEXT_RULE_PREFIX: &str = "Write text the user reads in";
 const USER_TEXT_RULE_SCOPE: &str = "tool-call descriptions, plan and todo items, ask options, artifact titles and descriptions, log lines.";
@@ -128,10 +167,8 @@ pub fn build(
     tool_declarations: &str,
     plugins: &str,
     subagent: Option<&str>,
-    webui: bool,
     frontend: &str,
-    web_widgets: bool,
-    web_sketches: bool,
+    web: WebRenderOptions,
 ) -> SystemPrompt {
     compose(pieces(
         config,
@@ -143,10 +180,8 @@ pub fn build(
         tool_declarations,
         plugins,
         subagent,
-        webui,
         frontend,
-        web_widgets,
-        web_sketches,
+        web,
     ))
 }
 
@@ -183,10 +218,8 @@ pub fn pieces(
     tool_declarations: &str,
     plugins: &str,
     subagent: Option<&str>,
-    webui: bool,
     frontend: &str,
-    web_widgets: bool,
-    web_sketches: bool,
+    web: WebRenderOptions,
 ) -> Vec<PromptPiece> {
     let tui = frontend == "tui";
     let mut sections = Vec::new();
@@ -299,15 +332,18 @@ pub fn pieces(
             text: subagent.to_owned(),
         });
     }
-    if webui && subagent.is_none() {
-        let mut parts = vec![WEBUI_MEDIA_PIECE];
-        if config.skills.enabled {
-            if web_sketches {
-                parts.push(WEB_SKETCH_PIECE);
-            }
-            if web_widgets {
-                parts.push(WEB_WIDGET_PIECE);
-            }
+    if web.webui && subagent.is_none() {
+        let mut parts = vec![WEBUI_MEDIA_PIECE.to_owned()];
+        let sketches_on = config.skills.enabled && web.sketches;
+        let widgets_on = config.skills.enabled && web.widgets;
+        if sketches_on {
+            parts.push(WEB_SKETCH_PIECE.to_owned());
+        }
+        if widgets_on {
+            parts.push(WEB_WIDGET_PIECE.to_owned());
+        }
+        if web.visual_boost {
+            parts.push(web_visual_boost_piece(sketches_on, widgets_on));
         }
         sections.push(PromptPiece {
             title: "system",
@@ -613,10 +649,8 @@ mod tests {
             "",
             "",
             None,
-            false,
             "test",
-            false,
-            false,
+            WebRenderOptions::default(),
         )
         .into_iter()
         .find(|piece| piece.name == PIECE_TOOL_POLICY)
@@ -670,10 +704,8 @@ mod tests {
             "",
             "",
             None,
-            false,
             "test",
-            false,
-            false,
+            WebRenderOptions::default(),
         );
         assert_eq!(off_prompt.static_prefix, vec![4]);
         assert!(!prompt_text(&off_prompt).contains(MOC_CO_AUTHOR_TRAILER));
@@ -690,10 +722,8 @@ mod tests {
             "",
             "",
             None,
-            false,
             "test",
-            false,
-            false,
+            WebRenderOptions::default(),
         );
         assert_eq!(on_prompt.static_prefix, vec![5]);
         let on_blocks = blocks(&on_prompt);
@@ -756,10 +786,8 @@ mod tests {
             "",
             "",
             None,
-            false,
             "test",
-            false,
-            false,
+            WebRenderOptions::default(),
         );
         let text = prompt_text(&prompt);
         assert!(text.starts_with(DEFAULT_INTRO));
@@ -802,10 +830,8 @@ mod tests {
                 "",
                 "",
                 None,
-                false,
                 "test",
-                false,
-                false,
+                WebRenderOptions::default(),
             );
             let text = prompt_text(&prompt);
             assert!(
@@ -834,10 +860,8 @@ mod tests {
             "",
             "",
             None,
-            false,
             "test",
-            false,
-            false,
+            WebRenderOptions::default(),
         );
         let blocks = blocks(&prompt);
         assert_eq!(
@@ -866,10 +890,8 @@ mod tests {
             "<tool-declarations>\ntools.read(args: { path: string }): Promise<ToolResult>\n</tool-declarations>",
             "",
             None,
-            false,
             "test",
-            false,
-            false,
+            WebRenderOptions::default(),
         );
         let blocks = blocks(&prompt);
         let declarations = blocks
@@ -897,14 +919,13 @@ mod tests {
             "",
             "",
             None,
-            false,
             "test",
-            false,
-            false,
+            WebRenderOptions::default(),
         );
         assert!(!prompt_text(&off).contains(WEBUI_MEDIA_PIECE));
         assert!(!prompt_text(&off).contains("generative-ui"));
         assert!(!prompt_text(&off).contains("vector-sketch"));
+        assert!(!prompt_text(&off).contains(WEB_VISUAL_BOOST_HEADER));
 
         let media_only = build(
             &config,
@@ -916,10 +937,11 @@ mod tests {
             "",
             "",
             None,
-            true,
             "webui",
-            false,
-            false,
+            WebRenderOptions {
+                webui: true,
+                ..WebRenderOptions::default()
+            },
         );
         assert_eq!(media_only.static_prefix, off.static_prefix);
         let media_blocks = blocks(&media_only);
@@ -933,6 +955,7 @@ mod tests {
         );
         assert!(!prompt_text(&media_only).contains("generative-ui"));
         assert!(!prompt_text(&media_only).contains("vector-sketch"));
+        assert!(!prompt_text(&media_only).contains(WEB_VISUAL_BOOST_HEADER));
 
         let on = build(
             &config,
@@ -944,10 +967,13 @@ mod tests {
             "",
             "",
             None,
-            true,
             "webui",
-            true,
-            true,
+            WebRenderOptions {
+                webui: true,
+                widgets: true,
+                sketches: true,
+                visual_boost: false,
+            },
         );
         assert_eq!(on.static_prefix, off.static_prefix);
         let on_blocks = blocks(&on);
@@ -957,12 +983,71 @@ mod tests {
                 block.contains(WEBUI_MEDIA_PIECE)
                     && block.contains(WEB_WIDGET_PIECE)
                     && block.contains(WEB_SKETCH_PIECE)
+                    && !block.contains(WEB_VISUAL_BOOST_HEADER)
             })
             .expect("webui render 完整片段");
         assert!(
             widget_idx >= on.static_prefix[0],
             "webui render 必须落在 Project 作用域，不能分裂静态前缀缓存"
         );
+
+        let boosted = build(
+            &config,
+            &model,
+            &cwd,
+            &[],
+            &crate::skills::SkillIndex::empty(),
+            "",
+            "",
+            "",
+            None,
+            "webui",
+            WebRenderOptions {
+                webui: true,
+                widgets: true,
+                sketches: true,
+                visual_boost: true,
+            },
+        );
+        assert_eq!(boosted.static_prefix, off.static_prefix);
+        let boosted_block = blocks(&boosted)
+            .into_iter()
+            .find(|block| block.contains(WEB_VISUAL_BOOST_HEADER))
+            .expect("开启 visual_boost 后应包含可视化倾向提醒");
+        let mermaid_pos = boosted_block.find("1. Mermaid").expect("Mermaid 梯度");
+        let sketch_pos = boosted_block
+            .find("2. Vector sketch")
+            .expect("Vector sketch 梯度");
+        let widget_pos = boosted_block
+            .find("3. HTML widget")
+            .expect("HTML widget 梯度");
+        assert!(mermaid_pos < sketch_pos && sketch_pos < widget_pos);
+
+        // 关闭画板与组件时，visual_boost 不提及禁用 skill，退回 Mermaid + SVG 梯度。
+        let boosted_minimal = build(
+            &config,
+            &model,
+            &cwd,
+            &[],
+            &crate::skills::SkillIndex::empty(),
+            "",
+            "",
+            "",
+            None,
+            "webui",
+            WebRenderOptions {
+                webui: true,
+                widgets: false,
+                sketches: false,
+                visual_boost: true,
+            },
+        );
+        let minimal_text = prompt_text(&boosted_minimal);
+        assert!(minimal_text.contains(WEB_VISUAL_BOOST_HEADER));
+        assert!(minimal_text.contains("1. Mermaid"));
+        assert!(minimal_text.contains("2. Inline SVG"));
+        assert!(!minimal_text.contains("vector-sketch"));
+        assert!(!minimal_text.contains("generative-ui"));
 
         let subagent = build(
             &config,
@@ -974,14 +1059,18 @@ mod tests {
             "",
             "",
             Some("<subagent>child</subagent>"),
-            true,
             "webui",
-            true,
-            true,
+            WebRenderOptions {
+                webui: true,
+                widgets: true,
+                sketches: true,
+                visual_boost: true,
+            },
         );
         assert!(!prompt_text(&subagent).contains(WEBUI_MEDIA_PIECE));
         assert!(!prompt_text(&subagent).contains("generative-ui"));
         assert!(!prompt_text(&subagent).contains("vector-sketch"));
+        assert!(!prompt_text(&subagent).contains(WEB_VISUAL_BOOST_HEADER));
     }
 
     #[test]
@@ -1011,10 +1100,8 @@ mod tests {
             "",
             "",
             None,
-            false,
             "test",
-            false,
-            false,
+            WebRenderOptions::default(),
         );
         let text = prompt_text(&prompt);
         assert!(text.contains("<skills>"));

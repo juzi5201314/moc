@@ -81,6 +81,8 @@ export type Prefs = {
   sketches: boolean;
   /** 全局画板默认视觉风格预设（Agent 出图与手动打开画板共用）。 */
   sketchStyle: WebSketchStyle;
+  /** 开启后向顶层 WebUI 会话系统提示词追加可视化倾向提醒，按复杂度引导选用 Mermaid、画板或 HTML 组件。 */
+  visualBoost: boolean;
   /** 输入框状态条上下文占用指示器的样式。 */
   contextIndicator: WebContextIndicator;
 };
@@ -163,6 +165,7 @@ function toWire(prefs: Prefs, workspaces: string[]): WebState {
     widgets: prefs.widgets,
     sketches: prefs.sketches,
     sketch_style: prefs.sketchStyle,
+    visual_boost: prefs.visualBoost,
     context_indicator: prefs.contextIndicator,
     workspaces,
   };
@@ -192,6 +195,7 @@ function fromWire(state: WebState): Prefs {
     widgets: state.widgets ?? true,
     sketches: state.sketches ?? true,
     sketchStyle,
+    visualBoost: state.visual_boost ?? false,
     contextIndicator: CONTEXT_INDICATORS.includes(state.context_indicator as WebContextIndicator)
       ? (state.context_indicator as WebContextIndicator)
       : "zones",
@@ -254,6 +258,7 @@ async function sync(): Promise<void> {
     widgets,
     sketches,
     sketchStyle,
+    visualBoost,
     contextIndicator,
   } = usePrefs.getState();
   try {
@@ -276,6 +281,7 @@ async function sync(): Promise<void> {
           widgets,
           sketches,
           sketchStyle,
+          visualBoost,
           contextIndicator,
         },
         workspaces,
@@ -379,6 +385,7 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   widgets: true,
   sketches: true,
   sketchStyle: "hand_drawn",
+  visualBoost: false,
   contextIndicator: "zones",
   workspaces: [],
 

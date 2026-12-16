@@ -271,9 +271,7 @@ pub(super) async fn run_prompt_locked(
     }
     let subagent_prompt = crate::agents::subagent_prompt(&inner, &params.session_id).await;
     let plugin_prompt = plugins.prompt_text(&plugin_context).await;
-    let webui = !subagent && effective_caps.frontend == "webui";
-    let web_widgets = inner.effective_web_widgets_enabled(&effective_caps, subagent);
-    let web_sketches = inner.effective_web_sketches_enabled(&effective_caps, subagent);
+    let web_render = inner.effective_web_render_options(&effective_caps, subagent);
     let system = build(
         &project_config,
         &model,
@@ -284,10 +282,8 @@ pub(super) async fn run_prompt_locked(
         &tool_declarations,
         &plugin_prompt,
         subagent_prompt.as_ref().map(|prompt| prompt.block.as_str()),
-        webui,
         &effective_caps.frontend,
-        web_widgets,
-        web_sketches,
+        web_render,
     );
     // 代理列表随兄弟代理的状态变化，放在尾部提醒里，免得每次变化都让系统前缀缓存失效。
     let roster = subagent_prompt.map(|prompt| prompt.roster);

@@ -1886,6 +1886,9 @@ export const zh = {
   "ss.sketches_desc": "在回复中内联渲染可编辑矢量画板与批注。",
   "ss.sketch_style": "Sketch Style",
   "ss.sketch_style_desc": "画板的全局默认视觉风格。",
+  "ss.visual_boost": "Visual Boost",
+  "ss.visual_boost_desc":
+    "在系统提示词中增强可视化倾向提醒，按复杂度引导选用 Mermaid、矢量画板或 HTML 组件。",
   "ss.context_indicator": "Context Indicator",
   "ss.context_indicator_desc": "输入框状态条上下文占用指示器的样式。",
   "ss.context_indicator_classic": "Classic",

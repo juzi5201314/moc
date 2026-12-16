@@ -78,9 +78,7 @@ impl CoreInner {
 
     /// 当前请求所属会话是否启用 WebUI 嵌入式交互组件（仅顶层 webui 会话且 `web.toml` 的 `widgets = true`）。
     pub(crate) fn web_widgets_enabled(&self, ctx: &RequestContext, subagent: bool) -> bool {
-        let caps =
-            self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.effective_web_widgets_enabled(&caps, subagent)
+        self.web_render_options(ctx, subagent).widgets
     }
 
     pub(crate) fn effective_web_widgets_enabled(
@@ -88,34 +86,41 @@ impl CoreInner {
         caps: &ClientCapabilitySnapshot,
         subagent: bool,
     ) -> bool {
-        if subagent || !caps.web_widgets {
-            return false;
-        }
-        let home = self.config().home.clone();
-        crate::config::web::load(&home)
-            .map(|doc| doc.state.widgets)
-            .unwrap_or(true)
+        self.effective_web_render_options(caps, subagent).widgets
     }
 
-    /// 当前请求所属会话是否启用 WebUI 矢量画板（仅顶层 webui 会话且 `web.toml` 的 `sketches = true`）。
-    pub(crate) fn web_sketches_enabled(&self, ctx: &RequestContext, subagent: bool) -> bool {
+    /// 一次性解析当前请求对应的 WebUI 渲染与提示词增强选项（仅顶层 WebUI 会话生效，子代理与非 WebUI 均关闭）。
+    pub(crate) fn web_render_options(
+        &self,
+        ctx: &RequestContext,
+        subagent: bool,
+    ) -> crate::system_prompt::WebRenderOptions {
         let caps =
             self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.effective_web_sketches_enabled(&caps, subagent)
+        self.effective_web_render_options(&caps, subagent)
     }
 
-    pub(crate) fn effective_web_sketches_enabled(
+    pub(crate) fn effective_web_render_options(
         &self,
         caps: &ClientCapabilitySnapshot,
         subagent: bool,
-    ) -> bool {
-        if subagent || !caps.web_widgets {
-            return false;
+    ) -> crate::system_prompt::WebRenderOptions {
+        if subagent {
+            return crate::system_prompt::WebRenderOptions::default();
         }
-        let home = self.config().home.clone();
-        crate::config::web::load(&home)
-            .map(|doc| doc.state.sketches)
-            .unwrap_or(true)
+        let webui = caps.frontend == "webui";
+        if !webui && !caps.web_widgets {
+            return crate::system_prompt::WebRenderOptions::default();
+        }
+        let state = crate::config::web::load(&self.config().home)
+            .map(|doc| doc.state)
+            .unwrap_or_default();
+        crate::system_prompt::WebRenderOptions {
+            webui,
+            widgets: caps.web_widgets && state.widgets,
+            sketches: caps.web_widgets && state.sketches,
+            visual_boost: webui && state.visual_boost,
+        }
     }
 }
 
@@ -1273,9 +1278,10 @@ impl CoreInner {
         caps: &ClientCapabilitySnapshot,
         subagent: bool,
     ) -> BuiltinSkillFlags {
+        let web = self.effective_web_render_options(caps, subagent);
         BuiltinSkillFlags {
-            web_widgets: self.effective_web_widgets_enabled(caps, subagent),
-            web_sketches: self.effective_web_sketches_enabled(caps, subagent),
+            web_widgets: web.widgets,
+            web_sketches: web.sketches,
             swarm: None,
         }
     }

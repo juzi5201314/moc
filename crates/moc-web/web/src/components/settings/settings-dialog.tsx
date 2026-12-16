@@ -297,6 +297,13 @@ const LOCAL_SEARCH_ITEMS: readonly {
   },
   {
     section: "general",
+    labelKey: "ss.visual_boost",
+    descKey: "ss.visual_boost_desc",
+    keywords:
+      "visual boost preference mermaid sketch widget diagram 可视化 内容 倾向 增强 图表 画板",
+  },
+  {
+    section: "general",
     labelKey: "ss.context_indicator",
     descKey: "ss.context_indicator_desc",
     keywords: "context ring indicator usage pie zones level percent 上下文 圆环 指示器",

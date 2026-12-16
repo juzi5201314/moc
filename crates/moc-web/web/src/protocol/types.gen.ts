@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: e43fe7e53c063723
+// schema sha256: 5bf408d7d151865f
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -8357,6 +8357,10 @@ export interface WebState {
    * 工具块的显示档位：隐藏只留标题行，简略按工具给少量预览，完整显示全部输出。
    */
   tool_detail?: "hidden" | "brief" | "full";
+  /**
+   * 开启后向顶层 WebUI 会话的系统提示词追加可视化倾向提醒，按复杂度引导选用 Mermaid、矢量画板或 HTML 组件。
+   */
+  visual_boost?: boolean;
   /**
    * 允许在主对话中渲染交互式 `widget` 代码块，并向模型暴露内置 `generative-ui` skill。
    */

@@ -370,9 +370,7 @@ pub(crate) async fn model_context(
         .await;
     // 子代理的身份与任务块在普通请求里进系统提示；压缩请求必须复用同一段前缀。
     let subagent = crate::agents::subagent_prompt(inner, &state.session.id).await;
-    let webui = !state.session.is_subagent() && effective_caps.frontend == "webui";
-    let web_widgets = skill_flags.web_widgets;
-    let web_sketches = skill_flags.web_sketches;
+    let web_render = inner.effective_web_render_options(&effective_caps, state.session.is_subagent());
     let prompt = crate::system_prompt::build(
         config,
         model,
@@ -383,10 +381,8 @@ pub(crate) async fn model_context(
         &tool_declarations,
         &plugin_prompt,
         subagent.as_ref().map(|prompt| prompt.block.as_str()),
-        webui,
         &effective_caps.frontend,
-        web_widgets,
-        web_sketches,
+        web_render,
     );
     let system = prompt.messages;
     let plugins = inner.plugin_tools(cwd).await;
