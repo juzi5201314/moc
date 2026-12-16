@@ -26,6 +26,12 @@ import { cn } from "@/lib/utils";
 import type { ConfigField } from "@/protocol/types";
 import { writeField } from "./settings-store";
 
+/** 只有输入后才保留草稿。未编辑时跟随后台重读结果，提交或取消时传入 null。 */
+export function useTextDraft(value: string) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return [draft ?? value, setDraft] as const;
+}
+
 // ---------- 分段切换器 ----------
 
 export type SegmentedOption<T extends string> = {
@@ -259,12 +265,7 @@ export function ByteSizeEditor({
 }) {
   const t = useT();
   const explicitText = typeof explicit === "number" ? String(explicit) : "";
-  const [draft, setDraft] = useState(explicitText);
-  const [focused, setFocused] = useState(false);
-
-  useEffect(() => {
-    if (!focused) setDraft(explicitText);
-  }, [explicitText, focused]);
+  const [draft, setDraft] = useTextDraft(explicitText);
 
   const fallbackNum = typeof fallback === "number" ? fallback : undefined;
   const effectiveNum = typeof explicit === "number" ? explicit : fallbackNum;
@@ -281,6 +282,7 @@ export function ByteSizeEditor({
   }, [draft, effectiveNum]);
 
   const commit = () => {
+    setDraft(null);
     if (draft === explicitText) return;
     const parsed = parseByteSize(draft);
     if (!parsed.ok) {
@@ -305,16 +307,12 @@ export function ByteSizeEditor({
         aria-label={field.label}
         autoComplete="off"
         spellCheck={false}
-        onFocus={() => setFocused(true)}
-        onBlur={() => {
-          setFocused(false);
-          commit();
-        }}
+        onBlur={commit}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.currentTarget.blur();
           if (event.key === "Escape") {
-            setDraft(explicitText);
+            setDraft(null);
             onError(null);
           }
         }}

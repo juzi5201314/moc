@@ -2,16 +2,22 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
+import { createView } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type { SettingsDocument } from "@/protocol/types";
+import { useConnection } from "@/store/connection";
 import { usePrefs } from "@/store/prefs";
+import { useTabs } from "@/store/tabs";
+import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
+import { PluginsPage } from "./plugins-page";
 import { KeyValueEditor, PricingEditor, ThinkingLevelsEditor } from "./provider-widgets";
 import { SettingsDialog } from "./settings-dialog";
-import { SettingsFrame } from "./settings-loading";
+import { SettingsContent, SettingsFrame, settingsModule } from "./settings-loading";
 import * as settingsStore from "./settings-store";
 import { flushSettings, useSettings, writeField } from "./settings-store";
 
+const initialConnection = useConnection.getState();
 const initialSettings = useSettings.getState();
 const initialUi = useUi.getState();
 const initialPrefs = usePrefs.getState();
@@ -36,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useConnection.setState(initialConnection);
   useSettings.setState(initialSettings);
   useUi.setState(initialUi);
   usePrefs.setState(initialPrefs);
@@ -52,6 +59,31 @@ function openDialog() {
   );
   return within(result.getByRole("dialog"));
 }
+
+it("首次打开等待分包后聚焦搜索，关闭后焦点回到入口", async () => {
+  const entry = document.createElement("button");
+  document.body.append(entry);
+  entry.focus();
+  const chunk = Promise.withResolvers<typeof SettingsDialog>();
+  const source = settingsModule(() => chunk.promise);
+  try {
+    render(
+      <TooltipProvider>
+        <SettingsFrame>
+          <SettingsContent source={source} dialog>
+            {(Settings) => <Settings />}
+          </SettingsContent>
+        </SettingsFrame>
+      </TooltipProvider>,
+    );
+    await act(async () => chunk.resolve(SettingsDialog));
+    expect(document.activeElement).toBe(screen.getByPlaceholderText("搜索设置"));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+  } finally {
+    entry.remove();
+  }
+});
 
 it("分类在窄屏横向滚动，内容与控件占满一行，桌面保留侧栏布局", () => {
   const view = openDialog();
@@ -614,7 +646,7 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
   }
 });
 
-it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步禁用文案", async () => {
+it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串写", async () => {
   const prevScrollIntoView = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     "scrollIntoView",
@@ -677,9 +709,10 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
       },
     ],
   };
-  useSettings.setState({ docs: { global: browserDoc }, cwd: "/work" });
+  useSettings.setState({ docs: { global: browserDoc, project: browserDoc }, cwd: "/work" });
 
   const probe = Promise.withResolvers<unknown>();
+  const validation = Promise.withResolvers<unknown>();
   const refresh = Promise.withResolvers<unknown>();
   const savedDocs: Record<string, unknown>[] = [];
   const callSpy = vi
@@ -688,8 +721,14 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
       if (method === "browser/probe") {
         return (params as { refresh: boolean }).refresh ? refresh.promise : probe.promise;
       }
+      if (method === "browser/test") return validation.promise;
+      if (method === "config/get") return { language: "zh" };
       if (method === "config/manage") {
         const action = params as { action: string; document?: Record<string, unknown> };
+        if (action.action === "read") {
+          const inherited = savedDocs.at(-1) ?? browserDoc.inherited;
+          return { kind: "settings", data: { ...browserDoc, inherited } };
+        }
         if (action.action === "save") {
           savedDocs.push(action.document ?? {});
           return {
@@ -736,12 +775,146 @@ it("Browser 与 Roles 设置页均支持配置 Browser 子代理模型并同步�
 
     await waitFor(() => expect(savedDocs).toHaveLength(1));
     expect(savedDocs[0]).toEqual({ models: { roles: { browser: "none" } } });
+
+    // 校验完成前切换范围：草稿和成功结果都属于发起校验的全局配置。
+    const custom = view.getByPlaceholderText<HTMLInputElement>(/Chromium 路径/);
+    fireEvent.change(custom, { target: { value: "/opt/browser" } });
+    fireEvent.click(view.getByRole("button", { name: "Apply" }));
+    fireEvent.click(view.getByRole("button", { name: "Project" }));
+    const projectPath = view.getByPlaceholderText<HTMLInputElement>(/Chromium 路径/);
+    expect(projectPath.value).toBe("");
+    await act(async () => validation.resolve({ ok: true, path: "/opt/browser" }));
+    expect(callSpy).toHaveBeenCalledWith(
+      "config/manage",
+      expect.objectContaining({
+        action: "save",
+        scope: "global",
+        document: expect.objectContaining({ tools: { browser: { executable: "/opt/browser" } } }),
+      }),
+    );
+    expect(projectPath.value).toBe("/opt/browser");
+    await act(async () => {
+      fireEvent.click(view.getByRole("button", { name: /Auto（自动选择）/ }));
+    });
+    expect(callSpy).toHaveBeenCalledWith(
+      "config/manage",
+      expect.objectContaining({
+        action: "save",
+        scope: "project",
+        document: { tools: { browser: { executable: "auto" } } },
+      }),
+    );
   } finally {
     callSpy.mockRestore();
     vi.unstubAllGlobals();
     if (prevScrollIntoView)
       Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
+it("插件页只切换活动标签时也切换项目，旧目录回包不能接管保存", async () => {
+  const tabs = useTabs.getState();
+  const transcript = useTranscript.getState();
+  const session = (id: string) =>
+    createView({ id, title: id, cwd: `/${id}`, model: "test", created_at_ms: 0, updated_at_ms: 0 });
+  useTranscript.setState({ bySession: { a: session("a"), b: session("b") } });
+  useTabs.setState({ open: ["a", "b"], active: "a" });
+  useSettings.setState({ scope: "project" });
+  const old = Promise.withResolvers<unknown>();
+  const pluginDoc: SettingsDocument = {
+    ...doc,
+    fields: [
+      {
+        tab: "Plugins",
+        path: ["plugins", "enabled"],
+        label: "Enable plugins",
+        description: "",
+        kind: { type: "bool" },
+        advanced: false,
+      },
+    ],
+  };
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method !== "config/manage") return {};
+    const { cwd, scope } = params as { cwd: string; scope: string };
+    if (cwd === "/a" && scope === "project") return old.promise;
+    return { kind: "settings", data: { ...pluginDoc, path: `${cwd}/${scope}.toml` } };
+  });
+  try {
+    await act(async () => {
+      render(<PluginsPage />);
+    });
+    expect(useSettings.getState().cwd).toBe("/a");
+    act(() => useTabs.setState({ active: "b" }));
+    expect(useSettings.getState().cwd).toBe("/b");
+    await act(async () => {
+      old.resolve({ kind: "settings", data: { ...doc, path: "/a/project.toml" } });
+    });
+    expect(screen.getByTitle("/b/project.toml")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "Enable plugins" }));
+    });
+    expect(call).toHaveBeenCalledWith(
+      "config/manage",
+      expect.objectContaining({ action: "save", cwd: "/b", scope: "project" }),
+    );
+  } finally {
+    cleanup();
+    call.mockRestore();
+    useTabs.setState(tabs);
+    useTranscript.setState(transcript);
+  }
+});
+
+it("重读后仅聚焦过的输入框不回写旧值，实际编辑过的草稿仍可保存", async () => {
+  const snapshot = (value: string): SettingsDocument => ({
+    ...doc,
+    revision: value,
+    document: { tools: { text: value } },
+    fields: [
+      {
+        path: ["tools", "text"],
+        tab: "Tools",
+        label: "Text",
+        description: "",
+        kind: { type: "text" },
+        advanced: false,
+      },
+    ],
+  });
+  useSettings.setState({ cwd: "/work", docs: { global: snapshot("old") } });
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({ kind: "settings", data: snapshot("new") });
+  try {
+    const view = openDialog();
+    fireEvent.click(within(view.getByRole("navigation")).getByRole("button", { name: "Tools" }));
+    const input = view.getByLabelText<HTMLInputElement>("Text");
+    fireEvent.focus(input);
+    await act(() => settingsStore.loadSettings("/work"));
+    fireEvent.blur(input);
+    expect(call).not.toHaveBeenCalledWith(
+      "config/manage",
+      expect.objectContaining({ action: "save" }),
+    );
+    expect(input.value).toBe("new");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "draft" } });
+    call.mockResolvedValue({ kind: "settings", data: snapshot("latest") });
+    await act(() => settingsStore.loadSettings("/work"));
+    expect(input.value).toBe("draft");
+    await act(async () => {
+      fireEvent.blur(input);
+    });
+    expect(call).toHaveBeenCalledWith(
+      "config/manage",
+      expect.objectContaining({
+        action: "save",
+        revision: "latest",
+        document: { tools: { text: "draft" } },
+      }),
+    );
+  } finally {
+    call.mockRestore();
   }
 });
 

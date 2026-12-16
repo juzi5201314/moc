@@ -55,7 +55,7 @@ import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { FontPicker } from "./font-picker";
 import { SegmentedControl } from "./settings-controls";
 import { SettingsLoading } from "./settings-loading";
-import { useSettings, writeField } from "./settings-store";
+import { useSettings, useSettingsScope, writeField } from "./settings-store";
 
 const DETAIL_OPTIONS = (["hidden", "brief", "full"] as const).map((value) => ({
   value,
@@ -156,10 +156,7 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
   const server = useConnection((state) => state.server);
   const online = useConnection((state) => state.status === "online");
   const cwd = useConnection((state) => state.config?.cwd);
-  const globalDoc = useSettings((state) =>
-    !activeCwd || state.cwd === activeCwd ? state.docs.global : undefined,
-  );
-  const globalError = useSettings((state) => state.errors.global);
+  const { doc: globalDoc, error: globalError } = useSettingsScope(activeCwd, "global");
   const langField = globalDoc?.fields.find(
     (field) => field.path.length === 1 && field.path[0] === "language",
   );

@@ -41,7 +41,7 @@ import {
 import { formatField, getPath, parseField } from "@/lib/settings-doc";
 import { cn } from "@/lib/utils";
 import type { ConfigField, SettingsDocument } from "@/protocol/types";
-import { SegmentedControl } from "./settings-controls";
+import { SegmentedControl, useTextDraft } from "./settings-controls";
 import { writeField } from "./settings-store";
 
 type Json = Record<string, unknown>;
@@ -67,7 +67,6 @@ function sameFlatRecord(a: unknown, b: Record<string, string | number> | undefin
 export function ApiKeyInput({
   value,
   onChange,
-  onFocus,
   onBlur,
   onKeyDown,
   placeholder,
@@ -76,7 +75,6 @@ export function ApiKeyInput({
 }: {
   value: string;
   onChange: (value: string) => void;
-  onFocus?: () => void;
   onBlur?: () => void;
   onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
   placeholder?: string;
@@ -94,7 +92,6 @@ export function ApiKeyInput({
         type={showPlain ? "text" : "password"}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        onFocus={onFocus}
         onBlur={onBlur}
         onKeyDown={onKeyDown}
         placeholder={placeholder}
@@ -161,12 +158,7 @@ export function TokenCountEditor({
 }) {
   const t = useT();
   const explicitText = formatField(explicit, field.kind);
-  const [draft, setDraft] = useState(explicitText);
-  const [focused, setFocused] = useState(false);
-
-  useEffect(() => {
-    if (!focused) setDraft(explicitText);
-  }, [explicitText, focused]);
+  const [draft, setDraft] = useTextDraft(explicitText);
 
   const key = field.path.at(-1);
   const presets =
@@ -179,9 +171,10 @@ export function TokenCountEditor({
     return res.ok && typeof res.value === "number" ? res.value : undefined;
   }, [draft, effectiveNum, field.kind]);
 
-  const commit = (text = draft) => {
-    if (text === explicitText) return;
-    const parsed = parseField(text, field.kind);
+  const commit = () => {
+    setDraft(null);
+    if (draft === explicitText) return;
+    const parsed = parseField(draft, field.kind);
     if (!parsed.ok) {
       onError(parsed.error);
       return;
@@ -201,16 +194,12 @@ export function TokenCountEditor({
           placeholder={placeholder}
           aria-label={field.label}
           spellCheck={false}
-          onFocus={() => setFocused(true)}
-          onBlur={() => {
-            setFocused(false);
-            commit();
-          }}
+          onBlur={commit}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
             if (event.key === "Escape") {
-              setDraft(explicitText);
+              setDraft(null);
               onError(null);
             }
           }}
@@ -232,7 +221,7 @@ export function TokenCountEditor({
                 type="button"
                 aria-pressed={active}
                 onClick={() => {
-                  setDraft(String(preset.value));
+                  setDraft(null);
                   onError(null);
                   const shouldClear = preset.value === fallback;
                   if (shouldClear && explicit !== undefined) {
@@ -292,12 +281,7 @@ export function PricingEditor({
   const t = useT();
   const baseDraft = useMemo(() => pricingToDraft(explicit), [explicit]);
   const fallbackDraft = useMemo(() => pricingToDraft(fallback), [fallback]);
-  const [draft, setDraft] = useState<PricingDraft>(baseDraft);
-  const [editing, setEditing] = useState(false);
-
-  useEffect(() => {
-    if (!editing) setDraft(baseDraft);
-  }, [baseDraft, editing]);
+  const [draft, setDraft] = useState<Partial<PricingDraft>>({});
 
   const commit = (next: PricingDraft) => {
     const entries = Object.entries(next).filter(([, v]) => v.trim() !== "");
@@ -338,14 +322,14 @@ export function PricingEditor({
           <div className="relative flex items-center">
             <Input
               aria-label={`pricing ${item.key}`}
-              value={draft[item.key]}
+              value={draft[item.key] ?? baseDraft[item.key]}
               placeholder={fallbackDraft[item.key] || "—"}
               inputMode="decimal"
               spellCheck={false}
-              onFocus={() => setEditing(true)}
               onBlur={() => {
-                setEditing(false);
-                commit(draft);
+                if (draft[item.key] === undefined) return;
+                setDraft({});
+                commit({ ...baseDraft, ...draft });
               }}
               onChange={(event) =>
                 setDraft((prev) => ({ ...prev, [item.key]: event.target.value }))
@@ -353,7 +337,7 @@ export function PricingEditor({
               onKeyDown={(event) => {
                 if (event.key === "Enter") event.currentTarget.blur();
                 if (event.key === "Escape") {
-                  setDraft(baseDraft);
+                  setDraft({});
                   onError(null);
                 }
               }}

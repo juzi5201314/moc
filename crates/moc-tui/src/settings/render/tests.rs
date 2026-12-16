@@ -559,6 +559,49 @@ fn wheel_routes_to_provider_sidebar_not_detail() {
     assert_eq!(panel.providers.offset, offset, "普通重绘不得拉回侧栏");
 }
 
+#[tokio::test]
+async fn discovered_executables_survive_settings_rebuild() {
+    use moc_protocol::ChoiceOption;
+
+    let mut panel = loaded(
+        "tools",
+        json!({"tools":{"bash":{"shell":"/bin/zsh"}}}),
+        Vec::new(),
+    );
+    let index = panel
+        .fields
+        .iter()
+        .position(|field| field.path == ["tools", "bash", "shell"])
+        .unwrap();
+    let Control::Select(picks) = &panel.controls[index] else {
+        panic!("Shell 应使用选择器");
+    };
+    let task = tokio::spawn(async {}).id();
+    let mut select = SelectEditor::new(picks.clone(), &json!("/bin/zsh"));
+    select.pending = Some(task);
+    panel.edit = Some(EditState {
+        target: EditTarget::Field(panel.fields[index].path.clone()),
+        editor: Editor::Select(select),
+        popup: true,
+        title: "Shell".into(),
+        note: String::new(),
+    });
+    panel.choices_response(
+        task,
+        Ok(ConfigReply::ExecutableChoices(vec![
+            ChoiceOption::new("auto", "Auto"),
+            ChoiceOption::new("/bin/zsh", "zsh (/bin/zsh)"),
+        ])),
+    );
+    panel.edit = None;
+    panel.rebuild();
+    let summary = controls::summary(&panel.controls[index], &json!("/bin/zsh")).unwrap();
+    assert!(
+        summary.contains("zsh (/bin/zsh)"),
+        "重建后误标为自定义：{summary}"
+    );
+}
+
 /// 弹窗列表滚轮只滚自己的视口，光标行不动。
 #[test]
 fn popup_wheel_scrolls_viewport_not_cursor() {

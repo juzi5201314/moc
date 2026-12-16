@@ -25,16 +25,13 @@ import {
   XIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { EASE_OUT_EXPO, EASE_STANDARD } from "@/components/common/motion";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { type MsgKey, useI18n, useT } from "@/lib/i18n";
+import { type MsgKey, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ConfigField, ConfigScope, SettingsDocument } from "@/protocol/types";
-import { useConnection } from "@/store/connection";
-import { useTabs } from "@/store/tabs";
-import { useTranscript } from "@/store/transcript";
 import { type SettingsSection, useUi } from "@/store/ui";
 import { FieldList } from "./field";
 import {
@@ -48,7 +45,7 @@ import {
 } from "./sections";
 import { SegmentedControl } from "./settings-controls";
 import { SettingsContent, SettingsLoading, settingsModule } from "./settings-loading";
-import { flushSettings, loadSettings, useSettings } from "./settings-store";
+import { flushSettings, useActiveSettings, useSettings } from "./settings-store";
 
 const providers = settingsModule(() => import("./providers").then((m) => m.ProvidersSection));
 const browser = settingsModule(() => import("./browser-section").then((m) => m.BrowserSection));
@@ -601,25 +598,23 @@ function SearchResults({
 
 export function SettingsDialog() {
   const t = useT();
-  const locale = useI18n((state) => state.locale);
   const reducedMotion = useReducedMotion();
   const settings = useUi((state) => state.settings);
   const [section, setSection] = useState<SettingsSection>(settings.section ?? "general");
   const [query, setQuery] = useState("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const scope = useSettings((state) => state.scope);
-  // 项目范围跟随当前会话的工作目录。
-  const activeCwd = useTranscript(
-    (state) => state.bySession[useTabs.getState().active ?? ""]?.info.cwd,
-  );
-  const coreCwd = useConnection((state) => state.config?.cwd);
-  const cwd = activeCwd || coreCwd || "";
-  const doc = useSettings((state) => (!cwd || state.cwd === cwd ? state.docs[scope] : undefined));
-  const error = useSettings((state) =>
-    !cwd || state.cwd === cwd ? state.errors[scope] : undefined,
-  );
-  const loading = useSettings((state) => state.loading[scope]);
-  const pending = !doc && !error && Boolean(cwd || loading);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const { cwd, scope, doc, error, pending } = useActiveSettings(settings.open);
+
+  // 分包晚于弹窗挂载时，补上正常打开时搜索框会获得的焦点。
+  useLayoutEffect(() => {
+    const input = searchRef.current;
+    if (!settings.open || !input) return;
+    const dialog = input.closest('[role="dialog"]');
+    if (dialog?.querySelector('[data-slot="dialog-close"]') === document.activeElement) {
+      input.focus();
+    }
+  }, [settings.open]);
 
   useEffect(() => {
     if (!settings.open) {
@@ -630,11 +625,6 @@ export function SettingsDialog() {
     setQuery("");
   }, [settings.open, settings.section]);
 
-  useEffect(() => {
-    void locale;
-    if (settings.open && cwd) void loadSettings(cwd);
-  }, [settings.open, cwd, locale]);
-
   // 切换分区或搜索时将内容滚动区温和归顶，避免带着上一个分区的滚动位置进入新页面。
   useEffect(() => {
     void section;
@@ -644,6 +634,7 @@ export function SettingsDialog() {
 
   const meta = SECTIONS.find((item) => item.id === section) ?? SECTIONS[0];
   const local = Boolean(LOCAL_SECTIONS[section]) && !query;
+  const page = query ? "__search__" : pending ? "loading" : section;
 
   const body = (() => {
     if (query) {
@@ -723,6 +714,7 @@ export function SettingsDialog() {
           <label className="flex h-8 items-center gap-2 rounded-lg bg-accent/65 px-2.5 transition-colors hover:bg-accent focus-within:bg-accent">
             <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
             <input
+              ref={searchRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t("sd.search_ph")}
@@ -825,10 +817,7 @@ export function SettingsDialog() {
           {error && (doc || query) && !local && (
             <p className="mb-3 text-xs text-destructive">{t("sd.load_failed", { error })}</p>
           )}
-          <div
-            key={query ? "__search__" : pending && !local ? "loading" : section}
-            className="moc-fade-in"
-          >
+          <div key={local ? section : `${scope}:${page}`} className="moc-fade-in">
             {body}
           </div>
         </div>

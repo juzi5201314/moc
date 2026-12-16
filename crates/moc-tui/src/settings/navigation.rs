@@ -41,6 +41,7 @@ impl SettingsPanel {
         // 不能用本地值推断结果覆盖它，否则动态字段会丢失且描述/类型会漂移。
         // 供应商目录按当前 API 重建，避免本地切换协议后旧字段与候选值继续残留。
         // 其他目录仍增量补充，保留服务端插件声明的类型与说明。
+        let previous = std::mem::take(&mut self.fields);
         self.fields = data
             .fields
             .iter()
@@ -54,6 +55,15 @@ impl SettingsPanel {
                 .any(|existing| existing.path == field.path)
             {
                 self.fields.push(field);
+            }
+        }
+        // 保存回执和本地目录都只有 Auto；沿用当前面板已探测的选项，不重新扫描。
+        for old in previous {
+            if (super::editing::is_bash_shell(&old.path)
+                || super::editing::is_browser_executable(&old.path))
+                && let Some(field) = self.fields.iter_mut().find(|field| field.path == old.path)
+            {
+                field.kind = old.kind;
             }
         }
         self.fields.extend(crate::config::fields());

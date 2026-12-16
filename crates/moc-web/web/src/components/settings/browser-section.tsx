@@ -39,9 +39,9 @@ import type {
 import { useBrowserProbe } from "./discovery";
 import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { Card, ModelSelectorRow } from "./sections";
-import { SegmentedControl } from "./settings-controls";
+import { SegmentedControl, useTextDraft } from "./settings-controls";
 import { SettingsLoading } from "./settings-loading";
-import { useSettings, writeField, writeSettings } from "./settings-store";
+import { captureExecutableWrite, useSettings, writeField, writeSettings } from "./settings-store";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -92,11 +92,11 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
   const viewportHeight = Number(heightVal.explicit ?? heightVal.fallback ?? 800);
   const idleTimeout = Number(idleVal.explicit ?? idleVal.fallback ?? 300);
 
-  const [customPath, setCustomPath] = useState(executable === "auto" ? "" : executable);
-  const [cdpDraft, setCdpDraft] = useState(cdpUrl);
-  const [widthDraft, setWidthDraft] = useState(String(viewportWidth));
-  const [heightDraft, setHeightDraft] = useState(String(viewportHeight));
-  const [idleDraft, setIdleDraft] = useState(String(idleTimeout));
+  const [customPath, setCustomPath] = useTextDraft(executable === "auto" ? "" : executable);
+  const [cdpDraft, setCdpDraft] = useTextDraft(cdpUrl);
+  const [widthDraft, setWidthDraft] = useTextDraft(String(viewportWidth));
+  const [heightDraft, setHeightDraft] = useTextDraft(String(viewportHeight));
+  const [idleDraft, setIdleDraft] = useTextDraft(String(idleTimeout));
 
   const [testingExec, setTestingExec] = useState(false);
   const [execFeedback, setExecFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -111,41 +111,31 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
   const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
-    setCustomPath(executable === "auto" ? "" : executable);
-  }, [executable]);
-
-  useEffect(() => {
-    setCdpDraft(cdpUrl);
-  }, [cdpUrl]);
-
-  useEffect(() => {
-    setWidthDraft(String(viewportWidth));
-    setHeightDraft(String(viewportHeight));
-    setIdleDraft(String(idleTimeout));
-  }, [viewportWidth, viewportHeight, idleTimeout]);
-
-  useEffect(() => {
     void runProbe();
   }, [runProbe]);
 
-  const handleSelectExecutable = async (value: string) => {
+  const handleSelectExecutable = (value: string) => {
     setExecFeedback(null);
-    await writeField(["tools", "browser", "executable"], value === "auto" ? undefined : value);
+    setCustomPath(null);
+    const reset = value === "auto" && (execVal.fallback ?? "auto") === "auto";
+    void writeField(["tools", "browser", "executable"], reset ? undefined : value);
   };
 
   const handleTestExecutable = async (target: string, applyAfter: boolean) => {
     const trimmed = target.trim();
     if (!trimmed) return;
+    const apply = captureExecutableWrite(["tools", "browser", "executable"]);
     setTestingExec(true);
     setExecFeedback(null);
     try {
       const res = await rpc.call<BrowserTestResult>("browser/test", { executable: trimmed });
       if (res.ok) {
         const text = t("brs.test_ok", { summary: testSummary(res, trimmed) });
-        setExecFeedback({ ok: true, text });
         if (applyAfter) {
-          await writeField(["tools", "browser", "executable"], trimmed);
+          if (!(await apply(trimmed))) return;
+          setCustomPath(null);
         }
+        setExecFeedback({ ok: true, text });
       } else {
         setExecFeedback({
           ok: false,
@@ -186,6 +176,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
 
   const commitCdp = () => {
     const trimmed = cdpDraft.trim();
+    setCdpDraft(null);
     if (trimmed === cdpUrl) return;
     void writeField(["tools", "browser", "cdp_url"], trimmed ? trimmed : undefined);
   };
@@ -197,8 +188,8 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
       Number.isFinite(w) && w >= 320 && w <= 3840 && w !== viewportWidth ? w : undefined;
     const nextH =
       Number.isFinite(h) && h >= 240 && h <= 2160 && h !== viewportHeight ? h : undefined;
-    if (nextW === undefined) setWidthDraft(String(viewportWidth));
-    if (nextH === undefined) setHeightDraft(String(viewportHeight));
+    setWidthDraft(null);
+    setHeightDraft(null);
     if (nextW !== undefined || nextH !== undefined) {
       void writeSettings((current) => {
         let next = current;
@@ -213,10 +204,9 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
 
   const commitIdleTimeout = () => {
     const secs = Math.round(Number(idleDraft));
+    setIdleDraft(null);
     if (Number.isFinite(secs) && secs >= 10 && secs <= 86400 && secs !== idleTimeout) {
       void writeField(["tools", "browser", "idle_timeout_secs"], secs);
-    } else {
-      setIdleDraft(String(idleTimeout));
     }
   };
 
@@ -351,6 +341,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
             overridden={execVal.explicit !== undefined}
             onReset={() => {
               setExecFeedback(null);
+              setCustomPath(null);
               void writeField(["tools", "browser", "executable"], undefined);
             }}
             wide
@@ -361,7 +352,8 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                 <div className="divide-y divide-border-subtle">
                   <button
                     type="button"
-                    onClick={() => void handleSelectExecutable("auto")}
+                    disabled={testingExec}
+                    onClick={() => handleSelectExecutable("auto")}
                     className={cn(
                       "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors hover:bg-surface-hover",
                       executable === "auto" && "bg-accent",
@@ -387,8 +379,8 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
                       <button
                         key={`${cand.origin}:${cand.path}`}
                         type="button"
-                        disabled={!cand.usable}
-                        onClick={() => void handleSelectExecutable(cand.path)}
+                        disabled={testingExec || !cand.usable}
+                        onClick={() => handleSelectExecutable(cand.path)}
                         className={cn(
                           "flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-ui transition-colors",
                           cand.usable ? "hover:bg-surface-hover" : "cursor-not-allowed opacity-60",
@@ -435,6 +427,7 @@ export function BrowserSection({ doc }: { doc: SettingsDocument }) {
               <div className="flex flex-wrap items-center gap-2">
                 <Input
                   value={customPath}
+                  disabled={testingExec}
                   onChange={(event) => {
                     setCustomPath(event.target.value);
                     setExecFeedback(null);

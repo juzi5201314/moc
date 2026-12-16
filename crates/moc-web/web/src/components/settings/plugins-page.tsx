@@ -1,30 +1,15 @@
 // 插件页：标签栏里的独立页面，复用设置里的插件概览与 plugins.* 配置字段。
 
-import { useEffect } from "react";
 import { useT } from "@/lib/i18n";
-import { useConnection } from "@/store/connection";
-import { useTabs } from "@/store/tabs";
-import { useTranscript } from "@/store/transcript";
 import { FieldList } from "./field";
 import { PluginsOverview } from "./sections";
 import { SaveStatus, ScopeSwitch } from "./settings-dialog";
 import { SettingsLoading } from "./settings-loading";
-import { loadSettings, useSettings } from "./settings-store";
+import { useActiveSettings } from "./settings-store";
 
 export function PluginsPage() {
   const t = useT();
-  const doc = useSettings((state) => state.docs[state.scope]);
-  const error = useSettings((state) => state.errors[state.scope]);
-  const loading = useSettings((state) => state.loading[state.scope]);
-  const activeCwd = useTranscript(
-    (state) => state.bySession[useTabs.getState().active ?? ""]?.info.cwd,
-  );
-  const coreCwd = useConnection((state) => state.config?.cwd);
-  const cwd = activeCwd || coreCwd || "";
-
-  useEffect(() => {
-    if (cwd) void loadSettings(cwd);
-  }, [cwd]);
+  const { scope, doc, error, pending } = useActiveSettings();
 
   const fields = doc?.fields.filter((field) => field.path[0] === "plugins") ?? [];
 
@@ -47,16 +32,11 @@ export function PluginsPage() {
               {t("sd.load_failed", { error })}
             </p>
           )}
-          {!doc
-            ? !error &&
-              (loading || cwd ? (
-                <SettingsLoading />
-              ) : (
-                <p className="py-10 text-center text-ui text-text-tertiary">
-                  {t("sd.not_connected")}
-                </p>
-              ))
-            : fields.length > 0 && <FieldList fields={fields} doc={doc} />}
+          {pending && <SettingsLoading />}
+          {!doc && !error && !pending && (
+            <p className="py-10 text-center text-ui text-text-tertiary">{t("sd.not_connected")}</p>
+          )}
+          {doc && fields.length > 0 && <FieldList key={scope} fields={fields} doc={doc} />}
         </div>
       </div>
     </div>

@@ -64,9 +64,10 @@ import {
   FieldResetButton,
   SegmentedControl,
   StringListEditor,
+  useTextDraft,
 } from "./settings-controls";
 import { SettingsLoading } from "./settings-loading";
-import { useSettings, writeField } from "./settings-store";
+import { captureExecutableWrite, useSettings, writeField } from "./settings-store";
 
 const CUSTOM_LANG = "__custom__";
 
@@ -135,8 +136,7 @@ function BashShellEditor({
     !detectedOptions.some((item) => item.value === explicitText);
 
   const [open, setOpen] = useState(false);
-  const [draftOverride, setDraft] = useState<string | null>(null);
-  const draft = draftOverride ?? (isCustomExplicit ? explicitText : "");
+  const [draft, setDraft] = useTextDraft(isCustomExplicit ? explicitText : "");
   const [testing, setTesting] = useState<string | null>(null);
   const showTesting = useDelayedFlag(testing !== null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -144,7 +144,6 @@ function BashShellEditor({
 
   useEffect(() => {
     void explicitText;
-    setDraft(null);
     setLocalError(null);
     if (!overridden) setVerified(null);
   }, [explicitText, overridden]);
@@ -171,7 +170,10 @@ function BashShellEditor({
     onError(null);
     const nextValue = fallbackText === "auto" ? undefined : "auto";
     const saved = await writeField(field.path, nextValue);
-    if (saved) setOpen(false);
+    if (saved) {
+      setDraft(null);
+      setOpen(false);
+    }
   };
 
   const testAndCommit = async (candidate: string, marker: string) => {
@@ -188,6 +190,7 @@ function BashShellEditor({
       onError(msg);
       return;
     }
+    const apply = captureExecutableWrite(field.path);
     setTesting(marker);
     setLocalError(null);
     setVerified(null);
@@ -203,8 +206,9 @@ function BashShellEditor({
         onError(reply.data.message);
         return;
       }
-      const saved = await writeField(field.path, trimmed);
+      const saved = await apply(trimmed);
       if (saved) {
+        setDraft(null);
         setVerified(reply.data.message);
         setOpen(false);
       }
@@ -622,7 +626,7 @@ export function SettingRow({
   );
 }
 
-/** 文本类编辑器：本地草稿，失焦或回车时解析并保存；非聚焦时跟随文档。 */
+/** 文本类编辑器：失焦或回车时解析并保存。 */
 function TextEditor({
   field,
   explicitText,
@@ -635,19 +639,17 @@ function TextEditor({
   onError: (error: string | null) => void;
 }) {
   const t = useT();
-  const [draft, setDraft] = useState(explicitText);
-  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useTextDraft(explicitText);
   const multiline =
     field.kind.type === "multiline" || field.kind.type === "object" || field.kind.type === "json";
   const isBaseUrl =
     field.path[0] === "providers" && field.path.length === 3 && field.path[2] === "base_url";
 
-  useEffect(() => {
-    if (!focused) setDraft(explicitText);
-  }, [explicitText, focused]);
-
   const commit = () => {
-    if (draft === explicitText) return;
+    if (draft === explicitText) {
+      setDraft(null);
+      return;
+    }
     if (isBaseUrl) {
       const trimmed = draft.trim();
       if (trimmed && !trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
@@ -662,16 +664,13 @@ function TextEditor({
     }
     onError(null);
     void writeField(field.path, parsed.value);
+    setDraft(null);
   };
 
   const common = {
     value: draft,
     placeholder,
-    onFocus: () => setFocused(true),
-    onBlur: () => {
-      setFocused(false);
-      commit();
-    },
+    onBlur: commit,
     "aria-label": field.label,
   };
 
@@ -696,16 +695,12 @@ function TextEditor({
         value={draft}
         placeholder={placeholder}
         ariaLabel={field.label}
-        onFocus={() => setFocused(true)}
-        onBlur={() => {
-          setFocused(false);
-          commit();
-        }}
+        onBlur={commit}
         onChange={setDraft}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.currentTarget.blur();
           if (event.key === "Escape") {
-            setDraft(explicitText);
+            setDraft(null);
             onError(null);
           }
         }}
@@ -722,7 +717,7 @@ function TextEditor({
       onKeyDown={(event) => {
         if (event.key === "Enter") event.currentTarget.blur();
         if (event.key === "Escape") {
-          setDraft(explicitText);
+          setDraft(null);
           onError(null);
         }
       }}

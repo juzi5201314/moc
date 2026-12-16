@@ -2,13 +2,17 @@
 // 前端所有修改 0ms 生效且永不等待 RPC；同一 `(cwd, scope)` 最多同时存在 1 个在途保存，
 // 连续编辑自动合并为单次尾随冲刷，失败时精准回滚并重读。
 
+import { useEffect } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
-import { t } from "@/lib/i18n";
-import { deriveOptimisticDoc, setPath } from "@/lib/settings-doc";
+import { useShallow } from "zustand/react/shallow";
+import { t, useI18n } from "@/lib/i18n";
+import { deriveOptimisticDoc, getPath, setPath } from "@/lib/settings-doc";
 import { rpc } from "@/protocol/client";
 import type { ConfigAction, ConfigReply, ConfigScope, SettingsDocument } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
+import { useTabs } from "@/store/tabs";
+import { useTranscript } from "@/store/transcript";
 
 type Doc = Record<string, unknown>;
 
@@ -47,6 +51,34 @@ export const useSettings = create<SettingsState>()((set) => ({
     set({ providerFocus: { providerId, modelId, nonce: Date.now() } }),
   clearProviderFocus: () => set({ providerFocus: null }),
 }));
+
+export function useSettingsScope(cwd: string, scope: ConfigScope) {
+  return useSettings(
+    useShallow((state) => {
+      const current = !cwd || state.cwd === cwd;
+      const doc = current ? state.docs[scope] : undefined;
+      const error = current ? state.errors[scope] : undefined;
+      const pending = !doc && !error && Boolean(cwd || state.loading[scope]);
+      return { doc, error, pending };
+    }),
+  );
+}
+
+/** 标签切换不一定修改会话内容，设置弹窗和插件页都要单独订阅活动标签。 */
+export function useActiveSettings(open = true) {
+  const active = useTabs((state) => state.active);
+  const activeCwd = useTranscript((state) => state.bySession[active ?? ""]?.info.cwd);
+  const coreCwd = useConnection((state) => state.config?.cwd);
+  const cwd = activeCwd || coreCwd || "";
+  const locale = useI18n((state) => state.locale);
+  const scope = useSettings((state) => state.scope);
+  const view = useSettingsScope(cwd, scope);
+  useEffect(() => {
+    void locale;
+    if (open && cwd) void loadSettings(cwd);
+  }, [open, cwd, locale]);
+  return { cwd, scope, ...view };
+}
 
 type ScopeSync = {
   key: string;
@@ -255,6 +287,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
     if (useSettings.getState().cwd === slot.cwd) {
       useSettings.setState((prev) => ({
         docs: { ...prev.docs, [slot.scope]: slot.local },
+        errors: { ...prev.errors, [slot.scope]: undefined },
         ...(slot.localGen === sentGen ? { savedAt: Date.now() } : {}),
       }));
     }
@@ -297,6 +330,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
       if (useSettings.getState().cwd === slot.cwd) {
         useSettings.setState((prev) => ({
           docs: { ...prev.docs, [slot.scope]: slot.local },
+          errors: { ...prev.errors, [slot.scope]: undefined },
         }));
       }
     } catch {
@@ -394,6 +428,19 @@ export function writeField(
   targetScope?: ConfigScope,
 ): Promise<boolean> {
   return writeSettings((doc) => setPath(doc, path, value), undefined, targetScope);
+}
+
+/** 校验通过后只写发起时的范围；切换目录或该路径已被修改时，丢弃过期结果。 */
+export function captureExecutableWrite(path: string[]) {
+  const { cwd, scope, docs } = useSettings.getState();
+  const original = getPath(docs[scope]?.document, path);
+  return async (value: string) => {
+    const current = useSettings.getState();
+    if (current.cwd !== cwd || getPath(current.docs[scope]?.document, path) !== original) {
+      return false;
+    }
+    return writeField(path, value, scope);
+  };
 }
 
 /**
