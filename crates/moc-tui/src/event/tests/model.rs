@@ -342,6 +342,7 @@ async fn model_picker_mouse_selects_row_then_level_applies_inline() {
         max_output_tokens: None,
         inputs: Vec::new(),
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     };
     app.modal = Some(Modal::Model {
@@ -406,6 +407,7 @@ async fn model_picker_outside_click_closes_once_and_falls_through() {
         max_output_tokens: None,
         inputs: Vec::new(),
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     };
     let open_modal = || Modal::Model {
@@ -469,6 +471,7 @@ async fn model_picker_overlay_detail_blocks_mouse_passthrough() {
         max_output_tokens: None,
         inputs: Vec::new(),
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     };
     app.modal = Some(Modal::Model {

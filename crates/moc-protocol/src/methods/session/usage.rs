@@ -29,7 +29,7 @@ impl UsageSource {
 }
 
 /// 一个模型在当前会话中的累计用量。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelUsageSummary {
@@ -64,6 +64,10 @@ pub struct ModelUsageSummary {
     /// 首 token 之后的生成总时长，单位为毫秒；只统计上报了首 token 的请求。
     #[serde(default)]
     pub gen_ms: u64,
+    /// 服务端按「手动配置 → 在线价格目录」解析出的模型单价（美元 / 百万 token）；
+    /// 使已从当前配置移除的历史模型也能准确计算费用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<crate::methods::ModelPricing>,
 }
 
 impl ModelUsageSummary {
@@ -79,7 +83,7 @@ impl ModelUsageSummary {
 
 /// 当前会话的模型用量与全部模型总和
 /// （会话自身 + 未被回退孤立的全部后代会话）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SessionUsageResult {

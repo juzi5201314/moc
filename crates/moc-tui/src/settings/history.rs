@@ -212,8 +212,8 @@ impl SettingsPanel {
     /// 读取、发现、维护等回执：并入面板视图。
     pub(super) fn handle_response(
         &mut self,
-        _app: &mut App,
-        _connection: &EmbeddedConnection,
+        app: &mut App,
+        connection: &EmbeddedConnection,
         result: anyhow::Result<ConfigReply>,
     ) {
         match result {
@@ -232,6 +232,19 @@ impl SettingsPanel {
             | Ok(ConfigReply::ShellTest(_)) => {}
             Ok(ConfigReply::Maintenance(report)) => {
                 self.view = View::Maintenance { report, offset: 0 }
+            }
+            Ok(ConfigReply::PricingStatus(status)) => {
+                self.error = None;
+                self.message = Some(
+                    t!(
+                        "tui.usage.pricing_refreshed_short",
+                        matched = status.matched_models,
+                        total = status.configured_models,
+                        cached = status.total_models
+                    )
+                    .into_owned(),
+                );
+                crate::interaction::reload_configuration(app, connection);
             }
             Ok(ConfigReply::Updated(message)) => {
                 self.view = View::Fields;

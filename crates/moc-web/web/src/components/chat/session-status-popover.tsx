@@ -54,7 +54,11 @@ export function SessionStatusPopover({
   const swarmRevision = useTranscript((state) =>
     open ? state.bySession[sessionId]?.swarm?.revision : undefined,
   );
-  const usageRevision = useMemo(() => [revision, swarmRevision], [revision, swarmRevision]);
+  const pricingRevision = useConnection((state) => state.pricingRevision);
+  const usageRevision = useMemo(
+    () => [revision, swarmRevision, pricingRevision],
+    [revision, swarmRevision, pricingRevision],
+  );
   const usage = useFetch(
     sessionId,
     () =>

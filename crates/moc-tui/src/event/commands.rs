@@ -226,7 +226,25 @@ pub(super) fn dispatch_command(
             "reload" => refresh_plugins(app, connection, true, true),
             _ => app.set_notice(t!("tui.cmd.plugins_usage")),
         },
-        CommandId::Usage => refresh_usage(app, connection, true),
+        CommandId::Usage => {
+            let trimmed = rest.trim();
+            if trimmed.is_empty() {
+                refresh_usage(app, connection, true);
+            } else if trimmed == "pricing" {
+                super::usage::show_pricing_status(app, connection);
+            } else if let Some(target) = trimmed.strip_prefix("refresh")
+                && (target.is_empty() || target.starts_with(char::is_whitespace))
+            {
+                let source = target.trim();
+                super::usage::refresh_pricing(
+                    app,
+                    connection,
+                    (!source.is_empty()).then(|| source.to_owned()),
+                );
+            } else {
+                app.set_notice(t!("tui.usage.usage_cmd_hint"));
+            }
+        }
         CommandId::Export => {
             let Some(session_id) = session_id else {
                 return;

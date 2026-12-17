@@ -162,7 +162,13 @@ function FastModeRow({
 }
 
 /** 价格格：只画配置了的单价，模型没配 pricing 时整段不出现。 */
-function PriceGrid({ pricing }: { pricing: ModelPricing }) {
+function PriceGrid({
+  pricing,
+  origin,
+}: {
+  pricing: ModelPricing;
+  origin?: ModelInfo["pricing_origin"];
+}) {
   const t = useT();
   const cells: [string, number][] = [[t("mp.input"), pricing.input]];
   if (pricing.cache_read != null) cells.push([t("mp.cache_read"), pricing.cache_read]);
@@ -186,6 +192,14 @@ function PriceGrid({ pricing }: { pricing: ModelPricing }) {
           </div>
         </div>
       ))}
+      {origin?.kind === "auto" && (
+        <div
+          title={origin.matched_id}
+          className="col-span-full px-2 pb-1 text-2xs text-text-tertiary"
+        >
+          {t("mp.pricing_auto", { source: origin.source })}
+        </div>
+      )}
     </div>
   );
 }
@@ -264,7 +278,7 @@ function ModelCard({
           {model.fast_mode && onFast && <FastModeRow enabled={fast} onChange={onFast} />}
         </div>
       )}
-      {model.pricing && <PriceGrid pricing={model.pricing} />}
+      {model.pricing && <PriceGrid pricing={model.pricing} origin={model.pricing_origin} />}
     </>
   );
 }

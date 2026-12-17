@@ -47,6 +47,7 @@ import type {
   ConfigReply,
   SettingsDocument,
 } from "@/protocol/types";
+import { selectModels, useConnection } from "@/store/connection";
 import { useUi } from "@/store/ui";
 import { useBrowserChoices, useShellChoices } from "./discovery";
 import {
@@ -761,6 +762,7 @@ export function FieldRow({
 }) {
   const t = useT();
   const scope = useSettings((state) => state.scope);
+  const models = useConnection(selectModels);
   const [error, setError] = useState<string | null>(null);
   const fieldId = useId();
   const { explicit, fallback } = fieldValues(doc, field.path);
@@ -816,8 +818,24 @@ export function FieldRow({
     );
   } else if (isPricing) {
     wide = true;
+    const providerModelId =
+      field.path[0] === "providers" && field.path[2] === "models" && field.path.length === 5
+        ? `${field.path[1]}/${field.path[3]}`
+        : null;
+    const matchedModel = providerModelId
+      ? models.find((item) => item.id === providerModelId)
+      : undefined;
+    const autoOrigin =
+      matchedModel?.pricing_origin?.kind === "auto" ? matchedModel.pricing_origin : null;
     editor = (
-      <PricingEditor path={field.path} explicit={explicit} fallback={fallback} onError={setError} />
+      <PricingEditor
+        path={field.path}
+        explicit={explicit}
+        fallback={fallback}
+        autoPricing={autoOrigin ? matchedModel?.pricing : null}
+        autoOrigin={autoOrigin}
+        onError={setError}
+      />
     );
   } else if (isModelField && leaf === "input") {
     const inputs = ["text", "image", "audio", "video"];

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 3c0d4a6a361165bb
+// schema sha256: b4760fbf51819a10
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -460,6 +460,13 @@ export type ConfigAction =
       pinned: boolean;
     }
   | {
+      action: "pricing_status";
+    }
+  | {
+      action: "refresh_pricing";
+      source?: string | null;
+    }
+  | {
       action: "maintenance";
       apply: boolean;
     };
@@ -528,6 +535,27 @@ export type FieldKind =
  */
 export type ModelInput = "text" | "image" | "audio" | "video";
 /**
+ * 模型定价来源。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PricingOrigin".
+ */
+export type PricingOrigin =
+  | {
+      kind: "manual";
+    }
+  | {
+      kind: "auto";
+      /**
+       * 在该源中匹配到的模型标识。
+       */
+      matched_id: string;
+      /**
+       * 命中的价格源标识（如 `models.dev`、`litellm`、`openrouter` 或自定义 URL）。
+       */
+      source: string;
+    };
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ConfigReply".
  */
@@ -555,6 +583,10 @@ export type ConfigReply =
   | {
       data: MaintenanceReport;
       kind: "maintenance";
+    }
+  | {
+      data: PricingCatalogStatus;
+      kind: "pricing_status";
     }
   | {
       data: string;
@@ -3157,9 +3189,13 @@ export interface ModelInfo {
    */
   max_output_tokens?: number | null;
   /**
-   * 每百万 token 定价（美元）；`None` 表示未配置，前端应隐藏费用段。
+   * 每百万 token 定价（美元）；`None` 表示未配置且未能自动匹配，前端应隐藏费用段。
    */
   pricing?: ModelPricing | null;
+  /**
+   * 模型定价来源（手动配置或在线自动匹配）；未定价时为 `None`。
+   */
+  pricing_origin?: PricingOrigin | null;
   /**
    * 模型允许选择的思考等级；`None` 表示前端使用默认集合。
    */
@@ -3226,6 +3262,86 @@ export interface MaintenanceReport {
   bytes: number;
   protected: number;
   removed: string[];
+}
+/**
+ * 在线模型价格目录整体状态与覆盖统计。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PricingCatalogStatus".
+ */
+export interface PricingCatalogStatus {
+  /**
+   * 是否启用在线价格自动匹配。
+   */
+  auto: boolean;
+  /**
+   * 当前已配置对话模型总数。
+   */
+  configured_models: number;
+  /**
+   * 最近一次成功同步或校验的 Unix 毫秒时间戳。
+   */
+  last_updated_at_ms?: number | null;
+  /**
+   * 当前已配置对话模型中拥有有效价格（手动或自动匹配）的数量。
+   */
+  matched_models: number;
+  /**
+   * 下一次计划自动更新的 Unix 毫秒时间戳；关闭定时更新时为空。
+   */
+  next_refresh_at_ms?: number | null;
+  /**
+   * 自动定时更新间隔（小时）；0 表示关闭定时更新。
+   */
+  refresh_interval_hours: number;
+  /**
+   * 当前是否正在执行刷新。
+   */
+  refreshing: boolean;
+  /**
+   * 按匹配优先级排列的各在线源状态。
+   */
+  sources?: PricingSourceStatus[];
+  /**
+   * 所有启用源当前缓存的模型价格总条数。
+   */
+  total_models: number;
+}
+/**
+ * 单个在线价格源的同步状态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PricingSourceStatus".
+ */
+export interface PricingSourceStatus {
+  /**
+   * 最近一次成功校验（含 HTTP 304）的 Unix 毫秒时间戳。
+   */
+  checked_at_ms?: number | null;
+  /**
+   * 最近一次同步错误信息；成功时为空。
+   */
+  error?: string | null;
+  /**
+   * 最近一次拉取到新数据的 Unix 毫秒时间戳。
+   */
+  fetched_at_ms?: number | null;
+  /**
+   * 源标识（`models.dev`、`litellm`、`openrouter` 或自定义 URL）。
+   */
+  id: string;
+  /**
+   * 本地缓存中该源收录的模型价格条数。
+   */
+  model_count: number;
+  /**
+   * 同步状态：`ok` / `not_modified` / `error` / `pending`。
+   */
+  status: string;
+  /**
+   * 实际拉取 URL。
+   */
+  url: string;
 }
 /**
  * 当前会话按阈值自动压缩的策略。
@@ -4936,6 +5052,11 @@ export interface ModelUsageSummary {
    * 输出 token 总数。
    */
   output_tokens: number;
+  /**
+   * 服务端按「手动配置 → 在线价格目录」解析出的模型单价（美元 / 百万 token）；
+   * 使已从当前配置移除的历史模型也能准确计算费用。
+   */
+  pricing?: ModelPricing | null;
   /**
    * 思考 token；上游不提供时为 `None`。
    */
@@ -7984,6 +8105,11 @@ export interface ModelUsageSummary1 {
    * 输出 token 总数。
    */
   output_tokens: number;
+  /**
+   * 服务端按「手动配置 → 在线价格目录」解析出的模型单价（美元 / 百万 token）；
+   * 使已从当前配置移除的历史模型也能准确计算费用。
+   */
+  pricing?: ModelPricing | null;
   /**
    * 思考 token；上游不提供时为 `None`。
    */

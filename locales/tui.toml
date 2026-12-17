@@ -577,6 +577,7 @@ provider = { zh = "provider “%{title}” 的连接与模型配置。", en = "C
 model = { zh = "模型 “%{title}” 的参数配置。", en = "Settings for model “%{title}”." }
 model_detail = { zh = "模型 “%{title}”：%{detail}。", en = "Model “%{title}”: %{detail}." }
 roles = { zh = "各会话角色使用的模型，候选来自已配置的模型列表。", en = "Models assigned to each session role from configured models." }
+pricing = { zh = "在线模型价格源、自动定时刷新与手动更新设置（按 p 立即刷新）。", en = "Online model pricing feeds, scheduled auto-refresh, and manual sync (press p to refresh)." }
 defaults = { zh = "匹配 “%{pattern}” 的模型默认参数规则。", en = "Default parameter rules for models matching “%{pattern}”." }
 agents = { zh = "子代理并发上限与默认运行参数。", en = "Subagent concurrency limits and default parameters." }
 context_files = { zh = "随请求自动加载的上下文规则文件。", en = "Context rule files loaded automatically with each request." }
@@ -797,6 +798,7 @@ running_fmt = { zh = "Compacting… (%{secs}s)", en = "Compacting… (%{secs}s)"
 
 [tui.nav]
 models_roles = { zh = "Model Roles", en = "Model Roles" }
+models_pricing = { zh = "Model Pricing", en = "Model Pricing" }
 agents = { zh = "Subagents", en = "Subagents" }
 default_fmt = { zh = "Default %{pattern}", en = "Default %{pattern}" }
 web_fetch = { zh = "Web Fetch", en = "Web Fetch" }
@@ -1102,6 +1104,7 @@ node_error_fmt = { zh = "%{err} · n Retry", en = "%{err} · n Retry" }
 [tui.usage]
 load_failed_fmt = { zh = "读取用量失败：%{err}", en = "Failed to load usage: %{err}" }
 title = { zh = "Session Usage", en = "Session Usage" }
+est_cost = { zh = "Est. cost", en = "Est. cost" }
 model_time = { zh = "Model time", en = "Model time" }
 tool_time = { zh = "Tool time", en = "Tool time" }
 ttft = { zh = "Avg TTFT", en = "Avg TTFT" }
@@ -1114,9 +1117,23 @@ col_output = { zh = "Output", en = "Output" }
 col_cache = { zh = "Cache", en = "Cache" }
 col_thinking = { zh = "Thinking", en = "Thinking" }
 col_gen = { zh = "Gen", en = "Gen" }
+col_cost = { zh = "Cost", en = "Cost" }
 subagent_fmt = { zh = "%{label} (subagent)", en = "%{label} (subagent)" }
 total = { zh = "Total", en = "Total" }
 unknown = { zh = "unknown", en = "unknown" }
+usage_cmd_hint = { zh = "用法：/usage [pricing|refresh [source]]", en = "Usage: /usage [pricing|refresh [source]]" }
+pricing_title = { zh = "Model Pricing", en = "Model Pricing" }
+pricing_refreshed = { zh = "Model Pricing（已刷新）", en = "Model Pricing (refreshed)" }
+pricing_refreshing = { zh = "正在刷新在线模型价格…", en = "Refreshing online model pricing..." }
+pricing_refresh_failed_fmt = { zh = "刷新在线模型价格失败：%{err}", en = "Failed to refresh model pricing: %{err}" }
+pricing_auto_on = { zh = "已开启", en = "enabled" }
+pricing_auto_off = { zh = "已关闭", en = "disabled" }
+pricing_schedule_fmt = { zh = "每 %{hours} 小时自动更新", en = "every %{hours}h" }
+pricing_schedule_manual = { zh = "仅手动刷新", en = "manual only" }
+pricing_coverage_fmt = { zh = "已定价 %{matched}/%{total} 个模型 · 缓存 %{cached} 条价格", en = "Priced %{matched}/%{total} models · %{cached} cached prices" }
+pricing_no_sources = { zh = "未配置在线价格源。", en = "No online pricing sources configured." }
+pricing_refresh_hint = { zh = "刷新价格", en = "Refresh pricing" }
+pricing_refreshed_short = { zh = "已刷新价格（覆盖 %{matched}/%{total} 个模型，缓存 %{cached} 条）", en = "Pricing refreshed (%{matched}/%{total} models priced, %{cached} cached)" }
 
 [tui.btw]
 finish_reason_fmt = { zh = "Finish reason: %{reason}", en = "Finish reason: %{reason}" }

@@ -367,6 +367,12 @@ fn fields_key(
             ConfigAction::Maintenance { apply: false },
             Job::Maintenance,
         ),
+        KeyCode::Char('p') if TABS[panel.tab] == "models" => panel.request(
+            connection,
+            &app.events,
+            ConfigAction::RefreshPricing { source: None },
+            Job::RefreshPricing,
+        ),
         KeyCode::Char(' ') => {
             if panel.cycle(app, connection) {
                 return false;

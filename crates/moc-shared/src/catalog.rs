@@ -255,6 +255,9 @@ fn rank(key: &str) -> usize {
         "cwd" => 3,
         "type" => 4,
         "headers" => 5,
+        // 在线模型价格自动匹配
+        "refresh_interval_hours" => 2,
+        "sources" => 3,
         _ => 100,
     }
 }
@@ -310,18 +313,22 @@ fn walk(
     {
         return;
     }
-    let object_editor = path.last().is_some_and(|key| {
-        matches!(
-            key.as_str(),
-            "headers"
-                | "env"
-                | "extra_body"
-                | "effort_map"
-                | "toggle_extra"
-                | "pricing"
-                | "endpoint"
-        )
-    });
+    let is_model_pricing = path.last().is_some_and(|key| key == "pricing")
+        && path
+            .first()
+            .is_some_and(|root| root == "providers" || root == "defaults");
+    let object_editor = is_model_pricing
+        || path.last().is_some_and(|key| {
+            matches!(
+                key.as_str(),
+                "headers"
+                    | "env"
+                    | "extra_body"
+                    | "effort_map"
+                    | "toggle_extra"
+                    | "endpoint"
+            )
+        });
     if let Value::Object(values) = value
         && !object_editor
     {

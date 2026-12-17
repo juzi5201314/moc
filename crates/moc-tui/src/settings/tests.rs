@@ -420,6 +420,7 @@ fn model_role_fields_carry_their_own_specials() {
         max_output_tokens: None,
         inputs: Vec::new(),
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     };
     let mut level = crate::modal::LevelState {

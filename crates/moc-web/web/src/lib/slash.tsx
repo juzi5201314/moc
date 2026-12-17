@@ -25,6 +25,7 @@ import type {
 import { pauseSession, retrySession, sendPrompt } from "@/store/actions";
 import { useBtw } from "@/store/btw";
 import { toInput, useComposer } from "@/store/composer";
+import { useConnection } from "@/store/connection";
 import { openFile } from "@/store/files";
 import {
   closeSession,
@@ -552,9 +553,34 @@ export function runSlash(
     case "context":
       useUi.getState().set({ contextDialog: sessionId });
       break;
-    case "usage":
-      useUi.getState().set({ statusPopover: { sessionId, kind: "usage" } });
+    case "usage": {
+      const rest = args.trim();
+      if (rest === "") {
+        useUi.getState().set({ statusPopover: { sessionId, kind: "usage" } });
+      } else if (rest === "pricing") {
+        openSettings("roles");
+      } else if (rest === "refresh" || rest.startsWith("refresh ")) {
+        const source = rest.slice("refresh".length).trim() || undefined;
+        void useConnection
+          .getState()
+          .refreshPricing(source)
+          .then((status) => {
+            toast.success(
+              t("slash.pricing_refreshed", {
+                matched: status.matched_models,
+                total: status.configured_models,
+                cached: status.total_models.toLocaleString(),
+              }),
+            );
+          })
+          .catch((error) =>
+            toast.error(t("slash.pricing_refresh_failed", { error: errorText(error) })),
+          );
+      } else {
+        toast(t("slash.usage", { usage: `/usage ${command.usage}` }));
+      }
       break;
+    }
     case "agents":
       useUi.getState().set({ statusPopover: { sessionId, kind: "agents" } });
       break;

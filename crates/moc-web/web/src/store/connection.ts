@@ -12,6 +12,7 @@ import {
   type ConfigReply,
   type InitializeResult,
   PROTOCOL_VERSION,
+  type PricingCatalogStatus,
 } from "@/protocol/types";
 import { useSessionMeta } from "./session-meta";
 
@@ -21,18 +22,29 @@ export type ConnectionState = {
   config: ConfigGetResult | null;
   /** 内置斜杠命令元数据，来自后端命令注册表（`/commands.json`）。 */
   commands: CommandMeta[];
+  /** 在线模型价格目录状态；按需加载或通过 `pricing/updated` 实时推送。 */
+  pricingStatus: PricingCatalogStatus | null;
+  /** 正在手动或后台刷新在线价格目录。 */
+  pricingRefreshing: boolean;
+  /** 每次价格目录更新递增，用于触发已打开的用量视图重新拉取含单价的统计。 */
+  pricingRevision: number;
   handshakeError: RpcError | null;
   /** 曾经成功握手过：用于区分「首次连不上」与「断线重连」。 */
   everOnline: boolean;
   refreshConfig: () => Promise<void>;
   refreshCommands: () => Promise<void>;
+  refreshPricingStatus: () => Promise<PricingCatalogStatus | null>;
+  refreshPricing: (source?: string) => Promise<PricingCatalogStatus>;
 };
 
-export const useConnection = create<ConnectionState>()((set) => ({
+export const useConnection = create<ConnectionState>()((set, get) => ({
   status: "offline",
   server: null,
   config: null,
   commands: [],
+  pricingStatus: null,
+  pricingRefreshing: false,
+  pricingRevision: 0,
   handshakeError: null,
   everOnline: false,
   refreshConfig: async () => {
@@ -49,6 +61,37 @@ export const useConnection = create<ConnectionState>()((set) => ({
   refreshCommands: async () => {
     const response = await fetch("/commands.json");
     if (response.ok) set({ commands: await response.json() });
+  },
+  refreshPricingStatus: async () => {
+    const reply = await rpc.call<ConfigReply>("config/manage", {
+      action: "pricing_status",
+    });
+    if (reply.kind === "pricing_status") {
+      set({ pricingStatus: reply.data, pricingRefreshing: reply.data.refreshing });
+      return reply.data;
+    }
+    return null;
+  },
+  refreshPricing: async (source?: string) => {
+    set({ pricingRefreshing: true });
+    try {
+      const reply = await rpc.call<ConfigReply>("config/manage", {
+        action: "refresh_pricing",
+        ...(source ? { source } : {}),
+      });
+      if (reply.kind !== "pricing_status") {
+        throw new Error(t("sd.bad_reply"));
+      }
+      set((state) => ({
+        pricingStatus: reply.data,
+        pricingRefreshing: reply.data.refreshing,
+        pricingRevision: state.pricingRevision + 1,
+      }));
+      await get().refreshConfig();
+      return reply.data;
+    } finally {
+      set({ pricingRefreshing: false });
+    }
   },
 }));
 
@@ -91,6 +134,18 @@ export async function setModelPinned(modelId: string, pinned: boolean): Promise<
   });
   await useConnection.getState().refreshConfig();
 }
+
+rpc.on("pricing/updated", (status) => {
+  useConnection.setState((state) => ({
+    pricingStatus: status,
+    pricingRefreshing: status.refreshing,
+    pricingRevision: state.pricingRevision + 1,
+  }));
+  void useConnection
+    .getState()
+    .refreshConfig()
+    .catch(() => undefined);
+});
 
 clientListeners.status.add((status) => useConnection.setState({ status }));
 clientListeners.ready.add((server) => {

@@ -119,6 +119,13 @@ pub enum AppEvent {
         text: String,
         error: bool,
     },
+    /// 服务端扇出的在线价格目录更新通知。
+    PricingUpdated(moc_protocol::methods::PricingCatalogStatus),
+    /// `/usage pricing` 与 `/usage refresh` 的输出便签。
+    PricingReport {
+        text: String,
+        error: bool,
+    },
     /// 插件斜杠命令的输出；`None` 表示执行失败，文本是给用户看的错误。
     PluginOutput {
         /// 命令名（不含斜杠），用于回显。
@@ -325,12 +332,22 @@ pub async fn connect_embedded(
             }
         });
 
-    let mcp_events = events;
+    let mcp_events = events.clone();
     let builder = builder.on_notification::<moc_protocol::methods::McpStatusUpdated, _, _>(
         move |params, _ctx| {
             let events = mcp_events.clone();
             async move {
                 let _ = events.send(AppEvent::McpStatus(params));
+            }
+        },
+    );
+
+    let pricing_events = events;
+    let builder = builder.on_notification::<moc_protocol::methods::PricingUpdated, _, _>(
+        move |params, _ctx| {
+            let events = pricing_events.clone();
+            async move {
+                let _ = events.send(AppEvent::PricingUpdated(params));
             }
         },
     );

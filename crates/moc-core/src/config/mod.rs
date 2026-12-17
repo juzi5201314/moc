@@ -99,6 +99,8 @@ pub struct ResolvedConfig {
     pub roles: ModelRoles,
     /// `[models.fusion]` 的默认组合；两侧都为空表示未配置。
     pub fusion: FusionDefaults,
+    /// `[models.pricing]`：在线模型价格自动匹配与定时更新配置。
+    pub pricing: crate::pricing::PricingConfig,
     /// `[models] recent`：最近使用模型最多保留几条；0 表示不记录。
     pub recent_limit: usize,
     pub tools: ToolsConfig,
@@ -400,6 +402,13 @@ impl ResolvedConfig {
         model.llm.clone()
     }
 
+    /// 返回已配置供应商的 `base_url`（即使该供应商当前停用或模型已被移除，仍可用于历史用量定价推断）。
+    pub fn provider_base_url(&self, provider_id: &str) -> Option<&str> {
+        self.providers
+            .get(provider_id)
+            .map(|provider| provider.base_url())
+    }
+
     fn from_merged(
         mut raw: Value,
         base_raw: Value,
@@ -414,6 +423,7 @@ impl ResolvedConfig {
         let document: ConfigDocument = raw.try_into().map_err(|error| {
             CoreError::Config(t!("core.err.field_invalid", error = error).into_owned())
         })?;
+        crate::pricing::validate_pricing_config(&document.models.pricing)?;
         let providers = resolve_catalog(&document.providers)?;
         validate_models(&document.models, &providers)?;
         if document.swarm.max_members == 0 {
@@ -465,6 +475,7 @@ impl ResolvedConfig {
             roles: document.models.roles,
             swarm: document.swarm,
             fusion: document.models.fusion,
+            pricing: document.models.pricing,
             recent_limit: document.models.recent,
             tools: document.tools,
             sandbox,

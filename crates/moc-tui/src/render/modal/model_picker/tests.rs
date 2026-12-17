@@ -36,6 +36,7 @@ fn model_picker_preserves_background_and_separates_detail_hits() {
         max_output_tokens: None,
         inputs: Vec::new(),
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     };
     app.modal = Some(Modal::Model {
@@ -117,6 +118,7 @@ fn detail_level_chip_shows_full_level_name() {
             max_output_tokens: None,
             inputs: Vec::new(),
             pricing: None,
+            pricing_origin: None,
             fast_mode: false,
         }],
         current: "p/model:max".into(),

@@ -726,6 +726,88 @@ impl CoreInner {
         }
     }
 
+    /// 惰性启动后台在线模型价格定时同步循环：
+    /// 启动后立即检查是否有缺失或过期的价格源；之后每 60s 或配置变更时重新检查并按间隔拉取，
+    /// 同步完成后经 `pricing/updated` 扇出给全部在线前端。
+    pub(crate) fn ensure_pricing_sync(self: &Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        if self
+            .pricing_sync_started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let weak = Arc::downgrade(self);
+            let shutdown = self.shutdown.clone();
+            tokio::spawn(async move {
+                // 启动时立即做一次到期检查（不阻塞启动路径），随后按 60s 节拍或配置变更事件唤醒。
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    let config = inner.config();
+                    if let Some(status) = inner.pricing.refresh_if_due(&config).await {
+                        inner.broadcast_pricing_updated(status);
+                    }
+                    let pricing = Arc::clone(&inner.pricing);
+                    drop(inner);
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.cancelled() => break,
+                        _ = pricing.wait_config_change() => {}
+                        _ = tick.tick() => {}
+                    }
+                }
+            });
+        }
+    }
+
+    /// 向所有已连接客户端异步扇出 `pricing/updated`，不阻塞调用方。
+    pub(crate) fn broadcast_pricing_updated(
+        &self,
+        status: moc_protocol::methods::PricingCatalogStatus,
+    ) {
+        let sinks = Arc::clone(&self.global_sinks);
+        let targets: Vec<(u64, moc_protocol::UpdateSink)> = sinks
+            .lock()
+            .iter()
+            .map(|(id, sink)| (*id, sink.clone()))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        tokio::spawn(async move {
+            let dead: Vec<u64> =
+                futures_util::future::join_all(targets.into_iter().map(|(id, sink)| {
+                    let status = status.clone();
+                    async move {
+                        matches!(
+                            sink.notify::<moc_protocol::methods::PricingUpdated>(status)
+                                .await,
+                            Err(moc_protocol::ProtocolError::ConnectionClosed)
+                        )
+                        .then_some(id)
+                    }
+                }))
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+            if !dead.is_empty() {
+                let mut table = sinks.lock();
+                for id in dead {
+                    table.remove(&id);
+                }
+            }
+        });
+    }
+
     /// 收集当前仍处于活跃/待恢复状态的子代理及其父会话 ID，防止空闲回收误卸运行中的代理树。
     async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
         let registry = self.agents.lock().await;

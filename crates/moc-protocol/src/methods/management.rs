@@ -1,7 +1,7 @@
 //! 配置编辑、供应商模型发现与存储维护。
 
-use super::InputPart;
-use crate::method::{ClientRequest, Method};
+use super::{Empty, InputPart};
+use crate::method::{ClientRequest, Method, ServerNotification};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -64,6 +64,13 @@ pub enum ConfigAction {
     PinModel {
         model_id: String,
         pinned: bool,
+    },
+    /// 查询在线模型价格目录的同步状态与覆盖情况。
+    PricingStatus,
+    /// 手动刷新在线模型价格目录（`source` 为空时刷新全部已配置源）。
+    RefreshPricing {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     Maintenance {
         apply: bool,
@@ -210,6 +217,67 @@ pub struct MaintenanceReport {
     pub applied: bool,
 }
 
+/// 单个在线价格源的同步状态。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PricingSourceStatus {
+    /// 源标识（`models.dev`、`litellm`、`openrouter` 或自定义 URL）。
+    pub id: String,
+    /// 实际拉取 URL。
+    pub url: String,
+    /// 本地缓存中该源收录的模型价格条数。
+    pub model_count: usize,
+    /// 最近一次拉取到新数据的 Unix 毫秒时间戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at_ms: Option<u64>,
+    /// 最近一次成功校验（含 HTTP 304）的 Unix 毫秒时间戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at_ms: Option<u64>,
+    /// 同步状态：`ok` / `not_modified` / `error` / `pending`。
+    pub status: String,
+    /// 最近一次同步错误信息；成功时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// 在线模型价格目录整体状态与覆盖统计。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PricingCatalogStatus {
+    /// 是否启用在线价格自动匹配。
+    pub auto: bool,
+    /// 自动定时更新间隔（小时）；0 表示关闭定时更新。
+    pub refresh_interval_hours: u64,
+    /// 当前是否正在执行刷新。
+    pub refreshing: bool,
+    /// 所有启用源当前缓存的模型价格总条数。
+    pub total_models: usize,
+    /// 当前已配置对话模型中拥有有效价格（手动或自动匹配）的数量。
+    pub matched_models: usize,
+    /// 当前已配置对话模型总数。
+    pub configured_models: usize,
+    /// 最近一次成功同步或校验的 Unix 毫秒时间戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_updated_at_ms: Option<u64>,
+    /// 下一次计划自动更新的 Unix 毫秒时间戳；关闭定时更新时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_refresh_at_ms: Option<u64>,
+    /// 按匹配优先级排列的各在线源状态。
+    #[serde(default)]
+    pub sources: Vec<PricingSourceStatus>,
+}
+
+/// 服务端通知：在线价格目录更新完成后扇出，前端可无感刷新模型单价与用量费用。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PricingUpdated;
+impl Method for PricingUpdated {
+    const NAME: &'static str = "pricing/updated";
+    type Params = PricingCatalogStatus;
+    type Result = Empty;
+    crate::method::json_codec!();
+}
+impl ServerNotification for PricingUpdated {}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
@@ -221,6 +289,7 @@ pub enum ConfigReply {
     ExecutableChoices(Vec<ChoiceOption>),
     ShellTest(ShellTestResult),
     Maintenance(MaintenanceReport),
+    PricingStatus(PricingCatalogStatus),
     Updated(String),
 }
 

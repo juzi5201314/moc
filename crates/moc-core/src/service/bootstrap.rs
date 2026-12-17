@@ -170,6 +170,11 @@ impl Core {
         }
     }
 
+    /// 显式启动后台在线模型价格定时同步循环（幂等；生产入口在创建 `Core` 后调用）。
+    pub fn start_pricing_sync(&self) {
+        self.inner.ensure_pricing_sync();
+    }
+
     /// 截断历史后被标孤儿的子代理：还在跑的停掉并广播状态。
     ///
     /// rewind/reask 共用——孤儿代理的收尾投递会污染截断后的历史、也会作废
@@ -389,6 +394,7 @@ impl Core {
             resolved.tools.browser.to_runtime_config(&resolved.home),
         );
         let report_sink = crate::tools::report::ReportSink::new(&resolved.home);
+        let pricing = crate::pricing::PricingService::load(&resolved.home);
         let inner = Arc::new(CoreInner {
             config: RwLock::new(resolved),
             boot: config.clone(),
@@ -436,6 +442,8 @@ impl Core {
             maintenance_started: std::sync::atomic::AtomicBool::new(false),
             cwd_last_used: parking_lot::Mutex::new(HashMap::new()),
             report_sink,
+            pricing,
+            pricing_sync_started: std::sync::atomic::AtomicBool::new(false),
         });
         inner.ensure_maintenance();
         let weak_inner = Arc::downgrade(&inner);

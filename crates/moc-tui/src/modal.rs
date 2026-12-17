@@ -53,6 +53,8 @@ pub struct ModelEntry {
     pub inputs: Vec<moc_protocol::methods::ModelInput>,
     /// 每百万 token 定价；未配置为 `None`。
     pub pricing: Option<moc_protocol::methods::ModelPricing>,
+    /// 定价来源（手动覆盖或在线源自动匹配）；未定价或伪值为 `None`。
+    pub pricing_origin: Option<moc_protocol::methods::PricingOrigin>,
     /// 模型声明支持 Fast Mode（`fast_mode = true`）；伪值与 Fusion 特殊项为 `false`。
     pub fast_mode: bool,
 }

@@ -252,6 +252,7 @@ impl ScriptedService {
                             context_window: Some(128_000),
                             max_output_tokens: Some(8_192),
                             pricing: None,
+                            pricing_origin: None,
                             inputs: vec![ModelInput::Text],
                             fast_mode: false,
                         },
@@ -262,6 +263,7 @@ impl ScriptedService {
                             context_window: Some(200_000),
                             max_output_tokens: None,
                             pricing: None,
+                            pricing_origin: None,
                             inputs: vec![ModelInput::Text, ModelInput::Image],
                             fast_mode: false,
                         },
@@ -696,6 +698,7 @@ impl AgentService for ScriptedService {
                 context_window: None,
                 max_output_tokens: None,
                 pricing: None,
+                pricing_origin: None,
                 inputs: Vec::new(),
                 fast_mode: false,
             });

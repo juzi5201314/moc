@@ -83,12 +83,15 @@ export function compactTokens(value: number | undefined): string {
   return `${Math.round(value / 1000)}K`;
 }
 
-/** 单行模型调用估算费用（美元）；未配置价格时返回 null。 */
+/** 单行模型调用估算费用（美元）；未配置或未匹配到价格时返回 null。 */
 export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number | null {
-  // 目录移除 p/name:8b 后，历史 p/name:8b:low 不能按 p/name 的单价估算。
-  const { model, level } = parseSelector(row.model, models);
-  if (level?.includes(":")) return null;
-  const pricing = model?.pricing;
+  let pricing = row.pricing ?? null;
+  if (!pricing) {
+    // 目录移除 p/name:8b 后，历史 p/name:8b:low 不能按 p/name 的单价估算。
+    const { model, level } = parseSelector(row.model, models);
+    if (level?.includes(":")) return null;
+    pricing = model?.pricing ?? null;
+  }
   if (!pricing) return null;
   const cached = row.cached_input_tokens ?? 0;
   const written = row.cache_creation_input_tokens ?? 0;

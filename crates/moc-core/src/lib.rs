@@ -30,6 +30,7 @@ pub mod limits;
 pub use moc_shared::logging;
 pub use moc_shared::memory;
 pub(crate) use moc_shared::paths;
+pub mod pricing;
 pub use moc_shared::procstats;
 pub mod resources;
 pub mod sandbox;

@@ -170,6 +170,10 @@ pub(crate) struct CoreInner {
     pub cwd_last_used: parking_lot::Mutex<HashMap<PathBuf, std::time::Instant>>,
     /// 工具问题反馈的异步压缩去重写入器（按月写入 `$MOC_HOME/reports/`）。
     pub report_sink: crate::tools::report::ReportSink,
+    /// 在线模型价格目录与本地缓存管理器。
+    pub pricing: Arc<crate::pricing::PricingService>,
+    /// 后台在线模型价格定时同步循环是否已启动。
+    pub pricing_sync_started: AtomicBool,
 }
 
 /// 代理运行时，通过协议层的 [`moc_protocol::AgentService`] 对外提供服务。

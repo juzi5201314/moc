@@ -69,7 +69,10 @@ pub(super) fn print_sessions(sessions: &[SessionInfo]) {
     }
 }
 
-pub(super) fn print_usage(result: &moc_protocol::SessionUsageResult) {
+pub(super) fn print_usage(
+    result: &moc_protocol::SessionUsageResult,
+    models: &[moc_protocol::ModelInfo],
+) {
     for summary in result.models.iter().chain(std::iter::once(&result.total)) {
         let cache = summary.cached_input_tokens.unwrap_or(0);
         let cache_rate = if summary.input_tokens == 0 {
@@ -124,10 +127,64 @@ pub(super) fn print_usage(result: &moc_protocol::SessionUsageResult) {
             )
         );
     }
+    if let Some(total_cost) = moc_shared::model::session_cost(models, result, None) {
+        println!(
+            "{}",
+            t!(
+                "cli.display.est_cost",
+                cost = moc_shared::model::format_cost(Some(total_cost))
+            )
+        );
+    }
     println!(
         "{}",
         t!("cli.display.tool_ms", ms = format_duration(result.tool_ms))
     );
+}
+
+pub(super) fn print_pricing_status(
+    status: &moc_protocol::PricingCatalogStatus,
+    refreshed: bool,
+) {
+    let schedule = if status.refresh_interval_hours > 0 {
+        format!("{}h", status.refresh_interval_hours)
+    } else {
+        "manual".to_owned()
+    };
+    if refreshed {
+        println!(
+            "{}",
+            t!(
+                "cli.cmd.pricing_refreshed",
+                matched = status.matched_models,
+                total = status.configured_models,
+                cached = status.total_models
+            )
+        );
+    } else {
+        println!(
+            "{}",
+            t!(
+                "cli.cmd.pricing_status",
+                auto = if status.auto { "on" } else { "off" },
+                schedule = schedule,
+                matched = status.matched_models,
+                total = status.configured_models,
+                cached = status.total_models
+            )
+        );
+    }
+    for src in &status.sources {
+        let err = src
+            .error
+            .as_deref()
+            .map(|e| format!(" ({e})"))
+            .unwrap_or_default();
+        println!(
+            "  - {} [{}] {} models{}",
+            src.id, src.status, src.model_count, err
+        );
+    }
 }
 
 pub(super) fn average_ttft(summary: &moc_protocol::ModelUsageSummary) -> Option<u64> {

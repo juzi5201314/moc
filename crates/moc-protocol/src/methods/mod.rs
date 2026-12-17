@@ -11,7 +11,8 @@
 //! - **服务端通知（S→C）**：[`update::SessionUpdateMethod`]（含 [`update::SessionUpdate::BtwEvent`]
 //!   以及权限确认/提问事件，后者由 [`lifecycle::SessionInteractionReply`] 结算）、
 //!   [`lifecycle::SessionSubscriptionLagged`]、[`lifecycle::SessionStatusUpdated`]、
-//!   [`mcp::McpStatusUpdated`]、[`skills::SkillsProgress`]、[`web::WebStateUpdated`]。
+//!   [`management::PricingUpdated`]、[`mcp::McpStatusUpdated`]、[`skills::SkillsProgress`]、
+//!   [`web::WebStateUpdated`]。
 //!
 //! 方向隔离是强制的：服务端收到非客户端请求方法（如 `session/update`）或未知方法名，
 //! 一律返回 [`crate::RpcErrorCode::MethodNotFound`]。
@@ -77,7 +78,7 @@ pub use btw::{
 pub use chart::{ChartAnalyze, ChartAnalyzeParams, ChartAnalyzeResult};
 pub use config::{
     AgentProfile, ConfigGet, ConfigGetParams, ConfigGetResult, FusionPair, ModelInfo, ModelInput,
-    ModelPricing,
+    ModelPricing, PricingOrigin,
 };
 pub use diff::{
     DiffHunk, DiffLine, DiffLineKind, LineChange, ToolDiff, ToolFileDiff, build_hunks,
@@ -119,8 +120,9 @@ pub use lifecycle::{
 };
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
-    ExecutableKind, FieldKind, MaintenanceReport, ProviderTestResult, SessionSteer, SessionUnsteer,
-    SettingsDocument, ShellTestResult, SteerParams, SteerResult, UnsteerParams, UnsteerResult,
+    ExecutableKind, FieldKind, MaintenanceReport, PricingCatalogStatus, PricingSourceStatus,
+    PricingUpdated, ProviderTestResult, SessionSteer, SessionUnsteer, SettingsDocument,
+    ShellTestResult, SteerParams, SteerResult, UnsteerParams, UnsteerResult,
 };
 pub use mcp::{
     McpList, McpListParams, McpReconnect, McpReconnectParams, McpServerInfo, McpServerPhase,
@@ -349,6 +351,7 @@ mod tests {
             (<SkillsProgress as Method>::NAME, "skills/progress"),
             (<WebStateUpdated as Method>::NAME, "web/state_updated"),
             (<McpStatusUpdated as Method>::NAME, "mcp/status_updated"),
+            (<PricingUpdated as Method>::NAME, "pricing/updated"),
         ];
         for (actual, expected) in server_methods {
             assert_eq!(actual, expected);
@@ -397,6 +400,7 @@ mod tests {
         server_notification::<SessionStatusUpdated>();
         server_notification::<SkillsProgress>();
         server_notification::<WebStateUpdated>();
+        server_notification::<PricingUpdated>();
         client::<McpList>();
         client::<McpReconnect>();
         server_notification::<McpStatusUpdated>();

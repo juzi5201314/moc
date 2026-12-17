@@ -51,6 +51,7 @@ pub(super) struct ModelCatalog {
     pub recent: usize,
     pub roles: ModelRoles,
     pub fusion: FusionDefaults,
+    pub pricing: crate::pricing::PricingConfig,
 }
 
 impl Default for ModelCatalog {
@@ -59,6 +60,7 @@ impl Default for ModelCatalog {
             recent: 5,
             roles: ModelRoles::default(),
             fusion: FusionDefaults::default(),
+            pricing: crate::pricing::PricingConfig::default(),
         }
     }
 }
@@ -407,6 +409,10 @@ pub(super) struct ResolvedProvider {
 impl ResolvedProvider {
     pub(super) fn contains_model(&self, model_id: &str) -> bool {
         self.models.contains_key(model_id)
+    }
+
+    pub(super) fn base_url(&self) -> &str {
+        &self.base_url
     }
 
     pub(super) fn catalog_config(&self, provider_id: &str) -> LlmConfig {

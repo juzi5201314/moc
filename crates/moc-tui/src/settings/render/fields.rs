@@ -504,6 +504,7 @@ pub(super) fn draw_fields(
             } else if TABS[panel.tab] == "session" {
                 items.push(("m", h("tui.hint.maintenance")));
             } else if TABS[panel.tab] == "models" {
+                items.push(("p", h("tui.usage.pricing_refresh_hint")));
                 items.push(("ctrl+d", h("tui.hint.default_rules")));
             }
             if group.path.is_some() {
@@ -534,6 +535,7 @@ pub(super) fn draw_fields(
             } else if TABS[panel.tab] == "session" {
                 items.push(("m", h("tui.hint.maintenance")));
             } else if TABS[panel.tab] == "models" {
+                items.push(("p", h("tui.usage.pricing_refresh_hint")));
                 items.push(("ctrl+d", h("tui.hint.default_rules")));
             }
             items.extend([
@@ -594,6 +596,9 @@ pub(super) fn group_description(group: &Group) -> String {
         .into_owned(),
         Some("models") if path.get(1).is_some_and(|part| part == "roles") => {
             t!("tui.group.roles").into_owned()
+        }
+        Some("models") if path.get(1).is_some_and(|part| part == "pricing") => {
+            t!("tui.group.pricing").into_owned()
         }
         Some("defaults") => t!(
             "tui.group.defaults",

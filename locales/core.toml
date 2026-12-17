@@ -178,6 +178,18 @@ desc = { zh = "Agent 生图工具默认使用的图片生成模型（none 表示
 label = { zh = "Fusion Lead", en = "Fusion Lead" }
 desc = { zh = "负责规划、调查与评审的主导模型。", en = "Lead model for planning, investigation, and review." }
 
+[core.config.fields.models_pricing_auto]
+label = { zh = "Auto Pricing", en = "Auto Pricing" }
+desc = { zh = "未手动配置模型单价时，自动从在线价格源匹配并估算用量费用。", en = "Automatically match prices from online pricing feeds when a model has no manual pricing." }
+
+[core.config.fields.models_pricing_refresh_interval_hours]
+label = { zh = "Auto-Refresh Interval (hours)", en = "Auto-Refresh Interval (hours)" }
+desc = { zh = "后台定时拉取最新在线价格的间隔小时数（默认 24，0 表示仅手动刷新）。", en = "Hours between automatic background pricing refreshes (default 24; 0 disables scheduled updates)." }
+
+[core.config.fields.models_pricing_sources]
+label = { zh = "Pricing Sources", en = "Pricing Sources" }
+desc = { zh = "按优先级顺序匹配的在线价格源，支持内置源（models.dev、litellm、openrouter）或自定义 HTTP(S) JSON 地址。", en = "Online pricing feeds tried in priority order: built-ins (models.dev, litellm, openrouter) or custom HTTP(S) JSON URLs." }
+
 [core.config.fields.models_fusion_sidekick]
 label = { zh = "Fusion Sidekick", en = "Fusion Sidekick" }
 desc = { zh = "负责实现与测试的执行模型。", en = "Execution model for implementation and testing." }
@@ -1817,3 +1829,13 @@ auto_unavailable = { zh = "Auto（未检测到可用浏览器）", en = "Auto (n
 pause_question = { zh = "请在浏览器窗口完成以下操作：%{reason}\n完成后选择“已完成，交还控制权”。", en = "Complete this step in the browser window: %{reason}\nThen select 'Done, return control'." }
 pause_done = { zh = "已完成，交还控制权", en = "Done, return control" }
 pause_cancel = { zh = "取消此次等待", en = "Cancel this wait" }
+
+[core.pricing]
+interval_invalid = { zh = "models.pricing.refresh_interval_hours 须在 0 到 8760 之间", en = "models.pricing.refresh_interval_hours must be between 0 and 8760" }
+source_invalid = { zh = "models.pricing.sources 包含无效价格源 `%{value}`：仅支持 models.dev、litellm、openrouter 或 http(s):// 地址", en = "Invalid pricing source `%{value}` in models.pricing.sources: expected models.dev, litellm, openrouter, or an http(s):// URL" }
+source_not_found = { zh = "未配置价格源 `%{source}`", en = "Pricing source `%{source}` is not configured" }
+fetch_failed = { zh = "拉取失败：%{error}", en = "Fetch failed: %{error}" }
+http_status = { zh = "HTTP %{status}", en = "HTTP %{status}" }
+response_too_large = { zh = "响应体积超过 %{max_mb} MiB 上限", en = "Response exceeds the %{max_mb} MiB limit" }
+parse_failed = { zh = "解析价格数据失败：%{error}", en = "Failed to parse pricing payload: %{error}" }
+empty_catalog = { zh = "返回内容未包含有效模型定价", en = "Response did not contain any valid model pricing entries" }

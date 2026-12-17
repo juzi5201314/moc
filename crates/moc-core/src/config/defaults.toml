@@ -28,6 +28,14 @@ image_gen = "none"
 lead = ""
 sidekick = ""
 
+# 在线模型价格自动匹配与定时更新；模型自身手动配置的 pricing 始终优先。
+[models.pricing]
+auto = true
+# 定时更新间隔（小时）；0 表示关闭定时更新，仅使用本地缓存或手动刷新
+refresh_interval_hours = 24
+# 按优先级依次匹配的在线价格源：内置支持 models.dev、litellm、openrouter，也可直接填写自定义 HTTP(S) JSON 地址
+sources = ["models.dev", "litellm", "openrouter"]
+
 [swarm]
 max_members = 16
 

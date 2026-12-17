@@ -179,6 +179,7 @@ impl App {
                 max_output_tokens: None,
                 inputs: Vec::new(),
                 pricing: None,
+                pricing_origin: None,
                 fast_mode: false,
             });
         }
@@ -192,6 +193,7 @@ impl App {
                 max_output_tokens: None,
                 inputs: Vec::new(),
                 pricing: None,
+                pricing_origin: None,
                 fast_mode: false,
             });
         }
@@ -209,6 +211,7 @@ impl App {
             max_output_tokens: model.max_output_tokens,
             inputs: model.inputs.clone(),
             pricing: model.pricing,
+            pricing_origin: model.pricing_origin.clone(),
             fast_mode: model.fast_mode,
         }));
         entries

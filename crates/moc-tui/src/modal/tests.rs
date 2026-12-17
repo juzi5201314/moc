@@ -63,6 +63,7 @@ fn model_entry_appends_level_only_for_models() {
         max_output_tokens: Some(512),
         inputs: vec![moc_protocol::methods::ModelInput::Text],
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     };
     assert_eq!(model.selector_with(Some("high")), "p/m:high");
@@ -77,6 +78,7 @@ fn model_entry_appends_level_only_for_models() {
         max_output_tokens: None,
         inputs: Vec::new(),
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     };
     assert_eq!(
@@ -98,6 +100,7 @@ fn model_entry_name_strips_provider_when_display_name_is_selector() {
         max_output_tokens: None,
         inputs: Vec::new(),
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     };
     assert_eq!(
@@ -122,6 +125,7 @@ fn filtering_matches_selector_display_name_and_label() {
             max_output_tokens: None,
             inputs: Vec::new(),
             pricing: None,
+            pricing_origin: None,
             fast_mode: false,
         },
         ModelEntry {
@@ -133,6 +137,7 @@ fn filtering_matches_selector_display_name_and_label() {
             max_output_tokens: None,
             inputs: Vec::new(),
             pricing: None,
+            pricing_origin: None,
             fast_mode: false,
         },
     ];

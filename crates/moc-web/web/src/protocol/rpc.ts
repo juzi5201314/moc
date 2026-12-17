@@ -11,6 +11,7 @@ import {
   type InitializeResult,
   type McpStatusSnapshot,
   PROTOCOL_VERSION,
+  type PricingCatalogStatus,
   SESSION_UPDATE_TYPES,
   type SessionStatusSummary,
   type SessionSubscriptionLaggedParams,
@@ -44,6 +45,7 @@ type NotificationMap = {
   "skills/progress": SkillsCompactSnapshot;
   "web/state_updated": WebStateDocument;
   "mcp/status_updated": McpStatusSnapshot;
+  "pricing/updated": PricingCatalogStatus;
 };
 
 // 服务端不向前端发起反向请求；保留空索引签名供 `schema.test.ts` 双向对账。

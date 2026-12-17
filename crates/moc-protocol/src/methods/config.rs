@@ -121,15 +121,34 @@ pub struct ModelInfo {
     /// 单次输出上限；`None` 表示未配置。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
-    /// 每百万 token 定价（美元）；`None` 表示未配置，前端应隐藏费用段。
+    /// 每百万 token 定价（美元）；`None` 表示未配置且未能自动匹配，前端应隐藏费用段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricing>,
+    /// 模型定价来源（手动配置或在线自动匹配）；未定价时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing_origin: Option<PricingOrigin>,
     /// 模型接受的输入模态；空表示未声明（按纯文本处理）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<ModelInput>,
     /// 是否支持 Fast Mode（模型配置 `fast_mode = true`）；前端只在支持时展示开关。
     #[serde(default)]
     pub fast_mode: bool,
+}
+
+/// 模型定价来源。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PricingOrigin {
+    /// 用户在配置文件中手动指定的单价。
+    Manual,
+    /// 从在线价格源自动匹配得到的单价。
+    Auto {
+        /// 命中的价格源标识（如 `models.dev`、`litellm`、`openrouter` 或自定义 URL）。
+        source: String,
+        /// 在该源中匹配到的模型标识。
+        matched_id: String,
+    },
 }
 
 /// 每百万 token 定价（美元）。
@@ -188,6 +207,7 @@ mod tests {
                     cache_read: Some(0.07),
                     cache_write: None,
                 }),
+                pricing_origin: Some(PricingOrigin::Manual),
                 inputs: vec![ModelInput::Text, ModelInput::Image],
                 fast_mode: true,
             }],
@@ -214,7 +234,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&result).expect("可序列化"),
             json!({
-                "models": [{ "id": "deepseek-flash", "display_name": "DeepSeek Flash", "context_window": 128000, "pricing": { "input": 0.27, "output": 1.1, "cache_read": 0.07 }, "inputs": ["text", "image"], "fast_mode": true }],
+                "models": [{ "id": "deepseek-flash", "display_name": "DeepSeek Flash", "context_window": 128000, "pricing": { "input": 0.27, "output": 1.1, "cache_read": 0.07 }, "pricing_origin": { "kind": "manual" }, "inputs": ["text", "image"], "fast_mode": true }],
                 "default_model": "deepseek-flash",
                 "recent_models": ["deepseek-flash:max"],
                 "pinned_models": ["deepseek-flash"],

@@ -12,6 +12,7 @@ fn scroll_test_model(index: usize) -> crate::modal::ModelEntry {
         max_output_tokens: None,
         inputs: Vec::new(),
         pricing: None,
+        pricing_origin: None,
         fast_mode: false,
     }
 }

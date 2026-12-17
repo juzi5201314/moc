@@ -271,16 +271,26 @@ export function PricingEditor({
   path,
   explicit,
   fallback,
+  autoPricing,
+  autoOrigin,
   onError,
 }: {
   path: string[];
   explicit: unknown;
   fallback: unknown;
+  autoPricing?: {
+    input: number;
+    output: number;
+    cache_read?: number | null;
+    cache_write?: number | null;
+  } | null;
+  autoOrigin?: { source: string; matched_id: string } | null;
   onError: (error: string | null) => void;
 }) {
   const t = useT();
   const baseDraft = useMemo(() => pricingToDraft(explicit), [explicit]);
   const fallbackDraft = useMemo(() => pricingToDraft(fallback), [fallback]);
+  const autoDraft = useMemo(() => pricingToDraft(autoPricing), [autoPricing]);
   const [draft, setDraft] = useState<Partial<PricingDraft>>({});
 
   const commit = (next: PricingDraft) => {
@@ -314,41 +324,50 @@ export function PricingEditor({
     { key: "cache_write", label: t("sp.price_cache_write") },
   ];
 
+  const showAutoHint = explicit === undefined && fallback === undefined && Boolean(autoOrigin);
+
   return (
-    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-      {fields.map((item) => (
-        <div key={item.key} className="space-y-1">
-          <span className="block text-2xs text-text-tertiary">{item.label}</span>
-          <div className="relative flex items-center">
-            <Input
-              aria-label={`pricing ${item.key}`}
-              value={draft[item.key] ?? baseDraft[item.key]}
-              placeholder={fallbackDraft[item.key] || "—"}
-              inputMode="decimal"
-              spellCheck={false}
-              onBlur={() => {
-                if (draft[item.key] === undefined) return;
-                setDraft({});
-                commit({ ...baseDraft, ...draft });
-              }}
-              onChange={(event) =>
-                setDraft((prev) => ({ ...prev, [item.key]: event.target.value }))
-              }
-              onKeyDown={(event) => {
-                if (event.key === "Enter") event.currentTarget.blur();
-                if (event.key === "Escape") {
+    <div className="space-y-1.5">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        {fields.map((item) => (
+          <div key={item.key} className="space-y-1">
+            <span className="block text-2xs text-text-tertiary">{item.label}</span>
+            <div className="relative flex items-center">
+              <Input
+                aria-label={`pricing ${item.key}`}
+                value={draft[item.key] ?? baseDraft[item.key]}
+                placeholder={fallbackDraft[item.key] || autoDraft[item.key] || "—"}
+                inputMode="decimal"
+                spellCheck={false}
+                onBlur={() => {
+                  if (draft[item.key] === undefined) return;
                   setDraft({});
-                  onError(null);
+                  commit({ ...baseDraft, ...draft });
+                }}
+                onChange={(event) =>
+                  setDraft((prev) => ({ ...prev, [item.key]: event.target.value }))
                 }
-              }}
-              className="h-8 rounded-lg pr-11 font-mono text-xs tabular-nums shadow-none"
-            />
-            <span className="pointer-events-none absolute right-2 text-2xs text-text-tertiary">
-              $/M
-            </span>
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                  if (event.key === "Escape") {
+                    setDraft({});
+                    onError(null);
+                  }
+                }}
+                className="h-8 rounded-lg pr-11 font-mono text-xs tabular-nums shadow-none"
+              />
+              <span className="pointer-events-none absolute right-2 text-2xs text-text-tertiary">
+                $/M
+              </span>
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
+      </div>
+      {showAutoHint && autoOrigin && (
+        <p className="text-2xs text-text-tertiary">
+          {t("sp.pricing_auto_hint", { source: autoOrigin.source, id: autoOrigin.matched_id })}
+        </p>
+      )}
     </div>
   );
 }

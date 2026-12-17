@@ -1,17 +1,23 @@
 //! 会话用量聚合。
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 use moc_protocol::methods::{
-    ModelUsageSummary, SessionUsageParams, SessionUsageResult, SwarmMemberUsage, SwarmUsage,
-    UsageSource,
+    ModelPricing, ModelUsageSummary, SessionUsageParams, SessionUsageResult, SwarmMemberUsage,
+    SwarmUsage, UsageSource,
 };
 use moc_protocol::{RequestContext, RpcError};
 
 use super::{Core, to_rpc, usage_descendants};
 use crate::session::state::ModelUsage;
 
-fn summary(model: String, source: UsageSource, usage: &ModelUsage) -> ModelUsageSummary {
+fn summary(
+    model: String,
+    source: UsageSource,
+    usage: &ModelUsage,
+    pricing: Option<ModelPricing>,
+) -> ModelUsageSummary {
     ModelUsageSummary {
         model,
         source,
@@ -25,11 +31,12 @@ fn summary(model: String, source: UsageSource, usage: &ModelUsage) -> ModelUsage
         ttft_ms: usage.ttft_ms,
         ttft_calls: usage.ttft_calls,
         gen_ms: usage.gen_ms,
+        pricing,
     }
 }
 
 fn total(usage: &ModelUsage) -> ModelUsageSummary {
-    summary("total".into(), UsageSource::Session, usage)
+    summary("total".into(), UsageSource::Session, usage, None)
 }
 
 pub(super) async fn session_usage(
@@ -48,9 +55,15 @@ pub(super) async fn session_usage(
     let mut roster = HashSet::new();
     let mut rows = Vec::new();
     let mut subtotal = ModelUsage::default();
+    let mut effective_config = core.inner.config();
     for (source, session_id) in members {
         let record = core.inner.sessions.get(&session_id).await.map_err(to_rpc)?;
         let state = record.state.lock().await;
+        if source == UsageSource::Session
+            && let Ok(project_cfg) = core.inner.project_config(Path::new(&state.session.cwd))
+        {
+            effective_config = project_cfg;
+        }
         tool_ms = tool_ms.saturating_add(state.tool_ms);
         for (model, usage) in &state.model_usage {
             groups
@@ -80,7 +93,11 @@ pub(super) async fn session_usage(
             .iter()
             .map(|(model, cost)| {
                 member.merge(cost);
-                summary(model.clone(), source, cost)
+                let pricing = core
+                    .inner
+                    .pricing
+                    .resolve_usage_selector(&effective_config, model);
+                summary(model.clone(), source, cost, pricing)
             })
             .collect();
         subtotal.merge(&member);
@@ -93,7 +110,13 @@ pub(super) async fn session_usage(
     Ok(SessionUsageResult {
         models: groups
             .into_iter()
-            .map(|((model_source, model), usage)| summary(model, model_source, &usage))
+            .map(|((model_source, model), usage)| {
+                let pricing = core
+                    .inner
+                    .pricing
+                    .resolve_usage_selector(&effective_config, &model);
+                summary(model, model_source, &usage, pricing)
+            })
             .collect(),
         total: total(&all),
         tool_ms,

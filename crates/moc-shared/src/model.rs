@@ -57,7 +57,10 @@ pub fn model_cost(
 }
 
 pub fn usage_cost(models: &[ModelInfo], row: &ModelUsageSummary) -> Option<f64> {
-    let pricing = selected_model(models, &row.model)?.pricing.as_ref()?;
+    let pricing = row
+        .pricing
+        .as_ref()
+        .or_else(|| selected_model(models, &row.model)?.pricing.as_ref())?;
     Some(model_cost(
         pricing,
         row.input_tokens,
@@ -65,6 +68,33 @@ pub fn usage_cost(models: &[ModelInfo], row: &ModelUsageSummary) -> Option<f64> 
         row.cache_creation_input_tokens.unwrap_or(0),
         row.output_tokens,
     ))
+}
+
+/// 格式化美元估算金额；未知返回 `—`，小于一美分非零值显示 `<$0.01`。
+pub fn format_cost(value: Option<f64>) -> String {
+    match value {
+        None => "—".to_owned(),
+        Some(v) if v > 0.0 && v < 0.01 => "<$0.01".to_owned(),
+        Some(v) => format!("${v:.2}"),
+    }
+}
+
+/// 计算整场会话（或按来源筛选）的估算总费用；任一模型缺少单价时返回 `None`，避免展示不完整总价。
+pub fn session_cost(
+    models: &[ModelInfo],
+    usage: &SessionUsageResult,
+    source: Option<UsageSource>,
+) -> Option<f64> {
+    let mut has_row = false;
+    let mut total = 0.0;
+    for row in &usage.models {
+        if source.is_some_and(|want| row.source != want) {
+            continue;
+        }
+        has_row = true;
+        total += usage_cost(models, row)?;
+    }
+    has_row.then_some(total)
 }
 
 /// 仅对有搭档调用的会话展示两侧估算。按来源合计，换模型不丢历史、同模型不合并；
@@ -77,23 +107,10 @@ pub fn fusion_cost_line(models: &[ModelInfo], usage: &SessionUsageResult) -> Opt
     {
         return None;
     }
-    let cost = |source| {
-        let total = usage
-            .models
-            .iter()
-            .filter(|row| row.source == source)
-            .map(|row| usage_cost(models, row))
-            .sum::<Option<f64>>();
-        match total {
-            None => "—".to_owned(),
-            Some(value) if value > 0.0 && value < 0.01 => "<$0.01".to_owned(),
-            Some(value) => format!("${value:.2}"),
-        }
-    };
     Some(format!(
         "Lead ≈ {} · Sidekick ≈ {}",
-        cost(UsageSource::Session),
-        cost(UsageSource::Sidekick)
+        format_cost(session_cost(models, usage, Some(UsageSource::Session))),
+        format_cost(session_cost(models, usage, Some(UsageSource::Sidekick))),
     ))
 }
 

@@ -169,6 +169,8 @@ pub enum Job {
     },
     /// 存储维护的预览或执行结果。
     Maintenance,
+    /// 手动刷新在线模型价格目录。
+    RefreshPricing,
     /// 确认卡片批准的一次性写入。
     Update,
 }

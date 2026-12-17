@@ -243,6 +243,12 @@ impl SettingsPanel {
                 vec!["models".into(), "roles".into()],
                 None,
             )),
+            Some("models") if second == Some("pricing") => chain.push((
+                "models/pricing".into(),
+                t!("tui.nav.models_pricing").into_owned(),
+                vec!["models".into(), "pricing".into()],
+                None,
+            )),
             Some("agents") => chain.push((
                 "agents".into(),
                 t!("tui.nav.agents").into_owned(),

@@ -44,7 +44,7 @@ import { useBtw } from "@/store/btw";
 import { selectModels, useConnection } from "@/store/connection";
 import { focusSubagentInMain } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
-import { useUi } from "@/store/ui";
+import { openSettings, useUi } from "@/store/ui";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -382,8 +382,26 @@ export function UsageTab({
 }) {
   const t = useT();
   const models = useConnection(selectModels);
+  const pricingRefreshing = useConnection((state) => state.pricingRefreshing);
+  const refreshPricing = useConnection((state) => state.refreshPricing);
   const isDraft = sessionId === "draft-session";
   const { data, error, loading, reload } = usage;
+
+  const handleRefreshPricing = async () => {
+    try {
+      const status = await refreshPricing();
+      reload();
+      toast.success(
+        t("slash.pricing_refreshed", {
+          matched: status.matched_models,
+          total: status.configured_models,
+          cached: status.total_models.toLocaleString(),
+        }),
+      );
+    } catch (err) {
+      toast.error(t("slash.pricing_refresh_failed", { error: errorText(err) }));
+    }
+  };
 
   const header = (
     <SectionBar
@@ -470,6 +488,37 @@ export function UsageTab({
             </div>
           </div>
         </div>
+
+        {cost === null && (
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-hover px-2.5 py-1.5 text-2xs text-muted-foreground">
+            <span className="min-w-0 truncate">{t("it.pricing_missing")}</span>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={pricingRefreshing}
+                onClick={() => void handleRefreshPricing()}
+                className="h-6 px-1.5 text-2xs"
+              >
+                <RefreshCwIcon className={cn("size-3", pricingRefreshing && "animate-spin")} />
+                {t("it.pricing_refresh")}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  useUi.getState().set({ statusPopover: null });
+                  openSettings("roles");
+                }}
+                className="h-6 px-1.5 text-2xs"
+              >
+                {t("it.pricing_settings")}
+              </Button>
+            </div>
+          </div>
+        )}
 
         {/* 精简键值明细：省去大量空值占位方块 */}
         <div className="px-0.5">

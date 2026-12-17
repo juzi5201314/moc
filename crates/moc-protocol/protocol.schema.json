@@ -2256,6 +2256,40 @@
         },
         {
           "additionalProperties": false,
+          "description": "查询在线模型价格目录的同步状态与覆盖情况。",
+          "properties": {
+            "action": {
+              "const": "pricing_status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "手动刷新在线模型价格目录（`source` 为空时刷新全部已配置源）。",
+          "properties": {
+            "action": {
+              "const": "refresh_pricing",
+              "type": "string"
+            },
+            "source": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "maintenance",
@@ -2525,6 +2559,22 @@
             },
             "kind": {
               "const": "maintenance",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/PricingCatalogStatus"
+            },
+            "kind": {
+              "const": "pricing_status",
               "type": "string"
             }
           },
@@ -5857,7 +5907,18 @@
               "type": "null"
             }
           ],
-          "description": "每百万 token 定价（美元）；`None` 表示未配置，前端应隐藏费用段。"
+          "description": "每百万 token 定价（美元）；`None` 表示未配置且未能自动匹配，前端应隐藏费用段。"
+        },
+        "pricing_origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PricingOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "模型定价来源（手动配置或在线自动匹配）；未定价时为 `None`。"
         },
         "thinking_levels": {
           "description": "模型允许选择的思考等级；`None` 表示前端使用默认集合。",
@@ -6031,6 +6092,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "pricing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelPricing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "服务端按「手动配置 → 在线价格目录」解析出的模型单价（美元 / 百万 token）；\n使已从当前配置移除的历史模型也能准确计算费用。"
         },
         "reasoning_tokens": {
           "description": "思考 token；上游不提供时为 `None`。",
@@ -6946,6 +7018,176 @@
         "name",
         "description",
         "modes"
+      ],
+      "type": "object"
+    },
+    "PricingCatalogStatus": {
+      "description": "在线模型价格目录整体状态与覆盖统计。",
+      "properties": {
+        "auto": {
+          "description": "是否启用在线价格自动匹配。",
+          "type": "boolean"
+        },
+        "configured_models": {
+          "description": "当前已配置对话模型总数。",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_updated_at_ms": {
+          "description": "最近一次成功同步或校验的 Unix 毫秒时间戳。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "matched_models": {
+          "description": "当前已配置对话模型中拥有有效价格（手动或自动匹配）的数量。",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_refresh_at_ms": {
+          "description": "下一次计划自动更新的 Unix 毫秒时间戳；关闭定时更新时为空。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "refresh_interval_hours": {
+          "description": "自动定时更新间隔（小时）；0 表示关闭定时更新。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refreshing": {
+          "description": "当前是否正在执行刷新。",
+          "type": "boolean"
+        },
+        "sources": {
+          "default": [],
+          "description": "按匹配优先级排列的各在线源状态。",
+          "items": {
+            "$ref": "#/$defs/PricingSourceStatus"
+          },
+          "type": "array"
+        },
+        "total_models": {
+          "description": "所有启用源当前缓存的模型价格总条数。",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "auto",
+        "refresh_interval_hours",
+        "refreshing",
+        "total_models",
+        "matched_models",
+        "configured_models"
+      ],
+      "type": "object"
+    },
+    "PricingOrigin": {
+      "description": "模型定价来源。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "用户在配置文件中手动指定的单价。",
+          "properties": {
+            "kind": {
+              "const": "manual",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "从在线价格源自动匹配得到的单价。",
+          "properties": {
+            "kind": {
+              "const": "auto",
+              "type": "string"
+            },
+            "matched_id": {
+              "description": "在该源中匹配到的模型标识。",
+              "type": "string"
+            },
+            "source": {
+              "description": "命中的价格源标识（如 `models.dev`、`litellm`、`openrouter` 或自定义 URL）。",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "matched_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PricingSourceStatus": {
+      "description": "单个在线价格源的同步状态。",
+      "properties": {
+        "checked_at_ms": {
+          "description": "最近一次成功校验（含 HTTP 304）的 Unix 毫秒时间戳。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "最近一次同步错误信息；成功时为空。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fetched_at_ms": {
+          "description": "最近一次拉取到新数据的 Unix 毫秒时间戳。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "源标识（`models.dev`、`litellm`、`openrouter` 或自定义 URL）。",
+          "type": "string"
+        },
+        "model_count": {
+          "description": "本地缓存中该源收录的模型价格条数。",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "description": "同步状态：`ok` / `not_modified` / `error` / `pending`。",
+          "type": "string"
+        },
+        "url": {
+          "description": "实际拉取 URL。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "model_count",
+        "status"
       ],
       "type": "object"
     },
@@ -15645,6 +15887,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "McpStatusUpdated"
+      },
+      "pricing/updated": {
+        "params": {
+          "$ref": "#/$defs/PricingCatalogStatus"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "PricingUpdated"
       },
       "session/status_updated": {
         "params": {

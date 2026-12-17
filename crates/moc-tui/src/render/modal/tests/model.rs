@@ -23,6 +23,7 @@ fn model_picker_separates_provider_and_context_colors() {
                 cache_read: Some(0.015),
                 cache_write: None,
             }),
+            pricing_origin: None,
             fast_mode: false,
         }],
         current: "p/model:high".into(),
@@ -77,6 +78,7 @@ fn model_picker_fits_short_terminals() {
                 max_output_tokens: Some(64_000),
                 inputs: vec![moc_protocol::methods::ModelInput::Text],
                 pricing: None,
+                pricing_origin: None,
                 fast_mode: false,
             },
             crate::modal::ModelEntry {
@@ -88,6 +90,7 @@ fn model_picker_fits_short_terminals() {
                 max_output_tokens: None,
                 inputs: Vec::new(),
                 pricing: None,
+                pricing_origin: None,
                 fast_mode: false,
             },
         ],

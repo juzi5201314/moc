@@ -274,7 +274,7 @@ pub struct SwarmMember {
 }
 
 /// 本群的会话用量子集，不与整棵会话树的合计相加。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SwarmUsage {
     pub swarm_id: String,
@@ -282,7 +282,7 @@ pub struct SwarmUsage {
     pub members: Vec<SwarmMemberUsage>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SwarmMemberUsage {
     pub name: String,

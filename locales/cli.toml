@@ -194,6 +194,9 @@ paused = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /
 nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
 usage_plugins = { zh = "用法：/plugins [reload]", en = "Usage: /plugins [reload]" }
 usage_mcp = { zh = "用法：/mcp [reconnect [server]]", en = "Usage: /mcp [reconnect [server]]" }
+usage_usage = { zh = "用法：/usage [pricing|refresh [source]]", en = "Usage: /usage [pricing|refresh [source]]" }
+pricing_refreshed = { zh = "已刷新在线模型价格：覆盖 %{matched}/%{total} 个模型，缓存 %{cached} 条价格", en = "Online model pricing refreshed: %{matched}/%{total} models priced, %{cached} cached prices" }
+pricing_status = { zh = "在线模型价格：auto=%{auto}，自动更新=%{schedule}，已定价 %{matched}/%{total} 个模型（缓存 %{cached} 条）", en = "Online model pricing: auto=%{auto}, schedule=%{schedule}, %{matched}/%{total} models priced (%{cached} cached)" }
 new_session = { zh = "New session: %{id}", en = "New session: %{id}" }
 engine_locked = { zh = "会话引擎已锁定；更换引擎请新建会话", en = "Session engine is locked; start a new session to switch" }
 clm_enabled = { zh = "CLM 实验引擎已启用；本会话首次请求后引擎锁定", en = "CLM experimental engine enabled; the engine locks after this session's first request" }
@@ -293,6 +296,7 @@ time_split = { zh = " (generating %{gen}, network wait %{net})", en = " (generat
 subagent_model = { zh = "%{model} (subagent)", en = "%{model} (subagent)" }
 usage_row = { zh = "Model %{model}: %{calls} calls, %{input} in, %{output} out, cache hit %{cache_hit} (%{cache_rate}%), cache write %{cache_write}, reasoning %{reasoning}, %{duration}%{split}, avg TTFT %{ttft}, TPS %{tps}", en = "Model %{model}: %{calls} calls, %{input} in, %{output} out, cache hit %{cache_hit} (%{cache_rate}%), cache write %{cache_write}, reasoning %{reasoning}, %{duration}%{split}, avg TTFT %{ttft}, TPS %{tps}" }
 tool_ms = { zh = "Tool-call time %{ms}", en = "Tool-call time %{ms}" }
+est_cost = { zh = "Est. cost %{cost}", en = "Est. cost %{cost}" }
 no_goal = { zh = "当前没有目标；/goal <objective> 创建\n", en = "No goal; create one with /goal <objective>\n" }
 goal_active = { zh = "active", en = "active" }
 goal_paused = { zh = "paused", en = "paused" }

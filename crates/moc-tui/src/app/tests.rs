@@ -368,6 +368,7 @@ fn session_usage_is_authoritative_and_ordered() {
         ttft_ms: 12_000,
         ttft_calls: 2,
         gen_ms: 45_000,
+        pricing: None,
     };
     let usage = |output: u64, active_ms: u64| SessionUsageResult {
         models: Vec::new(),
@@ -577,6 +578,7 @@ fn fusion_session_bills_the_lead_model() {
             cache_read: Some(0.3),
             cache_write: None,
         }),
+        pricing_origin: None,
         inputs: Vec::new(),
         fast_mode: false,
     }];
@@ -628,6 +630,7 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
             cache_read: Some(0.2),
             cache_write: None,
         }),
+        pricing_origin: None,
         inputs: Vec::new(),
         fast_mode: false,
     }];
@@ -644,6 +647,7 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
         ttft_ms: 0,
         ttft_calls: 0,
         gen_ms: 0,
+        pricing: None,
     };
     app.apply_session_usage(
         1,
@@ -700,6 +704,7 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
             context_window: None,
             max_output_tokens: None,
             pricing: None,
+            pricing_origin: None,
             inputs: Vec::new(),
             fast_mode: false,
         },
@@ -710,6 +715,7 @@ fn model_picker_restores_remembered_levels_and_keeps_title_role_prefer_off() {
             context_window: None,
             max_output_tokens: None,
             pricing: None,
+            pricing_origin: None,
             inputs: Vec::new(),
             fast_mode: false,
         },

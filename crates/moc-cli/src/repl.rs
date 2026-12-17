@@ -74,6 +74,7 @@ async fn run_inner(
         return Ok(());
     }
     let core = Core::new(config).context(t!("cli.repl.core_init_failed").to_string())?;
+    core.start_pricing_sync();
     // 配置语言生效：覆盖进程入口的 auto 探测，core 与前端产出的用户面消息随配置语言走。
     moc_core::i18n::init(&core.language());
     // SIGTERM / SIGHUP 不会走前端的正常退出路径：先把前端 future 收掉（TUI 的

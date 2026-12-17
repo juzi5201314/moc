@@ -92,8 +92,17 @@ impl App {
             return;
         }
         self.usage_applied = request;
+        self.session_usage = Some(usage);
+        self.recompute_session_cost();
+    }
+
+    /// 依据当前模型目录与会话用量快照重算累计费用（配置变更或在线定价刷新后调用）。
+    pub fn recompute_session_cost(&mut self) {
         self.cost_usd = 0.0;
         self.cost_incomplete = false;
+        let Some(usage) = self.session_usage.as_ref() else {
+            return;
+        };
         for row in &usage.models {
             if let Some(cost) = usage_cost(&self.models, row) {
                 self.cost_usd += cost;
@@ -101,7 +110,6 @@ impl App {
                 self.cost_incomplete = true;
             }
         }
-        self.session_usage = Some(usage);
     }
 
     /// 会话累计输入／输出 token；统计还没回来时按 0 处理。

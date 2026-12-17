@@ -378,14 +378,14 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         id: CommandId::Usage,
         name: "usage",
         aliases: &[],
-        usage: "",
+        usage: "[pricing|refresh [source]]",
         description: "web.commands.usage.desc",
         group: CommandGroup::Context,
         needs_session: true,
         available_during_task: true,
         available_in_side: true,
         hidden: false,
-        args: ArgCompletion::None,
+        args: ArgCompletion::Choices(&["pricing", "refresh"]),
         flag: None,
     },
     CommandSpec {
@@ -784,6 +784,43 @@ const PLUGINS_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     dynamic: None,
 }];
 
+const USAGE_REFRESH_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "source",
+    kind: ParamKind::Token,
+    required: false,
+    accepts_text: false,
+    description: "web.commands.usage.param.source.desc",
+    placeholder: "web.commands.usage.param.source.placeholder",
+    default_behavior: "web.commands.usage.param.source.default",
+    choices: &[],
+    dynamic: None,
+}];
+
+const USAGE_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "action",
+    kind: ParamKind::Choice,
+    required: false,
+    accepts_text: false,
+    description: "web.commands.usage.param.action.desc",
+    placeholder: "",
+    default_behavior: "web.commands.usage.param.action.default",
+    choices: &[
+        ParamChoiceSpec {
+            value: "pricing",
+            label: "",
+            description: "web.commands.usage.choice.pricing.desc",
+            params: &[],
+        },
+        ParamChoiceSpec {
+            value: "refresh",
+            label: "",
+            description: "web.commands.usage.choice.refresh.desc",
+            params: USAGE_REFRESH_PARAMS,
+        },
+    ],
+    dynamic: None,
+}];
+
 fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
     match id {
         CommandId::Export => EXPORT_PARAMS,
@@ -796,6 +833,7 @@ fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
         CommandId::CompactSkills => COMPACT_SKILLS_PARAMS,
         CommandId::Compact => COMPACT_PARAMS,
         CommandId::Btw => BTW_PARAMS,
+        CommandId::Usage => USAGE_PARAMS,
         CommandId::Mcp => MCP_PARAMS,
         CommandId::Plugins => PLUGINS_PARAMS,
         _ => &[],

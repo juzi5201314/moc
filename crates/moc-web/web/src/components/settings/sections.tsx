@@ -60,6 +60,7 @@ import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { FontPicker } from "./font-picker";
+import { PricingCatalogSection } from "./pricing-section";
 import { SegmentedControl } from "./settings-controls";
 import { SettingsLoading } from "./settings-loading";
 import { useSettings, useSettingsScope, writeField } from "./settings-store";
@@ -745,6 +746,7 @@ export function RolesSection({ doc }: { doc: SettingsDocument }) {
   const subagents = fields.filter((f) => f.path[1] === "roles");
   const fusion = fields.filter((f) => f.path[1] === "fusion");
   const picker = fields.filter((f) => f.path[1] === "recent");
+  const pricing = fields.filter((f) => f.path[1] === "pricing");
 
   return (
     <div className="space-y-5">
@@ -780,6 +782,7 @@ export function RolesSection({ doc }: { doc: SettingsDocument }) {
           </Card>
         </section>
       )}
+      {pricing.length > 0 && <PricingCatalogSection doc={doc} fields={pricing} />}
     </div>
   );
 }
@@ -799,11 +802,14 @@ export function SwarmSection({ doc, fields }: { doc: SettingsDocument; fields?: 
   );
 }
 
-/** 「模型」分页的字段：角色与 Fusion 的 selector，以及选择器置顶的最近使用条数。 */
+/** 「模型」分页的字段：角色与 Fusion 的 selector、选择器置顶条数与在线价格配置。 */
 export function isRoleField(field: ConfigField): boolean {
   return (
     field.path[0] === "models" &&
-    (field.path[1] === "roles" || field.path[1] === "fusion" || field.path[1] === "recent")
+    (field.path[1] === "roles" ||
+      field.path[1] === "fusion" ||
+      field.path[1] === "recent" ||
+      field.path[1] === "pricing")
   );
 }
 

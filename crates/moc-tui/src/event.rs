@@ -156,6 +156,7 @@ mod updates;
 use updates::apply_ui_update;
 pub(crate) mod swarm;
 mod usage;
+#[cfg(test)]
 use usage::format_usage;
 use usage::refresh_usage;
 mod clipboard;
@@ -383,7 +384,7 @@ async fn event_loop(
                         // 表格按当前转写区宽度排版，免得 80 列终端里被折行拆散。
                         let width = usize::from(app.scrollback_area.width);
                         let note = show.then(|| {
-                            let mut note = format_usage(&result, width);
+                            let mut note = usage::format_usage_with_models(&result, &app.models, width);
                             if let Some(swarm) = &result.swarm {
                                 note.push_str("\n\n");
                                 note.push_str(&usage::swarm_lines(swarm, &app.models, width.saturating_sub(3)).join("\n"));
@@ -398,6 +399,16 @@ async fn event_loop(
                         if let Some(note) = note {
                             app.push_note(note, NoteTone::Info);
                         }
+                    }
+                    Some(AppEvent::PricingUpdated(_)) => {
+                        crate::interaction::reload_configuration(app, connection);
+                        usage::refresh_usage(app, connection, false);
+                    }
+                    Some(AppEvent::PricingReport { text, error }) => {
+                        app.push_note(
+                            text,
+                            if error { NoteTone::Error } else { NoteTone::Info },
+                        );
                     }
                     Some(AppEvent::Tools { request, result }) => {
                         if let Some(Modal::Tools { request: current, tools, error, .. }) = app.modal.as_mut()

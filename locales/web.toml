@@ -71,7 +71,14 @@ btw.param.question.desc = { zh = "在右侧面板作答的旁路问题", en = "A
 btw.param.question.placeholder = { zh = "输入旁路问题…", en = "Ask an aside question..." }
 tools.desc = { zh = "查看下一轮请求实际发送的工具列表", en = "Show the tools sent in the next request" }
 context.desc = { zh = "查看当前上下文占用构成", en = "Inspect current context usage" }
-usage.desc = { zh = "查看当前会话的 token 与费用统计", en = "Show token and cost usage for this session" }
+usage.desc = { zh = "查看当前会话的 token 与费用统计，或管理在线模型价格", en = "Show session token/cost usage or refresh online model pricing" }
+usage.param.action.desc = { zh = "查看用量、打开价格设置或刷新在线价格源", en = "Inspect usage, open pricing settings, or refresh online pricing feeds" }
+usage.param.action.default = { zh = "打开当前会话用量详情", en = "Open current session usage details" }
+usage.choice.pricing.desc = { zh = "打开模型与在线价格配置页", en = "Open model and online pricing settings" }
+usage.choice.refresh.desc = { zh = "立即从在线价格源刷新模型单价", en = "Refresh model prices from online sources now" }
+usage.param.source.desc = { zh = "可选：仅刷新指定价格源（models.dev、litellm、openrouter 或自定义 URL）", en = "Optional: refresh a single source (models.dev, litellm, openrouter, or custom URL)" }
+usage.param.source.placeholder = { zh = "留空刷新全部已配置源", en = "Leave empty to refresh all configured sources" }
+usage.param.source.default = { zh = "刷新全部已配置的在线价格源", en = "Refresh all configured online pricing sources" }
 settings.desc = { zh = "打开设置面板", en = "Open settings" }
 agents.desc = { zh = "查看当前会话的子代理状态", en = "List subagents in this session" }
 jobs.desc = { zh = "查看和管理后台任务", en = "View and manage background jobs" }

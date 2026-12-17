@@ -2,6 +2,7 @@ use super::CommandResult;
 use super::Input;
 use super::display::capacity_notice;
 use super::display::parse_engine;
+use super::display::print_pricing_status;
 use super::display::print_sessions;
 use super::display::print_usage;
 use super::display::render_goal;
@@ -375,14 +376,38 @@ pub(super) async fn run_command(
             }
         }
         CommandId::Usage => {
-            let result = client
-                .call::<SessionUsage>(SessionUsageParams {
-                    session_id: session.id.clone(),
-                })
-                .await?;
-            print_usage(&result);
-            if let Some(line) = moc_shared::model::fusion_cost_line(models, &result) {
-                println!("{line}");
+            let trimmed = argument.trim();
+            if trimmed.is_empty() {
+                let result = client
+                    .call::<SessionUsage>(SessionUsageParams {
+                        session_id: session.id.clone(),
+                    })
+                    .await?;
+                print_usage(&result, models);
+                if let Some(line) = moc_shared::model::fusion_cost_line(models, &result) {
+                    println!("{line}");
+                }
+            } else if trimmed == "pricing" {
+                let reply = client
+                    .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::PricingStatus)
+                    .await?;
+                if let moc_protocol::ConfigReply::PricingStatus(status) = reply {
+                    print_pricing_status(&status, false);
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("refresh")
+                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            {
+                let source = rest.trim();
+                let reply = client
+                    .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::RefreshPricing {
+                        source: (!source.is_empty()).then(|| source.to_owned()),
+                    })
+                    .await?;
+                if let moc_protocol::ConfigReply::PricingStatus(status) = reply {
+                    print_pricing_status(&status, true);
+                }
+            } else {
+                bail!("{}", t!("cli.cmd.usage_usage"));
             }
         }
         CommandId::Export => {

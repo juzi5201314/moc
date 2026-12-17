@@ -810,6 +810,7 @@ fn usage_table_marks_descendant_sources() {
         ttft_ms: 0,
         ttft_calls: 0,
         gen_ms: 0,
+        pricing: None,
     };
     let lines = usage_table(
         &SessionUsageResult {

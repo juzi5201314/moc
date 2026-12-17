@@ -20,34 +20,44 @@ pub(super) async fn config_get(
     let models = config
         .available_models()
         .into_iter()
-        .map(|model| ModelInfo {
-            // 目录里的展示名就是模型 id；`ResolvedModel.display_name` 是
-            // 带默认等级的运行时名字（`id @level`），不属于目录。
-            display_name: model.id.clone(),
-            id: model.id,
-            thinking_levels: Some(
-                std::iter::once("off".to_owned())
-                    .chain(
-                        model
-                            .thinking_levels
-                            .iter()
-                            .map(|level| level.as_str().to_owned()),
-                    )
-                    .collect(),
-            ),
-            context_window: Some(model.context_window),
-            max_output_tokens: Some(model.max_output_tokens),
-            pricing: model.pricing,
-            inputs: [
-                (model.capabilities.text, ModelInput::Text),
-                (model.capabilities.image, ModelInput::Image),
-                (model.capabilities.audio, ModelInput::Audio),
-                (model.capabilities.video, ModelInput::Video),
-            ]
-            .into_iter()
-            .filter_map(|(supported, input)| supported.then_some(input))
-            .collect(),
-            fast_mode: model.fast_mode,
+        .map(|model| {
+            let (pricing, pricing_origin) = core.inner.pricing.resolve_effective(
+                &config.pricing,
+                model.pricing,
+                &model.provider_id,
+                &model.model_id,
+                Some(&model.llm.base_url),
+            );
+            ModelInfo {
+                // 目录里的展示名就是模型 id；`ResolvedModel.display_name` 是
+                // 带默认等级的运行时名字（`id @level`），不属于目录。
+                display_name: model.id.clone(),
+                id: model.id,
+                thinking_levels: Some(
+                    std::iter::once("off".to_owned())
+                        .chain(
+                            model
+                                .thinking_levels
+                                .iter()
+                                .map(|level| level.as_str().to_owned()),
+                        )
+                        .collect(),
+                ),
+                context_window: Some(model.context_window),
+                max_output_tokens: Some(model.max_output_tokens),
+                pricing,
+                pricing_origin,
+                inputs: [
+                    (model.capabilities.text, ModelInput::Text),
+                    (model.capabilities.image, ModelInput::Image),
+                    (model.capabilities.audio, ModelInput::Audio),
+                    (model.capabilities.video, ModelInput::Video),
+                ]
+                .into_iter()
+                .filter_map(|(supported, input)| supported.then_some(input))
+                .collect(),
+                fast_mode: model.fast_mode,
+            }
         })
         .collect::<Vec<_>>();
     let fusion = if config.fusion.lead.is_empty() || config.fusion.sidekick.is_empty() {

@@ -925,7 +925,13 @@ fn model_meta_lines(theme: &Theme, entry: &ModelEntry, width: usize) -> Vec<Line
         rows.push(("input", inputs.join(" · ")));
     }
     if let Some(pricing) = &entry.pricing {
-        rows.push(("price", price_label(pricing)));
+        let mut label = price_label(pricing);
+        if let Some(moc_protocol::methods::PricingOrigin::Auto { source, .. }) =
+            &entry.pricing_origin
+        {
+            label = format!("{label} ({source})");
+        }
+        rows.push(("price", label));
         // 缓存读写各自选填，只把配置了的那一项画出来。
         let cache: Vec<String> = [pricing.cache_read, pricing.cache_write]
             .into_iter()

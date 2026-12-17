@@ -102,10 +102,11 @@ export function UsagePage({ board }: { board: SwarmBoard }) {
   const t = useT();
   const { root_id, swarm_id } = board.summary;
   const calls = board.members.reduce((sum, member) => sum + member.steps, 0);
+  const pricingRevision = useConnection((state) => state.pricingRevision);
   const { data, error, reload } = useFetch(
     swarm_id,
     () => rpc.call<SessionUsageResult>("session/usage", { session_id: root_id }),
-    calls,
+    `${calls}:${pricingRevision}`,
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">

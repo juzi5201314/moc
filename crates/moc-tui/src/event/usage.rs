@@ -46,7 +46,18 @@ pub(super) fn refresh_usage(app: &mut App, connection: &EmbeddedConnection, show
 /// 数字列右对齐；token 数走全 UI 统一的 k/m/b 分档，时间按时长量级换单位。
 /// 窄终端按优先级丢列（思考 → 缓存率 → TTFT），至少保住模型、调用、输入、
 /// 输出、生成与 TPS。`area_width` 是转写区宽度，首次绘制前为 0 时按 80 列终端估算。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn format_usage(result: &moc_protocol::SessionUsageResult, area_width: usize) -> String {
+    format_usage_with_models(result, &[], area_width)
+}
+
+/// 带模型目录的 `/usage` 渲染：当至少一行模型具备定价（服务端返回或本地目录）时，
+/// 在会话摘要显示 `Est. cost` 并在表格中展示 `Cost` 列。
+pub(super) fn format_usage_with_models(
+    result: &moc_protocol::SessionUsageResult,
+    models: &[moc_protocol::methods::ModelInfo],
+    area_width: usize,
+) -> String {
     // note 每行扣掉 1 格缩进与 2 格行首标记（标记或对齐空白）。
     let content_width = if area_width == 0 {
         71
@@ -55,12 +66,136 @@ pub(super) fn format_usage(result: &moc_protocol::SessionUsageResult, area_width
     };
     // 再窄也先保住模型列，超出部分交给 note 折行（极窄终端才会发生）。
     let max_width = content_width.max(40);
+    let has_any_cost = result
+        .models
+        .iter()
+        .any(|row| moc_shared::model::usage_cost(models, row).is_some());
 
-    let mut lines = usage_summary(result);
+    let mut lines = usage_summary_with_cost(
+        result,
+        has_any_cost.then(|| moc_shared::model::session_cost(models, result, None)),
+    );
     if !lines.is_empty() {
         lines.push(String::new());
     }
-    lines.extend(usage_table(result, max_width));
+    lines.extend(usage_table_with_models(result, models, has_any_cost, max_width));
+    lines.join("\n")
+}
+
+/// 查询当前在线模型价格目录状态并输出至转写区。
+pub(super) fn show_pricing_status(app: &mut App, connection: &EmbeddedConnection) {
+    let client = connection.client.clone();
+    let events = app.events.clone();
+    tokio::spawn(async move {
+        match client
+            .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::PricingStatus)
+            .await
+        {
+            Ok(moc_protocol::ConfigReply::PricingStatus(status)) => {
+                let _ = events.send(AppEvent::PricingReport {
+                    text: format_pricing_status(&status, false),
+                    error: false,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let _ = events.send(AppEvent::PricingReport {
+                    text: t!("tui.usage.pricing_refresh_failed_fmt", err = error.to_string())
+                        .into_owned(),
+                    error: true,
+                });
+            }
+        }
+    });
+}
+
+/// 手动触发在线模型价格刷新；完成后回显各源状态，并由 `pricing/updated` 通知联动刷新模型单价与状态栏费用。
+pub(super) fn refresh_pricing(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    source: Option<String>,
+) {
+    app.set_notice(t!("tui.usage.pricing_refreshing"));
+    let client = connection.client.clone();
+    let events = app.events.clone();
+    tokio::spawn(async move {
+        match client
+            .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::RefreshPricing {
+                source,
+            })
+            .await
+        {
+            Ok(moc_protocol::ConfigReply::PricingStatus(status)) => {
+                let _ = events.send(AppEvent::PricingReport {
+                    text: format_pricing_status(&status, true),
+                    error: false,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let _ = events.send(AppEvent::PricingReport {
+                    text: t!("tui.usage.pricing_refresh_failed_fmt", err = error.to_string())
+                        .into_owned(),
+                    error: true,
+                });
+            }
+        }
+    });
+}
+
+pub(super) fn format_pricing_status(
+    status: &moc_protocol::PricingCatalogStatus,
+    refreshed: bool,
+) -> String {
+    let title = if refreshed {
+        t!("tui.usage.pricing_refreshed")
+    } else {
+        t!("tui.usage.pricing_title")
+    };
+    let auto = if status.auto {
+        t!("tui.usage.pricing_auto_on")
+    } else {
+        t!("tui.usage.pricing_auto_off")
+    };
+    let schedule = if status.refresh_interval_hours > 0 {
+        t!(
+            "tui.usage.pricing_schedule_fmt",
+            hours = status.refresh_interval_hours
+        )
+    } else {
+        t!("tui.usage.pricing_schedule_manual")
+    };
+    let coverage = t!(
+        "tui.usage.pricing_coverage_fmt",
+        matched = status.matched_models,
+        total = status.configured_models,
+        cached = status.total_models
+    );
+    let mut lines = vec![
+        title.into_owned(),
+        format!("  Auto: {auto} · {schedule}"),
+        format!("  {coverage}"),
+    ];
+    if status.sources.is_empty() {
+        lines.push(format!("  {}", t!("tui.usage.pricing_no_sources")));
+    } else {
+        lines.push(String::new());
+        for src in &status.sources {
+            let mark = match src.status.as_str() {
+                "ok" | "not_modified" => "✓",
+                "error" => "✗",
+                _ => "·",
+            };
+            let detail = match &src.error {
+                Some(err) => format!(" — {err}"),
+                None => String::new(),
+            };
+            lines.push(format!(
+                "  {mark} {}  [{}]  {} models{}",
+                src.id, src.status, src.model_count, detail
+            ));
+        }
+    }
     lines.join("\n")
 }
 
@@ -73,11 +208,6 @@ pub(super) fn swarm_lines(
 ) -> Vec<String> {
     use moc_protocol::ModelUsageSummary;
     let tokens = |r: &ModelUsageSummary| r.input_tokens.saturating_add(r.output_tokens);
-    let cost = |price: Option<f64>| match price {
-        None => "—".to_owned(),
-        Some(p) if p > 0.0 && p < 0.01 => "<$0.01".to_owned(),
-        Some(p) => format!("${p:.2}"),
-    };
     let details = |row: &ModelUsageSummary, prices: &[ModelUsageSummary]| {
         let cache = if row.input_tokens > 0
             && prices
@@ -123,7 +253,7 @@ pub(super) fn swarm_lines(
             "{bar}@{}  {amount} tokens  {:.1}%  {}",
             m.name,
             share * 100.0,
-            cost(price)
+            moc_shared::model::format_cost(price)
         ));
         lines.push(format!("  {}", details(&m.total, &m.models)));
         for row in &m.models {
@@ -131,7 +261,7 @@ pub(super) fn swarm_lines(
                 format!(
                     "  {}  {}",
                     details(row, std::slice::from_ref(row)),
-                    cost(moc_shared::model::usage_cost(models, row))
+                    moc_shared::model::format_cost(moc_shared::model::usage_cost(models, row))
                 )
             } else {
                 String::new()
@@ -146,20 +276,29 @@ pub(super) fn swarm_lines(
         swarm.total.output_tokens,
         t!("tui.usage.col_calls"),
         swarm.total.calls,
-        cost(subtotal)
+        moc_shared::model::format_cost(subtotal)
     );
     lines
 }
 
-/// 会话级统计：模型用时（生成 + 网络等待）、工具调用用时、平均 TTFT 与输出速度。
+/// 会话级统计：估算总费用（有定价时展示）、模型用时（生成 + 网络等待）、工具调用用时、平均 TTFT 与输出速度。
 ///
 /// 没有模型调用（新会话）时不输出整块，表格自己会给出零值。
-pub(super) fn usage_summary(result: &moc_protocol::SessionUsageResult) -> Vec<String> {
+pub(super) fn usage_summary_with_cost(
+    result: &moc_protocol::SessionUsageResult,
+    est_cost: Option<Option<f64>>,
+) -> Vec<String> {
     let total = &result.total;
     if total.calls == 0 {
         return Vec::new();
     }
-    let mut rows: Vec<(String, String)> = Vec::with_capacity(4);
+    let mut rows: Vec<(String, String)> = Vec::with_capacity(5);
+    if let Some(cost) = est_cost {
+        rows.push((
+            t!("tui.usage.est_cost").into_owned(),
+            moc_shared::model::format_cost(cost),
+        ));
+    }
     let split = if total.gen_ms > 0 {
         let waiting = total.active_ms.saturating_sub(total.gen_ms);
         t!(
@@ -200,12 +339,22 @@ pub(super) fn usage_summary(result: &moc_protocol::SessionUsageResult) -> Vec<St
     lines
 }
 
-/// 模型明细表；总宽度控制在 `max_width` 内，空间不足时按优先级丢列。
+#[cfg(test)]
 pub(super) fn usage_table(
     result: &moc_protocol::SessionUsageResult,
     max_width: usize,
 ) -> Vec<String> {
-    let columns: [String; 9] = [
+    usage_table_with_models(result, &[], false, max_width)
+}
+
+/// 模型明细表；总宽度控制在 `max_width` 内，空间不足时按优先级丢列。
+pub(super) fn usage_table_with_models(
+    result: &moc_protocol::SessionUsageResult,
+    models: &[moc_protocol::methods::ModelInfo],
+    show_cost: bool,
+    max_width: usize,
+) -> Vec<String> {
+    let columns: [String; 10] = [
         t!("tui.usage.col_model").into_owned(),
         t!("tui.usage.col_calls").into_owned(),
         t!("tui.usage.col_input").into_owned(),
@@ -215,12 +364,13 @@ pub(super) fn usage_table(
         t!("tui.usage.col_gen").into_owned(),
         "TTFT".to_owned(),
         "TPS".to_owned(),
+        t!("tui.usage.col_cost").into_owned(),
     ];
     // 窄终端按顺序丢列：思考 → 缓存率 → TTFT（会话统计里还有平均 TTFT）。
     const DROP_ORDER: [usize; 3] = [5, 4, 7];
     const MIN_MODEL_WIDTH: usize = 14;
 
-    let mut rows: Vec<[String; 9]> = result
+    let mut rows: Vec<[String; 10]> = result
         .models
         .iter()
         .map(|summary| {
@@ -233,18 +383,23 @@ pub(super) fn usage_table(
                 }
                 moc_protocol::methods::UsageSource::Session => label,
             };
-            usage_row(summary, &label)
+            let row_cost = moc_shared::model::usage_cost(models, summary);
+            usage_row(summary, &label, row_cost)
         })
         .collect();
-    rows.push(usage_row(&result.total, &t!("tui.usage.total")));
+    let total_cost = moc_shared::model::session_cost(models, result, None);
+    rows.push(usage_row(&result.total, &t!("tui.usage.total"), total_cost));
 
-    let mut widths: [usize; 9] = std::array::from_fn(|index| str_width(&columns[index]));
+    let mut widths: [usize; 10] = std::array::from_fn(|index| str_width(&columns[index]));
     for row in &rows {
         for (index, cell) in row.iter().enumerate() {
             widths[index] = widths[index].max(str_width(cell));
         }
     }
-    let mut hidden = [false; 9];
+    let mut hidden = [false; 10];
+    if !show_cost {
+        hidden[9] = true;
+    }
     for _ in 0..DROP_ORDER.len() {
         let fixed: usize = (1..columns.len())
             .filter(|index| !hidden[*index])
@@ -273,7 +428,7 @@ pub(super) fn usage_table(
         row[0] = crate::render::wrap::truncate(row[0].clone(), widths[0]).into_owned();
     }
 
-    let line = |cells: &[String; 9]| {
+    let line = |cells: &[String; 10]| {
         visible
             .iter()
             .copied()
@@ -305,8 +460,12 @@ pub(super) fn usage_table(
     lines
 }
 
-/// 表格里的一行：`[模型, 调用, 输入, 输出, 缓存率, 思考, 生成, TTFT, TPS]`。
-pub(super) fn usage_row(summary: &moc_protocol::ModelUsageSummary, label: &str) -> [String; 9] {
+/// 表格里的一行：`[模型, 调用, 输入, 输出, 缓存率, 思考, 生成, TTFT, TPS, 费用]`。
+pub(super) fn usage_row(
+    summary: &moc_protocol::ModelUsageSummary,
+    label: &str,
+    cost: Option<f64>,
+) -> [String; 10] {
     let cached = summary.cached_input_tokens.unwrap_or(0);
     let cache_rate = if summary.input_tokens == 0 {
         0.0
@@ -332,6 +491,7 @@ pub(super) fn usage_row(summary: &moc_protocol::ModelUsageSummary, label: &str) 
         summary
             .output_tps()
             .map_or_else(|| "—".to_owned(), |tps| format!("{tps:.1}")),
+        moc_shared::model::format_cost(cost),
     ]
 }
 

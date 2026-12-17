@@ -110,4 +110,14 @@ describe("sessionCost", () => {
     expect(formatTpsLabel({ ...summary, active_ms: 0 })).toBe("— tps");
     expect(formatTpsLabel(undefined)).toBe("— tps");
   });
+
+  it("优先采用用量行自带的 pricing，历史/已移除模型也能算出准确费用", () => {
+    const historical: ModelUsageSummary = {
+      ...row("removed/claude-sonnet-4-5:high", "session", 1_000_000, 400_000, 100_000),
+      pricing: { input: 3, output: 15, cache_read: 0.3 },
+    };
+    const usage = { models: [historical], total: historical, tool_ms: 0 };
+    // 即使 models 目录为空，也能通过服务端匹配附带的 row.pricing 计算费用：0.6M*3 + 0.4M*0.3 + 0.1M*15 = 3.42
+    expect(sessionCost(usage, [])).toBeCloseTo(3.42, 9);
+  });
 });

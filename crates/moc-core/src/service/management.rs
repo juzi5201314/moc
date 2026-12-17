@@ -331,6 +331,14 @@ pub(super) async fn manage(
                 != outcome.saved_document.get("providers")
                 || outcome.previous_document.get("defaults")
                     != outcome.saved_document.get("defaults");
+            let pricing_changed = outcome
+                .previous_document
+                .get("models")
+                .and_then(|value| value.get("pricing"))
+                != outcome
+                    .saved_document
+                    .get("models")
+                    .and_then(|value| value.get("pricing"));
 
             // 改语言即时生效：此后 core 产出的用户面文案随新配置走，无需重启前端。
             let language_changed = inner.config().language != outcome.resolved.language;
@@ -346,6 +354,14 @@ pub(super) async fn manage(
             *inner.config.write() = Arc::new(outcome.resolved);
             inner.project_configs.write().clear();
             inner.reset_provider_gates();
+
+            if pricing_changed || models_changed {
+                let latest = inner.config();
+                if pricing_changed {
+                    inner.pricing.notify_config_changed();
+                }
+                inner.broadcast_pricing_updated(inner.pricing.status(&latest));
+            }
 
             if browser_changed {
                 let latest = inner.config();
@@ -545,6 +561,20 @@ pub(super) async fn manage(
         ConfigAction::PinModel { model_id, pinned } => {
             inner.config().set_model_pinned(&model_id, pinned)?;
             Ok(ConfigReply::Updated(model_id))
+        }
+        ConfigAction::PricingStatus => {
+            let config = inner.config();
+            Ok(ConfigReply::PricingStatus(inner.pricing.status(&config)))
+        }
+        ConfigAction::RefreshPricing { source } => {
+            let config = inner.config();
+            let cancel = ctx.cancel();
+            let status = tokio::select! {
+                _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+                result = inner.pricing.refresh_manual(&config, source.as_deref()) => result?,
+            };
+            inner.broadcast_pricing_updated(status.clone());
+            Ok(ConfigReply::PricingStatus(status))
         }
         ConfigAction::Maintenance { apply } => {
             let cancel = ctx.cancel();

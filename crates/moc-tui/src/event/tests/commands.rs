@@ -81,6 +81,7 @@ fn usage_table_aligns_columns_with_units() {
         ttft_ms: 12_000,
         ttft_calls: 2,
         gen_ms: 50_000,
+        pricing: None,
     };
     let result = SessionUsageResult {
         models: vec![
@@ -183,6 +184,7 @@ fn usage_table_aligns_columns_with_units() {
                 ttft_ms: 0,
                 ttft_calls: 0,
                 gen_ms: 0,
+                pricing: None,
             },
             tool_ms: 0,
             swarm: None,
@@ -258,6 +260,7 @@ async fn statusline_usage_click_runs_usage_command() {
         ttft_ms: 0,
         ttft_calls: 0,
         gen_ms: 0,
+        pricing: None,
     };
     let request = app.begin_usage_request();
     app.apply_session_usage(
@@ -810,3 +813,69 @@ async fn lone_dot_is_rejected_while_running() {
     connection.shutdown().await;
     core.shutdown().await;
 }
+
+/// `/usage` 含定价信息时在摘要展示 `Est. cost`、表格展示 `Cost` 列，且保持列对齐；
+/// `/usage pricing` 状态输出包含覆盖率与各价格源同步结果。
+#[test]
+fn usage_formats_cost_and_pricing_status() {
+    use moc_protocol::methods::{
+        ModelPricing, PricingCatalogStatus, PricingSourceStatus, UsageSource,
+    };
+    use moc_protocol::{ModelUsageSummary, SessionUsageResult};
+
+    let row = ModelUsageSummary {
+        model: "relay/claude-sonnet-4-5:high".into(),
+        source: UsageSource::Session,
+        calls: 2,
+        input_tokens: 1_000_000,
+        output_tokens: 100_000,
+        cached_input_tokens: Some(400_000),
+        cache_creation_input_tokens: None,
+        reasoning_tokens: None,
+        active_ms: 10_000,
+        ttft_ms: 1_000,
+        ttft_calls: 1,
+        gen_ms: 9_000,
+        pricing: Some(ModelPricing {
+            input: 2.0,
+            output: 10.0,
+            cache_read: Some(0.2),
+            cache_write: None,
+        }),
+    };
+    let result = SessionUsageResult {
+        models: vec![row.clone()],
+        total: row,
+        tool_ms: 0,
+        swarm: None,
+    };
+    let rendered = crate::event::usage::format_usage_with_models(&result, &[], 90);
+    assert!(rendered.contains("Est. cost"), "{rendered}");
+    assert!(rendered.contains("$2.28"), "{rendered}");
+    assert!(rendered.contains("Cost"), "{rendered}");
+
+    let status = PricingCatalogStatus {
+        auto: true,
+        refresh_interval_hours: 24,
+        refreshing: false,
+        total_models: 1200,
+        matched_models: 3,
+        configured_models: 4,
+        last_updated_at_ms: Some(1_700_000_000_000),
+        next_refresh_at_ms: Some(1_700_086_400_000),
+        sources: vec![PricingSourceStatus {
+            id: "models.dev".into(),
+            url: "https://models.dev/api.json".into(),
+            status: "ok".into(),
+            model_count: 1200,
+            fetched_at_ms: Some(1_700_000_000_000),
+            checked_at_ms: Some(1_700_000_000_000),
+            error: None,
+        }],
+    };
+    let pricing_text = crate::event::usage::format_pricing_status(&status, true);
+    assert!(pricing_text.contains("3/4"), "{pricing_text}");
+    assert!(pricing_text.contains("1200"), "{pricing_text}");
+    assert!(pricing_text.contains("models.dev"), "{pricing_text}");
+}
+
