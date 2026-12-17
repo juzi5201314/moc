@@ -41,6 +41,27 @@ pub(super) enum ResolvedCommand {
     Unknown,
 }
 
+fn conflict_notice(cmd: &str, tag: moc_protocol::commands::SessionConflictTag) -> String {
+    use moc_protocol::commands::SessionConflictTag;
+    match tag {
+        SessionConflictTag::SwarmMember => {
+            t!("tui.cmd.conflict_swarm_member_fmt", cmd = cmd).into_owned()
+        }
+        SessionConflictTag::SwarmActive => {
+            t!("tui.cmd.conflict_swarm_active_fmt", cmd = cmd).into_owned()
+        }
+        SessionConflictTag::PlanActive => {
+            t!("tui.cmd.conflict_plan_active_fmt", cmd = cmd).into_owned()
+        }
+        SessionConflictTag::GoalActive => {
+            t!("tui.cmd.conflict_goal_active_fmt", cmd = cmd).into_owned()
+        }
+        SessionConflictTag::FusionPending => {
+            t!("tui.cmd.conflict_fusion_pending_fmt", cmd = cmd).into_owned()
+        }
+    }
+}
+
 pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, line: String) {
     if app.skills_compacting && !matches!(line.trim(), "/quit" | "/exit") {
         app.set_notice(t!("tui.cmd.skills_busy"));
@@ -56,7 +77,7 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
     };
     match resolved {
         ResolvedCommand::Builtin(spec) => {
-            // 注册表静态门控：flag、会话、旁支聚焦、运行中。
+            // 注册表静态门控：flag、会话、旁支聚焦、运行中、模式冲突与嵌套命令拦截。
             if let Some(flag) = spec.flag
                 && !app.features.enabled(flag)
             {
@@ -79,6 +100,31 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
                 app.set_notice(t!("tui.cmd.busy_fmt", cmd = spec.name));
                 return;
             }
+            let allow_exit_plan = spec.id == CommandId::Plan && rest.trim().is_empty();
+            if let Some(tag) = app.command_conflict(spec.conflicts, allow_exit_plan) {
+                app.set_notice(conflict_notice(spec.name, tag));
+                return;
+            }
+            if spec.reject_nested_command {
+                let trimmed = rest.trim();
+                let nested_target = if spec.id == CommandId::Goal {
+                    trimmed
+                        .strip_prefix("edit")
+                        .filter(|after| after.starts_with(char::is_whitespace))
+                        .map(str::trim)
+                        .unwrap_or(trimmed)
+                } else {
+                    trimmed
+                };
+                if let Some(nested) = app.commands.find_nested_command(nested_target) {
+                    app.set_notice(t!(
+                        "tui.cmd.nested_command_fmt",
+                        cmd = spec.name,
+                        nested = nested
+                    ));
+                    return;
+                }
+            }
             dispatch_command(app, connection, spec.id, rest);
         }
         ResolvedCommand::Plugin(command) => {
@@ -87,6 +133,14 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
                 app.set_notice(t!("tui.common.no_session"));
                 return;
             };
+            if !command.available_during_task && app.busy() {
+                app.set_notice(t!("tui.cmd.busy_fmt", cmd = command.name.as_str()));
+                return;
+            }
+            if let Some(tag) = app.conflict_state().first_conflict(&command.conflicts) {
+                app.set_notice(conflict_notice(&command.name, tag));
+                return;
+            }
             let client = connection.client.clone();
             let events = app.events.clone();
             let name = command.name;
@@ -466,7 +520,7 @@ pub(super) fn cycle_engine(app: &mut App, connection: &EmbeddedConnection) {
     set_engine(app, connection, engines[(index + 1) % engines.len()]);
 }
 
-/// `/plan [提示词]`：无参数切换模式；带参数时进入计划模式后发送提示。
+/// `/plan [提示词]`：无参数切换模式；带参数时通过单次原子 `enter_plan` 提示切入计划模式并发送。
 pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest: &str) {
     let Some(session) = app.session.as_ref() else {
         app.set_notice(t!("tui.common.no_session"));
@@ -475,45 +529,31 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let text = rest.trim();
-    let prompt = (!text.is_empty()).then(|| text.to_owned());
-    let active = prompt.is_some() || !session.plan_active;
     let events = app.events.clone();
-    if let Some(text) = &prompt {
-        // 模式切换和随后的提示共用在飞记账，避免中间窗口重复派发。
-        app.push_user(text.clone());
+    if !text.is_empty() {
+        let prompt = text.to_owned();
+        app.push_user(prompt.clone());
         app.inflight_prompts.insert(session_id.clone());
         app.prompt_running = true;
+        crate::queue::send_prompt_with_plan(
+            &client,
+            session_id,
+            vec![moc_protocol::InputPart::Text { text: prompt }],
+            None,
+            true,
+            events,
+        );
+        return;
     }
+    let active = !session.plan_active;
     tokio::spawn(async move {
-        let result = client
-            .call::<SessionPlanMode>(SessionPlanModeParams {
-                session_id: session_id.clone(),
-                active,
-            })
-            .await;
-        match (result, prompt) {
-            (Ok(_), Some(text)) => crate::queue::send_prompt(
-                &client,
-                session_id,
-                vec![moc_protocol::InputPart::Text { text }],
-                None,
-                events,
-            ),
-            (Err(error), Some(_)) => {
-                let _ = events.send(AppEvent::PromptReturned {
-                    session: session_id,
-                    result: Err(anyhow::anyhow!(
-                        "{}",
-                        t!("tui.cmd.plan_failed_fmt", err = error.to_string())
-                    )),
-                });
-            }
-            (Err(error), None) => {
-                let _ = events.send(AppEvent::Notice(
-                    t!("tui.cmd.plan_failed_fmt", err = error.to_string()).into_owned(),
-                ));
-            }
-            (Ok(_), None) => {}
+        if let Err(error) = client
+            .call::<SessionPlanMode>(SessionPlanModeParams { session_id, active })
+            .await
+        {
+            let _ = events.send(AppEvent::Notice(
+                t!("tui.cmd.plan_failed_fmt", err = error.to_string()).into_owned(),
+            ));
         }
     });
 }

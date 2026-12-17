@@ -110,9 +110,9 @@ pub use lifecycle::{
     LiveAssistantBlock, LiveGuardNotice, LiveOperationSnapshot, LiveProviderWait, LiveRetryNotice,
     LiveToolSnapshot, LiveToolStatus, OperationKind, OperationOutcomeSummary, OperationPhase,
     PendingInteraction, ProviderWaitKind, RecoverableWorkSummary, SessionActivityKind,
-    SessionAttach, SessionAttachMode,
-    SessionAttachParams, SessionAttachResult, SessionAttachSnapshotPayload, SessionDetach,
-    SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
+    SessionAttach, SessionAttachMode, SessionAttachParams, SessionAttachResult,
+    SessionAttachSnapshotPayload, SessionContinuationHold, SessionContinuationHoldParams,
+    SessionDetach, SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
     SessionInteractionReplyResult, SessionOutcomeStatus, SessionRunState, SessionSnapshot,
     SessionStatusSummary, SessionStatusUpdated, SessionSubscriptionLagged,
     SessionSubscriptionLaggedParams, SessionWaitingKind, SkillsCompactSnapshot,
@@ -236,6 +236,10 @@ mod tests {
             (<SessionLoad as Method>::NAME, "session/load"),
             (<SessionAttach as Method>::NAME, "session/attach"),
             (<SessionDetach as Method>::NAME, "session/detach"),
+            (
+                <SessionContinuationHold as Method>::NAME,
+                "session/continuation_hold",
+            ),
             (
                 <SessionInteractionReply as Method>::NAME,
                 "session/interaction_reply",
@@ -369,6 +373,7 @@ mod tests {
         client::<ClientUpdateCapabilities>();
         client::<SessionAttach>();
         client::<SessionDetach>();
+        client::<SessionContinuationHold>();
         client::<SessionInteractionReply>();
         client::<SessionPrompt>();
         client::<SessionRetry>();

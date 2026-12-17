@@ -278,6 +278,7 @@ pub(super) fn activate(
                         vec![InputPart::Text { text: task }]
                     },
                     mode: None,
+                    enter_plan: false,
                     agent_message: agent,
                     goal_round: None,
                     max_turns: None,

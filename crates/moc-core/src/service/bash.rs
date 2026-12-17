@@ -18,179 +18,186 @@ use crate::session::store::now_ms;
 pub(super) async fn run(
     inner: Arc<CoreInner>,
     op: OperationContext,
-    _guard: OperationGuard,
+    guard: OperationGuard,
     params: BashParams,
 ) -> Result<BashResult, RpcError> {
     if params.command.command.trim().is_empty() {
         return Err(invalid_params(t!("core.err.bash_empty").into_owned()));
     }
-    let session_id = &params.session_id;
-    let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
-    let _operation = record.try_prompt_lock().map_err(to_rpc)?;
-    let _epoch = inner.config_epoch.read().await;
-    op.emit(SessionUpdate::OperationStarted {
-        operation_id: op.operation_id.clone(),
-        kind: OperationKind::Bash,
-        prompt_id: None,
-        started_at_ms: now_ms(),
-    });
-    if let Err(error) = inner
-        .sessions
-        .ensure_write_lease(session_id, &record, &op.capabilities.frontend)
+    let session_id = params.session_id.clone();
+    let (result, status, duration_ms, effective_caps) = {
+        let _guard = guard;
+        let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
+        let _operation = record.try_prompt_lock().map_err(to_rpc)?;
+        let _epoch = inner.config_epoch.read().await;
+        op.emit(SessionUpdate::OperationStarted {
+            operation_id: op.operation_id.clone(),
+            kind: OperationKind::Bash,
+            prompt_id: None,
+            started_at_ms: now_ms(),
+        });
+        if let Err(error) = inner
+            .sessions
+            .ensure_write_lease(&session_id, &record, &op.capabilities.frontend)
+            .await
+            .map_err(to_rpc)
+        {
+            op.emit(SessionUpdate::OperationFinished {
+                outcome: OperationOutcomeSummary {
+                    operation_id: op.operation_id.clone(),
+                    kind: OperationKind::Bash,
+                    phase: OperationPhase::Failed,
+                    prompt_id: None,
+                    finish_reason: None,
+                    error: Some(error.message.clone()),
+                    finished_at_ms: now_ms(),
+                },
+            });
+            return Err(error);
+        }
+        let cwd = PathBuf::from(&record.state.lock().await.session.cwd);
+        let config = inner.project_config(&cwd).map_err(to_rpc)?;
+        let call_id = format!("bash_{}", crate::ids::entry_id());
+        op.emit(SessionUpdate::BashStarted {
+            tool_call_id: call_id.clone(),
+            command: params.command.clone(),
+        });
+        let started = Instant::now();
+        let cancel = op.cancel.clone();
+        let effective_caps = inner
+            .effective_session_capabilities(&session_id, &op.capabilities)
+            .await;
+        let skills = {
+            let state = record.state.lock().await;
+            let flags = inner.builtin_skill_flags_for_caps(
+                &effective_caps,
+                state.session.is_subagent(),
+            );
+            inner.session_skills(&cwd, flags).map_err(to_rpc)?
+        };
+        let outcome = crate::tools::bash::run_manual(
+            params.command.command.clone(),
+            cwd,
+            &record.paths,
+            &record.state,
+            &skills,
+            &config.tools.bash,
+            &cancel,
+        )
         .await
-        .map_err(to_rpc)
-    {
+        .unwrap_or_else(|error| error.into_outcome());
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let artifacts = crate::resources::ArtifactStore::new(record.paths.clone());
+        let mut is_error = outcome.is_error;
+        let (content, display) = match crate::tools::output::prepare_with_meta(
+            outcome.content,
+            &config.tools.output,
+            &artifacts,
+        )
+        .await
+        {
+            Ok(prepared) => (prepared.content, prepared.display),
+            Err(error) => {
+                is_error = true;
+                (
+                    t!("core.err.artifact_save_failed", error = error).into_owned(),
+                    None,
+                )
+            }
+        };
+        let status = outcome.status.unwrap_or(if is_error {
+            ToolStatus::Error
+        } else {
+            ToolStatus::Completed
+        });
+        let result = ToolResult {
+            tool_call_id: call_id.clone(),
+            content: content.clone(),
+            is_error,
+            images: Vec::new(),
+        };
+        let arguments = serde_json::to_string(&params.command).expect("Bash 命令参数可以序列化");
+        let command_text = params.command.command.clone();
+        inner
+            .sessions
+            .append(
+                &session_id,
+                EntryPayload::Bash {
+                    command: params.command,
+                    output: content.clone(),
+                    tool: ToolExecution {
+                        tool_call_id: call_id.clone(),
+                        status,
+                        duration_ms: Some(duration_ms),
+                        diff: None,
+                        display: display.clone(),
+                    },
+                },
+            )
+            .await
+            .map_err(to_rpc)?;
+        op.emit(SessionUpdate::ToolFinished {
+            prompt_id: call_id.clone(),
+            tool_call_id: call_id,
+            name: "bash".to_owned(),
+            parent_tool_call_id: None,
+            arguments,
+            status,
+            result: result.clone(),
+            display,
+            duration_ms: Some(duration_ms),
+            diff: None,
+        });
+        let state = record.state.lock().await.metadata();
+        if let Some(host) =
+            crate::service::plugin_events::host_for(&inner, std::path::Path::new(&state.session.cwd))
+                .await
+        {
+            let context = crate::service::plugin_events::context(
+                &session_id,
+                &state.session.cwd,
+                state.engine,
+                crate::service::mode::Mode::effective(state.plan_active, None),
+                state.permission,
+                &state.model,
+                state.session.is_subagent(),
+            );
+            let status_name = serde_json::to_value(status)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            crate::service::plugin_events::user_command(
+                &host,
+                &context,
+                &command_text,
+                duration_ms,
+                is_error,
+                &status_name,
+                &content,
+            )
+            .await;
+        }
+        let phase = if status == ToolStatus::Cancelled {
+            OperationPhase::Cancelled
+        } else {
+            OperationPhase::Completed
+        };
         op.emit(SessionUpdate::OperationFinished {
             outcome: OperationOutcomeSummary {
                 operation_id: op.operation_id.clone(),
                 kind: OperationKind::Bash,
-                phase: OperationPhase::Failed,
+                phase,
                 prompt_id: None,
                 finish_reason: None,
-                error: Some(error.message.clone()),
+                error: None,
                 finished_at_ms: now_ms(),
             },
         });
-        return Err(error);
+        (result, status, duration_ms, effective_caps)
+    };
+    if status != ToolStatus::Cancelled {
+        super::control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
     }
-    let cwd = PathBuf::from(&record.state.lock().await.session.cwd);
-    let config = inner.project_config(&cwd).map_err(to_rpc)?;
-    let call_id = format!("bash_{}", crate::ids::entry_id());
-    op.emit(SessionUpdate::BashStarted {
-        tool_call_id: call_id.clone(),
-        command: params.command.clone(),
-    });
-    let started = Instant::now();
-    let cancel = op.cancel.clone();
-    let effective_caps = inner
-        .effective_session_capabilities(&params.session_id, &op.capabilities)
-        .await;
-    let skills = {
-        let state = record.state.lock().await;
-        let flags = inner.builtin_skill_flags_for_caps(
-            &effective_caps,
-            state.session.is_subagent(),
-        );
-        inner.session_skills(&cwd, flags).map_err(to_rpc)?
-    };
-    let outcome = crate::tools::bash::run_manual(
-        params.command.command.clone(),
-        cwd,
-        &record.paths,
-        &record.state,
-        &skills,
-        &config.tools.bash,
-        &cancel,
-    )
-    .await
-    .unwrap_or_else(|error| error.into_outcome());
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let artifacts = crate::resources::ArtifactStore::new(record.paths.clone());
-    let mut is_error = outcome.is_error;
-    let (content, display) = match crate::tools::output::prepare_with_meta(
-        outcome.content,
-        &config.tools.output,
-        &artifacts,
-    )
-    .await
-    {
-        Ok(prepared) => (prepared.content, prepared.display),
-        Err(error) => {
-            is_error = true;
-            (
-                t!("core.err.artifact_save_failed", error = error).into_owned(),
-                None,
-            )
-        }
-    };
-    let status = outcome.status.unwrap_or(if is_error {
-        ToolStatus::Error
-    } else {
-        ToolStatus::Completed
-    });
-    let result = ToolResult {
-        tool_call_id: call_id.clone(),
-        content: content.clone(),
-        is_error,
-        images: Vec::new(),
-    };
-    let arguments = serde_json::to_string(&params.command).expect("Bash 命令参数可以序列化");
-    let command_text = params.command.command.clone();
-    inner
-        .sessions
-        .append(
-            session_id,
-            EntryPayload::Bash {
-                command: params.command,
-                output: content.clone(),
-                tool: ToolExecution {
-                    tool_call_id: call_id.clone(),
-                    status,
-                    duration_ms: Some(duration_ms),
-                    diff: None,
-                    display: display.clone(),
-                },
-            },
-        )
-        .await
-        .map_err(to_rpc)?;
-    op.emit(SessionUpdate::ToolFinished {
-        prompt_id: call_id.clone(),
-        tool_call_id: call_id,
-        name: "bash".to_owned(),
-        parent_tool_call_id: None,
-        arguments,
-        status,
-        result: result.clone(),
-        display,
-        duration_ms: Some(duration_ms),
-        diff: None,
-    });
-    let state = record.state.lock().await.metadata();
-    if let Some(host) =
-        crate::service::plugin_events::host_for(&inner, std::path::Path::new(&state.session.cwd))
-            .await
-    {
-        let context = crate::service::plugin_events::context(
-            session_id,
-            &state.session.cwd,
-            state.engine,
-            crate::service::mode::Mode::effective(state.plan_active, None),
-            state.permission,
-            &state.model,
-            state.session.is_subagent(),
-        );
-        let status_name = serde_json::to_value(status)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        crate::service::plugin_events::user_command(
-            &host,
-            &context,
-            &command_text,
-            duration_ms,
-            is_error,
-            &status_name,
-            &content,
-        )
-        .await;
-    }
-    let phase = if status == ToolStatus::Cancelled {
-        OperationPhase::Cancelled
-    } else {
-        OperationPhase::Completed
-    };
-    op.emit(SessionUpdate::OperationFinished {
-        outcome: OperationOutcomeSummary {
-            operation_id: op.operation_id.clone(),
-            kind: OperationKind::Bash,
-            phase,
-            prompt_id: None,
-            finish_reason: None,
-            error: None,
-            finished_at_ms: now_ms(),
-        },
-    });
     Ok(BashResult {
         result,
         status,

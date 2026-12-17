@@ -1681,6 +1681,12 @@ complete_pause = { zh = "goal 已完成，无法暂停", en = "Goal is complete 
 no_goal_resume = { zh = "当前没有可恢复的 goal", en = "No goal to resume" }
 complete_resume = { zh = "goal 已完成，无法恢复", en = "Goal is complete and cannot be resumed" }
 
+[core.control]
+plan_conflict_goal = { zh = "当前存在活跃目标，请先用 /goal pause 暂停或 /goal clear 清除后再进入计划模式", en = "An active goal is running; pause (/goal pause) or clear (/goal clear) it before entering Plan mode" }
+goal_conflict_plan = { zh = "当前处于计划模式，请先退出计划模式或批准计划后再激活目标", en = "Plan mode is active; exit Plan mode or approve the plan before activating a goal" }
+prompt_mode_conflict = { zh = "单条提示不能同时声明 enter_plan 与只读 ask 模式", en = "A single prompt cannot combine enter_plan with read-only ask mode" }
+subagent_plan_unsupported = { zh = "子代理会话不支持计划模式", en = "Subagent sessions do not support Plan mode" }
+
 [core.session]
 new_title = { zh = "New session", en = "New session" }
 

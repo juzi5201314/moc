@@ -141,6 +141,7 @@ impl PlanHarness {
                     text: "设计方案".into(),
                 }],
                 mode: None,
+                enter_plan: false,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

@@ -319,6 +319,7 @@ impl Session<'_> {
             session_id: self.id.clone(),
             input: vec![InputPart::Text { text }],
             mode: (kind != Kind::Delivery).then_some(PromptMode::Ask),
+            enter_plan: false,
             agent_message: None,
             goal_round: None,
             max_turns: Some(self.policy.max_turns),

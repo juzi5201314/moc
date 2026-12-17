@@ -119,6 +119,8 @@ struct RegistryInner {
     main_ops: HashMap<String, ActiveMainOp>,
     btw_ops: HashMap<String, HashMap<String, ActiveBtwOp>>,
     skills_op: Option<ActiveSkillsOp>,
+    /// 控制端声明存在本地待发排队项的连接集合；非空期间 Core 暂停自动续跑交接。
+    continuation_holds: HashMap<String, std::collections::HashSet<u64>>,
 }
 
 /// Core 同步操作注册表：供协议读循环同步准入、跨连接取消路由与原子续跑交接共用。
@@ -489,6 +491,66 @@ impl OperationRegistry {
             .btw_ops
             .get(session_id)
             .is_some_and(|bucket| !bucket.is_empty())
+    }
+
+    /// 登记或解除某控制连接在指定会话上的续跑让位；当该会话最后一个让位解除时返回 `true`。
+    pub(crate) fn set_continuation_hold(
+        &self,
+        session_id: &str,
+        connection_id: u64,
+        held: bool,
+    ) -> bool {
+        let mut inner = self.inner.lock();
+        if held {
+            inner
+                .continuation_holds
+                .entry(session_id.to_owned())
+                .or_default()
+                .insert(connection_id);
+            false
+        } else if let Some(holders) = inner.continuation_holds.get_mut(session_id) {
+            let removed = holders.remove(&connection_id);
+            if holders.is_empty() {
+                inner.continuation_holds.remove(session_id);
+                removed
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    /// 指定会话当前是否有在线控制端持有本地待发队列（需要暂缓 Goal 等自动续跑）。
+    pub(crate) fn has_continuation_hold(&self, session_id: &str) -> bool {
+        self.inner
+            .lock()
+            .continuation_holds
+            .get(session_id)
+            .is_some_and(|holders| !holders.is_empty())
+    }
+
+    /// 连接断开时清理其全部让位，返回让位归零（可重新评估续跑）的会话 ID 列表。
+    pub(crate) fn clear_connection_holds(&self, connection_id: u64) -> Vec<String> {
+        let mut inner = self.inner.lock();
+        let mut released = Vec::new();
+        inner.continuation_holds.retain(|session_id, holders| {
+            let removed = holders.remove(&connection_id);
+            if holders.is_empty() {
+                if removed {
+                    released.push(session_id.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
+        released
+    }
+
+    /// 卸载或删除会话时清理全部续跑让位。
+    pub(crate) fn clear_session_holds(&self, session_id: &str) {
+        self.inner.lock().continuation_holds.remove(session_id);
     }
 
     fn release_main(&self, session_id: &str, operation_id: &str) {

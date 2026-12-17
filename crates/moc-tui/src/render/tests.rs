@@ -68,6 +68,9 @@ fn prompt_only_highlights_registered_command_tokens() {
             params: Vec::new(),
             plugin: "demo".into(),
             origin: String::new(),
+            execution: moc_protocol::commands::CommandExecutionKind::MainOperation,
+            available_during_task: false,
+            conflicts: vec![moc_protocol::commands::SessionConflictTag::SwarmMember],
         }]);
     for width in [18, 80] {
         for (text, highlighted) in [

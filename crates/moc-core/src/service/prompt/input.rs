@@ -45,15 +45,27 @@ pub(super) async fn prepare(
     if run == PromptRun::Swarm {
         let state = record.state.lock().await;
         crate::swarm::check_start(&state).map_err(to_rpc)?;
-    } else if crate::swarm::supported(&op.capabilities.frontend) {
-        if run == PromptRun::Retry && !record.state.lock().await.session.is_subagent() {
-            crate::swarm::resume(inner, &params.session_id, &op.capabilities)
+    } else {
+        if matches!(run, PromptRun::Normal | PromptRun::AgentUserWake) {
+            let state = record.state.lock().await;
+            let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
+            let action = crate::service::control::SessionAction::Prompt {
+                enter_plan: params.enter_plan,
+                ask: params.mode.is_some(),
+            };
+            crate::service::control::check_action(&snapshot, action)
+                .map_err(crate::service::control::ControlConflict::into_rpc)?;
+        }
+        if crate::swarm::supported(&op.capabilities.frontend) {
+            if run == PromptRun::Retry && !record.state.lock().await.session.is_subagent() {
+                crate::swarm::resume(inner, &params.session_id, &op.capabilities)
+                    .await
+                    .map_err(to_rpc)?;
+            }
+            crate::swarm::begin(inner, op, record, run)
                 .await
                 .map_err(to_rpc)?;
         }
-        crate::swarm::begin(inner, op, record, run)
-            .await
-            .map_err(to_rpc)?;
     }
     let (mut state_snapshot, title_snapshot, has_plan) = {
         let state = record.state.lock().await;
@@ -188,6 +200,26 @@ pub(super) async fn prepare(
         }
         PromptRun::Wake => None,
     };
+    // 原子 `/plan <prompt>`：冲突检查与输入/图片校验全部通过后再切入持久 plan 模式，
+    // 保证校验失败时零副作用、不残留半提交的 `plan_active = true`。
+    if params.enter_plan && !state_snapshot.plan_active {
+        inner
+            .sessions
+            .set_plan_active(&params.session_id, true)
+            .await
+            .map_err(to_rpc)?;
+        state_snapshot.plan_active = true;
+        state_snapshot.session.plan_active = true;
+        crate::service::mode::emit_plan_change(inner, &params.session_id, true);
+        crate::service::emit_session_config_changed(
+            inner,
+            &state_snapshot,
+            "plan_mode",
+            "off",
+            "on",
+        )
+        .await;
+    }
     // 插件宿主与事件上下文在落库前就要就绪：`messageReceived` 是正文改写的提交点。
     let plugins = inner
         .project_plugins(std::path::Path::new(&state_snapshot.session.cwd))

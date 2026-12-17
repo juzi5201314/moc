@@ -84,6 +84,11 @@ pub struct PromptParams {
     /// 的工具权限，结束后不持久化，也不推送事件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<PromptMode>,
+    /// 在同一主操作槽与提示锁内先原子进入持久 plan 模式，再执行本条提示；
+    /// 冲突或输入校验失败时零副作用（不改写 `plan_active`）。
+    /// 与 `mode: Some(PromptMode::Ask)` 互斥，同时传入时由 Core 拒绝。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enter_plan: bool,
     /// 本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_message: Option<super::agent::AgentMessageMeta>,
@@ -244,6 +249,7 @@ mod tests {
                 text: "看一下 README".into(),
             }],
             mode: None,
+            enter_plan: false,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -258,21 +264,27 @@ mod tests {
         // 模式覆盖仅在显式指定时序列化；缺省时省略该字段。
         let ask = PromptParams {
             mode: Some(PromptMode::Ask),
-            ..params
+            ..params.clone()
         };
         assert_eq!(
             serde_json::to_value(&ask).expect("可序列化")["mode"],
             json!("ask")
         );
+        let plan = PromptParams {
+            enter_plan: true,
+            ..params
+        };
         assert_eq!(
-            serde_json::from_value::<PromptParams>(json!({
-                "session_id": "ses_7f3a",
-                "input": [{ "type": "text", "text": "看一下 README" }]
-            }))
-            .expect("可反序列化")
-            .mode,
-            None
+            serde_json::to_value(&plan).expect("可序列化")["enter_plan"],
+            json!(true)
         );
+        let decoded = serde_json::from_value::<PromptParams>(json!({
+            "session_id": "ses_7f3a",
+            "input": [{ "type": "text", "text": "看一下 README" }]
+        }))
+        .expect("可反序列化");
+        assert_eq!(decoded.mode, None);
+        assert!(!decoded.enter_plan);
         let image = InputPart::Image {
             source: ImageSource::Url("https://example.com/a.png".into()),
             detail: Some(ImageDetail::High),

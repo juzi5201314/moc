@@ -87,7 +87,18 @@ pub async fn plan_mode(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(to_rpc)?;
-    let was_active = record.state.lock().await.plan_active;
+    let was_active = {
+        let state = record.state.lock().await;
+        let snapshot = super::control::SessionControlSnapshot::from_state(&state);
+        super::control::check_action(
+            &snapshot,
+            super::control::SessionAction::PlanMode {
+                active: params.active,
+            },
+        )
+        .map_err(super::control::ControlConflict::into_rpc)?;
+        state.plan_active
+    };
     let mut info = inner
         .sessions
         .set_plan_active(&params.session_id, params.active)
@@ -269,6 +280,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         session_id: target_sid,
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
+                        enter_plan: false,
                         agent_message: None,
                         goal_round: None,
                         max_turns: None,
@@ -311,6 +323,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         session_id: target_sid,
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
+                        enter_plan: false,
                         agent_message: None,
                         goal_round: None,
                         max_turns: None,

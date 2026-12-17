@@ -6,12 +6,14 @@
 
 import type {
   BtwUpdate,
+  CommandExecutionKind,
   CommandParamMeta,
   ContextContentSection,
   DynamicSource,
   FinishReason,
   ParamChoiceMeta,
   ParamKind,
+  SessionConflictTag,
   SessionUpdate,
   ToolDef,
 } from "./types.gen";
@@ -34,11 +36,17 @@ export type CommandMeta = {
   description: string;
   /** 分组的机器键：session/mode/context/agents/plugins/ui。 */
   group: string;
+  /** 命令执行语义分类（read_only/runtime_control/config_mutation/main_operation/side_channel）。 */
+  execution?: CommandExecutionKind;
   needsSession: boolean;
   availableDuringTask: boolean;
   availableInSide: boolean;
   /** 依赖的特性键；`config.features[flag] === false` 时命令禁用。 */
   flag?: string;
+  /** 会话级模式冲突标签。 */
+  conflicts?: SessionConflictTag[];
+  /** 是否拒绝参数首 token 为其他已注册斜杠命令（如 `/plan /goal ...`）。 */
+  rejectNestedCommand?: boolean;
   /** 结构化参数定义；无参数命令省略。 */
   params?: CommandParamMeta[];
 };

@@ -78,6 +78,7 @@ pub(crate) struct SessionRuntime {
     pub pending_suspend: parking_lot::Mutex<Option<SuspendExecutionMeta>>,
 }
 
+pub(crate) mod control;
 pub(crate) mod events;
 pub(crate) mod interactions;
 pub(crate) mod operation;

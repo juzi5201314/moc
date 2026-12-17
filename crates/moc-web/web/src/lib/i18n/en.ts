@@ -346,6 +346,11 @@ export const en: Record<MsgKey, string> = {
   "cmd.disabled_session": "Requires an active session",
   "cmd.disabled_running": "Available after generation finishes",
   "cmd.disabled_skills": "Available after skills maintenance finishes",
+  "cmd.disabled_swarm_member": "Managed by the swarm scheduler; direct control is disabled",
+  "cmd.disabled_swarm_active": "Swarm is active; run /swarm off first",
+  "cmd.disabled_plan_active": "Plan mode is active; exit Plan mode first",
+  "cmd.disabled_goal_active": "An active goal is running; run /goal pause or /goal clear first",
+  "cmd.disabled_fusion_pending": "A Fusion partner handoff is pending; wait for it to finish",
   "cmd.default_action": "Run with default",
   "cmd.missing_required": "Enter required parameter {name}",
   "cmd.mcp_no_servers": "No MCP servers configured here; press Enter to reconnect all",
@@ -367,6 +372,15 @@ export const en: Record<MsgKey, string> = {
     "Session exported to {path}; too large to download here. Retrieve the file from that path.",
   "slash.running": "Cannot run /{name} while generation is in progress.",
   "slash.needs_session": "/{name} requires an active session.",
+  "slash.nested_command": "Cannot nest /{nested} inside /{name}; run them separately.",
+  "slash.conflict_swarm_member":
+    "Cannot run /{name} directly on a swarm member session; it is managed by the swarm scheduler.",
+  "slash.conflict_swarm_active": "Swarm is active; run /swarm off before /{name}.",
+  "slash.conflict_plan_active": "Exit Plan mode before running /{name}.",
+  "slash.conflict_goal_active":
+    "An active goal is running; run /goal pause or /goal clear before /{name}.",
+  "slash.conflict_fusion_pending":
+    "Wait for the pending Fusion partner handoff to finish before running /{name}.",
   "slash.done": "Done",
   "slash.plan_on": "Plan mode on: write a plan first and execute after review.",
   "slash.plan_off": "Plan mode off.",

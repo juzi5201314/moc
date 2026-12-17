@@ -1893,6 +1893,36 @@
       ],
       "type": "object"
     },
+    "CommandExecutionKind": {
+      "description": "命令（或子命令）的执行语义分类：前后端补全、禁态提示与服务端并发/互斥治理共用同一词表。",
+      "oneOf": [
+        {
+          "const": "read_only",
+          "description": "只读观测或纯界面切换（无会话写副作用，不抢主操作槽）。",
+          "type": "string"
+        },
+        {
+          "const": "runtime_control",
+          "description": "会话/进程生命周期控制或运行期干预阀门（如 `/pause`、`/cancel`、`/quit`、`/swarm off`、`/goal pause`）。",
+          "type": "string"
+        },
+        {
+          "const": "config_mutation",
+          "description": "会话模式或策略配置变更（如 `/plan`、`/model`、`/engine`、`/autonomy`、`/permission`）。",
+          "type": "string"
+        },
+        {
+          "const": "main_operation",
+          "description": "独占会话主时间线的写/生成操作（如 `/compact`、`/retry`、`/ask`、`/swarm <task>`、插件命令）。",
+          "type": "string"
+        },
+        {
+          "const": "side_channel",
+          "description": "旁路并发操作（如 `/btw`，不抢主操作槽、不改写主历史）。",
+          "type": "string"
+        }
+      ]
+    },
     "CommandParamMeta": {
       "additionalProperties": false,
       "description": "可序列化的结构化参数元数据（内置 `/commands.json` 与插件 `plugin/list` 共用）。",
@@ -1939,6 +1969,18 @@
         },
         "required": {
           "type": "boolean"
+        },
+        "textAvailableDuringTask": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "textConflicts": {
+          "items": {
+            "$ref": "#/$defs/SessionConflictTag"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -6151,7 +6193,8 @@
         "reask",
         "plan_approve",
         "btw",
-        "skills_compact"
+        "skills_compact",
+        "plugin_command"
       ],
       "type": "string"
     },
@@ -6221,6 +6264,18 @@
       "additionalProperties": false,
       "description": "可序列化的静态枚举 / 子命令候选元数据（内置命令零拷贝借用，插件命令持有所有权）。",
       "properties": {
+        "availableDuringTask": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "conflicts": {
+          "items": {
+            "$ref": "#/$defs/SessionConflictTag"
+          },
+          "type": "array"
+        },
         "description": {
           "type": "string"
         },
@@ -6829,8 +6884,33 @@
     "PluginCommandInfo": {
       "additionalProperties": false,
       "properties": {
+        "available_during_task": {
+          "description": "是否允许在主任务运行中执行；省略时按 `false` 处理。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "conflicts": {
+          "description": "会话模式冲突标签；省略时默认包含 [`SessionConflictTag::SwarmMember`]。",
+          "items": {
+            "$ref": "#/$defs/SessionConflictTag"
+          },
+          "type": "array"
+        },
         "description": {
           "type": "string"
+        },
+        "execution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandExecutionKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "执行语义分类；省略时按 [`CommandExecutionKind::MainOperation`] 处理。"
         },
         "name": {
           "type": "string"
@@ -7257,6 +7337,10 @@
             }
           ],
           "description": "本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。"
+        },
+        "enter_plan": {
+          "description": "在同一主操作槽与提示锁内先原子进入持久 plan 模式，再执行本条提示；\n冲突或输入校验失败时零副作用（不改写 `plan_active`）。\n与 `mode: Some(PromptMode::Ask)` 互斥，同时传入时由 Core 拒绝。",
+          "type": "boolean"
         },
         "goal_round": {
           "anyOf": [
@@ -8366,6 +8450,36 @@
       ],
       "type": "object"
     },
+    "SessionConflictTag": {
+      "description": "会话级编排/模式冲突标签：声明命令或子动作在何种活跃会话状态下不可触发。\n\n前端据此在菜单中置灰原因并在执行前预检，Core 的 `control` 裁决器执行权威强校验，\n避免新增模式或命令时出现前后端门控漂移。",
+      "oneOf": [
+        {
+          "const": "swarm_active",
+          "description": "存在活跃蜂群（`phase != off`）时禁止。",
+          "type": "string"
+        },
+        {
+          "const": "swarm_member",
+          "description": "当前为蜂群成员子会话时禁止。",
+          "type": "string"
+        },
+        {
+          "const": "plan_active",
+          "description": "当前处于持久 Plan 模式（`plan_active == true`）时禁止。",
+          "type": "string"
+        },
+        {
+          "const": "goal_active",
+          "description": "当前存在活跃 Goal（`goal.phase == active`）时禁止。",
+          "type": "string"
+        },
+        {
+          "const": "fusion_pending",
+          "description": "当前存在未收回的 Fusion 搭档（`pending_sidekick`）时禁止。",
+          "type": "string"
+        }
+      ]
+    },
     "SessionContextCloseParams": {
       "additionalProperties": false,
       "properties": {
@@ -8469,6 +8583,25 @@
         "session_id",
         "view_id",
         "node_id"
+      ],
+      "type": "object"
+    },
+    "SessionContinuationHoldParams": {
+      "additionalProperties": false,
+      "description": "`session/continuation_hold` 参数。",
+      "properties": {
+        "held": {
+          "description": "`true` 表示当前连接有本地排队项需要优先执行；`false` 表示已清空并交回自动续跑权。",
+          "type": "boolean"
+        },
+        "session_id": {
+          "description": "目标会话。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "held"
       ],
       "type": "object"
     },
@@ -15441,6 +15574,15 @@
           "$ref": "#/$defs/ContextReadResult"
         },
         "type": "SessionContextRead"
+      },
+      "session/continuation_hold": {
+        "params": {
+          "$ref": "#/$defs/SessionContinuationHoldParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "SessionContinuationHold"
       },
       "session/debug_info": {
         "params": {

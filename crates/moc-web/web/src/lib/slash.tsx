@@ -4,16 +4,24 @@
 
 import { toast } from "sonner";
 import { AUTONOMY } from "@/lib/autonomy";
-import { isCommandFlagDisabled, slashMatches } from "@/lib/command-params";
+import {
+  type CommandContext,
+  conflictToastMessage,
+  firstSessionConflict,
+  isCommandFlagDisabled,
+  slashMatches,
+} from "@/lib/command-params";
 import { type MsgKey, t } from "@/lib/i18n";
 import { pickConfirmPlan } from "@/lib/plan-annotation";
 import { applySessionEngine, cycleSessionEngine } from "@/lib/shortcuts";
 import { rpc } from "@/protocol/client";
 import type {
+  CommandExecutionKind,
   CommandMeta,
   CommandParamMeta,
   GoalAction,
   PluginRunCommandResult,
+  SessionConflictTag,
   SessionDebugInfoResult,
   SessionExportResult,
   SessionGoalResult,
@@ -59,12 +67,18 @@ export type SlashCommand = {
   aliases?: string[];
   /** 分组的机器键（session/mode/context/agents/plugins/ui）。 */
   group?: string;
+  /** 命令执行语义分类。 */
+  execution?: CommandExecutionKind;
   /** 依赖的特性键；`features[flag] === false` 时不出补全、执行被拒。 */
   flag?: string;
   /** 草稿会话（core 里还不存在）不可用。 */
   needsSession?: boolean;
   /** 生成中可执行；false 时运行中给出提示。 */
   availableDuringTask?: boolean;
+  /** 会话级模式冲突标签。 */
+  conflicts?: SessionConflictTag[];
+  /** 是否拒绝参数首 token 为其他已注册斜杠命令。 */
+  rejectNestedCommand?: boolean;
   /** 结构化参数定义；插件命令无此字段时退回 `usage`。 */
   params?: CommandParamMeta[];
   plugin?: string;
@@ -78,9 +92,12 @@ export function fromMeta(meta: CommandMeta): SlashCommand {
     usage: meta.usage || undefined,
     aliases: meta.aliases,
     group: meta.group,
+    execution: meta.execution,
     flag: meta.flag,
     needsSession: meta.needsSession,
     availableDuringTask: meta.availableDuringTask,
+    conflicts: meta.conflicts?.length ? meta.conflicts : undefined,
+    rejectNestedCommand: meta.rejectNestedCommand || undefined,
     params: meta.params?.length ? meta.params : undefined,
   };
 }
@@ -89,6 +106,34 @@ export function fromMeta(meta: CommandMeta): SlashCommand {
 export function parseSlash(text: string): { name: string; args: string } | null {
   const match = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
   return match ? { name: match[1], args: (match[2] ?? "").trim() } : null;
+}
+
+/** 检测自由文本参数首 token 是否为另一条已注册斜杠命令（忽略路径 `/a/b` 与技能 `/skill:foo`）。 */
+export function findNestedCommand(args: string, commands: SlashCommand[]): string | null {
+  const first = args.trimStart().split(/\s+/, 1)[0];
+  if (!first?.startsWith("/")) return null;
+  const name = first.slice(1);
+  if (!name || name.includes("/") || name.includes(":")) return null;
+  const hit = commands.find((item) => item.name === name || item.aliases?.includes(name));
+  return hit ? hit.name : null;
+}
+
+/** 提取当前会话的命令门控上下文（与 ComposerBar 共享同一口径）。 */
+export function sessionCommandContext(sessionId: string): CommandContext {
+  const view = useTranscript.getState().bySession[sessionId];
+  const info = view?.info;
+  return {
+    isDraft: sessionId === "draft-session",
+    promptRunning: Boolean(view?.running),
+    skillsWorking: Boolean(useUi.getState().skillsWorking),
+    swarmActive: Boolean(view?.swarm && view.swarm.phase !== "off"),
+    swarmMember: Boolean(info?.agent_preset?.startsWith("swarm-")),
+    planActive: Boolean(info?.plan_active),
+    goalActive: view?.goal?.phase === "active",
+    fusionPending: false,
+    autonomy: info?.autonomy,
+    permission: info?.permission,
+  };
 }
 
 /** 已知命令首 token 的范围；未知命令保持普通文本。 */
@@ -187,8 +232,9 @@ export function runSlash(
   const { args } = parsed;
   const view = useTranscript.getState().bySession[sessionId];
   const composer = useComposer.getState();
+  const ctx = sessionCommandContext(sessionId);
 
-  if (useUi.getState().skillsWorking) {
+  if (ctx.skillsWorking) {
     toast(t("slash.skills_busy"));
     return true;
   }
@@ -208,6 +254,13 @@ export function runSlash(
     toast(t("slash.running", { name: command.name }));
     return true;
   }
+  const commandConflict = firstSessionConflict(command.conflicts, ctx, {
+    allowExitPlan: !command.plugin && command.name === "plan" && !args,
+  });
+  if (commandConflict) {
+    toast(conflictToastMessage(command.name, commandConflict));
+    return true;
+  }
   if (!command.plugin && command.usage?.startsWith("<") && !args) {
     toast(t("slash.usage", { usage: `/${command.name} ${command.usage}` }));
     return true;
@@ -216,6 +269,47 @@ export function runSlash(
   if (!command.plugin && command.name === "goal" && args.trim() === "edit") {
     toast(t("slash.usage", { usage: "/goal edit <objective>" }));
     return true;
+  }
+  // 校验子命令 / 自由文本分支的冲突与运行态门控（如 `/goal <obj>`、`/goal resume`、`/swarm <task>`）。
+  const rootParam = command.params?.[0];
+  if (args && rootParam) {
+    const firstToken = args.trim().split(/\s+/, 1)[0];
+    const matchedChoice = rootParam.choices?.find((choice) => choice.value === firstToken);
+    if (matchedChoice) {
+      if (matchedChoice.availableDuringTask === false && view?.running) {
+        toast(t("slash.running", { name: `${command.name} ${matchedChoice.value}` }));
+        return true;
+      }
+      const subConflict = firstSessionConflict(matchedChoice.conflicts, ctx);
+      if (subConflict) {
+        toast(conflictToastMessage(`${command.name} ${matchedChoice.value}`, subConflict));
+        return true;
+      }
+    } else if (rootParam.acceptsText || rootParam.kind === "text") {
+      if (rootParam.textAvailableDuringTask === false && view?.running) {
+        toast(
+          !command.plugin && command.name === "swarm"
+            ? t("sw.idle")
+            : t("slash.running", { name: command.name }),
+        );
+        return true;
+      }
+      const textConflict = firstSessionConflict(rootParam.textConflicts, ctx);
+      if (textConflict) {
+        toast(conflictToastMessage(command.name, textConflict));
+        return true;
+      }
+    }
+  }
+  if (command.rejectNestedCommand && args) {
+    const trimmedArgs = args.trim();
+    const editMatch =
+      !command.plugin && command.name === "goal" ? /^edit\s+([\s\S]+)$/.exec(trimmedArgs) : null;
+    const nested = findNestedCommand(editMatch ? editMatch[1] : trimmedArgs, commands);
+    if (nested) {
+      toast(t("slash.nested_command", { name: command.name, nested }));
+      return true;
+    }
   }
   if (
     !command.plugin &&
@@ -282,7 +376,7 @@ export function runSlash(
           const link = document.createElement("a");
           link.href = url;
           link.download = result.path.split(/[\\/]/).pop() || "moc-export.md";
-          document.body.append(link);
+          document.body.appendChild(link);
           try {
             link.click();
           } finally {
@@ -339,11 +433,14 @@ export function runSlash(
       );
       break;
     case "plan": {
-      const active = args ? true : !view?.info.plan_active;
+      if (args) {
+        void sendPrompt(sessionId, toInput(args, [], []), { enterPlan: true });
+        break;
+      }
+      const active = !view?.info.plan_active;
       void togglePlanMode(sessionId, active)
         .then(() => {
-          if (args) void sendPrompt(sessionId, toInput(args, [], []));
-          else toast(active ? t("slash.plan_on") : t("slash.plan_off"));
+          toast(active ? t("slash.plan_on") : t("slash.plan_off"));
         })
         .catch((error) => toast.error(t("slash.plan_failed", { error: errorText(error) })));
       break;

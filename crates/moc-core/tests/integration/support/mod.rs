@@ -264,6 +264,7 @@ impl Harness {
                 session_id: id.into(),
                 input: vec![InputPart::Text { text: text.into() }],
                 mode: None,
+                enter_plan: false,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

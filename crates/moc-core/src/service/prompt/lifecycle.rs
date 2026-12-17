@@ -11,7 +11,7 @@ use moc_llm::Message;
 use moc_llm::Usage;
 use moc_protocol::RpcError;
 use moc_protocol::methods::{
-    GoalPhase, GoalRoundMeta, InputPart, OperationKind, OperationOutcomeSummary, OperationPhase,
+    GoalRoundMeta, InputPart, OperationKind, OperationOutcomeSummary, OperationPhase,
     PlanAction, PlanStatus, PromptParams, PromptResult, SessionAutonomy, SessionPlanApproveParams,
     SessionUpdate,
 };
@@ -73,6 +73,7 @@ pub(crate) async fn wake_for_jobs(
             session_id,
             input: Vec::new(),
             mode: None,
+            enter_plan: false,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -529,6 +530,7 @@ pub(crate) async fn run_prompt_with_lock(
                     session_id,
                     input: Vec::new(),
                     mode: None,
+                    enter_plan: false,
                     agent_message: None,
                     goal_round: None,
                     max_turns: None,
@@ -542,15 +544,13 @@ pub(crate) async fn run_prompt_with_lock(
         }
     }
 
-    // 优先级 3：目标自动续跑。
-    if runtime.goal_armed.is_armed() {
+    // 优先级 3：目标自动续跑（受统一控制面门控与控制端排队让位约束）。
+    if runtime.goal_armed.is_armed() && !inner.operations.has_continuation_hold(&session_id) {
         let next_goal = {
             let state = record.state.lock().await;
-            state
-                .goal
-                .as_ref()
-                .filter(|goal| goal.phase == GoalPhase::Active)
-                .map(|goal| {
+            let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
+            snapshot.can_continue_goal().then(|| {
+                state.goal.as_ref().map(|goal| {
                     (
                         GoalRoundMeta {
                             goal_id: goal.id.clone(),
@@ -560,6 +560,8 @@ pub(crate) async fn run_prompt_with_lock(
                         goal.objective.clone(),
                     )
                 })
+            })
+            .flatten()
         };
         if let Some((meta, objective)) = next_goal
             && let Ok(next_guard) = inner.operations.handoff_main_op(
@@ -586,6 +588,7 @@ pub(crate) async fn run_prompt_with_lock(
                         text: crate::goal::round_prompt(&objective, meta.round),
                     }],
                     mode: None,
+                    enter_plan: false,
                     agent_message: None,
                     goal_round: Some(meta),
                     max_turns: None,

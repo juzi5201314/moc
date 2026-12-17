@@ -31,6 +31,7 @@ pub enum OperationKind {
     PlanApprove,
     Btw,
     SkillsCompact,
+    PluginCommand,
 }
 
 /// Core 托管操作的当前阶段。
@@ -684,4 +685,29 @@ impl ClientRequest for ClientUpdateCapabilities {}
 #[serde(deny_unknown_fields)]
 pub struct ClientUpdateCapabilitiesParams {
     pub capabilities: ClientCapabilities,
+}
+
+/// `session/continuation_hold`：声明本控制连接在目标会话上有待发的本地排队提示（如 `/ask` 或排队的后续提示），
+/// 请求 Core 在当前主操作收尾时先让出主槽位，不立即原子交接给 Goal 等自动续跑循环；
+/// 连接断开时由 Core 自动释放并重新评估续跑。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionContinuationHold;
+
+impl Method for SessionContinuationHold {
+    const NAME: &'static str = "session/continuation_hold";
+    type Params = SessionContinuationHoldParams;
+    type Result = super::Empty;
+    crate::method::json_codec!();
+}
+impl ClientRequest for SessionContinuationHold {}
+
+/// `session/continuation_hold` 参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionContinuationHoldParams {
+    /// 目标会话。
+    pub session_id: String,
+    /// `true` 表示当前连接有本地排队项需要优先执行；`false` 表示已清空并交回自动续跑权。
+    pub held: bool,
 }

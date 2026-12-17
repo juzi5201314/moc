@@ -458,6 +458,10 @@ pub struct App {
     /// 已收到 `SteeringApplied` 的 core ID；用于处理事件先于 RPC 响应的竞态。
     pub resolved_steers: HashMap<String, std::collections::HashSet<u64>>,
     pub inflight_prompts: std::collections::HashSet<String>,
+    /// 本前端正在发出的队列项（用于保持 `session/continuation_hold` 直至该轮返回且队列清空，避免并发 RPC 乱序）。
+    pub inflight_queued: std::collections::HashSet<String>,
+    /// 已向 core 声明自动续跑让位（`session/continuation_hold`）的会话。
+    pub continuation_held: std::collections::HashSet<String>,
     /// 本前端发起、会占住会话提示锁的操作（模型切换、手动压缩）在飞的会话。
     ///
     /// 期间队列不派发：core 用提示锁拒绝并发提示，抢跑只会把用户刚发出的消息变成
@@ -742,6 +746,8 @@ impl App {
             steers: HashMap::new(),
             resolved_steers: HashMap::new(),
             inflight_prompts: std::collections::HashSet::new(),
+            inflight_queued: std::collections::HashSet::new(),
+            continuation_held: std::collections::HashSet::new(),
             inflight_session_ops: std::collections::HashSet::new(),
             next_queue_id: 0,
             queue_hits: Vec::new(),
@@ -756,6 +762,44 @@ impl App {
             seen_user_entries: std::collections::HashSet::new(),
             active_interactions: HashMap::new(),
         }
+    }
+
+    /// 将当前会话的编排与模式投影为协议层共享的冲突快照。
+    pub fn conflict_state(&self) -> moc_protocol::commands::SessionConflictState {
+        let swarm_member = self
+            .session
+            .as_ref()
+            .and_then(|session| session.agent_preset.as_deref())
+            .is_some_and(|preset| preset.starts_with("swarm-"));
+        let swarm_active = self.swarm.active_summary().is_some();
+        let plan_active = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.plan_active);
+        let goal_active = self
+            .goal
+            .as_ref()
+            .is_some_and(|goal| goal.phase == moc_protocol::methods::GoalPhase::Active);
+        moc_protocol::commands::SessionConflictState {
+            swarm_active,
+            swarm_member,
+            plan_active,
+            goal_active,
+            fusion_pending: false,
+        }
+    }
+
+    /// 裁决命令冲突声明；当 `allow_exit_plan` 为真且会话已处于 Plan 态时，放行退出计划模式以避免锁死。
+    pub fn command_conflict(
+        &self,
+        conflicts: &[moc_protocol::commands::SessionConflictTag],
+        allow_exit_plan: bool,
+    ) -> Option<moc_protocol::commands::SessionConflictTag> {
+        let mut state = self.conflict_state();
+        if allow_exit_plan && state.plan_active {
+            state.goal_active = false;
+        }
+        state.first_conflict(conflicts)
     }
 
     /// 写入配置：有写入在途时先排队，等回执落地后带着新版本接着写。

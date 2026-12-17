@@ -319,6 +319,7 @@ async fn skills_compaction_blocks_foreground_and_cancels_without_session_history
                 text: "must not persist".into(),
             }],
             mode: None,
+            enter_plan: false,
             agent_message: None,
             goal_round: None,
             max_turns: None,

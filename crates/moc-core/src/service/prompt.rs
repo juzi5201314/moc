@@ -188,6 +188,7 @@ pub(crate) async fn run_retry(
         session_id,
         input: Vec::new(),
         mode: None,
+        enter_plan: false,
         agent_message: None,
         goal_round: None,
         max_turns: None,

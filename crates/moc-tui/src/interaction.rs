@@ -129,6 +129,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
         ),
         AppEvent::PromptReturned { session, result } => {
             app.inflight_prompts.remove(&session);
+            app.inflight_queued.remove(&session);
             let interrupted = app.interrupt_pending.remove(&session);
             if app
                 .session
@@ -146,6 +147,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                     ),
                 }
             }
+            crate::queue::sync_continuation_hold(app, connection, &session);
         }
         AppEvent::SteerReturned {
             session,
@@ -218,16 +220,23 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             if current {
                                 crate::queue::restore_or_requeue(app, connection, &session, prompt);
                             } else {
-                                app.queues.entry(session).or_default().push_front(prompt);
+                                app.queues
+                                    .entry(session.clone())
+                                    .or_default()
+                                    .push_front(prompt);
                             }
                             app.set_error_notice(t!("tui.steer.undelivered_draft").into_owned());
                         }
                     } else {
                         // UI 发送与提示关闭相遇：消息没有进入当前提示，转为下一条正常请求。
-                        app.queues.entry(session).or_default().push_front(prompt);
+                        app.queues
+                            .entry(session.clone())
+                            .or_default()
+                            .push_front(prompt);
                         app.set_notice(t!("tui.steer.queued_instead").into_owned());
                     }
                     crate::queue::dispatch(app, connection);
+                    crate::queue::sync_continuation_hold(app, connection, &session);
                 }
                 Err(error) => {
                     let Some(pending) = crate::queue::take_steer(app, &session, prompt_id) else {
@@ -243,7 +252,10 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             if current {
                                 crate::queue::restore_or_requeue(app, connection, &session, prompt);
                             } else {
-                                app.queues.entry(session).or_default().push_front(prompt);
+                                app.queues
+                                    .entry(session.clone())
+                                    .or_default()
+                                    .push_front(prompt);
                             }
                             app.set_error_notice(
                                 t!(
@@ -254,12 +266,16 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             );
                         }
                     } else {
-                        app.queues.entry(session).or_default().push_front(prompt);
+                        app.queues
+                            .entry(session.clone())
+                            .or_default()
+                            .push_front(prompt);
                         app.set_error_notice(
                             t!("tui.steer.requeued_fmt", err = error.to_string()).into_owned(),
                         );
                     }
                     crate::queue::dispatch(app, connection);
+                    crate::queue::sync_continuation_hold(app, connection, &session);
                 }
             }
         }
@@ -287,11 +303,15 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                         if current {
                             crate::queue::restore_or_requeue(app, connection, &session, prompt);
                         } else {
-                            app.queues.entry(session).or_default().push_front(prompt);
+                            app.queues
+                                .entry(session.clone())
+                                .or_default()
+                                .push_front(prompt);
                         }
                     }
                     app.set_notice(t!("tui.steer.withdrawn").into_owned());
                     crate::queue::dispatch(app, connection);
+                    crate::queue::sync_continuation_hold(app, connection, &session);
                 }
                 Ok(false) => {
                     // steering 已被 drain：等 SteeringApplied 到达后由它移入转写。

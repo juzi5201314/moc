@@ -509,6 +509,7 @@ impl<B: Backend> Bridge<B> {
                 session_id: session_id.clone(),
                 input,
                 mode: None,
+                enter_plan: false,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

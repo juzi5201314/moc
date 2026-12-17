@@ -34,6 +34,9 @@ fn command_visible(app: &App, spec: &CommandSpec<CommandId>) -> bool {
         && (spec.available_in_side || !app.focused_agent())
         && (spec.available_during_task || !app.busy())
         && (!spec.needs_session || app.session.is_some())
+        && app
+            .command_conflict(spec.conflicts, spec.id == CommandId::Plan)
+            .is_none()
 }
 
 /// 注册表候选 → 菜单条目。

@@ -176,6 +176,7 @@ impl CoreInner {
 
     /// 卸载或删除会话时停用事件中心、撤销挂起交互并清理旧订阅。
     pub(crate) fn unload_session_hub(&self, session_id: &str, deleted: bool) {
+        self.operations.clear_session_holds(session_id);
         self.interactions.cancel_all_for_session(session_id);
         if let Some(hub) = self.session_hubs.lock().remove(session_id) {
             hub.mark_unloaded(deleted);
@@ -196,8 +197,9 @@ impl CoreInner {
             .collect()
     }
 
-    /// 连接彻底关闭时回收全部连接级资源，不影响正在运行的 Core 操作。
-    pub(crate) fn on_connection_closed(&self, connection_id: u64) {
+    /// 连接彻底关闭时回收全部连接级资源，不影响正在运行的 Core 操作；
+    /// 返回因本连接断开而解除续跑让位（`continuation_holds` 归零）的会话 ID 列表。
+    pub(crate) fn on_connection_closed(&self, connection_id: u64) -> Vec<String> {
         self.capabilities.write().remove(&connection_id);
         self.clients.write().remove(&connection_id);
         self.global_sinks.lock().remove(&connection_id);
@@ -211,6 +213,7 @@ impl CoreInner {
         for hub in hubs {
             hub.remove_connection(connection_id);
         }
+        self.operations.clear_connection_holds(connection_id)
     }
 
     pub(crate) fn capability_snapshot_for_connection(

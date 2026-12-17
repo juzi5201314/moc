@@ -9,6 +9,7 @@ use super::display::render_goal;
 use super::interaction::approve_plan;
 use super::interaction::read_line;
 use super::interaction::send_prompt;
+use super::interaction::send_prompt_with_plan;
 use super::interaction::send_retry;
 use crate::commands::CommandId;
 use crate::commands::Registry;
@@ -95,6 +96,23 @@ pub(super) async fn run_command(
             )
         );
         return Ok(CommandResult::Continue);
+    }
+    if spec.reject_nested_command {
+        let nested_target = if spec.id == CommandId::Goal {
+            argument
+                .strip_prefix("edit")
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+                .map(str::trim)
+                .unwrap_or(argument)
+        } else {
+            argument
+        };
+        if let Some(nested) = registry.find_nested_command(nested_target) {
+            bail!(
+                "{}",
+                t!("cli.cmd.nested_command", cmd = spec.name, nested = nested)
+            );
+        }
     }
     match spec.id {
         CommandId::Quit => return Ok(CommandResult::Quit),
@@ -249,31 +267,30 @@ pub(super) async fn run_command(
             }
         }
         CommandId::Plan => {
-            let active = if argument.is_empty() {
-                !session.plan_active
+            if argument.is_empty() {
+                let active = !session.plan_active;
+                *session = client
+                    .call::<SessionPlanMode>(SessionPlanModeParams {
+                        session_id: session.id.clone(),
+                        active,
+                    })
+                    .await?;
+                println!(
+                    "{}",
+                    t!(
+                        "cli.cmd.plan_state",
+                        state = if active {
+                            t!("common.on")
+                        } else {
+                            t!("common.off")
+                        }
+                        .as_ref()
+                    )
+                );
             } else {
-                true
-            };
-            *session = client
-                .call::<SessionPlanMode>(SessionPlanModeParams {
-                    session_id: session.id.clone(),
-                    active,
-                })
-                .await?;
-            println!(
-                "{}",
-                t!(
-                    "cli.cmd.plan_state",
-                    state = if active {
-                        t!("common.on")
-                    } else {
-                        t!("common.off")
-                    }
-                    .as_ref()
-                )
-            );
-            if !argument.is_empty() {
-                send_prompt(client, &session.id, argument.to_owned(), None, None).await?;
+                send_prompt_with_plan(client, &session.id, argument.to_owned(), None, true, None)
+                    .await?;
+                session.plan_active = true;
             }
         }
         CommandId::Goal => {

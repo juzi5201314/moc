@@ -245,6 +245,7 @@ pub(super) async fn deliver(
                         text: text.to_owned(),
                     }],
                     mode: None,
+                    enter_plan: false,
                     agent_message: woken,
                     goal_round: None,
                     max_turns: None,

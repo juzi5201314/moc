@@ -45,7 +45,8 @@ use crate::methods::{
     ResourceInspectParams, ResourceInspectResult, ResourceListParams, ResourceListResult,
     ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
     SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
-    SessionCompactParams, SessionContextContentParams, SessionContextParams, SessionDeleteParams,
+    SessionCompactParams, SessionContextContentParams, SessionContextParams,
+    SessionContinuationHoldParams, SessionDeleteParams,
     SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
     SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
     SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
@@ -168,6 +169,15 @@ pub trait AgentService: Send + Sync + 'static {
         _params: SessionDetachParams,
     ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 声明本连接在目标会话上有本地排队提示，请求 Core 暂缓自动续跑交接。
+    fn session_continuation_hold(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionContinuationHoldParams,
+    ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+        async { Ok(Empty {}) }
     }
 
     /// 提交待处理交互的结构化结算（ask / 权限确认）。

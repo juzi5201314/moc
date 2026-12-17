@@ -179,14 +179,21 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             "The earlier agent roster no longer applies: this session currently has no parent agent or siblings to coordinate with.",
         )),
     }
-    // goal 上下文：有目标时注入，无目标（或已清除）时撤回旧条目。
+    // goal 上下文：受统一控制面门控——无目标、或处于活跃蜂群时撤回旧条目，
+    // 防止向被禁用 `*_goal` 工具的蜂群协调者注入历史暂停目标的矛盾指引。
     let goal_view = {
         let state = record.state.lock().await;
-        crate::goal::view(
-            state.goal.as_ref(),
-            state.goal_rounds_started,
-            runtime.goal_armed.is_armed(),
-        )
+        let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
+        snapshot
+            .should_inject_goal_reminder()
+            .then(|| {
+                crate::goal::view(
+                    state.goal.as_ref(),
+                    state.goal_rounds_started,
+                    runtime.goal_armed.is_armed(),
+                )
+            })
+            .flatten()
     };
     match &goal_view {
         Some(goal) => candidates.push(Reminder::durable(
@@ -195,7 +202,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         )),
         None => candidates.push(Reminder::retract(
             reminder::key::GOAL,
-            "The earlier goal context no longer applies: this session has no goal.",
+            "The earlier goal context no longer applies: this session has no active goal context.",
         )),
     }
     // 动态目录不进入系统前缀，正文不变时由提醒摘要去重。

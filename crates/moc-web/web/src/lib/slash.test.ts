@@ -2,9 +2,11 @@ import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useI18n } from "@/lib/i18n";
 import { rpc } from "@/protocol/client";
-import type { CommandMeta } from "@/protocol/types";
+import type { CommandMeta, SessionInfo } from "@/protocol/types";
+import { useComposer } from "@/store/composer";
 import { refreshSideData } from "@/store/lifecycle";
-import { fromMeta, parseSlash, runSlash, slashMatches } from "./slash";
+import { useTranscript } from "@/store/transcript";
+import { findNestedCommand, fromMeta, parseSlash, runSlash, slashMatches } from "./slash";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 
@@ -168,5 +170,173 @@ describe("slash 注册表语义", () => {
     expect(parseSlash("/ask 你好")).toEqual({ name: "ask", args: "你好" });
     expect(parseSlash("/retry")).toEqual({ name: "retry", args: "" });
     expect(parseSlash("普通文本")).toBeNull();
+  });
+
+  it("嵌套斜杠命令被拦截且保留草稿，路径与 /skill: 前缀不受影响", () => {
+    const call = vi.spyOn(rpc, "call").mockResolvedValue({});
+    const commands = [
+      fromMeta(meta({ name: "plan", rejectNestedCommand: true })),
+      fromMeta(meta({ name: "goal", needsSession: true, rejectNestedCommand: true })),
+      fromMeta(meta({ name: "swarm", rejectNestedCommand: true })),
+      fromMeta(meta({ name: "ask", usage: "<question>", rejectNestedCommand: true })),
+    ];
+
+    expect(findNestedCommand("/goal 修复", commands)).toBe("goal");
+    expect(findNestedCommand("/etc/hosts 检查", commands)).toBeNull();
+    expect(findNestedCommand("/skill:review 代码", commands)).toBeNull();
+    expect(findNestedCommand("/unknown-cmd foo", commands)).toBeNull();
+
+    for (const input of [
+      "/plan /goal 实现功能",
+      "/goal /plan 实现功能",
+      "/goal edit /plan 新目标",
+      "/swarm /goal 拆解",
+      "/ask /plan 看看架构",
+    ]) {
+      useComposer.getState().setText("s-nested", input);
+      vi.mocked(toast).mockClear();
+      call.mockClear();
+      expect(runSlash("s-nested", input, commands)).toBe(true);
+      expect(toast).toHaveBeenCalledTimes(1);
+      expect(call).not.toHaveBeenCalled();
+      expect(useComposer.getState().drafts["s-nested"]?.text).toBe(input);
+    }
+
+    // 路径参数正常放行（清空草稿并走对应 RPC）。
+    useComposer.getState().setText("s-nested", "/ask /etc/hosts 是什么");
+    call.mockClear();
+    expect(runSlash("s-nested", "/ask /etc/hosts 是什么", commands)).toBe(true);
+    expect(useComposer.getState().drafts["s-nested"]?.text ?? "").toBe("");
+    useComposer.getState().clearDraft("s-nested");
+  });
+
+  it("模式冲突在提交时拦截并保留草稿，/plan <内容> 原子携带 enter_plan=true", async () => {
+    const sid = "s-control";
+    const baseInfo: SessionInfo = {
+      id: sid,
+      title: "test",
+      cwd: "/tmp",
+      model: "test/gpt",
+      created_at_ms: 1,
+      updated_at_ms: 1,
+      plan_active: false,
+    };
+    const commands = [
+      fromMeta(
+        meta({
+          name: "plan",
+          conflicts: ["swarm_member", "swarm_active", "goal_active"],
+          rejectNestedCommand: true,
+        }),
+      ),
+      fromMeta(
+        meta({
+          name: "goal",
+          needsSession: true,
+          conflicts: ["swarm_member"],
+          rejectNestedCommand: true,
+          params: [
+            {
+              name: "objective",
+              kind: "choice",
+              required: false,
+              acceptsText: true,
+              description: "goal",
+              textConflicts: ["swarm_member", "swarm_active", "plan_active"],
+              choices: [
+                {
+                  value: "resume",
+                  description: "resume",
+                  conflicts: ["swarm_member", "swarm_active", "plan_active"],
+                },
+                {
+                  value: "pause",
+                  description: "pause",
+                  conflicts: ["swarm_member", "swarm_active"],
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    ];
+
+    const call = vi.spyOn(rpc, "call").mockResolvedValue({});
+    try {
+      // 1. 活跃 Goal 下拒绝 `/plan 规划`，保留草稿且不发任何 RPC。
+      useTranscript.getState().ensureView(baseInfo);
+      useTranscript.getState().mutate(sid, (view) => {
+        view.goal = {
+          id: "g1",
+          objective: "完成重构",
+          phase: "active",
+          revision: 1,
+          armed: true,
+          rounds_started: 0,
+          created_at_ms: 1,
+          updated_at_ms: 1,
+        };
+      });
+      useComposer.getState().setText(sid, "/plan 规划重构");
+      vi.mocked(toast).mockClear();
+      call.mockClear();
+      expect(runSlash(sid, "/plan 规划重构", commands)).toBe(true);
+      expect(toast).toHaveBeenCalledTimes(1);
+      expect(call).not.toHaveBeenCalled();
+      expect(useComposer.getState().drafts[sid]?.text).toBe("/plan 规划重构");
+
+      // 2. 暂停 Goal 后，`/plan 规划重构` 仅发一次带 `enter_plan: true` 的 `session/prompt`，不先调 `session/plan_mode`。
+      useTranscript.getState().mutate(sid, (view) => {
+        if (view.goal) {
+          view.goal.phase = "paused";
+          view.goal.armed = false;
+        }
+      });
+      call.mockClear();
+      expect(runSlash(sid, "/plan 规划重构", commands)).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith(
+          "session/prompt",
+          expect.objectContaining({
+            session_id: sid,
+            enter_plan: true,
+          }),
+        ),
+      );
+      expect(call.mock.calls.some(([method]) => method === "session/plan_mode")).toBe(false);
+
+      // 3. 处于 Plan 模式时，`/goal 新目标` 与 `/goal resume` 被拦截并保留草稿；`/goal pause` 与无参 `/plan` 退出放行。
+      useTranscript.getState().mutate(sid, (view) => {
+        view.info.plan_active = true;
+      });
+      for (const blocked of ["/goal 新目标", "/goal resume"]) {
+        useComposer.getState().setText(sid, blocked);
+        call.mockClear();
+        expect(runSlash(sid, blocked, commands)).toBe(true);
+        expect(call).not.toHaveBeenCalled();
+        expect(useComposer.getState().drafts[sid]?.text).toBe(blocked);
+      }
+
+      call.mockClear();
+      expect(runSlash(sid, "/goal pause", commands)).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("session/goal", {
+          session_id: sid,
+          action: { action: "pause" },
+        }),
+      );
+
+      call.mockClear();
+      expect(runSlash(sid, "/plan", commands)).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("session/plan_mode", {
+          session_id: sid,
+          active: false,
+        }),
+      );
+    } finally {
+      useTranscript.getState().drop(sid);
+      useComposer.getState().clearDraft(sid);
+    }
   });
 });

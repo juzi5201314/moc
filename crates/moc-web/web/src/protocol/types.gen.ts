@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: b4760fbf51819a10
+// schema sha256: 58b176e3cffac313
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -399,6 +399,33 @@ export type HistoryViewTarget =
       kind: "child_diff";
       parent_tool_call_id: string;
     };
+/**
+ * 命令（或子命令）的执行语义分类：前后端补全、禁态提示与服务端并发/互斥治理共用同一词表。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CommandExecutionKind".
+ */
+export type CommandExecutionKind =
+  | "read_only"
+  | "runtime_control"
+  | "config_mutation"
+  | "main_operation"
+  | "side_channel";
+/**
+ * 会话级编排/模式冲突标签：声明命令或子动作在何种活跃会话状态下不可触发。
+ *
+ * 前端据此在菜单中置灰原因并在执行前预检，Core 的 `control` 裁决器执行权威强校验，
+ * 避免新增模式或命令时出现前后端门控漂移。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionConflictTag".
+ */
+export type SessionConflictTag =
+  | "swarm_active"
+  | "swarm_member"
+  | "plan_active"
+  | "goal_active"
+  | "fusion_pending";
 /**
  * 运行时动态参数来源：前端从已有状态实时供给候选与状态标记。
  *
@@ -862,7 +889,8 @@ export type OperationKind =
   | "reask"
   | "plan_approve"
   | "btw"
-  | "skills_compact";
+  | "skills_compact"
+  | "plugin_command";
 /**
  * Core 托管操作的当前阶段。
  *
@@ -2973,6 +3001,8 @@ export interface CommandParamMeta {
   name: string;
   placeholder?: string | null;
   required: boolean;
+  textAvailableDuringTask?: boolean | null;
+  textConflicts?: SessionConflictTag[];
 }
 /**
  * 可序列化的静态枚举 / 子命令候选元数据（内置命令零拷贝借用，插件命令持有所有权）。
@@ -2981,6 +3011,8 @@ export interface CommandParamMeta {
  * via the `definition` "ParamChoiceMeta".
  */
 export interface ParamChoiceMeta {
+  availableDuringTask?: boolean | null;
+  conflicts?: SessionConflictTag[];
   description: string;
   label?: string | null;
   params?: CommandParamMeta[];
@@ -5196,7 +5228,19 @@ export interface PlanPageParams {
  * via the `definition` "PluginCommandInfo".
  */
 export interface PluginCommandInfo {
+  /**
+   * 是否允许在主任务运行中执行；省略时按 `false` 处理。
+   */
+  available_during_task?: boolean | null;
+  /**
+   * 会话模式冲突标签；省略时默认包含 [`SessionConflictTag::SwarmMember`]。
+   */
+  conflicts?: SessionConflictTag[];
   description: string;
+  /**
+   * 执行语义分类；省略时按 [`CommandExecutionKind::MainOperation`] 处理。
+   */
+  execution?: CommandExecutionKind | null;
   name: string;
   /**
    * 可选结构化参数声明；与内置命令共用 [`CommandParamMeta`]，省略时前端按 `usage` 降级处理。
@@ -5305,6 +5349,12 @@ export interface PromptParams {
    * 本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。
    */
   agent_message?: AgentMessageMeta | null;
+  /**
+   * 在同一主操作槽与提示锁内先原子进入持久 plan 模式，再执行本条提示；
+   * 冲突或输入校验失败时零副作用（不改写 `plan_active`）。
+   * 与 `mode: Some(PromptMode::Ask)` 互斥，同时传入时由 Core 拒绝。
+   */
+  enter_plan?: boolean;
   /**
    * 本条输入是一轮 goal 续跑：携带来源元信息，写入 `Entry::Message.goal`。
    * 只由 core 内部的续轮驱动设置，前端不直接传。
@@ -6051,6 +6101,22 @@ export interface SessionContextReadParams {
   node_id: string;
   session_id: string;
   view_id: string;
+}
+/**
+ * `session/continuation_hold` 参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionContinuationHoldParams".
+ */
+export interface SessionContinuationHoldParams {
+  /**
+   * `true` 表示当前连接有本地排队项需要优先执行；`false` 表示已清空并交回自动续跑权。
+   */
+  held: boolean;
+  /**
+   * 目标会话。
+   */
+  session_id: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

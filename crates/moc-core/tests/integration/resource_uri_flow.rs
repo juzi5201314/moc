@@ -501,6 +501,7 @@ async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
                     text: "写一份调研报告".into(),
                 }],
                 mode,
+                enter_plan: false,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

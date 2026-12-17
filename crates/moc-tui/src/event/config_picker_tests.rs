@@ -85,6 +85,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
                 text: "恢复前的历史".into(),
             }],
             mode: None,
+            enter_plan: false,
             agent_message: None,
             goal_round: None,
             max_turns: None,

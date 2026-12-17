@@ -156,6 +156,7 @@ async fn external_workspace_changes_do_not_interrupt_or_enter_prompt_context() {
                         text: "分析 target.txt".into(),
                     }],
                     mode,
+                    enter_plan: false,
                     agent_message: None,
                     goal_round: None,
                     max_turns: None,

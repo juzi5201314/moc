@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use moc_protocol::methods::{
-    GoalPhase, SwarmAction, SwarmControlParams, SwarmKind, SwarmMessagesParams,
-    SwarmMessagesResult, SwarmPhase, SwarmStatus, SwarmSummary, SwarmViewResult,
+    SwarmAction, SwarmControlParams, SwarmKind, SwarmMessagesParams, SwarmMessagesResult,
+    SwarmPhase, SwarmStatus, SwarmSummary, SwarmViewResult,
 };
 use moc_protocol::{RequestContext, RpcError};
 
@@ -18,22 +18,9 @@ use crate::session::state::SessionState;
 use crate::{CoreError, ResolvedConfig};
 
 pub(crate) fn check_start(state: &SessionState) -> Result<(), CoreError> {
-    if state.session.is_subagent()
-        || state.plan_active
-        || state.pending_sidekick.is_some()
-        || state
-            .goal
-            .as_ref()
-            .is_some_and(|g| g.phase == GoalPhase::Active)
-    {
-        return Err(invalid(moc_i18n::t!("core.swarm.conflict")));
-    }
-    if state.swarm.as_ref().is_some_and(|c| {
-        matches!(c.summary.phase, SwarmPhase::Pending | SwarmPhase::Planning) || c.summary.paused
-    }) {
-        return Err(stale());
-    }
-    Ok(())
+    let snapshot = crate::service::control::SessionControlSnapshot::from_state(state);
+    crate::service::control::check_action(&snapshot, crate::service::control::SessionAction::SwarmStart)
+        .map_err(crate::service::control::ControlConflict::into_core)
 }
 
 pub(crate) async fn start(
@@ -120,26 +107,6 @@ pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSu
         summary.paused && summary.phase == SwarmPhase::Running,
     ));
     (Some(summary), recoverable)
-}
-
-pub(crate) async fn reject_control(
-    inner: &CoreInner,
-    sid: &str,
-    root_too: bool,
-) -> Result<(), RpcError> {
-    let record = inner.sessions.get(sid).await.map_err(to_rpc)?;
-    let state = record.state.lock().await;
-    if state.swarm_member().is_some() {
-        return Err(invalid_params(
-            moc_i18n::t!("core.swarm.member").into_owned(),
-        ));
-    }
-    if root_too && state.swarm_role().is_some() {
-        return Err(invalid_params(
-            moc_i18n::t!("core.swarm.exit_first").into_owned(),
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) async fn summary(inner: &CoreInner, sid: &str) -> Option<SwarmSummary> {

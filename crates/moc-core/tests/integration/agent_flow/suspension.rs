@@ -507,6 +507,7 @@ async fn parent_api_retry_resumes_only_suspended_children_after_restart() {
                 text: "继续".into(),
             }],
             mode: None,
+            enter_plan: false,
             agent_message: None,
             goal_round: None,
             max_turns: None,

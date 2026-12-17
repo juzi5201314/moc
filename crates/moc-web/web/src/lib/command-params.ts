@@ -8,6 +8,7 @@ import type {
   McpServerInfo,
   McpServerPhase,
   SessionAutonomy,
+  SessionConflictTag,
   SessionPermission,
 } from "@/protocol/types";
 
@@ -57,12 +58,25 @@ const SANDBOX_CHOICES: { id: SessionPermission; desc: MsgKey }[] = [
   { id: "workspace_only", desc: "perm.workspace_only_desc" },
 ];
 
+const CONFLICT_PRIORITY: readonly SessionConflictTag[] = [
+  "swarm_member",
+  "swarm_active",
+  "plan_active",
+  "goal_active",
+  "fusion_pending",
+];
+
 export type ChoiceStatusTone = "success" | "warn" | "destructive" | "muted";
 
 export type CommandContext = {
   isDraft: boolean;
   promptRunning: boolean;
   skillsWorking: boolean;
+  swarmActive?: boolean;
+  swarmMember?: boolean;
+  planActive?: boolean;
+  goalActive?: boolean;
+  fusionPending?: boolean;
   autonomy?: SessionAutonomy;
   permission?: SessionPermission;
   mcpServers?: McpServerInfo[];
@@ -90,6 +104,8 @@ export type ResolvedChoice = {
   current?: boolean;
   statusTone?: ChoiceStatusTone;
   params?: CommandParamMeta[];
+  conflicts?: SessionConflictTag[];
+  availableDuringTask?: boolean | null;
 };
 
 export type SubmenuAction = {
@@ -108,6 +124,8 @@ export type SubmenuAction = {
   statusTone?: ChoiceStatusTone;
   nextParam?: { name: string; required: boolean };
   nested?: boolean;
+  /** 该子动作或自由文本分支在当前上下文下不可用的原因。 */
+  disabledReason?: string | null;
 };
 
 export type SubmenuSection = {
@@ -152,11 +170,74 @@ export type Stage2State =
       emptyDynamicNotice?: string;
     };
 
+/** 按固定优先级返回冲突声明列表中第一个命中的会话模式标签。 */
+export function firstSessionConflict(
+  tags: readonly SessionConflictTag[] | undefined,
+  ctx: CommandContext,
+  options?: { allowExitPlan?: boolean },
+): SessionConflictTag | null {
+  if (!tags?.length) return null;
+  const matches = (tag: SessionConflictTag): boolean => {
+    switch (tag) {
+      case "swarm_member":
+        return Boolean(ctx.swarmMember);
+      case "swarm_active":
+        return Boolean(ctx.swarmActive);
+      case "plan_active":
+        return Boolean(ctx.planActive);
+      case "goal_active":
+        return Boolean(ctx.goalActive && !(options?.allowExitPlan && ctx.planActive));
+      case "fusion_pending":
+        return Boolean(ctx.fusionPending);
+    }
+  };
+  for (const tag of CONFLICT_PRIORITY) {
+    if (tags.includes(tag) && matches(tag)) return tag;
+  }
+  return null;
+}
+
+/** 菜单行禁用原因（面向 CommandMenu / Submenu）。 */
+export function conflictDisabledReason(tag: SessionConflictTag): string {
+  switch (tag) {
+    case "swarm_member":
+      return t("cmd.disabled_swarm_member");
+    case "swarm_active":
+      return t("cmd.disabled_swarm_active");
+    case "plan_active":
+      return t("cmd.disabled_plan_active");
+    case "goal_active":
+      return t("cmd.disabled_goal_active");
+    case "fusion_pending":
+      return t("cmd.disabled_fusion_pending");
+  }
+}
+
+/** 提交拦截提示（面向 toast）。 */
+export function conflictToastMessage(name: string, tag: SessionConflictTag): string {
+  switch (tag) {
+    case "swarm_member":
+      return t("slash.conflict_swarm_member", { name });
+    case "swarm_active":
+      return t("slash.conflict_swarm_active", { name });
+    case "plan_active":
+      return t("slash.conflict_plan_active", { name });
+    case "goal_active":
+      return t("slash.conflict_goal_active", { name });
+    case "fusion_pending":
+      return t("slash.conflict_fusion_pending", { name });
+  }
+}
+
 /** 当前上下文下该命令不可用的原因；返回 null 表示可用。 */
 export function commandDisabledReason(command: SlashCommand, ctx: CommandContext): string | null {
   if (ctx.skillsWorking) return t("cmd.disabled_skills");
   if (command.needsSession && ctx.isDraft) return t("cmd.disabled_session");
   if (command.availableDuringTask === false && ctx.promptRunning) return t("cmd.disabled_running");
+  const conflict = firstSessionConflict(command.conflicts, ctx, {
+    allowExitPlan: !command.plugin && command.name === "plan",
+  });
+  if (conflict) return conflictDisabledReason(conflict);
   return null;
 }
 
@@ -330,9 +411,21 @@ export function resolveParamChoices(
           ? choice.value === (ctx.autonomy ?? "default")
           : undefined,
       params: choice.params,
+      conflicts: choice.conflicts,
+      availableDuringTask: choice.availableDuringTask,
     });
   }
   return result;
+}
+
+function subActionDisabledReason(
+  conflicts: readonly SessionConflictTag[] | undefined,
+  availableDuringTask: boolean | null | undefined,
+  ctx: CommandContext,
+): string | null {
+  if (availableDuringTask === false && ctx.promptRunning) return t("cmd.disabled_running");
+  const conflict = firstSessionConflict(conflicts, ctx);
+  return conflict ? conflictDisabledReason(conflict) : null;
 }
 
 /** 构建二级交互菜单分组与扁平项列表；所有条目均仅填入输入框，由用户回车确认执行。 */
@@ -367,6 +460,11 @@ export function buildSubmenuItems(
       closeMenu: false,
       preferHint: true,
       nextParam: { name: root.name, required: true },
+      disabledReason: subActionDisabledReason(
+        root.textConflicts,
+        root.textAvailableDuringTask,
+        ctx,
+      ),
     });
   }
   if (primary.length > 0) {
@@ -380,6 +478,11 @@ export function buildSubmenuItems(
     const expectsInputNext = Boolean(
       subParam && subParam.kind !== "choice" && subParam.kind !== "dynamic",
     );
+    const choiceDisabled = subActionDisabledReason(
+      choice.conflicts,
+      choice.availableDuringTask,
+      ctx,
+    );
     choiceItems.push({
       key: `choice:${choice.value}`,
       label: choice.label,
@@ -392,6 +495,7 @@ export function buildSubmenuItems(
       current: choice.current,
       statusTone: choice.statusTone,
       nextParam: subParam ? { name: subParam.name, required: subParam.required } : undefined,
+      disabledReason: choiceDisabled,
     });
 
     // 展开 1 级固定/动态子选项（如 `cleanup all`、`reconnect <server>`），在二级菜单里一步填入。
@@ -408,6 +512,9 @@ export function buildSubmenuItems(
           current: nested.current,
           statusTone: nested.statusTone,
           nested: true,
+          disabledReason:
+            choiceDisabled ??
+            subActionDisabledReason(nested.conflicts, nested.availableDuringTask, ctx),
         });
       }
     }

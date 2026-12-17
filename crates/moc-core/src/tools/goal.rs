@@ -31,6 +31,8 @@ fn goal_error(error: RpcError) -> ToolError {
         "GOAL_BLOCK_TOO_EARLY",
         "GOAL_RESUME_PAUSED",
         "GOAL_NOT_SUPPORTED",
+        "GOAL_CONFLICT_PLAN",
+        "GOAL_CONFLICT_SWARM",
     ];
     let code = known
         .iter()

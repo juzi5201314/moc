@@ -5,6 +5,7 @@ import {
   buildCommandEntries,
   buildSubmenuItems,
   type CommandContext,
+  commandDisabledReason,
   commandTrailing,
   firstEnabledIndex,
   parseCommandChip,
@@ -416,5 +417,105 @@ describe("command-params 结构化参数引擎", () => {
     expect(goalPause && applyCommandChipEdit(goalPause, "/goal pause", ["edit"], BASE_CTX)).toEqual(
       { text: "/goal edit ", caret: 11, expectsText: true },
     );
+  });
+
+  it("按统一冲突标签禁用一级命令与二级子分支，并保留退出 Plan 的逃生路径", () => {
+    const planCmd: SlashCommand = {
+      name: "plan",
+      description: "切换 Plan 模式",
+      group: "mode",
+      needsSession: false,
+      availableDuringTask: false,
+      conflicts: ["swarm_member", "swarm_active", "goal_active"],
+    };
+    const goalCmd: SlashCommand = {
+      name: "goal",
+      description: "管理 session 目标",
+      group: "session",
+      needsSession: true,
+      availableDuringTask: true,
+      conflicts: ["swarm_member"],
+      params: [
+        {
+          name: "objective",
+          kind: "choice",
+          required: false,
+          acceptsText: true,
+          description: "输入目标或选择子命令",
+          defaultBehavior: "查看当前目标",
+          textConflicts: ["swarm_member", "swarm_active", "plan_active"],
+          choices: [
+            {
+              value: "resume",
+              description: "恢复目标",
+              conflicts: ["swarm_member", "swarm_active", "plan_active"],
+            },
+            {
+              value: "pause",
+              description: "暂停目标",
+              conflicts: ["swarm_member", "swarm_active"],
+            },
+            {
+              value: "clear",
+              description: "清除目标",
+              conflicts: ["swarm_member", "swarm_active"],
+            },
+          ],
+        },
+      ],
+    };
+    const swarmCmd: SlashCommand = {
+      name: "swarm",
+      description: "管理蜂群",
+      group: "agents",
+      needsSession: false,
+      availableDuringTask: true,
+      params: [
+        {
+          name: "task",
+          kind: "choice",
+          required: false,
+          acceptsText: true,
+          description: "输入任务或选择子命令",
+          defaultBehavior: "打开蜂群看板",
+          textConflicts: ["swarm_member", "plan_active", "goal_active", "fusion_pending"],
+          textAvailableDuringTask: false,
+          choices: [{ value: "off", description: "退出蜂群" }],
+        },
+      ],
+    };
+
+    // 活跃 Goal 禁用进入 Plan；但若历史状态同时处于 planActive，仍允许点击 /plan 退出。
+    expect(commandDisabledReason(planCmd, { ...BASE_CTX, goalActive: true })).toBeTruthy();
+    expect(
+      commandDisabledReason(planCmd, { ...BASE_CTX, goalActive: true, planActive: true }),
+    ).toBeNull();
+    // 活跃蜂群下即使 planActive 也禁用 /plan。
+    expect(
+      commandDisabledReason(planCmd, { ...BASE_CTX, swarmActive: true, planActive: true }),
+    ).toBeTruthy();
+    // 蜂群成员锁定所有带 swarm_member 冲突的命令。
+    expect(commandDisabledReason(goalCmd, { ...BASE_CTX, swarmMember: true })).toBeTruthy();
+
+    // Plan 模式下，/goal 的自由文本新建与 resume 禁用，查看/暂停/清除仍可用。
+    const goalSubInPlan = buildSubmenuItems(goalCmd, { ...BASE_CTX, planActive: true });
+    const byKey = Object.fromEntries(goalSubInPlan.flat.map((a) => [a.key, a.disabledReason]));
+    expect(byKey.__default__).toBeFalsy();
+    expect(byKey.__text__).toBeTruthy();
+    expect(byKey["choice:resume"]).toBeTruthy();
+    expect(byKey["choice:pause"]).toBeFalsy();
+    expect(byKey["choice:clear"]).toBeFalsy();
+
+    // 活跃 Goal 或运行中任务时，/swarm 自由文本启动分支禁用，看板与 off 保持可用。
+    const swarmInGoal = buildSubmenuItems(swarmCmd, { ...BASE_CTX, goalActive: true });
+    const swarmGoalByKey = Object.fromEntries(
+      swarmInGoal.flat.map((a) => [a.key, a.disabledReason]),
+    );
+    expect(swarmGoalByKey.__default__).toBeFalsy();
+    expect(swarmGoalByKey.__text__).toBeTruthy();
+    expect(swarmGoalByKey["choice:off"]).toBeFalsy();
+
+    const swarmRunning = buildSubmenuItems(swarmCmd, { ...BASE_CTX, promptRunning: true });
+    expect(swarmRunning.flat.find((a) => a.key === "__text__")?.disabledReason).toBeTruthy();
   });
 });

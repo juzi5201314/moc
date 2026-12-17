@@ -409,6 +409,12 @@ skills_busy = { zh = "正在维护 skills 摘要，请等待完成或按 Esc 取
 flag_disabled_fmt = { zh = "/%{cmd} 依赖的特性 %{flag} 已禁用（见 /features）。", en = "/%{cmd} requires feature %{flag}, which is disabled (see /features)." }
 focused_fmt = { zh = "聚焦子代理时无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while a subagent is focused." }
 busy_fmt = { zh = "任务运行中，暂时无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while a task is running." }
+nested_command_fmt = { zh = "不能在 /%{cmd} 中嵌套执行 /%{nested}；请分步执行。", en = "Cannot nest /%{nested} inside /%{cmd}; run them separately." }
+conflict_swarm_member_fmt = { zh = "蜂群成员会话由协调者管理，无法直接执行 /%{cmd}。", en = "Swarm member sessions are managed by the coordinator; cannot run /%{cmd} directly." }
+conflict_swarm_active_fmt = { zh = "活跃蜂群中无法执行 /%{cmd}，请先使用 /swarm off 退出蜂群。", en = "Cannot run /%{cmd} during an active swarm; run /swarm off first." }
+conflict_plan_active_fmt = { zh = "计划模式下无法执行 /%{cmd}，请先退出或批准计划。", en = "Cannot run /%{cmd} while Plan mode is active; exit or approve the plan first." }
+conflict_goal_active_fmt = { zh = "存在活跃目标时无法执行 /%{cmd}，请先使用 /goal pause 或 /goal clear。", en = "Cannot run /%{cmd} while a goal is active; run /goal pause or /goal clear first." }
+conflict_fusion_pending_fmt = { zh = "请先等待当前 Fusion 搭档交接完成，再执行 /%{cmd}。", en = "Wait for the pending Fusion handoff to finish before running /%{cmd}." }
 plugin_failed_fmt = { zh = "插件命令执行失败：%{err}", en = "Plugin command failed: %{err}" }
 unknown_fmt = { zh = "未知命令：%{name}", en = "Unknown command: %{name}" }
 unload_failed_fmt = { zh = "关闭会话失败：%{err}", en = "Failed to close session: %{err}" }

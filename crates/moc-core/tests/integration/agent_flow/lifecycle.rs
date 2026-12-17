@@ -477,6 +477,7 @@ async fn fusion_cancel_stops_a_background_sidekick() {
                     text: "开工".into(),
                 }],
                 mode: None,
+                enter_plan: false,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

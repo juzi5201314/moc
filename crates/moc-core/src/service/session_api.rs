@@ -297,6 +297,12 @@ pub(super) async fn session_rewind(
         .map_err(to_rpc)?;
     loaded.session.lock = None;
     loaded.session.permission = core.inner.effective_permission(loaded.session.permission);
+    // 历史回退可能切回旧目标状态：统一摘除内存武装，由用户显式续跑或编辑。
+    core.inner
+        .runtime(&params.session_id)
+        .await
+        .goal_armed
+        .set(false);
     if loaded.goal.is_some() {
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
@@ -670,6 +676,11 @@ pub(super) async fn session_reask(
             .map_err(to_rpc)?;
         loaded.session.lock = None;
         loaded.session.permission = inner.effective_permission(loaded.session.permission);
+        inner
+            .runtime(&params.session_id)
+            .await
+            .goal_armed
+            .set(false);
         if loaded.goal.is_some() {
             loaded.goal = goal_with_armed(&inner, &params.session_id, &record).await;
         }
@@ -714,6 +725,7 @@ pub(super) async fn session_reask(
                         session_id: params.session_id,
                         input: Vec::new(),
                         mode: None,
+                        enter_plan: false,
                         agent_message: None,
                         goal_round: None,
                         max_turns: None,
@@ -774,6 +786,11 @@ pub(super) async fn session_redo(
         .map_err(to_rpc)?;
     loaded.session.lock = None;
     loaded.session.permission = core.inner.effective_permission(loaded.session.permission);
+    core.inner
+        .runtime(&params.session_id)
+        .await
+        .goal_armed
+        .set(false);
     if loaded.goal.is_some() {
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
@@ -968,7 +985,12 @@ pub(super) async fn session_unlock(
         .get(&params.session_id)
         .await
         .map_err(to_rpc)?;
-    crate::swarm::reject_control(&core.inner, &params.session_id, true).await?;
+    super::control::check_session_action(
+        &core.inner,
+        &params.session_id,
+        super::control::SessionAction::Unlock,
+    )
+    .await?;
     if !core.inner.sessions.release_lease(&record)
         && let Some(info) = core.inner.sessions.lease_info(&params.session_id, &record)
     {

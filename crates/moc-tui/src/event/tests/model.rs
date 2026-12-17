@@ -131,6 +131,7 @@ async fn model_picker_asks_before_compacting() {
                 text: "上下文填充".repeat(8000),
             }],
             mode: None,
+            enter_plan: false,
             agent_message: None,
             goal_round: None,
             max_turns: None,

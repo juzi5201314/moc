@@ -277,6 +277,16 @@ pub(super) fn submit(app: &mut App, connection: &EmbeddedConnection) {
         });
         return;
     }
+    if !control
+        && let Some(nested) = app.commands.find_nested_command(rest)
+    {
+        app.set_notice(t!(
+            "tui.cmd.nested_command_fmt",
+            cmd = "swarm",
+            nested = nested
+        ));
+        return;
+    }
     let (mut draft, history) = app.prompt.take_submitted_draft();
     if let Some(history) = history {
         app.record_input_history(&history);

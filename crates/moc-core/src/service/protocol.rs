@@ -1,5 +1,6 @@
 //! JSON-RPC 协议适配器：保持单一 trait 实现，业务操作委派给各领域模块。
 
+use super::control::{self, GoalMutation, SessionAction};
 use super::errors::{invalid_params, job_error, to_rpc, write_lease_error};
 use super::operation::{OperationContext, OperationGuard};
 use super::{
@@ -21,21 +22,22 @@ use moc_protocol::methods::{
     InitializeParams, InitializeResult, JobListParams, JobListResult, JobOutputParams,
     JobOutputResult, JobResult, JobTarget, McpListParams, McpReconnectParams, McpStatusSnapshot,
     OperationKind, OperationOutcomeSummary, OperationPhase, PluginListParams, PluginListResult,
-    PluginReloadParams, PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult,
-    PromptResult, ResourceCompleteParams, ResourceCompleteResult, ResourceInspectParams,
-    ResourceInspectResult, ResourceListParams, ResourceListResult, ResourceReadParams,
-    ResourceReadResult, ResourceWriteParams, ResourceWriteResult, ServerCapabilities, ServerInfo,
-    SessionAttachParams, SessionAttachResult, SessionBash, SessionBtw, SessionCancelParams,
-    SessionCancelResult, SessionCompact, SessionCompactParams, SessionContextContentParams,
-    SessionContextParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
-    SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
-    SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
-    SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApprove,
-    SessionPlanApproveParams, SessionPlanApproveResult, SessionPlanDiffParams,
-    SessionPlanDiffResult, SessionPlanReviseParams, SessionPlanReviseResult, SessionPrompt,
-    SessionReask, SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams,
-    SessionRenameParams, SessionRetry, SessionRetryParams, SessionRewindParams,
-    SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
+    PluginReloadParams, PluginReloadResult, PluginRunCommand, PluginRunCommandParams,
+    PluginRunCommandResult, PromptResult, ResourceCompleteParams, ResourceCompleteResult,
+    ResourceInspectParams, ResourceInspectResult, ResourceListParams, ResourceListResult,
+    ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
+    ServerCapabilities, ServerInfo, SessionAttachParams, SessionAttachResult, SessionBash,
+    SessionBtw, SessionCancelParams, SessionCancelResult, SessionCompact, SessionCompactParams,
+    SessionContextContentParams, SessionContextParams, SessionContinuationHoldParams,
+    SessionDeleteParams, SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
+    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
+    SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
+    SessionLoadResult, SessionNewParams, SessionPlanApprove, SessionPlanApproveParams,
+    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult,
+    SessionPlanReviseParams, SessionPlanReviseResult, SessionPrompt, SessionReask,
+    SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams,
+    SessionRetry, SessionRetryParams, SessionRewindParams, SessionSearchParams,
+    SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
     SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
     SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams,
@@ -64,7 +66,19 @@ impl AgentService for Core {
     }
 
     fn on_connection_closed(&self, connection_id: u64) {
-        self.inner.on_connection_closed(connection_id);
+        let released = self.inner.on_connection_closed(connection_id);
+        if released.is_empty() || self.inner.shutdown.is_cancelled() {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        tokio::spawn(async move {
+            for session_id in released {
+                let caps = inner
+                    .effective_session_capabilities(&session_id, &Default::default())
+                    .await;
+                control::after_non_prompt_op(&inner, &caps, &session_id).await;
+            }
+        });
     }
 
     fn admit_operation(
@@ -85,6 +99,7 @@ impl AgentService for Core {
             <SessionCompact as Method>::NAME => Some(OperationKind::Compact),
             <SessionReask as Method>::NAME => Some(OperationKind::Reask),
             <SessionPlanApprove as Method>::NAME => Some(OperationKind::PlanApprove),
+            <PluginRunCommand as Method>::NAME => Some(OperationKind::PluginCommand),
             _ => None,
         };
         if let Some(kind) = main_kind {
@@ -268,6 +283,31 @@ impl AgentService for Core {
         Ok(SessionCancelResult { cancelled })
     }
 
+    async fn session_continuation_hold(
+        &self,
+        ctx: RequestContext,
+        params: SessionContinuationHoldParams,
+    ) -> Result<Empty, RpcError> {
+        self.inner
+            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        let released = self.inner.operations.set_continuation_hold(
+            &params.session_id,
+            ctx.connection_id(),
+            params.held,
+        );
+        if released {
+            let caps = self
+                .inner
+                .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+            let effective_caps = self
+                .inner
+                .effective_session_capabilities(&params.session_id, &caps)
+                .await;
+            control::after_non_prompt_op(&self.inner, &effective_caps, &params.session_id).await;
+        }
+        Ok(Empty {})
+    }
+
     async fn session_pause(
         &self,
         ctx: RequestContext,
@@ -275,7 +315,8 @@ impl AgentService for Core {
     ) -> Result<moc_protocol::methods::SessionPauseResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::Pause)
+            .await?;
         let record = self
             .inner
             .sessions
@@ -389,7 +430,8 @@ impl AgentService for Core {
     ) -> Result<moc_protocol::SteerResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::Steer)
+            .await?;
         management::steer(&self.inner, params).await.map_err(to_rpc)
     }
 
@@ -509,7 +551,8 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: AgentWaitParams,
     ) -> Result<AgentWaitResult, RpcError> {
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::AgentWait)
+            .await?;
         crate::agents::wait(
             &self.inner,
             &params.session_id,
@@ -927,7 +970,12 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionRewindParams,
     ) -> Result<SessionLoadResult, RpcError> {
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(
+            &self.inner,
+            &params.session_id,
+            SessionAction::HistoryRewrite,
+        )
+        .await?;
         session_api::session_rewind(self, ctx, params).await
     }
 
@@ -936,7 +984,12 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionReaskParams,
     ) -> Result<SessionLoadResult, RpcError> {
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(
+            &self.inner,
+            &params.session_id,
+            SessionAction::HistoryRewrite,
+        )
+        .await?;
         session_api::session_reask(self, ctx, params).await
     }
 
@@ -945,7 +998,12 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionRedoParams,
     ) -> Result<SessionLoadResult, RpcError> {
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(
+            &self.inner,
+            &params.session_id,
+            SessionAction::HistoryRewrite,
+        )
+        .await?;
         session_api::session_redo(self, ctx, params).await
     }
 
@@ -978,7 +1036,8 @@ impl AgentService for Core {
         _ctx: RequestContext,
         params: SessionDeleteParams,
     ) -> Result<Empty, RpcError> {
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::Delete)
+            .await?;
         session_api::session_delete(self, _ctx, params).await
     }
 
@@ -997,7 +1056,8 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
+            .await?;
         session_config::session_set_permission(self, ctx, params).await
     }
 
@@ -1008,7 +1068,8 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
+            .await?;
         session_config::session_set_engine(self, ctx, params).await
     }
 
@@ -1019,7 +1080,8 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
+            .await?;
         session_config::session_set_autonomy(self, ctx, params).await
     }
 
@@ -1030,7 +1092,8 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
+            .await?;
         session_config::session_set_fast_mode(self, ctx, params).await
     }
 
@@ -1039,10 +1102,23 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionGoalParams,
     ) -> Result<SessionGoalResult, RpcError> {
-        if !matches!(params.action, GoalAction::Show) {
+        let mutation = match &params.action {
+            GoalAction::Show => None,
+            GoalAction::Create { .. } => Some(GoalMutation::Create),
+            GoalAction::Edit { .. } => Some(GoalMutation::Edit),
+            GoalAction::Pause => Some(GoalMutation::Pause),
+            GoalAction::Resume => Some(GoalMutation::Resume),
+            GoalAction::Unset => Some(GoalMutation::Clear),
+        };
+        if let Some(mutation) = mutation {
             self.inner
                 .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-            crate::swarm::reject_control(&self.inner, &params.session_id, true).await?;
+            control::check_session_action(
+                &self.inner,
+                &params.session_id,
+                SessionAction::Goal(mutation),
+            )
+            .await?;
         }
         let caps = self
             .inner
@@ -1059,7 +1135,14 @@ impl AgentService for Core {
     ) -> Result<SessionInfo, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, true).await?;
+        control::check_session_action(
+            &self.inner,
+            &params.session_id,
+            SessionAction::PlanMode {
+                active: params.active,
+            },
+        )
+        .await?;
         mode::plan_mode(&self.inner, ctx, params).await
     }
 
@@ -1070,7 +1153,8 @@ impl AgentService for Core {
     ) -> Result<SessionSetModelResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
+            .await?;
         session_config::session_set_model(self, ctx, params).await
     }
 
@@ -1079,7 +1163,8 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionPlanApproveParams,
     ) -> Result<SessionPlanApproveResult, RpcError> {
-        crate::swarm::reject_control(&self.inner, &params.session_id, true).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::PlanApprove)
+            .await?;
         session_api::session_plan_approve(self, ctx, params).await
     }
 
@@ -1090,7 +1175,8 @@ impl AgentService for Core {
     ) -> Result<SessionPlanReviseResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, true).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::PlanRevise)
+            .await?;
         mode::revise_plan(&self.inner, ctx, params).await
     }
 
@@ -1102,7 +1188,6 @@ impl AgentService for Core {
         mode::plan_diff(&self.inner, params).await
     }
 
-
     async fn session_compact(
         &self,
         ctx: RequestContext,
@@ -1110,6 +1195,8 @@ impl AgentService for Core {
     ) -> Result<CompactResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::Compact)
+            .await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
             None => self.inner.operations.try_admit_main_internal(
@@ -1135,76 +1222,85 @@ impl AgentService for Core {
         let cancel = guard.cancel.clone();
         let core_cloned = self.clone();
         self.run_operation(cancel, async move {
-            let _guard = guard;
             let inner = Arc::clone(&core_cloned.inner);
-            let record = inner
-                .sessions
-                .get(&params.session_id)
-                .await
-                .map_err(to_rpc)?;
-            let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
-            inner
-                .sessions
-                .ensure_write_lease(&params.session_id, &record, &op.capabilities.frontend)
-                .await
-                .map_err(|error| {
-                    write_lease_error(&core_cloned, &params.session_id, &record, error)
-                })?;
-            {
-                let state = record.state.lock().await;
-                if state.summary.is_none()
-                    && !state
-                        .transcript
-                        .iter()
-                        .skip(state.context_start)
-                        .any(|entry| entry.context_message().is_some())
-                {
-                    return Ok(CompactResult {
-                        entry_id: None,
-                        duration_ms: None,
-                        method: "noop".into(),
-                        tokens_before: 0,
-                        tokens_after: 0,
-                        full: false,
-                        summary_chars: 0,
-                        stages: Vec::new(),
+            let session_id = params.session_id.clone();
+            let (result, should_continue) = {
+                let _guard = guard;
+                let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
+                let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+                inner
+                    .sessions
+                    .ensure_write_lease(&session_id, &record, &op.capabilities.frontend)
+                    .await
+                    .map_err(|error| write_lease_error(&core_cloned, &session_id, &record, error))?;
+                let noop = {
+                    let state = record.state.lock().await;
+                    state.summary.is_none()
+                        && !state
+                            .transcript
+                            .iter()
+                            .skip(state.context_start)
+                            .any(|entry| entry.context_message().is_some())
+                };
+                if noop {
+                    (
+                        Ok(CompactResult {
+                            entry_id: None,
+                            duration_ms: None,
+                            method: "noop".into(),
+                            tokens_before: 0,
+                            tokens_after: 0,
+                            full: false,
+                            summary_chars: 0,
+                            stages: Vec::new(),
+                        }),
+                        true,
+                    )
+                } else {
+                    op.emit(SessionUpdate::OperationStarted {
+                        operation_id: op.operation_id.clone(),
+                        kind: OperationKind::Compact,
+                        prompt_id: None,
+                        started_at_ms: now_ms(),
                     });
+                    let result = compact::manual(
+                        &inner,
+                        &op,
+                        &session_id,
+                        params.instructions.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await
+                    .map_err(to_rpc);
+                    let (phase, error) = match &result {
+                        Ok(_) => (OperationPhase::Completed, None),
+                        Err(err) if op.cancel.is_cancelled() => {
+                            (OperationPhase::Cancelled, Some(err.message.clone()))
+                        }
+                        Err(err) => (OperationPhase::Failed, Some(err.message.clone())),
+                    };
+                    op.emit(SessionUpdate::OperationFinished {
+                        outcome: OperationOutcomeSummary {
+                            operation_id: op.operation_id.clone(),
+                            kind: OperationKind::Compact,
+                            phase,
+                            prompt_id: None,
+                            finish_reason: None,
+                            error,
+                            finished_at_ms: now_ms(),
+                        },
+                    });
+                    let should_continue = result.is_ok() && !op.cancel.is_cancelled();
+                    (result, should_continue)
                 }
-            }
-            op.emit(SessionUpdate::OperationStarted {
-                operation_id: op.operation_id.clone(),
-                kind: OperationKind::Compact,
-                prompt_id: None,
-                started_at_ms: now_ms(),
-            });
-            let result = compact::manual(
-                &inner,
-                &op,
-                &params.session_id,
-                params.instructions.as_deref(),
-                None,
-                None,
-            )
-            .await
-            .map_err(to_rpc);
-            let (phase, error) = match &result {
-                Ok(_) => (OperationPhase::Completed, None),
-                Err(err) if op.cancel.is_cancelled() => {
-                    (OperationPhase::Cancelled, Some(err.message.clone()))
-                }
-                Err(err) => (OperationPhase::Failed, Some(err.message.clone())),
             };
-            op.emit(SessionUpdate::OperationFinished {
-                outcome: OperationOutcomeSummary {
-                    operation_id: op.operation_id.clone(),
-                    kind: OperationKind::Compact,
-                    phase,
-                    prompt_id: None,
-                    finish_reason: None,
-                    error,
-                    finished_at_ms: now_ms(),
-                },
-            });
+            if should_continue {
+                let effective_caps = inner
+                    .effective_session_capabilities(&session_id, &op.capabilities)
+                    .await;
+                control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
+            }
             result
         })
         .await
@@ -1288,6 +1384,7 @@ impl AgentService for Core {
     ) -> Result<moc_protocol::BashResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::Bash).await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
             None => self.inner.operations.try_admit_main_internal(
@@ -1381,6 +1478,7 @@ impl AgentService for Core {
             session_id: params.session_id,
             input: params.input,
             mode: None,
+            enter_plan: false,
             max_turns: None,
             agent_message: None,
             goal_round: None,
@@ -1428,7 +1526,15 @@ impl AgentService for Core {
     ) -> Result<PromptResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(
+            &self.inner,
+            &params.session_id,
+            SessionAction::Prompt {
+                enter_plan: params.enter_plan,
+                ask: params.mode.is_some(),
+            },
+        )
+        .await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
             None => self.inner.operations.try_admit_main_internal(
@@ -1466,7 +1572,8 @@ impl AgentService for Core {
     ) -> Result<PromptResult, RpcError> {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-        crate::swarm::reject_control(&self.inner, &params.session_id, false).await?;
+        control::check_session_action(&self.inner, &params.session_id, SessionAction::Retry)
+            .await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
             None => self.inner.operations.try_admit_main_internal(

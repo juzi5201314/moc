@@ -116,6 +116,80 @@ pub enum DynamicSource {
     McpServer,
 }
 
+/// 命令（或子命令）的执行语义分类：前后端补全、禁态提示与服务端并发/互斥治理共用同一词表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CommandExecutionKind {
+    /// 只读观测或纯界面切换（无会话写副作用，不抢主操作槽）。
+    ReadOnly,
+    /// 会话/进程生命周期控制或运行期干预阀门（如 `/pause`、`/cancel`、`/quit`、`/swarm off`、`/goal pause`）。
+    RuntimeControl,
+    /// 会话模式或策略配置变更（如 `/plan`、`/model`、`/engine`、`/autonomy`、`/permission`）。
+    ConfigMutation,
+    /// 独占会话主时间线的写/生成操作（如 `/compact`、`/retry`、`/ask`、`/swarm <task>`、插件命令）。
+    MainOperation,
+    /// 旁路并发操作（如 `/btw`，不抢主操作槽、不改写主历史）。
+    SideChannel,
+}
+
+/// 会话级编排/模式冲突标签：声明命令或子动作在何种活跃会话状态下不可触发。
+///
+/// 前端据此在菜单中置灰原因并在执行前预检，Core 的 `control` 裁决器执行权威强校验，
+/// 避免新增模式或命令时出现前后端门控漂移。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SessionConflictTag {
+    /// 存在活跃蜂群（`phase != off`）时禁止。
+    SwarmActive,
+    /// 当前为蜂群成员子会话时禁止。
+    SwarmMember,
+    /// 当前处于持久 Plan 模式（`plan_active == true`）时禁止。
+    PlanActive,
+    /// 当前存在活跃 Goal（`goal.phase == active`）时禁止。
+    GoalActive,
+    /// 当前存在未收回的 Fusion 搭档（`pending_sidekick`）时禁止。
+    FusionPending,
+}
+
+/// 前端或内核用来判定冲突标签的会话状态快照。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionConflictState {
+    pub swarm_active: bool,
+    pub swarm_member: bool,
+    pub plan_active: bool,
+    pub goal_active: bool,
+    pub fusion_pending: bool,
+}
+
+impl SessionConflictState {
+    /// 判断单个冲突标签在当前快照下是否命中。
+    pub fn matches(self, tag: SessionConflictTag) -> bool {
+        match tag {
+            SessionConflictTag::SwarmActive => self.swarm_active,
+            SessionConflictTag::SwarmMember => self.swarm_member,
+            SessionConflictTag::PlanActive => self.plan_active,
+            SessionConflictTag::GoalActive => self.goal_active,
+            SessionConflictTag::FusionPending => self.fusion_pending,
+        }
+    }
+
+    /// 返回冲突声明列表中第一个命中的标签（按固定优先级：成员锁 > 活跃蜂群 > Plan > Goal > Fusion）。
+    pub fn first_conflict(self, tags: &[SessionConflictTag]) -> Option<SessionConflictTag> {
+        const ORDER: [SessionConflictTag; 5] = [
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::SwarmActive,
+            SessionConflictTag::PlanActive,
+            SessionConflictTag::GoalActive,
+            SessionConflictTag::FusionPending,
+        ];
+        ORDER
+            .into_iter()
+            .find(|tag| tags.contains(tag) && self.matches(*tag))
+    }
+}
+
 /// 静态枚举或子命令候选声明。
 pub struct ParamChoiceSpec {
     /// 填入命令行的字面值（如 `"pause"`、`"dont_ask"`、`"edit"`）。
@@ -126,6 +200,10 @@ pub struct ParamChoiceSpec {
     pub description: &'static str,
     /// 选中该子命令后的后续参数（如 `/goal edit <objective>`、`/mcp reconnect [server]`）。
     pub params: &'static [CommandParamSpec],
+    /// 该子命令专属的会话模式冲突声明。
+    pub conflicts: &'static [SessionConflictTag],
+    /// 该子命令专属的运行中可用性覆写；`None` 表示继承主命令声明。
+    pub available_during_task: Option<bool>,
 }
 
 /// 命令参数声明（静态定义，跨线边界按当前 locale 展开为 [`CommandParamMeta`]）。
@@ -146,6 +224,10 @@ pub struct CommandParamSpec {
     pub choices: &'static [ParamChoiceSpec],
     /// 动态候选来源。
     pub dynamic: Option<DynamicSource>,
+    /// 当参数按自由文本路径执行（`ParamKind::Text` 或 `accepts_text = true`）时的会话模式冲突声明。
+    pub text_conflicts: &'static [SessionConflictTag],
+    /// 当参数按自由文本路径执行时的运行中可用性覆写；`None` 表示继承主命令声明。
+    pub text_available_during_task: Option<bool>,
 }
 
 /// 可序列化的静态枚举 / 子命令候选元数据（内置命令零拷贝借用，插件命令持有所有权）。
@@ -159,6 +241,10 @@ pub struct ParamChoiceMeta {
     pub description: Cow<'static, str>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<CommandParamMeta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<SessionConflictTag>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_during_task: Option<bool>,
 }
 
 /// 可序列化的结构化参数元数据（内置 `/commands.json` 与插件 `plugin/list` 共用）。
@@ -180,6 +266,10 @@ pub struct CommandParamMeta {
     pub choices: Vec<ParamChoiceMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<DynamicSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_conflicts: Vec<SessionConflictTag>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_available_during_task: Option<bool>,
 }
 
 impl ParamChoiceSpec {
@@ -189,6 +279,8 @@ impl ParamChoiceSpec {
             label: optional_text(self.label),
             description: description_text(self.description),
             params: self.params.iter().map(CommandParamSpec::meta).collect(),
+            conflicts: self.conflicts.to_vec(),
+            available_during_task: self.available_during_task,
         }
     }
 }
@@ -205,6 +297,8 @@ impl CommandParamSpec {
             default_behavior: optional_text(self.default_behavior),
             choices: self.choices.iter().map(ParamChoiceSpec::meta).collect(),
             dynamic: self.dynamic,
+            text_conflicts: self.text_conflicts.to_vec(),
+            text_available_during_task: self.text_available_during_task,
         }
     }
 }
@@ -222,9 +316,16 @@ pub struct CommandMeta {
     pub description: std::borrow::Cow<'static, str>,
     /// [`CommandGroup::key`] 的机器键。
     pub group: &'static str,
+    pub execution: CommandExecutionKind,
     pub needs_session: bool,
     pub available_during_task: bool,
     pub available_in_side: bool,
+    /// 命令级会话模式冲突标签；命中任一标签时不可执行。
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub conflicts: &'static [SessionConflictTag],
+    /// 参数开头出现已知斜杠命令时拒绝执行（防止 `/plan /goal ...` 被静默吞成文本参数）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reject_nested_command: bool,
     /// 特性键名（`FeatureSpec::key`）；`None` 表示不受 flag 门控。
     pub flag: Option<&'static str>,
     /// 结构化参数元数据；无参数命令省略。
@@ -247,6 +348,8 @@ pub struct CommandSpec<I> {
     /// 一句话说明，存 locale key（如 `cli.commands.help.desc`），展示边界经 `t!` 翻译。
     pub description: &'static str,
     pub group: CommandGroup,
+    /// 主动作的执行语义分类。
+    pub execution: CommandExecutionKind,
     /// 需要活动会话。
     pub needs_session: bool,
     /// 生成中可执行（Codex `available_during_task` / Gemini `isSafeConcurrent`）：
@@ -255,6 +358,10 @@ pub struct CommandSpec<I> {
     /// 旁支会话（聚焦子代理）里可用（Codex `available_in_side_conversation`）：
     /// `false` 用于切换/卸载当前会话等会破坏聚焦栈的命令。
     pub available_in_side: bool,
+    /// 命令级会话模式冲突声明（更细的子命令/文本参数冲突见 `ParamChoiceSpec` 与 `CommandParamSpec`）。
+    pub conflicts: &'static [SessionConflictTag],
+    /// 拒绝在参数首 token 嵌套已知 `/command`（防误把组合命令吞成文本）。
+    pub reject_nested_command: bool,
     /// 补全与帮助中隐藏，仍可输入执行。
     pub hidden: bool,
     /// 参数补全策略。
@@ -301,9 +408,12 @@ impl<I> CommandSpec<I> {
             usage: usage_text(self.usage),
             description: description_text(self.description),
             group: self.group.key(),
+            execution: self.execution,
             needs_session: self.needs_session,
             available_during_task: self.available_during_task,
             available_in_side: self.available_in_side,
+            conflicts: self.conflicts,
+            reject_nested_command: self.reject_nested_command,
             flag: self.flag.map(|flag| flag.spec().key),
             params: params.iter().map(CommandParamSpec::meta).collect(),
         }
@@ -317,6 +427,9 @@ pub struct PluginCommand {
     pub description: String,
     pub usage: String,
     pub params: Vec<CommandParamMeta>,
+    pub execution: CommandExecutionKind,
+    pub available_during_task: bool,
+    pub conflicts: Vec<SessionConflictTag>,
     pub plugin: String,
     pub origin: String,
 }
@@ -384,14 +497,10 @@ impl<I: 'static> CommandRegistry<I> {
             .iter()
             .filter(|plugin| plugin.error.is_none())
             .flat_map(|plugin| {
-                plugin.commands.iter().map(move |command| PluginCommand {
-                    name: command.name.clone(),
-                    description: command.description.clone(),
-                    usage: command.usage.clone(),
-                    params: command.params.clone(),
-                    plugin: plugin.name.clone(),
-                    origin: plugin.source.clone(),
-                })
+                plugin
+                    .commands
+                    .iter()
+                    .map(move |command| PluginCommand::from((plugin, command)))
             })
             .collect();
     }
@@ -431,6 +540,19 @@ impl<I: 'static> CommandRegistry<I> {
         self.builtins
             .iter()
             .find(|spec| spec.name == name || spec.aliases.contains(&name))
+    }
+
+    /// 检测参数文本开头是否意外嵌套了另一条已知斜杠命令（如 `/plan /goal ...`）。
+    ///
+    /// 含额外 `/`（如 `/etc/hosts`）或 `:`（如 `/skill:demo`）的 token 视为路径或技能调用，不误报；
+    /// 仅当首 token 为 `/<name>` 且能解析为已注册的内置/插件命令时返回命中的命令名（不含 `/`）。
+    pub fn find_nested_command<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let token = text.trim_start().split_whitespace().next()?;
+        let name = token.strip_prefix('/')?;
+        if name.is_empty() || name.contains('/') || name.contains(':') {
+            return None;
+        }
+        self.resolve(name).map(|_| name)
     }
 
     /// 命令名补全：`query` 是 `/` 之后的部分（不含空格）。
@@ -494,11 +616,21 @@ impl<I: 'static> CommandRegistry<I> {
 /// 把插件命令转成注册表条目（`plugin/list` 之外的来源复用同一条路径）。
 impl From<(&PluginInfo, &PluginCommandInfo)> for PluginCommand {
     fn from((plugin, command): (&PluginInfo, &PluginCommandInfo)) -> Self {
+        let conflicts = if command.conflicts.is_empty() {
+            vec![SessionConflictTag::SwarmMember]
+        } else {
+            command.conflicts.clone()
+        };
         Self {
             name: command.name.clone(),
             description: command.description.clone(),
             usage: command.usage.clone(),
             params: command.params.clone(),
+            execution: command
+                .execution
+                .unwrap_or(CommandExecutionKind::MainOperation),
+            available_during_task: command.available_during_task.unwrap_or(false),
+            conflicts,
             plugin: plugin.name.clone(),
             origin: plugin.source.clone(),
         }
@@ -524,9 +656,12 @@ mod tests {
             usage: "",
             description: "打开设置",
             group: CommandGroup::Ui,
+            execution: CommandExecutionKind::ReadOnly,
             needs_session: false,
             available_during_task: true,
             available_in_side: true,
+            conflicts: &[],
+            reject_nested_command: false,
             hidden: false,
             args: ArgCompletion::None,
             flag: None,
@@ -538,9 +673,12 @@ mod tests {
             usage: "",
             description: "退出",
             group: CommandGroup::Session,
+            execution: CommandExecutionKind::RuntimeControl,
             needs_session: false,
             available_during_task: true,
             available_in_side: true,
+            conflicts: &[],
+            reject_nested_command: false,
             hidden: false,
             args: ArgCompletion::None,
             flag: None,
@@ -552,9 +690,12 @@ mod tests {
             usage: "<问题>",
             description: "只读问答",
             group: CommandGroup::Mode,
+            execution: CommandExecutionKind::MainOperation,
             needs_session: true,
             available_during_task: true,
             available_in_side: true,
+            conflicts: &[SessionConflictTag::SwarmMember],
+            reject_nested_command: true,
             hidden: true,
             args: ArgCompletion::None,
             flag: None,
@@ -576,6 +717,9 @@ mod tests {
                     description: String::new(),
                     usage: String::new(),
                     params: Vec::new(),
+                    execution: None,
+                    available_during_task: None,
+                    conflicts: Vec::new(),
                 })
                 .collect(),
             error: None,
@@ -596,11 +740,55 @@ mod tests {
             _ => panic!("插件同名命令不得遮蔽内置命令"),
         }
         match registry.resolve("deploy") {
-            Some(CommandRef::Plugin(command)) => assert_eq!(command.plugin, "demo"),
+            Some(CommandRef::Plugin(command)) => {
+                assert_eq!(command.plugin, "demo");
+                assert_eq!(command.execution, CommandExecutionKind::MainOperation);
+                assert!(!command.available_during_task);
+                assert_eq!(command.conflicts, vec![SessionConflictTag::SwarmMember]);
+            }
             _ => panic!("deploy 应解析到插件命令"),
         }
         assert!(registry.resolve("/quit").is_some(), "前导斜杠可省略");
         assert!(registry.resolve("nothing").is_none());
+    }
+
+    #[test]
+    fn nested_command_detection_rejects_known_commands_without_false_positives() {
+        let mut registry = CommandRegistry::new(SPECS);
+        registry.set_plugins(&[plugin("demo", &["deploy"])]);
+
+        assert_eq!(registry.find_nested_command("/ask 查一下"), Some("ask"));
+        assert_eq!(registry.find_nested_command("  /exit"), Some("exit"));
+        assert_eq!(registry.find_nested_command("/deploy prod"), Some("deploy"));
+        // 路径、技能调用与未知词均不得误报。
+        assert_eq!(registry.find_nested_command("/etc/hosts"), None);
+        assert_eq!(registry.find_nested_command("/ask/foo"), None);
+        assert_eq!(registry.find_nested_command("/skill:demo 做事"), None);
+        assert_eq!(registry.find_nested_command("/unknown"), None);
+        assert_eq!(registry.find_nested_command("普通文本 /ask"), None);
+    }
+
+    #[test]
+    fn conflict_state_uses_deterministic_priority() {
+        let state = SessionConflictState {
+            swarm_active: true,
+            swarm_member: false,
+            plan_active: true,
+            goal_active: true,
+            fusion_pending: true,
+        };
+        assert_eq!(
+            state.first_conflict(&[
+                SessionConflictTag::GoalActive,
+                SessionConflictTag::SwarmActive,
+                SessionConflictTag::PlanActive,
+            ]),
+            Some(SessionConflictTag::SwarmActive)
+        );
+        assert_eq!(
+            state.first_conflict(&[SessionConflictTag::SwarmMember]),
+            None
+        );
     }
 
     #[test]

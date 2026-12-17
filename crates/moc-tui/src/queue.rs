@@ -118,11 +118,19 @@ fn enqueue(
     let manual = mode.is_none() && prompt.draft.is_bash_command();
     let busy = app.prompt_running || app.inflight_prompts.contains(&session);
     if queued || !busy || manual {
-        app.queues.entry(session).or_default().push_back(prompt);
+        app.queues
+            .entry(session.clone())
+            .or_default()
+            .push_back(prompt);
         dispatch(app, connection);
+        sync_continuation_hold(app, connection, &session);
     } else if app.preferences.active_submit == ActiveSubmit::Interrupt {
         app.interrupt_pending.insert(session.clone());
-        app.queues.entry(session).or_default().push_front(prompt);
+        app.queues
+            .entry(session.clone())
+            .or_default()
+            .push_front(prompt);
+        sync_continuation_hold(app, connection, &session);
         app.cancel_requested = true;
         crate::event::cancel_prompt(&connection.client, app);
     } else {
@@ -150,6 +158,38 @@ fn enqueue(
             app.events.clone(),
         );
     }
+}
+
+/// 同步当前连接对该会话的 `session/continuation_hold` 让位状态：
+/// 只要本地队列仍有未发项、或刚从队列发出的项仍在飞，就让 Goal 轮间让位，
+/// 待该项返回且队列彻底清空后再释放，彻底消除 `session/prompt` 与释放 RPC 的乱序竞态。
+pub fn sync_continuation_hold(app: &mut App, connection: &EmbeddedConnection, session_id: &str) {
+    let should_hold = app
+        .queues
+        .get(session_id)
+        .is_some_and(|queue| !queue.is_empty())
+        || app.inflight_queued.contains(session_id);
+    let currently_held = app.continuation_held.contains(session_id);
+    if should_hold == currently_held {
+        return;
+    }
+    if should_hold {
+        app.continuation_held.insert(session_id.to_owned());
+    } else {
+        app.continuation_held.remove(session_id);
+    }
+    let client = connection.client.clone();
+    let sid = session_id.to_owned();
+    tokio::spawn(async move {
+        let _ = client
+            .call::<moc_protocol::SessionContinuationHold>(
+                moc_protocol::SessionContinuationHoldParams {
+                    session_id: sid,
+                    held: should_hold,
+                },
+            )
+            .await;
+    });
 }
 
 fn spawn_steer(
@@ -227,6 +267,7 @@ pub fn dispatch(app: &mut App, connection: &EmbeddedConnection) {
         .get_mut(&session)
         .and_then(|queue| queue.pop_front())
     else {
+        sync_continuation_hold(app, connection, &session);
         return;
     };
     // 展示文本要在拆块之前取：保留 `[image#N]` 占位供转写高亮。
@@ -243,6 +284,9 @@ pub fn dispatch(app: &mut App, connection: &EmbeddedConnection) {
         app.push_user(display_text);
     }
     app.inflight_prompts.insert(session.clone());
+    if app.continuation_held.contains(&session) {
+        app.inflight_queued.insert(session.clone());
+    }
     app.prompt_running = true;
     // 当前提示实际生效的模式：覆盖值仅在提示内展示，不改写会话状态。
     app.transient_mode = prompt.mode;
@@ -266,6 +310,17 @@ pub fn send_prompt(
     mode: Option<PromptMode>,
     events: UnboundedSender<AppEvent>,
 ) {
+    send_prompt_with_plan(client, session_id, parts, mode, false, events);
+}
+
+pub fn send_prompt_with_plan(
+    client: &ClientHandle,
+    session_id: String,
+    parts: Vec<InputPart>,
+    mode: Option<PromptMode>,
+    enter_plan: bool,
+    events: UnboundedSender<AppEvent>,
+) {
     let client = client.clone();
     tokio::spawn(async move {
         let result = client
@@ -273,6 +328,7 @@ pub fn send_prompt(
                 session_id: session_id.clone(),
                 input: parts,
                 mode,
+                enter_plan,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,
@@ -446,6 +502,7 @@ pub fn restore_or_requeue(
             .entry(session.to_owned())
             .or_default()
             .push_front(prompt);
+        sync_continuation_hold(app, connection, session);
         return;
     }
     if !app.prompt.is_empty() {
@@ -491,6 +548,7 @@ pub fn edit(app: &mut App, connection: &EmbeddedConnection, id: u64) {
     };
     let prompt = queue.remove(index).expect("已找到队列项");
     restore_or_requeue(app, connection, &session, prompt);
+    sync_continuation_hold(app, connection, &session);
 }
 
 pub fn remove(app: &mut App, connection: &EmbeddedConnection, id: u64) {
@@ -519,6 +577,7 @@ pub fn remove(app: &mut App, connection: &EmbeddedConnection, id: u64) {
     if let Some(queue) = app.queues.get_mut(&session) {
         queue.retain(|entry| entry.id != id);
     }
+    sync_continuation_hold(app, connection, &session);
 }
 
 pub fn draw(frame: &mut ratatui::Frame, app: &mut App) {

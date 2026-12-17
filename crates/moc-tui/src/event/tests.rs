@@ -230,6 +230,7 @@ impl SlowCompactionHarness {
                     text: "你好".into(),
                 }],
                 mode: None,
+                enter_plan: false,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

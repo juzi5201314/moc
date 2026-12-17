@@ -92,9 +92,13 @@ fn project_command_param(param: moc_plugin::CommandParamDecl) -> CommandParamMet
                     .into_iter()
                     .map(project_command_param)
                     .collect(),
+                conflicts: Vec::new(),
+                available_during_task: None,
             })
             .collect(),
         dynamic: None,
+        text_conflicts: Vec::new(),
+        text_available_during_task: None,
     }
 }
 
@@ -129,6 +133,9 @@ pub(super) fn plugin_infos(host: &moc_plugin::PluginHost) -> Vec<PluginInfo> {
                         .into_iter()
                         .map(project_command_param)
                         .collect(),
+                    execution: None,
+                    available_during_task: None,
+                    conflicts: Vec::new(),
                 })
                 .collect(),
             error: info.error,

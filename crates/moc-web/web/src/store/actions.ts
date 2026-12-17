@@ -23,6 +23,7 @@ import type {
 import {
   type ComposerFile,
   type Draft,
+  type PendingItem,
   retainDraftImages,
   splitDraftImages,
   toInput,
@@ -45,6 +46,8 @@ import { dispatchPaused, useUi } from "./ui";
 
 export type SendOptions = {
   mode?: PromptMode;
+  /** 原子切入 Plan 模式后再执行本条提示（`/plan <prompt>` 用）。 */
+  enterPlan?: boolean;
   swarm?: boolean;
   echo?: boolean;
   /** 计划执行等自动生成的提示不算用户手动发送的新消息。 */
@@ -64,6 +67,57 @@ function isTransportClosed(error: unknown): boolean {
 
 /** 本端发起、RPC 尚未返回的提示所在会话。 */
 const ownPrompts = new Set<string>();
+/** 本端已声明 `session/continuation_hold` 让位的会话。 */
+const continuationHeld = new Set<string>();
+/** 从待发队列弹出、尚在途中的提示所在会话（避免释放 RPC 与 `session/prompt` 竞态）。 */
+const inflightQueued = new Set<string>();
+
+function hasQueuedItem(pending: readonly PendingItem[] | undefined): boolean {
+  return Boolean(pending?.some((item) => item.kind === "queue"));
+}
+
+/** 同步当前连接对该会话的 `session/continuation_hold` 状态；离线或草稿会话跳过。 */
+export function syncContinuationHold(sessionId: string): void {
+  if (sessionId === "draft-session") return;
+  const conn = useConnection.getState();
+  if (conn.status !== "online") {
+    continuationHeld.delete(sessionId);
+    return;
+  }
+  const shouldHold =
+    hasQueuedItem(useComposer.getState().pending[sessionId]) || inflightQueued.has(sessionId);
+  const currentlyHeld = continuationHeld.has(sessionId);
+  if (shouldHold === currentlyHeld) return;
+  if (shouldHold) continuationHeld.add(sessionId);
+  else continuationHeld.delete(sessionId);
+  void rpc
+    .call("session/continuation_hold", { session_id: sessionId, held: shouldHold })
+    .catch(() => {
+      if (shouldHold) continuationHeld.delete(sessionId);
+      else continuationHeld.add(sessionId);
+    });
+}
+
+useComposer.subscribe((state, prev) => {
+  if (state.pending === prev.pending) return;
+  const ids = new Set([...Object.keys(state.pending), ...Object.keys(prev.pending)]);
+  for (const sid of ids) {
+    if (state.pending[sid] !== prev.pending[sid]) {
+      syncContinuationHold(sid);
+    }
+  }
+});
+
+useConnection.subscribe((state, prev) => {
+  if (state.status === prev.status) return;
+  if (state.status !== "online") {
+    continuationHeld.clear();
+    return;
+  }
+  for (const sid of Object.keys(useComposer.getState().pending)) {
+    syncContinuationHold(sid);
+  }
+});
 
 /** 该会话是否有本端发起、尚未返回的提示。 */
 export function hasOwnPrompt(sessionId: string): boolean {
@@ -103,9 +157,11 @@ async function ownPrompt(
     }
   } finally {
     ownPrompts.delete(sessionId);
+    inflightQueued.delete(sessionId);
     if (!disconnected) {
       afterPrompt(sessionId);
       dispatchNext(sessionId);
+      syncContinuationHold(sessionId);
     }
   }
 }
@@ -124,6 +180,8 @@ export function dispatchNext(sessionId: string): void {
   const acceptsImages = !model || Boolean(model.inputs?.includes("image"));
   for (const next of useComposer.getState().pending[sessionId] ?? []) {
     if (next.kind !== "queue") continue;
+    const keepHold = continuationHeld.has(sessionId);
+    if (keepHold) inflightQueued.add(sessionId);
     useComposer.getState().removePending(sessionId, next.key);
     const outgoing = splitDraftImages(next, acceptsImages);
     if (outgoing.keep.images.length > 0) {
@@ -132,10 +190,17 @@ export function dispatchNext(sessionId: string): void {
     }
     const { text, images, files } = outgoing.send;
     const input = toInput(text, images, files);
-    if (input.length === 0) continue;
+    if (input.length === 0) {
+      if (keepHold) {
+        inflightQueued.delete(sessionId);
+        syncContinuationHold(sessionId);
+      }
+      continue;
+    }
     void sendPrompt(sessionId, input, { mode: next.mode });
     return;
   }
+  syncContinuationHold(sessionId);
 }
 
 /** 草稿会话首次发送时向 core 创建真实会话并立即订阅，返回可用的会话 id。 */
@@ -274,6 +339,7 @@ export async function sendPrompt(
         session_id: target,
         input,
         ...(!options.swarm && options.mode ? { mode: options.mode } : {}),
+        ...(!options.swarm && options.enterPlan ? { enter_plan: true } : {}),
       });
     } catch (error) {
       if (isTransportClosed(error)) throw error;

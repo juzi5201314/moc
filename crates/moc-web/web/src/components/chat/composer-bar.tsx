@@ -51,7 +51,10 @@ import {
   buildCommandEntries,
   buildSubmenuItems,
   type CommandContext,
+  commandDisabledReason,
+  conflictToastMessage,
   firstEnabledIndex,
+  firstSessionConflict,
   parseCommandChip,
   resolveStage2,
   type SubmenuAction,
@@ -73,7 +76,7 @@ import { useRefInfo } from "@/lib/ref-inspect";
 import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
 import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
-import { fromMeta, parseSlash, runSlash, type SlashCommand } from "@/lib/slash";
+import { findNestedCommand, fromMeta, parseSlash, runSlash, type SlashCommand } from "@/lib/slash";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -359,6 +362,9 @@ function pluginSlashCommands(plugins: PluginInfo[] | null | undefined): SlashCom
           params: command.params?.length ? command.params : undefined,
           plugin: plugin.name,
           needsSession: true,
+          execution: command.execution ?? "main_operation",
+          availableDuringTask: command.available_during_task ?? false,
+          conflicts: command.conflicts?.length ? command.conflicts : ["swarm_member"],
         })),
   );
 }
@@ -505,11 +511,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const builtin = new Set(builtinCommands.map((command) => command.name));
     return [...builtinCommands, ...pluginCommands.filter((command) => !builtin.has(command.name))];
   }, [builtinMetas, pluginCommands]);
+  const swarmActive = useTranscript((state) => {
+    const summary = state.bySession[sessionId]?.swarm;
+    return Boolean(summary && summary.phase !== "off");
+  });
+  const swarmMember = Boolean(info?.agent_preset?.startsWith("swarm-"));
+  const planActive = Boolean(info?.plan_active);
+  const goalActive = useTranscript((state) => state.bySession[sessionId]?.goal?.phase === "active");
   const commandCtx = useMemo<CommandContext>(
     () => ({
       isDraft,
       promptRunning,
       skillsWorking,
+      swarmActive,
+      swarmMember,
+      planActive,
+      goalActive,
+      fusionPending: false,
       autonomy: info?.autonomy,
       permission: isDraft ? draftPermission : info?.permission,
       mcpServers: mcpSnapshot?.servers,
@@ -518,6 +536,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       isDraft,
       promptRunning,
       skillsWorking,
+      swarmActive,
+      swarmMember,
+      planActive,
+      goalActive,
       info?.autonomy,
       info?.permission,
       draftPermission,
@@ -922,6 +944,21 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       toast(skillsWorking ? t("slash.skills_busy") : t("slash.running", { name: "plan" }));
       return false;
     }
+    const planCommand = commands.find((item) => !item.plugin && item.name === "plan");
+    if (planCommand) {
+      const disabled = commandDisabledReason(planCommand, commandCtx);
+      if (disabled) {
+        toast(disabled);
+        return false;
+      }
+    }
+    if (rest.trim()) {
+      const nested = findNestedCommand(rest, commands);
+      if (nested) {
+        toast(t("slash.nested_command", { name: "plan", nested }));
+        return false;
+      }
+    }
     setText(rest, rest.length);
     void togglePlanMode(sessionId, !info?.plan_active).catch((error) =>
       toast.error(t("slash.plan_failed", { error: errorText(error) })),
@@ -949,8 +986,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   };
 
   const pickSubAction = (action: SubmenuAction) => {
-    if (activeCommandEntry?.disabledReason) {
-      toast(activeCommandEntry.disabledReason);
+    const disabled = activeCommandEntry?.disabledReason ?? action.disabledReason;
+    if (disabled) {
+      toast(disabled);
       return;
     }
     fillCommandText(action.fillText, action.closeMenu, Boolean(action.preferHint));
@@ -1320,13 +1358,31 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (!attached && runSlash(sessionId, dispatch, commands, features)) return;
 
     const slash = attached ? parseSlash(trimmed) : null;
-    const swarm =
-      slash?.name === "swarm" && commands.some((cmd) => !cmd.plugin && cmd.name === "swarm");
-    if (swarm && (running || slash.args === "off")) {
-      toast(t(running ? "sw.idle" : "sw.no_off_files"));
-      return;
+    const swarmCommand =
+      slash?.name === "swarm"
+        ? commands.find((cmd) => !cmd.plugin && cmd.name === "swarm")
+        : undefined;
+    const swarm = Boolean(swarmCommand);
+    if (swarm && slash) {
+      if (running || slash.args === "off") {
+        toast(t(running ? "sw.idle" : "sw.no_off_files"));
+        return;
+      }
+      const textConflict = firstSessionConflict(
+        swarmCommand?.params?.[0]?.textConflicts,
+        commandCtx,
+      );
+      if (textConflict) {
+        toast(conflictToastMessage("swarm", textConflict));
+        return;
+      }
+      const nested = findNestedCommand(slash.args, commands);
+      if (nested) {
+        toast(t("slash.nested_command", { name: "swarm", nested }));
+        return;
+      }
     }
-    const input = toInput(swarm ? slash.args : trimmed, sendingImages, files);
+    const input = toInput(swarm && slash ? slash.args : trimmed, sendingImages, files);
     useComposer.getState().restore(sessionId, outgoing.keep);
     if (!running) {
       const uploads = files.filter((file) => !file.path);

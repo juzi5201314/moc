@@ -123,6 +123,7 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
                         vec![InputPart::Text { text }]
                     },
                     mode: None,
+                    enter_plan: false,
                     agent_message: None,
                     goal_round: None,
                     max_turns: None,

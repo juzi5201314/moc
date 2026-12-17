@@ -166,13 +166,14 @@ function CommandDetailBody({
                   const index = actionCursor;
                   actionCursor += 1;
                   const highlighted = focusPane === "sub" && index === subActive;
+                  const itemDisabled = disabled || Boolean(action.disabledReason);
                   return (
                     <button
                       key={action.key}
                       type="button"
                       role="menuitem"
                       data-sub-index={index}
-                      disabled={disabled}
+                      disabled={itemDisabled}
                       tabIndex={-1}
                       onMouseDown={(event) => event.preventDefault()}
                       onMouseMove={() => onHoverSubAction(index)}
@@ -181,7 +182,7 @@ function CommandDetailBody({
                         "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
                         action.nested && "pl-4",
                         highlighted ? "bg-accent text-foreground" : "hover:bg-accent/70",
-                        disabled && "pointer-events-none opacity-50",
+                        itemDisabled && "pointer-events-none opacity-50",
                       )}
                     >
                       <span className="min-w-0 flex-1">
@@ -207,7 +208,7 @@ function CommandDetailBody({
                           )}
                         </span>
                         <span className="mt-0.5 block text-2xs leading-4 text-text-tertiary">
-                          {action.description}
+                          {action.disabledReason ?? action.description}
                         </span>
                       </span>
                       {action.current && (

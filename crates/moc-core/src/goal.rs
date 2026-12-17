@@ -133,6 +133,21 @@ pub(crate) async fn apply_action(
     let now = crate::session::store::now_ms();
     let next: Option<GoalSnapshot> = {
         let state = record.state.lock().await;
+        if let Some(mutation) = match &action {
+            GoalAction::Show => None,
+            GoalAction::Create { .. } => Some(crate::service::control::GoalMutation::Create),
+            GoalAction::Edit { .. } => Some(crate::service::control::GoalMutation::Edit),
+            GoalAction::Pause => Some(crate::service::control::GoalMutation::Pause),
+            GoalAction::Resume => Some(crate::service::control::GoalMutation::Resume),
+            GoalAction::Unset => Some(crate::service::control::GoalMutation::Clear),
+        } {
+            let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
+            crate::service::control::check_action(
+                &snapshot,
+                crate::service::control::SessionAction::Goal(mutation),
+            )
+            .map_err(crate::service::control::ControlConflict::into_rpc)?;
+        }
         match &action {
             GoalAction::Show | GoalAction::Unset => None,
             GoalAction::Create { objective } => {
@@ -373,6 +388,19 @@ pub(crate) async fn apply_tool_update(
     let now = crate::session::store::now_ms();
     let next = {
         let state = record.state.lock().await;
+        if let Some(mutation) = match &update {
+            ToolUpdate::Edit { .. } => Some(crate::service::control::GoalMutation::Edit),
+            ToolUpdate::Pause => Some(crate::service::control::GoalMutation::Pause),
+            ToolUpdate::Resume => Some(crate::service::control::GoalMutation::Resume),
+            ToolUpdate::Complete | ToolUpdate::Blocked { .. } => None,
+        } {
+            let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
+            crate::service::control::check_action(
+                &snapshot,
+                crate::service::control::SessionAction::Goal(mutation),
+            )
+            .map_err(crate::service::control::ControlConflict::into_rpc)?;
+        }
         let Some(goal) = &state.goal else {
             return Err(err("GOAL_NOT_FOUND", "no goal is set"));
         };
@@ -515,6 +543,16 @@ pub(crate) async fn apply_tool_create(
                 "GOAL_NOT_SUPPORTED",
                 "goals are not supported in subagent sessions",
             )
+        } else if error.message.starts_with("GOAL_CONFLICT_PLAN:") {
+            err(
+                "GOAL_CONFLICT_PLAN",
+                "exit Plan mode or approve the plan before creating a goal",
+            )
+        } else if error.message.starts_with("GOAL_CONFLICT_SWARM:") {
+            err(
+                "GOAL_CONFLICT_SWARM",
+                "exit the active swarm before creating a goal",
+            )
         } else if error.message.starts_with("GOAL_INVALID_OBJECTIVE:") {
             err("GOAL_INVALID_OBJECTIVE", "objective must not be empty")
         } else if error.message.starts_with("GOAL_ALREADY_EXISTS:") {
@@ -542,17 +580,22 @@ pub(crate) async fn maybe_continue(
         return;
     };
     let runtime = inner.runtime(session_id).await;
-    if !runtime.goal_armed.is_armed() {
+    if !runtime.goal_armed.is_armed() || inner.operations.has_continuation_hold(session_id) {
         return;
     }
     // 预约本轮的身份快照：抢到提示锁后要逐一复核，任何一个变了就放弃本轮。
     let reservation = {
         let state = record.state.lock().await;
-        state
-            .goal
-            .as_ref()
-            .filter(|goal| goal.phase == GoalPhase::Active)
-            .map(|goal| (goal.id.clone(), goal.revision, goal.objective.clone()))
+        let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
+        snapshot
+            .can_continue_goal()
+            .then(|| {
+                state
+                    .goal
+                    .as_ref()
+                    .map(|goal| (goal.id.clone(), goal.revision, goal.objective.clone()))
+            })
+            .flatten()
     };
     let Some((goal_id, revision, objective)) = reservation else {
         return;
@@ -568,13 +611,17 @@ pub(crate) async fn maybe_continue(
         // 有提示在跑：它的收尾会重新评估本条件，本轮由它接力。
         return;
     };
-    // 编辑护栏：锁已到手，复核目标身份与相位仍与预约一致；轮号以落库计数为准，
-    // 预约与放行之间可能已有别的轮落库。
+    // 编辑护栏：锁已到手，复核目标身份、相位、统一续跑门控与让位状态仍与预约一致；
+    // 轮号以落库计数为准，预约与放行之间可能已有别的轮落库。
     let meta = {
         let state = record.state.lock().await;
-        let still = state.goal.as_ref().is_some_and(|goal| {
-            goal.id == goal_id && goal.revision == revision && goal.phase == GoalPhase::Active
-        }) && runtime.goal_armed.is_armed();
+        let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
+        let still = snapshot.can_continue_goal()
+            && state.goal.as_ref().is_some_and(|goal| {
+                goal.id == goal_id && goal.revision == revision && goal.phase == GoalPhase::Active
+            })
+            && runtime.goal_armed.is_armed()
+            && !inner.operations.has_continuation_hold(session_id);
         if !still {
             return;
         }
@@ -603,6 +650,7 @@ pub(crate) async fn maybe_continue(
                 text: round_prompt(&objective, meta.round),
             }],
             mode: None,
+            enter_plan: false,
             agent_message: None,
             goal_round: Some(meta),
             max_turns: None,
