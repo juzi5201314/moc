@@ -106,7 +106,7 @@
 - **上下文指示器**：占一个圆环槽位，支持 5 种样式（`Zones` 默认 / `Pie` / `Level` / `Percent` / `Classic`）。告警色跟随压缩阈值（距阈值 10 个百分点内转 `warn`，达线或 ≥95% 转 `destructive`）。点击弹出简略 Popover（总量与分段占用条、分组明细、`Compact…` 原地确认与 `Details ›` 只读详情模态）。
 - **状态触发器与原地钻取浮层**：右侧保留紧凑的 `xx tps` 触发器（MCP 异常时左侧附状态点）。点击打开单一浮层：上部为 `Usage` 摘要，下部为 `MCP` 与 `Skills` 菜单项；点选后在浮层内原地切换到带 `←` 返回栏的二级视图（`Esc` 逐级退回）。
 - **发送按钮**：空闲时为 `size-8` 圆形反色按钮；运行中且有草稿时展开为分体胶囊（左排队、右按偏好补充或中断；开启 `Queue on Enter` 后快捷键互换），所有动作经 Tooltip 标注快捷键。
-- **引用控件与上下文菜单**：输入框基于 CodeMirror 6，已落定的 `/命令`（含结构化参数）、`@路径`、`skill://`、`#N` 图片与 `#name` 文件渲染为灰底原子胶囊 `RefChip`（用户气泡共用同一渲染）。左下「+」按附件、命令与技能、会话资源分组；行尾以 `/`、`$` 提示输入前缀。工作区文件与目录统一通过 `@` 搜索，不在菜单中重复列出。草稿按工作目录补全和校验路径、技能。Plans、Session history、Artifacts 仅在当前会话有对应内容时显示，空组不留分隔线。
+- **引用控件与上下文菜单**：输入框基于 CodeMirror 6，已落定的 `/命令`（含结构化参数）、`@路径`、技能、计划与交付物、`#N` 图片与 `#name` 文件渲染为灰底原子胶囊 `RefChip`（显示可读标题，用户气泡共用同一渲染）。左下「+」按附件、命令与技能、会话产物分组；行尾以 `/`、`$` 提示输入前缀（点选 `Skills` 直接插入 `$`）。工作区文件与目录统一通过 `@` 搜索，不在菜单中重复列出。`Plans` 与 `Artifacts` 仅在当前会话存在计划或面向用户的交付物（文档/组件/画板/生图）时作为带计数的二级子菜单出现，点选条目直接插入为可读引用胶囊，空组不留分隔线；`history://` 等内部协议不再出现在「+」菜单中。
 - **附件与大文本**：图片以 40px 方形缩略图横排，左下角标 `#N`，右上角悬停浮起删除按钮（模型不支持图片时缩略图灰化并提示）；文件以 inline 附件条展示，音视频标注「原生输入」或「仅路径」。单次粘贴达到 1,000 字符或 4 行时折叠为 `#N` 文本胶囊，点击可就地编辑全文。
 - **结构化提问（`ask-panel.tsx`）**：直接接管底部灰托盘，顶栏放置多题横向题签与 `Skip` / 收起按钮，选项无边框展示（含 `preview` 的单选自动双栏预览），下方复用输入白卡用于自定义补充；收起后缩为托盘顶部细条。
 
@@ -114,7 +114,7 @@
 
 - **统一样式**：菜单、右键菜单与补全浮层采用 `rounded-[10px] bg-popover/95 backdrop-blur-md p-1 shadow-[var(--elevation-popover)]`，无边框，选中标记用 `muted-foreground` 对勾。模态框为 `rounded-2xl p-6`，标题 `text-heading`，描述 `text-ui text-muted-foreground`。
 - **斜杠命令补全（`CommandMenu`，宽 22rem）**：无行首图标；空查询按分组展示，输入后拍平高亮命中字符，不可用命令置灰。行尾仅留轻信号（`›`、`Required`、`Optional`），右侧独立面板（320px，窄屏降为内嵌区）展示二级子命令、参数说明或当前值。
-- **`@` 路径与资源补全（`SuggestionMenu`，宽 28rem）**：拆分为文件名（命中高亮 `text-brand`）与目录（`dir=rtl` 左侧省略），完整路径与说明置于侧边详情卡（288px）。
+- **`@` 路径与资源补全（`SuggestionMenu`，宽 28rem）**：标题栏按前缀语境动态显示 `Files` / `Skills` / `Plans` / `Artifacts` / `Session history` / `Tools` / `Resources`。工作区 `@` 路径拆分为文件名（命中高亮 `text-brand`）与目录（`dir=rtl` 左侧省略）；内部资源 URI 保持完整可读标题、语义图标与紧凑行尾标记，完整路径/URI 与说明置于侧边详情卡（288px）。
 - **模型选择器**：触发器显示「模型 · 思考强度」且无下箭头。可搜索列表按 `Pinned` → `Recent` → 组合与供应商分组排列；侧边独立详情卡（锚定高亮行，右上角置无框图钉按钮）仅展示真实配置的字段（上下文、输出上限、多模态、思考强度、Fast Mode、价格），缺失项整段隐藏。
 
 ### 6.4 对话转写与活动流
@@ -131,8 +131,8 @@
 ### 6.5 右侧工作台、Overview 与终端
 
 - **多标签工作台**：与主舞台同嵌于 `chrome` 内（`rounded-xl bg-background`，6px 间距，默认宽 560px），支持 `file` / `diff` / `changes` / `terminal` / `btw` / `jobs` / `agent` / `browser` / `swarm` 九类标签、拖拽排序、固定、最大化与上下分屏。顶栏 `h-12`，最左侧放 `Explorer` 抽屉开关（宽 ≥660px 并排、窄屏全宽切换），右端放最大化、`···` 与关闭钮。空白工作区与 `+` 共用居中搜索启动页（Launcher）。
-- **Explorer 与预览**：抽屉顶栏 `h-10` 切换 `Files` / `Changes`，树行高 28px，目录仅留 chevron，文件复用 `file-icon.tsx`。会话空间列 `plans / artifacts / widgets / sketches / outputs / jobs / browser / history / skills`，面向用户工件以自然语言标题展示并支持实时预览与热刷新。CodeMirror 编辑器与大图灯箱（`zoom-preview.tsx`）统一复用全局令牌。
-- **Overview Panel（`Alt+O`）**：主舞台顶栏右上角单一图标按钮，浮层分三段：快捷入口、`Subagents` 运行组与 `Artifacts` 清单。点击任意子代理条目直达主舞台 Full View（顶栏面包屑支持 `Alt+[` / `Alt+]` 切换同级，首条 `Task` 与交付 `YieldCard` 采用无框左引导线样式）。
+- **Explorer 与预览**：抽屉顶栏 `h-10` 切换 `Files` / `Changes`，树行高 28px，目录仅留 chevron，文件复用 `file-icon.tsx`。会话空间顶层展示 `Plans / Artifacts / Widgets / Sketches / Images / Skills`，面向用户工件以自然语言标题展示并支持实时预览与热刷新；`Outputs / Jobs / Browser / History / Tools` 等内部运行空间默认折叠在底部 `Internal` 分组下。CodeMirror 编辑器与大图灯箱（`zoom-preview.tsx`）统一复用全局令牌。
+- **Overview Panel（`Alt+O`）**：主舞台顶栏右上角单一图标按钮，浮层分三段：快捷入口、`Subagents` 运行组与 `Artifacts` 清单（条目悬停支持一键引用到输入框）。点击任意子代理条目直达主舞台 Full View（顶栏面包屑支持 `Alt+[` / `Alt+]` 切换同级，首条 `Task` 与交付 `YieldCard` 采用无框左引导线样式）。
 - **终端**：xterm 懒加载，背景、光标与 16 色 ANSI 主题均从令牌派生；``Ctrl+` `` 切换或新建终端标签。
 
 ## 7. 正文排版（`.moc-prose`）

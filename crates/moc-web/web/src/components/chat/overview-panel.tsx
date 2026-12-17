@@ -4,6 +4,7 @@
 // 以及会话 Artifacts（Plans 与 artifact:// 工件，无内容时整段隐藏）。
 
 import {
+  AtSignIcon,
   CodeXmlIcon,
   DatabaseIcon,
   FileCode2Icon,
@@ -37,15 +38,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  type ArtifactSubtype,
-  classifyArtifact,
-  collectSessionArtifactTitles,
-  resolveArtifactTitle,
-} from "@/lib/artifacts";
 import { formatDuration } from "@/lib/format";
 import { useT } from "@/lib/i18n";
-import { PLAN_STATUS_META } from "@/lib/plan-annotation";
+import {
+  appendComposerReference,
+  buildSessionArtifacts,
+  buildSessionPlans,
+  fetchSessionUserArtifacts,
+  type RawResourceArtifact,
+  type SessionArtifactItem,
+} from "@/lib/session-artifacts";
 import {
   formatAgentStatusLabel,
   isSubagentActive,
@@ -58,12 +60,7 @@ import {
 } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type {
-  AgentInfo,
-  AgentListResult,
-  ResourceListEntry,
-  ResourceListResult,
-} from "@/protocol/types";
+import type { AgentInfo, AgentListResult } from "@/protocol/types";
 import { selectFeatures, useConnection } from "@/store/connection";
 import { openFile, rememberResourceTitles } from "@/store/files";
 import { usePanel } from "@/store/panel";
@@ -93,39 +90,7 @@ function useLiveNow(active: boolean): number {
   return now;
 }
 
-type RawResourceArtifact = {
-  uri: string;
-  name: string;
-  title?: string | null;
-  kind: "widget" | "sketch" | "artifact";
-  modifiedMs?: number | null;
-};
-
-type ArtifactEntry = {
-  key: string;
-  uri: string;
-  label: string;
-  kind: "plan" | "widget" | "sketch" | "artifact";
-  subtype?: ArtifactSubtype;
-  meta?: string;
-};
-
-function artifactSubtypeLabel(subtype: ArtifactSubtype, t: ReturnType<typeof useT>): string {
-  switch (subtype) {
-    case "doc":
-      return t("ov.artifact_doc");
-    case "image":
-      return t("ov.artifact_image");
-    case "data":
-      return t("ov.artifact_data");
-    case "code":
-      return t("ov.artifact_code");
-    case "other":
-      return t("ov.artifact");
-  }
-}
-
-function ArtifactIcon({ item }: { item: ArtifactEntry }) {
+function ArtifactIcon({ item }: { item: SessionArtifactItem }) {
   const cls = "size-4 shrink-0 text-muted-foreground";
   if (item.kind === "plan") return <ListChecksIcon className={cls} />;
   if (item.kind === "widget") return <CodeXmlIcon className={cls} />;
@@ -214,140 +179,30 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
     [terminals],
   );
 
-  // 仅在浮层打开时扫描正文提取 widget 围栏 title 与 Markdown 链接/图片自然语言描述。
-  const sessionArtifactTitles = useMemo(
-    () =>
-      open ? collectSessionArtifactTitles(view?.blocks) : collectSessionArtifactTitles(undefined),
-    [open, view?.blocks],
-  );
-
-  // 合并当前会话 Plans 与 artifact://artifacts / artifact://widgets，空时隐藏整个区块。
+  // 合并当前会话 Plans 与 4 类面向用户的交付物，空时隐藏整个区块。
   // Plans 置顶（待审与草稿优先、其余按版本最新在前）；其余工件按最近修改时间倒序排列。
-  const artifacts = useMemo<ArtifactEntry[]>(() => {
-    const out: ArtifactEntry[] = [];
-    const plans = [...(view?.plans ?? [])];
-    plans.sort((a, b) => {
-      const rankDiff = PLAN_STATUS_META[a.status].rank - PLAN_STATUS_META[b.status].rank;
-      if (rankDiff !== 0) return rankDiff;
-      return (b.version ?? 0) - (a.version ?? 0);
-    });
-    for (const plan of plans) {
-      const statusLabel = t(PLAN_STATUS_META[plan.status].shortLabel);
-      out.push({
-        key: `plan:${plan.plan_id}`,
-        uri: plan.path,
-        label: resolveArtifactTitle({
-          uri: plan.path,
-          name: `${plan.plan_id}.md`,
-          kind: "plan",
-          planTitle: plan.title,
-        }),
-        kind: "plan",
-        meta: statusLabel,
-      });
-    }
-
-    const sortedResources = [...resourceEntries]
-      .map((entry) => {
-        const subtype = entry.kind === "artifact" ? classifyArtifact(entry.name) : undefined;
-        const label = resolveArtifactTitle({
-          uri: entry.uri,
-          name: entry.name,
-          kind: entry.kind,
-          backendTitle: entry.title,
-          widgetFenceTitle:
-            entry.kind === "widget"
-              ? sessionArtifactTitles.widgetTitles.get(entry.uri)
-              : entry.kind === "sketch"
-                ? sessionArtifactTitles.sketchTitles.get(entry.uri)
-                : undefined,
-          linkLabel: sessionArtifactTitles.linkLabels.get(entry.uri),
-        });
-        return {
-          entry,
-          subtype,
-          label,
-        };
-      })
-      .sort((a, b) => {
-        const timeDiff = (b.entry.modifiedMs ?? 0) - (a.entry.modifiedMs ?? 0);
-        if (timeDiff !== 0) return timeDiff;
-        return a.label.localeCompare(b.label);
-      });
-
-    for (const { entry, subtype, label } of sortedResources) {
-      out.push({
-        key: entry.uri,
-        uri: entry.uri,
-        label,
-        kind: entry.kind,
-        subtype,
-        meta:
-          entry.kind === "widget"
-            ? t("ov.widget")
-            : entry.kind === "sketch"
-              ? t("ov.sketch")
-              : artifactSubtypeLabel(subtype ?? "other", t),
-      });
-    }
-    return out;
-  }, [view?.plans, resourceEntries, sessionArtifactTitles, t]);
+  const artifacts = useMemo<SessionArtifactItem[]>(() => {
+    const planItems = buildSessionPlans(view?.plans, undefined, t);
+    const artifactItems = buildSessionArtifacts(
+      resourceEntries,
+      open ? view?.blocks : undefined,
+      t,
+    );
+    return [...planItems, ...artifactItems];
+  }, [view?.plans, resourceEntries, open, view?.blocks, t]);
 
   const refresh = useCallback(async () => {
     if (isDraft) return;
     setLoading(true);
     try {
-      const [agentList, artList, widgetList, sketchList, imageList] = await Promise.all([
+      const [agentList, nextResources] = await Promise.all([
         rpc.call<AgentListResult>("agent/list", { session_id: sessionId }).catch(() => null),
-        rpc
-          .call<ResourceListResult>("resource/list", {
-            session_id: sessionId,
-            uri: "artifact://artifacts",
-          })
-          .catch(() => null),
-        rpc
-          .call<ResourceListResult>("resource/list", {
-            session_id: sessionId,
-            uri: "artifact://widgets",
-          })
-          .catch(() => null),
-        rpc
-          .call<ResourceListResult>("resource/list", {
-            session_id: sessionId,
-            uri: "artifact://sketches",
-          })
-          .catch(() => null),
-        rpc
-          .call<ResourceListResult>("resource/list", {
-            session_id: sessionId,
-            uri: "artifact://images",
-          })
-          .catch(() => null),
+        fetchSessionUserArtifacts(sessionId),
       ]);
       if (agentList) {
         setRoles(agentList.roles);
         setFetchedAgents(agentList.agents);
       }
-      const nextResources: RawResourceArtifact[] = [];
-      const pushResources = (
-        entries: ResourceListEntry[] | undefined,
-        kind: "artifact" | "widget" | "sketch",
-      ) => {
-        for (const entry of entries ?? []) {
-          if (entry.kind !== "file") continue;
-          nextResources.push({
-            uri: entry.uri,
-            name: entry.name,
-            title: entry.title,
-            kind,
-            modifiedMs: entry.modified_ms,
-          });
-        }
-      };
-      pushResources(artList?.entries, "artifact");
-      pushResources(widgetList?.entries, "widget");
-      pushResources(sketchList?.entries, "sketch");
-      pushResources(imageList?.entries, "artifact");
       rememberResourceTitles(sessionId, nextResources);
       setResourceEntries(nextResources);
     } finally {
@@ -768,7 +623,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
             </div>
             <ul className="space-y-px">
               {artifacts.map((item) => (
-                <li key={item.key}>
+                <li key={item.key} className="group/item relative">
                   <button
                     type="button"
                     onClick={() => {
@@ -785,9 +640,31 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
                     <ArtifactIcon item={item} />
                     <span className="min-w-0 flex-1 truncate">{item.label}</span>
                     {item.meta && (
-                      <span className="shrink-0 text-2xs text-text-tertiary">{item.meta}</span>
+                      <span
+                        className={cn(
+                          "shrink-0 text-2xs text-text-tertiary",
+                          !readOnly &&
+                            "group-hover/item:opacity-0 group-focus-within/item:opacity-0",
+                        )}
+                      >
+                        {item.meta}
+                      </span>
                     )}
                   </button>
+                  {!readOnly && (
+                    <div className="pointer-events-none absolute top-1/2 right-1 flex -translate-y-1/2 items-center rounded-md bg-popover/95 pl-1 opacity-0 transition-opacity group-hover/item:pointer-events-auto group-hover/item:opacity-100 group-focus-within/item:pointer-events-auto group-focus-within/item:opacity-100">
+                      <IconButton
+                        label={t("ov.quote")}
+                        size="xs"
+                        onClick={() => {
+                          appendComposerReference(sessionId, item.uri);
+                          setOpen(false);
+                        }}
+                      >
+                        <AtSignIcon />
+                      </IconButton>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

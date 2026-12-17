@@ -204,10 +204,11 @@ fn completion_exposes_only_registered_schemes_and_normalizes_local_prefix() {
     assert!(
         history
             .iter()
-            .any(|candidate| candidate.uri == "history://transcript")
+            .any(|candidate| candidate.uri == "history://transcript" && candidate.kind == "history")
     );
 
-    // 普通 `//` 保留所有协议入口，菜单只列能继续选到资源的会话分组。
+    // 普通 `//` 保留所有协议入口；菜单（kind="session"）只探测面向用户的计划与交付物，
+    // 不暴露 history:// 以及 jobs/outputs/browser 等内部副产物。
     let session_uris = || {
         ResourceRouter::complete(&context, "//", Some("session"))
             .unwrap()
@@ -217,13 +218,32 @@ fn completion_exposes_only_registered_schemes_and_normalizes_local_prefix() {
     };
     fs::create_dir_all(paths.plans()).unwrap();
     fs::write(paths.plans().join("note.txt"), "不是计划").unwrap();
-    assert_eq!(session_uris(), ["artifact://"]);
-    fs::remove_file(paths.jobs().join("job_1.log")).unwrap();
-    fs::write(paths.jobs().join(".hidden"), "隐藏文件").unwrap();
-    assert!(session_uris().is_empty());
-    fs::write(paths.plans().join("plan.md"), "# 计划").unwrap();
+    // 仅有内部 jobs 日志与 transcript 时，会话菜单不出现任何入口。
     fs::write(&paths.transcript, "{}\n").unwrap();
-    assert_eq!(session_uris(), ["history://", "local://"]);
+    assert!(session_uris().is_empty());
+
+    // 写入用户交付物与计划后才暴露对应入口。
+    fs::create_dir_all(paths.artifacts()).unwrap();
+    fs::write(
+        paths.artifacts().join("report.md"),
+        "# 架构调研报告\n正文\n",
+    )
+    .unwrap();
+    fs::write(paths.plans().join("plan.md"), "# 改造计划\n").unwrap();
+    assert_eq!(session_uris(), ["artifact://", "local://"]);
+
+    let user_artifacts =
+        ResourceRouter::complete(&context, "artifact://", Some("user")).expect("用户交付物补全");
+    assert_eq!(user_artifacts.len(), 1);
+    assert_eq!(user_artifacts[0].uri, "artifact://artifacts/report.md");
+    assert_eq!(user_artifacts[0].label, "架构调研报告");
+    assert_eq!(user_artifacts[0].kind, "artifact");
+
+    let plans = ResourceRouter::complete(&context, "local://", None).expect("计划补全");
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].uri, "local://plan.md");
+    assert_eq!(plans[0].label, "改造计划");
+    assert_eq!(plans[0].kind, "local");
 }
 
 /// 根 URI 直接列出内容：模型不抄 id、不猜形状，一次 read 就看到全部候选。
@@ -914,7 +934,8 @@ fn inspect_accepts_concrete_references_only() {
     fs::create_dir_all(cwd.join("src")).unwrap();
     fs::write(cwd.join("src/main.rs"), "fn main() {}").unwrap();
     fs::create_dir_all(paths.plans()).unwrap();
-    fs::write(paths.plans().join("plan.md"), "# plan").unwrap();
+    fs::write(paths.plans().join("plan.md"), "# 改造计划\n").unwrap();
+    fs::write(paths.plans().join("plain.md"), "无标题正文\n").unwrap();
     let sessions = SessionTable::new(root.path().join("sessions"), false);
     let skills = SkillIndex::empty();
     let context = context_of(&paths, &cwd, &skills, &sessions);
@@ -924,11 +945,14 @@ fn inspect_accepts_concrete_references_only() {
     let dir = ResourceRouter::inspect(&context, "@src/").unwrap();
     assert_eq!((dir.kind, dir.label.as_str()), ("dir", "src"));
     let plan = ResourceRouter::inspect(&context, "local://plan.md").unwrap();
-    assert_eq!((plan.kind, plan.label.as_str()), ("local", "plan.md"));
+    assert_eq!((plan.kind, plan.label.as_str()), ("local", "改造计划"));
+    let plain_plan = ResourceRouter::inspect(&context, "local://plain.md").unwrap();
     assert_eq!(
-        ResourceRouter::inspect(&context, "history://transcript").map(|info| info.kind),
-        Some("history")
+        (plain_plan.kind, plain_plan.label.as_str()),
+        ("local", "plain.md")
     );
+    let history = ResourceRouter::inspect(&context, "history://transcript").unwrap();
+    assert_eq!((history.kind, history.label.as_str()), ("history", "Transcript index"));
     for invalid in [
         "@missing.rs",
         "@@src",

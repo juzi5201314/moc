@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { createView } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type { AgentInfo, SessionInfo } from "@/protocol/types";
+import { useComposer } from "@/store/composer";
 import { useFiles } from "@/store/files";
 import { useTranscript } from "@/store/transcript";
 import { clearSubagentFocus, useUi } from "@/store/ui";
@@ -50,6 +51,7 @@ afterEach(() => {
   useUi.setState({ overviewOpen: false, focusedAgents: {} });
   useTranscript.setState({ bySession: {} });
   useFiles.setState({ bySession: {} });
+  useComposer.setState({ drafts: {}, pending: {} });
 });
 
 it("Overview Panel 展示排序后的 Subagents 与自然语言 Artifacts，点击子代理条目直达 Full View 且无 Full View 按钮", async () => {
@@ -189,8 +191,15 @@ it("Overview Panel 展示排序后的 Subagents 与自然语言 Artifacts，点�
   expect(runEl.compareDocumentPosition(failEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(failEl.compareDocumentPosition(doneEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-  // 点击子代理条目直接进入 Full View 并关闭 Overview 浮层。
-  fireEvent.click(runEl);
+  // 悬停引用按钮将工件 URI 直接插入输入框草稿并关闭 Overview 浮层。
+  const quoteButtons = screen.getAllByRole("button", { name: /Quote in chat|引用到输入框/i });
+  fireEvent.click(quoteButtons[0]);
+  expect(useComposer.getState().drafts[sessionInfo.id]?.text).toBe("local://plan_draft.md ");
+  expect(useUi.getState().overviewOpen).toBe(false);
+
+  // 重新打开后点击子代理条目直接进入 Full View 并关闭 Overview 浮层。
+  fireEvent.click(screen.getByRole("button", { name: /Toggle Overview Panel/i }));
+  fireEvent.click(screen.getByText("Audit auth"));
   expect(useUi.getState().focusedAgents[sessionInfo.id]).toEqual(["ag-run"]);
   expect(useUi.getState().overviewOpen).toBe(false);
 

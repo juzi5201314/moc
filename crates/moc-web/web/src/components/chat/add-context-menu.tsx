@@ -1,16 +1,24 @@
-// 「+」菜单：附件、命令与技能、已有会话资源。引用统一复用输入框补全。
+// 「+」菜单：附件、命令与技能、当前会话的 Plans 与面向用户的 Artifacts 子菜单。
+// 不再暴露 history:// 等面向模型的内部协议，点选计划或工件直接插入为可读引用胶囊。
+
 import {
   BookOpenIcon,
   ClipboardListIcon,
-  HistoryIcon,
+  CodeXmlIcon,
+  DatabaseIcon,
+  FileCode2Icon,
+  FileTextIcon,
+  ImageIcon,
+  ListChecksIcon,
   PackageIcon,
+  PencilIcon,
   PenToolIcon,
   PlusIcon,
   ServerIcon,
   SquareSlashIcon,
   UploadIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,20 +26,42 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
+import {
+  buildSessionArtifacts,
+  buildSessionPlans,
+  fetchSessionPlanFiles,
+  fetchSessionUserArtifacts,
+  type RawResourceArtifact,
+  type SessionArtifactItem,
+} from "@/lib/session-artifacts";
 import { cn } from "@/lib/utils";
-import { rpc } from "@/protocol/client";
-import type { ResourceCompleteResult } from "@/protocol/types";
+import type { ResourceListEntry } from "@/protocol/types";
+import { rememberResourceTitles } from "@/store/files";
+import { useTranscript } from "@/store/transcript";
 import { CHIP } from "./composer-parts";
 
-const SESSION_ITEMS = [
-  { label: "ac.plans", icon: <ClipboardListIcon />, prefix: "local://" },
-  { label: "ac.history", icon: <HistoryIcon />, prefix: "history://" },
-  { label: "ac.artifacts", icon: <PackageIcon />, prefix: "artifact://" },
-] as const;
+function ArtifactMenuIcon({ item }: { item: SessionArtifactItem }) {
+  if (item.kind === "plan") return <ListChecksIcon />;
+  if (item.kind === "widget") return <CodeXmlIcon />;
+  if (item.kind === "sketch") return <PencilIcon />;
+  switch (item.subtype) {
+    case "image":
+      return <ImageIcon />;
+    case "data":
+      return <DatabaseIcon />;
+    case "code":
+      return <FileCode2Icon />;
+    default:
+      return <FileTextIcon />;
+  }
+}
 
 export function AddContextMenu({
   disabled,
@@ -43,6 +73,7 @@ export function AddContextMenu({
   onBrowseServer,
   onDrawSketch,
   onInsert,
+  onInsertRef,
   onClose,
 }: {
   disabled: boolean;
@@ -52,7 +83,7 @@ export function AddContextMenu({
   hideCommands?: boolean;
   /** 草稿选定工作目录后即可补全技能。 */
   canSkill: boolean;
-  /** 草稿不查询或展示会话资源。 */
+  /** 草稿不查询或展示会话产物。 */
   sessionId?: string;
   /** 浏览器文件框：选前端本地文件，上传到会话目录。 */
   onUpload: () => void;
@@ -60,36 +91,56 @@ export function AddContextMenu({
   onBrowseServer: () => void;
   /** 打开矢量草图画板：绘制完成后附到输入框。 */
   onDrawSketch?: () => void;
+  /** 插入触发前缀（`/` 或 `$`），打开对应输入框补全浮层。 */
   onInsert: (prefix: string) => void;
-  /** 菜单关闭后把焦点还给输入框，插入前缀后可直接接着打字。 */
+  /** 插入具体会话引用（Plan / Artifact URI），在输入框内立即成形为可读胶囊。 */
+  onInsertRef: (uri: string) => void;
+  /** 菜单关闭后把焦点还给输入框，插入前缀或引用后可直接接着打字。 */
   onClose: () => void;
 }) {
   const t = useT();
+  const view = useTranscript((state) => (sessionId ? state.bySession[sessionId] : undefined));
   // 插入推迟到菜单完全关闭：菜单的外部点击层还在时弹出补全，补全会被当作外部交互立刻关掉
   const pending = useRef<(() => void) | null>(null);
   const defer = (action: () => void) => () => {
     pending.current = action;
   };
   const insert = (prefix: string) => defer(() => onInsert(prefix));
+  const insertRef = (uri: string) => defer(() => onInsertRef(uri));
 
-  const [sessionItems, setSessionItems] = useState<readonly (typeof SESSION_ITEMS)[number][]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [planFiles, setPlanFiles] = useState<ResourceListEntry[]>([]);
+  const [artifactEntries, setArtifactEntries] = useState<RawResourceArtifact[]>([]);
   const request = useRef(0);
-  // 每次打开只查一次，关闭后忽略迟到的结果；同一会话重开时保留上一次的菜单高度。
+
+  // 每次打开仅拉取面向用户的 Plans 与 4 类交付物，忽略迟到结果；同一会话重开保留上次列表高度。
   const onOpenChange = async (open: boolean) => {
+    setMenuOpen(open);
     const seq = ++request.current;
     if (!open || !sessionId) return;
-    const result = await rpc
-      .call<ResourceCompleteResult>("resource/complete", {
-        session_id: sessionId,
-        prefix: "//",
-        kind: "session",
-      })
-      .catch(() => null);
+    const [plans, artifacts] = await Promise.all([
+      fetchSessionPlanFiles(sessionId),
+      fetchSessionUserArtifacts(sessionId),
+    ]);
     if (seq !== request.current) return;
-    setSessionItems(
-      SESSION_ITEMS.filter((item) => result?.candidates.some(({ uri }) => uri === item.prefix)),
-    );
+    setPlanFiles(plans);
+    setArtifactEntries(artifacts);
+    rememberResourceTitles(sessionId, artifacts);
   };
+
+  const planItems = useMemo(
+    () => (sessionId ? buildSessionPlans(view?.plans, planFiles, t) : []),
+    [sessionId, view?.plans, planFiles, t],
+  );
+  const artifactItems = useMemo(
+    () =>
+      sessionId && (menuOpen || artifactEntries.length > 0)
+        ? buildSessionArtifacts(artifactEntries, view?.blocks, t)
+        : [],
+    [sessionId, menuOpen, artifactEntries, view?.blocks, t],
+  );
+  const hasSessionDeliverables = planItems.length > 0 || artifactItems.length > 0;
+
   return (
     <DropdownMenu onOpenChange={onOpenChange}>
       <Tooltip>
@@ -145,22 +196,74 @@ export function AddContextMenu({
               <DropdownMenuShortcut aria-hidden>/</DropdownMenuShortcut>
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem disabled={!canSkill} onSelect={insert("skill://")}>
+          <DropdownMenuItem disabled={!canSkill} onSelect={insert("$")}>
             <BookOpenIcon />
             {t("ac.skills")}
             <DropdownMenuShortcut aria-hidden>$</DropdownMenuShortcut>
           </DropdownMenuItem>
         </DropdownMenuGroup>
-        {sessionItems.length > 0 && (
+        {hasSessionDeliverables && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              {sessionItems.map((item) => (
-                <DropdownMenuItem key={item.prefix} onSelect={insert(item.prefix)}>
-                  {item.icon}
-                  {t(item.label)}
-                </DropdownMenuItem>
-              ))}
+              {planItems.length > 0 && (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <ClipboardListIcon />
+                    <span className="min-w-0 flex-1 truncate">{t("ac.plans")}</span>
+                    <span className="shrink-0 text-2xs tabular-nums text-text-tertiary">
+                      {planItems.length}
+                    </span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent
+                    sideOffset={6}
+                    className="max-h-72 w-72 overflow-y-auto p-1"
+                  >
+                    {planItems.map((item) => (
+                      <DropdownMenuItem
+                        key={item.key}
+                        onSelect={insertRef(item.uri)}
+                        title={item.uri}
+                      >
+                        <ArtifactMenuIcon item={item} />
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {item.meta && (
+                          <span className="shrink-0 text-2xs text-text-tertiary">{item.meta}</span>
+                        )}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )}
+              {artifactItems.length > 0 && (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <PackageIcon />
+                    <span className="min-w-0 flex-1 truncate">{t("ac.artifacts")}</span>
+                    <span className="shrink-0 text-2xs tabular-nums text-text-tertiary">
+                      {artifactItems.length}
+                    </span>
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent
+                    sideOffset={6}
+                    className="max-h-72 w-72 overflow-y-auto p-1"
+                  >
+                    {artifactItems.map((item) => (
+                      <DropdownMenuItem
+                        key={item.key}
+                        onSelect={insertRef(item.uri)}
+                        title={item.uri}
+                      >
+                        <ArtifactMenuIcon item={item} />
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {item.meta && (
+                          <span className="shrink-0 text-2xs text-text-tertiary">{item.meta}</span>
+                        )}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )}
             </DropdownMenuGroup>
           </>
         )}

@@ -809,12 +809,13 @@ export function Highlighted({ text, matches }: { text: string; matches?: number[
 
 /** 详情卡正文：完整折行展示命令名/路径、参数语法、说明与来源，不截断、不靠隐形占位撑高。 */
 function SuggestionDetailBody({ item }: { item: Suggestion }) {
+  const showHint = Boolean(item.hint && !item.signature?.includes(item.hint));
   return (
     <div className="space-y-1.5 text-xs">
       <p className="break-all font-mono text-xs font-medium text-foreground">
         {item.signature ?? item.title}
       </p>
-      {item.hint && (
+      {showHint && (
         <p className="rounded-md bg-[var(--inline-code-bg)] px-2 py-1 font-mono text-2xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
           {item.hint}
         </p>

@@ -318,6 +318,18 @@ impl ArtifactStore {
         self.uri_for_path(&path)
     }
 
+    /// 面向用户的会话交付物目录（不含 outputs / jobs / browser 等内部运行副产物）。
+    pub(super) fn user_files(paths: &SessionPaths) -> impl Iterator<Item = (&'static str, fs::DirEntry)> {
+        [
+            ("artifacts", paths.artifacts()),
+            ("widgets", paths.widgets()),
+            ("sketches", paths.sketches()),
+            ("images", paths.images()),
+        ]
+        .into_iter()
+        .flat_map(|(kind, root)| completion::visible_files(root).map(move |entry| (kind, entry)))
+    }
+
     fn files(paths: &SessionPaths) -> impl Iterator<Item = (&'static str, fs::DirEntry)> {
         [
             ("jobs", paths.jobs()),
@@ -332,33 +344,43 @@ impl ArtifactStore {
         .flat_map(|(kind, root)| completion::visible_files(root).map(move |entry| (kind, entry)))
     }
 
-    fn recent_candidates(&self) -> Vec<ResourceCandidate> {
+    pub(super) fn recent_candidates(&self, user_only: bool) -> Vec<ResourceCandidate> {
         let mut files = Vec::new();
-        for (kind, entry) in Self::files(&self.paths) {
+        let entries: Vec<(&'static str, fs::DirEntry)> = if user_only {
+            Self::user_files(&self.paths).collect()
+        } else {
+            Self::files(&self.paths).collect()
+        };
+        for (kind, entry) in entries {
             let modified = entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
                 .unwrap_or(std::time::UNIX_EPOCH);
-            let uri = format!("artifact://{kind}/{}", entry.file_name().to_string_lossy());
-            files.push((modified, uri, kind));
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let uri = format!("artifact://{kind}/{name}");
+            let extracted = matches!(kind, "artifacts" | "widgets" | "sketches")
+                .then(|| title::extract_file_title(&entry.path()))
+                .flatten();
+            let label = extracted.unwrap_or(name);
+            files.push((modified, uri, label, kind));
         }
         files.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
         files
             .into_iter()
             .take(20)
-            .map(|(_, uri, kind)| ResourceCandidate {
-                label: uri.clone(),
+            .map(|(_, uri, label, kind)| ResourceCandidate {
+                label,
                 uri,
                 description: match kind {
-                    "artifacts" => "user-facing session artifact".into(),
-                    "widgets" => "interactive widget HTML for the current session".into(),
-                    "sketches" => "editable vector sketch JSON for the current session".into(),
-                    "images" => "generated image artifact for the current session".into(),
-                    "outputs" => "read-only archived tool or web output".into(),
-                    "browser" => "read-only browser artifact for the current session".into(),
-                    _ => "read-only job log for the current session".into(),
+                    "artifacts" => "Session deliverable".into(),
+                    "widgets" => "Interactive widget".into(),
+                    "sketches" => "Vector sketch".into(),
+                    "images" => "Generated image".into(),
+                    "outputs" => "Archived tool output".into(),
+                    "browser" => "Browser screenshot".into(),
+                    _ => "Background job log".into(),
                 },
-                kind: "file".into(),
+                kind: "artifact".into(),
                 append_space: true,
                 matches: Vec::new(),
             })
@@ -464,7 +486,8 @@ impl ResourceRouter {
             .ok_or_else(|| ResourceError::new("E_URI_INVALID", "unknown resource URI"))
     }
 
-    /// `kind` 可筛选 `@` 路径类型，或让 `//` 只列出当前会话有内容的资源入口。
+    /// `kind` 可筛选 `@` 路径类型，让 `//` 仅探测用户可见会话资源（`session`），
+    /// 或让 `artifact://` 只返回面向用户的交付物（`user`）。
     pub fn complete(
         context: &ResourceContext<'_>,
         prefix: &str,
@@ -478,13 +501,20 @@ impl ResourceRouter {
         } else if let Some(scheme) = prefix.strip_suffix(":/") {
             normalized_scheme_candidates(context, scheme)
         } else if prefix.starts_with("artifact://") {
+            if kind == Some("user") {
+                return Ok(ArtifactStore::new(context.paths.clone())
+                    .recent_candidates(true)
+                    .into_iter()
+                    .filter(|candidate| candidate.uri.starts_with(prefix))
+                    .collect());
+            }
             context_artifact_candidates(context, prefix)
         } else if prefix.starts_with("skill://") || prefix.starts_with('$') {
             return Ok(skill_candidates(context.skills, prefix));
         } else if prefix.starts_with("local://") {
-            local_candidates(context, prefix)
+            return Ok(local_candidates(context, prefix));
         } else if prefix.starts_with("history://") {
-            history_candidates(context, prefix)
+            return Ok(history_candidates(context, prefix));
         } else if prefix.starts_with("tool://") {
             tool_candidates(context, prefix)
         } else {
@@ -509,20 +539,28 @@ impl ResourceRouter {
         }
         let scheme = resource_scheme(input)?;
         let uri = InternalUri::parse(input).ok()?;
-        let file = |kind: &'static str, path: PathBuf| {
-            path.is_file().then(|| ResourceRef {
+        let titled_file = |kind: &'static str, path: PathBuf, sniff_title: bool| {
+            if !path.is_file() {
+                return None;
+            }
+            let title = sniff_title
+                .then(|| title::extract_file_title(&path))
+                .flatten();
+            Some(ResourceRef {
                 kind,
-                label: uri.segments().last().map_or_else(
-                    || uri.authority().to_owned(),
-                    std::string::ToString::to_string,
-                ),
+                label: title.unwrap_or_else(|| {
+                    uri.segments().last().map_or_else(
+                        || uri.authority().to_owned(),
+                        std::string::ToString::to_string,
+                    )
+                }),
                 detail: Some(path.display().to_string()),
             })
         };
         match scheme {
             ResourceScheme::Skill => inspect_skill(context.skills, input),
             ResourceScheme::Local => match resolve_local(context, input).ok()?.backing {
-                ResourceBacking::File(path) => file("local", path),
+                ResourceBacking::File(path) => titled_file("local", path, true),
                 _ => None,
             },
             ResourceScheme::Artifact => {
@@ -531,24 +569,11 @@ impl ResourceRouter {
                     .ok()?
                     .backing
                 {
-                    ResourceBacking::File(path) => {
-                        if !path.is_file() {
-                            return None;
-                        }
-                        let title = matches!(uri.authority(), "widgets" | "sketches" | "artifacts")
-                            .then(|| title::extract_file_title(&path))
-                            .flatten();
-                        Some(ResourceRef {
-                            kind: "artifact",
-                            label: title.unwrap_or_else(|| {
-                                uri.segments().last().map_or_else(
-                                    || uri.authority().to_owned(),
-                                    std::string::ToString::to_string,
-                                )
-                            }),
-                            detail: Some(path.display().to_string()),
-                        })
-                    }
+                    ResourceBacking::File(path) => titled_file(
+                        "artifact",
+                        path,
+                        matches!(uri.authority(), "widgets" | "sketches" | "artifacts"),
+                    ),
                     _ => None,
                 }
             }
@@ -564,7 +589,8 @@ impl ResourceRouter {
                 };
                 valid.then(|| ResourceRef {
                     kind: "history",
-                    label: input["history://".len()..].to_owned(),
+                    label: completion::history_label(input)
+                        .map_or_else(|| input["history://".len()..].to_owned(), str::to_owned),
                     detail: None,
                 })
             }

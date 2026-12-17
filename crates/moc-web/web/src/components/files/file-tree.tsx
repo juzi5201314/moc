@@ -1,5 +1,5 @@
 // 文件树：按需加载、键盘导航、右键菜单、inline 命名、拖拽移动与外部拖入上传。
-// 会话空间根固定 5 个命名空间，中文标签 + 行尾原文 URI。
+// 会话空间顶层展示面向用户的 Plans/Artifacts/Widgets/Sketches/Images/Skills，内部运行空间默认收于 Internal 分组。
 
 import { ChevronRightIcon, CodeXmlIcon, ListChecksIcon, PencilIcon } from "lucide-react";
 import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -24,8 +24,8 @@ import {
 import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
 import { FileTypeIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
+import { appendComposerReference } from "@/lib/session-artifacts";
 import { cn } from "@/lib/utils";
-import { useComposer } from "@/store/composer";
 import {
   askDelete,
   cancelDelete,
@@ -65,7 +65,17 @@ const NS_LABEL: Record<string, MsgKey> = {
   "artifact://browser": "ft.ns_browser",
   "history://": "ft.ns_history",
   "skill://": "ft.ns_skill",
+  "tool://": "ft.ns_tool",
 };
+
+/** 面向模型或调试的内部运行空间：会话树默认折叠到 Internal 分组下，减少对普通用户的干扰。 */
+const INTERNAL_NS = new Set([
+  "artifact://outputs",
+  "artifact://jobs",
+  "artifact://browser",
+  "history://",
+  "tool://",
+]);
 
 /** 每级 12px 缩进 + 极淡引导线。 */
 function Row({
@@ -90,6 +100,7 @@ function Row({
   const isRenaming = naming?.kind === "rename" && naming.fromKey === node.key;
   const isDir = node.kind === "dir";
   const isNsRoot = sessionRoot && depth === 0;
+  const isInternalNs = isNsRoot && INTERNAL_NS.has(node.key);
   const nsKey = isNsRoot ? NS_LABEL[node.key] : undefined;
   const artifactKind = !isDir && sessionRoot ? artifactKindOf(node.key) : null;
   const label = nsKey
@@ -138,11 +149,14 @@ function Row({
       {isRenaming ? (
         <NamingInput initial={node.name} nodeKey={node.key} />
       ) : (
-        <span className="min-w-0 flex-1 truncate" title={artifactKind ? label : undefined}>
+        <span
+          className="min-w-0 flex-1 truncate"
+          title={isNsRoot ? node.key : artifactKind ? label : undefined}
+        >
           {label}
         </span>
       )}
-      {isNsRoot && (
+      {isInternalNs && (
         <span className="shrink-0 font-mono text-2xs text-text-tertiary">{node.key}</span>
       )}
       {node.description && !isNsRoot && (
@@ -210,8 +224,6 @@ export function FileTree({
     for (const record of diffs ?? []) for (const file of record.diff.files) set.add(file.path);
     return set;
   }, [diffs]);
-  const composer = useComposer();
-
   const workspaceCwd = workspaceRoot?.kind === "workspace" ? workspaceRoot.cwd : "";
   const fileRoot = useMemo<FileRoot>(
     () =>
@@ -232,8 +244,21 @@ export function FileTree({
 
   const tree = files?.nodes[rootKey];
   const [selected, setSelected] = useState<string | null>(null);
+  const [showInternal, setShowInternal] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const dragOver = useRef<string | null>(null);
+
+  const { primaryNodes, internalNodes } = useMemo(() => {
+    const all = tree?.children ?? [];
+    if (root !== "session") return { primaryNodes: all, internalNodes: [] as TreeNode[] };
+    const primary: TreeNode[] = [];
+    const internal: TreeNode[] = [];
+    for (const node of all) {
+      if (INTERNAL_NS.has(node.key)) internal.push(node);
+      else primary.push(node);
+    }
+    return { primaryNodes: primary, internalNodes: internal };
+  }, [tree?.children, root]);
 
   /** 子项一律从 nodes 缓存按 key 取（loadDir 换新节点对象，旧 children 数组里是过期引用）。 */
   const kidsOf = (node: TreeNode) => files?.nodes[node.key]?.children;
@@ -249,9 +274,10 @@ export function FileTree({
         }
       }
     };
-    walk(tree?.children ?? (tree ? [] : undefined), 0);
+    walk(primaryNodes, 0);
+    if (showInternal) walk(internalNodes, 0);
     return rows;
-  }, [tree, files?.expanded, files?.nodes]);
+  }, [primaryNodes, internalNodes, showInternal, files?.expanded, files?.nodes]);
 
   const dirFor = (node: TreeNode) => (node.kind === "dir" ? node.key : parentPath(node.key));
 
@@ -361,12 +387,11 @@ export function FileTree({
 
   const quote = (node: TreeNode) => {
     const target = targetOf(node);
-    const draft = composer.drafts[sessionId]?.text ?? "";
     const ref =
       target.kind === "fs"
-        ? `@${workspaceCwd && target.path.startsWith(workspaceCwd) ? target.path.slice(workspaceCwd.length + 1) : target.path} `
-        : `@${target.uri} `;
-    composer.setText(sessionId, draft + ref);
+        ? `@${workspaceCwd && target.path.startsWith(workspaceCwd) ? target.path.slice(workspaceCwd.length + 1) : target.path}`
+        : target.uri;
+    appendComposerReference(sessionId, ref);
   };
 
   const copy = (text: string) => void navigator.clipboard.writeText(text);
@@ -376,15 +401,19 @@ export function FileTree({
     if (session) {
       return (
         <ContextMenuContent>
-          <ContextMenuItem
-            onSelect={() => {
-              openFile(sessionId, targetOf(node), { pin: true });
-              onSelectFile?.();
-            }}
-          >
-            {t("wsp.open")}
-          </ContextMenuItem>
-          <ContextMenuItem onSelect={() => quote(node)}>{t("ft.quote")}</ContextMenuItem>
+          {node.kind === "file" && (
+            <>
+              <ContextMenuItem
+                onSelect={() => {
+                  openFile(sessionId, targetOf(node), { pin: true });
+                  onSelectFile?.();
+                }}
+              >
+                {t("wsp.open")}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => quote(node)}>{t("ft.quote")}</ContextMenuItem>
+            </>
+          )}
           <ContextMenuItem onSelect={() => copy(node.key)}>{t("ft.copy_uri")}</ContextMenuItem>
         </ContextMenuContent>
       );
@@ -557,7 +586,26 @@ export function FileTree({
                 <NamingInput initial="" nodeKey={rootKey} />
               </div>
             )}
-          {renderRows(tree?.children ?? [], 0)}
+          {renderRows(primaryNodes, 0)}
+          {internalNodes.length > 0 && (
+            <div className="mt-2 border-t border-border-subtle pt-1.5">
+              <button
+                type="button"
+                onClick={() => setShowInternal((open) => !open)}
+                aria-expanded={showInternal}
+                className="mx-2 flex h-7 w-[calc(100%-1rem)] items-center gap-1.5 rounded-md px-1.5 text-2xs font-medium text-text-tertiary transition-colors hover:bg-surface-hover hover:text-muted-foreground"
+              >
+                <ChevronRightIcon
+                  className={cn(
+                    "size-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-expo)]",
+                    showInternal && "rotate-90",
+                  )}
+                />
+                <span>{t("ft.internal_group")}</span>
+              </button>
+              {showInternal && renderRows(internalNodes, 0)}
+            </div>
+          )}
         </>
       )}
       <DeleteDialog sessionId={sessionId} fileRoot={fileRoot} />

@@ -36,10 +36,53 @@ beforeEach(() => {
     getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
   });
   vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
-    const request = params as { cwd?: string; refs?: string[]; prefix?: string; kind?: string };
+    const request = params as {
+      cwd?: string;
+      refs?: string[];
+      prefix?: string;
+      kind?: string;
+      uri?: string;
+    };
+    if (method === "resource/list") {
+      if (request.uri === "artifact://artifacts") {
+        return {
+          uri: "artifact://artifacts",
+          truncated: false,
+          entries: [
+            {
+              uri: "artifact://artifacts/report.md",
+              name: "report.md",
+              title: "架构调研报告",
+              kind: "file",
+              modified_ms: 2000,
+            },
+          ],
+        } as never;
+      }
+      return { uri: request.uri ?? "", truncated: false, entries: [] } as never;
+    }
     if (method === "resource/complete") {
-      if (request.kind === "session") {
-        return { candidates: [{ uri: "history://" }, { uri: "artifact://" }] } as never;
+      if (request.prefix?.startsWith("history://")) {
+        return {
+          candidates: [
+            {
+              uri: "history://transcript",
+              label: "Transcript index",
+              description: "Readable overview of session messages and tool calls",
+              kind: "history",
+              append_space: true,
+              matches: [],
+            },
+            {
+              uri: "history://raw",
+              label: "Raw JSONL",
+              description: "Original session log for agent read/grep",
+              kind: "history",
+              append_space: true,
+              matches: [],
+            },
+          ],
+        } as never;
       }
       if (request.prefix?.startsWith("@")) {
         const prefix = request.prefix;
@@ -69,6 +112,9 @@ beforeEach(() => {
     if (method === "resource/inspect") {
       return {
         refs: request.refs?.map((token) => {
+          if (token === "artifact://artifacts/report.md") {
+            return { kind: "artifact", label: "架构调研报告", detail: "/tmp/report.md" };
+          }
           if (request.cwd !== "/repo") return null;
           if (token === "@main.rs") return { kind: "file", label: "main.rs" };
           if (token === "@src/") return { kind: "dir", label: "src" };
@@ -105,6 +151,7 @@ it.each(["$be", "$moc", "skill://审查"])(
   async (prefix) => {
     const view = mountComposer(prefix);
     const option = await view.findByRole("option", { name: "better-moc" });
+    expect(view.getByRole("listbox", { name: "Skills" })).toBeTruthy();
     expect(rpc.call).toHaveBeenCalledWith("resource/complete", {
       cwd: "/repo",
       prefix,
@@ -139,6 +186,7 @@ it.each([
 ])("草稿手输 %s 可补全并引用 %s", async (prefix, name, text, label) => {
   const view = mountComposer(prefix);
   const option = await view.findByRole("option", { name });
+  expect(view.getByRole("listbox", { name: "Files" })).toBeTruthy();
   expect(view.getAllByRole("option")).toHaveLength(prefix === "@" ? 2 : 1);
   expect(rpc.call).toHaveBeenCalledWith("resource/complete", { cwd: "/repo", prefix });
   fireEvent.click(option);
@@ -147,22 +195,27 @@ it.each([
   expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
 });
 
-it("已有会话只展示有内容的资源入口，切回草稿后不保留会话组", async () => {
+it("已有会话菜单隐藏 Session history，通过 Artifacts 子菜单直接插入可读胶囊，切回草稿后不保留会话组", async () => {
   const view = mountComposer("", "ses_a");
   const open = () =>
     fireEvent.keyDown(view.getByRole("button", { name: "Add context" }), { key: "Enter" });
   open();
-  const history = await view.findByRole("menuitem", { name: "Session history" });
-  expect(rpc.call).toHaveBeenCalledWith("resource/complete", {
-    session_id: "ses_a",
-    prefix: "//",
-    kind: "session",
+  const artifactsTrigger = await view.findByRole("menuitem", { name: /Artifacts/ });
+  expect(view.queryByRole("menuitem", { name: /Session history/i })).toBeNull();
+  expect(view.queryByRole("menuitem", { name: /Plans/ })).toBeNull();
+  expect(view.getAllByRole("menuitem")).toHaveLength(6);
+
+  // 打开 Artifacts 子菜单并点选自然语言标题项：直接插入具体 URI 并成形为胶囊，不裸露 artifact:// 前缀。
+  fireEvent.keyDown(artifactsTrigger, { key: "ArrowRight" });
+  const reportItem = await view.findByRole("menuitem", { name: /架构调研报告/ });
+  fireEvent.click(reportItem);
+  await waitFor(() =>
+    expect(useComposer.getState().drafts.ses_a?.text).toBe("artifact://artifacts/report.md "),
+  );
+  await waitFor(() => {
+    expect(view.container.querySelector(".cm-content")?.textContent).toBe("架构调研报告 ");
   });
-  expect(view.getByRole("menuitem", { name: "Artifacts" })).toBeTruthy();
-  expect(view.queryByRole("menuitem", { name: "Plans" })).toBeNull();
-  expect(view.getAllByRole("menuitem")).toHaveLength(7);
-  fireEvent.click(history);
-  await waitFor(() => expect(useComposer.getState().drafts.ses_a?.text).toBe("history://"));
+
   view.rerender(
     <TooltipProvider>
       <ComposerBar sessionId="draft-session" inline />
@@ -173,17 +226,25 @@ it("已有会话只展示有内容的资源入口，切回草稿后不保留会�
   await view.findByRole("menuitem", { name: "Server files" });
   expect(view.getAllByRole("menuitem")).toHaveLength(5);
   expect(view.getAllByRole("separator")).toHaveLength(1);
-  expect(rpc.call).not.toHaveBeenCalledWith("resource/complete", expect.anything());
+  expect(rpc.call).not.toHaveBeenCalledWith("resource/list", expect.anything());
 });
 
-it("草稿加号菜单允许选择 Skills，切换目录后补全丢弃旧结果", async () => {
+it("手输 history:// 时标题与候选项保持可读，不再把协议拆成 history:/", async () => {
+  const view = mountComposer("history://", "ses_a");
+  const listbox = await view.findByRole("listbox", { name: "Session history" });
+  expect(listbox.textContent).toContain("Transcript index");
+  expect(listbox.textContent).toContain("Raw JSONL");
+  expect(listbox.textContent).not.toContain("history:/");
+});
+
+it("草稿加号菜单点击 Skills 插入 $，切换目录后补全丢弃旧结果", async () => {
   const view = mountComposer();
   fireEvent.keyDown(view.getByRole("button", { name: "Add context" }), { key: "Enter" });
   const skills = await view.findByRole("menuitem", { name: "Skills" });
   expect(skills.getAttribute("aria-disabled")).not.toBe("true");
   fireEvent.click(skills);
   await view.findByRole("option", { name: "better-moc" });
-  expect(useComposer.getState().drafts["draft-session"]?.text).toBe("skill://");
+  expect(useComposer.getState().drafts["draft-session"]?.text).toBe("$");
   act(() =>
     useSessions.setState({
       draftSession: { ...DRAFT, cwd: "/other" },
@@ -192,7 +253,7 @@ it("草稿加号菜单允许选择 Skills，切换目录后补全丢弃旧结果
   await waitFor(() =>
     expect(rpc.call).toHaveBeenCalledWith("resource/complete", {
       cwd: "/other",
-      prefix: "skill://",
+      prefix: "$",
     }),
   );
   await waitFor(() => expect(view.queryByRole("option", { name: "better-moc" })).toBeNull());

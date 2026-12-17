@@ -374,6 +374,14 @@ export function RefKindIcon({
       if (path && /^artifact:\/\/sketches\/[^/]+\.json$/i.test(path)) {
         return <PencilIcon className={cn(cls, "text-muted-foreground")} />;
       }
+      if (path && /^artifact:\/\/images\/[^/]+$/i.test(path)) {
+        return <ImageIcon className={cn(cls, "text-[#7a5fb8] dark:text-[#aa91e3]")} />;
+      }
+      if (path && /^artifact:\/\/artifacts\/[^/]+$/i.test(path)) {
+        return (
+          <FileTypeIcon name={path.slice("artifact://artifacts/".length)} className={className} />
+        );
+      }
       return <PackageIcon className={cn(cls, "text-[#a36b2c] dark:text-[#d49d5b]")} />;
     case "history":
       return <HistoryIcon className={cn(cls, "text-muted-foreground")} />;

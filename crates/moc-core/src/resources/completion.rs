@@ -3,40 +3,40 @@ use super::ResourceCandidate;
 use super::ResourceContext;
 use super::ResourceError;
 use super::listing::list_skill_resources;
+use super::title::extract_file_title;
 use crate::skills::SkillIndex;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::fs;
+use std::time::UNIX_EPOCH;
 
 pub(super) fn scheme_candidates(
     context: &ResourceContext<'_>,
     session_only: bool,
 ) -> Vec<ResourceCandidate> {
-    // 菜单只探测首个可用文件，避免列出全部工件并按时间排序。手输 `//` 仍展示全部协议。
+    // 菜单仅探测面向用户的计划与交付物，避免暴露 history:// 与 outputs/jobs 等内部副产物；
+    // 手输 `//` 仍保留全部标准协议供高阶用户与调试使用。
     let mut values = Vec::new();
-    if !session_only || ArtifactStore::files(context.paths).next().is_some() {
+    if !session_only || ArtifactStore::user_files(context.paths).next().is_some() {
         values.push(namespace(
             "artifact://",
-            "current session artifacts and outputs",
+            "Session deliverables, widgets, sketches, and images",
             "artifact",
         ));
     }
-    if !session_only
-        || context.paths.transcript.is_file()
-        || context.paths.compaction().join("INDEX.md").is_file()
-    {
+    if !session_only {
         values.push(namespace(
             "history://",
-            "current session transcript",
+            "Session transcript and compaction archive",
             "history",
         ));
     }
-    if !session_only || plan_names(context).next().is_some() {
-        values.push(namespace("local://", "current session plan files", "local"));
+    if !session_only || plan_entries(context).next().is_some() {
+        values.push(namespace("local://", "Session plans", "local"));
     }
     if !session_only {
-        values.push(namespace("skill://", "discovered agent skill", "skill"));
-        values.push(namespace("tool://", "on-demand tool documentation", "tool"));
+        values.push(namespace("skill://", "Discovered agent skills", "skill"));
+        values.push(namespace("tool://", "On-demand tool documentation", "tool"));
     }
     values
 }
@@ -53,10 +53,9 @@ pub(super) fn visible_files(root: std::path::PathBuf) -> impl Iterator<Item = fs
         })
 }
 
-fn plan_names(context: &ResourceContext<'_>) -> impl Iterator<Item = String> {
+fn plan_entries(context: &ResourceContext<'_>) -> impl Iterator<Item = fs::DirEntry> {
     visible_files(context.paths.plans())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".md"))
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".md"))
 }
 
 pub(super) fn normalized_scheme_candidates(
@@ -67,11 +66,13 @@ pub(super) fn normalized_scheme_candidates(
         return Vec::new();
     }
     if scheme == "local" {
-        return local_candidates(context, "local://");
+        let mut values = vec![namespace("local://", "Session plans", "namespace")];
+        values.extend(local_candidates(context, "local://"));
+        return values;
     }
     vec![namespace(
         &format!("{scheme}://"),
-        "standard resource URI prefix",
+        "Standard resource URI prefix",
         "namespace",
     )]
 }
@@ -130,44 +131,44 @@ pub(super) fn context_artifact_candidates(
     if prefix == "artifact://" {
         values.push(namespace(
             "artifact://artifacts/",
-            "user-facing deliverables authored for the user",
+            "User-facing deliverables authored in this session",
             "namespace",
         ));
         values.push(namespace(
             "artifact://widgets/",
-            "current session interactive HTML widgets",
+            "Interactive HTML widgets in this session",
             "namespace",
         ));
         values.push(namespace(
             "artifact://sketches/",
-            "current session editable vector sketches",
+            "Editable vector sketches in this session",
             "namespace",
         ));
         values.push(namespace(
             "artifact://images/",
-            "current session generated images",
+            "Generated images in this session",
             "namespace",
         ));
         values.push(namespace(
             "artifact://outputs/",
-            "current session archived tool & web outputs",
+            "Archived tool and web outputs",
             "namespace",
         ));
         values.push(namespace(
             "artifact://jobs/",
-            "current session job logs",
+            "Background job logs",
             "namespace",
         ));
         values.push(namespace(
             "artifact://browser/",
-            "current session browser screenshots",
+            "Browser screenshots",
             "namespace",
         ));
     }
     let store = ArtifactStore::new(context.paths.clone());
     values.extend(
         store
-            .recent_candidates()
+            .recent_candidates(false)
             .into_iter()
             .filter(|candidate| candidate.uri.starts_with(prefix)),
     );
@@ -193,7 +194,7 @@ pub(crate) fn skill_candidates(skills: &SkillIndex, prefix: &str) -> Vec<Resourc
             .map(|path| ResourceCandidate {
                 uri: format!("skill://{name}/{path}"),
                 label: path,
-                description: "skill-bundled resource".into(),
+                description: "Skill-bundled resource".into(),
                 kind: "file".into(),
                 append_space: true,
                 matches: Vec::new(),
@@ -256,83 +257,103 @@ pub(super) fn local_candidates(
     context: &ResourceContext<'_>,
     prefix: &str,
 ) -> Vec<ResourceCandidate> {
-    let root = "local://";
-    let mut values = Vec::new();
-    if root.starts_with(prefix) {
-        values.push(ResourceCandidate {
-            uri: root.to_owned(),
-            label: "plans/".into(),
-            description: "current session plan directory".into(),
-            kind: "namespace".into(),
-            append_space: false,
-            matches: Vec::new(),
-        });
-    }
-    for name in plan_names(context) {
+    let mut entries = Vec::new();
+    for entry in plan_entries(context) {
+        let name = entry.file_name().to_string_lossy().into_owned();
         let uri = format!("local://{name}");
         if !uri.starts_with(prefix) {
             continue;
         }
-        values.push(ResourceCandidate {
-            uri,
-            label: name,
-            description: "read-only plan for the current session".into(),
-            kind: "file".into(),
-            append_space: true,
-            matches: Vec::new(),
-        });
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(UNIX_EPOCH);
+        let title = extract_file_title(&entry.path());
+        entries.push((modified, uri, name, title));
     }
-    values
+    // 最新修改的计划排在前面，方便直接引用刚生成的计划。
+    entries.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    entries
+        .into_iter()
+        .take(20)
+        .map(|(_, uri, name, title)| {
+            let description = if title.is_some() {
+                name.clone()
+            } else {
+                "Session plan".into()
+            };
+            ResourceCandidate {
+                uri,
+                label: title.unwrap_or(name),
+                description,
+                kind: "local".into(),
+                append_space: true,
+                matches: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+const HISTORY_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        "history://transcript",
+        "Transcript index",
+        "Readable overview of session messages and tool calls",
+    ),
+    (
+        "history://compaction/INDEX.md",
+        "Compaction archive",
+        "Index of history archived before context compaction",
+    ),
+    (
+        "history://transcript/role/user",
+        "User messages",
+        "User messages from this session",
+    ),
+    (
+        "history://transcript/role/assistant",
+        "Assistant replies",
+        "Assistant text replies from this session",
+    ),
+    (
+        "history://transcript/tool/ask",
+        "Ask answers",
+        "Interactive Q&A records from this session",
+    ),
+    (
+        "history://raw",
+        "Raw JSONL",
+        "Original session log for agent read/grep",
+    ),
+];
+
+pub(super) fn history_label(uri: &str) -> Option<&'static str> {
+    HISTORY_PRESETS
+        .iter()
+        .find(|(preset, _, _)| *preset == uri)
+        .map(|(_, label, _)| *label)
 }
 
 pub(super) fn history_candidates(
     context: &ResourceContext<'_>,
     prefix: &str,
 ) -> Vec<ResourceCandidate> {
+    let has_compaction = context.paths.compaction().join("INDEX.md").is_file();
     let mut values = Vec::new();
-    for (uri, description) in [
-        (
-            "history://transcript",
-            "readable session index with stable record links",
-        ),
-        (
-            "history://transcript/role/user",
-            "user messages, selected before paging",
-        ),
-        (
-            "history://transcript/role/assistant",
-            "assistant text without opaque reasoning",
-        ),
-        (
-            "history://transcript/tool/ask",
-            "ask results, selected before paging",
-        ),
-        (
-            "history://raw",
-            "original session JSONL; long lines support read byte_offset",
-        ),
-    ] {
+    for &(uri, label, description) in HISTORY_PRESETS {
+        if uri == "history://compaction/INDEX.md" && !has_compaction {
+            continue;
+        }
         if uri.starts_with(prefix) {
             values.push(ResourceCandidate {
                 uri: uri.into(),
-                label: uri.into(),
+                label: label.into(),
                 description: description.into(),
-                kind: "file".into(),
+                kind: "history".into(),
                 append_space: true,
                 matches: Vec::new(),
             });
         }
-    }
-    let index = "history://compaction/INDEX.md";
-    if context.paths.compaction().join("INDEX.md").is_file() && index.starts_with(prefix) {
-        values.push(ResourceCandidate {
-            uri: index.into(),
-            label: "compaction index".into(),
-            description: "pre-compaction history segment index".into(),
-            kind: "file".into(),
-            append_space: true,
-            matches: Vec::new(),
-        });
     }
     values
 }

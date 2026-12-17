@@ -46,6 +46,7 @@ import {
 } from "@/components/ui/context-menu";
 import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { artifactKindOf, basenameOfUri, resolveArtifactTitle } from "@/lib/artifacts";
 import {
   buildCommandEntries,
   buildSubmenuItems,
@@ -57,7 +58,7 @@ import {
   stepEnabledIndex,
 } from "@/lib/command-params";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
-import { useT } from "@/lib/i18n";
+import { type MsgKey, useT } from "@/lib/i18n";
 import { imageSrc, readImage } from "@/lib/image-attachments";
 import { leadSelector, parseSelector } from "@/lib/models";
 import {
@@ -70,6 +71,7 @@ import {
 } from "@/lib/pastes";
 import { useRefInfo } from "@/lib/ref-inspect";
 import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
+import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
 import { fromMeta, parseSlash, runSlash, type SlashCommand } from "@/lib/slash";
 import { cn, formatBytes } from "@/lib/utils";
@@ -106,6 +108,7 @@ import {
   useComposer,
 } from "@/store/composer";
 import { selectCommands, selectFeatures, selectModels, useConnection } from "@/store/connection";
+import { useFiles } from "@/store/files";
 import { reacquire, togglePlanMode } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
@@ -274,20 +277,63 @@ function resourceToken(
   return isAttachment || isSkill ? { prefix, start, end } : null;
 }
 
+/** 按当前补全前缀挑选浮层标题，避免 @ 文件或 $ 技能统一显示为宽泛的 Resources。 */
+function resourceHeadingKey(prefix: string): MsgKey {
+  if (prefix.startsWith("@")) return "cb.files";
+  if (prefix.startsWith("$") || prefix.startsWith("skill://")) return "cb.skills";
+  if (prefix.startsWith("local://") || prefix === "local:/") return "cb.plans";
+  if (prefix.startsWith("artifact://") || prefix === "artifact:/") return "cb.artifacts";
+  if (prefix.startsWith("history://") || prefix === "history:/") return "cb.history";
+  if (prefix.startsWith("tool://") || prefix === "tool:/") return "cb.tools";
+  return "cb.resources";
+}
+
+/** 为内部资源 URI 补全项生成紧凑行尾标记（不对 `scheme://` 做路径斜杠拆分）。 */
+function resourceHint(candidate: ResourceCandidate): string | undefined {
+  const uri = candidate.uri;
+  if (uri.startsWith("history://")) {
+    const tail = uri.slice("history://".length);
+    return tail.startsWith("transcript/") ? tail.slice("transcript/".length) : tail;
+  }
+  if (uri.startsWith("artifact://")) {
+    const rest = uri.slice("artifact://".length);
+    const slash = rest.indexOf("/");
+    if (slash > 0 && slash < rest.length - 1) {
+      const ns = rest.slice(0, slash);
+      if (ns === "widgets") return "widget";
+      if (ns === "sketches") return "sketch";
+      if (ns === "images") return "image";
+      if (ns === "artifacts") return "artifact";
+      if (ns === "outputs") return "output";
+      if (ns === "jobs") return "job";
+      if (ns === "browser") return "browser";
+    }
+  }
+  return undefined;
+}
+
 /**
- * 资源候选 → 补全条目。工作区路径拆成文件名与所在目录：文件名完整显示并高亮命中字符，
- * 目录从左侧省略；详情区给出完整路径，超长路径在那里折行可见。
+ * 资源候选 → 补全条目。工作区 `@` 路径拆成文件名与所在目录：文件名完整显示并高亮命中字符，
+ * 目录从左侧省略；内部资源 URI 保持完整可读标题与语义图标，完整 URI 放进侧边详情卡。
  */
 function resourceSuggestion(candidate: ResourceCandidate): Suggestion {
   const label = candidate.label || candidate.uri;
   const matches = candidate.matches ?? [];
+  const isWorkspacePath = candidate.uri.startsWith("@");
   const base = {
     key: candidate.uri,
     detail: candidate.description || undefined,
-    icon: <RefKindIcon kind={candidate.kind} path={label} />,
+    icon: <RefKindIcon kind={candidate.kind} path={isWorkspacePath ? label : candidate.uri} />,
   };
-  if (candidate.kind !== "file" && candidate.kind !== "dir")
-    return { ...base, title: label, titleMatches: matches };
+  if (!isWorkspacePath || (candidate.kind !== "file" && candidate.kind !== "dir")) {
+    return {
+      ...base,
+      title: label,
+      titleMatches: matches,
+      hint: resourceHint(candidate),
+      signature: candidate.uri !== label ? candidate.uri : undefined,
+    };
+  }
   const slash = label.lastIndexOf("/");
   // 命中下标按 Unicode 标量计，换算时用码点数而不是 UTF-16 下标
   const offset = Array.from(label.slice(0, slash + 1)).length;
@@ -512,6 +558,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     resourceTokens,
     isDraft ? effectiveCwd : undefined,
   );
+  const sessionPlans = useTranscript((state) =>
+    isDraft ? undefined : state.bySession[sessionId]?.plans,
+  );
+  const resourceTitles = useFiles((state) =>
+    isDraft ? undefined : state.bySession[sessionId]?.resourceTitles,
+  );
   const chips: EditorChip[] = spans
     .filter((span) => !textPastes.some((paste) => span.from < paste.to && paste.from < span.to))
     .flatMap((span): EditorChip[] => {
@@ -573,17 +625,32 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         ];
       }
       const info = refInfo(span.token);
-      return info
-        ? [
-            {
-              ...at,
-              chip: {
-                ...info,
-                iconPath: span.token.startsWith("@") ? (info.detail ?? info.label) : span.token,
-              },
-            },
-          ]
-        : [];
+      if (!info) return [];
+      const planTitle =
+        info.kind === "local"
+          ? sessionPlans?.find((plan) => plan.path === span.token)?.title
+          : undefined;
+      const artKind = span.token.startsWith("@") ? null : artifactKindOf(span.token);
+      const label = planTitle
+        ? resolveArtifactTitle({ uri: span.token, kind: "plan", planTitle })
+        : artKind && info.label === basenameOfUri(span.token)
+          ? resolveArtifactTitle({
+              uri: span.token,
+              kind: artKind,
+              backendTitle: resourceTitles?.[span.token],
+            })
+          : info.label;
+      return [
+        {
+          ...at,
+          chip: {
+            ...info,
+            label,
+            detail: formatResourceChipDetail(span.token, info),
+            iconPath: span.token.startsWith("@") ? (info.detail ?? info.label) : span.token,
+          },
+        },
+      ];
     });
   for (const { from, to, paste } of textPastes) {
     chips.push({
@@ -739,9 +806,13 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (activeOverlay === "hint" && stage2?.kind === "hint")
       return { kind: "hint" as const, state: stage2 };
     if (activeOverlay === "resources")
-      return { kind: "resources" as const, items: activeResourceSuggestions };
+      return {
+        kind: "resources" as const,
+        heading: resourceHeadingKey(tokenPrefix),
+        items: activeResourceSuggestions,
+      };
     return null;
-  }, [activeOverlay, commandEntries, stage2, activeResourceSuggestions]);
+  }, [activeOverlay, commandEntries, stage2, tokenPrefix, activeResourceSuggestions]);
   const overlayPayload = useFrozenValue(liveOverlayPayload);
   const displayParsedCommand = useFrozenValue(parsedCommand?.editable ? parsedCommand : null);
   const displayPending = useFrozenValue(pending.length > 0 ? pending : null);
@@ -2113,7 +2184,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   id={suggestionsId}
                   side={inline ? "bottom" : "top"}
                   wide
-                  heading={t("cb.resources")}
+                  heading={t(overlayPayload.heading)}
                   items={overlayPayload.items}
                   active={activeIndex}
                   onPick={pickResource}
@@ -2164,6 +2235,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 onBrowseServer={browseServer}
                 onDrawSketch={openDrawSketch}
                 onInsert={insertTrigger}
+                onInsertRef={(uri) => insertRef(uri)}
                 onClose={() => editorRef.current?.focus()}
               />
               {!askExpanded && (

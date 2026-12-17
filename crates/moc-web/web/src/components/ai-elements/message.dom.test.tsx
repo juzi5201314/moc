@@ -12,10 +12,14 @@ import { MessageResponse } from "./message";
 
 const openFile = vi.fn();
 const revealDir = vi.fn();
-vi.mock("@/store/files", () => ({
-  openFile: (...args: unknown[]) => openFile(...args),
-  revealDir: (...args: unknown[]) => revealDir(...args),
-}));
+vi.mock("@/store/files", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/store/files")>();
+  return {
+    ...actual,
+    openFile: (...args: unknown[]) => openFile(...args),
+    revealDir: (...args: unknown[]) => revealDir(...args),
+  };
+});
 
 const MD = `# 标题一
 

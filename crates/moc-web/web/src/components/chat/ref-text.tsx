@@ -5,14 +5,17 @@ import { memo, useState } from "react";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { LineBlocks, splitInlineNodesByLine } from "@/components/common/plain-lines";
 import { RefChip, type RefChipData } from "@/components/common/ref-chip";
+import { artifactKindOf, basenameOfUri, resolveArtifactTitle } from "@/lib/artifacts";
 import { isResourceUri } from "@/lib/file-target";
 import { useT } from "@/lib/i18n";
 import { imageSrc, messageImageTarget } from "@/lib/image-attachments";
 import { useRefInfo } from "@/lib/ref-inspect";
 import { scanRefs } from "@/lib/refs";
+import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import type { UserAttachment } from "@/lib/transcript-model";
 import type { ImageSource } from "@/protocol/types";
-import { openFile, revealDir } from "@/store/files";
+import { openFile, revealDir, useFiles } from "@/store/files";
+import { useTranscript } from "@/store/transcript";
 
 export const RefText = memo(function RefText({
   sessionId,
@@ -32,6 +35,12 @@ export const RefText = memo(function RefText({
   const t = useT();
   const [preview, setPreview] = useState<{ src: string; index: number } | null>(null);
   const canNavigate = sessionId !== "draft-session";
+  const plans = useTranscript((state) =>
+    canNavigate ? state.bySession[sessionId]?.plans : undefined,
+  );
+  const resourceTitles = useFiles((state) =>
+    canNavigate ? state.bySession[sessionId]?.resourceTitles : undefined,
+  );
   const files = attachments.flatMap((attachment) =>
     attachment.ref ? [{ name: attachment.ref.slice(1), path: attachment.path }] : [],
   );
@@ -75,11 +84,25 @@ export const RefText = memo(function RefText({
         const isAt = span.token.startsWith("@");
         const isRes = !isAt && isResourceUri(span.token);
         const clickable = canNavigate && ((isAt && Boolean(info.detail)) || isRes);
+        const planTitle =
+          info.kind === "local"
+            ? plans?.find((plan) => plan.path === span.token)?.title
+            : undefined;
+        const artKind = isRes ? artifactKindOf(span.token) : null;
+        const label = planTitle
+          ? resolveArtifactTitle({ uri: span.token, kind: "plan", planTitle })
+          : artKind && info.label === basenameOfUri(span.token)
+            ? resolveArtifactTitle({
+                uri: span.token,
+                kind: artKind,
+                backendTitle: resourceTitles?.[span.token],
+              })
+            : info.label;
         chip = {
           kind: info.kind,
-          label: info.label,
+          label,
           iconPath: isAt ? (info.detail ?? info.label) : span.token,
-          detail: info.detail ?? span.token,
+          detail: formatResourceChipDetail(span.token, info),
           interactive: clickable,
         };
         if (clickable) {
