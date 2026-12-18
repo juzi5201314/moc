@@ -2,7 +2,6 @@
 // 改动即时乐观保存，顶栏动态呈现 Saving / Saved 状态；全局搜索同时覆盖 App 偏好与 Core 配置。
 
 import {
-  BlocksIcon,
   CheckIcon,
   CommandIcon,
   CopyIcon,
@@ -15,6 +14,7 @@ import {
   Loader2Icon,
   NetworkIcon,
   PlugIcon,
+  PuzzleIcon,
   SearchIcon,
   ServerIcon,
   Settings2Icon,
@@ -184,7 +184,7 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         id: "plugins",
         label: "sd.plugins",
         description: "sd.plugins_desc",
-        icon: <BlocksIcon />,
+        icon: <PuzzleIcon />,
         fields: (field) => field.path[0] === "plugins",
       },
       {

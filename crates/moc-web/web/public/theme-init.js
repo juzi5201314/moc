@@ -7,6 +7,8 @@
   const dark =
     theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   root.classList.toggle("dark", dark);
+  const themeColor = document.querySelector('meta[name="theme-color"]');
+  if (themeColor) themeColor.setAttribute("content", dark ? "#0f0f0f" : "#ededed");
 
   const language = localStorage.getItem("moc-web-language");
   const chinese =

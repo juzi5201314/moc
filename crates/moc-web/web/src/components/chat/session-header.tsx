@@ -6,6 +6,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   FolderIcon,
+  HexagonIcon,
   Loader2Icon,
   LockIcon,
   Minimize2Icon,
@@ -115,9 +116,13 @@ function SwarmButton({ sessionId }: { sessionId: string }) {
         }
       >
         {!history && (
-          <span aria-hidden className={cn(!!pulse?.working && "motion-safe:animate-pulse")}>
-            ⬢
-          </span>
+          <HexagonIcon
+            aria-hidden="true"
+            className={cn(
+              "size-3 shrink-0 fill-current",
+              !!pulse?.working && "motion-safe:animate-pulse",
+            )}
+          />
         )}
         {label}
         {!history && <span className="hidden @min-[26rem]/session:inline">· {detail}</span>}

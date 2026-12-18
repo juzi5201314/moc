@@ -66,6 +66,7 @@ import type {
 } from "@/protocol/types";
 import { FieldList, FieldRow, fieldValues, isFieldOverridden } from "./field";
 import { ModelDefaultsView, ModelEditor } from "./model-editor";
+import { ProviderIcon } from "./provider-icon";
 import { ApiKeyInput, KeyValueEditor, RequestParamsEditor } from "./provider-widgets";
 import {
   AdvancedDisclosure,
@@ -482,13 +483,14 @@ function AddProvider({
               type="button"
               onClick={() => applyPreset(preset)}
               className={cn(
-                "h-7 rounded-lg px-2.5 text-xs transition-colors",
+                "inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors",
                 presetKey === preset.key
                   ? "bg-accent font-medium text-foreground"
                   : "text-muted-foreground ring-1 ring-inset ring-border-subtle hover:bg-surface-hover hover:text-foreground",
               )}
             >
-              {preset.label}
+              <ProviderIcon presetKey={preset.key} className="opacity-75" />
+              <span>{preset.label}</span>
             </button>
           ))}
         </div>

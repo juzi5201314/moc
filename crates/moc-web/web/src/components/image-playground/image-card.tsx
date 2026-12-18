@@ -10,11 +10,13 @@ import {
   EyeIcon,
   FolderInputIcon,
   FolderOpenIcon,
+  ImageOffIcon,
   PencilIcon,
   PenToolIcon,
   StarIcon,
   Trash2Icon,
 } from "lucide-react";
+import { useState } from "react";
 import { toast } from "sonner";
 import {
   ContextMenu,
@@ -101,6 +103,8 @@ export function ImageCard({
 
   const cacheKey = `${image.format}-${image.size_bytes}`;
   const src = pgImageUrl(image.id, false, cacheKey);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const broken = failedSrc === src;
   const isAvif = image.format.toLowerCase() === "avif";
   const convertOptions = image.is_animated ? ANIMATED_CONVERT_OPTIONS : STATIC_CONVERT_OPTIONS;
 
@@ -181,19 +185,34 @@ export function ImageCard({
             className="block size-full cursor-zoom-in text-left focus:outline-none"
             aria-label={image.prompt || image.filename}
           >
-            <img
-              src={src}
-              alt={image.prompt || image.filename}
-              loading="lazy"
-              decoding="async"
-              draggable={false}
-              className={cn(
-                "block w-full",
-                aspectSquare
-                  ? "size-full object-cover"
-                  : "max-h-[480px] object-contain bg-muted/30",
-              )}
-            />
+            {broken ? (
+              <div
+                className={cn(
+                  "flex flex-col items-center justify-center gap-1.5 bg-code px-3 text-center text-text-tertiary",
+                  aspectSquare ? "size-full" : "h-48 w-full",
+                )}
+              >
+                <ImageOffIcon className="size-5 shrink-0" />
+                <span className="max-w-full truncate text-xs text-muted-foreground">
+                  {t("msg.image_unavailable")}
+                </span>
+              </div>
+            ) : (
+              <img
+                src={src}
+                alt={image.prompt || image.filename}
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                onError={() => setFailedSrc(src)}
+                className={cn(
+                  "block w-full",
+                  aspectSquare
+                    ? "size-full object-cover"
+                    : "max-h-[480px] object-contain bg-muted/30",
+                )}
+              />
+            )}
           </button>
 
           {/* 动图徽标：极淡磨砂底，不影响观图 */}

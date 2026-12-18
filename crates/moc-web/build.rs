@@ -49,7 +49,7 @@ const PRECOMPRESSED_EXTENSIONS: &[&str] = &[
 
 /// 纯文本 Web 资源扩展名：启用 Brotli UTF-8 文本模式进一步提升压缩率。
 const TEXT_EXTENSIONS: &[&str] = &[
-    "css", "html", "js", "json", "mjs", "svg", "txt", "xml",
+    "css", "html", "js", "json", "mjs", "svg", "txt", "webmanifest", "xml",
 ];
 
 fn main() {

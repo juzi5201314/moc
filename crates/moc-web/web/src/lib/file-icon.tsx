@@ -6,9 +6,12 @@ import {
   ClipboardListIcon,
   CodeXmlIcon,
   DatabaseIcon,
+  FileArchiveIcon,
+  FileAudioIcon,
   FileCode2Icon,
   FileIcon,
   FileTextIcon,
+  FileVideoIcon,
   FolderIcon,
   GlobeIcon,
   HistoryIcon,
@@ -20,6 +23,7 @@ import {
   SettingsIcon,
   SquareSlashIcon,
   TerminalIcon,
+  TypeIcon,
   WrenchIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -251,6 +255,10 @@ function StyleIcon({ className }: IconProps) {
 }
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "ico", "avif", "bmp"]);
+const AUDIO_EXTS = new Set(["mp3", "wav", "ogg", "oga", "flac", "aac", "m4a", "opus", "wma"]);
+const VIDEO_EXTS = new Set(["mp4", "mov", "m4v", "webm", "mpeg", "mpg", "avi", "mkv"]);
+const ARCHIVE_EXTS = new Set(["zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"]);
+const FONT_EXTS = new Set(["woff", "woff2", "ttf", "otf", "eot"]);
 const CONFIG_EXTS = new Set(["toml", "yaml", "yml", "ini", "conf", "cfg", "env", "lock"]);
 const SHELL_EXTS = new Set(["sh", "bash", "zsh", "fish", "ps1", "bat", "cmd"]);
 const MARKUP_EXTS = new Set(["html", "htm", "xml", "svg"]);
@@ -333,6 +341,18 @@ export function FileTypeIcon({ name, className }: { name: string; className?: st
   }
   if (IMAGE_EXTS.has(ext)) {
     return <ImageIcon className={cn(cls, "text-[#7a5fb8] dark:text-[#aa91e3]")} />;
+  }
+  if (AUDIO_EXTS.has(ext)) {
+    return <FileAudioIcon className={cn(cls, "text-[#2c7f72] dark:text-[#57b8a8]")} />;
+  }
+  if (VIDEO_EXTS.has(ext)) {
+    return <FileVideoIcon className={cn(cls, "text-[#a84a6b] dark:text-[#dc7c9e]")} />;
+  }
+  if (ARCHIVE_EXTS.has(ext)) {
+    return <FileArchiveIcon className={cn(cls, "text-[#9a6b32] dark:text-[#cfa066]")} />;
+  }
+  if (FONT_EXTS.has(ext)) {
+    return <TypeIcon className={cn(cls, "text-[#5b668c] dark:text-[#8f9bc4]")} />;
   }
   if (CODE_EXTS.has(ext) || base === "dockerfile" || base === "makefile") {
     return <FileCode2Icon className={cn(cls, "text-muted-foreground")} />;

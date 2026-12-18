@@ -230,6 +230,7 @@ it("后台会话进入等待或失败状态时发送去重桌面通知，点击�
   expect(created).toHaveLength(1);
   expect(created[0]?.title).toBe("Browser needs your action");
   expect(created[0]?.options?.body).toBe("登录站点");
+  expect(created[0]?.options?.icon).toBe("/icon-192.png");
 
   created[0]?.onclick?.();
   expect(opened).toEqual(["s-bg"]);

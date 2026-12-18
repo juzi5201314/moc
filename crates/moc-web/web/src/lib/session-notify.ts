@@ -52,6 +52,7 @@ export function notifySessionAlert(
 
   const notification = new Notification(title, {
     body,
+    icon: "/icon-192.png",
     tag: `moc-${sessionId}-${dedupeKey}`,
   });
   notification.onclick = () => {

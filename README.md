@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.png" />
+    <img src="docs/assets/banner-light.png" alt="moc — Mind Over Code" width="100%" />
+  </picture>
+</p>
+
 # moc
 
 用 Rust 编写的 AI 编码助手（Mind Over Code）。提供终端界面（TUI）、浏览器界面（`moc web`）、编辑器接入（`moc acp`）、行式交互与脚本批处理（`--print`），共用同一套配置和会话数据。

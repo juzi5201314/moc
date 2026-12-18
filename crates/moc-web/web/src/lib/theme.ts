@@ -28,6 +28,8 @@ const CHAT_WIDTH_CSS: Record<ChatWidth, string> = {
 function applyTheme(theme: Theme): void {
   const dark = theme === "dark" || (theme === "system" && matchMedia(DARK_QUERY).matches);
   document.documentElement.classList.toggle("dark", dark);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", dark ? "#0f0f0f" : "#ededed");
 }
 
 /**

@@ -77,6 +77,7 @@ fn mime_for(path: &str) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "svg" => "image/svg+xml; charset=utf-8",
         "json" => "application/json; charset=utf-8",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
         "txt" => "text/plain; charset=utf-8",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -98,6 +99,12 @@ mod tests {
         assert!(std::ptr::eq(root, index()));
         assert!(root.mime().starts_with("text/html"));
         assert!(root.body().starts_with(b"<!doctype html"));
+        assert_eq!(
+            lookup("/manifest.webmanifest").unwrap().mime(),
+            "application/manifest+json; charset=utf-8"
+        );
+        assert_eq!(lookup("/favicon.ico").unwrap().mime(), "image/x-icon");
+        assert_eq!(lookup("/icon-192.png").unwrap().mime(), "image/png");
         assert!(lookup("/nope").is_none());
     }
 

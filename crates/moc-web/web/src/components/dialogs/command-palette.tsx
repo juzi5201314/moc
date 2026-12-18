@@ -3,11 +3,10 @@
 // 标题/目录命中与正文搜索命中都自己过滤后再限量渲染。
 
 import {
-  BoxesIcon,
+  CommandIcon,
   CpuIcon,
   FileSearchIcon,
   GlobeIcon,
-  KeyboardIcon,
   ListChecksIcon,
   MessageSquareIcon,
   MoonIcon,
@@ -15,7 +14,9 @@ import {
   PanelRightIcon,
   PenToolIcon,
   PlusIcon,
-  SettingsIcon,
+  ServerIcon,
+  Settings2Icon,
+  SparklesIcon,
   SunIcon,
 } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
@@ -43,11 +44,11 @@ import { useTranscript } from "@/store/transcript";
 import { openSettings, type SettingsSection, useUi } from "@/store/ui";
 
 const SETTINGS_ENTRIES: { section: SettingsSection; label: MsgKey; icon: ReactNode }[] = [
-  { section: "providers", label: "sd.providers", icon: <CpuIcon /> },
-  { section: "roles", label: "sd.roles", icon: <BoxesIcon /> },
+  { section: "providers", label: "sd.providers", icon: <ServerIcon /> },
+  { section: "roles", label: "sd.roles", icon: <SparklesIcon /> },
   { section: "browser", label: "sd.browser", icon: <GlobeIcon /> },
-  { section: "general", label: "pal.general", icon: <SettingsIcon /> },
-  { section: "shortcuts", label: "sd.shortcuts", icon: <KeyboardIcon /> },
+  { section: "general", label: "pal.general", icon: <Settings2Icon /> },
+  { section: "shortcuts", label: "sd.shortcuts", icon: <CommandIcon /> },
 ];
 
 /** 标题/目录命中一次最多挂载的会话行数；超出的提示继续输入。 */

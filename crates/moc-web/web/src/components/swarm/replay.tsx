@@ -1,5 +1,12 @@
 // 图谱只建一次有序事件索引；拖动和播放仅按当前水位查询成员和边，不重扫对话。
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, PauseIcon, PlayIcon } from "lucide-react";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  DownloadIcon,
+  HexagonIcon,
+  PauseIcon,
+  PlayIcon,
+} from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
@@ -88,9 +95,7 @@ function Graph({
                     current?.author === node.name && "bg-brand/10 text-brand",
                   )}
                 >
-                  <span className="shrink-0" aria-hidden>
-                    ⬡
-                  </span>
+                  <HexagonIcon aria-hidden="true" className="size-3.5 shrink-0" />
                   <span className="truncate">{node.name}</span>
                   <span className="font-mono text-2xs text-text-tertiary">{node.count}</span>
                 </div>

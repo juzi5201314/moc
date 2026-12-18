@@ -174,7 +174,9 @@ export function useSessionAlertSync(): void {
 
     const lead = summary.lead;
     const nextHref = lead && lead !== "running" ? FAVICON_BY_LEAD[lead] : DEFAULT_FAVICON_HREF;
-    const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    const iconLink =
+      document.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]') ??
+      document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (iconLink && iconLink.getAttribute("href") !== nextHref) {
       iconLink.setAttribute("href", nextHref);
     }

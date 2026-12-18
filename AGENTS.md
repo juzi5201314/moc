@@ -44,9 +44,10 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 - `crates/moc-mcp` — MCP 客户端（rmcp）
 - `crates/moc-plugin` / `moc-ptc-protocol` / `moc-ptc-worker` — 本地 JS 插件系统与 PTC（内嵌 QuickJS worker）
 - `crates/moc-tui` / `moc-web` / `moc-acp` — 三套前端（编译期仅依赖 `moc-shared` / `moc-protocol`，与 `moc-core` 并行构建）
-- `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点与内嵌 PTC worker 入口
+- `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）与内嵌 PTC worker 入口
 - `webui` — `crates/moc-web/web` 的 symlink
-- `docs/` — 专题文档
+- `assets/icons/` — 品牌图标母版（深/浅 1024px PNG）与 Windows 多尺寸 `.ico`
+- `docs/` — 专题文档与品牌展示配图（`docs/assets/`）
 - `crates/moc-core/examples/compaction_lab/` — 压缩测评套件、场景和离线测试
 - `scripts/` — 发布脚本（`release.py`）与 WebUI 静态资源预打包（`pack_web_assets.py`，Brotli）
 - `distribution/` / `deploy/` — 安装脚本与 Cloudflare 静态资源部署配置
