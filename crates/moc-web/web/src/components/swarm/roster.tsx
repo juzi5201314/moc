@@ -1,26 +1,39 @@
-import { ArrowUpRightIcon, CheckIcon, RotateCcwIcon } from "lucide-react";
-import { useId, useState } from "react";
+import {
+  ArrowUpRightIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  RotateCcwIcon,
+  SearchIcon,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { Shimmer } from "@/components/ai-elements/shimmer";
 import { RoleModelPicker } from "@/components/chat/model-select-popover";
+import { FoldPanel } from "@/components/common/motion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { type MsgKey, useT } from "@/lib/i18n";
+import { compactTokens, modelName } from "@/lib/models";
+import { cn } from "@/lib/utils";
 import type { SwarmMember } from "@/protocol/types";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { clearSubagentFocus } from "@/store/ui";
+import { BeeTile, memberBeePose } from "./bees";
 import { type BoardProps, isWorker } from "./data";
 
 function Picker({
   label,
   model,
   disabled,
+  className,
   onChange,
 }: {
   label: string;
   model: string;
   disabled: boolean;
+  className?: string;
   onChange: (model: string) => void;
 }) {
   const t = useT();
@@ -33,6 +46,7 @@ function Picker({
       displayLabel={model === "inherit" ? inherit : model}
       muted={model === "inherit"}
       specials={[{ value: "inherit", label: inherit, keywords: ["inherit"] }]}
+      className={className}
       onChange={onChange}
     />
   );
@@ -63,12 +77,18 @@ function MemberRow({
   readOnly,
   busy,
   commit,
-}: BoardProps & { member: SwarmMember }) {
+  open,
+  onToggle,
+}: BoardProps & {
+  member: SwarmMember;
+  open: boolean;
+  onToggle: () => void;
+}) {
   const t = useT();
   const [confirm, setConfirm] = useState(false);
   const pending = board.summary.phase === "pending";
   const editable =
-    !readOnly && m.status !== "killed" && m.kind && board.summary.phase !== "planning";
+    !readOnly && m.status !== "killed" && Boolean(m.kind) && board.summary.phase !== "planning";
   const root = board.summary.root_id;
   const enter = () => {
     if (!m.session_id) return;
@@ -76,139 +96,257 @@ function MemberRow({
     else clearSubagentFocus(root);
   };
   const source = t(`sw.${m.source}` as MsgKey);
+  const st = memberState(m);
+  const isWorking = st === "working";
+  const isWarn = st === "interrupted" || st === "user";
+  const extraChannels = Array.from(new Set(m.channels)).filter((c) => c && c !== "main");
+  const allChannels = Array.from(new Set(["main", ...m.channels]));
+  const previewLine =
+    (m.suspended && m.reason) ||
+    (m.reason && m.reason !== "waiting_for_user" ? m.reason : "") ||
+    m.activity ||
+    m.brief;
+
   return (
-    <article className="flex min-w-0 flex-col gap-2 py-3 text-ui [overflow-wrap:anywhere]">
-      <header className="flex flex-wrap items-center gap-1.5">
-        <strong className="font-medium">@{m.name}</strong>
-        <span className="text-xs text-muted-foreground">
-          {t(`sw.${m.kind ?? "coordinator"}`)}
-          {m.group && ` · ${m.group}`}
-        </span>
-        {m.session_id && <MemberStatus member={m} />}
-      </header>
-      {m.brief && <p className="whitespace-pre-wrap leading-relaxed">{m.brief}</p>}
-      {m.kind && (
-        <dl className="grid grid-cols-[minmax(4rem,auto)_1fr] gap-x-2 gap-y-1 text-xs">
-          {(
-            [
-              ["sw.writes", m.writes.join(", ") || "—"],
-              ["sw.dependencies", m.dependencies],
-              ["sw.acceptance", m.acceptance],
-              ["sw.recruiter", m.recruiter && `@${m.recruiter}`],
-              [
-                "sw.channels",
-                Array.from(new Set(["main", ...m.channels]))
-                  .map((c) => `#${c}`)
-                  .join(" "),
-              ],
-            ] as const
-          ).map(
-            ([label, value]) =>
-              value && (
-                <div key={label} className="contents">
-                  <dt className="text-text-tertiary">{t(label)}</dt>
-                  <dd className="whitespace-pre-wrap">{value}</dd>
-                </div>
-              ),
-          )}
-        </dl>
+    <article
+      className={cn(
+        "rounded-xl transition-colors [overflow-wrap:anywhere]",
+        open ? "bg-card ring-1 ring-inset ring-border-subtle" : "hover:bg-surface-hover",
+        m.status === "killed" && "opacity-65",
       )}
-      <div className="flex flex-col gap-1">
-        <span className="text-xs text-muted-foreground">
-          {t("sw.model_title")} · {source}
+    >
+      {/* 紧凑主行：2× 像素蜂 + 姓名/状态 + 模型/紧凑用量 + 折叠箭头 */}
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="grid w-full grid-cols-[50px_minmax(0,1fr)] items-start gap-x-3 rounded-xl p-2.5 text-left"
+      >
+        <BeeTile
+          name={m.name}
+          pose={memberBeePose(m)}
+          size="md"
+          statusDot={isWarn ? "warn" : isWorking ? "working" : null}
+        />
+
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            <strong className="truncate text-sm font-semibold text-foreground">@{m.name}</strong>
+            {m.session_id && <MemberStatus member={m} />}
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums text-text-tertiary">
+              <span className="hidden truncate @min-[28rem]/swarm:inline" title={m.model}>
+                {modelName(m.model)}
+              </span>
+              {m.tokens > 0 && (
+                <span title={`${m.tokens.toLocaleString()} tokens`}>
+                  · {compactTokens(m.tokens)}
+                </span>
+              )}
+              <ChevronRightIcon
+                className={cn(
+                  "size-3.5 text-text-tertiary transition-transform duration-150",
+                  open && "rotate-90",
+                )}
+              />
+            </span>
+          </span>
+
+          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <span>
+              {t(`sw.${m.kind ?? "coordinator"}`)}
+              {m.group && ` · ${m.group}`}
+            </span>
+            {m.kind && m.writes.length > 0 && (
+              <span className="rounded-md bg-accent px-1.5 py-px font-mono text-2xs text-text-tertiary">
+                {m.writes.length} {m.writes.length === 1 ? "path" : "paths"}
+              </span>
+            )}
+            {extraChannels.length > 0 && (
+              <span className="rounded-md bg-accent px-1.5 py-px font-mono text-2xs text-text-tertiary">
+                {extraChannels.map((c) => `#${c}`).join(" ")}
+              </span>
+            )}
+          </span>
+
+          {!open &&
+            previewLine &&
+            (isWorking ? (
+              <span className="mt-0.5 block truncate text-xs" title={previewLine}>
+                <Shimmer as="span">{previewLine}</Shimmer>
+              </span>
+            ) : (
+              <span
+                title={previewLine}
+                className={cn(
+                  "mt-0.5 block truncate text-xs",
+                  isWarn ? "text-warn" : "text-muted-foreground",
+                )}
+              >
+                {previewLine}
+              </span>
+            ))}
         </span>
-        {editable ? (
-          <Picker
-            label={`${t("sw.model")} · ${m.name}`}
-            disabled={busy}
-            model={m.next_model ?? m.model}
-            onChange={(model) => void commit({ type: "model", name: m.name, model })}
-          />
-        ) : (
-          <span className="font-mono text-xs">{m.model}</span>
-        )}
-        {m.next_model && (
-          <p className="text-xs text-muted-foreground">
-            {m.model} → {t("sw.next")} {m.next_model}
-          </p>
-        )}
-      </div>
-      {m.proposed_model && (
-        <Alert variant="warning">
-          <AlertTitle>{t("sw.proposal")}</AlertTitle>
-          <AlertDescription>{m.proposed_model}</AlertDescription>
-          {editable && (
-            <div className="col-start-2 flex gap-1">
-              {([true, false] as const).map((accept) => (
-                <Button
-                  key={String(accept)}
-                  size="xs"
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => void commit({ type: "decide_model", name: m.name, accept })}
-                >
-                  {t(accept ? "sw.yes" : "sw.no")}
-                </Button>
-              ))}
+      </button>
+
+      {/* 渐进披露详情区：完整简报、路径胶囊、依赖与验收、换模与操作 */}
+      <FoldPanel open={open}>
+        <div className="flex flex-col gap-3 border-t border-border-subtle px-3.5 py-3 text-xs">
+          {m.brief && (
+            <p className="whitespace-pre-wrap text-ui leading-relaxed text-foreground">{m.brief}</p>
+          )}
+
+          {m.kind && (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-2xs font-medium text-text-tertiary">{t("sw.writes")}</span>
+                {m.writes.length > 0 ? (
+                  <div className="flex flex-wrap gap-1">
+                    {m.writes.map((path) => (
+                      <code
+                        key={path}
+                        className="rounded-md bg-code px-1.5 py-0.5 font-mono text-2xs text-foreground break-all"
+                      >
+                        {path}
+                      </code>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-muted-foreground">{t("sw.read_only_scope")}</span>
+                )}
+              </div>
+
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+                {(
+                  [
+                    ["sw.dependencies", m.dependencies],
+                    ["sw.acceptance", m.acceptance],
+                    ["sw.recruiter", m.recruiter && `@${m.recruiter}`],
+                    ["sw.channels", allChannels.map((c) => `#${c}`).join(" ")],
+                  ] as const
+                ).map(
+                  ([label, value]) =>
+                    value && (
+                      <div key={label} className="contents">
+                        <dt className="text-text-tertiary">{t(label)}</dt>
+                        <dd className="whitespace-pre-wrap text-foreground">{value}</dd>
+                      </div>
+                    ),
+                )}
+              </dl>
             </div>
           )}
-        </Alert>
-      )}
-      {m.session_id && (
-        <>
-          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
-            <span>
-              {m.steps} {t("sw.steps")}
+
+          {/* 模型配置 */}
+          <div className="flex flex-col gap-1.5">
+            <span className="text-2xs font-medium text-text-tertiary">
+              {t("sw.model_title")} · {source}
             </span>
-            <span>
-              {m.posts} {t("sw.posts")}
-            </span>
-            <span>
-              {t("sw.unread")} {m.unread}
-            </span>
-            <span>{m.tokens.toLocaleString()} tokens</span>
-            <span>
-              {t("sw.through")} #{m.processed}
-            </span>
-            <span>
-              {t("sw.wait_cursor")} #{m.waiting_since}
-            </span>
-            <span>{t(m.mentions_only ? "sw.mentions" : "sw.visible")}</span>
+            {editable ? (
+              <Picker
+                label={`${t("sw.model")} · ${m.name}`}
+                disabled={busy}
+                model={m.next_model ?? m.model}
+                onChange={(model) => void commit({ type: "model", name: m.name, model })}
+              />
+            ) : (
+              <span className="font-mono text-xs text-foreground">{m.model}</span>
+            )}
+            {m.next_model && (
+              <p className="text-xs text-muted-foreground">
+                {m.model} → {t("sw.next")} {m.next_model}
+              </p>
+            )}
           </div>
-          {m.activity && <div className="text-xs text-muted-foreground">{m.activity}</div>}
-          {m.reason && m.reason !== "waiting_for_user" && (
-            <p className="whitespace-pre-wrap text-xs text-destructive">{m.reason}</p>
+
+          {m.proposed_model && (
+            <Alert variant="warning">
+              <AlertTitle>{t("sw.proposal")}</AlertTitle>
+              <AlertDescription>{m.proposed_model}</AlertDescription>
+              {editable && (
+                <div className="col-start-2 flex gap-1.5 pt-1">
+                  {([true, false] as const).map((accept) => (
+                    <Button
+                      key={String(accept)}
+                      size="xs"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => void commit({ type: "decide_model", name: m.name, accept })}
+                    >
+                      {t(accept ? "sw.yes" : "sw.no")}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </Alert>
           )}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" size="xs" onClick={enter}>
-              <ArrowUpRightIcon data-icon="inline-start" />
-              {t(m.kind ? "sw.enter" : "sw.back")}
-            </Button>
-            {editable &&
-              !pending &&
-              (confirm ? (
-                <>
-                  <span className="text-xs text-warn">{t("sw.confirm_kill")}</span>
-                  <Button
-                    variant="destructive"
-                    size="xs"
-                    disabled={busy}
-                    onClick={() => void commit({ type: "kill", name: m.name })}
-                  >
-                    {t("sw.kill")}
+
+          {m.session_id && (
+            <>
+              {m.activity && (
+                <p className="text-xs leading-relaxed text-muted-foreground">{m.activity}</p>
+              )}
+              {m.reason && m.reason !== "waiting_for_user" && (
+                <p className="whitespace-pre-wrap rounded-lg bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
+                  {m.reason}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
+                <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-2xs tabular-nums text-text-tertiary">
+                  <span>
+                    {m.steps} {t("sw.steps")}
+                  </span>
+                  <span>
+                    {m.posts} {t("sw.posts")}
+                  </span>
+                  <span>
+                    {t("sw.unread")} {m.unread}
+                  </span>
+                  <span title={`${m.tokens.toLocaleString()} tokens`}>
+                    {compactTokens(m.tokens) || "0"} tokens
+                  </span>
+                  <span>
+                    {t("sw.through")} #{m.processed}
+                  </span>
+                  <span>
+                    {t("sw.wait_cursor")} #{m.waiting_since}
+                  </span>
+                  <span>{t(m.mentions_only ? "sw.mentions" : "sw.visible")}</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button variant="secondary" size="xs" onClick={enter}>
+                    <ArrowUpRightIcon data-icon="inline-start" />
+                    {t(m.kind ? "sw.enter" : "sw.back")}
                   </Button>
-                  <Button variant="ghost" size="xs" onClick={() => setConfirm(false)}>
-                    {t("sw.cancel")}
-                  </Button>
-                </>
-              ) : (
-                <Button variant="ghost" size="xs" onClick={() => setConfirm(true)}>
-                  {t("sw.kill")}
-                </Button>
-              ))}
-          </div>
-        </>
-      )}
+                  {editable &&
+                    !pending &&
+                    (confirm ? (
+                      <>
+                        <span className="text-xs text-warn">{t("sw.confirm_kill")}</span>
+                        <Button
+                          variant="destructive"
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => void commit({ type: "kill", name: m.name })}
+                        >
+                          {t("sw.kill")}
+                        </Button>
+                        <Button variant="ghost" size="xs" onClick={() => setConfirm(false)}>
+                          {t("sw.cancel")}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button variant="ghost" size="xs" onClick={() => setConfirm(true)}>
+                        {t("sw.kill")}
+                      </Button>
+                    ))}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </FoldPanel>
     </article>
   );
 }
@@ -216,118 +354,263 @@ function MemberRow({
 export function Roster(props: BoardProps) {
   const { board, busy, commit, readOnly } = props;
   const t = useT();
+  const pending = board.summary.phase === "pending";
+  const [query, setQuery] = useState("");
   const [showRemoved, setShowRemoved] = useState(false);
-  const revealId = useId();
   const [mode, setMode] = useState<"revise" | "cancel" | null>(null);
   const [feedback, setFeedback] = useState("");
-  const pending = board.summary.phase === "pending";
+  // 待审草案默认展开全部任务成员以便逐项核对简报与写入范围；运行态默认紧凑折叠。
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () => new Set(pending ? board.members.filter((m) => m.kind).map((m) => m.name) : []),
+  );
+
   const workers = board.members.filter(isWorker);
-  const kinds = new Set(workers.flatMap((m) => (m.kind ? [m.kind] : [])));
+  const kinds = useMemo(
+    () => Array.from(new Set(workers.flatMap((m) => (m.kind ? [m.kind] : [])))),
+    [workers],
+  );
+
+  const q = query.trim().toLowerCase();
+  const matches = (m: SwarmMember) =>
+    !q ||
+    `${m.name} ${m.kind ?? "coordinator"} ${m.group} ${m.model} ${m.brief} ${m.activity ?? ""} ${m.writes.join(" ")}`
+      .toLowerCase()
+      .includes(q);
+
+  const coordinator = board.members.find((m) => !m.kind);
+  const nonCoordinator = board.members.filter((m) => Boolean(m.kind));
+  const liveOthers = nonCoordinator.filter((m) => m.status !== "killed" && matches(m));
+  const retired = nonCoordinator.filter((m) => m.status === "killed" && matches(m));
+
+  const isActiveMember = (m: SwarmMember) => {
+    const st = memberState(m);
+    return st === "working" || st === "interrupted" || st === "user" || st === "queued";
+  };
+  const activeMembers = pending ? liveOthers : liveOthers.filter(isActiveMember);
+  const standbyMembers = pending ? [] : liveOthers.filter((m) => !isActiveMember(m));
+
+  const visibleIds = [
+    ...(coordinator && matches(coordinator) ? [coordinator.name] : []),
+    ...liveOthers.map((m) => m.name),
+    ...(showRemoved ? retired.map((m) => m.name) : []),
+  ];
+  const primaryIds = pending ? liveOthers.map((m) => m.name) : visibleIds;
+  const allExpanded = primaryIds.length > 0 && primaryIds.every((id) => expanded.has(id));
+
+  const toggleOne = (name: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
+  const toggleAll = () => {
+    setExpanded(allExpanded ? new Set() : new Set(visibleIds));
+  };
+
+  const renderSection = (label: string, list: SwarmMember[]) => {
+    if (!list.length) return null;
+    return (
+      <section className="flex flex-col gap-1.5">
+        <div className="flex items-center gap-1.5 px-1">
+          <h3 className="text-2xs font-semibold uppercase tracking-wide text-text-tertiary">
+            {label}
+          </h3>
+          <span className="font-mono text-2xs tabular-nums text-text-tertiary">{list.length}</span>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          {list.map((m) => (
+            <MemberRow
+              key={m.name}
+              {...props}
+              member={m}
+              open={expanded.has(m.name)}
+              onToggle={() => toggleOne(m.name)}
+            />
+          ))}
+        </div>
+      </section>
+    );
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pt-3">
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          {t(pending ? "sw.reviewing" : "sw.shared")}
-        </p>
-        {board.warnings.length > 0 && (
-          <Alert variant="warning">
-            <AlertTitle>{t("sw.overlap")}</AlertTitle>
-            <AlertDescription>{board.warnings.join(" · ")}</AlertDescription>
-          </Alert>
-        )}
-        {pending && !readOnly && (
-          <fieldset className="flex flex-col gap-1.5 rounded-xl bg-code p-2.5">
-            <legend className="sr-only">{t("sw.batch")}</legend>
-            <span className="text-xs font-medium">{t("sw.batch")}</span>
-            {Array.from(kinds, (kind) => (
-              <div
-                key={kind}
-                className="grid grid-cols-[minmax(4rem,auto)_minmax(0,1fr)] items-center gap-2 text-xs"
-              >
-                <span>{t(`sw.${kind}`)}</span>
-                <Picker
-                  label={`${t("sw.batch")} · ${t(`sw.${kind}`)}`}
-                  model={board.models[kind] ?? "inherit"}
-                  disabled={busy}
-                  onChange={(model) => void commit({ type: "kind_model", kind, model })}
-                />
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+          {/* 搜索与全局展开控制 */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex min-w-36 flex-1 items-center">
+              <SearchIcon className="pointer-events-none absolute left-2.5 size-3.5 text-text-tertiary" />
+              <Input
+                type="search"
+                className="h-8 w-full pl-8 text-xs"
+                aria-label={t("sw.search_members")}
+                placeholder={t("sw.search_members")}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <Button size="xs" variant="ghost" onClick={toggleAll}>
+              {t(allExpanded ? "sw.collapse_all" : "sw.expand_all")}
+            </Button>
+          </div>
+
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t(pending ? "sw.reviewing" : "sw.shared")}
+          </p>
+
+          {board.warnings.length > 0 && (
+            <Alert variant="warning">
+              <AlertTitle>{t("sw.overlap")}</AlertTitle>
+              <AlertDescription>{board.warnings.join(" · ")}</AlertDescription>
+            </Alert>
+          )}
+
+          {pending && !readOnly && kinds.length > 0 && (
+            <fieldset className="flex flex-col gap-2.5 rounded-xl bg-code p-3.5 ring-1 ring-inset ring-border-subtle">
+              <legend className="sr-only">{t("sw.batch")}</legend>
+              <span className="text-xs font-medium text-foreground">{t("sw.batch")}</span>
+              <div className="grid grid-cols-1 gap-2.5 @min-[34rem]/swarm:grid-cols-2">
+                {kinds.map((kind) => (
+                  <div key={kind} className="flex flex-col gap-1 text-xs">
+                    <span className="text-2xs text-muted-foreground">{t(`sw.${kind}`)}</span>
+                    <Picker
+                      label={`${t("sw.batch")} · ${t(`sw.${kind}`)}`}
+                      model={board.models[kind] ?? "inherit"}
+                      disabled={busy}
+                      className="bg-background/80 hover:bg-background"
+                      onChange={(model) => void commit({ type: "kind_model", kind, model })}
+                    />
+                  </div>
+                ))}
               </div>
-            ))}
-          </fieldset>
-        )}
-        {board.members.some((m) => m.status === "killed") && (
-          <label htmlFor={revealId} className="flex items-center gap-2 text-xs">
-            <Checkbox
-              id={revealId}
-              checked={showRemoved}
-              onCheckedChange={(v) => setShowRemoved(v === true)}
-            />
-            {t("sw.removed")}
-          </label>
-        )}
-        <div className="divide-y divide-border-subtle">
-          {board.members
-            .filter((m) => showRemoved || m.status !== "killed")
-            .map((m) => (
-              <MemberRow key={m.name} {...props} member={m} />
-            ))}
+            </fieldset>
+          )}
+
+          {/* 协调者置顶分隔 */}
+          {coordinator && matches(coordinator) && (
+            <div className="border-b border-border-subtle pb-3">
+              <MemberRow
+                {...props}
+                member={coordinator}
+                open={expanded.has(coordinator.name)}
+                onToggle={() => toggleOne(coordinator.name)}
+              />
+            </div>
+          )}
+
+          {pending ? (
+            renderSection(t("sw.members"), activeMembers)
+          ) : (
+            <>
+              {renderSection(t("sw.active"), activeMembers)}
+              {renderSection(t("sw.standby"), standbyMembers)}
+            </>
+          )}
+
+          {retired.length > 0 && (
+            <section className="border-t border-border-subtle pt-2.5">
+              <button
+                type="button"
+                aria-expanded={showRemoved}
+                onClick={() => setShowRemoved((v) => !v)}
+                className="flex h-7 w-full items-center gap-1.5 rounded-md px-1 text-2xs font-semibold uppercase tracking-wide text-text-tertiary transition-colors hover:text-foreground"
+              >
+                <span>{t("sw.removed")}</span>
+                <span className="font-mono font-normal tabular-nums">{retired.length}</span>
+                <ChevronRightIcon
+                  className={cn(
+                    "ml-auto size-3.5 transition-transform duration-150",
+                    showRemoved && "rotate-90",
+                  )}
+                />
+              </button>
+              <FoldPanel open={showRemoved}>
+                <div className="mt-1.5 flex flex-col gap-1.5">
+                  {retired.map((m) => (
+                    <MemberRow
+                      key={m.name}
+                      {...props}
+                      member={m}
+                      open={expanded.has(m.name)}
+                      onToggle={() => toggleOne(m.name)}
+                    />
+                  ))}
+                </div>
+              </FoldPanel>
+            </section>
+          )}
         </div>
       </div>
+
+      {/* 待审吸底审批栏：清晰顶部分隔线，与 PlanReviewFooter 风格一致 */}
       {pending && !readOnly && (
-        <div className="flex shrink-0 flex-col gap-2 bg-panel p-3">
-          {mode === "revise" && (
-            <Textarea
-              aria-label={t("sw.revise")}
-              placeholder={t("sw.review_reason")}
-              value={feedback}
-              onChange={(e) => setFeedback(e.target.value)}
-            />
-          )}
-          {mode === "cancel" && <span className="text-ui text-warn">{t("sw.confirm_cancel")}</span>}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {mode ? (
-              <>
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    void commit(
-                      mode === "cancel" ? { type: "cancel" } : { type: "revise", feedback },
-                    )
-                  }
-                >
-                  {t("sw.confirm")}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setMode(null)}>
-                  {t("common.back")}
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button
-                  size="sm"
-                  disabled={busy || !workers.length}
-                  onClick={() => void commit({ type: "approve" })}
-                >
-                  <CheckIcon data-icon="inline-start" />
-                  {t("sw.approve")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => setMode("revise")}
-                >
-                  <RotateCcwIcon data-icon="inline-start" />
-                  {t("sw.revise")}
-                </Button>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setMode("cancel")}>
-                  {t("sw.cancel")}
-                </Button>
-              </>
+        <footer className="shrink-0 border-t border-border-subtle bg-background px-4 py-3">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+            {mode === "revise" && (
+              <Textarea
+                aria-label={t("sw.revise")}
+                placeholder={t("sw.review_reason")}
+                value={feedback}
+                onChange={(e) => setFeedback(e.target.value)}
+              />
             )}
+            {mode === "cancel" && (
+              <span className="text-xs text-warn">{t("sw.confirm_cancel")}</span>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {mode ? (
+                <>
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() =>
+                      void commit(
+                        mode === "cancel" ? { type: "cancel" } : { type: "revise", feedback },
+                      )
+                    }
+                  >
+                    {t("sw.confirm")}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setMode(null)}>
+                    {t("common.back")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    disabled={busy || !workers.length}
+                    onClick={() => void commit({ type: "approve" })}
+                  >
+                    <CheckIcon data-icon="inline-start" />
+                    {t("sw.approve")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => setMode("revise")}
+                  >
+                    <RotateCcwIcon data-icon="inline-start" />
+                    {t("sw.revise")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="ml-auto"
+                    disabled={busy}
+                    onClick={() => setMode("cancel")}
+                  >
+                    {t("sw.cancel")}
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
-        </div>
+        </footer>
       )}
     </div>
   );

@@ -976,3 +976,58 @@
     -webkit-text-fill-color: currentColor;
   }
 }
+
+/* Swarm 像素蜜蜂振翅、轻浮与蜂巢等待虚线动效（严格响应 reduced-motion）。 */
+@keyframes moc-bee-flap {
+  0% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes moc-bee-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes moc-hive-march {
+  to {
+    stroke-dashoffset: -8;
+  }
+}
+
+.moc-bee-wing-alt {
+  opacity: 0;
+}
+.moc-bee-sprite[data-pose="working"] .moc-bee-wing-alt {
+  animation: moc-bee-flap 0.2s steps(1, end) infinite;
+}
+.moc-bee-sprite[data-pose="wait"] .moc-bee-wing-alt {
+  animation: moc-bee-flap 0.9s steps(1, end) infinite;
+}
+.moc-bee-bob {
+  animation: moc-bee-bob 1.2s ease-in-out infinite;
+}
+.moc-hive-wait-line {
+  stroke-dasharray: 4 4;
+  animation: moc-hive-march 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moc-bee-sprite[data-pose="working"] .moc-bee-wing-alt,
+  .moc-bee-sprite[data-pose="wait"] .moc-bee-wing-alt,
+  .moc-bee-bob,
+  .moc-hive-wait-line {
+    animation: none;
+  }
+}

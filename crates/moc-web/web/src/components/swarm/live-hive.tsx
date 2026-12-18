@@ -1,29 +1,22 @@
-// 蜂房固定按名册排列，不随状态重新排序；只有真实在途的成员显示动效。
+// 实时成员状态栏：像素蜜蜂团队筛选条 + 选中成员详情卡 + 最近帖子快捷跳转。
+// 按名册稳定排列，不随状态重排；仅真实在途或等待中断的成员显示振翅与状态点。
+
+import { ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
+import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
+import { compactTokens, modelName } from "@/lib/models";
 import { cn } from "@/lib/utils";
 import type { SwarmMember } from "@/protocol/types";
 import { navigateToSubagent } from "@/store/panel-actions";
+import { clearSubagentFocus } from "@/store/ui";
+import { BeeSprite, BeeTile, memberBeePose } from "./bees";
 import type { BoardProps } from "./data";
+import { CitedText } from "./post-body";
 import { MemberStatus, memberState } from "./roster";
 
-/** 相邻两排错开半格；末排居中，房间窄时随容器缩放。 */
-function cell(index: number, count: number, columns: number) {
-  const pair = 2 * columns - 1;
-  const offset = index % pair;
-  const second = offset >= columns;
-  const i = second ? offset - columns : offset;
-  const width = Math.min(columns - Number(second), count - index + i);
-  return {
-    gridRow: Math.floor(index / pair) * 2 + Number(second) + 1,
-    gridColumn: `${columns - width + i * 2 + 1} / span 2`,
-    marginBottom: index - i + width < count ? "-20%" : 0,
-    clipPath: "polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%)",
-  };
-}
-
-function activity(member: SwarmMember) {
+function activityOf(member: SwarmMember): string {
   return member.reason && member.reason !== "waiting_for_user"
     ? member.reason
     : member.activity || member.brief;
@@ -43,17 +36,35 @@ export function LiveHive({
     members.find((m) => m.suspended || m.reason === "waiting_for_user") ??
     members.find((m) => m.status === "working") ??
     members[0];
+
   if (!selected || phase === "off" || phase === "pending") return null;
-  const detail = activity(selected);
-  const count = members.length;
-  const columns = Math.min(5, Math.ceil(Math.sqrt(count * 1.5)));
-  const tokens = board.members.reduce((sum, m) => sum + m.tokens, 0);
+
+  const detail = activityOf(selected);
+  const totalTokens = board.members.reduce((sum, m) => sum + m.tokens, 0);
+  const selectedWorking = selected.status === "working" && !selected.suspended;
+
+  const openSelected = () => {
+    if (!selected.session_id) return;
+    if (selected.kind) navigateToSubagent(root_id, selected.session_id);
+    else clearSubagentFocus(root_id);
+  };
+
   return (
-    <section aria-label={t("sw.live")} className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-muted-foreground">
-        <h3 className="text-ui font-medium text-foreground">{t("sw.live")}</h3>
+    <section aria-label={t("sw.live")} className="flex min-w-0 flex-col gap-3">
+      {/* 顶部实时汇总行 */}
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs tabular-nums text-muted-foreground">
+        <h3 className="text-xs font-medium text-muted-foreground">{t("sw.team")}</h3>
         {pulse && (
-          <span>{t("sw.working_count", { working: pulse.working, members: pulse.members })}</span>
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-1.5 rounded-full",
+                pulse.working > 0 ? "bg-brand motion-safe:animate-pulse" : "bg-foreground/25",
+              )}
+            />
+            {t("sw.working_count", { working: pulse.working, members: pulse.members })}
+          </span>
         )}
         {!!pulse?.queued && (
           <span>
@@ -61,108 +72,136 @@ export function LiveHive({
           </span>
         )}
         {!!pulse?.interrupted && (
-          <span className="text-warn">{t("sw.interruptions", { n: pulse.interrupted })}</span>
+          <span className="font-medium text-warn">
+            {t("sw.interruptions", { n: pulse.interrupted })}
+          </span>
         )}
-        <Button size="xs" variant="ghost" className="ml-auto" onClick={usage}>
-          {tokens.toLocaleString()} tokens ›
+        <Button
+          size="xs"
+          variant="ghost"
+          className="ml-auto gap-0.5 font-mono text-xs tabular-nums text-muted-foreground hover:text-foreground"
+          title={`${totalTokens.toLocaleString()} tokens`}
+          onClick={usage}
+        >
+          <span>{compactTokens(totalTokens) || "0"} tokens</span>
+          <ChevronRightIcon className="size-3.5" />
         </Button>
       </div>
-      {count > 1 && (
-        <div
-          className="grid justify-center gap-1 py-1"
-          style={{ gridTemplateColumns: `repeat(${columns * 2},minmax(0,2.8rem))` }}
-        >
-          {members.map((m, index) => {
-            const state = memberState(m);
-            const alert = state === "interrupted" || state === "user";
-            const active = state === "working";
-            const label = t(`sw.${state}`);
-            return (
-              <button
-                key={m.name}
-                type="button"
-                aria-label={`@${m.name} · ${label}`}
-                aria-pressed={selected === m}
-                title={`@${m.name} · ${label} · ${m.model}`}
-                onClick={() => setFocus(m.name)}
-                className={cn(
-                  "relative flex aspect-[0.9] min-w-0 flex-col items-center justify-center gap-0.5 bg-code px-1 text-muted-foreground outline-none motion-safe:transition-colors hover:bg-accent focus-visible:underline",
-                  active && "bg-brand/10 text-brand",
-                  alert && "bg-warn/10 text-warn",
-                  selected === m && "bg-accent text-foreground",
-                  selected === m && active && "bg-brand/15 text-brand",
-                  selected === m && alert && "bg-warn/15 text-warn",
-                )}
-                style={cell(index, count, columns)}
-              >
-                <span className="w-full truncate text-xs font-medium">
-                  {m.kind ? m.name : t("sw.coordinator")}
-                </span>
-                <span className="w-full truncate text-2xs">{label}</span>
-                {active && (
-                  <span
-                    aria-hidden
-                    className="absolute top-[17%] h-0.5 w-1/4 rounded-full bg-current motion-safe:animate-pulse"
-                  />
-                )}
-                {selected === m && (
-                  <span
-                    aria-hidden
-                    className="absolute bottom-[17%] size-1 rounded-full bg-current"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-      <div className="flex flex-col gap-1.5 rounded-xl bg-code p-3 text-xs text-muted-foreground">
-        <div className="flex flex-wrap items-center gap-2">
-          <strong className="font-medium text-foreground">@{selected.name}</strong>
-          <MemberStatus member={selected} />
-          <span className="min-w-0 truncate" title={selected.model}>
-            {selected.model}
-          </span>
-          {selected.kind && selected.session_id && (
-            <Button
-              size="xs"
-              variant="secondary"
-              className="ml-auto"
-              onClick={() =>
-                selected.session_id && navigateToSubagent(root_id, selected.session_id)
-              }
+
+      {/* 成员像素蜂网格：2 人整洁左排，16 人自动折行，绝不裁字 */}
+      <fieldset className="m-0 flex flex-wrap gap-2 border-0 p-0" aria-label={t("sw.team")}>
+        {members.map((m) => {
+          const state = memberState(m);
+          const alert = state === "interrupted" || state === "user";
+          const active = state === "working";
+          const label = t(`sw.${state}`);
+          const isSelected = selected === m;
+          return (
+            <button
+              key={m.name}
+              type="button"
+              aria-label={`@${m.name} · ${label}`}
+              aria-pressed={isSelected}
+              title={`@${m.name} · ${label} · ${m.model}`}
+              onClick={() => setFocus(m.name)}
+              className="group/bee flex w-[72px] flex-col items-center gap-1 rounded-lg py-0.5 text-center transition-opacity"
             >
-              {t("sw.enter")} ↗
+              <BeeTile
+                name={m.name}
+                pose={memberBeePose(m)}
+                size="sm"
+                selected={isSelected}
+                statusDot={alert ? "warn" : active ? "working" : null}
+              />
+              <span
+                className={cn(
+                  "w-full truncate text-2xs transition-colors",
+                  isSelected
+                    ? "font-medium text-foreground"
+                    : "text-muted-foreground group-hover/bee:text-foreground",
+                )}
+              >
+                {m.kind ? m.name : t("sw.coordinator")}
+              </span>
+            </button>
+          );
+        })}
+      </fieldset>
+
+      {/* 选中成员详情卡 */}
+      <div className="flex min-w-0 flex-col gap-2 rounded-xl bg-code p-3.5 ring-1 ring-inset ring-border-subtle">
+        <div className="flex flex-wrap items-center gap-2">
+          <BeeSprite name={selected.name} pose={memberBeePose(selected)} size="xs" />
+          <strong className="text-ui font-semibold text-foreground">@{selected.name}</strong>
+          <MemberStatus member={selected} />
+          <span
+            className="min-w-0 truncate font-mono text-2xs text-text-tertiary"
+            title={selected.model}
+          >
+            {modelName(selected.model)}
+          </span>
+          {selected.session_id && (
+            <Button size="xs" variant="secondary" className="ml-auto" onClick={openSelected}>
+              <span>{t(selected.kind ? "sw.enter" : "sw.back")}</span>
+              <ArrowUpRightIcon data-icon="inline-end" />
             </Button>
           )}
         </div>
-        {detail && (
-          <p
-            title={detail}
-            className={cn(
-              "line-clamp-2 [overflow-wrap:anywhere]",
-              selected.suspended && "text-warn",
-            )}
-          >
-            {detail}
-          </p>
-        )}
-        <p className="tabular-nums text-text-tertiary">
-          {t("sw.calls", { n: selected.steps })} · {selected.tokens.toLocaleString()} tokens ·{" "}
-          {selected.posts} {t("sw.posts")} · {t("sw.unread")} {selected.unread}
-        </p>
+
+        {detail &&
+          (selectedWorking ? (
+            <div title={detail} className="truncate text-xs">
+              <Shimmer as="span">{detail}</Shimmer>
+            </div>
+          ) : (
+            <p
+              title={detail}
+              className={cn(
+                "line-clamp-2 text-xs leading-relaxed [overflow-wrap:anywhere]",
+                selected.suspended ? "text-warn" : "text-muted-foreground",
+              )}
+            >
+              {detail}
+            </p>
+          ))}
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs tabular-nums text-text-tertiary">
+          <span>{t("sw.calls", { n: selected.steps })}</span>
+          <span title={`${selected.tokens.toLocaleString()} tokens`}>
+            {compactTokens(selected.tokens) || "0"} tokens
+          </span>
+          <span>
+            {selected.posts} {t("sw.posts")}
+          </span>
+          <span className={cn(selected.unread > 0 && "font-medium text-brand")}>
+            {t("sw.unread")} {selected.unread}
+          </span>
+        </div>
       </div>
-      {board.recent?.map((item) => (
-        <button
-          key={item.seq}
-          type="button"
-          onClick={() => jump(item.seq)}
-          className="flex gap-2 text-left text-xs text-muted-foreground hover:text-foreground"
-        >
-          <span className="font-mono text-brand">#{item.seq}</span>
-          <span className="min-w-0 truncate">{item.text}</span>
-        </button>
-      ))}
+
+      {/* 最近消息快捷跳转：固定 #seq 宽度不折行 */}
+      {board.recent && board.recent.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-muted-foreground">{t("sw.recent")}</span>
+          <div className="divide-y divide-border-subtle rounded-xl bg-card ring-1 ring-inset ring-border-subtle">
+            {board.recent.map((item) => (
+              <button
+                key={item.seq}
+                type="button"
+                onClick={() => jump(item.seq)}
+                className="flex w-full min-w-0 items-baseline gap-2.5 px-3 py-2 text-left text-xs transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-surface-hover"
+              >
+                <span className="shrink-0 whitespace-nowrap font-mono font-medium text-brand">
+                  #{item.seq}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                  <CitedText text={item.text} />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </section>
   );
 }
