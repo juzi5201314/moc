@@ -1766,23 +1766,47 @@ async fn launch_or_attach(
     if cfg.headless {
         args.push("--headless=new".into());
     }
+    // Linux 无桌面环境（SSH / 容器 / 纯终端）显式禁用系统钥匙串，避免 org.freedesktop.secrets 25s 卡顿。
+    #[cfg(target_os = "linux")]
+    if !is_windows_host
+        && std::env::var_os("XDG_CURRENT_DESKTOP")
+            .map(|v| v.is_empty())
+            .unwrap_or(true)
+    {
+        args.push("--password-store=basic".into());
+    }
 
     // 4. Unix 本机优先使用 `--remote-debugging-pipe`（零 TCP 端口），Windows/WSL2→Windows 走 WS
     #[cfg(unix)]
     if !is_windows_host {
         args.push("--remote-debugging-pipe".into());
         args.push("about:blank".into());
-        let (child, transport) =
+        let (mut child, transport) =
             crate::transport::spawn_chromium_pipe(Path::new(&candidate.path), &args)?;
         let cdp = CdpClient::new(transport);
-        // 握手验证浏览器已就绪
-        cdp.call("Browser.getVersion", json!({}))
-            .await
-            .map_err(|err| {
-                BrowserError::Launch(format!(
+        // 握手验证浏览器已就绪，显式 30s 超时防止异常挂死
+        match tokio::time::timeout(
+            Duration::from_secs(30),
+            cdp.call("Browser.getVersion", json!({})),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(BrowserError::Launch(format!(
                     "browser started but CDP pipe handshake failed: {err}"
-                ))
-            })?;
+                )));
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(BrowserError::Launch(
+                    "browser started but CDP pipe handshake timed out after 30s".into(),
+                ));
+            }
+        }
         let router = setup_cdp_router(&cdp, false).await;
         return Ok(ManagedBrowser {
             cdp,
@@ -1822,7 +1846,7 @@ async fn launch_or_attach(
     let (ws_url, stderr_drain) = match startup::wait_for_port(
         &active_port_file,
         &mut child,
-        Duration::from_secs(15),
+        Duration::from_secs(30),
     )
     .await
     {

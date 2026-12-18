@@ -1,6 +1,7 @@
 import { Loader2Icon } from "lucide-react";
 import { domAnimation, LazyMotion, MotionConfig } from "motion/react";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { BrowserWaitingBar } from "@/components/chat/browser-waiting-bar";
 import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
@@ -256,6 +257,7 @@ export function App() {
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
                       <SessionHeader sessionId={sessionId} />
                       <ChatThread sessionId={sessionId} />
+                      <BrowserWaitingBar sessionId={sessionId} />
                       <ComposerBar sessionId={sessionId} />
                     </div>
                   )

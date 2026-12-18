@@ -133,10 +133,15 @@ impl BrowserSession {
                 | "resolveTarget"
                 | "resolveActionable"
                 | "readText"
+                | "readAllText"
                 | "readAttr"
                 | "readValue"
                 | "setValueFallback"
                 | "selectOption"
+                | "focusElement"
+                | "blurElement"
+                | "selectElementText"
+                | "dispatchDomEvent"
                 | "waitForSelector"
         ) {
             return Ok(frame);

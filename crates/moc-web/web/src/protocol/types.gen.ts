@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 58b176e3cffac313
+// schema sha256: 50bac8855b9e1d6c
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -280,6 +280,13 @@ export type BrowserCursorState =
   | "thinking"
   | "done";
 /**
+ * AI 滚动方向提示。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserScrollDirection".
+ */
+export type BrowserScrollDirection = "up" | "down" | "left" | "right";
+/**
  * 浏览器候选来源。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -297,6 +304,7 @@ export type BrowserControlAction =
   | "takeover"
   | "release"
   | "resume_user_pause"
+  | "stop_agent"
   | "close"
   | "get_state";
 /**
@@ -307,12 +315,33 @@ export type BrowserControlAction =
  */
 export type BrowserControlMode = "agent" | "human" | "waiting_for_user";
 /**
+ * 当前页面视觉明暗主题（用于自适应 AI 光标外圈与高对比描边）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserPageTheme".
+ */
+export type BrowserPageTheme = "light" | "dark";
+/**
  * WSL 环境网络模式（非 WSL 平台固定为 `not_wsl`）。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "BrowserWslMode".
  */
 export type BrowserWslMode = "not_wsl" | "mirrored" | "nat";
+/**
+ * 页面连接安全等级（地址栏锁/告警图标依据）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserSecurityLevel".
+ */
+export type BrowserSecurityLevel = "secure" | "local" | "insecure" | "error";
+/**
+ * 浏览器页签归属方。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserTabOwner".
+ */
+export type BrowserTabOwner = "agent" | "human";
 /**
  * 旁路问答单轮状态。
  *
@@ -2408,9 +2437,15 @@ export interface BashResult {
  */
 export interface BrowserActionHint {
   action: string;
+  click_seq?: number;
   cursor_state: BrowserCursorState;
   height?: number | null;
   label: string;
+  /**
+   * 当前页面视觉明暗主题（用于自适应 AI 光标外圈与高对比描边）。
+   */
+  page_theme?: "light" | "dark";
+  scroll_direction?: BrowserScrollDirection | null;
   session_id: string;
   timestamp_ms: number;
   width?: number | null;
@@ -2464,20 +2499,47 @@ export interface BrowserStateSnapshot {
   active: boolean;
   agent_busy?: boolean;
   agent_waiting_control?: boolean;
+  can_go_back?: boolean;
+  can_go_forward?: boolean;
+  click_seq?: number;
   console_error_count?: number;
   control_mode: BrowserControlMode;
   cursor_state: BrowserCursorState;
+  favicon?: string | null;
   headless: boolean;
+  is_loading?: boolean;
   last_action_label?: string | null;
+  load_error?: BrowserLoadError | null;
   network_error_count?: number;
+  /**
+   * 当前页面视觉明暗主题（用于自适应 AI 光标外圈与高对比描边）。
+   */
+  page_theme?: "light" | "dark";
   pause_reason?: string | null;
+  scroll_direction?: BrowserScrollDirection | null;
+  /**
+   * 页面连接安全等级（地址栏锁/告警图标依据）。
+   */
+  security?: "secure" | "local" | "insecure" | "error";
   session_id: string;
+  step_started_at_ms?: number | null;
   tab_count: number;
   tabs?: BrowserTabInfo[];
   title: string;
   url: string;
   viewport_height: number;
   viewport_width: number;
+}
+/**
+ * 主文档导航失败摘要（用于画布错误遮罩层）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BrowserLoadError".
+ */
+export interface BrowserLoadError {
+  code: string;
+  message: string;
+  url: string;
 }
 /**
  * 单个浏览器页签摘要（用于 WebUI 多标签条展示与切换）。
@@ -2487,7 +2549,20 @@ export interface BrowserStateSnapshot {
  */
 export interface BrowserTabInfo {
   active: boolean;
+  can_go_back?: boolean;
+  can_go_forward?: boolean;
+  favicon?: string | null;
   id: string;
+  is_loading?: boolean;
+  load_error?: BrowserLoadError | null;
+  /**
+   * 浏览器页签归属方。
+   */
+  owner?: "agent" | "human";
+  /**
+   * 页面连接安全等级（地址栏锁/告警图标依据）。
+   */
+  security?: "secure" | "local" | "insecure" | "error";
   title: string;
   url: string;
 }

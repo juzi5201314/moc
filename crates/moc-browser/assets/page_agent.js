@@ -1,7 +1,70 @@
 // Isolated World 感知与定位代理：注入目标页独立 V8 World，零污染页面全局对象。
 (() => {
-  if (globalThis.__mocPageAgent && globalThis.__mocPageAgent.__version === 2) {
+  if (globalThis.__mocPageAgent && globalThis.__mocPageAgent.__version === 3) {
     return;
+  }
+
+  // —— 事务级 DOM 缓存：避免 snapshot / evalChain 期间重复触发 getComputedStyle / getBoundingClientRect 回流 ——
+  let activeDomCache = null;
+
+  function withDomCache(fn) {
+    if (activeDomCache) return fn();
+    activeDomCache = {
+      styles: new WeakMap(),
+      rects: new WeakMap(),
+      inert: new WeakMap(),
+    };
+    try {
+      return fn();
+    } finally {
+      activeDomCache = null;
+    }
+  }
+
+  function cachedStyle(el) {
+    if (activeDomCache && activeDomCache.styles.has(el)) {
+      return activeDomCache.styles.get(el);
+    }
+    let st = null;
+    try {
+      st = getComputedStyle(el);
+    } catch {
+      st = null;
+    }
+    if (activeDomCache) activeDomCache.styles.set(el, st);
+    return st;
+  }
+
+  function cachedRect(el) {
+    if (activeDomCache && activeDomCache.rects.has(el)) {
+      return activeDomCache.rects.get(el);
+    }
+    const r = el.getBoundingClientRect();
+    if (activeDomCache) activeDomCache.rects.set(el, r);
+    return r;
+  }
+
+  function isInert(el) {
+    if (!el || !(el instanceof Element)) return false;
+    if (activeDomCache && activeDomCache.inert.has(el)) {
+      return activeDomCache.inert.get(el);
+    }
+    let inert = false;
+    try {
+      inert = Boolean(el.inert || (typeof el.closest === "function" && el.closest("[inert]")));
+    } catch {
+      inert = false;
+    }
+    if (activeDomCache) activeDomCache.inert.set(el, inert);
+    return inert;
+  }
+
+  function normalizedUrlKey() {
+    try {
+      return `${location.origin}${location.pathname}`;
+    } catch {
+      return "";
+    }
   }
 
   // —— 工具函数：哈希、文本净化与正则反序列化 ——
@@ -57,7 +120,16 @@
 
   let nextRefNum = 1;
   const elToRef = new WeakMap();
-  const refTable = new Map(); // ref -> { weak: WeakRef<Element>, sig, role, name }
+  const refTable = new Map(); // ref -> { weak: WeakRef<Element>, sig, role, name, urlKey }
+  let refBoundUrlKey = normalizedUrlKey();
+
+  function syncRefUrlBinding() {
+    const cur = normalizedUrlKey();
+    if (cur && refBoundUrlKey && cur !== refBoundUrlKey) {
+      refTable.clear();
+    }
+    if (cur) refBoundUrlKey = cur;
+  }
 
   let nextFrameNum = 1;
   const iframeToId = new WeakMap();
@@ -83,9 +155,16 @@
   }
 
   function assignRef(el, role, name) {
+    syncRefUrlBinding();
     const ref = elToRef.get(el) || `e${nextRefNum++}`;
     elToRef.set(el, ref);
-    refTable.set(ref, { weak: new WeakRef(el), sig: fnv1a(`${role}\0${name}`), role, name });
+    refTable.set(ref, {
+      weak: new WeakRef(el),
+      sig: fnv1a(`${role}\0${name}`),
+      role,
+      name,
+      urlKey: refBoundUrlKey,
+    });
     return ref;
   }
 
@@ -264,9 +343,9 @@
       }
       try {
         // cursor: pointer 会向子孙继承；若父元素同样为 pointer 且尺寸合理，不再给子元素重复标 button
-        const pStyle = getComputedStyle(cur);
+        const pStyle = cachedStyle(cur);
         if (pStyle && pStyle.cursor === "pointer") {
-          const pRect = cur.getBoundingClientRect();
+          const pRect = cachedRect(cur);
           if (pRect.width > 0 && pRect.height > 0 && pRect.width <= 640 && pRect.height <= 180) {
             return true;
           }
@@ -289,13 +368,13 @@
       return true;
     }
     try {
-      const style = getComputedStyle(el);
-      if (style.cursor === "pointer") {
+      const style = cachedStyle(el);
+      if (style && style.cursor === "pointer") {
         // 避免把大容器 div 或可点击容器内部继承了 pointer 的 span/svg 误标为重复按钮
         if (hasInteractiveAncestor(el)) {
           return false;
         }
-        const rect = el.getBoundingClientRect();
+        const rect = cachedRect(el);
         if (rect.width > 0 && rect.height > 0 && rect.width <= 640 && rect.height <= 180) {
           return true;
         }
@@ -394,17 +473,13 @@
     if (!el || !el.isConnected) return false;
     if (el.hasAttribute("hidden")) return false;
     if (el.getAttribute("aria-hidden") === "true") return false;
-    let style;
-    try {
-      style = getComputedStyle(el);
-    } catch {
-      return false;
-    }
+    if (isInert(el)) return false;
+    const style = cachedStyle(el);
     if (!style || style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
       return false;
     }
     if (parseFloat(style.opacity) === 0) return false;
-    const rect = el.getBoundingClientRect();
+    const rect = cachedRect(el);
     if (rect.width <= 0 && rect.height <= 0) return false;
     return true;
   }
@@ -431,7 +506,7 @@
   }
 
   function elementGeom(el) {
-    const rawRect = el.getBoundingClientRect();
+    const rawRect = cachedRect(el);
     const off = frameChainOffset(el);
     const rect = {
       left: rawRect.left + off.x,
@@ -530,6 +605,11 @@
   // —— 紧凑 ARIA YAML 快照 ——
 
   function snapshot(opts = {}) {
+    return withDomCache(() => snapshotInner(opts));
+  }
+
+  function snapshotInner(opts = {}) {
+    syncRefUrlBinding();
     // 稳定引用只保留当前仍挂载的节点，避免长会话积累已离开页面的弱引用条目。
     for (const [ref, entry] of refTable) if (!entry.weak.deref()?.isConnected) refTable.delete(ref);
     for (const [ref, entry] of iframeTable) if (!entry.deref()?.isConnected) iframeTable.delete(ref);
@@ -780,8 +860,14 @@
   // —— Ref 解析与软恢复 ——
 
   function resolveRef(ref) {
+    syncRefUrlBinding();
     const entry = refTable.get(ref);
     if (!entry) return null;
+    const curUrl = normalizedUrlKey();
+    if (entry.urlKey && curUrl && entry.urlKey !== curUrl) {
+      refTable.delete(ref);
+      return null;
+    }
     const direct = entry.weak.deref();
     if (direct && direct.isConnected) return direct;
     // DOM 重渲染后尝试按 (role, name) 唯一软恢复
@@ -973,14 +1059,30 @@
       case "filter": {
         const hasText = makeMatcher(step.hasText, false);
         const hasNotText = makeMatcher(step.hasNotText, false);
+        const hasChain = Array.isArray(step.has) ? step.has : null;
+        const hasNotChain = Array.isArray(step.hasNot) ? step.hasNot : null;
         for (const el of roots) {
           if (!(el instanceof Element)) continue;
           if (typeof step.visible === "boolean" && isElementVisible(el) !== step.visible) continue;
           const txt = sanitizeText(el.innerText || el.textContent || "", 1000);
           if (hasText && !hasText(txt)) continue;
           if (hasNotText && hasNotText(txt)) continue;
+          if (hasChain && evalChainFrom([el], hasChain).length === 0) continue;
+          if (hasNotChain && evalChainFrom([el], hasNotChain).length > 0) continue;
           add(el);
         }
+        break;
+      }
+      case "and": {
+        const otherEls = new Set(evalChain(step.chain || []));
+        for (const el of roots) {
+          if (otherEls.has(el)) add(el);
+        }
+        break;
+      }
+      case "or": {
+        for (const el of evalChainFrom(roots, step.left || [])) add(el);
+        for (const el of evalChainFrom(roots, step.right || [])) add(el);
         break;
       }
       case "nth": {
@@ -1016,8 +1118,8 @@
     return matched;
   }
 
-  function evalChain(chain) {
-    let current = [document.documentElement || document];
+  function evalChainFrom(initialRoots, chain) {
+    let current = initialRoots;
     for (const step of chain || []) {
       current = queryBase(step, current);
       if (current.length === 0) break;
@@ -1025,16 +1127,23 @@
     return current;
   }
 
+  function evalChain(chain) {
+    return withDomCache(() => evalChainFrom([document.documentElement || document], chain));
+  }
+
   function queryLocator(chain) {
-    const els = evalChain(chain);
-    return {
-      count: els.length,
-      matches: els.slice(0, 20).map(describeElement),
-    };
+    return withDomCache(() => {
+      const els = evalChain(chain);
+      return {
+        count: els.length,
+        matches: els.slice(0, 20).map(describeElement),
+      };
+    });
   }
 
   function isElementDisabled(el) {
     if (!el) return true;
+    if (isInert(el)) return true;
     if (el.disabled || el.getAttribute("aria-disabled") === "true") return true;
     if (typeof el.closest === "function") {
       const fieldset = el.closest("fieldset:disabled");
@@ -1308,10 +1417,305 @@
         ? isSensitiveInput(el)
           ? "[REDACTED]"
           : String(el.value ?? "")
-        : kind === "innerText"
-          ? String(el.innerText ?? "")
-          : String(el.textContent ?? "");
+        : kind === "innerHTML"
+          ? String(el.innerHTML ?? "")
+          : kind === "innerText"
+            ? String(el.innerText ?? "")
+            : String(el.textContent ?? "");
     return { ok: true, value };
+  }
+
+  function readAllText(chain, kind) {
+    const els = evalChain(chain);
+    const values = els.map((el) =>
+      kind === "innerText" ? String(el.innerText ?? "") : String(el.textContent ?? ""),
+    );
+    return { ok: true, values };
+  }
+
+  function focusElement(chain) {
+    const r = resolveTarget(chain, { scroll: true, checkVisible: false, checkEnabled: false, checkHitTarget: false });
+    if (!r.ok) return r;
+    const el = resolveRef(r.target.ref);
+    if (!el) return { ok: false, code: "E_NOT_FOUND", message: "Element detached" };
+    if (typeof el.focus === "function") el.focus();
+    return { ok: true };
+  }
+
+  function blurElement(chain) {
+    const r = resolveTarget(chain, { scroll: false, checkVisible: false, checkEnabled: false, checkHitTarget: false });
+    if (!r.ok) return r;
+    const el = resolveRef(r.target.ref);
+    if (!el) return { ok: false, code: "E_NOT_FOUND", message: "Element detached" };
+    if (typeof el.blur === "function") el.blur();
+    return { ok: true };
+  }
+
+  function selectElementText(chain) {
+    const r = resolveTarget(chain, { scroll: true, checkVisible: true, checkEnabled: false, checkHitTarget: false });
+    if (!r.ok) return r;
+    const el = resolveRef(r.target.ref);
+    if (!el) return { ok: false, code: "E_NOT_FOUND", message: "Element detached" };
+    if (typeof el.select === "function") {
+      el.focus();
+      el.select();
+    } else {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    }
+    return { ok: true };
+  }
+
+  function dispatchDomEvent(chain, type, eventInit = {}) {
+    const r = resolveTarget(chain, { scroll: false, checkVisible: false, checkEnabled: false, checkHitTarget: false });
+    if (!r.ok) return r;
+    const el = resolveRef(r.target.ref);
+    if (!el) return { ok: false, code: "E_NOT_FOUND", message: "Element detached" };
+    const init = Object.assign({ bubbles: true, cancelable: true }, eventInit || {});
+    const evt = new CustomEvent(String(type), init);
+    el.dispatchEvent(evt);
+    return { ok: true };
+  }
+
+  // —— WebUI 右键命中、元素拾取（Inspect）与无闪烁页内查找 ——
+
+  function deepElementFromPoint(x, y) {
+    let root = document;
+    let hit = null;
+    for (let depth = 0; depth < 12; depth++) {
+      if (!root || typeof root.elementFromPoint !== "function") break;
+      const next = root.elementFromPoint(x, y);
+      if (!next || next === hit) break;
+      hit = next;
+      if (hit.shadowRoot && hit.shadowRoot !== root) {
+        root = hit.shadowRoot;
+        continue;
+      }
+      break;
+    }
+    return hit;
+  }
+
+  function suggestLocator(el) {
+    const testId = el.getAttribute("data-testid") || el.getAttribute("data-test-id");
+    if (testId) return `page.getByTestId(${JSON.stringify(testId)})`;
+    const role = implicitRole(el);
+    const name = accessibleName(el);
+    if (role && name) {
+      return `page.getByRole(${JSON.stringify(role)}, { name: ${JSON.stringify(name)} })`;
+    }
+    if (el.id && /^[A-Za-z_][\w-]*$/.test(el.id)) {
+      return `page.locator(${JSON.stringify("#" + el.id)})`;
+    }
+    if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+      const ph = el.getAttribute("placeholder");
+      if (ph) return `page.getByPlaceholder(${JSON.stringify(ph)})`;
+    }
+    const text = sanitizeText(el.innerText || el.textContent || "", 80);
+    if (text && text.length <= 48 && el.children.length === 0) {
+      return `page.getByText(${JSON.stringify(text)})`;
+    }
+    // 构造简短 CSS 路径回退
+    const parts = [];
+    let cur = el;
+    for (let i = 0; i < 4 && cur && cur instanceof Element && cur !== document.body; i++) {
+      let seg = cur.tagName.toLowerCase();
+      if (cur.id) {
+        seg = `#${CSS.escape(cur.id)}`;
+        parts.unshift(seg);
+        break;
+      }
+      const cls =
+        typeof cur.className === "string"
+          ? cur.className
+              .trim()
+              .split(/\s+/)
+              .filter((c) => c && !/^(hover:|focus:|active:)/.test(c))
+              .slice(0, 2)
+          : [];
+      if (cls.length) seg += "." + cls.map((c) => CSS.escape(c)).join(".");
+      parts.unshift(seg);
+      cur = cur.parentElement;
+    }
+    return `page.locator(${JSON.stringify(parts.join(" > ") || el.tagName.toLowerCase())})`;
+  }
+
+  function contextHit(x, y) {
+    const el = deepElementFromPoint(x, y);
+    const link = el && typeof el.closest === "function" ? el.closest("a[href]") : null;
+    const img = el && el.tagName === "IMG" ? el : el && typeof el.closest === "function" ? el.closest("img[src]") : null;
+    const editable = Boolean(
+      el &&
+        (el.isContentEditable ||
+          el.tagName === "TEXTAREA" ||
+          (el.tagName === "INPUT" &&
+            !["checkbox", "radio", "button", "submit", "reset", "file", "image", "hidden"].includes(
+              (el.getAttribute("type") || "text").toLowerCase(),
+            ))),
+    );
+    const sel = document.getSelection ? document.getSelection().toString().trim() : "";
+    return {
+      linkUrl: link ? link.href || link.getAttribute("href") || "" : "",
+      imageUrl: img ? img.currentSrc || img.src || "" : "",
+      selectionText: sel.slice(0, 400),
+      editable,
+    };
+  }
+
+  function inspectAt(x, y) {
+    const el = deepElementFromPoint(x, y);
+    if (!el || el === document.documentElement) {
+      return { found: false };
+    }
+    const rect = el.getBoundingClientRect();
+    const role = implicitRole(el) || "";
+    const name = accessibleName(el) || "";
+    const text = sanitizeText(el.innerText || el.textContent || "", 160);
+    return {
+      found: true,
+      tag: el.tagName.toLowerCase(),
+      role,
+      name,
+      text,
+      locator: suggestLocator(el),
+      rect: {
+        x: Math.round(rect.left * 10) / 10,
+        y: Math.round(rect.top * 10) / 10,
+        width: Math.round(rect.width * 10) / 10,
+        height: Math.round(rect.height * 10) / 10,
+      },
+    };
+  }
+
+  let findState = { query: "", matchCase: false, ranges: [], index: -1 };
+  let findStyleEl = null;
+
+  function ensureFindStyle() {
+    if (findStyleEl && findStyleEl.isConnected) return;
+    const style = document.createElement("style");
+    style.setAttribute("data-moc-ignore", "1");
+    style.textContent =
+      "::highlight(moc-find-all){background:#fde68a;color:#111}::highlight(moc-find-cur){background:#f59e0b;color:#111}";
+    (document.head || document.documentElement).appendChild(style);
+    findStyleEl = style;
+  }
+
+  function clearFind() {
+    findState = { query: "", matchCase: false, ranges: [], index: -1 };
+    try {
+      if (globalThis.CSS && globalThis.CSS.highlights) {
+        globalThis.CSS.highlights.delete("moc-find-all");
+        globalThis.CSS.highlights.delete("moc-find-cur");
+      }
+    } catch {
+      // ignore
+    }
+    return { total: 0, current: 0 };
+  }
+
+  function findInPage(query, opts = {}) {
+    const q = String(query || "");
+    const forward = opts.forward !== false;
+    const matchCase = Boolean(opts.matchCase);
+    if (!q) return clearFind();
+
+    if (findState.query !== q || findState.matchCase !== matchCase || findState.ranges.length === 0) {
+      const needle = matchCase ? q : q.toLowerCase();
+      const ranges = [];
+      const root = document.body || document.documentElement;
+      if (root) {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode()) && ranges.length < 500) {
+          const parent = node.parentElement;
+          if (!parent || SKIP_TAGS.has(parent.tagName) || !isElementVisible(parent)) continue;
+          const raw = node.nodeValue || "";
+          const hay = matchCase ? raw : raw.toLowerCase();
+          let pos = 0;
+          while (ranges.length < 500) {
+            const idx = hay.indexOf(needle, pos);
+            if (idx < 0) break;
+            const range = document.createRange();
+            range.setStart(node, idx);
+            range.setEnd(node, idx + needle.length);
+            ranges.push(range);
+            pos = idx + Math.max(1, needle.length);
+          }
+        }
+      }
+      findState = { query: q, matchCase, ranges, index: ranges.length ? 0 : -1 };
+    } else if (findState.ranges.length > 0) {
+      const n = findState.ranges.length;
+      findState.index = (findState.index + (forward ? 1 : -1) + n) % n;
+    }
+
+    const total = findState.ranges.length;
+    if (total === 0) {
+      clearFind();
+      return { total: 0, current: 0 };
+    }
+    const curRange = findState.ranges[findState.index];
+    try {
+      const targetEl = curRange.startContainer.parentElement;
+      if (targetEl && typeof targetEl.scrollIntoView === "function") {
+        targetEl.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      }
+      if (globalThis.CSS && globalThis.CSS.highlights && typeof globalThis.Highlight === "function") {
+        ensureFindStyle();
+        globalThis.CSS.highlights.set("moc-find-all", new globalThis.Highlight(...findState.ranges));
+        globalThis.CSS.highlights.set("moc-find-cur", new globalThis.Highlight(curRange));
+      } else {
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(curRange);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return { total, current: findState.index + 1 };
+  }
+
+  // —— 顶层窗口轻量宿主事件推送（CSS 光标 + 标题/主题，零轮询开销） ——
+  if (window === window.top && !globalThis.__mocHostEventInstalled) {
+    globalThis.__mocHostEventInstalled = true;
+    const sendHost = (obj) => {
+      try {
+        if (typeof globalThis.__mocHostEvent === "function") {
+          globalThis.__mocHostEvent(JSON.stringify(obj));
+        }
+      } catch {
+        // ignore
+      }
+    };
+    let lastCursor = "";
+    let lastCursorAt = 0;
+    document.addEventListener(
+      "pointermove",
+      (ev) => {
+        const now = performance.now();
+        if (now - lastCursorAt < 60) return;
+        lastCursorAt = now;
+        const target = ev.target instanceof Element ? ev.target : null;
+        if (!target) return;
+        try {
+          const cur = getComputedStyle(target).cursor || "default";
+          if (cur !== lastCursor) {
+            lastCursor = cur;
+            sendHost({ kind: "cursor", cursor: cur });
+          }
+        } catch {
+          // ignore
+        }
+      },
+      { passive: true, capture: true },
+    );
   }
 
   // React/Vue 受控组件回退赋值：通过原型原生 setter 写入并派发 input/change 事件
@@ -1510,7 +1914,7 @@
   }
 
   globalThis.__mocPageAgent = Object.freeze({
-    __version: 2,
+    __version: 3,
     snapshot,
     queryLocator,
     resolveTarget,
@@ -1535,6 +1939,15 @@
     readValue,
     readAttr,
     readText,
+    readAllText,
+    focusElement,
+    blurElement,
+    selectElementText,
+    dispatchDomEvent,
+    contextHit,
+    inspectAt,
+    findInPage,
+    clearFind,
     setValueFallback,
     selectOption,
     waitForDomSettle,

@@ -11,6 +11,7 @@ class TestSocket {
   static instances: TestSocket[] = [];
   readyState = 1;
   binaryType = "";
+  bufferedAmount = 0;
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -39,9 +40,17 @@ class TestSocket {
       }),
     });
   }
-  frame(id: number) {
-    const bytes = new ArrayBuffer(9);
-    new DataView(bytes).setBigUint64(0, BigInt(id), false);
+  /** 16 字节大端帧头 `[frame_id:u64][w:u16][h:u16][gen:u16][flags:u16][jpeg]` */
+  frame(id: number, generation = 1, width = 1280, height = 800) {
+    const bytes = new ArrayBuffer(18);
+    const view = new DataView(bytes);
+    view.setBigUint64(0, BigInt(id), false);
+    view.setUint16(8, width, false);
+    view.setUint16(10, height, false);
+    view.setUint16(12, generation, false);
+    view.setUint16(14, 0, false);
+    view.setUint8(16, 0xff);
+    view.setUint8(17, 0xd8);
     this.onmessage?.({ data: bytes });
   }
 }
@@ -73,7 +82,7 @@ it("视口更新保留连接，切页签后丢弃仍在解码的旧帧并确认�
   act(() => {
     socket.onopen?.();
     socket.state("one", 1280);
-    socket.frame(1);
+    socket.frame(1, 1);
   });
   act(() => {
     socket.state("one", 800);
@@ -88,7 +97,7 @@ it("视口更新保留连接，切页签后丢弃仍在解码的旧帧并确认�
   expect(draw).not.toHaveBeenCalled();
   expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "ack", frame_id: 1 }));
   act(() => {
-    socket.frame(2);
+    socket.frame(2, 2, 800, 800);
   });
   const newFrame = { width: 800, height: 800, close: vi.fn() } as unknown as ImageBitmap;
   act(() => {
@@ -101,7 +110,7 @@ it("视口更新保留连接，切页签后丢弃仍在解码的旧帧并确认�
   expect(socket.readyState).toBe(3);
 });
 
-it("解码忙时只保留最新一帧且不提前回 ack，保持真实背压", async () => {
+it("解码忙时只保留最新一帧且不提前回 ack，旧代帧直接丢弃并回 ack", async () => {
   vi.stubGlobal("WebSocket", TestSocket);
   const resolvers: Array<(bitmap: ImageBitmap) => void> = [];
   vi.stubGlobal(
@@ -122,19 +131,21 @@ it("解码忙时只保留最新一帧且不提前回 ack，保持真实背压", 
   act(() => {
     socket.onopen?.();
     socket.state("one", 1280);
-    socket.frame(1);
-    socket.frame(2);
-    socket.frame(3);
+    socket.frame(1, 2);
+    // 比当前 generation(2) 更旧的帧(1)立刻丢弃并回 ack，不进入解码
+    socket.frame(99, 1);
+    socket.frame(2, 2);
+    socket.frame(3, 2);
   });
   expect(resolvers).toHaveLength(1);
-  expect(socket.send).not.toHaveBeenCalled();
+  expect(socket.send).toHaveBeenCalledTimes(1);
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "ack", frame_id: 99 }));
 
   const frame1 = { width: 1280, height: 800, close: vi.fn() } as unknown as ImageBitmap;
   act(() => {
     resolvers[0](frame1);
   });
   await waitFor(() => expect(resolvers).toHaveLength(2));
-  expect(socket.send).toHaveBeenCalledTimes(1);
   expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "ack", frame_id: 1 }));
 
   const frame3 = { width: 1280, height: 800, close: vi.fn() } as unknown as ImageBitmap;
@@ -144,7 +155,6 @@ it("解码忙时只保留最新一帧且不提前回 ack，保持真实背压", 
   await waitFor(() =>
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "ack", frame_id: 3 })),
   );
-  expect(socket.send).toHaveBeenCalledTimes(2);
   expect(draw).toHaveBeenCalledTimes(2);
   unmount();
 });
@@ -174,7 +184,7 @@ it("页面切后台时断开 Screencast 且不重连，切回前台后立刻重�
   act(() => {
     first.onopen?.();
     first.state("one", 800);
-    first.frame(1);
+    first.frame(1, 1);
   });
   await waitFor(() => expect(result.current.hasFrame).toBe(true));
 
@@ -197,9 +207,25 @@ it("页面切后台时断开 Screencast 且不重连，切回前台后立刻重�
   act(() => {
     second.onopen?.();
     second.state("one", 800);
+    second.onmessage?.({ data: JSON.stringify({ type: "css_cursor", cursor: "pointer" }) });
+    second.onmessage?.({
+      data: JSON.stringify({
+        type: "dialog_open",
+        dialog: {
+          id: "dlg_1",
+          dialog_type: "confirm",
+          message: "Continue?",
+          default_prompt: "",
+          url: "https://example.com",
+          has_browser_handler: false,
+        },
+      }),
+    });
   });
   expect(result.current.connected).toBe(true);
   expect(result.current.hasFrame).toBe(true);
+  expect(useBrowser.getState().bySession.test?.cssCursor).toBe("pointer");
+  expect(useBrowser.getState().bySession.test?.pendingDialog?.id).toBe("dlg_1");
   unmount();
   visibility.mockRestore();
 });

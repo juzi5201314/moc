@@ -225,7 +225,11 @@ fn turn_inputs(
     model: &crate::ResolvedModel,
     tools: &[moc_llm::ToolDef],
 ) -> TurnInputs {
-    let messages = model_messages(state, Some(system), Some(model));
+    let mut messages = model_messages(state, Some(system), Some(model));
+    // 浏览器子代理历史多步压缩：仅在发往模型的请求视图中折叠旧 ARIA 快照与旧内联截图，保留完整落盘历史。
+    if state.session.agent_preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE) {
+        crate::tools::browser::compact_browser_messages(&mut messages[system.len()..]);
+    }
     let counter = compact::TokenCounter::for_model(model);
     let fixed_tokens = counter
         .messages_tokens(system)

@@ -103,6 +103,18 @@ pub(super) async fn control(
                     .await
             }
         },
+        BrowserControlAction::StopAgent => {
+            let _ = stop_browser_agent(inner, &root_id).await;
+            match inner.browser.get_session(&root_id).await {
+                Some(session) => session.state_snapshot(),
+                None => {
+                    inner
+                        .browser
+                        .session_state_with_defaults(&root_id, &project_cfg)
+                        .await
+                }
+            }
+        }
         BrowserControlAction::Release | BrowserControlAction::ResumeUserPause => {
             match inner.browser.get_session(&root_id).await {
                 Some(session) => session.release(),
@@ -123,6 +135,54 @@ pub(super) async fn control(
     Ok(BrowserControlResult {
         state: map_state_snapshot(root_id, state, headless),
     })
+}
+
+/// 停止指定根会话下所有活跃中的 `browser` 子代理，将浏览器移交人工控制并标记 `user_took_over`。
+pub(crate) async fn stop_browser_agent(
+    inner: &Arc<CoreInner>,
+    session_id: &str,
+) -> Result<usize, crate::CoreError> {
+    let root_id = inner.root_session_id(session_id).await;
+    let candidate_ids: Vec<String> = {
+        let registry = inner.agents.lock().await;
+        registry
+            .items
+            .iter()
+            .filter(|(_, rt)| {
+                rt.info.preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE)
+                    && matches!(
+                        rt.info.status,
+                        moc_protocol::methods::AgentStatus::Queued
+                            | moc_protocol::methods::AgentStatus::Running
+                    )
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    let mut stopped = 0usize;
+    for agent_id in candidate_ids {
+        if inner.root_session_id(&agent_id).await != root_id {
+            continue;
+        }
+        inner.supervisor.remove(&agent_id);
+        let mut registry = inner.agents.lock().await;
+        if let Some(rt) = registry.items.get_mut(&agent_id)
+            && matches!(
+                rt.info.status,
+                moc_protocol::methods::AgentStatus::Queued
+                    | moc_protocol::methods::AgentStatus::Running
+            )
+        {
+            rt.user_cancelled = true;
+            rt.cancel.cancel();
+            stopped += 1;
+        }
+    }
+    if let Some(session) = inner.browser.get_session(&root_id).await {
+        session.mark_user_takeover();
+        let _ = session.takeover().await;
+    }
+    Ok(stopped)
 }
 
 /// 后台将 `BrowserManager` 事件扇出为 `SessionUpdate` 通知给所有已连接前端。

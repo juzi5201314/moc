@@ -96,7 +96,7 @@ fn chord(key: &str) -> Result<(&str, i64), BrowserError> {
             "Control" | "Ctrl" => 2,
             "Meta" | "Cmd" => 4,
             "Shift" => 8,
-            "ControlOrMeta" => {
+            "ControlOrMeta" | "CmdOrCtrl" => {
                 if cfg!(target_os = "macos") {
                     4
                 } else {
@@ -199,5 +199,8 @@ mod tests {
         assert_eq!(map_key_spec("7").1, "Digit7");
         assert_eq!(map_key_spec("F12").2, 123);
         assert!(chord("Control+").is_err());
+        let expected_mod = if cfg!(target_os = "macos") { 4 } else { 2 };
+        assert_eq!(chord("ControlOrMeta+k").unwrap(), ("k", expected_mod));
+        assert_eq!(chord("CmdOrCtrl+a").unwrap(), ("a", expected_mod));
     }
 }

@@ -179,6 +179,59 @@ impl Method for BrowserResetProfile {
 
 impl ClientRequest for BrowserResetProfile {}
 
+/// 浏览器页签归属方。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserTabOwner {
+    #[default]
+    Agent,
+    Human,
+}
+
+/// 页面连接安全等级（地址栏锁/告警图标依据）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserSecurityLevel {
+    Secure,
+    #[default]
+    Local,
+    Insecure,
+    Error,
+}
+
+/// 当前页面视觉明暗主题（用于自适应 AI 光标外圈与高对比描边）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserPageTheme {
+    #[default]
+    Light,
+    Dark,
+}
+
+/// AI 滚动方向提示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// 主文档导航失败摘要（用于画布错误遮罩层）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BrowserLoadError {
+    pub code: String,
+    pub message: String,
+    pub url: String,
+}
+
 /// 单个浏览器页签摘要（用于 WebUI 多标签条展示与切换）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -188,6 +241,20 @@ pub struct BrowserTabInfo {
     pub url: String,
     pub title: String,
     pub active: bool,
+    #[serde(default)]
+    pub is_loading: bool,
+    #[serde(default)]
+    pub can_go_back: bool,
+    #[serde(default)]
+    pub can_go_forward: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
+    #[serde(default)]
+    pub owner: BrowserTabOwner,
+    #[serde(default)]
+    pub security: BrowserSecurityLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<BrowserLoadError>,
 }
 
 /// 单个会话的浏览器状态快照（供 `browser/control` 与 `SessionUpdate::BrowserStateChanged` 共用）。
@@ -219,6 +286,26 @@ pub struct BrowserStateSnapshot {
     pub console_error_count: usize,
     #[serde(default)]
     pub network_error_count: usize,
+    #[serde(default)]
+    pub is_loading: bool,
+    #[serde(default)]
+    pub can_go_back: bool,
+    #[serde(default)]
+    pub can_go_forward: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<String>,
+    #[serde(default)]
+    pub security: BrowserSecurityLevel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<BrowserLoadError>,
+    #[serde(default)]
+    pub page_theme: BrowserPageTheme,
+    #[serde(default)]
+    pub click_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_direction: Option<BrowserScrollDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_started_at_ms: Option<u64>,
 }
 
 /// 浏览器动作视觉提示（用于 WebUI Canvas 光标与意图胶囊动画）。
@@ -239,6 +326,12 @@ pub struct BrowserActionHint {
     pub height: Option<f64>,
     pub cursor_state: BrowserCursorState,
     pub timestamp_ms: u64,
+    #[serde(default)]
+    pub click_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_direction: Option<BrowserScrollDirection>,
+    #[serde(default)]
+    pub page_theme: BrowserPageTheme,
 }
 
 /// `browser/control` 支持的操作类型。
@@ -250,6 +343,7 @@ pub enum BrowserControlAction {
     Takeover,
     Release,
     ResumeUserPause,
+    StopAgent,
     Close,
     GetState,
 }

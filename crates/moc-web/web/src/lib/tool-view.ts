@@ -1220,11 +1220,30 @@ export function toolHeadline(tool: ToolBlock): Headline {
         stat: urls.length > 1 ? count(urls.length, "page", "pages") : undefined,
       };
     }
-    case "browser_run":
-      return { target: str(args, "description") };
-    case "browser_snapshot":
-    case "browser_screenshot":
-      return { target: str(args, "selector") };
+    case "browser_run": {
+      const pageMatch = result?.match(/\[Page\]\s+(.+?)\s+—\s+(\S+)/);
+      const shots = result?.match(/artifact:\/\/browser\/shot_\S+\.png/g)?.length ?? 0;
+      return {
+        target: str(args, "description"),
+        scope: pageMatch ? displayUrl(pageMatch[2]) : undefined,
+        stat: shots > 0 ? count(shots, "screenshot", "screenshots") : undefined,
+      };
+    }
+    case "browser_snapshot": {
+      const pageMatch = result?.match(/\[Page\]\s+(.+?)\s+—\s+(\S+)/);
+      return {
+        target: str(args, "selector") || (pageMatch ? pageMatch[1] : ""),
+        scope: pageMatch ? displayUrl(pageMatch[2]) : undefined,
+      };
+    }
+    case "browser_screenshot": {
+      const shotMatch = result?.match(/\[Screenshot\]\s+(.+?)\s+—\s+(\S+)\s+\((\d+x\d+)\)/);
+      return {
+        target: str(args, "selector") || (shotMatch ? shotMatch[1] : ""),
+        scope: shotMatch ? displayUrl(shotMatch[2]) : undefined,
+        stat: shotMatch ? shotMatch[3] : undefined,
+      };
+    }
     case "browser_pause_for_user":
       return { target: str(args, "reason") };
     case "browser_close":

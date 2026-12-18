@@ -1031,3 +1031,55 @@
     animation: none;
   }
 }
+
+/* 浏览器工作台：AI 伴随光标平滑滑行、点击波纹、地址栏加载流光与画布边缘提示。 */
+.moc-browser-cursor {
+  transition: transform 420ms cubic-bezier(0.6, 0, 0.2, 1);
+  will-change: transform;
+}
+
+@keyframes moc-browser-ripple {
+  0% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.9);
+    opacity: 0;
+  }
+}
+
+.moc-browser-ripple {
+  animation: moc-browser-ripple 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.moc-browser-ripple-delayed {
+  animation: moc-browser-ripple 520ms cubic-bezier(0.16, 1, 0.3, 1) 110ms forwards;
+}
+
+@keyframes moc-browser-loading {
+  0% {
+    transform: translateX(-100%) scaleX(0.35);
+  }
+  50% {
+    transform: translateX(40%) scaleX(0.65);
+  }
+  100% {
+    transform: translateX(220%) scaleX(0.35);
+  }
+}
+
+.moc-browser-loading-bar {
+  animation: moc-browser-loading 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moc-browser-cursor {
+    transition: none;
+  }
+  .moc-browser-ripple,
+  .moc-browser-ripple-delayed,
+  .moc-browser-loading-bar {
+    animation: none;
+  }
+}

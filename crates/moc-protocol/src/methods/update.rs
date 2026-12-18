@@ -1186,6 +1186,16 @@ mod tests {
                         agent_waiting_control: false,
                         console_error_count: 0,
                         network_error_count: 0,
+                        is_loading: false,
+                        can_go_back: false,
+                        can_go_forward: false,
+                        favicon: None,
+                        security: crate::methods::browser::BrowserSecurityLevel::Secure,
+                        load_error: None,
+                        page_theme: crate::methods::browser::BrowserPageTheme::Light,
+                        click_seq: 0,
+                        scroll_direction: None,
+                        step_started_at_ms: None,
                     },
                 },
                 json!({
@@ -1205,7 +1215,13 @@ mod tests {
                         "agent_busy": false,
                         "agent_waiting_control": false,
                         "console_error_count": 0,
-                        "network_error_count": 0
+                        "network_error_count": 0,
+                        "is_loading": false,
+                        "can_go_back": false,
+                        "can_go_forward": false,
+                        "security": "secure",
+                        "page_theme": "light",
+                        "click_seq": 0
                     }
                 }),
             ),
@@ -1221,6 +1237,9 @@ mod tests {
                         height: Some(32.0),
                         cursor_state: crate::methods::browser::BrowserCursorState::Clicking,
                         timestamp_ms: 42,
+                        click_seq: 1,
+                        scroll_direction: None,
+                        page_theme: crate::methods::browser::BrowserPageTheme::Light,
                     },
                 },
                 json!({
@@ -1234,7 +1253,9 @@ mod tests {
                         "width": 80.0,
                         "height": 32.0,
                         "cursor_state": "clicking",
-                        "timestamp_ms": 42
+                        "timestamp_ms": 42,
+                        "click_seq": 1,
+                        "page_theme": "light"
                     }
                 }),
             ),

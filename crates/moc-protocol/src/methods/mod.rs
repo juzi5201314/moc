@@ -67,9 +67,10 @@ pub use bash::{BashCommand, BashParams, BashResult, SessionBash};
 pub use browser::{
     BrowserActionHint, BrowserCandidateInfo, BrowserControl, BrowserControlAction,
     BrowserControlMode, BrowserControlParams, BrowserControlResult, BrowserCursorState,
-    BrowserOrigin, BrowserProbe, BrowserProbeParams, BrowserProbeResult, BrowserResetProfile,
-    BrowserResetProfileParams, BrowserResetProfileResult, BrowserStateSnapshot, BrowserTabInfo,
-    BrowserTest, BrowserTestParams, BrowserTestResult, BrowserWslMode,
+    BrowserLoadError, BrowserOrigin, BrowserPageTheme, BrowserProbe, BrowserProbeParams,
+    BrowserProbeResult, BrowserResetProfile, BrowserResetProfileParams, BrowserResetProfileResult,
+    BrowserScrollDirection, BrowserSecurityLevel, BrowserStateSnapshot, BrowserTabInfo,
+    BrowserTabOwner, BrowserTest, BrowserTestParams, BrowserTestResult, BrowserWslMode,
 };
 pub use btw::{
     BtwCancelParams, BtwCancelResult, BtwExchange, BtwParams, BtwResult, BtwUpdate,

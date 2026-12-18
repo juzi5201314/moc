@@ -148,6 +148,14 @@ export function browserWsUrl(sessionId: string): string {
   return wsUrl(`/browser/${encodeURIComponent(sessionId)}/ws`);
 }
 
+/** `/browser/{sessionId}/downloads/{downloadId}` 的带令牌下载地址。 */
+export function browserDownloadUrl(sessionId: string, downloadId: string): string {
+  return authedUrl(
+    `/browser/${encodeURIComponent(sessionId)}/downloads/${encodeURIComponent(downloadId)}`,
+    {},
+  );
+}
+
 /** `PUT /fs/raw` 流式上传；409 返回 false，其余错误抛出。 */
 export async function uploadFile(path: string, file: Blob, overwrite = false): Promise<boolean> {
   const response = await fetch(

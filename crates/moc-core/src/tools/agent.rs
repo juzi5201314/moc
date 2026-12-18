@@ -508,7 +508,12 @@ impl Tool for WaitAgentTool {
                 .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?;
             }
             let json = serde_json::to_value(&result).expect("AgentWaitResult 可序列化");
-            let mut outcome = ToolOutcome::success(json.to_string());
+            let mut body = json.to_string();
+            if let Some(facts) = super::browser::browser_host_facts_summary(ctx, &result).await {
+                body.push_str("\n\n");
+                body.push_str(&facts);
+            }
+            let mut outcome = ToolOutcome::success(body);
             outcome.structured_content = Some(json);
             outcome.images = super::browser::inline_report_screenshots(ctx, &result).await;
             Ok(outcome)

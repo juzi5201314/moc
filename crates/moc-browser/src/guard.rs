@@ -31,7 +31,8 @@ const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
 type DnsCacheMap = HashMap<String, (Instant, Vec<IpAddr>)>;
 
-/// URL 导航守卫：放行 `http(s)://` 与 `about:blank`，硬拒危险 scheme、云元数据 IP/DNS 别名与黑名单域名。
+/// URL 导航守卫：放行 `http(s)://` 与 `about:blank`，硬拒危险 scheme、云元数据 IP/DNS 别名、
+/// 跨安全边界公网→本机/内网 SSRF 与黑名单域名。
 #[derive(Debug, Clone)]
 pub struct UrlGuard {
     /// 规范化后的域名规则（小写；`*.example.com` 表示匹配该域及所有子域）。
@@ -187,6 +188,47 @@ impl UrlGuard {
         Ok(normalized)
     }
 
+    /// 带来源上下文的请求校验：在标准检查之外，拦截“公网页面 → 本机回环 / 内网私网地址”的
+    /// 跨安全边界重定向与子请求，同时完全保留用户/代理直接访问本机 dev server 的能力。
+    pub async fn check_request_from_source(
+        &self,
+        raw: &str,
+        source_url: Option<&str>,
+    ) -> Result<String, BrowserError> {
+        let normalized = self.check_async(raw).await?;
+        let Some(src) = source_url.filter(|s| !s.is_empty()) else {
+            return Ok(normalized);
+        };
+        if !is_public_url(src) {
+            return Ok(normalized);
+        }
+        if let Ok(parsed) = reqwest::Url::parse(&normalized)
+            && let Some(host) = parsed.host_str()
+        {
+            let host_lower = host.trim_matches(['[', ']']).trim_end_matches('.');
+            if is_local_or_private_host(host_lower) {
+                return Err(BrowserError::BlockedUrl {
+                    url: raw.to_owned(),
+                    reason: format!(
+                        "cross-boundary request from public origin to local/private host `{host_lower}` is blocked"
+                    ),
+                });
+            }
+            // 检查 DNS 缓存中已解析的 IP，拦截公网域名重绑定到回环或 RFC1918 私网地址。
+            if let Some((_, ips)) = self.dns_cache.lock().get(host_lower)
+                && let Some(priv_ip) = ips.iter().copied().find(|&ip| is_local_or_private_ip(ip))
+            {
+                return Err(BrowserError::BlockedUrl {
+                    url: raw.to_owned(),
+                    reason: format!(
+                        "cross-boundary request from public origin to `{host_lower}` resolving to private IP `{priv_ip}` is blocked"
+                    ),
+                });
+            }
+        }
+        Ok(normalized)
+    }
+
     fn check_static_parts(
         &self,
         raw: &str,
@@ -295,6 +337,243 @@ fn is_metadata_v4(v4: Ipv4Addr) -> bool {
     matches!(
         v4.octets(),
         [169, 254, 169, 254] | [169, 254, 170, 2] | [100, 100, 100, 200]
+    )
+}
+
+/// 判断 IP 是否属于本机回环、未指定、链路本地或 RFC1918 / ULA 内网地址。
+pub fn is_local_or_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || matches!(v4.octets(), [100, 64..=127, _, _])
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_local_or_private_ip(IpAddr::V4(mapped));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// 判断主机名（已去括号与末尾点、小写）是否为本机或私网地址。
+pub fn is_local_or_private_host(host: &str) -> bool {
+    let lower = host
+        .trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return true;
+    }
+    if let Ok(ip) = lower.parse::<IpAddr>() {
+        return is_local_or_private_ip(ip);
+    }
+    false
+}
+
+/// 判断给定 URL 是否为公网 `http(s)://` 页面源（非本机、非私网、非 `about:`）。
+pub fn is_public_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    url.host_str()
+        .map(|host| !is_local_or_private_host(host))
+        .unwrap_or(false)
+}
+
+/// 根据页面 URL 与加载错误推导地址栏安全等级。
+pub fn security_level_for_url(raw: &str, has_load_error: bool) -> crate::SecurityLevel {
+    if has_load_error {
+        return crate::SecurityLevel::Error;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with("about:") {
+        return crate::SecurityLevel::Local;
+    }
+    let Ok(url) = reqwest::Url::parse(trimmed) else {
+        return crate::SecurityLevel::Local;
+    };
+    if let Some(host) = url.host_str()
+        && is_local_or_private_host(host)
+    {
+        return crate::SecurityLevel::Local;
+    }
+    match url.scheme() {
+        "https" => crate::SecurityLevel::Secure,
+        "http" => crate::SecurityLevel::Insecure,
+        _ => crate::SecurityLevel::Local,
+    }
+}
+
+/// 敏感查询参数名（小写，命中时脱敏为 `[REDACTED]`）。
+const SENSITIVE_QUERY_KEYS: &[&str] = &[
+    "token",
+    "access_token",
+    "id_token",
+    "refresh_token",
+    "auth",
+    "auth_token",
+    "code",
+    "key",
+    "api_key",
+    "apikey",
+    "secret",
+    "client_secret",
+    "password",
+    "passwd",
+    "pwd",
+    "session",
+    "session_id",
+    "sid",
+    "sig",
+    "signature",
+    "jwt",
+    "credential",
+    "x-amz-signature",
+    "x-amz-security-token",
+];
+
+/// 脱敏网络日志中的 URL：剥离 userinfo 并遮盖敏感 query 参数值。
+pub fn sanitize_url_for_log(raw: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(raw.trim()) else {
+        return raw.to_owned();
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+    }
+    if url.query().is_some() {
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| {
+                let key_lower = k.to_ascii_lowercase();
+                let sensitive = SENSITIVE_QUERY_KEYS.iter().any(|&s| {
+                    key_lower == s
+                        || key_lower.ends_with(&format!("_{s}"))
+                        || key_lower.ends_with(&format!("-{s}"))
+                });
+                if sensitive {
+                    (k.into_owned(), "[REDACTED]".to_owned())
+                } else {
+                    (k.into_owned(), v.into_owned())
+                }
+            })
+            .collect();
+        url.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    url.to_string()
+}
+
+/// 脱敏 HTTP 请求/响应头，屏蔽认证凭据与 Cookie，同时限制条目与单值长度。
+pub fn sanitize_headers_for_log(headers: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(obj) = headers.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(obj.len().min(32));
+    for (k, v) in obj.iter().take(32) {
+        let lower = k.to_ascii_lowercase();
+        let redacted = matches!(
+            lower.as_str(),
+            "authorization"
+                | "proxy-authorization"
+                | "cookie"
+                | "set-cookie"
+                | "x-api-key"
+                | "x-auth-token"
+                | "x-access-token"
+                | "x-csrf-token"
+                | "x-xsrf-token"
+        ) || lower.contains("secret")
+            || lower.contains("token")
+            || lower.contains("password");
+        let val = if redacted {
+            "[REDACTED]".to_owned()
+        } else {
+            let raw = match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            if raw.chars().count() > 200 {
+                let mut s: String = raw.chars().take(200).collect();
+                s.push('…');
+                s
+            } else {
+                raw
+            }
+        };
+        out.push((k.clone(), val));
+    }
+    out
+}
+
+/// 清洗浏览器建议下载文件名：剥离目录段与危险字符，限制长度。
+pub fn sanitize_download_filename(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .take(120)
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "download".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// 判断下载文件名是否具有高风险可执行扩展名（代理模式下默认拦截）。
+pub fn is_dangerous_download_ext(filename: &str) -> bool {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some(
+            "exe"
+                | "bat"
+                | "cmd"
+                | "com"
+                | "msi"
+                | "scr"
+                | "vbs"
+                | "vbe"
+                | "js"
+                | "jse"
+                | "wsf"
+                | "wsh"
+                | "ps1"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "dmg"
+                | "pkg"
+                | "app"
+                | "deb"
+                | "rpm"
+                | "apk"
+                | "jar"
+                | "hta"
+                | "lnk"
+        )
     )
 }
 
@@ -594,5 +873,74 @@ mod tests {
         assert!(guard.validate(&["readme.md".into()]).is_ok());
         let err = guard.validate(&["secret.env".into()]).unwrap_err();
         assert!(matches!(err, BrowserError::BlockedUpload { .. }));
+    }
+
+    #[tokio::test]
+    async fn url_guard_blocks_cross_boundary_public_to_local_and_private() {
+        let guard = UrlGuard::new(&[]);
+        // 直接访问本机开发服务器不受限制
+        assert!(
+            guard
+                .check_request_from_source("http://127.0.0.1:5173/app", None)
+                .await
+                .is_ok()
+        );
+        // 本机页面请求同机 API 不受限制
+        assert!(
+            guard
+                .check_request_from_source(
+                    "http://localhost:8080/api",
+                    Some("http://127.0.0.1:5173/"),
+                )
+                .await
+                .is_ok()
+        );
+        // 公网页面发起指向回环或内网私网地址的跨边界请求/重定向必须拦截
+        for target in [
+            "http://localhost:8080/secret",
+            "http://127.0.0.1:3000/admin",
+            "http://192.168.1.1/router",
+            "http://10.0.0.5/internal",
+            "http://[::1]:5173/",
+        ] {
+            let err = guard
+                .check_request_from_source(target, Some("https://evil.example/page"))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, BrowserError::BlockedUrl { .. }),
+                "expected cross-boundary SSRF block for {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_url_headers_and_downloads_redact_secrets() {
+        let cleaned = sanitize_url_for_log(
+            "https://alice:hunter2@api.example.com/cb?code=abc123&page=2&access_token=tok_xyz",
+        );
+        assert!(!cleaned.contains("alice"));
+        assert!(!cleaned.contains("hunter2"));
+        assert!(!cleaned.contains("abc123"));
+        assert!(!cleaned.contains("tok_xyz"));
+        assert!(cleaned.contains("page=2"));
+        assert!(cleaned.contains("REDACTED"));
+
+        let headers = sanitize_headers_for_log(&serde_json::json!({
+            "Authorization": "Bearer secret",
+            "Cookie": "sid=123",
+            "Content-Type": "application/json",
+            "X-Api-Key": "k_999"
+        }));
+        let map: HashMap<_, _> = headers.into_iter().collect();
+        assert_eq!(map["Authorization"], "[REDACTED]");
+        assert_eq!(map["Cookie"], "[REDACTED]");
+        assert_eq!(map["X-Api-Key"], "[REDACTED]");
+        assert_eq!(map["Content-Type"], "application/json");
+
+        assert_eq!(sanitize_download_filename("../../etc/passwd"), "passwd");
+        assert!(is_dangerous_download_ext("installer.exe"));
+        assert!(is_dangerous_download_ext("script.sh"));
+        assert!(!is_dangerous_download_ext("report.pdf"));
     }
 }

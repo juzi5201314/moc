@@ -882,6 +882,12 @@
         "action": {
           "type": "string"
         },
+        "click_seq": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "cursor_state": {
           "$ref": "#/$defs/BrowserCursorState"
         },
@@ -894,6 +900,20 @@
         },
         "label": {
           "type": "string"
+        },
+        "page_theme": {
+          "$ref": "#/$defs/BrowserPageTheme",
+          "default": "light"
+        },
+        "scroll_direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserScrollDirection"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "session_id": {
           "type": "string"
@@ -978,6 +998,7 @@
         "takeover",
         "release",
         "resume_user_pause",
+        "stop_agent",
         "close",
         "get_state"
       ],
@@ -1042,11 +1063,40 @@
       ],
       "type": "string"
     },
+    "BrowserLoadError": {
+      "additionalProperties": false,
+      "description": "主文档导航失败摘要（用于画布错误遮罩层）。",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "url"
+      ],
+      "type": "object"
+    },
     "BrowserOrigin": {
       "description": "浏览器候选来源。",
       "enum": [
         "local",
         "windows_host"
+      ],
+      "type": "string"
+    },
+    "BrowserPageTheme": {
+      "description": "当前页面视觉明暗主题（用于自适应 AI 光标外圈与高对比描边）。",
+      "enum": [
+        "light",
+        "dark"
       ],
       "type": "string"
     },
@@ -1138,6 +1188,26 @@
       ],
       "type": "object"
     },
+    "BrowserScrollDirection": {
+      "description": "AI 滚动方向提示。",
+      "enum": [
+        "up",
+        "down",
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "BrowserSecurityLevel": {
+      "description": "页面连接安全等级（地址栏锁/告警图标依据）。",
+      "enum": [
+        "secure",
+        "local",
+        "insecure",
+        "error"
+      ],
+      "type": "string"
+    },
     "BrowserStateSnapshot": {
       "additionalProperties": false,
       "description": "单个会话的浏览器状态快照（供 `browser/control` 与 `SessionUpdate::BrowserStateChanged` 共用）。",
@@ -1153,6 +1223,20 @@
           "default": false,
           "type": "boolean"
         },
+        "can_go_back": {
+          "default": false,
+          "type": "boolean"
+        },
+        "can_go_forward": {
+          "default": false,
+          "type": "boolean"
+        },
+        "click_seq": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "console_error_count": {
           "default": 0,
           "format": "uint",
@@ -1165,7 +1249,17 @@
         "cursor_state": {
           "$ref": "#/$defs/BrowserCursorState"
         },
+        "favicon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "headless": {
+          "type": "boolean"
+        },
+        "is_loading": {
+          "default": false,
           "type": "boolean"
         },
         "last_action_label": {
@@ -1174,11 +1268,25 @@
             "null"
           ]
         },
+        "load_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserLoadError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "network_error_count": {
           "default": 0,
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "page_theme": {
+          "$ref": "#/$defs/BrowserPageTheme",
+          "default": "light"
         },
         "pause_reason": {
           "type": [
@@ -1186,8 +1294,30 @@
             "null"
           ]
         },
+        "scroll_direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserScrollDirection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "security": {
+          "$ref": "#/$defs/BrowserSecurityLevel",
+          "default": "local"
+        },
         "session_id": {
           "type": "string"
+        },
+        "step_started_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "tab_count": {
           "format": "uint",
@@ -1238,8 +1368,44 @@
         "active": {
           "type": "boolean"
         },
+        "can_go_back": {
+          "default": false,
+          "type": "boolean"
+        },
+        "can_go_forward": {
+          "default": false,
+          "type": "boolean"
+        },
+        "favicon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "is_loading": {
+          "default": false,
+          "type": "boolean"
+        },
+        "load_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserLoadError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "owner": {
+          "$ref": "#/$defs/BrowserTabOwner",
+          "default": "agent"
+        },
+        "security": {
+          "$ref": "#/$defs/BrowserSecurityLevel",
+          "default": "local"
         },
         "title": {
           "type": "string"
@@ -1255,6 +1421,14 @@
         "active"
       ],
       "type": "object"
+    },
+    "BrowserTabOwner": {
+      "description": "浏览器页签归属方。",
+      "enum": [
+        "agent",
+        "human"
+      ],
+      "type": "string"
     },
     "BrowserTestParams": {
       "additionalProperties": false,

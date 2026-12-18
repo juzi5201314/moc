@@ -211,6 +211,10 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
         .route("/pty/{id}", delete(terminal::remove))
         .route("/pty/{id}/ws", get(terminal::attach))
         .route("/browser/{session_id}/ws", get(browser_ws::attach))
+        .route(
+            "/browser/{session_id}/downloads/{download_id}",
+            get(browser_ws::download_file),
+        )
         .merge(image_playground::router())
         .route_layer(axum::middleware::from_fn_with_state(
             token.clone(),

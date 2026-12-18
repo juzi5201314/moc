@@ -118,6 +118,20 @@ impl moc_shared::host::WebHost for Core {
         Box::pin(Core::session_uploads_dir(self, session_id))
     }
 
+    fn session_browser_dir<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
+        Box::pin(Core::session_browser_dir(self, session_id))
+    }
+
+    fn stop_browser_agent<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, Result<usize, crate::CoreError>> {
+        Box::pin(Core::stop_browser_agent(self, session_id))
+    }
+
     fn root_session_id<'a>(&'a self, session_id: &'a str) -> moc_shared::host::BoxFuture<'a, String> {
         Box::pin(Core::root_session_id(self, session_id))
     }
@@ -243,6 +257,17 @@ impl Core {
     /// 会话的上传目录（[`crate::session::store::SessionPaths::uploads`]）；会话不存在时报错。
     pub async fn session_uploads_dir(&self, session_id: &str) -> Result<PathBuf, crate::CoreError> {
         Ok(self.inner.sessions.get(session_id).await?.paths.uploads())
+    }
+
+    /// 会话共享的浏览器产物目录（截图、下载与超长结果落盘）；会话不存在时报错。
+    pub async fn session_browser_dir(&self, session_id: &str) -> Result<PathBuf, crate::CoreError> {
+        let root_id = self.inner.root_session_id(session_id).await;
+        Ok(self.inner.sessions.get(&root_id).await?.paths.browser())
+    }
+
+    /// 停止指定会话下活跃的 `browser` 子代理并切换为人工接管。
+    pub async fn stop_browser_agent(&self, session_id: &str) -> Result<usize, crate::CoreError> {
+        super::browser_api::stop_browser_agent(&self.inner, session_id).await
     }
 
     /// 进程级共享浏览器实例管理器（供 `moc-web` Screencast WebSocket 订阅使用）。

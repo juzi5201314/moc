@@ -19,12 +19,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cdp::{CdpClient, CdpEvent};
 use crate::discovery::wsl_to_windows_path;
-use crate::guard::{UploadGuard, UrlGuard, is_cloud_metadata_ip};
+use crate::guard::{
+    UploadGuard, UrlGuard, is_cloud_metadata_ip, sanitize_headers_for_log, sanitize_url_for_log,
+    security_level_for_url,
+};
 use crate::{
     ActionHint, BrowserError, BrowserStateSnapshot, BrowserTabInfo, CapturedScreenshot,
-    ConsoleEntry, ControlMode, CursorState, ManagerEvent, NetworkErrorEntry, PAGE_AGENT_JS, now_ms,
+    ConsoleEntry, ControlMode, CursorState, DownloadEntry, LoadError, ManagerEvent,
+    NetworkErrorEntry, NetworkRequestEntry, PAGE_AGENT_JS, PageTheme, PendingDialog,
+    PendingFileChooser, RecentBrowserEvent, ScrollDirection, TabOwner, now_ms,
 };
 
+#[path = "page_extras.rs"]
+mod extras;
 #[path = "page_frames.rs"]
 mod frames;
 #[path = "page_input.rs"]
@@ -34,6 +41,11 @@ mod input;
 mod integration_tests;
 #[path = "page_snapshot.rs"]
 mod snapshot;
+use extras::{
+    ActiveDialog, ActiveFileChooser, DIALOG_FAILSAFE_TIMEOUT, HostFactsTracker,
+    RECENT_EVENT_CAPACITY, ScriptEventQueues, is_screencast_frame_stale, parse_jpeg_dimensions,
+    stage_virtual_upload_files,
+};
 use input::{map_key_spec, shortcut_edit_command};
 
 /// 控制台与网络错误环形缓冲容量（有界，防止长页面 OOM）。
@@ -56,15 +68,29 @@ pub enum ScreencastEvent {
         jpeg: Bytes,
         width: u32,
         height: u32,
+        generation: u16,
+        flags: u16,
     },
     State(BrowserStateSnapshot),
     ActionHint(ActionHint),
     Logs {
         console: Vec<ConsoleEntry>,
         network: Vec<NetworkErrorEntry>,
+        requests: Vec<NetworkRequestEntry>,
     },
     Console(ConsoleEntry),
     NetworkError(NetworkErrorEntry),
+    NetworkRequest(NetworkRequestEntry),
+    CssCursor(String),
+    DialogOpened(PendingDialog),
+    DialogClosed {
+        id: String,
+    },
+    FileChooserOpened(PendingFileChooser),
+    FileChooserClosed {
+        chooser_id: String,
+    },
+    Download(DownloadEntry),
 }
 
 /// 快照请求模式（供 `browser_run` / `browser_snapshot` 增量 diff 控制）。
@@ -133,6 +159,8 @@ pub struct HumanKeyEvent {
     pub key_code: Option<i64>,
     #[serde(default)]
     pub modifiers: Option<i64>,
+    #[serde(default)]
+    pub repeat: bool,
 }
 
 /// 单个页签的 CDP 绑定状态。
@@ -144,6 +172,13 @@ struct TabState {
     isolated_world_id: Option<i64>,
     url: String,
     title: String,
+    is_loading: bool,
+    can_go_back: bool,
+    can_go_forward: bool,
+    favicon: Option<String>,
+    owner: TabOwner,
+    load_error: Option<LoadError>,
+    page_theme: PageTheme,
 }
 
 /// 属于本会话的非 page 子 target（OOPIF iframe / worker / service_worker）状态。
@@ -160,10 +195,12 @@ struct SubTargetInfo {
 
 /// 进行中网络请求的追踪信息（同时服务于 `networkidle` 与失败/错误日志的真实 URL/Method 关联）。
 #[derive(Debug, Clone)]
-struct InflightRequest {
-    started: tokio::time::Instant,
-    url: String,
-    method: String,
+pub(super) struct InflightRequest {
+    pub(super) started: tokio::time::Instant,
+    pub(super) url: String,
+    pub(super) method: String,
+    pub(super) resource_type: String,
+    pub(super) request_headers: Vec<(String, String)>,
 }
 
 /// 每个页签最近一次下发给模型的 ARIA 快照基线（用于生成增量 diff）。
@@ -227,6 +264,8 @@ pub struct BrowserSession {
     active_target: Mutex<String>,
     viewport: Mutex<(u32, u32)>,
     viewport_mobile: AtomicBool,
+    /// 逻辑 DPR 乘以 100（100 = 1.0x，200 = 2.0x），支持 HiDPI 清晰推流。
+    viewport_dpr_x100: AtomicU32,
     last_mouse_pos: Mutex<(f64, f64)>,
 
     control_mode: RwLock<ControlMode>,
@@ -237,9 +276,27 @@ pub struct BrowserSession {
     /// 保证单次 AI 原子输入动作完整结束后才移交人工接管。
     action_lock: tokio::sync::Mutex<()>,
 
+    cursor_state: RwLock<CursorState>,
+    last_action_label: RwLock<Option<String>>,
+    click_seq: AtomicU64,
+    scroll_direction: RwLock<Option<ScrollDirection>>,
+    step_started_at_ms: AtomicU64,
+    last_css_cursor: RwLock<String>,
+
     console_logs: Mutex<VecDeque<ConsoleEntry>>,
     network_errors: Mutex<VecDeque<NetworkErrorEntry>>,
+    network_requests: Mutex<VecDeque<NetworkRequestEntry>>,
     last_snapshots: Mutex<HashMap<String, LastSnapshot>>,
+
+    pending_dialog: Mutex<Option<ActiveDialog>>,
+    pending_file_chooser: Mutex<Option<ActiveFileChooser>>,
+    next_dialog_seq: AtomicU64,
+    download_dir: RwLock<Option<std::path::PathBuf>>,
+    downloads: Mutex<VecDeque<DownloadEntry>>,
+    recent_events: Mutex<VecDeque<RecentBrowserEvent>>,
+    host_facts: Mutex<HostFactsTracker>,
+    script_event_queues: Mutex<ScriptEventQueues>,
+    script_event_notify: Arc<Notify>,
 
     screencast_tx: broadcast::Sender<ScreencastEvent>,
     screencast_subs: Arc<AtomicUsize>,
@@ -247,7 +304,9 @@ pub struct BrowserSession {
     screencast_max_h: AtomicU32,
     screencast_target: Mutex<Option<String>>,
     screencast_lock: tokio::sync::Mutex<()>,
-    last_frame: Mutex<Option<(String, Bytes, u32, u32)>>,
+    last_frame: Mutex<Option<(String, Bytes, u32, u32, u16)>>,
+    frame_generation: AtomicU64,
+    settle_timer_seq: AtomicU64,
     next_frame_id: AtomicU64,
     next_wait_id: AtomicU64,
     screencast_pacer: Mutex<ScreencastPacerState>,
@@ -261,8 +320,12 @@ pub struct ScreencastSubscription {
     session: Arc<BrowserSession>,
     pub rx: broadcast::Receiver<ScreencastEvent>,
     /// 订阅瞬间已缓存的最新一帧（避免静态页二次打开或重连时永久等待新帧）。
-    pub initial_frame: Option<(String, Bytes, u32, u32)>,
+    pub initial_frame: Option<(String, Bytes, u32, u32, u16)>,
     pub initial_logs: Option<ScreencastEvent>,
+    pub initial_dialog: Option<PendingDialog>,
+    pub initial_file_chooser: Option<PendingFileChooser>,
+    pub initial_downloads: Vec<DownloadEntry>,
+    pub initial_css_cursor: String,
 }
 
 struct AgentBusyGuard<'a>(&'a BrowserSession);
@@ -272,6 +335,10 @@ impl<'a> AgentBusyGuard<'a> {
         let was_busy = session.agent_busy.fetch_add(1, Ordering::AcqRel);
         session.note_screencast_activity();
         if was_busy == 0 {
+            session.step_started_at_ms.store(now_ms(), Ordering::Release);
+            if *session.cursor_state.read() == CursorState::Idle {
+                *session.cursor_state.write() = CursorState::Thinking;
+            }
             session.broadcast_state();
         }
         Self(session)
@@ -282,6 +349,9 @@ impl Drop for AgentBusyGuard<'_> {
     fn drop(&mut self) {
         self.0.note_screencast_activity();
         if self.0.agent_busy.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.step_started_at_ms.store(0, Ordering::Release);
+            *self.0.cursor_state.write() = CursorState::Idle;
+            *self.0.scroll_direction.write() = None;
             self.0.broadcast_state();
         }
     }
@@ -334,7 +404,7 @@ impl BrowserSession {
         manager_events: broadcast::Sender<ManagerEvent>,
         tab_creator: Option<crate::manager::TabCreateFn>,
     ) -> Arc<Self> {
-        let (screencast_tx, _) = broadcast::channel(16);
+        let (screencast_tx, _) = broadcast::channel(32);
         let session = Arc::new(Self {
             session_id,
             cdp,
@@ -350,6 +420,7 @@ impl BrowserSession {
             active_target: Mutex::new(String::new()),
             viewport: Mutex::new((viewport_width, viewport_height)),
             viewport_mobile: AtomicBool::new(false),
+            viewport_dpr_x100: AtomicU32::new(100),
             last_mouse_pos: Mutex::new((viewport_width as f64 / 2.0, viewport_height as f64 / 2.0)),
             control_mode: RwLock::new(ControlMode::Agent),
             pause_reason: RwLock::new(None),
@@ -357,16 +428,34 @@ impl BrowserSession {
             agent_busy: AtomicUsize::new(0),
             agent_waiting_control: AtomicBool::new(false),
             action_lock: tokio::sync::Mutex::new(()),
+            cursor_state: RwLock::new(CursorState::Idle),
+            last_action_label: RwLock::new(None),
+            click_seq: AtomicU64::new(0),
+            scroll_direction: RwLock::new(None),
+            step_started_at_ms: AtomicU64::new(0),
+            last_css_cursor: RwLock::new("default".into()),
             console_logs: Mutex::new(VecDeque::with_capacity(LOG_RING_CAPACITY)),
             network_errors: Mutex::new(VecDeque::with_capacity(LOG_RING_CAPACITY)),
+            network_requests: Mutex::new(VecDeque::with_capacity(LOG_RING_CAPACITY)),
             last_snapshots: Mutex::new(HashMap::new()),
+            pending_dialog: Mutex::new(None),
+            pending_file_chooser: Mutex::new(None),
+            next_dialog_seq: AtomicU64::new(1),
+            download_dir: RwLock::new(None),
+            downloads: Mutex::new(VecDeque::with_capacity(extras::DOWNLOAD_RING_CAPACITY)),
+            recent_events: Mutex::new(VecDeque::with_capacity(RECENT_EVENT_CAPACITY)),
+            host_facts: Mutex::new(HostFactsTracker::default()),
+            script_event_queues: Mutex::new(ScriptEventQueues::default()),
+            script_event_notify: Arc::new(Notify::new()),
             screencast_tx,
             screencast_subs: Arc::new(AtomicUsize::new(0)),
-            screencast_max_w: AtomicU32::new(viewport_width.min(1280)),
-            screencast_max_h: AtomicU32::new(viewport_height.min(800)),
+            screencast_max_w: AtomicU32::new(viewport_width.min(1920)),
+            screencast_max_h: AtomicU32::new(viewport_height.min(1200)),
             screencast_target: Mutex::new(None),
             screencast_lock: tokio::sync::Mutex::new(()),
             last_frame: Mutex::new(None),
+            frame_generation: AtomicU64::new(1),
+            settle_timer_seq: AtomicU64::new(0),
             next_frame_id: AtomicU64::new(1),
             next_wait_id: AtomicU64::new(1),
             screencast_pacer: Mutex::new(ScreencastPacerState::default()),
@@ -481,8 +570,31 @@ impl BrowserSession {
             .map(|t| t.target_id.clone())
             .unwrap_or_default();
         let active_tab = tabs.iter().find(|t| t.target_id == effective_active_id);
-        let (url, title) = active_tab
-            .map(|t| (t.url.clone(), t.title.clone()))
+        let (
+            url,
+            title,
+            is_loading,
+            can_go_back,
+            can_go_forward,
+            favicon,
+            security,
+            load_error,
+            page_theme,
+        ) = active_tab
+            .map(|t| {
+                let sec = security_level_for_url(&t.url, t.load_error.is_some());
+                (
+                    t.url.clone(),
+                    t.title.clone(),
+                    t.is_loading,
+                    t.can_go_back,
+                    t.can_go_forward,
+                    t.favicon.clone(),
+                    sec,
+                    t.load_error.clone(),
+                    t.page_theme,
+                )
+            })
             .unwrap_or_default();
         let tab_infos: Vec<BrowserTabInfo> = tabs
             .iter()
@@ -491,6 +603,13 @@ impl BrowserSession {
                 url: t.url.clone(),
                 title: t.title.clone(),
                 active: t.target_id == effective_active_id,
+                is_loading: t.is_loading,
+                can_go_back: t.can_go_back,
+                can_go_forward: t.can_go_forward,
+                favicon: t.favicon.clone(),
+                owner: t.owner,
+                security: security_level_for_url(&t.url, t.load_error.is_some()),
+                load_error: t.load_error.clone(),
             })
             .collect();
         let console_error_count = self
@@ -500,6 +619,7 @@ impl BrowserSession {
             .filter(|e| matches!(e.level.as_str(), "error" | "warn" | "warning" | "assert"))
             .count();
         let network_error_count = self.network_errors.lock().len();
+        let started_raw = self.step_started_at_ms.load(Ordering::Acquire);
         BrowserStateSnapshot {
             active: !tabs.is_empty() && self.cdp.is_alive(),
             url,
@@ -510,10 +630,22 @@ impl BrowserSession {
             viewport_height: vh,
             tab_count: tabs.len(),
             tabs: tab_infos,
+            cursor_state: *self.cursor_state.read(),
+            last_action_label: self.last_action_label.read().clone(),
             agent_busy: self.is_agent_busy(),
             agent_waiting_control: self.agent_waiting_control.load(Ordering::Acquire),
             console_error_count,
             network_error_count,
+            is_loading,
+            can_go_back,
+            can_go_forward,
+            favicon,
+            security,
+            load_error,
+            page_theme,
+            click_seq: self.click_seq.load(Ordering::Acquire),
+            scroll_direction: *self.scroll_direction.read(),
+            step_started_at_ms: (started_raw > 0).then_some(started_raw),
         }
     }
 
@@ -534,14 +666,40 @@ impl BrowserSession {
         intent: impl Into<String>,
         rect: Option<(f64, f64, f64, f64)>,
     ) {
+        self.emit_action_hint_ex(state, intent, rect, None);
+    }
+
+    pub fn emit_action_hint_ex(
+        &self,
+        state: CursorState,
+        intent: impl Into<String>,
+        rect: Option<(f64, f64, f64, f64)>,
+        scroll_dir: Option<ScrollDirection>,
+    ) {
+        let intent_str = intent.into();
+        let click_seq = if state == CursorState::Clicking {
+            self.click_seq.fetch_add(1, Ordering::AcqRel) + 1
+        } else {
+            self.click_seq.load(Ordering::Acquire)
+        };
+        *self.cursor_state.write() = state;
+        *self.last_action_label.write() = Some(intent_str.clone());
+        *self.scroll_direction.write() = scroll_dir;
+        let page_theme = self
+            .resolve_tab(None)
+            .map(|t| t.page_theme)
+            .unwrap_or_default();
         let hint = ActionHint {
             state,
-            intent: intent.into(),
+            intent: intent_str,
             x: rect.map(|(x, _, _, _)| x),
             y: rect.map(|(_, y, _, _)| y),
             width: rect.map(|(_, _, w, _)| w),
             height: rect.map(|(_, _, _, h)| h),
             at_ms: now_ms(),
+            click_seq,
+            scroll_direction: scroll_dir,
+            page_theme,
         };
         let _ = self
             .screencast_tx
@@ -637,6 +795,12 @@ impl BrowserSession {
                         self.inflight_requests.lock().remove(sid);
                     }
                 }
+                "Browser.downloadWillBegin" => {
+                    self.handle_download_will_begin(&ev.params);
+                }
+                "Browser.downloadProgress" => {
+                    self.handle_download_progress(&ev.params);
+                }
                 _ => {}
             }
             return;
@@ -713,13 +877,45 @@ impl BrowserSession {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                let source_url = ev
+                    .params
+                    .pointer("/request/headers/Referer")
+                    .or_else(|| ev.params.pointer("/request/headers/referer"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        // 对于子请求或同标签跳转，用当前标签 URL 作为来源上下文
+                        let is_doc = ev
+                            .params
+                            .get("resourceType")
+                            .and_then(Value::as_str)
+                            == Some("Document");
+                        let redirected = ev.params.get("redirectedRequestId").is_some();
+                        if !is_doc || redirected {
+                            self.tabs
+                                .lock()
+                                .iter()
+                                .find(|t| t.cdp_session_id == sid)
+                                .map(|t| t.url.clone())
+                                .filter(|u| !u.is_empty() && u != "about:blank")
+                        } else {
+                            None
+                        }
+                    });
                 let guard = self.url_guard.read().clone();
                 let cdp = self.cdp.clone();
                 let sid_owned = sid.to_owned();
+                let session = Arc::clone(self);
                 // Request 阶段会对重定向的每一跳重新暂停，覆盖导航、popup、iframe、worker 与子资源。
-                // 在独立任务中异步执行 DNS/URL 校验并回复，避免阻塞事件循环处理并发请求。
+                // 在独立任务中异步执行 DNS/URL/跨边界 SSRF 校验并回复，避免阻塞事件循环。
                 tokio::spawn(async move {
-                    let blocked = guard.check_async(&url).await.is_err();
+                    let blocked = guard
+                        .check_request_from_source(&url, source_url.as_deref())
+                        .await
+                        .is_err();
+                    if blocked {
+                        session.host_facts.lock().record_blocked_url(&url);
+                    }
                     let (method, params) = if blocked {
                         (
                             "Fetch.failRequest",
@@ -747,25 +943,26 @@ impl BrowserSession {
                         .and_then(Value::as_str)
                         .unwrap_or("GET")
                         .to_owned();
-                    let now = tokio::time::Instant::now();
+                    let resource_type = ev
+                        .params
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Other")
+                        .to_owned();
+                    let req_headers = ev
+                        .params
+                        .pointer("/request/headers")
+                        .map(sanitize_headers_for_log)
+                        .unwrap_or_default();
                     let mut all = self.inflight_requests.lock();
                     let map = all.entry(sid.to_owned()).or_default();
-                    if map.len() >= MAX_INFLIGHT_REQUESTS {
-                        let stale_cutoff = Duration::from_secs(STALE_INFLIGHT_SECS);
-                        map.retain(|_, info| {
-                            now.saturating_duration_since(info.started) < stale_cutoff
-                        });
-                        if map.len() >= MAX_INFLIGHT_REQUESTS {
-                            map.clear();
-                        }
-                    }
-                    map.insert(
+                    Self::record_inflight_headers(
+                        map,
                         request_id.to_owned(),
-                        InflightRequest {
-                            started: now,
-                            url: req_url,
-                            method: req_method,
-                        },
+                        req_url,
+                        req_method,
+                        resource_type,
+                        req_headers,
                     );
                 }
             }
@@ -774,6 +971,50 @@ impl BrowserSession {
                     && let Some(map) = self.inflight_requests.lock().get_mut(sid)
                 {
                     map.remove(request_id);
+                }
+            }
+            "Page.frameStartedLoading" if is_tab => {
+                let frame_id = ev.params.get("frameId").and_then(Value::as_str);
+                let mut changed = false;
+                {
+                    let mut tabs = self.tabs.lock();
+                    if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid)
+                        && (frame_id.is_none()
+                            || tab.main_frame_id.is_none()
+                            || tab.main_frame_id.as_deref() == frame_id)
+                    {
+                        if !tab.is_loading || tab.load_error.is_some() {
+                            tab.is_loading = true;
+                            tab.load_error = None;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    self.broadcast_state();
+                }
+            }
+            "Page.frameStoppedLoading" if is_tab => {
+                let frame_id = ev.params.get("frameId").and_then(Value::as_str);
+                let mut target_to_refresh: Option<String> = None;
+                {
+                    let mut tabs = self.tabs.lock();
+                    if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid)
+                        && (frame_id.is_none()
+                            || tab.main_frame_id.is_none()
+                            || tab.main_frame_id.as_deref() == frame_id)
+                    {
+                        tab.is_loading = false;
+                        target_to_refresh = Some(tab.target_id.clone());
+                    }
+                }
+                if let Some(tid) = target_to_refresh {
+                    self.broadcast_state();
+                    let session = Arc::clone(self);
+                    tokio::spawn(async move {
+                        session.refresh_tab_meta(&tid).await;
+                        session.refresh_tab_nav_history(&tid).await;
+                    });
                 }
             }
             "Page.frameNavigated" if is_tab || is_sub => {
@@ -796,6 +1037,7 @@ impl BrowserSession {
                     }
                     let blocked = !url.is_empty() && self.url_guard.read().check(&url).is_err();
                     if blocked {
+                        self.host_facts.lock().record_blocked_url(&url);
                         let cdp = self.cdp.clone();
                         let sid_owned = sid.to_owned();
                         tokio::spawn(async move {
@@ -809,27 +1051,46 @@ impl BrowserSession {
                         });
                         return;
                     }
+                    self.host_facts.lock().record_visited_url(&url);
+                    let mut nav_target: Option<String> = None;
                     {
                         let mut tabs = self.tabs.lock();
                         if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid) {
                             self.last_snapshots.lock().remove(&tab.target_id);
                             tab.url = url;
+                            tab.load_error = None;
                             tab.main_frame_id = frame_id.or(tab.main_frame_id.take());
                             tab.isolated_world_id = None;
+                            nav_target = Some(tab.target_id.clone());
                         }
                     }
                     self.broadcast_state();
+                    if let Some(tid) = nav_target {
+                        let session = Arc::clone(self);
+                        tokio::spawn(async move {
+                            session.refresh_tab_nav_history(&tid).await;
+                        });
+                    }
                 }
             }
             "Page.navigatedWithinDocument" if is_tab => {
                 if let Some(url) = ev.params.get("url").and_then(Value::as_str) {
+                    self.host_facts.lock().record_visited_url(url);
+                    let mut nav_target: Option<String> = None;
                     {
                         let mut tabs = self.tabs.lock();
                         if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid) {
                             tab.url = url.to_owned();
+                            nav_target = Some(tab.target_id.clone());
                         }
                     }
                     self.broadcast_state();
+                    if let Some(tid) = nav_target {
+                        let session = Arc::clone(self);
+                        tokio::spawn(async move {
+                            session.refresh_tab_nav_history(&tid).await;
+                        });
+                    }
                 }
             }
             "Page.screencastFrame" if is_tab => {
@@ -866,23 +1127,33 @@ impl BrowserSession {
                     });
                     return;
                 };
+                let (expected_vw, expected_vh) = *self.viewport.lock();
                 let width = ev
                     .params
                     .pointer("/metadata/deviceWidth")
                     .and_then(Value::as_u64)
-                    .unwrap_or(self.viewport.lock().0 as u64) as u32;
+                    .unwrap_or(expected_vw as u64) as u32;
                 let height = ev
                     .params
                     .pointer("/metadata/deviceHeight")
                     .and_then(Value::as_u64)
-                    .unwrap_or(self.viewport.lock().1 as u64) as u32;
+                    .unwrap_or(expected_vh as u64) as u32;
                 let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(data_b64) else {
                     let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
                     self.enqueue_screencast_ack(frame_id, sid.to_owned(), frame_sid, true);
                     return;
                 };
+                // 解析 JPEG SOF 真实分辨率并校验过期尺寸帧：丢弃 resize 过渡期的旧尺寸帧并立刻回 ack。
+                let jpeg_dims = parse_jpeg_dimensions(&raw);
+                if is_screencast_frame_stale(expected_vw, expected_vh, width, height, jpeg_dims) {
+                    let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
+                    self.enqueue_screencast_ack(frame_id, sid.to_owned(), frame_sid, true);
+                    return;
+                }
+                let generation = (self.frame_generation.load(Ordering::Acquire) & 0xFFFF) as u16;
                 let jpeg = Bytes::from(raw);
-                *self.last_frame.lock() = Some((target_id.clone(), jpeg.clone(), width, height));
+                *self.last_frame.lock() =
+                    Some((target_id.clone(), jpeg.clone(), width, height, generation));
                 let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
                 let sent = self
                     .screencast_tx
@@ -892,10 +1163,80 @@ impl BrowserSession {
                         jpeg,
                         width,
                         height,
+                        generation,
+                        flags: 0,
                     })
                     .is_ok();
                 if sent {
                     self.enqueue_screencast_ack(frame_id, sid.to_owned(), frame_sid, false);
+                    self.schedule_settle_frame();
+                }
+            }
+            "Runtime.bindingCalled" if is_tab => {
+                if ev.params.get("name").and_then(Value::as_str) == Some("__mocHostEvent")
+                    && let Some(payload_str) = ev.params.get("payload").and_then(Value::as_str)
+                    && let Ok(msg) = serde_json::from_str::<Value>(payload_str)
+                {
+                    let kind = msg.get("kind").and_then(Value::as_str).unwrap_or_default();
+                    match kind {
+                        "cursor" => {
+                            if let Some(cursor) = msg.get("cursor").and_then(Value::as_str) {
+                                let changed = {
+                                    let mut slot = self.last_css_cursor.write();
+                                    if *slot != cursor {
+                                        *slot = cursor.to_owned();
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if changed {
+                                    let _ = self
+                                        .screencast_tx
+                                        .send(ScreencastEvent::CssCursor(cursor.to_owned()));
+                                }
+                            }
+                        }
+                        "meta" => {
+                            let title = msg.get("title").and_then(Value::as_str);
+                            let favicon = msg.get("favicon").and_then(Value::as_str);
+                            let theme = msg.get("theme").and_then(Value::as_str);
+                            let mut changed = false;
+                            {
+                                let mut tabs = self.tabs.lock();
+                                if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid) {
+                                    if let Some(t) = title
+                                        && tab.title != t
+                                    {
+                                        tab.title = t.to_owned();
+                                        changed = true;
+                                    }
+                                    if let Some(fav) = favicon {
+                                        let next = (!fav.is_empty()).then(|| fav.to_owned());
+                                        if tab.favicon != next {
+                                            tab.favicon = next;
+                                            changed = true;
+                                        }
+                                    }
+                                    if let Some(th) = theme {
+                                        let parsed = if th == "dark" {
+                                            PageTheme::Dark
+                                        } else {
+                                            PageTheme::Light
+                                        };
+                                        if tab.page_theme != parsed {
+                                            tab.page_theme = parsed;
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if changed {
+                                self.broadcast_state();
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             "Runtime.consoleAPICalled" => {
@@ -971,33 +1312,67 @@ impl BrowserSession {
                 self.broadcast_state();
             }
             "Network.loadingFailed" => {
-                let tracked =
-                    ev.params
-                        .get("requestId")
-                        .and_then(Value::as_str)
-                        .and_then(|req_id| {
-                            self.inflight_requests
-                                .lock()
-                                .get_mut(sid)
-                                .and_then(|map| map.remove(req_id))
-                        });
+                let req_id_str = ev
+                    .params
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let tracked = if !req_id_str.is_empty() {
+                    self.inflight_requests
+                        .lock()
+                        .get_mut(sid)
+                        .and_then(|map| map.remove(&req_id_str))
+                } else {
+                    None
+                };
                 let error = ev
                     .params
                     .get("errorText")
                     .and_then(Value::as_str)
                     .unwrap_or("request failed")
                     .to_owned();
-                let kind = ev
-                    .params
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("other");
-                let (url, method) = match tracked {
-                    Some(info) => (truncate_chars(&info.url, 240), info.method),
-                    None => (format!("({kind})"), "GET".into()),
+                let kind_from_ev = ev.params.get("type").and_then(Value::as_str);
+                let (raw_url, method, kind, duration_ms, req_headers) = match tracked {
+                    Some(info) => (
+                        info.url,
+                        info.method,
+                        kind_from_ev.unwrap_or(&info.resource_type).to_owned(),
+                        Some(info.started.elapsed().as_millis() as u64),
+                        info.request_headers,
+                    ),
+                    None => {
+                        let k = kind_from_ev.unwrap_or("Other").to_owned();
+                        (format!("({k})"), "GET".into(), k, None, Vec::new())
+                    }
                 };
+                let safe_url = truncate_chars(&sanitize_url_for_log(&raw_url), 240);
+                // 记录主文档导航错误（排除用户主动中止与新导航覆盖产生的 ERR_ABORTED），用于画布错误遮罩。
+                if is_tab && kind == "Document" && !error.contains("ERR_ABORTED") {
+                    let mut tabs = self.tabs.lock();
+                    if let Some(tab) = tabs.iter_mut().find(|t| t.cdp_session_id == sid) {
+                        tab.is_loading = false;
+                        tab.load_error = Some(LoadError {
+                            code: error.clone(),
+                            message: format!("Failed to load {safe_url}: {error}"),
+                            url: safe_url.clone(),
+                        });
+                    }
+                }
+                self.push_network_request_entry(
+                    req_id_str,
+                    &raw_url,
+                    method.clone(),
+                    kind,
+                    None,
+                    false,
+                    Some(truncate_chars(&error, 200)),
+                    duration_ms,
+                    req_headers,
+                    Vec::new(),
+                );
                 let entry = NetworkErrorEntry {
-                    url,
+                    url: safe_url,
                     method,
                     status: None,
                     error: truncate_chars(&error, 200),
@@ -1037,6 +1412,7 @@ impl BrowserSession {
                     {
                         self.url_guard.read().block_metadata_host(host);
                     }
+                    self.host_facts.lock().record_blocked_url(url);
                     let cdp = self.cdp.clone();
                     let sid_owned = sid.to_owned();
                     tokio::spawn(async move {
@@ -1072,7 +1448,7 @@ impl BrowserSession {
                         errs.pop_front();
                     }
                     errs.push_back(NetworkErrorEntry {
-                        url: truncate_chars(url, 240),
+                        url: truncate_chars(&sanitize_url_for_log(url), 240),
                         method: "HTTP".into(),
                         status: None,
                         error: format!("blocked connection to cloud metadata IP {ip}"),
@@ -1080,39 +1456,82 @@ impl BrowserSession {
                     });
                     return;
                 }
+                let req_id_str = ev
+                    .params
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let url = ev
+                    .params
+                    .pointer("/response/url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 let status = ev
                     .params
                     .pointer("/response/status")
                     .and_then(Value::as_u64)
                     .unwrap_or(200);
-                if status >= 400 {
-                    let url = ev
-                        .params
-                        .pointer("/response/url")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let status_text = ev
-                        .params
-                        .pointer("/response/statusText")
-                        .and_then(Value::as_str)
-                        .unwrap_or("HTTP error");
-                    let method = ev
-                        .params
-                        .get("requestId")
-                        .and_then(Value::as_str)
-                        .and_then(|req_id| {
-                            self.inflight_requests
-                                .lock()
-                                .get(sid)
-                                .and_then(|map| map.get(req_id))
-                                .map(|info| info.method.clone())
+                let status_text = ev
+                    .params
+                    .pointer("/response/statusText")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let resp_headers = ev
+                    .params
+                    .pointer("/response/headers")
+                    .map(sanitize_headers_for_log)
+                    .unwrap_or_default();
+                let resource_type = ev
+                    .params
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Other")
+                    .to_owned();
+                let tracked_meta = if !req_id_str.is_empty() {
+                    self.inflight_requests
+                        .lock()
+                        .get(sid)
+                        .and_then(|map| map.get(&req_id_str))
+                        .map(|info| {
+                            (
+                                info.method.clone(),
+                                info.started.elapsed().as_millis() as u64,
+                                info.request_headers.clone(),
+                            )
                         })
-                        .unwrap_or_else(|| "GET".into());
+                } else {
+                    None
+                };
+                let (method, duration_ms, req_headers) = match tracked_meta {
+                    Some((m, d, h)) => (m, Some(d), h),
+                    None => ("GET".into(), None, Vec::new()),
+                };
+                self.push_network_request_entry(
+                    req_id_str,
+                    url,
+                    method.clone(),
+                    resource_type,
+                    Some(status as u16),
+                    status < 400,
+                    (status >= 400).then(|| truncate_chars(status_text, 120)),
+                    duration_ms,
+                    req_headers,
+                    resp_headers,
+                );
+                if status >= 400 {
                     let entry = NetworkErrorEntry {
-                        url: truncate_chars(url, 240),
+                        url: truncate_chars(&sanitize_url_for_log(url), 240),
                         method,
                         status: Some(status as u16),
-                        error: truncate_chars(status_text, 120),
+                        error: truncate_chars(
+                            if status_text.is_empty() {
+                                "HTTP error"
+                            } else {
+                                status_text
+                            },
+                            120,
+                        ),
                         at_ms: now_ms(),
                     };
                     {
@@ -1129,27 +1548,87 @@ impl BrowserSession {
                 }
             }
             "Page.javascriptDialogOpening" if is_tab => {
-                // 无人接管时自动关闭同步弹窗防止卡死渲染线程，并记入控制台日志；
-                // 对 beforeunload 放行离开，避免页面劫持取消重置与关闭导航。
-                if *self.control_mode.read() == ControlMode::Agent {
-                    let msg = ev
-                        .params
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    let dtype = ev
-                        .params
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("alert")
-                        .to_owned();
+                let msg = ev
+                    .params
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let dtype = ev
+                    .params
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("alert")
+                    .to_owned();
+                let default_prompt = ev
+                    .params
+                    .get("defaultPrompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let url = ev
+                    .params
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let has_browser_handler = ev
+                    .params
+                    .get("hasBrowserHandler")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let dialog_id = format!("dlg_{}", self.next_dialog_seq.fetch_add(1, Ordering::Relaxed));
+
+                // 1) 当有 WebUI 观察者且处于人工可交互态（人工接管、等待人工或 AI 空闲）时，
+                //    交由 WebUI 内置模态对话框响应，避免 Headless 模式下弹窗永久冻结渲染进程。
+                let route_to_human_ui = self.screencast_subs.load(Ordering::Acquire) > 0
+                    && self.human_interactive_allowed();
+                if route_to_human_ui {
+                    let info = PendingDialog {
+                        id: dialog_id.clone(),
+                        dialog_type: dtype.clone(),
+                        message: truncate_chars(&msg, 600),
+                        default_prompt: truncate_chars(&default_prompt, 240),
+                        url: sanitize_url_for_log(&url),
+                        has_browser_handler,
+                    };
+                    *self.pending_dialog.lock() = Some(ActiveDialog {
+                        info: info.clone(),
+                        cdp_session_id: sid.to_owned(),
+                    });
+                    let _ = self.screencast_tx.send(ScreencastEvent::DialogOpened(info));
+                    // 5 分钟兜底自动取消，防止前端断连后渲染进程永久挂死。
+                    let weak = Arc::downgrade(self);
+                    let id_for_timeout = dialog_id;
+                    tokio::spawn(async move {
+                        tokio::time::sleep(DIALOG_FAILSAFE_TIMEOUT).await;
+                        if let Some(session) = weak.upgrade() {
+                            let _ = session.respond_dialog(Some(&id_for_timeout), false, None).await;
+                        }
+                    });
+                } else {
+                    // 2) AI 忙碌或无前端订阅时，安全自动处理并记入脚本事件队列 + HUD + 控制台。
+                    let accept = matches!(dtype.as_str(), "alert" | "beforeunload");
+                    let summary = format!(
+                        "{dtype} ({}): {}",
+                        if accept { "accepted" } else { "dismissed" },
+                        truncate_chars(&msg, 200)
+                    );
+                    self.record_recent_event("dialog", summary.clone());
+                    self.push_script_event(
+                        "dialog",
+                        json!({
+                            "id": dialog_id,
+                            "type": dtype,
+                            "message": msg,
+                            "defaultValue": default_prompt,
+                            "handled": true,
+                            "accepted": accept,
+                        }),
+                    );
                     let entry = ConsoleEntry {
                         level: "warning".into(),
-                        text: format!(
-                            "[auto-handled {dtype} dialog] {}",
-                            truncate_chars(&msg, 240)
-                        ),
+                        text: format!("[auto-handled {dtype} dialog] {}", truncate_chars(&msg, 240)),
                         at_ms: now_ms(),
                     };
                     {
@@ -1162,7 +1641,6 @@ impl BrowserSession {
                     let _ = self.screencast_tx.send(ScreencastEvent::Console(entry));
                     let cdp = self.cdp.clone();
                     let sid_owned = sid.to_owned();
-                    let accept = matches!(dtype.as_str(), "alert" | "beforeunload");
                     tokio::spawn(async move {
                         let _ = cdp
                             .call_session(
@@ -1172,6 +1650,59 @@ impl BrowserSession {
                             )
                             .await;
                     });
+                }
+            }
+            "Page.fileChooserOpened" if is_tab => {
+                let mode = ev
+                    .params
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("selectSingle")
+                    .to_owned();
+                let backend_node_id = ev.params.get("backendNodeId").and_then(Value::as_i64);
+                let frame_id = ev
+                    .params
+                    .get("frameId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let target_id = self
+                    .tabs
+                    .lock()
+                    .iter()
+                    .find(|t| t.cdp_session_id == sid)
+                    .map(|t| t.target_id.clone())
+                    .unwrap_or_default();
+                let chooser_id = format!("fc_{}", self.next_dialog_seq.fetch_add(1, Ordering::Relaxed));
+                let info = PendingFileChooser {
+                    chooser_id: chooser_id.clone(),
+                    multiple: mode == "selectMultiple",
+                    mode,
+                    backend_node_id,
+                    frame_id,
+                };
+                *self.pending_file_chooser.lock() = Some(ActiveFileChooser {
+                    info: info.clone(),
+                    cdp_session_id: sid.to_owned(),
+                });
+                if self.screencast_subs.load(Ordering::Acquire) > 0
+                    && self.human_interactive_allowed()
+                {
+                    let _ = self
+                        .screencast_tx
+                        .send(ScreencastEvent::FileChooserOpened(info));
+                } else {
+                    self.record_recent_event(
+                        "filechooser",
+                        format!("file chooser opened ({})", info.mode),
+                    );
+                    self.push_script_event(
+                        "filechooser",
+                        json!({
+                            "chooserId": chooser_id,
+                            "multiple": info.multiple,
+                            "targetId": target_id,
+                        }),
+                    );
                 }
             }
             _ => {}
@@ -1303,18 +1834,25 @@ impl BrowserSession {
 
         // 人工接管或 AI 空闲时点击链接/弹窗（如 OAuth 登录）自动切过去展示，避免后台静默打开导致画面无响应。
         let make_active = self.human_interactive_allowed();
+        let owner = if make_active {
+            TabOwner::Human
+        } else {
+            TabOwner::Agent
+        };
+        let popup_url = if initial_url.is_empty() {
+            "about:blank".to_owned()
+        } else {
+            initial_url
+        };
         if let Err(err) = self
             .initialize_tab_session(
                 target_id.clone(),
                 cdp_session_id,
-                if initial_url.is_empty() {
-                    "about:blank".to_owned()
-                } else {
-                    initial_url
-                },
+                popup_url.clone(),
                 initial_title,
                 waiting_for_debugger,
                 make_active,
+                owner,
             )
             .await
         {
@@ -1323,6 +1861,15 @@ impl BrowserSession {
                 .cdp
                 .call("Target.closeTarget", json!({"targetId": target_id}))
                 .await;
+        } else {
+            self.record_recent_event(
+                "popup",
+                format!("opened popup tab {target_id} ({})", truncate_chars(&popup_url, 120)),
+            );
+            self.push_script_event(
+                "popup",
+                json!({ "targetId": target_id, "url": popup_url }),
+            );
         }
     }
 
@@ -1449,6 +1996,10 @@ impl BrowserSession {
 
     /// 打开新标签页并初始化 CDP 域、视口、请求守卫与 Isolated World 注入。
     pub async fn open_new_tab(&self) -> Result<String, BrowserError> {
+        self.open_new_tab_with_owner(TabOwner::Agent).await
+    }
+
+    async fn open_new_tab_with_owner(&self, owner: TabOwner) -> Result<String, BrowserError> {
         // Chromium 134+ 在非 newWindow 的 `Target.createTarget` 中拒绝 width/height/left/top/windowState
         //（-32602 "Target position can only be set for new windows"）。
         // 视口尺寸由启动参数 `--window-size` 与 `initialize_tab_session` 中的
@@ -1498,11 +2049,13 @@ impl BrowserSession {
             String::new(),
             waiting_for_debugger,
             true,
+            owner,
         )
         .await?;
         Ok(target_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn initialize_tab_session(
         &self,
         target_id: String,
@@ -1511,8 +2064,10 @@ impl BrowserSession {
         initial_title: String,
         waiting_for_debugger: bool,
         make_active: bool,
+        owner: TabOwner,
     ) -> Result<(), BrowserError> {
         let (vw, vh) = *self.viewport.lock();
+        let dpr = (self.viewport_dpr_x100.load(Ordering::Acquire) as f64 / 100.0).clamp(1.0, 2.0);
 
         // 先登记页签再启用 Fetch.enable，保证首条 `Fetch.requestPaused` 到达时立即归属本会话；
         // 若检测到并发重复 attach，务必放行并分离重复 sessionId，避免残留暂停会话冻住 popup。
@@ -1528,6 +2083,13 @@ impl BrowserSession {
                     isolated_world_id: None,
                     url: initial_url,
                     title: initial_title,
+                    is_loading: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                    favicon: None,
+                    owner,
+                    load_error: None,
+                    page_theme: PageTheme::Light,
                 });
                 false
             }
@@ -1620,8 +2182,29 @@ impl BrowserSession {
                 json!({
                     "width": vw,
                     "height": vh,
-                    "deviceScaleFactor": 1,
+                    "deviceScaleFactor": dpr,
                     "mobile": self.viewport_mobile.load(Ordering::Acquire),
+                }),
+            )
+            .await;
+        // 拦截 `<input type="file">` 原生系统弹窗，转交 WebUI 文件桥或脚本控制。
+        let _ = self
+            .cdp
+            .call_session(
+                &cdp_session_id,
+                "Page.setInterceptFileChooserDialog",
+                json!({"enabled": true}),
+            )
+            .await;
+        // 绑定轻量宿主事件通道，供 Isolated World 内的 page_agent 实时推送 CSS 光标、标题与主题变化。
+        let _ = self
+            .cdp
+            .call_session(
+                &cdp_session_id,
+                "Runtime.addBinding",
+                json!({
+                    "name": "__mocHostEvent",
+                    "executionContextName": "moc_page_agent",
                 }),
             )
             .await;
@@ -1722,7 +2305,7 @@ impl BrowserSession {
                     cdp_session_id,
                     "Runtime.evaluate",
                     json!({
-                        "expression": "Boolean(globalThis.__mocPageAgent && globalThis.__mocPageAgent.__version === 2)",
+                        "expression": "Boolean(globalThis.__mocPageAgent && globalThis.__mocPageAgent.__version === 3)",
                         "contextId": ctx_id,
                         "returnByValue": true,
                     }),
@@ -1942,7 +2525,7 @@ impl BrowserSession {
             return (String::new(), String::new());
         };
         let params = json!({
-            "expression": "({ url: location.href, title: document.title || '' })",
+            "expression": "(() => { const icon = document.querySelector('link[rel~=\"icon\" i], link[rel=\"shortcut icon\" i]'); let dark = false; try { const bg = getComputedStyle(document.body || document.documentElement).backgroundColor; const m = bg && bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/); if (m) { const a = m[4] !== undefined ? parseFloat(m[4]) : 1; if (a > 0.2) { const lum = (0.299 * +m[1] + 0.587 * +m[2] + 0.114 * +m[3]) / 255; dark = lum < 0.45; } else { dark = matchMedia('(prefers-color-scheme: dark)').matches; } } } catch {} return { url: location.href, title: document.title || '', favicon: (icon && icon.href) || '', theme: dark ? 'dark' : 'light' }; })()",
             "returnByValue": true,
         });
         let eval = match timeout {
@@ -1970,14 +2553,29 @@ impl BrowserSession {
                 .and_then(Value::as_str)
                 .unwrap_or(&tab.title)
                 .to_owned();
+            let favicon = obj
+                .get("favicon")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let page_theme = if obj.get("theme").and_then(Value::as_str) == Some("dark") {
+                PageTheme::Dark
+            } else {
+                PageTheme::Light
+            };
             let mut changed = false;
             {
                 let mut tabs = self.tabs.lock();
                 if let Some(entry) = tabs.iter_mut().find(|t| t.target_id == target_id)
-                    && (entry.url != url || entry.title != title)
+                    && (entry.url != url
+                        || entry.title != title
+                        || entry.favicon != favicon
+                        || entry.page_theme != page_theme)
                 {
                     entry.url.clone_from(&url);
                     entry.title.clone_from(&title);
+                    entry.favicon = favicon;
+                    entry.page_theme = page_theme;
                     changed = true;
                 }
             }
@@ -2076,16 +2674,42 @@ impl BrowserSession {
             initial_logs: Some(ScreencastEvent::Logs {
                 console: self.recent_console_logs(LOG_RING_CAPACITY),
                 network: self.recent_network_errors(LOG_RING_CAPACITY),
+                requests: self.recent_network_requests(LOG_RING_CAPACITY),
             }),
+            initial_dialog: self.pending_dialog(),
+            initial_file_chooser: self.pending_file_chooser(),
+            initial_downloads: self.recent_downloads(),
+            initial_css_cursor: self.current_css_cursor(),
         }
     }
 
     pub async fn set_screencast_viewport(&self, max_width: u32, max_height: u32) {
-        let clamped_w = max_width.clamp(320, 1920);
-        let clamped_h = max_height.clamp(240, 1200);
+        self.set_screencast_viewport_with_dpr(max_width, max_height, None)
+            .await;
+    }
+
+    pub async fn set_screencast_viewport_with_dpr(
+        &self,
+        max_width: u32,
+        max_height: u32,
+        dpr: Option<f64>,
+    ) {
+        let clamped_w = max_width.clamp(320, 2560);
+        let clamped_h = max_height.clamp(240, 1600);
         let prev_w = self.screencast_max_w.swap(clamped_w, Ordering::Relaxed);
         let prev_h = self.screencast_max_h.swap(clamped_h, Ordering::Relaxed);
-        if prev_w == clamped_w && prev_h == clamped_h {
+        let mut dpr_changed = false;
+        if let Some(raw_dpr) = dpr {
+            let scaled = (raw_dpr.clamp(1.0, 2.0) * 100.0).round() as u32;
+            let prev_dpr = self.viewport_dpr_x100.swap(scaled, Ordering::AcqRel);
+            if prev_dpr != scaled {
+                dpr_changed = true;
+                let (vw, vh) = *self.viewport.lock();
+                let mobile = self.viewport_mobile.load(Ordering::Acquire);
+                let _ = self.apply_viewport_with_dpr(vw, vh, mobile, scaled).await;
+            }
+        }
+        if prev_w == clamped_w && prev_h == clamped_h && !dpr_changed {
             return;
         }
         if self.screencast_subs.load(Ordering::Acquire) > 0 {
@@ -2100,6 +2724,7 @@ impl BrowserSession {
         }
         self.note_screencast_activity();
         let tab = self.resolve_tab(None)?;
+        self.frame_generation.fetch_add(1, Ordering::AcqRel);
         let prev_target = {
             let mut slot = self.screencast_target.lock();
             let prev = slot.clone();
@@ -2124,8 +2749,11 @@ impl BrowserSession {
             }
             self.screencast_pacer_notify.notify_one();
         }
-        let max_w = self.screencast_max_w.load(Ordering::Relaxed);
-        let max_h = self.screencast_max_h.load(Ordering::Relaxed);
+        let dpr = (self.viewport_dpr_x100.load(Ordering::Acquire) as f64 / 100.0).clamp(1.0, 2.0);
+        let max_w = ((self.screencast_max_w.load(Ordering::Relaxed) as f64 * dpr).round() as u32)
+            .clamp(320, 2560);
+        let max_h = ((self.screencast_max_h.load(Ordering::Relaxed) as f64 * dpr).round() as u32)
+            .clamp(240, 1600);
         let _ = self
             .cdp
             .call_session(
@@ -2133,7 +2761,7 @@ impl BrowserSession {
                 "Page.startScreencast",
                 json!({
                     "format": "jpeg",
-                    "quality": 78,
+                    "quality": 74,
                     "maxWidth": max_w,
                     "maxHeight": max_h,
                     "everyNthFrame": 1,
@@ -2145,7 +2773,8 @@ impl BrowserSession {
 
     /// 静态页面在首次订阅或重连时合成器可能不主动吐帧；手动截一张 JPEG 作为首帧，避免永久转圈。
     async fn push_fallback_preview_frame(&self) {
-        let generation = self.next_frame_id.load(Ordering::Acquire);
+        let frame_seq = self.next_frame_id.load(Ordering::Acquire);
+        let gen_before = self.frame_generation.load(Ordering::Acquire);
         let Ok(tab) = self.resolve_tab(None) else {
             return;
         };
@@ -2154,7 +2783,7 @@ impl BrowserSession {
             .call_session_timeout(
                 &tab.cdp_session_id,
                 "Page.captureScreenshot",
-                json!({ "format": "jpeg", "quality": 75 }),
+                json!({ "format": "jpeg", "quality": 82 }),
                 Duration::from_secs(3),
             )
             .await;
@@ -2173,12 +2802,15 @@ impl BrowserSession {
         {
             return;
         }
-        if self.next_frame_id.load(Ordering::Acquire) != generation {
+        if self.next_frame_id.load(Ordering::Acquire) != frame_seq
+            || self.frame_generation.load(Ordering::Acquire) != gen_before
+        {
             return;
         }
         let (vw, vh) = *self.viewport.lock();
+        let generation = (gen_before & 0xFFFF) as u16;
         let jpeg = Bytes::from(raw);
-        *self.last_frame.lock() = Some((tab.target_id.clone(), jpeg.clone(), vw, vh));
+        *self.last_frame.lock() = Some((tab.target_id.clone(), jpeg.clone(), vw, vh, generation));
         let frame_id = self.next_frame_id.fetch_add(1, Ordering::Relaxed);
         let _ = self.screencast_tx.send(ScreencastEvent::Frame {
             target_id: tab.target_id,
@@ -2186,6 +2818,8 @@ impl BrowserSession {
             jpeg,
             width: vw,
             height: vh,
+            generation,
+            flags: 1,
         });
     }
 
@@ -2384,6 +3018,22 @@ impl BrowserSession {
             ));
         }
         let tab = self.resolve_tab(None)?;
+        // 鼠标侧键直接映射到浏览器前进/后退导航（对齐桌面浏览器体验）。
+        if ev.event == "down"
+            && let Some(btn) = ev.button.as_deref()
+            && matches!(btn, "back" | "forward")
+        {
+            self.navigate_history(&tab, btn).await?;
+            return Ok(());
+        }
+        if ev.event == "up"
+            && ev
+                .button
+                .as_deref()
+                .is_some_and(|btn| matches!(btn, "back" | "forward"))
+        {
+            return Ok(());
+        }
         let cdp_type = match ev.event.as_str() {
             "move" => "mouseMoved",
             "down" => "mousePressed",
@@ -2406,7 +3056,17 @@ impl BrowserSession {
             params["deltaY"] = json!(ev.delta_y.unwrap_or(0.0));
         } else {
             *self.last_mouse_pos.lock() = (ev.x, ev.y);
-            params["button"] = json!(ev.button.unwrap_or_else(|| "left".into()));
+            let default_btn = if cdp_type == "mouseMoved" {
+                match ev.buttons.unwrap_or(0) {
+                    b if (b & 1) != 0 => "left",
+                    b if (b & 2) != 0 => "right",
+                    b if (b & 4) != 0 => "middle",
+                    _ => "none",
+                }
+            } else {
+                "left"
+            };
+            params["button"] = json!(ev.button.unwrap_or_else(|| default_btn.to_owned()));
             params["buttons"] =
                 json!(
                     ev.buttons
@@ -2451,8 +3111,25 @@ impl BrowserSession {
             ));
         }
         let tab = self.resolve_tab(None)?;
+        let (_, mapped_code, mapped_vk, mapped_text) = map_key_spec(&ev.key);
+        let modifiers = ev.modifiers.unwrap_or(0);
+        let text = ev.text.or_else(|| {
+            if ev.event == "down" && (modifiers & !8) == 0 {
+                mapped_text
+            } else {
+                None
+            }
+        });
+        // 区分 `rawKeyDown`（无文本控制键/修饰快捷键）与 `keyDown`（带文本输入），
+        // 对齐 Chromium CDP 事件模型，避免长按与快捷键在富文本编辑器中丢事件或双输。
         let cdp_type = match ev.event.as_str() {
-            "down" => "keyDown",
+            "down" => {
+                if text.is_some() {
+                    "keyDown"
+                } else {
+                    "rawKeyDown"
+                }
+            }
             "up" => "keyUp",
             "char" => "char",
             other => {
@@ -2461,26 +3138,19 @@ impl BrowserSession {
                 )));
             }
         };
-        let (_, mapped_code, mapped_vk, mapped_text) = map_key_spec(&ev.key);
-        let modifiers = ev.modifiers.unwrap_or(0);
         let mut params = json!({
             "type": cdp_type,
             "key": ev.key,
             "modifiers": modifiers,
+            "autoRepeat": ev.repeat,
         });
         let code = ev.code.unwrap_or(mapped_code);
         if !code.is_empty() {
             params["code"] = json!(code);
         }
-        let text = ev.text.or_else(|| {
-            if cdp_type == "keyDown" && (modifiers & !8) == 0 {
-                mapped_text
-            } else {
-                None
-            }
-        });
-        if let Some(text) = text {
+        if let Some(ref text) = text {
             params["text"] = json!(text);
+            params["unmodifiedText"] = json!(text);
         }
         let vk = ev.key_code.filter(|&v| v > 0).unwrap_or(mapped_vk);
         if vk > 0 {
@@ -2488,7 +3158,7 @@ impl BrowserSession {
             params["nativeVirtualKeyCode"] = json!(vk);
         }
         // 为常见 Ctrl/Meta 剪贴板/全选快捷键补全 CDP commands，确保 Headless Chromium 正确响应
-        if cdp_type == "keyDown" && (modifiers == 2 || modifiers == 4) {
+        if matches!(cdp_type, "keyDown" | "rawKeyDown") && (modifiers == 2 || modifiers == 4) {
             if let Some(cmd) = shortcut_edit_command(&ev.key) {
                 params["commands"] = json!([cmd]);
             }
@@ -2645,7 +3315,7 @@ impl BrowserSession {
                 "take over control before opening a new tab".into(),
             ));
         }
-        let target_id = self.open_new_tab().await?;
+        let target_id = self.open_new_tab_with_owner(TabOwner::Human).await?;
         if let Some(raw_url) = url.map(str::trim).filter(|u| !u.is_empty()) {
             let guard = self.url_guard.read().clone();
             let checked = guard.check_async(raw_url).await?;
@@ -2690,12 +3360,23 @@ impl BrowserSession {
         Ok(self.state_snapshot())
     }
 
-    /// WebUI 侧调整浏览器逻辑视口（支持 Desktop / Mobile / Fit Panel 预设）。
+    /// WebUI 侧调整浏览器逻辑视口（支持 Desktop / Mobile / Fit Panel 预设与可选 HiDPI DPR）。
     pub async fn human_set_viewport(
         &self,
         width: u32,
         height: u32,
         mobile: bool,
+    ) -> Result<BrowserStateSnapshot, BrowserError> {
+        self.human_set_viewport_with_dpr(width, height, mobile, None)
+            .await
+    }
+
+    pub async fn human_set_viewport_with_dpr(
+        &self,
+        width: u32,
+        height: u32,
+        mobile: bool,
+        dpr: Option<f64>,
     ) -> Result<BrowserStateSnapshot, BrowserError> {
         let _guard = self.action_lock.lock().await;
         if !self.human_interactive_allowed() {
@@ -2703,8 +3384,16 @@ impl BrowserSession {
                 "take over control before resizing viewport".into(),
             ));
         }
-        self.apply_viewport(width.clamp(320, 3840), height.clamp(240, 2160), mobile)
-            .await?;
+        let scaled = dpr
+            .map(|d| (d.clamp(1.0, 2.0) * 100.0).round() as u32)
+            .unwrap_or_else(|| self.viewport_dpr_x100.load(Ordering::Acquire));
+        self.apply_viewport_with_dpr(
+            width.clamp(320, 3840),
+            height.clamp(240, 2160),
+            mobile,
+            scaled,
+        )
+        .await?;
         Ok(self.state_snapshot())
     }
 
@@ -2714,6 +3403,19 @@ impl BrowserSession {
         height: u32,
         mobile: bool,
     ) -> Result<(), BrowserError> {
+        let scaled = self.viewport_dpr_x100.load(Ordering::Acquire);
+        self.apply_viewport_with_dpr(width, height, mobile, scaled)
+            .await
+    }
+
+    async fn apply_viewport_with_dpr(
+        &self,
+        width: u32,
+        height: u32,
+        mobile: bool,
+        dpr_x100: u32,
+    ) -> Result<(), BrowserError> {
+        let dpr = (dpr_x100 as f64 / 100.0).clamp(1.0, 2.0);
         let sessions: Vec<String> = self
             .tabs
             .lock()
@@ -2726,15 +3428,21 @@ impl BrowserSession {
                     &sid,
                     "Emulation.setDeviceMetricsOverride",
                     json!({
-                        "width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile,
+                        "width": width,
+                        "height": height,
+                        "deviceScaleFactor": dpr,
+                        "mobile": mobile,
                     }),
                 )
                 .await?;
         }
         *self.viewport.lock() = (width, height);
         self.viewport_mobile.store(mobile, Ordering::Release);
+        self.viewport_dpr_x100
+            .store((dpr * 100.0).round() as u32, Ordering::Release);
         *self.last_mouse_pos.lock() = (width as f64 / 2.0, height as f64 / 2.0);
         *self.last_frame.lock() = None;
+        self.frame_generation.fetch_add(1, Ordering::AcqRel);
         self.broadcast_state();
         if self.screencast_subs.load(Ordering::Acquire) > 0 {
             self.start_screencast_on_active().await?;
@@ -2743,20 +3451,35 @@ impl BrowserSession {
         Ok(())
     }
 
-    /// 清空控制台与网络错误观测缓冲（供 WebUI 日志抽屉清空按钮）。
+    /// 清空控制台与网络观测缓冲（供 WebUI 日志抽屉清空按钮）。
     pub fn clear_logs(&self) {
         self.console_logs.lock().clear();
         self.network_errors.lock().clear();
+        self.network_requests.lock().clear();
         let _ = self.screencast_tx.send(ScreencastEvent::Logs {
             console: Vec::new(),
             network: Vec::new(),
+            requests: Vec::new(),
         });
         self.broadcast_state();
     }
 
-    /// 针对显式目标页签执行历史导航（reload / back / forward），供人工接管与脚本共同复用。
+    /// 针对显式目标页签执行历史导航（reload / stop / back / forward），供人工接管与脚本共同复用。
     async fn navigate_history(&self, tab: &TabState, action: &str) -> Result<(), BrowserError> {
         match action {
+            "stop" => {
+                self.cdp
+                    .call_session(&tab.cdp_session_id, "Page.stopLoading", json!({}))
+                    .await?;
+                {
+                    let mut tabs = self.tabs.lock();
+                    if let Some(entry) = tabs.iter_mut().find(|t| t.target_id == tab.target_id) {
+                        entry.is_loading = false;
+                    }
+                }
+                self.broadcast_state();
+                return Ok(());
+            }
             "reload" => {
                 self.cdp
                     .call_session(&tab.cdp_session_id, "Page.reload", json!({}))
@@ -2928,12 +3651,15 @@ impl BrowserSession {
         match op {
             "newPage" | "bringToFront" | "closePage" | "goto" | "reload" | "goBack"
             | "goForward" | "waitForLoadState" | "waitForDomSettle" | "waitForSelector"
-            | "waitForURL" | "waitForTimeout" | "setViewportSize" => {
+            | "waitForURL" | "waitForTimeout" | "setViewportSize" | "waitForEvent"
+            | "handleScriptDialog" => {
                 Box::pin(self.dispatch_nav_wait_op(op, &params, target_id_opt, cancel, deadline))
                     .await
             }
-            "click" | "dblclick" | "hover" | "fill" | "type" | "press" | "selectOption"
-            | "check" | "scrollIntoView" | "setInputFiles" => {
+            "click" | "dblclick" | "hover" | "fill" | "type" | "press" | "pressSequentially"
+            | "selectOption" | "check" | "scrollIntoView" | "setInputFiles"
+            | "handleScriptFileChooser" | "focus" | "blur" | "selectText" | "dragTo"
+            | "dragAndDrop" | "dispatchEvent" => {
                 Box::pin(self.dispatch_dom_input_op(
                     op,
                     &params,
@@ -3023,29 +3749,37 @@ impl BrowserSession {
                     .await?;
                 Ok(res.get("count").cloned().unwrap_or(json!(0)))
             }.await),
-            "isVisible" | "isEnabled" | "isChecked" | "boundingBox" => Some(async {
+            "pollEvents" => Some(Ok(self.script_event_queues.lock().drain_all())),
+            "isVisible" | "isHidden" | "isEnabled" | "isDisabled" | "isChecked" | "isEditable"
+            | "boundingBox" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
                 let res = self
                     .call_page_agent(&tab.target_id, "queryLocator", json!([chain]), false)
                     .await?;
                 let first = res.pointer("/matches/0");
+                let visible = first
+                    .and_then(|m| m.get("visible"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let disabled = first
+                    .and_then(|m| m.get("disabled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 Ok(match op {
-                    "isVisible" => json!(
-                        first
-                            .and_then(|m| m.get("visible"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                    ),
-                    "isEnabled" => json!(
-                        !first
-                            .and_then(|m| m.get("disabled"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true)
-                    ),
+                    "isVisible" => json!(visible),
+                    "isHidden" => json!(!visible),
+                    "isEnabled" => json!(!disabled),
+                    "isDisabled" => json!(disabled),
                     "isChecked" => json!(
                         first
                             .and_then(|m| m.get("checked"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    ),
+                    "isEditable" => json!(
+                        first
+                            .and_then(|m| m.get("editable"))
                             .and_then(Value::as_bool)
                             .unwrap_or(false)
                     ),
@@ -3056,13 +3790,26 @@ impl BrowserSession {
                     _ => Value::Null,
                 })
             }.await),
-            "textContent" | "innerText" | "inputValue" => Some(async {
+            "textContent" | "innerText" | "inputValue" | "innerHTML" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
                 let res = self
                     .call_page_agent(&tab.target_id, "readText", json!([chain, op]), false)
                     .await?;
                 check_page_result(res, "value")
+            }.await),
+            "allTextContents" | "allInnerTexts" => Some(async {
+                let tab = self.resolve_tab(target_id_opt)?;
+                let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                let mode = if op == "allInnerTexts" {
+                    "innerText"
+                } else {
+                    "textContent"
+                };
+                let res = self
+                    .call_page_agent(&tab.target_id, "readAllText", json!([chain, mode]), false)
+                    .await?;
+                check_page_result(res, "values")
             }.await),
             "getAttribute" => Some(async {
                 let tab = self.resolve_tab(target_id_opt)?;
@@ -3091,7 +3838,7 @@ impl BrowserSession {
     ) -> Result<Value, BrowserError> {
         match op {
             "newPage" => {
-                let target_id = self.open_new_tab().await?;
+                let target_id = self.open_new_tab_with_owner(TabOwner::Human).await?;
                 Ok(json!({"targetId": target_id}))
             }
             "bringToFront" => {
@@ -3399,6 +4146,29 @@ impl BrowserSession {
                 self.apply_viewport(width, height, false).await?;
                 Ok(json!({"width": width, "height": height}))
             }
+            "waitForEvent" => {
+                let kind = params
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let timeout_ms = params
+                    .pointer("/options/timeout")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(15_000)
+                    .min(remaining_ms(deadline)?);
+                self.wait_for_script_event(kind, timeout_ms, cancel, deadline)
+                    .await
+            }
+            "handleScriptDialog" => {
+                let id = params.get("id").and_then(Value::as_str);
+                let accept = params
+                    .get("accept")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let prompt_text = params.get("promptText").and_then(Value::as_str);
+                let handled = self.respond_dialog(id, accept, prompt_text).await?;
+                Ok(json!({"handled": handled}))
+            }
             other => Err(BrowserError::InvalidArgument(format!(
                 "unsupported browser operation `{other}`"
             ))),
@@ -3682,18 +4452,32 @@ impl BrowserSession {
             "setInputFiles" => {
                 let tab = self.resolve_tab(target_id_opt)?;
                 let chain = params.get("chain").cloned().unwrap_or(json!([]));
-                let raw_files: Vec<String> = params
+                let raw_items = params
                     .get("files")
                     .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
+                    .cloned()
                     .unwrap_or_default();
-                let validated = upload_guard.validate(&raw_files)?;
-                let browser_paths: Vec<String> = validated
+                let mut raw_paths: Vec<String> = Vec::new();
+                let mut virtual_items: Vec<Value> = Vec::new();
+                for item in raw_items {
+                    if let Some(s) = item.as_str() {
+                        raw_paths.push(s.to_owned());
+                    } else if item.is_object() {
+                        virtual_items.push(item);
+                    }
+                }
+                let mut all_paths = upload_guard.validate(&raw_paths)?;
+                if !virtual_items.is_empty() {
+                    let stage_dir = self
+                        .download_dir
+                        .read()
+                        .clone()
+                        .unwrap_or_else(|| std::env::temp_dir().join("moc-browser-uploads"))
+                        .join(".staged_uploads");
+                    let staged = stage_virtual_upload_files(&stage_dir, &virtual_items)?;
+                    all_paths.extend(staged);
+                }
+                let browser_paths: Vec<String> = all_paths
                     .iter()
                     .map(|p| {
                         if self.is_windows_host {
@@ -3758,6 +4542,171 @@ impl BrowserSession {
                     .await;
                 upload?;
                 Ok(json!({"uploaded": browser_paths.len()}))
+            }
+            "handleScriptFileChooser" => {
+                let id = params.get("chooserId").and_then(Value::as_str);
+                let raw_files: Vec<String> = params
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let count = self.respond_file_chooser(id, &raw_files, upload_guard).await?;
+                Ok(json!({"uploaded": count}))
+            }
+            "pressSequentially" => {
+                let tab = self.resolve_tab(target_id_opt)?;
+                let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                let text = params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let delay_ms = params
+                    .pointer("/options/delay")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .min(200);
+                let target = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        chain,
+                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
+                let (cx, cy, rect) = target_center_and_rect(&target);
+                let label = target_label(&target);
+                self.emit_action_hint(
+                    CursorState::Typing,
+                    format!("Typing into {label}"),
+                    Some(rect),
+                );
+                self.cdp_mouse_move(&tab.cdp_session_id, cx, cy).await?;
+                self.cdp_mouse_click(&tab.cdp_session_id, cx, cy, 1).await?;
+                for ch in text.chars() {
+                    if cancel.is_cancelled() {
+                        return Err(BrowserError::Cancelled);
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(BrowserError::Timeout("pressSequentially timed out".into()));
+                    }
+                    let s = ch.to_string();
+                    self.cdp
+                        .call_session(&tab.cdp_session_id, "Input.insertText", json!({"text": s}))
+                        .await?;
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "focus" | "blur" | "selectText" => {
+                let tab = self.resolve_tab(target_id_opt)?;
+                let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                let method = match op {
+                    "focus" => "focusElement",
+                    "blur" => "blurElement",
+                    _ => "selectElementText",
+                };
+                let res = self
+                    .call_page_agent(&tab.target_id, method, json!([chain]), false)
+                    .await?;
+                check_page_result(res, "ok")
+            }
+            "dispatchEvent" => {
+                let tab = self.resolve_tab(target_id_opt)?;
+                let chain = params.get("chain").cloned().unwrap_or(json!([]));
+                let event_type = params
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let event_init = params.get("eventInit").cloned().unwrap_or(json!({}));
+                let res = self
+                    .call_page_agent(
+                        &tab.target_id,
+                        "dispatchDomEvent",
+                        json!([chain, event_type, event_init]),
+                        false,
+                    )
+                    .await?;
+                check_page_result(res, "ok")
+            }
+            "dragTo" | "dragAndDrop" => {
+                let tab = self.resolve_tab(target_id_opt)?;
+                let src_chain = params
+                    .get("sourceChain")
+                    .or_else(|| params.get("chain"))
+                    .cloned()
+                    .unwrap_or(json!([]));
+                let dst_chain = params.get("targetChain").cloned().unwrap_or(json!([]));
+                let src = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        src_chain,
+                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
+                let dst = self
+                    .resolve_actionable_target(
+                        &tab.target_id,
+                        dst_chain,
+                        ActionabilityOptions::from_params(&params, true, true, false, true),
+                        cancel,
+                        deadline,
+                    )
+                    .await?;
+                let (sx, sy, srect) = target_center_and_rect(&src);
+                let (dx, dy, drect) = target_center_and_rect(&dst);
+                let src_label = target_label(&src);
+                let dst_label = target_label(&dst);
+                self.emit_action_hint(
+                    CursorState::Clicking,
+                    format!("Dragging {src_label} to {dst_label}"),
+                    Some(srect),
+                );
+                self.cdp_mouse_move(&tab.cdp_session_id, sx, sy).await?;
+                self.cdp
+                    .call_session(
+                        &tab.cdp_session_id,
+                        "Input.dispatchMouseEvent",
+                        json!({"type": "mousePressed", "x": sx, "y": sy, "button": "left", "buttons": 1, "clickCount": 1}),
+                    )
+                    .await?;
+                // 分步平滑拖曳，触发浏览器的 dragstart / mousemove / drop 事件序列
+                let steps = 8usize;
+                for i in 1..=steps {
+                    let t = i as f64 / steps as f64;
+                    let mx = sx + (dx - sx) * t;
+                    let my = sy + (dy - sy) * t;
+                    self.cdp
+                        .call_session(
+                            &tab.cdp_session_id,
+                            "Input.dispatchMouseEvent",
+                            json!({"type": "mouseMoved", "x": mx, "y": my, "button": "left", "buttons": 1}),
+                        )
+                        .await?;
+                    tokio::time::sleep(Duration::from_millis(16)).await;
+                }
+                self.emit_action_hint(
+                    CursorState::Clicking,
+                    format!("Dropping onto {dst_label}"),
+                    Some(drect),
+                );
+                self.cdp
+                    .call_session(
+                        &tab.cdp_session_id,
+                        "Input.dispatchMouseEvent",
+                        json!({"type": "mouseReleased", "x": dx, "y": dy, "button": "left", "buttons": 0, "clickCount": 1}),
+                    )
+                    .await?;
+                Ok(Value::Null)
             }
             other => Err(BrowserError::InvalidArgument(format!(
                 "unsupported browser operation `{other}`"
@@ -3834,7 +4783,24 @@ impl BrowserSession {
                     "wheel" => {
                         let dx = params.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0);
                         let dy = params.get("deltaY").and_then(Value::as_f64).unwrap_or(0.0);
-                        self.emit_action_hint(CursorState::Scrolling, "Scrolling page", None);
+                        let dir = if dy.abs() >= dx.abs() {
+                            if dy >= 0.0 {
+                                ScrollDirection::Down
+                            } else {
+                                ScrollDirection::Up
+                            }
+                        } else if dx >= 0.0 {
+                            ScrollDirection::Right
+                        } else {
+                            ScrollDirection::Left
+                        };
+                        let label = match dir {
+                            ScrollDirection::Up => "Scrolling up",
+                            ScrollDirection::Down => "Scrolling down",
+                            ScrollDirection::Left => "Scrolling left",
+                            ScrollDirection::Right => "Scrolling right",
+                        };
+                        self.emit_action_hint_ex(CursorState::Scrolling, label, None, Some(dir));
                         self.cdp
                             .call_session(
                                 &tab.cdp_session_id,

@@ -148,7 +148,91 @@ impl BrowserSession {
     }
 }
 
-/// 单个连续变更区间，复杂度 O(n)，额外空间 O(n)；变化分散导致差异更长时自动输出全量。
+/// 行级 Myers Diff 编辑操作（零外部依赖，O(ND)）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffOp {
+    Equal(usize, usize),
+    Delete(usize),
+    Insert(usize),
+}
+
+/// Myers 最大编辑步数上限；超过说明整页大改，直接退化为块替换（在 Auto 模式下会回退 Full）。
+const MAX_MYERS_D: usize = 256;
+
+fn myers_diff_lines(a: &[&str], b: &[&str]) -> Option<Vec<DiffOp>> {
+    let n = a.len();
+    let m = b.len();
+    let max_d = (n + m).min(MAX_MYERS_D);
+    let offset = max_d as isize;
+    let width = 2 * max_d + 1;
+    let mut v = vec![0isize; width];
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+
+    'outer: for d in 0..=max_d {
+        trace.push(v.clone());
+        let d_i = d as isize;
+        let mut k = -d_i;
+        while k <= d_i {
+            let idx = (k + offset) as usize;
+            let mut x = if k == -d_i || (k != d_i && v[idx - 1] < v[idx + 1]) {
+                v[idx + 1]
+            } else {
+                v[idx - 1] + 1
+            };
+            let mut y = x - k;
+            while (x as usize) < n && (y as usize) < m && a[x as usize] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[idx] = x;
+            if x as usize >= n && y as usize >= m {
+                break 'outer;
+            }
+            k += 2;
+        }
+        if d == max_d {
+            return None;
+        }
+    }
+
+    let mut ops = Vec::with_capacity(n + m);
+    let mut x = n as isize;
+    let mut y = m as isize;
+    for d in (1..trace.len()).rev() {
+        let prev_v = &trace[d];
+        let d_i = d as isize;
+        let k = x - y;
+        let idx = (k + offset) as usize;
+        let prev_k = if k == -d_i || (k != d_i && prev_v[idx - 1] < prev_v[idx + 1]) {
+            k + 1
+        } else {
+            k - 1
+        };
+        let prev_x = prev_v[(prev_k + offset) as usize];
+        let prev_y = prev_x - prev_k;
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+            ops.push(DiffOp::Equal(x as usize, y as usize));
+        }
+        if x == prev_x {
+            y -= 1;
+            ops.push(DiffOp::Insert(y as usize));
+        } else {
+            x -= 1;
+            ops.push(DiffOp::Delete(x as usize));
+        }
+    }
+    while x > 0 && y > 0 {
+        x -= 1;
+        y -= 1;
+        ops.push(DiffOp::Equal(x as usize, y as usize));
+    }
+    ops.reverse();
+    Some(ops)
+}
+
+/// 多块行级 Unified Diff（前后各保留 2 行上下文，相邻块自动合并）；差异更长时 Auto 模式回退全量。
 fn render_diff(old: &str, new: &str, mode: SnapshotRequestMode) -> (String, SnapshotRenderMode) {
     if old == new {
         return (
@@ -169,28 +253,110 @@ fn render_diff(old: &str, new: &str, mode: SnapshotRequestMode) -> (String, Snap
         .zip(after[prefix..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    let start = prefix.saturating_sub(2);
-    let end_old = (before.len() - suffix + 2).min(before.len());
-    let end_new = (after.len() - suffix + 2).min(after.len());
-    let mut out = format!(
-        "@@ -{},{} +{},{} @@\n",
-        start + 1,
-        end_old - start,
-        start + 1,
-        end_new - start
-    );
-    for line in &before[start..prefix] {
-        out.push_str(&format!(" {line}\n"));
+
+    let mid_before = &before[prefix..before.len() - suffix];
+    let mid_after = &after[prefix..after.len() - suffix];
+
+    let mut ops = Vec::with_capacity(before.len().max(after.len()) + 16);
+    for i in 0..prefix {
+        ops.push(DiffOp::Equal(i, i));
     }
-    for line in &before[prefix..before.len() - suffix] {
-        out.push_str(&format!("-{line}\n"));
+    if let Some(mid_ops) = myers_diff_lines(mid_before, mid_after) {
+        for op in mid_ops {
+            match op {
+                DiffOp::Equal(i, j) => ops.push(DiffOp::Equal(prefix + i, prefix + j)),
+                DiffOp::Delete(i) => ops.push(DiffOp::Delete(prefix + i)),
+                DiffOp::Insert(j) => ops.push(DiffOp::Insert(prefix + j)),
+            }
+        }
+    } else {
+        for i in prefix..before.len() - suffix {
+            ops.push(DiffOp::Delete(i));
+        }
+        for j in prefix..after.len() - suffix {
+            ops.push(DiffOp::Insert(j));
+        }
     }
-    for line in &after[prefix..after.len() - suffix] {
-        out.push_str(&format!("+{line}\n"));
+    let old_tail_start = before.len() - suffix;
+    let new_tail_start = after.len() - suffix;
+    for k in 0..suffix {
+        ops.push(DiffOp::Equal(old_tail_start + k, new_tail_start + k));
     }
-    for line in &after[after.len() - suffix..end_new] {
-        out.push_str(&format!(" {line}\n"));
+
+    const CONTEXT: usize = 2;
+    let mut change_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < ops.len() {
+        if matches!(ops[i], DiffOp::Equal(_, _)) {
+            i += 1;
+            continue;
+        }
+        let start = i.saturating_sub(CONTEXT);
+        let mut end = i + 1;
+        while end < ops.len() && !matches!(ops[end], DiffOp::Equal(_, _)) {
+            end += 1;
+        }
+        let hunk_end = (end + CONTEXT).min(ops.len());
+        if let Some(last) = change_ranges.last_mut()
+            && start <= last.1
+        {
+            last.1 = hunk_end;
+        } else {
+            change_ranges.push((start, hunk_end));
+        }
+        i = end;
     }
+
+    let mut out = String::new();
+    for (h_start, h_end) in change_ranges {
+        let slice = &ops[h_start..h_end];
+        let old_count = slice
+            .iter()
+            .filter(|op| matches!(op, DiffOp::Equal(_, _) | DiffOp::Delete(_)))
+            .count();
+        let new_count = slice
+            .iter()
+            .filter(|op| matches!(op, DiffOp::Equal(_, _) | DiffOp::Insert(_)))
+            .count();
+        let old_start = slice
+            .iter()
+            .find_map(|op| match *op {
+                DiffOp::Equal(oi, _) | DiffOp::Delete(oi) => Some(oi + 1),
+                DiffOp::Insert(_) => None,
+            })
+            .unwrap_or(1);
+        let new_start = slice
+            .iter()
+            .find_map(|op| match *op {
+                DiffOp::Equal(_, ni) | DiffOp::Insert(ni) => Some(ni + 1),
+                DiffOp::Delete(_) => None,
+            })
+            .unwrap_or(1);
+        out.push_str(&format!(
+            "@@ -{},{} +{},{} @@\n",
+            old_start, old_count, new_start, new_count
+        ));
+        for op in slice {
+            match *op {
+                DiffOp::Equal(oi, _) => {
+                    out.push(' ');
+                    out.push_str(before[oi]);
+                    out.push('\n');
+                }
+                DiffOp::Delete(oi) => {
+                    out.push('-');
+                    out.push_str(before[oi]);
+                    out.push('\n');
+                }
+                DiffOp::Insert(ni) => {
+                    out.push('+');
+                    out.push_str(after[ni]);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+
     if mode == SnapshotRequestMode::Auto && out.len() >= new.len() {
         (new.into(), SnapshotRenderMode::Full)
     } else {
@@ -224,5 +390,22 @@ mod tests {
             render_diff("a", "b", SnapshotRequestMode::Auto).1,
             SnapshotRenderMode::Full
         );
+    }
+
+    #[test]
+    fn myers_diff_produces_separate_hunks_for_distant_changes() {
+        let mut old_lines: Vec<String> = (1..=30).map(|i| format!("- item {i}")).collect();
+        let mut new_lines = old_lines.clone();
+        new_lines[1] = "- item 2 updated".into();
+        new_lines[28] = "- item 29 updated".into();
+        let old = old_lines.join("\n");
+        let new = new_lines.join("\n");
+        let (diff, mode) = render_diff(&old, &new, SnapshotRequestMode::Auto);
+        assert_eq!(mode, SnapshotRenderMode::Diff);
+        assert_eq!(diff.matches("@@ ").count(), 2);
+        assert!(diff.contains("- item 2 updated"));
+        assert!(diff.contains("- item 29 updated"));
+        assert!(!diff.contains("- item 15"));
+        let _ = old_lines.pop();
     }
 }

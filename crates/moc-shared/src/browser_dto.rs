@@ -2,11 +2,13 @@
 
 use moc_browser::{
     ActionHint, BrowserCandidate, BrowserOrigin as EngineOrigin,
-    BrowserStateSnapshot as EngineState, ControlMode, CursorState, WslMode as EngineWslMode,
+    BrowserStateSnapshot as EngineState, ControlMode, CursorState, LoadError, PageTheme,
+    ScrollDirection, SecurityLevel, TabOwner, WslMode as EngineWslMode,
 };
 use moc_protocol::methods::{
-    BrowserActionHint, BrowserCandidateInfo, BrowserControlMode, BrowserCursorState, BrowserOrigin,
-    BrowserProbeResult, BrowserStateSnapshot, BrowserTabInfo, BrowserWslMode,
+    BrowserActionHint, BrowserCandidateInfo, BrowserControlMode, BrowserCursorState,
+    BrowserLoadError, BrowserOrigin, BrowserPageTheme, BrowserProbeResult, BrowserScrollDirection,
+    BrowserSecurityLevel, BrowserStateSnapshot, BrowserTabInfo, BrowserTabOwner, BrowserWslMode,
 };
 
 pub fn map_wsl_mode(mode: EngineWslMode) -> BrowserWslMode {
@@ -55,6 +57,46 @@ pub fn map_cursor_state(state: CursorState) -> BrowserCursorState {
     }
 }
 
+pub fn map_tab_owner(owner: TabOwner) -> BrowserTabOwner {
+    match owner {
+        TabOwner::Agent => BrowserTabOwner::Agent,
+        TabOwner::Human => BrowserTabOwner::Human,
+    }
+}
+
+pub fn map_security_level(level: SecurityLevel) -> BrowserSecurityLevel {
+    match level {
+        SecurityLevel::Secure => BrowserSecurityLevel::Secure,
+        SecurityLevel::Local => BrowserSecurityLevel::Local,
+        SecurityLevel::Insecure => BrowserSecurityLevel::Insecure,
+        SecurityLevel::Error => BrowserSecurityLevel::Error,
+    }
+}
+
+pub fn map_page_theme(theme: PageTheme) -> BrowserPageTheme {
+    match theme {
+        PageTheme::Light => BrowserPageTheme::Light,
+        PageTheme::Dark => BrowserPageTheme::Dark,
+    }
+}
+
+pub fn map_scroll_direction(dir: ScrollDirection) -> BrowserScrollDirection {
+    match dir {
+        ScrollDirection::Up => BrowserScrollDirection::Up,
+        ScrollDirection::Down => BrowserScrollDirection::Down,
+        ScrollDirection::Left => BrowserScrollDirection::Left,
+        ScrollDirection::Right => BrowserScrollDirection::Right,
+    }
+}
+
+pub fn map_load_error(err: LoadError) -> BrowserLoadError {
+    BrowserLoadError {
+        code: err.code,
+        message: err.message,
+        url: err.url,
+    }
+}
+
 pub fn cursor_action_name(state: CursorState) -> &'static str {
     match state {
         CursorState::Idle => "idle",
@@ -72,10 +114,10 @@ pub fn map_state_snapshot(
     state: EngineState,
     headless: bool,
 ) -> BrowserStateSnapshot {
-    let cursor_state = if state.active {
-        BrowserCursorState::Browsing
-    } else {
+    let cursor_state = if !state.active {
         BrowserCursorState::Idle
+    } else {
+        map_cursor_state(state.cursor_state)
     };
     BrowserStateSnapshot {
         session_id,
@@ -88,7 +130,7 @@ pub fn map_state_snapshot(
         control_mode: map_control_mode(state.control_mode),
         pause_reason: state.pause_reason,
         cursor_state,
-        last_action_label: None,
+        last_action_label: state.last_action_label,
         headless,
         tabs: state
             .tabs
@@ -98,12 +140,29 @@ pub fn map_state_snapshot(
                 title: tab.title,
                 url: tab.url,
                 active: tab.active,
+                is_loading: tab.is_loading,
+                can_go_back: tab.can_go_back,
+                can_go_forward: tab.can_go_forward,
+                favicon: tab.favicon,
+                owner: map_tab_owner(tab.owner),
+                security: map_security_level(tab.security),
+                load_error: tab.load_error.map(map_load_error),
             })
             .collect(),
         agent_busy: state.agent_busy,
         agent_waiting_control: state.agent_waiting_control,
         console_error_count: state.console_error_count,
         network_error_count: state.network_error_count,
+        is_loading: state.is_loading,
+        can_go_back: state.can_go_back,
+        can_go_forward: state.can_go_forward,
+        favicon: state.favicon,
+        security: map_security_level(state.security),
+        load_error: state.load_error.map(map_load_error),
+        page_theme: map_page_theme(state.page_theme),
+        click_seq: state.click_seq,
+        scroll_direction: state.scroll_direction.map(map_scroll_direction),
+        step_started_at_ms: state.step_started_at_ms,
     }
 }
 
@@ -118,6 +177,9 @@ pub fn map_action_hint(session_id: String, hint: ActionHint) -> BrowserActionHin
         height: hint.height,
         cursor_state: map_cursor_state(hint.state),
         timestamp_ms: hint.at_ms,
+        click_seq: hint.click_seq,
+        scroll_direction: hint.scroll_direction.map(map_scroll_direction),
+        page_theme: map_page_theme(hint.page_theme),
     }
 }
 

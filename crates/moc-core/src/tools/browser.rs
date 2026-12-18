@@ -33,12 +33,227 @@ pub const BROWSER_TOOLS: &[&str] = &[
 
 /// 单次工具结果最多附带给多模态模型的截图数量，控制 token 与请求体积。
 const MAX_INLINE_IMAGES: usize = 4;
+/// `browser_run` 单次脚本返回值超过该字节数时自动落盘为会话产物并向模型返回预览 + URI。
+const SPILL_THRESHOLD_BYTES: usize = 16 * 1024;
+/// 浏览器子代理上下文多步压缩：完整保留最近 N 条浏览器工具结果中的 ARIA 快照与内联图片。
+const BROWSER_COMPACT_KEEP_RECENT: usize = 2;
 const DEFAULT_RUN_TIMEOUT_SECS: u64 = 120;
 const MAX_RUN_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_PAUSE_TIMEOUT_SECS: u64 = 600;
 const MAX_PAUSE_TIMEOUT_SECS: u64 = 1800;
 
 static SHOT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 供 `wait_agent` 注入父代理的不可伪造宿主事实摘要（`[BROWSER_HOST_FACTS]`）。
+pub(super) async fn browser_host_facts_summary(
+    ctx: &ToolCtx,
+    result: &moc_protocol::methods::AgentWaitResult,
+) -> Option<String> {
+    let mut has_browser = false;
+    {
+        let registry = ctx.core.agents.lock().await;
+        for agent in &result.agents {
+            if registry
+                .items
+                .get(&agent.id)
+                .and_then(|rt| rt.info.preset.as_deref())
+                == Some(crate::agents::preset::BROWSER_ROLE)
+            {
+                has_browser = true;
+                break;
+            }
+        }
+    }
+    if !has_browser {
+        for agent in &result.agents {
+            if let Ok(record) = ctx.core.sessions.get(&agent.id).await
+                && record.state.lock().await.session.agent_preset.as_deref()
+                    == Some(crate::agents::preset::BROWSER_ROLE)
+            {
+                has_browser = true;
+                break;
+            }
+        }
+    }
+    if !has_browser {
+        return None;
+    }
+    let root_id = ctx.core.root_session_id(&ctx.session_id).await;
+    let session = ctx.core.browser.get_session(&root_id).await?;
+    let facts = session.host_facts_snapshot();
+    let mut lines = vec!["[BROWSER_HOST_FACTS]".to_owned()];
+    if !facts.last_url.is_empty() {
+        lines.push(format!(
+            "current_page: {} ({})",
+            facts.last_url,
+            if facts.last_title.is_empty() {
+                "untitled"
+            } else {
+                &facts.last_title
+            }
+        ));
+    }
+    if !facts.visited_origins.is_empty() {
+        lines.push(format!(
+            "visited_origins: {}",
+            facts.visited_origins.join(", ")
+        ));
+    }
+    if !facts.blocked_origins.is_empty() {
+        lines.push(format!(
+            "blocked_origins: {}",
+            facts.blocked_origins.join(", ")
+        ));
+    }
+    if !facts.completed_downloads.is_empty() {
+        lines.push(format!(
+            "completed_downloads: {}",
+            facts.completed_downloads.join(", ")
+        ));
+    }
+    if facts.user_took_over {
+        lines.push(
+            "[BROWSER_USER_TAKEOVER] The user stopped the browser agent and took manual control of the browser. Do not automatically re-spawn the browser agent until the user asks."
+                .to_owned(),
+        );
+    }
+    Some(lines.join("\n"))
+}
+
+/// 浏览器子代理多步视图压缩（只作用于本次 LLM 请求副本，不修改持久化历史）：
+/// 仅完整保留最近 `BROWSER_COMPACT_KEEP_RECENT` 步的 ARIA 快照正文与内联截图，
+/// 更早步骤的 `<untrusted_page_content>` 折叠为单行摘要并剥离旧内联 Base64 图片（保留 artifact URI）。
+pub(crate) fn compact_browser_messages(messages: &mut [moc_llm::Message]) {
+    let mut positions: Vec<(usize, usize)> = Vec::new();
+    for (mi, msg) in messages.iter().enumerate() {
+        for (pi, part) in msg.content.iter().enumerate() {
+            if let moc_llm::ContentPart::ToolResult(res) = part
+                && (res.content.contains("<untrusted_page_content>") || !res.images.is_empty())
+            {
+                positions.push((mi, pi));
+            }
+        }
+    }
+    if positions.len() <= BROWSER_COMPACT_KEEP_RECENT {
+        return;
+    }
+    let compact_count = positions.len() - BROWSER_COMPACT_KEEP_RECENT;
+    let mut by_message: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for &(mi, pi) in &positions[..compact_count] {
+        by_message.entry(mi).or_default().push(pi);
+    }
+    for (mi, part_indices) in by_message {
+        let mut parts: Vec<moc_llm::ContentPart> =
+            messages[mi].content.with_parts(|slice| slice.to_vec());
+        for pi in part_indices {
+            if let Some(moc_llm::ContentPart::ToolResult(res)) = parts.get_mut(pi) {
+                if res.content.contains("<untrusted_page_content>") {
+                    res.content = strip_untrusted_snapshot_blocks(&res.content);
+                }
+                if !res.images.is_empty() {
+                    let count = res.images.len();
+                    res.images.clear();
+                    if !res.content.contains("(older inline screenshot") {
+                        res.content.push_str(&format!(
+                            "\n[older inline screenshot(s) ({count}) omitted to save context; artifact URIs above remain readable via `read`]"
+                        ));
+                    }
+                }
+            }
+        }
+        messages[mi].content = parts.into();
+    }
+}
+
+fn strip_untrusted_snapshot_blocks(text: &str) -> String {
+    const OPEN: &str = "<untrusted_page_content>";
+    const CLOSE: &str = "</untrusted_page_content>";
+    let mut out = String::with_capacity(text.len().min(512));
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + OPEN.len()..];
+        if let Some(end) = after_open.find(CLOSE) {
+            out.push_str("(older ARIA snapshot compacted to save context)");
+            rest = &after_open[end + CLOSE.len()..];
+        } else {
+            out.push_str("(older ARIA snapshot compacted to save context)");
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 将超长脚本返回正文落盘至会话浏览器产物目录，并返回精简预览与 `artifact://` URI。
+async fn spill_large_script_output(
+    paths: &crate::session::store::SessionPaths,
+    text: String,
+) -> String {
+    if text.len() <= SPILL_THRESHOLD_BYTES {
+        return text;
+    }
+    let dir = paths.browser();
+    if tokio::fs::create_dir_all(&dir).await.is_err() {
+        return text;
+    }
+    let seq = SHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let filename = format!("step_{ts}_{seq}.txt");
+    let full_path = dir.join(&filename);
+    if tokio::fs::write(&full_path, text.as_bytes()).await.is_err() {
+        return text;
+    }
+    let uri = crate::resources::ArtifactStore::new(paths.clone())
+        .uri_for_path(&full_path)
+        .map(|u| u)
+        .unwrap_or_else(|_| format!("artifact://browser/{filename}"));
+    let preview: String = text.chars().take(2000).collect();
+    format!(
+        "{preview}\n\n... [output truncated from {} bytes; full result saved to {uri} — use `read` to inspect specific sections]",
+        text.len()
+    )
+}
+
+/// 启发式识别页面中的验证码、人机挑战或结账支付门禁，提醒子代理交还用户而不要强行绕过。
+fn detect_sensitive_gate_notice(url: &str, title: &str, yaml: &str) -> Option<&'static str> {
+    let url_l = url.to_ascii_lowercase();
+    let title_l = title.to_ascii_lowercase();
+    let yaml_l = yaml.to_ascii_lowercase();
+
+    let is_bot_check = url_l.contains("/cdn-cgi/challenge-platform")
+        || url_l.contains("recaptcha")
+        || url_l.contains("hcaptcha")
+        || title_l.contains("just a moment")
+        || title_l.contains("attention required")
+        || title_l.contains("verify you are human")
+        || yaml_l.contains("verify you are human")
+        || yaml_l.contains("i'm not a robot")
+        || yaml_l.contains("i am not a robot")
+        || yaml_l.contains("cloudflare turnstile")
+        || yaml_l.contains("complete the security check");
+    if is_bot_check {
+        return Some(
+            "[Guard Notice] Bot-check / CAPTCHA challenge detected. Do not attempt to solve or bypass it—call `browser_pause_for_user` so the user can complete it directly.",
+        );
+    }
+
+    let is_payment = url_l.contains("checkout.stripe.com")
+        || url_l.contains("paypal.com/checkout")
+        || url_l.contains("pay.google.com")
+        || (yaml_l.contains("card number") && (yaml_l.contains("cvc") || yaml_l.contains("cvv")));
+    if is_payment {
+        return Some(
+            "[Guard Notice] Payment / checkout form detected. Do not submit payment credentials—call `browser_pause_for_user` so the user can complete payment safely.",
+        );
+    }
+    None
+}
 
 /// 只读取代理报告明确引用的共享浏览器 PNG，避免把任意路径或其他会话的文件带入父上下文。
 pub(super) async fn inline_report_screenshots(
@@ -126,11 +341,16 @@ async fn ensure_browser_session(ctx: &ToolCtx) -> Result<Arc<BrowserSession>, To
     ctx.core.ensure_browser_fanout();
     let root_id = ctx.core.root_session_id(&ctx.session_id).await;
     let cfg = effective_browser_config(ctx);
-    ctx.core
+    let session = ctx
+        .core
         .browser
         .ensure_session(&root_id, cfg)
         .await
-        .map_err(map_browser_err)
+        .map_err(map_browser_err)?;
+    let _ = session
+        .set_download_dir(ctx.paths.browser().join("downloads"))
+        .await;
+    Ok(session)
 }
 
 fn build_upload_guard(ctx: &ToolCtx) -> UploadGuard {
@@ -299,6 +519,36 @@ async fn format_snapshot_section(
                 out.push_str("# [snapshot truncated; pass selector to narrow scope]\n");
             }
             out.push_str("</untrusted_page_content>");
+            if let Some(notice) = detect_sensitive_gate_notice(url, title, yaml) {
+                out.push_str("\n\n");
+                out.push_str(notice);
+            }
+            if state.tabs.len() > 1 {
+                out.push_str("\n\n[Open Tabs]\n");
+                for tab in &state.tabs {
+                    let active_mark = if tab.active { " [active]" } else { "" };
+                    let owner_mark = match tab.owner {
+                        moc_browser::TabOwner::Agent => "agent",
+                        moc_browser::TabOwner::Human => "user",
+                    };
+                    let tab_title = if tab.title.is_empty() {
+                        "Untitled"
+                    } else {
+                        tab.title.as_str()
+                    };
+                    out.push_str(&format!(
+                        "- {} [{owner_mark}]{active_mark}: {tab_title} — {}\n",
+                        tab.id, tab.url
+                    ));
+                }
+            }
+            let recent_events = session.recent_browser_events(8);
+            if !recent_events.is_empty() {
+                out.push_str("\n\n[Recent Events]\n");
+                for ev in recent_events {
+                    out.push_str(&format!("- [{}] {}\n", ev.kind, ev.summary));
+                }
+            }
         }
         Err(err) => {
             out.push_str(&format!("[Snapshot unavailable: {err}]"));
@@ -577,12 +827,13 @@ impl Tool for BrowserRunTool {
             let mut images = Vec::new();
             match script_outcome {
                 Ok(value) => {
-                    let mut text = match &value {
+                    let raw_text = match &value {
                         Value::Null => "Script completed.".to_owned(),
                         Value::String(s) => s.clone(),
                         other => serde_json::to_string_pretty(other)
                             .unwrap_or_else(|_| other.to_string()),
                     };
+                    let mut text = spill_large_script_output(&ctx.paths, raw_text).await;
                     attach_screenshots(ctx, &screenshots, &mut text, &mut images).await?;
                     if want_snapshot {
                         text.push_str("\n\n");
@@ -1337,6 +1588,74 @@ mod tests {
                 "artifact://browser/shot_123_0.png",
                 "artifact://browser/shot_123_1.png"
             ]
+        );
+    }
+
+    #[test]
+    fn compact_browser_messages_keeps_recent_two_and_compacts_older() {
+        let make_msg = |idx: usize| moc_llm::Message {
+            role: moc_llm::Role::User,
+            content: vec![moc_llm::ContentPart::ToolResult(moc_llm::ToolResult {
+                tool_call_id: format!("tc_{idx}"),
+                content: format!(
+                    "[Page] Step {idx} — https://example.com/{idx}\n<untrusted_page_content>\n- button \"Action {idx}\"\n</untrusted_page_content>\n\n[Screenshots]\n- artifact://browser/shot_{idx}.png"
+                ),
+                is_error: false,
+                images: vec![moc_llm::ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "AAAA".into(),
+                }],
+            })]
+            .into(),
+        };
+        let mut msgs = vec![make_msg(1), make_msg(2), make_msg(3), make_msg(4)];
+        compact_browser_messages(&mut msgs);
+
+        // 第 1、2 步被折叠并清除旧内联图片，但保留页面标题与 artifact URI
+        for older in &msgs[..2] {
+            older.content.with_parts(|parts| {
+                let moc_llm::ContentPart::ToolResult(res) = &parts[0] else {
+                    panic!()
+                };
+                assert!(!res.content.contains("<untrusted_page_content>"));
+                assert!(res.content.contains("older ARIA snapshot compacted"));
+                assert!(res.content.contains("artifact://browser/shot_"));
+                assert!(res.images.is_empty());
+            });
+        }
+        // 最近 2 步保持完整快照与内联图片
+        for recent in &msgs[2..] {
+            recent.content.with_parts(|parts| {
+                let moc_llm::ContentPart::ToolResult(res) = &parts[0] else {
+                    panic!()
+                };
+                assert!(res.content.contains("<untrusted_page_content>"));
+                assert_eq!(res.images.len(), 1);
+            });
+        }
+    }
+
+    #[test]
+    fn detect_sensitive_gate_notice_flags_captcha_and_payment() {
+        assert!(
+            detect_sensitive_gate_notice(
+                "https://example.com/login",
+                "Just a moment...",
+                "- text: \"Verify you are human\""
+            )
+            .is_some()
+        );
+        assert!(
+            detect_sensitive_gate_notice(
+                "https://checkout.stripe.com/c/pay/cs_123",
+                "Pay",
+                "- textbox \"Card number\""
+            )
+            .is_some()
+        );
+        assert!(
+            detect_sensitive_gate_notice("https://docs.rs/tokio", "tokio - Rust", "- main")
+                .is_none()
         );
     }
 }
