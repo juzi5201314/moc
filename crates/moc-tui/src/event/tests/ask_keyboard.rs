@@ -34,6 +34,7 @@ async fn ask_preview_keys_scroll_and_reset_on_focus_change() {
         options: (0..2)
             .map(|index| moc_protocol::methods::AskOption {
                 label: format!("选项{index}"),
+                tag: None,
                 description: None,
                 preview: Some("```\n+--+\n```".into()),
             })
@@ -294,11 +295,13 @@ async fn ask_digit_shortcuts_pick_and_toggle() {
         options: vec![
             AskOption {
                 label: "甲".into(),
+                tag: None,
                 description: None,
                 preview: None,
             },
             AskOption {
                 label: "乙".into(),
+                tag: None,
                 description: None,
                 preview: None,
             },
@@ -557,6 +560,7 @@ fn ask_highlight_defaults_to_recommendation() {
     let mut question = ask_question("q1");
     question.options.push(AskOption {
         label: "选项二".into(),
+        tag: None,
         description: None,
         preview: None,
     });

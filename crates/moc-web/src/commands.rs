@@ -16,6 +16,7 @@ pub enum CommandId {
     Resume,
     Close,
     Plan,
+    Grill,
     ConfirmPlan,
     Goal,
     Swarm,
@@ -190,6 +191,27 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         ],
         reject_nested_command: true,
         args: ArgCompletion::None,
+        flag: None,
+    },
+    CommandSpec {
+        id: CommandId::Grill,
+        name: "grill",
+        aliases: &["grill-me"],
+        usage: "web.commands.grill.usage",
+        description: "web.commands.grill.desc",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ConfigMutation,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: false,
+        hidden: false,
+        conflicts: &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::SwarmActive,
+            SessionConflictTag::GoalActive,
+        ],
+        reject_nested_command: true,
+        args: ArgCompletion::Choices(&["quick", "balanced", "deep", "off"]),
         flag: None,
     },
     CommandSpec {
@@ -654,6 +676,87 @@ const PLAN_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_available_during_task: Some(false),
 }];
 
+const GRILL_PROMPT_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "prompt",
+    kind: ParamKind::Text,
+    required: false,
+    accepts_text: false,
+    description: "web.commands.grill.param.prompt.desc",
+    placeholder: "web.commands.grill.param.prompt.placeholder",
+    default_behavior: "",
+    choices: &[],
+    dynamic: None,
+    text_conflicts: &[
+        SessionConflictTag::SwarmMember,
+        SessionConflictTag::SwarmActive,
+        SessionConflictTag::GoalActive,
+    ],
+    text_available_during_task: Some(false),
+}];
+
+const GRILL_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "level",
+    kind: ParamKind::Choice,
+    required: false,
+    accepts_text: true,
+    description: "web.commands.grill.param.level.desc",
+    placeholder: "web.commands.grill.param.level.placeholder",
+    default_behavior: "web.commands.grill.param.level.default",
+    choices: &[
+        ParamChoiceSpec {
+            value: "quick",
+            label: "",
+            description: "web.commands.grill.choice.quick.desc",
+            params: GRILL_PROMPT_PARAMS,
+            conflicts: &[
+                SessionConflictTag::SwarmMember,
+                SessionConflictTag::SwarmActive,
+                SessionConflictTag::GoalActive,
+            ],
+            available_during_task: Some(true),
+        },
+        ParamChoiceSpec {
+            value: "balanced",
+            label: "",
+            description: "web.commands.grill.choice.balanced.desc",
+            params: GRILL_PROMPT_PARAMS,
+            conflicts: &[
+                SessionConflictTag::SwarmMember,
+                SessionConflictTag::SwarmActive,
+                SessionConflictTag::GoalActive,
+            ],
+            available_during_task: Some(true),
+        },
+        ParamChoiceSpec {
+            value: "deep",
+            label: "",
+            description: "web.commands.grill.choice.deep.desc",
+            params: GRILL_PROMPT_PARAMS,
+            conflicts: &[
+                SessionConflictTag::SwarmMember,
+                SessionConflictTag::SwarmActive,
+                SessionConflictTag::GoalActive,
+            ],
+            available_during_task: Some(true),
+        },
+        ParamChoiceSpec {
+            value: "off",
+            label: "",
+            description: "web.commands.grill.choice.off.desc",
+            params: GRILL_PROMPT_PARAMS,
+            conflicts: &[SessionConflictTag::SwarmMember],
+            available_during_task: Some(true),
+        },
+    ],
+    dynamic: None,
+    text_conflicts: &[
+        SessionConflictTag::SwarmMember,
+        SessionConflictTag::SwarmActive,
+        SessionConflictTag::GoalActive,
+    ],
+    text_available_during_task: Some(false),
+}];
+
 const GOAL_EDIT_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     name: "objective",
     kind: ParamKind::Text,
@@ -1028,6 +1131,7 @@ fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
     match id {
         CommandId::Export => EXPORT_PARAMS,
         CommandId::Plan => PLAN_PARAMS,
+        CommandId::Grill => GRILL_PARAMS,
         CommandId::Goal => GOAL_PARAMS,
         CommandId::Swarm => SWARM_PARAMS,
         CommandId::Autonomy => AUTONOMY_PARAMS,

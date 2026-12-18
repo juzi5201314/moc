@@ -5,7 +5,8 @@ use std::path::Path;
 
 use moc_llm::FinishReason;
 use moc_protocol::{
-    PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission, SuspendReasonKind,
+    GrillIntensity, PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission,
+    SuspendReasonKind,
 };
 
 use super::super::entries::{Entry, PersistedEngine};
@@ -80,6 +81,8 @@ struct Metadata {
     #[serde(default)]
     plan_active: Option<bool>,
     #[serde(default)]
+    intensity: Option<GrillIntensity>,
+    #[serde(default)]
     permission: Option<SessionPermission>,
     #[serde(default)]
     message: Option<MessageMeta>,
@@ -118,6 +121,7 @@ struct Pending {
     engine: Option<(SessionEngine, bool)>,
     autonomy: Option<SessionAutonomy>,
     plan_active: Option<bool>,
+    grill: Option<GrillIntensity>,
     permission: Option<SessionPermission>,
     engine_locked: bool,
     plan_submitted: HashMap<String, bool>,
@@ -178,14 +182,15 @@ impl LineVisitor for Listing<'_> {
             }
             "mode_change" | "engine_change" => {
                 if let Some(engine) = metadata.engine {
-                    self.pending.engine = Some((
-                        engine.engine(),
-                        metadata
-                            .plan_active
-                            .unwrap_or_else(|| engine.legacy_enters_plan()),
-                    ));
+                    let plan_active = metadata
+                        .plan_active
+                        .unwrap_or_else(|| engine.legacy_enters_plan());
+                    self.pending.engine = Some((engine.engine(), plan_active));
                     // 后来的 engine_change 覆盖此前 plan_mode 的投影。
                     self.pending.plan_active = None;
+                    if !plan_active {
+                        self.pending.grill = Some(GrillIntensity::Off);
+                    }
                 }
             }
             "autonomy_change" => {
@@ -196,6 +201,14 @@ impl LineVisitor for Listing<'_> {
             "plan_mode" => {
                 if let Some(active) = metadata.active {
                     self.pending.plan_active = Some(active);
+                    if !active {
+                        self.pending.grill = Some(GrillIntensity::Off);
+                    }
+                }
+            }
+            "grill_change" => {
+                if let Some(intensity) = metadata.intensity {
+                    self.pending.grill = Some(intensity);
                 }
             }
             "permission_change" => {
@@ -290,6 +303,12 @@ impl LineVisitor for Listing<'_> {
         }
         if let Some(active) = pending.plan_active {
             info.plan_active = active;
+        }
+        if let Some(grill) = pending.grill {
+            info.grill = grill;
+        }
+        if !info.plan_active {
+            info.grill = GrillIntensity::Off;
         }
         if let Some(permission) = pending.permission {
             info.permission = permission;

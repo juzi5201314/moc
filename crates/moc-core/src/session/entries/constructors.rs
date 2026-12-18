@@ -279,6 +279,18 @@ impl Entry {
                 at_ms,
                 active,
             },
+            EntryPayload::GrillChange { intensity } => Self::GrillChange {
+                id,
+                parent_id,
+                at_ms,
+                intensity,
+            },
+            EntryPayload::GrillDecisions { decisions } => Self::GrillDecisions {
+                id,
+                parent_id,
+                at_ms,
+                decisions,
+            },
             EntryPayload::AutonomyChange { autonomy } => Self::AutonomyChange {
                 id,
                 parent_id,
@@ -451,6 +463,8 @@ impl Entry {
             | Self::EngineChange { id, .. }
             | Self::AutonomyChange { id, .. }
             | Self::PlanMode { id, .. }
+            | Self::GrillChange { id, .. }
+            | Self::GrillDecisions { id, .. }
             | Self::WorkflowActivated { id, .. }
             | Self::PermissionChange { id, .. }
             | Self::ModelChange { id, .. }
@@ -482,6 +496,8 @@ impl Entry {
             | Self::EngineChange { parent_id, .. }
             | Self::AutonomyChange { parent_id, .. }
             | Self::PlanMode { parent_id, .. }
+            | Self::GrillChange { parent_id, .. }
+            | Self::GrillDecisions { parent_id, .. }
             | Self::WorkflowActivated { parent_id, .. }
             | Self::PermissionChange { parent_id, .. }
             | Self::ModelChange { parent_id, .. }
@@ -514,6 +530,8 @@ impl Entry {
             | Self::EngineChange { parent_id, .. }
             | Self::AutonomyChange { parent_id, .. }
             | Self::PlanMode { parent_id, .. }
+            | Self::GrillChange { parent_id, .. }
+            | Self::GrillDecisions { parent_id, .. }
             | Self::WorkflowActivated { parent_id, .. }
             | Self::PermissionChange { parent_id, .. }
             | Self::ModelChange { parent_id, .. }
@@ -544,6 +562,8 @@ impl Entry {
             | Self::EngineChange { at_ms, .. }
             | Self::AutonomyChange { at_ms, .. }
             | Self::PlanMode { at_ms, .. }
+            | Self::GrillChange { at_ms, .. }
+            | Self::GrillDecisions { at_ms, .. }
             | Self::WorkflowActivated { at_ms, .. }
             | Self::PermissionChange { at_ms, .. }
             | Self::ModelChange { at_ms, .. }
@@ -696,6 +716,7 @@ impl Entry {
             autonomy: SessionAutonomy::default(),
             // 旧 header 的持久模式值映射到 plan 模式；新 header 只会是引擎值。
             plan_active: engine.legacy_enters_plan(),
+            grill: moc_protocol::methods::GrillIntensity::Off,
             pending_plans: 0,
             // header 投影时还没有任何用户提示，引擎必然未锁定。
             engine_locked: false,

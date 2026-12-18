@@ -346,6 +346,7 @@ fn start(app: &mut App, connection: &EmbeddedConnection, display: String, input:
                         title: None,
                         engine: SessionEngine::Standard,
                         plan_active: false,
+                        grill: moc_protocol::GrillIntensity::Off,
                         fast_mode: false,
                     })
                     .await?;

@@ -667,6 +667,13 @@
             "string",
             "null"
           ]
+        },
+        "tag": {
+          "description": "可选 1–2 词短签（如 `\"SQLite\"`、`\"JWT\"`），供决策面包屑展示；`label` 本身已很短时可省略。",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4338,6 +4345,48 @@
       ],
       "type": "object"
     },
+    "GrillDecision": {
+      "additionalProperties": false,
+      "description": "一条已拍板的访谈/计划决策短签（供前端单行决策面包屑展示）。\n\n`topic` 与 `value` 严格为 1–2 个词的凝练短签（如 `Storage` / `SQLite`），\n绝不放完整句子；完整原问题与原回答保存在 `question` / `answer` 中供悬停或展开查阅。",
+      "properties": {
+        "answer": {
+          "description": "完整用户回答正文。",
+          "type": "string"
+        },
+        "id": {
+          "description": "对应 `ask` 问题 ID，作为去重与后续凝练回填的键。",
+          "type": "string"
+        },
+        "question": {
+          "description": "完整原问题正文。",
+          "type": "string"
+        },
+        "topic": {
+          "description": "1–2 词主题短签。",
+          "type": "string"
+        },
+        "value": {
+          "description": "1–2 词结论短签。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "topic",
+        "value"
+      ],
+      "type": "object"
+    },
+    "GrillIntensity": {
+      "description": "Plan 模式下的 Grill 访谈强度。\n\n仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。\n切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。",
+      "enum": [
+        "off",
+        "quick",
+        "balanced",
+        "deep"
+      ],
+      "type": "string"
+    },
     "HistoryChildChange": {
       "additionalProperties": false,
       "properties": {
@@ -7527,6 +7576,17 @@
           ],
           "description": "本条输入是一轮 goal 续跑：携带来源元信息，写入 `Entry::Message.goal`。\n只由 core 内部的续轮驱动设置，前端不直接传。"
         },
+        "grill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GrillIntensity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "在 plan 模式下（或配合 `enter_plan = true`）原子设定本次启动的 Grill 访谈强度。"
+        },
         "input": {
           "description": "本条用户消息的输入；多模态按顺序排列。",
           "items": {
@@ -9181,6 +9241,10 @@
             "null"
           ]
         },
+        "grill": {
+          "$ref": "#/$defs/GrillIntensity",
+          "description": "Plan 模式下的 Grill 访谈强度；非 plan 模式下恒为 `Off`。"
+        },
         "id": {
           "description": "会话 ID，由 core 生成（如 `ses_7f3a`）。",
           "type": "string"
@@ -9560,6 +9624,13 @@
           ],
           "description": "当前会话目标；无目标或旧 core 为 `None`。"
         },
+        "grill_decisions": {
+          "description": "当前 Plan 周期内累计的访谈决策短签。",
+          "items": {
+            "$ref": "#/$defs/GrillDecision"
+          },
+          "type": "array"
+        },
         "has_more": {
           "type": "boolean"
         },
@@ -9670,6 +9741,13 @@
             }
           ],
           "description": "当前会话目标；无目标或旧 core 为 `None`。"
+        },
+        "grill_decisions": {
+          "description": "当前 Plan 周期内累计的访谈决策短签。",
+          "items": {
+            "$ref": "#/$defs/GrillDecision"
+          },
+          "type": "array"
         },
         "plans": {
           "description": "当前会话计划；空值兼容旧 core。",
@@ -9786,6 +9864,10 @@
           "default": false,
           "description": "新会话初始 Fast Mode 开关（通常继承上一会话）。",
           "type": "boolean"
+        },
+        "grill": {
+          "$ref": "#/$defs/GrillIntensity",
+          "description": "新会话在 `plan_active = true` 时的初始 Grill 访谈强度。"
         },
         "model": {
           "description": "模型 ID；`None` 用 core 的默认模型。",
@@ -10429,6 +10511,23 @@
       ],
       "type": "object"
     },
+    "SessionSetGrillParams": {
+      "additionalProperties": false,
+      "description": "`session/set_grill` 的参数。",
+      "properties": {
+        "intensity": {
+          "$ref": "#/$defs/GrillIntensity"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "intensity"
+      ],
+      "type": "object"
+    },
     "SessionSetModelParams": {
       "additionalProperties": false,
       "description": "`session/set_model` 的参数：按选择器切换会话模型。",
@@ -10530,6 +10629,13 @@
         "btw_turns": {
           "items": {
             "$ref": "#/$defs/BtwTurnSnapshot"
+          },
+          "type": "array"
+        },
+        "grill_decisions": {
+          "description": "当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。",
+          "items": {
+            "$ref": "#/$defs/GrillDecision"
           },
           "type": "array"
         },
@@ -11707,6 +11813,43 @@
           "required": [
             "type",
             "active"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Plan 模式下的 Grill 访谈强度变化（`session/set_grill`，或退出 plan 自动归零）。",
+          "properties": {
+            "intensity": {
+              "$ref": "#/$defs/GrillIntensity"
+            },
+            "type": {
+              "const": "grill_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "intensity"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "当前 Plan 周期内的访谈决策面包屑列表更新。",
+          "properties": {
+            "decisions": {
+              "items": {
+                "$ref": "#/$defs/GrillDecision"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "grill_decisions_updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "decisions"
           ],
           "type": "object"
         },
@@ -16009,6 +16152,15 @@
           "$ref": "#/$defs/SessionInfo"
         },
         "type": "SessionSetFastMode"
+      },
+      "session/set_grill": {
+        "params": {
+          "$ref": "#/$defs/SessionSetGrillParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionInfo"
+        },
+        "type": "SessionSetGrill"
       },
       "session/set_model": {
         "params": {

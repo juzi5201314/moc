@@ -533,7 +533,7 @@ pub fn mode_reminder(mode: crate::service::mode::Mode) -> Option<String> {
             "Ask mode applies to this prompt only: the workspace is read-only (including inside execute); read and search freely, and you may write/edit user-facing session deliverables at artifact://artifacts/<name>. Restriction ends after this prompt."
         }
         Mode::Plan => {
-            "Plan mode is active: the workspace is read-only (including inside execute). Write the draft with plan(markdown); read it for anchors and refine with plan(edits) (including after review notes). Supporting user-facing deliverables (e.g. research reports) may still be written via write/edit at artifact://artifacts/<name>. Finish the plan before calling exit_plan: it submits the draft, ends this prompt immediately, and enters plan review (no further tool calls run)."
+            "Plan mode is active: the workspace is read-only (including inside execute). If blocking ambiguities or key decisions with significant impact on the plan or project remain after exploring the codebase, clarify them with ask before drafting. Write the draft with plan(markdown); read it for anchors and refine with plan(edits) (including after review notes). Supporting user-facing deliverables (e.g. research reports) may still be written via write/edit at artifact://artifacts/<name>. Finish the plan before calling exit_plan: it submits the draft, ends this prompt immediately, and enters plan review (no further tool calls run)."
         }
     };
     Some(text.to_owned())

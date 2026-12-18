@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 50bac8855b9e1d6c
+// schema sha256: 5f3be90e1bc95086
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -771,6 +771,16 @@ export type GoalAction =
  */
 export type GoalPhase = "active" | "paused" | "blocked" | "complete";
 /**
+ * Plan 模式下的 Grill 访谈强度。
+ *
+ * 仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。
+ * 切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GrillIntensity".
+ */
+export type GrillIntensity = "off" | "quick" | "balanced" | "deep";
+/**
  * 历史重写原因；在线观察者收到 `HistoryReset` 后按需重同步快照。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1514,6 +1524,14 @@ export type SessionUpdate =
   | {
       active: boolean;
       type: "plan_mode_changed";
+    }
+  | {
+      intensity: GrillIntensity;
+      type: "grill_changed";
+    }
+  | {
+      decisions: GrillDecision[];
+      type: "grill_decisions_updated";
     }
   | {
       model: string;
@@ -2333,6 +2351,10 @@ export interface AskOption {
    * ASCII 示意图、代码片段等需要肉眼对比的候选；仅单选问题支持。
    */
   preview?: string | null;
+  /**
+   * 可选 1–2 词短签（如 `"SQLite"`、`"JWT"`），供决策面包屑展示；`label` 本身已很短时可省略。
+   */
+  tag?: string | null;
 }
 /**
  * 一次或多次用户提问。
@@ -4039,6 +4061,37 @@ export interface GoalView {
   updated_at_ms: number;
 }
 /**
+ * 一条已拍板的访谈/计划决策短签（供前端单行决策面包屑展示）。
+ *
+ * `topic` 与 `value` 严格为 1–2 个词的凝练短签（如 `Storage` / `SQLite`），
+ * 绝不放完整句子；完整原问题与原回答保存在 `question` / `answer` 中供悬停或展开查阅。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GrillDecision".
+ */
+export interface GrillDecision {
+  /**
+   * 完整用户回答正文。
+   */
+  answer?: string;
+  /**
+   * 对应 `ask` 问题 ID，作为去重与后续凝练回填的键。
+   */
+  id: string;
+  /**
+   * 完整原问题正文。
+   */
+  question?: string;
+  /**
+   * 1–2 词主题短签。
+   */
+  topic: string;
+  /**
+   * 1–2 词结论短签。
+   */
+  value: string;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "HistoryChildPreview".
  */
@@ -5436,6 +5489,10 @@ export interface PromptParams {
    */
   goal_round?: GoalRoundMeta | null;
   /**
+   * 在 plan 模式下（或配合 `enter_plan = true`）原子设定本次启动的 Grill 访谈强度。
+   */
+  grill?: GrillIntensity | null;
+  /**
    * 本条用户消息的输入；多模态按顺序排列。
    */
   input: InputPart[];
@@ -5880,6 +5937,10 @@ export interface SessionSnapshot {
   active_operation?: LiveOperationSnapshot | null;
   agents?: AgentInfo[];
   btw_turns?: BtwTurnSnapshot[];
+  /**
+   * 当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。
+   */
+  grill_decisions?: GrillDecision[];
   history?: SessionLoadPageResult | null;
   job_outputs?: {
     [k: string]: string;
@@ -5911,6 +5972,10 @@ export interface SessionLoadPageResult {
    * 当前会话目标；无目标或旧 core 为 `None`。
    */
   goal?: GoalView | null;
+  /**
+   * 当前 Plan 周期内累计的访谈决策短签。
+   */
+  grill_decisions?: GrillDecision[];
   has_more: boolean;
   plans?: PlanInfo[];
   /**
@@ -5971,6 +6036,13 @@ export interface SessionInfo {
    * 完全一致，模型永远不会看到它。
    */
   forked_from?: string | null;
+  /**
+   * Plan 模式下的 Grill 访谈强度。
+   *
+   * 仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。
+   * 切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。
+   */
+  grill?: "off" | "quick" | "balanced" | "deep";
   /**
    * 会话 ID，由 core 生成（如 `ses_7f3a`）。
    */
@@ -6581,6 +6653,10 @@ export interface SessionLoadResult {
    */
   goal?: GoalView | null;
   /**
+   * 当前 Plan 周期内累计的访谈决策短签。
+   */
+  grill_decisions?: GrillDecision[];
+  /**
    * 当前会话计划；空值兼容旧 core。
    */
   plans?: PlanInfo[];
@@ -6637,6 +6713,13 @@ export interface SessionInfo1 {
    */
   forked_from?: string | null;
   /**
+   * Plan 模式下的 Grill 访谈强度。
+   *
+   * 仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。
+   * 切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。
+   */
+  grill?: "off" | "quick" | "balanced" | "deep";
+  /**
    * 会话 ID，由 core 生成（如 `ses_7f3a`）。
    */
   id: string;
@@ -6692,6 +6775,13 @@ export interface SessionNewParams {
    * 新会话初始 Fast Mode 开关（通常继承上一会话）。
    */
   fast_mode?: boolean;
+  /**
+   * Plan 模式下的 Grill 访谈强度。
+   *
+   * 仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。
+   * 切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。
+   */
+  grill?: "off" | "quick" | "balanced" | "deep";
   /**
    * 模型 ID；`None` 用 core 的默认模型。
    */
@@ -7088,6 +7178,13 @@ export interface SessionInfo2 {
    */
   forked_from?: string | null;
   /**
+   * Plan 模式下的 Grill 访谈强度。
+   *
+   * 仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。
+   * 切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。
+   */
+  grill?: "off" | "quick" | "balanced" | "deep";
+  /**
    * 会话 ID，由 core 生成（如 `ses_7f3a`）。
    */
   id: string;
@@ -7191,6 +7288,16 @@ export interface SessionSetFastModeParams {
   session_id: string;
 }
 /**
+ * `session/set_grill` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionSetGrillParams".
+ */
+export interface SessionSetGrillParams {
+  intensity: GrillIntensity;
+  session_id: string;
+}
+/**
  * `session/set_model` 的参数：按选择器切换会话模型。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -7269,6 +7376,13 @@ export interface SessionInfo3 {
    * 完全一致，模型永远不会看到它。
    */
   forked_from?: string | null;
+  /**
+   * Plan 模式下的 Grill 访谈强度。
+   *
+   * 仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。
+   * 切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。
+   */
+  grill?: "off" | "quick" | "balanced" | "deep";
   /**
    * 会话 ID，由 core 生成（如 `ses_7f3a`）。
    */
@@ -7941,6 +8055,14 @@ export interface SessionUpdateParams {
     | {
         active: boolean;
         type: "plan_mode_changed";
+      }
+    | {
+        intensity: GrillIntensity;
+        type: "grill_changed";
+      }
+    | {
+        decisions: GrillDecision[];
+        type: "grill_decisions_updated";
       }
     | {
         model: string;

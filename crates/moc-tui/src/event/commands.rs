@@ -14,6 +14,7 @@ use crate::modal::Modal;
 use crate::protocol::AppEvent;
 use crate::protocol::EmbeddedConnection;
 use moc_i18n::t;
+use moc_protocol::GrillIntensity;
 use moc_protocol::PluginRunCommand;
 use moc_protocol::PluginRunCommandParams;
 use moc_protocol::SessionCompact;
@@ -28,6 +29,8 @@ use moc_protocol::SessionPlanMode;
 use moc_protocol::SessionPlanModeParams;
 use moc_protocol::SessionSetEngine;
 use moc_protocol::SessionSetEngineParams;
+use moc_protocol::SessionSetGrill;
+use moc_protocol::SessionSetGrillParams;
 use moc_protocol::SessionSetPermission;
 use moc_protocol::SessionSetPermissionParams;
 use moc_protocol::commands::CommandRef;
@@ -100,7 +103,8 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
                 app.set_notice(t!("tui.cmd.busy_fmt", cmd = spec.name));
                 return;
             }
-            let allow_exit_plan = spec.id == CommandId::Plan && rest.trim().is_empty();
+            let allow_exit_plan = (spec.id == CommandId::Plan && rest.trim().is_empty())
+                || (spec.id == CommandId::Grill && rest.trim().eq_ignore_ascii_case("off"));
             if let Some(tag) = app.command_conflict(spec.conflicts, allow_exit_plan) {
                 app.set_notice(conflict_notice(spec.name, tag));
                 return;
@@ -112,6 +116,13 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
                         .strip_prefix("edit")
                         .filter(|after| after.starts_with(char::is_whitespace))
                         .map(str::trim)
+                        .unwrap_or(trimmed)
+                } else if spec.id == CommandId::Grill {
+                    trimmed
+                        .split_once(char::is_whitespace)
+                        .and_then(|(first, tail)| {
+                            GrillIntensity::parse(first).map(|_| tail.trim())
+                        })
                         .unwrap_or(trimmed)
                 } else {
                     trimmed
@@ -232,6 +243,7 @@ pub(super) fn dispatch_command(
                         title: None,
                         engine,
                         plan_active: false,
+                        grill: GrillIntensity::Off,
                         fast_mode,
                     })
                     .await
@@ -421,6 +433,7 @@ pub(super) fn dispatch_command(
         CommandId::Autonomy => set_autonomy(app, connection, rest),
         CommandId::Permission => set_permission(app, connection, rest),
         CommandId::Plan => plan_command(app, connection, rest),
+        CommandId::Grill => grill_command(app, connection, rest),
         CommandId::Goal => goal_command(app, connection, rest),
         CommandId::Swarm => super::swarm::command(app, connection, rest),
         CommandId::Ask => ask_once(app, connection, rest),
@@ -554,6 +567,137 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
             let _ = events.send(AppEvent::Notice(
                 t!("tui.cmd.plan_failed_fmt", err = error.to_string()).into_owned(),
             ));
+        }
+    });
+}
+
+/// `/grill [quick|balanced|deep|off] [提示词]`：
+/// - 空参数：不在 Plan 时切入 Plan 并启用 `balanced`；已在 Plan 时循环强度（支持运行中热切）。
+/// - 仅强度档位：实时调用 `session/set_grill`（空闲且未在 Plan 时若切至激活档位会先进入 Plan）。
+/// - 携带提示词：空闲时通过原子 `enter_plan` + `grill` 一次发送（未显式指定档位默认 `balanced`）。
+pub(super) fn grill_command(app: &mut App, connection: &EmbeddedConnection, rest: &str) {
+    let Some(session) = app.session.as_ref() else {
+        app.set_notice(t!("tui.common.no_session"));
+        return;
+    };
+    let trimmed = rest.trim();
+    let (explicit_level, prompt_text) = if trimmed.is_empty() {
+        (None, "")
+    } else {
+        let (first, tail) = trimmed
+            .split_once(char::is_whitespace)
+            .map_or((trimmed, ""), |(first, tail)| (first, tail.trim()));
+        match GrillIntensity::parse(first) {
+            Some(level) => (Some(level), tail),
+            None => (None, trimmed),
+        }
+    };
+
+    if !prompt_text.is_empty() {
+        if app.busy() {
+            app.set_notice(t!("tui.cmd.busy_fmt", cmd = "grill"));
+            return;
+        }
+        let intensity = explicit_level.unwrap_or(GrillIntensity::Balanced);
+        let session_id = session.id.clone();
+        let prompt = prompt_text.to_owned();
+        app.push_user(prompt.clone());
+        app.inflight_prompts.insert(session_id.clone());
+        app.prompt_running = true;
+        crate::queue::send_prompt_with_plan_and_grill(
+            &connection.client,
+            session_id,
+            vec![moc_protocol::InputPart::Text { text: prompt }],
+            None,
+            intensity.is_active(),
+            Some(intensity),
+            app.events.clone(),
+        );
+        return;
+    }
+
+    let plan_active = session.plan_active;
+    let target = match explicit_level {
+        Some(level) => level,
+        None if !plan_active => GrillIntensity::Balanced,
+        None => session.grill.next(),
+    };
+    if target.is_active() && !plan_active && app.busy() {
+        app.set_notice(t!("tui.cmd.busy_fmt", cmd = "grill"));
+        return;
+    }
+    let need_enter_plan = target.is_active() && !plan_active;
+    let client = connection.client.clone();
+    let session_id = session.id.clone();
+    let events = app.events.clone();
+    tokio::spawn(async move {
+        if need_enter_plan
+            && let Err(error) = client
+                .call::<SessionPlanMode>(SessionPlanModeParams {
+                    session_id: session_id.clone(),
+                    active: true,
+                })
+                .await
+        {
+            let _ = events.send(AppEvent::Notice(
+                t!("tui.cmd.plan_failed_fmt", err = error.to_string()).into_owned(),
+            ));
+            return;
+        }
+        match client
+            .call::<SessionSetGrill>(SessionSetGrillParams {
+                session_id,
+                intensity: target,
+            })
+            .await
+        {
+            Ok(info) => {
+                let _ = events.send(AppEvent::Notice(
+                    t!("tui.cmd.grill_switched_fmt", level = info.grill.as_str()).into_owned(),
+                ));
+            }
+            Err(error) => {
+                let _ = events.send(AppEvent::Notice(
+                    t!("tui.cmd.grill_failed_fmt", err = error.to_string()).into_owned(),
+                ));
+            }
+        }
+    });
+}
+
+/// 热键 `Alt+G`：在 Plan 模式下就地循环 Grill 强度（`off → quick → balanced → deep`），
+/// 不占用提示锁、不中断待答提问或草稿。
+pub(super) fn cycle_grill_live(app: &mut App, connection: &EmbeddedConnection) {
+    let Some(session) = app.session.as_ref() else {
+        app.set_notice(t!("tui.common.no_session"));
+        return;
+    };
+    if !session.plan_active {
+        app.set_notice(t!("core.mode.grill_requires_plan"));
+        return;
+    }
+    let next = session.grill.next();
+    let client = connection.client.clone();
+    let session_id = session.id.clone();
+    let events = app.events.clone();
+    tokio::spawn(async move {
+        match client
+            .call::<SessionSetGrill>(SessionSetGrillParams {
+                session_id,
+                intensity: next,
+            })
+            .await
+        {
+            Ok(info) => {
+                let _ = events.send(AppEvent::Notice(
+                    t!("tui.cmd.grill_switched_fmt", level = info.grill.as_str()).into_owned(),
+                ));
+            }
+            Err(error) => {
+                let _ = events.send(AppEvent::Notice(
+                    t!("tui.cmd.grill_failed_fmt", err = error.to_string()).into_owned(),
+                ));
+            }
         }
     });
 }

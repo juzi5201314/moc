@@ -2,8 +2,8 @@
 
 use moc_llm::{FinishReason, Role, Usage};
 use moc_protocol::methods::{
-    PlanInfo, PlanStatus, SessionEngine, SessionInfo, SessionPermission, TodoPhase, TodoStatus,
-    TranscriptEntry,
+    GrillDecision, GrillIntensity, PlanInfo, PlanStatus, SessionEngine, SessionInfo,
+    SessionPermission, TodoPhase, TodoStatus, TranscriptEntry,
 };
 
 use crate::config::TodoConfig;
@@ -110,6 +110,7 @@ pub(crate) struct SessionMetadata {
     pub session: SessionInfo,
     pub engine: SessionEngine,
     pub plan_active: bool,
+    pub grill: GrillIntensity,
     pub permission: SessionPermission,
     pub model: String,
     pub prompt_sequence: u64,
@@ -182,6 +183,10 @@ pub struct SessionState {
     pub engine: SessionEngine,
     /// plan 模式：与引擎正交的持久执行模式，回放自 `PlanMode` / `EngineChange` entry。
     pub plan_active: bool,
+    /// Plan 模式下的 Grill 访谈强度；非 plan 模式下恒为 `Off`。
+    pub grill: GrillIntensity,
+    /// 当前 Plan 周期内累计的访谈决策短签列表；退出 plan 自动清空。
+    pub grill_decisions: Vec<GrillDecision>,
     pub permission: SessionPermission,
     pub model: String,
     pub todos: Vec<TodoPhase>,
@@ -327,6 +332,7 @@ impl SessionState {
             session: self.session.clone(),
             engine: self.engine,
             plan_active: self.plan_active,
+            grill: self.grill,
             permission: self.permission,
             model: self.model.clone(),
             prompt_sequence: self.prompt_sequence,
@@ -393,6 +399,8 @@ impl SessionState {
             unfrozen_bytes: 0,
             engine: engine.engine(),
             plan_active: engine.legacy_enters_plan(),
+            grill: GrillIntensity::Off,
+            grill_decisions: Vec::new(),
             permission: *permission,
             model: model.clone(),
             // 以 plan 创建（旧持久模式或会话恢复）时，header 记录的就是会话自身模型。
@@ -702,6 +710,11 @@ impl SessionState {
                 self.session.engine = next;
                 self.plan_active = plan;
                 self.session.plan_active = plan;
+                if !plan {
+                    self.grill = GrillIntensity::Off;
+                    self.session.grill = GrillIntensity::Off;
+                    self.grill_decisions.clear();
+                }
                 if engine_changed || next != SessionEngine::ClmExperimental {
                     self.clm_context = None;
                 }
@@ -718,6 +731,27 @@ impl SessionState {
             Entry::PlanMode { active, .. } => {
                 self.plan_active = *active;
                 self.session.plan_active = *active;
+                if !*active {
+                    self.grill = GrillIntensity::Off;
+                    self.session.grill = GrillIntensity::Off;
+                    self.grill_decisions.clear();
+                }
+            }
+            Entry::GrillChange { intensity, .. } => {
+                let effective = if self.plan_active {
+                    *intensity
+                } else {
+                    GrillIntensity::Off
+                };
+                self.grill = effective;
+                self.session.grill = effective;
+            }
+            Entry::GrillDecisions { decisions, .. } => {
+                if self.plan_active {
+                    self.grill_decisions = decisions.clone();
+                } else {
+                    self.grill_decisions.clear();
+                }
             }
             Entry::WorkflowActivated { .. } => {}
             Entry::SwarmCommit { commit, .. } => {

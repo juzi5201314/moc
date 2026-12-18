@@ -147,6 +147,10 @@ impl App {
         let mut label = engine_label(session.engine).to_owned();
         if session.plan_active {
             label.push_str("+plan");
+            if session.grill.is_active() {
+                label.push_str("·grill:");
+                label.push_str(session.grill.as_str());
+            }
         }
         if self.transient_mode.is_some() {
             label.push_str("+ask");

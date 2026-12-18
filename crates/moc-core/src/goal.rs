@@ -651,6 +651,7 @@ pub(crate) async fn maybe_continue(
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: Some(meta),
             max_turns: None,

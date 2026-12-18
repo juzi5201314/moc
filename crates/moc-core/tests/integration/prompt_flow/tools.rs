@@ -120,6 +120,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: true,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -133,6 +134,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -240,6 +242,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -417,6 +420,7 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -430,6 +434,7 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -685,6 +690,7 @@ async fn prompt_keeps_arguments_when_tool_name_precedes_call_id() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -698,6 +704,7 @@ async fn prompt_keeps_arguments_when_tool_name_precedes_call_id() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,

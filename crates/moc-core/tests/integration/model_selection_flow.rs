@@ -27,6 +27,7 @@ async fn create(client: &ClientHandle, model: Option<&str>, plan_active: bool) -
             title: None,
             engine: SessionEngine::Standard,
             plan_active,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -78,6 +79,7 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await

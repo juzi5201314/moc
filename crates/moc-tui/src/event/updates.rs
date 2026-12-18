@@ -319,6 +319,7 @@ pub(super) fn apply_update_and_refresh(
             | SessionUpdate::EngineChanged { .. }
             | SessionUpdate::AutonomyChanged { .. }
             | SessionUpdate::PlanModeChanged { .. }
+            | SessionUpdate::GrillChanged { .. }
             | SessionUpdate::ModelChanged { .. }
             | SessionUpdate::PermissionChanged { .. }
             | SessionUpdate::ContextCompacted { .. }
@@ -680,7 +681,25 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::PlanModeChanged { active } => {
             if let Some(session) = app.session.as_mut() {
                 session.plan_active = active;
+                if !active {
+                    session.grill = moc_protocol::GrillIntensity::Off;
+                }
             }
+            if !active {
+                app.grill_decisions.clear();
+                app.grill_decisions_overlay = None;
+            }
+        }
+        SessionUpdate::GrillChanged { intensity } => {
+            if let Some(session) = app.session.as_mut() {
+                session.grill = intensity;
+            }
+        }
+        SessionUpdate::GrillDecisionsUpdated { decisions } => {
+            if decisions.is_empty() {
+                app.grill_decisions_overlay = None;
+            }
+            app.grill_decisions = decisions;
         }
         SessionUpdate::ModelChanged { model } => {
             if let Some(session) = app.session.as_mut() {

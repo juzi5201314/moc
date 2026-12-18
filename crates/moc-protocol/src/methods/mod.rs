@@ -136,10 +136,11 @@ pub use permission::{
     default_options, path_options, path_options_with_scopes,
 };
 pub use plan::{
-    PlanAction, PlanAnnotation, PlanInfo, PlanStatus, SessionPlanApprove, SessionPlanApproveParams,
-    SessionPlanApproveResult, SessionPlanDiff, SessionPlanDiffParams, SessionPlanDiffResult,
-    SessionPlanMode, SessionPlanModeParams, SessionPlanRevise, SessionPlanReviseParams,
-    SessionPlanReviseResult,
+    GrillDecision, GrillIntensity, PlanAction, PlanAnnotation, PlanInfo, PlanStatus,
+    SessionPlanApprove, SessionPlanApproveParams, SessionPlanApproveResult, SessionPlanDiff,
+    SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanMode, SessionPlanModeParams,
+    SessionPlanRevise, SessionPlanReviseParams, SessionPlanReviseResult, SessionSetGrill,
+    SessionSetGrillParams,
 };
 pub use plugin::{
     PluginCommandInfo, PluginInfo, PluginList, PluginListParams, PluginListResult, PluginReload,
@@ -270,6 +271,7 @@ mod tests {
             ),
             (<SessionGoal as Method>::NAME, "session/goal"),
             (<SessionPlanMode as Method>::NAME, "session/plan_mode"),
+            (<SessionSetGrill as Method>::NAME, "session/set_grill"),
             (<SessionPlanApprove as Method>::NAME, "session/plan_approve"),
             (<SessionPlanRevise as Method>::NAME, "session/plan_revise"),
             (<SessionPlanDiff as Method>::NAME, "session/plan_diff"),
@@ -390,6 +392,7 @@ mod tests {
         client::<SessionSetFastMode>();
         client::<SessionGoal>();
         client::<SessionPlanMode>();
+        client::<SessionSetGrill>();
         client::<SessionPlanApprove>();
         client::<AgentSpawn>();
         client::<AgentList>();

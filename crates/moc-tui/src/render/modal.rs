@@ -33,6 +33,7 @@ use monitor::monitor_lines;
 mod ask;
 use ask::ask_layout;
 use ask::draw_ask_modal;
+pub(in crate::render) use ask::draw_grill_decisions_overlay;
 use ask::scroll_window;
 use ask::scroll_window_max;
 mod plan;

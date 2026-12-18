@@ -230,6 +230,7 @@ impl Harness {
                 title: None,
                 engine,
                 plan_active: false,
+                grill: Default::default(),
                 fast_mode: false,
             })
             .await
@@ -249,6 +250,7 @@ impl Harness {
                 title: None,
                 engine,
                 plan_active: true,
+                grill: Default::default(),
                 fast_mode: false,
             })
             .await
@@ -265,6 +267,7 @@ impl Harness {
                 input: vec![InputPart::Text { text: text.into() }],
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

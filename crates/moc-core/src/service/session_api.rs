@@ -99,6 +99,21 @@ pub(super) async fn session_new(
             .into_owned(),
         ));
     }
+    if params.grill.is_active() {
+        if !params.plan_active {
+            return Err(invalid_params(
+                t!("core.mode.grill_requires_plan").into_owned(),
+            ));
+        }
+        let caps = core
+            .inner
+            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+        if !caps.ask_requests {
+            return Err(invalid_params(
+                t!("core.mode.grill_ask_unavailable").into_owned(),
+            ));
+        }
+    }
     let mut info = core
         .inner
         .sessions
@@ -125,6 +140,14 @@ pub(super) async fn session_new(
             .inner
             .sessions
             .set_plan_active(&info.id, true)
+            .await
+            .map_err(to_rpc)?;
+    }
+    if params.grill.is_active() {
+        info = core
+            .inner
+            .sessions
+            .set_grill(&info.id, params.grill)
             .await
             .map_err(to_rpc)?;
     }
@@ -370,7 +393,14 @@ pub(super) async fn session_attach(
 
     // 原子冻结边界（严格遵守锁序 `record.state -> hub.state`）：
     // 只在锁内 O(1) 克隆 Arc 引用并注册新订阅，所有展开与 JSON 冻结全在锁外执行。
-    let (mut session_info, lock_file_path, frozen_page_refs, frozen_hub, prompt_state_for_recovery) = {
+    let (
+        mut session_info,
+        lock_file_path,
+        frozen_page_refs,
+        frozen_hub,
+        prompt_state_for_recovery,
+        grill_decisions,
+    ) = {
         let state = record.state.lock().await;
         let pending_plans = state
             .plans
@@ -412,6 +442,7 @@ pub(super) async fn session_attach(
             && !runtime.goal_armed.is_armed();
         let last_suspend_reason = state.last_suspend.as_ref().map(|s| s.reason);
         let crash_prompt = has_message && state.last_finish_reason.is_none();
+        let grill_decisions = state.grill_decisions.clone();
         (
             info,
             record.paths.lock_file(&params.session_id),
@@ -423,6 +454,7 @@ pub(super) async fn session_attach(
                 last_suspend_reason,
                 crash_prompt,
             ),
+            grill_decisions,
         )
     };
 
@@ -531,6 +563,7 @@ pub(super) async fn session_attach(
         skills_compact,
         recoverable,
         swarm,
+        grill_decisions,
     };
     let payload = match history::freeze_snapshot(core, &ctx, snapshot).await {
         Ok(payload) => payload,
@@ -726,6 +759,7 @@ pub(super) async fn session_reask(
                         input: Vec::new(),
                         mode: None,
                         enter_plan: false,
+                        grill: None,
                         agent_message: None,
                         goal_round: None,
                         max_turns: None,

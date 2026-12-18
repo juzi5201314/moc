@@ -246,6 +246,7 @@ pub(super) async fn deliver(
                     }],
                     mode: None,
                     enter_plan: false,
+                    grill: None,
                     agent_message: woken,
                     goal_round: None,
                     max_turns: None,

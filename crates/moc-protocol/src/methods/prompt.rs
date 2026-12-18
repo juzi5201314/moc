@@ -89,6 +89,9 @@ pub struct PromptParams {
     /// 与 `mode: Some(PromptMode::Ask)` 互斥，同时传入时由 Core 拒绝。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enter_plan: bool,
+    /// 在 plan 模式下（或配合 `enter_plan = true`）原子设定本次启动的 Grill 访谈强度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grill: Option<super::plan::GrillIntensity>,
     /// 本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_message: Option<super::agent::AgentMessageMeta>,
@@ -250,6 +253,7 @@ mod tests {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,

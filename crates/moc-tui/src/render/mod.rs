@@ -273,6 +273,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, view: &mut ScrollbackView) {
     if app.modal.is_some() {
         modal::draw_modal(frame, app);
     }
+    if app.grill_decisions_overlay.is_some() {
+        modal::draw_grill_decisions_overlay(frame, app);
+    }
     // 通用悬停反馈：有模态时只描模态 footer 的可点单键提示（提亮 + 下划线）；
     // 无模态时再给图例/状态栏可点区铺悬停底色。指针坐标由事件层维护
     // （scrollbar_pointer），键盘输入时已清空。

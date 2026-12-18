@@ -502,6 +502,7 @@ async fn ask_and_plan_modes_allow_writing_user_artifacts_only() {
                 }],
                 mode,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

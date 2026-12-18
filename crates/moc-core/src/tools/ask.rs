@@ -30,6 +30,8 @@ pub(crate) struct AskRunContext<'a> {
 #[serde(deny_unknown_fields)]
 struct AskArgs {
     questions: Vec<QuestionInput>,
+    #[serde(default)]
+    resolved_decisions: Vec<crate::grill::ResolvedDecisionInput>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +52,7 @@ struct OptionInput {
     label: String,
     description: Option<String>,
     preview: Option<String>,
+    tag: Option<String>,
 }
 
 pub struct AskTool;
@@ -77,17 +80,27 @@ impl Tool for AskTool {
                         "properties":{
                             "id":{"type":"string"},
                             "question":{"type":"string"},
-                            "header":{"type":"string"},
+                            "header":{"type":"string","description":"Short 1-2 word topic tag (e.g. 'Storage', 'Auth'); required in Plan/Grill interviews."},
                             "multi":{"type":"boolean"},
                             "recommended":{"type":"array","items":{"type":"integer","minimum":0},"uniqueItems":true,"description":"0-based preferred option indexes (at most one for single-select; multiple indexes allowed when multi=true)."},
                             "options":{"type":"array","minItems":2,"items":{
                                 "type":"object","properties":{
                                     "label":{"type":"string","description":"1-5 words"},
                                     "description":{"type":"string","description":"What this option means"},
-                                    "preview":{"type":"string","description":"Supported only for single-select questions: Markdown monospace preview beside focused option (ASCII layout/code/config; wrap alignment-sensitive ASCII art in ```)."}
+                                    "preview":{"type":"string","description":"Supported only for single-select questions: Markdown monospace preview beside focused option (ASCII layout/code/config; wrap alignment-sensitive ASCII art in ```)."},
+                                    "tag":{"type":"string","description":"Optional 1-2 word short label for decision breadcrumbs when label is longer (e.g. 'SQLite', 'JWT')."}
                                 },"required":["label"],"additionalProperties":false
                             }}
                         },"required":["id","question","options"],"additionalProperties":false
+                    }},
+                    "resolved_decisions":{"type":"array","description":"Optional 1-2 word condensed labels for prior custom freeform answers in this interview, keyed by previous question id.","items":{
+                        "type":"object",
+                        "properties":{
+                            "id":{"type":"string"},
+                            "value":{"type":"string","description":"1-2 word short label"}
+                        },
+                        "required":["id","value"],
+                        "additionalProperties":false
                     }}
                 }),
                 &["questions"],
@@ -134,11 +147,17 @@ pub(crate) async fn run_ask(
     force: bool,
     run_ctx: &AskRunContext<'_>,
 ) -> Result<ToolOutcome, ToolError> {
-    let questions = normalize_questions(args)?;
-    // Don't Ask 及以上：不打扰用户——有推荐项选推荐项，没有就把决定
-    // 交回模型；答复都标明用户没有参与。
-    let autonomy = state.lock().await.session.autonomy;
-    if !force && autonomy >= moc_protocol::SessionAutonomy::DontAsk {
+    let (questions, resolved_decisions) = normalize_ask_args(args)?;
+    if !resolved_decisions.is_empty() {
+        apply_and_emit_resolved_decisions(core, state, &op.session_id, &resolved_decisions).await;
+    }
+    // Don't Ask 及以上：常规模式下不打扰用户（有推荐项选推荐项，否则交回模型）；
+    // 但当 Grill 访谈激活时用户明确要求逐枝对齐，绕过自动代答。
+    let (autonomy, grill) = {
+        let guard = state.lock().await;
+        (guard.session.autonomy, guard.grill)
+    };
+    if !force && grill.is_off() && autonomy >= moc_protocol::SessionAutonomy::DontAsk {
         return Ok(ToolOutcome::success(auto_answers(&questions)));
     }
     let caps = core
@@ -159,6 +178,29 @@ pub(crate) async fn run_ask(
     // 不设超时：用户不作答就一直等，问题在 Core 交互投影中持久挂起直到任意控制端回答、
     // 跳过、取消或 Core 关闭；单个前端断连不会终止等待。
     let result = ask_settled(core.request_ask_interaction(op, params).await)?;
+    let extracted = crate::grill::extract_decisions(&questions, &result);
+    if !extracted.is_empty() {
+        let updated = {
+            let guard = state.lock().await;
+            if guard.plan_active {
+                let mut next = guard.grill_decisions.clone();
+                crate::grill::merge_decisions(&mut next, extracted).then_some(next)
+            } else {
+                None
+            }
+        };
+        if let Some(decisions) = updated {
+            if let Err(error) = core
+                .sessions
+                .set_grill_decisions(&op.session_id, decisions.clone())
+                .await
+            {
+                tracing::warn!(session_id = %op.session_id, %error, "写入 grill 决策面包屑失败");
+            } else {
+                crate::service::mode::emit_grill_decisions(core, &op.session_id, decisions);
+            }
+        }
+    }
     let mut outcome = format_ask_answers(&questions, &result, run_ctx).await;
     if !outcome.images.is_empty() {
         let images = outcome.images.clone();
@@ -451,9 +493,40 @@ pub(crate) fn ask_settled(outcome: InteractionOutcome) -> Result<AskResult, Tool
     }
 }
 
+/// 将模型顺手回填的 1–2 词自定义答案短签落库并广播。
+async fn apply_and_emit_resolved_decisions(
+    core: &CoreInner,
+    state: &Arc<tokio::sync::Mutex<SessionState>>,
+    session_id: &str,
+    resolved: &[crate::grill::ResolvedDecisionInput],
+) {
+    let updated = {
+        let guard = state.lock().await;
+        if guard.plan_active {
+            let mut next = guard.grill_decisions.clone();
+            crate::grill::apply_resolved_decisions(&mut next, resolved).then_some(next)
+        } else {
+            None
+        }
+    };
+    if let Some(decisions) = updated {
+        if let Err(error) = core
+            .sessions
+            .set_grill_decisions(session_id, decisions.clone())
+            .await
+        {
+            tracing::warn!(session_id = %session_id, %error, "写入 grill 决策回填失败");
+        } else {
+            crate::service::mode::emit_grill_decisions(core, session_id, decisions);
+        }
+    }
+}
+
 /// 解析并校验 ask 参数：逐题检查必填项、保留标签、「预览只用于单选」与推荐
 /// 下标的限制，再把选项转成协议结构。
-fn normalize_questions(args: Value) -> Result<Vec<AskQuestion>, ToolError> {
+fn normalize_ask_args(
+    args: Value,
+) -> Result<(Vec<AskQuestion>, Vec<crate::grill::ResolvedDecisionInput>), ToolError> {
     let args: AskArgs = serde_json::from_value(args)
         .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
     if args.questions.is_empty() {
@@ -534,11 +607,22 @@ fn normalize_questions(args: Value) -> Result<Vec<AskQuestion>, ToolError> {
                     label: option.label,
                     description: option.description,
                     preview: preview_text(&option.preview),
+                    tag: option
+                        .tag
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(str::to_owned),
                 })
                 .collect(),
         });
     }
-    Ok(questions)
+    Ok((questions, args.resolved_decisions))
+}
+
+#[cfg(test)]
+fn normalize_questions(args: Value) -> Result<Vec<AskQuestion>, ToolError> {
+    normalize_ask_args(args).map(|(questions, _)| questions)
 }
 
 #[cfg(test)]
@@ -716,11 +800,13 @@ mod tests {
                         label: "甲".into(),
                         description: None,
                         preview: None,
+                        tag: None,
                     },
                     AskOption {
                         label: "乙".into(),
                         description: None,
                         preview: None,
+                        tag: None,
                     },
                 ],
             },
@@ -735,11 +821,13 @@ mod tests {
                         label: "A".into(),
                         description: None,
                         preview: None,
+                        tag: None,
                     },
                     AskOption {
                         label: "B".into(),
                         description: None,
                         preview: None,
+                        tag: None,
                     },
                 ],
             },
@@ -816,11 +904,13 @@ mod tests {
                         label: "A".into(),
                         description: None,
                         preview: None,
+                        tag: None,
                     },
                     AskOption {
                         label: "B".into(),
                         description: None,
                         preview: None,
+                        tag: None,
                     },
                 ],
             },
@@ -835,11 +925,13 @@ mod tests {
                         label: "是".into(),
                         description: None,
                         preview: None,
+                        tag: None,
                     },
                     AskOption {
                         label: "否".into(),
                         description: None,
                         preview: None,
+                        tag: None,
                     },
                 ],
             },

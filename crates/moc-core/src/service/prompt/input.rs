@@ -47,14 +47,49 @@ pub(super) async fn prepare(
         crate::swarm::check_start(&state).map_err(to_rpc)?;
     } else {
         if matches!(run, PromptRun::Normal | PromptRun::AgentUserWake) {
-            let state = record.state.lock().await;
-            let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
-            let action = crate::service::control::SessionAction::Prompt {
-                enter_plan: params.enter_plan,
-                ask: params.mode.is_some(),
-            };
-            crate::service::control::check_action(&snapshot, action)
-                .map_err(crate::service::control::ControlConflict::into_rpc)?;
+            {
+                let state = record.state.lock().await;
+                let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
+                let action = crate::service::control::SessionAction::Prompt {
+                    enter_plan: params.enter_plan,
+                    ask: params.mode.is_some(),
+                };
+                crate::service::control::check_action(&snapshot, action)
+                    .map_err(crate::service::control::ControlConflict::into_rpc)?;
+                if let Some(intensity) = params.grill {
+                    if intensity.is_active() {
+                        if params.mode.is_some() {
+                            return Err(
+                                crate::service::control::ControlConflict::PromptModeConflict
+                                    .into_rpc(),
+                            );
+                        }
+                        crate::service::control::check_action(
+                            &snapshot,
+                            crate::service::control::SessionAction::Grill { intensity },
+                        )
+                        .map_err(crate::service::control::ControlConflict::into_rpc)?;
+                        if !params.enter_plan && !state.plan_active {
+                            return Err(crate::service::invalid_params(
+                                moc_i18n::t!("core.mode.grill_requires_plan").into_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+            if params
+                .grill
+                .is_some_and(moc_protocol::GrillIntensity::is_active)
+            {
+                let effective_caps = inner
+                    .effective_session_capabilities(&params.session_id, &op.capabilities)
+                    .await;
+                if !effective_caps.ask_requests {
+                    return Err(crate::service::invalid_params(
+                        moc_i18n::t!("core.mode.grill_ask_unavailable").into_owned(),
+                    ));
+                }
+            }
         }
         if crate::swarm::supported(&op.capabilities.frontend) {
             if run == PromptRun::Retry && !record.state.lock().await.session.is_subagent() {
@@ -217,6 +252,28 @@ pub(super) async fn prepare(
             "plan_mode",
             "off",
             "on",
+        )
+        .await;
+    }
+    if let Some(intensity) = params.grill
+        && state_snapshot.plan_active
+        && intensity != state_snapshot.grill
+    {
+        let from = state_snapshot.grill;
+        inner
+            .sessions
+            .set_grill(&params.session_id, intensity)
+            .await
+            .map_err(to_rpc)?;
+        state_snapshot.grill = intensity;
+        state_snapshot.session.grill = intensity;
+        crate::service::mode::emit_grill_change(inner, &params.session_id, intensity);
+        crate::service::emit_session_config_changed(
+            inner,
+            &state_snapshot,
+            "grill",
+            from.as_str(),
+            intensity.as_str(),
         )
         .await;
     }

@@ -79,6 +79,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -92,6 +93,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -116,6 +118,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -154,6 +157,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -746,6 +750,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -779,6 +784,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             input: vec![InputPart::Text { text: "hi".into() }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -795,6 +801,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -850,6 +857,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             input: vec![InputPart::Text { text: "hi".into() }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -914,6 +922,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -957,6 +966,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -1275,6 +1285,7 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -1293,6 +1304,7 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
                     input: vec![InputPart::Text { text }],
                     mode: None,
                     enter_plan: false,
+                    grill: None,
                     agent_message: None,
                     goal_round: None,
                     max_turns: None,

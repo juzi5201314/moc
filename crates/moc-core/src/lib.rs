@@ -23,6 +23,7 @@ pub use moc_shared::error;
 pub mod fs;
 mod fusion_view;
 pub(crate) mod goal;
+pub(crate) mod grill;
 pub mod hashline;
 pub use moc_shared::i18n;
 pub mod ids;

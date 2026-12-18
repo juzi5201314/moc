@@ -29,6 +29,8 @@ struct PlanArgs {
     markdown: Option<String>,
     tag: Option<String>,
     edits: Option<EditBatch>,
+    #[serde(default)]
+    resolved_decisions: Vec<crate::grill::ResolvedDecisionInput>,
 }
 
 fn parse_plan_args(args: Value) -> Result<PlanArgs, ToolError> {
@@ -71,6 +73,19 @@ impl Tool for PlanTool {
                     "markdown": {"type":"string","description":"Full plan text (mutually exclusive with edits)."},
                     "tag": {"type":"string","description":"4-hex tag from [local://<id>.md#TAG] in read or plan output (required with edits)."},
                     "edits": edits_schema("Line-number edits like edit tool (provide at least one of replace, insert, or delete; mutually exclusive with markdown)."),
+                    "resolved_decisions": {
+                        "type": "array",
+                        "description": "Optional 1-2 word condensed labels for prior custom freeform answers in this interview, keyed by previous question id.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string"},
+                                "value": {"type": "string", "description": "1-2 word short label"}
+                            },
+                            "required": ["id", "value"],
+                            "additionalProperties": false
+                        }
+                    },
                 }),
                 &[],
             ),
@@ -85,6 +100,30 @@ impl Tool for PlanTool {
         Box::pin(async move {
             let payload = args.to_string();
             let args = parse_plan_args(args)?;
+            if !args.resolved_decisions.is_empty() {
+                let updated = {
+                    let state = ctx.state.lock().await;
+                    if state.plan_active {
+                        let mut next = state.grill_decisions.clone();
+                        crate::grill::apply_resolved_decisions(&mut next, &args.resolved_decisions)
+                            .then_some(next)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(decisions) = updated {
+                    if let Err(error) = ctx
+                        .sessions
+                        .set_grill_decisions(&ctx.session_id, decisions.clone())
+                        .await
+                    {
+                        tracing::warn!(session_id = %ctx.session_id, %error, "写入 grill 决策回填失败");
+                    } else {
+                        ctx.op
+                            .emit(SessionUpdate::GrillDecisionsUpdated { decisions });
+                    }
+                }
+            }
             let title = normalized_title(args.title);
             match (args.markdown, args.edits) {
                 (Some(markdown), None) => write_draft(ctx, title, markdown).await,

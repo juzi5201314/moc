@@ -132,6 +132,7 @@ fn register_all(
     server_notification::<McpStatusUpdated>(generator, server_ntf);
     // plan.rs
     client::<SessionPlanMode>(generator, client_map);
+    client::<SessionSetGrill>(generator, client_map);
     client::<SessionPlanApprove>(generator, client_map);
     client::<SessionPlanRevise>(generator, client_map);
     client::<SessionPlanDiff>(generator, client_map);

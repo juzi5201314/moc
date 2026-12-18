@@ -1762,6 +1762,8 @@ note_body_empty = { zh = "批注正文不能为空", en = "Annotation body must 
 note_body_too_long = { zh = "批注正文超过长度上限", en = "Annotation body exceeds the length limit" }
 note_quote_too_long = { zh = "批注引用超过长度上限", en = "Annotation quote exceeds the length limit" }
 notes_total_too_long = { zh = "批注总长度超过上限", en = "Total annotation size exceeds the limit" }
+grill_requires_plan = { zh = "Grill 访谈强度仅在 Plan 模式下可用", en = "Grill interview intensity is only available in Plan mode" }
+grill_ask_unavailable = { zh = "当前前端不支持交互式提问，无法启用 Grill 访谈", en = "The current frontend does not support interactive ask prompts required for Grill interviews" }
 
 [core.preset]
 agent_default = { zh = "通用编码代理", en = "General-purpose coding agent" }

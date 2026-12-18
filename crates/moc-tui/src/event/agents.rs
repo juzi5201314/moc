@@ -280,6 +280,7 @@ pub(super) fn apply_focus_loaded(
     super::bootstrap::detach_unused_subscriptions(app, connection);
     app.todos = todos;
     app.goal = page.goal;
+    app.grill_decisions = page.grill_decisions;
     if returning && let Some((draft, scroll)) = app.focus_restore.take() {
         if !draft.is_empty() {
             app.prompt.insert_str_raw(&draft);

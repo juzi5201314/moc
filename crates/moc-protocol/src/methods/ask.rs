@@ -44,6 +44,9 @@ pub struct AskOption {
     /// ASCII 示意图、代码片段等需要肉眼对比的候选；仅单选问题支持。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// 可选 1–2 词短签（如 `"SQLite"`、`"JWT"`），供决策面包屑展示；`label` 本身已很短时可省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
 }
 
 /// 前端为问题返回的答案集合。
@@ -88,6 +91,7 @@ mod tests {
                     label: "A".into(),
                     description: Some("首选".into()),
                     preview: Some("```\n[ A ]\n```".into()),
+                    tag: None,
                 }],
             }],
         };
@@ -109,6 +113,7 @@ mod tests {
                 label: "无预览".into(),
                 description: None,
                 preview: None,
+                tag: None,
             })
             .expect("选项可序列化"),
             serde_json::json!({ "label": "无预览" })

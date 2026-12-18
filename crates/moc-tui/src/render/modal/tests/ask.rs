@@ -268,6 +268,7 @@ fn ask_windows_overflowing_question_and_options() {
         params.questions[0].options = (1..=12)
             .map(|index| AskOption {
                 label: format!("选项{index}"),
+                tag: None,
                 description: None,
                 preview: None,
             })
@@ -425,6 +426,7 @@ fn ask_nav_strip_marks_answered_and_records_hits() {
         recommended: Vec::new(),
         options: vec![AskOption {
             label: "甲".into(),
+            tag: None,
             description: None,
             preview: None,
         }],
@@ -494,6 +496,7 @@ fn ask_confirm_page_lists_answers_and_flags_unanswered() {
         recommended: Vec::new(),
         options: vec![AskOption {
             label: "甲".into(),
+            tag: None,
             description: None,
             preview: None,
         }],

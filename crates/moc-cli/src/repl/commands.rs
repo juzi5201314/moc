@@ -186,6 +186,7 @@ pub(super) async fn run_command(
                     title: None,
                     engine: session.engine,
                     plan_active: false,
+                    grill: moc_protocol::GrillIntensity::Off,
                     fast_mode: session.fast_mode,
                 })
                 .await?;

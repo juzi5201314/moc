@@ -107,6 +107,7 @@ async fn model_picker_asks_before_compacting() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -132,6 +133,7 @@ async fn model_picker_asks_before_compacting() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,

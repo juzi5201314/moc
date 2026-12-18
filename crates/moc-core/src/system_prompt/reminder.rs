@@ -32,6 +32,8 @@ pub mod key {
     pub const FUSION_REVIEW: &str = "fusion-review";
     /// 持久目标上下文（目标存在期间每轮注入）。
     pub const GOAL: &str = "goal";
+    /// Plan 模式下的 Grill 访谈强度提醒（中途热切即时更新，切回 off 撤回）。
+    pub const GRILL: &str = "grill";
 }
 
 /// 条目的注入策略。

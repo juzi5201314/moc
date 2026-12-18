@@ -29,7 +29,8 @@ use moc_protocol::methods::{
     SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
     SessionPlanReviseParams, SessionPlanReviseResult, SessionRenameParams, SessionRetryParams,
     SessionSetAutonomyParams, SessionSetEngineParams, SessionSetFastModeParams,
-    SessionSetModelParams, SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams,
+    SessionSetGrillParams, SessionSetModelParams, SessionSetPermissionParams, SessionUnloadParams,
+    SessionUnlockParams,
     SessionUpdate, SessionUpdateParams, ToolExecution, ToolStatus, TranscriptEntry,
     default_options,
 };
@@ -223,6 +224,7 @@ impl ScriptedService {
                         engine: SessionEngine::Standard,
                         autonomy: SessionAutonomy::Default,
                         plan_active: false,
+                        grill: Default::default(),
                         pending_plans: 0,
                         fast_mode: false,
                         engine_locked: false,
@@ -768,6 +770,7 @@ impl AgentService for ScriptedService {
             engine: params.engine,
             autonomy: SessionAutonomy::Default,
             plan_active: params.plan_active,
+            grill: params.grill,
             pending_plans: 0,
             fast_mode: params.fast_mode,
             engine_locked: false,
@@ -831,6 +834,7 @@ impl AgentService for ScriptedService {
             plans: Vec::new(),
             child_calls: Vec::new(),
             goal: None,
+            grill_decisions: Vec::new(),
         })
     }
 
@@ -968,6 +972,14 @@ impl AgentService for ScriptedService {
         Err(RpcError::of(RpcErrorCode::NotSupported))
     }
 
+    async fn session_set_grill(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionSetGrillParams,
+    ) -> Result<SessionInfo, RpcError> {
+        Err(RpcError::of(RpcErrorCode::NotSupported))
+    }
+
     async fn session_set_permission(
         &self,
         _ctx: RequestContext,
@@ -1092,6 +1104,7 @@ impl AgentService for ScriptedService {
                             label: "Rust".to_owned(),
                             description: Some("系统语言".to_owned()),
                             preview: None,
+                            tag: None,
                         }],
                     }],
                 };
@@ -1148,6 +1161,7 @@ impl AgentService for ScriptedService {
                 input: Vec::new(),
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,
@@ -1240,6 +1254,8 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::EngineChanged { .. } => "engine_changed",
         SessionUpdate::AutonomyChanged { .. } => "autonomy_changed",
         SessionUpdate::PlanModeChanged { .. } => "plan_mode_changed",
+        SessionUpdate::GrillChanged { .. } => "grill_changed",
+        SessionUpdate::GrillDecisionsUpdated { .. } => "grill_decisions_updated",
         SessionUpdate::PermissionChanged { .. } => "permission_changed",
         SessionUpdate::ModelChanged { .. } => "model_changed",
         SessionUpdate::FastModeChanged { .. } => "fast_mode_changed",
@@ -1351,6 +1367,7 @@ pub fn prompt_params(session_id: &str, text: &str) -> PromptParams {
         }],
         mode: None,
         enter_plan: false,
+        grill: None,
         agent_message: None,
         goal_round: None,
         max_turns: None,

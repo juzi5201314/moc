@@ -35,11 +35,13 @@ fn ask_modal(highlight: usize, preview_scroll: usize) -> Modal {
                 options: vec![
                     AskOption {
                         label: "上中下".into(),
+                        tag: None,
                         description: None,
                         preview: Some("```\n+--+\n|A |\n+--+\n```".into()),
                     },
                     AskOption {
                         label: "左右".into(),
+                        tag: None,
                         description: None,
                         preview: None,
                     },

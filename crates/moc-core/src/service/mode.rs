@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use moc_protocol::methods::{
-    InputPart, OperationKind, OperationOutcomeSummary, OperationPhase, PlanAction, PlanAnnotation,
-    PlanInfo, PlanStatus, PromptMode, PromptParams, SessionAutonomy, SessionEngine,
-    SessionPlanApproveParams, SessionPlanApproveResult, SessionPlanDiffParams,
-    SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams, SessionPlanReviseResult,
-    SessionUpdate, ToolDiff, ToolFileDiff,
+    GrillDecision, GrillIntensity, InputPart, OperationKind, OperationOutcomeSummary,
+    OperationPhase, PlanAction, PlanAnnotation, PlanInfo, PlanStatus, PromptMode, PromptParams,
+    SessionAutonomy, SessionEngine, SessionPlanApproveParams, SessionPlanApproveResult,
+    SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams,
+    SessionPlanReviseResult, SessionUpdate, ToolDiff, ToolFileDiff,
 };
 use moc_protocol::{RequestContext, RpcError, RpcErrorCode, build_hunks};
 
@@ -87,7 +87,7 @@ pub async fn plan_mode(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(to_rpc)?;
-    let was_active = {
+    let (was_active, old_grill, had_decisions) = {
         let state = record.state.lock().await;
         let snapshot = super::control::SessionControlSnapshot::from_state(&state);
         super::control::check_action(
@@ -97,7 +97,11 @@ pub async fn plan_mode(
             },
         )
         .map_err(super::control::ControlConflict::into_rpc)?;
-        state.plan_active
+        (
+            state.plan_active,
+            state.grill,
+            !state.grill_decisions.is_empty(),
+        )
     };
     let mut info = inner
         .sessions
@@ -107,6 +111,14 @@ pub async fn plan_mode(
     info.lock = None;
     info.permission = inner.effective_permission(info.permission);
     emit_plan_change(inner, &params.session_id, params.active);
+    if !params.active {
+        if old_grill.is_active() {
+            emit_grill_change(inner, &params.session_id, GrillIntensity::Off);
+        }
+        if had_decisions {
+            emit_grill_decisions(inner, &params.session_id, Vec::new());
+        }
+    }
     let state = record.state.lock().await.metadata();
     super::emit_session_config_changed(
         inner,
@@ -136,6 +148,24 @@ pub fn emit_autonomy_change(inner: &CoreInner, session_id: &str, autonomy: Sessi
 /// 推送计划模式变化。
 pub fn emit_plan_change(inner: &CoreInner, session_id: &str, active: bool) {
     inner.publish_session_update(session_id, None, SessionUpdate::PlanModeChanged { active });
+}
+
+/// 推送 Grill 访谈强度变化。
+pub fn emit_grill_change(inner: &CoreInner, session_id: &str, intensity: GrillIntensity) {
+    inner.publish_session_update(session_id, None, SessionUpdate::GrillChanged { intensity });
+}
+
+/// 推送访谈决策面包屑列表更新。
+pub fn emit_grill_decisions(
+    inner: &CoreInner,
+    session_id: &str,
+    decisions: Vec<GrillDecision>,
+) {
+    inner.publish_session_update(
+        session_id,
+        None,
+        SessionUpdate::GrillDecisionsUpdated { decisions },
+    );
 }
 
 /// 写入计划状态并推送最新投影；前端按 `plan_id` 覆盖本地视图，不再自己推断迁移。
@@ -281,6 +311,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
                         enter_plan: false,
+                        grill: None,
                         agent_message: None,
                         goal_round: None,
                         max_turns: None,
@@ -324,6 +355,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
                         enter_plan: false,
+                        grill: None,
                         agent_message: None,
                         goal_round: None,
                         max_turns: None,
@@ -529,12 +561,22 @@ async fn approve_plan_body(
         .await
         .map_err(to_rpc)?;
     // 批准 = 退出 plan 模式并在当前引擎上继续执行；引擎本身不变。
+    let (old_grill, had_decisions) = {
+        let state = record.state.lock().await;
+        (state.grill, !state.grill_decisions.is_empty())
+    };
     inner
         .sessions
         .set_plan_active(&params.session_id, false)
         .await
         .map_err(to_rpc)?;
     emit_plan_change(inner, &params.session_id, false);
+    if old_grill.is_active() {
+        emit_grill_change(inner, &params.session_id, GrillIntensity::Off);
+    }
+    if had_decisions {
+        emit_grill_decisions(inner, &params.session_id, Vec::new());
+    }
     Ok(SessionPlanApproveResult {
         session_id: params.session_id,
         engine: state.engine,

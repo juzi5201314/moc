@@ -6,6 +6,106 @@ use super::diff::ToolDiff;
 use super::session::SessionEngine;
 use crate::method::{ClientRequest, Method};
 
+/// Plan 模式下的 Grill 访谈强度。
+///
+/// 仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。
+/// 切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum GrillIntensity {
+    #[default]
+    Off,
+    Quick,
+    Balanced,
+    Deep,
+}
+
+impl GrillIntensity {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Quick => "quick",
+            Self::Balanced => "balanced",
+            Self::Deep => "deep",
+        }
+    }
+
+    pub const fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
+
+    pub const fn is_active(self) -> bool {
+        !self.is_off()
+    }
+
+    /// 供快捷键循环切换：`off → quick → balanced → deep → off`。
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Quick,
+            Self::Quick => Self::Balanced,
+            Self::Balanced => Self::Deep,
+            Self::Deep => Self::Off,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "quick" => Some(Self::Quick),
+            "balanced" => Some(Self::Balanced),
+            "deep" => Some(Self::Deep),
+            _ => None,
+        }
+    }
+}
+
+/// 一条已拍板的访谈/计划决策短签（供前端单行决策面包屑展示）。
+///
+/// `topic` 与 `value` 严格为 1–2 个词的凝练短签（如 `Storage` / `SQLite`），
+/// 绝不放完整句子；完整原问题与原回答保存在 `question` / `answer` 中供悬停或展开查阅。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GrillDecision {
+    /// 对应 `ask` 问题 ID，作为去重与后续凝练回填的键。
+    pub id: String,
+    /// 1–2 词主题短签。
+    pub topic: String,
+    /// 1–2 词结论短签。
+    pub value: String,
+    /// 完整原问题正文。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    /// 完整用户回答正文。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub answer: String,
+}
+
+/// `session/set_grill`：实时切换当前 Plan 会话的 Grill 访谈强度。
+///
+/// 运行中（包括等待 `ask` 作答或模型工具探索期间）均可免提示锁调用，下一次模型轮次即时生效。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionSetGrill;
+
+impl Method for SessionSetGrill {
+    const NAME: &'static str = "session/set_grill";
+    type Params = SessionSetGrillParams;
+    type Result = super::session::SessionInfo;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionSetGrill {}
+
+/// `session/set_grill` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionSetGrillParams {
+    pub session_id: String,
+    pub intensity: GrillIntensity,
+}
+
 /// `session/plan_mode`：进入或退出 plan 模式。
 ///
 /// plan 是叠加在会话引擎上的持久模式；进出模式不改变模型。

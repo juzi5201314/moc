@@ -17,6 +17,7 @@ mod fast_mode_flow;
 mod fs_create_dir_flow;
 mod fs_list_flow;
 mod goal_flow;
+mod grill_flow;
 mod grok_build_compaction;
 mod lifecycle_flow;
 mod loop_guard_flow;

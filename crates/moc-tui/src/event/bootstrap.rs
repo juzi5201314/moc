@@ -92,6 +92,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                         title: None,
                         engine: opts.engine,
                         plan_active: opts.plan,
+                        grill: moc_protocol::GrillIntensity::Off,
                         fast_mode: false,
                     })
                     .await?;
@@ -135,15 +136,19 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     match outcome {
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
-                let (pending, recoverable, swarm, last_outcome) = match attached.snapshot {
-                    SessionAttachSnapshotPayload::Inline { snapshot } => (
-                        snapshot.pending_interactions,
-                        snapshot.recoverable,
-                        snapshot.swarm,
-                        snapshot.last_outcome,
-                    ),
-                    SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None, None, None),
-                };
+                let (pending, recoverable, swarm, last_outcome, grill_decisions) =
+                    match attached.snapshot {
+                        SessionAttachSnapshotPayload::Inline { snapshot } => (
+                            snapshot.pending_interactions,
+                            snapshot.recoverable,
+                            snapshot.swarm,
+                            snapshot.last_outcome,
+                            snapshot.grill_decisions,
+                        ),
+                        SessionAttachSnapshotPayload::Chunk { .. } => {
+                            (Vec::new(), None, None, None, Vec::new())
+                        }
+                    };
                 let _ = app.events.send(AppEvent::SessionAttached {
                     session_id: info.id.clone(),
                     subscription_id: attached.subscription_id.clone(),
@@ -151,6 +156,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                     recoverable,
                     swarm,
                     last_outcome,
+                    grill_decisions,
                 });
                 app.attached_sessions
                     .insert(info.id.clone(), attached.subscription_id);
@@ -205,15 +211,19 @@ pub(crate) async fn attach_and_notify(
     read_only: bool,
 ) -> Result<(), moc_protocol::RpcCallError> {
     let attached = attach_session(client, session_id, read_only).await?;
-    let (pending_interactions, recoverable, swarm, last_outcome) = match attached.snapshot {
-        SessionAttachSnapshotPayload::Inline { snapshot } => (
-            snapshot.pending_interactions,
-            snapshot.recoverable,
-            snapshot.swarm,
-            snapshot.last_outcome,
-        ),
-        SessionAttachSnapshotPayload::Chunk { .. } => (Vec::new(), None, None, None),
-    };
+    let (pending_interactions, recoverable, swarm, last_outcome, grill_decisions) =
+        match attached.snapshot {
+            SessionAttachSnapshotPayload::Inline { snapshot } => (
+                snapshot.pending_interactions,
+                snapshot.recoverable,
+                snapshot.swarm,
+                snapshot.last_outcome,
+                snapshot.grill_decisions,
+            ),
+            SessionAttachSnapshotPayload::Chunk { .. } => {
+                (Vec::new(), None, None, None, Vec::new())
+            }
+        };
     let _ = events.send(AppEvent::SessionAttached {
         session_id: session_id.to_owned(),
         subscription_id: attached.subscription_id,
@@ -221,6 +231,7 @@ pub(crate) async fn attach_and_notify(
         recoverable,
         swarm,
         last_outcome,
+        grill_decisions,
     });
     Ok(())
 }
@@ -333,6 +344,7 @@ pub(super) async fn load_display_page(
         plans: plan_pages.into_iter().rev().flatten().collect(),
         child_calls: page.child_calls,
         goal: page.goal,
+        grill_decisions: page.grill_decisions,
     })
 }
 

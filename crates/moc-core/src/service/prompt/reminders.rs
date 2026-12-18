@@ -165,6 +165,24 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             "The earlier execution mode no longer applies: the workspace is writable under the current engine.",
         )),
     }
+    // Grill 强度每轮从最新会话状态实时读取，支持用户在待答或推理期间热切换并在下一轮即时生效。
+    let live_grill = {
+        let state = record.state.lock().await;
+        if state.plan_active {
+            state.grill
+        } else {
+            moc_protocol::GrillIntensity::Off
+        }
+    };
+    match crate::grill::reminder_text(live_grill) {
+        Some(text) => {
+            candidates.push(Reminder::durable(reminder::key::GRILL, text));
+        }
+        None => candidates.push(Reminder::retract(
+            reminder::key::GRILL,
+            crate::grill::RETRACT_REMINDER,
+        )),
+    }
     candidates.push(Reminder::durable(
         reminder::key::SANDBOX,
         sandbox_contract(permission, &project_config.sandbox),

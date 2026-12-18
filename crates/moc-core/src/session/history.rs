@@ -13,6 +13,7 @@ use super::state::SessionState;
 use super::stored::StoredEntry;
 use crate::error::CoreError;
 use moc_i18n::t;
+use moc_protocol::methods::GrillDecision;
 use moc_protocol::methods::PlanInfo;
 use moc_protocol::methods::SessionInfo;
 use moc_protocol::methods::SessionLoadPageResult;
@@ -52,6 +53,7 @@ pub(crate) struct FrozenPageRefs {
     goal: Option<GoalSnapshot>,
     goal_rounds_started: u32,
     goal_armed: bool,
+    grill_decisions: Vec<GrillDecision>,
     rewind_tail: Option<Arc<RewindTail>>,
 }
 
@@ -125,6 +127,7 @@ pub(crate) fn freeze_page_refs(
         goal: state.goal.clone(),
         goal_rounds_started: state.goal_rounds_started,
         goal_armed,
+        grill_decisions: state.grill_decisions.clone(),
         rewind_tail,
     }
 }
@@ -385,6 +388,7 @@ pub(crate) fn build_load_page_result(
             frozen.goal_rounds_started,
             frozen.goal_armed,
         ),
+        grill_decisions: frozen.grill_decisions,
     })
 }
 
@@ -443,6 +447,11 @@ impl SessionTable {
                 None
             } else {
                 crate::goal::view(state.goal.as_ref(), state.goal_rounds_started, false)
+            },
+            grill_decisions: if omit_auxiliary {
+                Vec::new()
+            } else {
+                state.grill_decisions.clone()
             },
         })
     }

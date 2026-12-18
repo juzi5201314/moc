@@ -16,6 +16,17 @@ plan.desc = { zh = "进入或退出 plan 模式，可附带任务描述", en = "
 plan.param.prompt.desc = { zh = "可选任务描述；切换 plan 模式后保留为草稿", en = "Optional task description kept as draft after toggling plan mode" }
 plan.param.prompt.placeholder = { zh = "输入计划任务描述…", en = "Describe what to plan..." }
 plan.param.prompt.default = { zh = "切换进入或退出 plan 模式", en = "Toggle plan mode on or off" }
+grill.usage = { zh = "[quick|balanced|deep|off] [prompt]", en = "[quick|balanced|deep|off] [prompt]" }
+grill.desc = { zh = "以交互式访谈对齐方案并产出计划；支持运行中随时切换强度", en = "Interview to align on a plan before drafting; switch intensity live" }
+grill.param.level.desc = { zh = "直接输入要对齐的任务，或选择/热切 Grill 访谈强度", en = "Describe the task to align on, or select/switch Grill intensity" }
+grill.param.level.placeholder = { zh = "输入任务描述，或选择 quick / balanced / deep / off…", en = "Describe the task, or pick quick / balanced / deep / off..." }
+grill.param.level.default = { zh = "进入 Plan 模式并启用 balanced 访谈（已开启时循环切换）", en = "Enter Plan mode with balanced Grill (or cycle when active)" }
+grill.choice.quick.desc = { zh = "快速访谈：主动逐一确认重大架构、技术与范围决策", en = "Quick: actively confirm major architecture, tech, and scope decisions" }
+grill.choice.balanced.desc = { zh = "均衡访谈：沿设计树逐分支对齐核心设计、契约与交互", en = "Balanced: walk the design tree across core design, interfaces, and UX" }
+grill.choice.deep.desc = { zh = "深度访谈：下钻到全部细枝末节，由你拍板每一个决定", en = "Deep: drill into every leaf detail and let you decide every choice" }
+grill.choice.off.desc = { zh = "关闭强化访谈：回归普通 Plan 默认提问要求（仍会确认阻塞或重大决策）", en = "Off: revert to standard Plan guidance (still asks blocking/major decisions)" }
+grill.param.prompt.desc = { zh = "可选任务描述；附带内容时直接以该强度开始访谈", en = "Optional task description to start interviewing with this intensity" }
+grill.param.prompt.placeholder = { zh = "输入要对齐方案的任务描述…", en = "Describe what to interview and plan..." }
 confirm_plan.desc = { zh = "重新审阅当前待审批计划", en = "Re-review the pending plan" }
 goal.desc = { zh = "查看或设置会话目标，开启后自动续跑", en = "View or set the session goal; auto-continues while active" }
 swarm.desc = { zh = "规划蜂群任务或打开共享看板", en = "Plan a swarm task or open the shared board" }

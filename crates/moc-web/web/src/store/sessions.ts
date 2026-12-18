@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { notifyStatusTransition } from "@/lib/session-notify";
 import { rpc } from "@/protocol/client";
 import type {
+  GrillIntensity,
   SessionAutonomy,
   SessionEngine,
   SessionInfo,
@@ -22,6 +23,7 @@ export type DraftSession = {
   engine: SessionEngine;
   autonomy: SessionAutonomy;
   plan: boolean;
+  grill?: GrillIntensity;
   fast: boolean;
   permission: SessionPermission;
   /** 本草稿是否已被用户显式切过权限；未切过时随 web.toml 读回同步更新。 */

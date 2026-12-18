@@ -83,6 +83,7 @@ async fn closing_modal_resumes_queue_after_turn_finishes() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -171,6 +172,7 @@ async fn ask_command_queues_a_read_only_prompt() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await

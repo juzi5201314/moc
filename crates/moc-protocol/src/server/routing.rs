@@ -190,6 +190,7 @@ define_routes![
     (SwarmView, SwarmView, handle_swarm_view, swarm_view),
     (SwarmMessages, SwarmMessages, handle_swarm_messages, swarm_messages),
     (SessionPlanMode, SessionPlanMode, handle_session_plan_mode, session_plan_mode),
+    (SessionSetGrill, SessionSetGrill, handle_session_set_grill, session_set_grill),
     (SessionPlanApprove, SessionPlanApprove, handle_session_plan_approve, session_plan_approve),
     (SessionPlanRevise, SessionPlanRevise, handle_session_plan_revise, session_plan_revise),
     (SessionPlanDiff, SessionPlanDiff, handle_session_plan_diff, session_plan_diff),

@@ -569,6 +569,7 @@ async fn event_loop(
                         recoverable,
                         swarm,
                         last_outcome,
+                        grill_decisions,
                     }) => {
                         if let Some(old_sub) = app
                             .attached_sessions
@@ -596,6 +597,14 @@ async fn event_loop(
                             }
                         } else {
                             app.attached_last_outcome.remove(&session_id);
+                        }
+                        if app.session.as_ref().is_some_and(|s| s.id == session_id) {
+                            app.grill_decisions = grill_decisions;
+                        } else if !grill_decisions.is_empty() {
+                            app.attached_grill_decisions
+                                .insert(session_id.clone(), grill_decisions);
+                        } else {
+                            app.attached_grill_decisions.remove(&session_id);
                         }
                         swarm::attached(app, connection, &session_id, swarm);
                         for interaction in pending_interactions {
@@ -672,6 +681,9 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     app.switch_session(info, blocks);
     if let Some(outcome) = app.attached_last_outcome.remove(&id) {
         updates::apply_failed_outcome_note(app, &outcome);
+    }
+    if let Some(decisions) = app.attached_grill_decisions.remove(&id) {
+        app.grill_decisions = decisions;
     }
     bootstrap::detach_unused_subscriptions(app, connection);
     app.goal = goal;

@@ -2,8 +2,8 @@
 
 use moc_llm::{FinishReason, Message};
 use moc_protocol::methods::{
-    JobInfo, PlanAnnotation, PlanStatus, SessionAutonomy, SessionEngine, SessionPermission,
-    SuspendReasonKind, TodoPhase, ToolExecution,
+    GrillDecision, GrillIntensity, JobInfo, PlanAnnotation, PlanStatus, SessionAutonomy,
+    SessionEngine, SessionPermission, SuspendReasonKind, TodoPhase, ToolExecution,
 };
 use serde::{Deserialize, Serialize};
 
@@ -237,6 +237,20 @@ pub enum Entry {
         parent_id: Option<String>,
         at_ms: u64,
         active: bool,
+    },
+    /// Plan 模式下的 Grill 访谈强度变化（`session/set_grill`）。
+    GrillChange {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        intensity: GrillIntensity,
+    },
+    /// 当前 Plan 周期内的访谈决策短签快照。
+    GrillDecisions {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        decisions: Vec<GrillDecision>,
     },
     /// 旧版激活条目，仅为保留历史链路的身份与顺序；回放时不启用任何功能。
     WorkflowActivated {
@@ -484,6 +498,14 @@ pub enum EntryPayload {
     /// plan 模式变化。
     PlanMode {
         active: bool,
+    },
+    /// Plan 模式下的 Grill 访谈强度变化。
+    GrillChange {
+        intensity: GrillIntensity,
+    },
+    /// 当前 Plan 周期内的访谈决策短签快照。
+    GrillDecisions {
+        decisions: Vec<GrillDecision>,
     },
     /// 自主程度变化。
     AutonomyChange {

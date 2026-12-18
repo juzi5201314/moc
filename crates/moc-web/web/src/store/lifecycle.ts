@@ -34,6 +34,7 @@ import {
 import type {
   CompactResult,
   ContextUsageResult,
+  GrillIntensity,
   PlanInfo,
   PluginListResult,
   SessionAttachMode,
@@ -370,6 +371,7 @@ function applySnapshotToStores(
       view.plans = allPlans;
       view.goal = page.goal ?? null;
     }
+    view.grillDecisions = snapshot.grill_decisions ?? page?.grill_decisions ?? [];
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
     const nextAgents: typeof view.agents = {};
@@ -816,6 +818,7 @@ export type NewSessionOptions = {
   model?: string;
   engine?: SessionEngine;
   plan?: boolean;
+  grill?: GrillIntensity;
   fast?: boolean;
 };
 
@@ -825,6 +828,7 @@ export async function newSession(options: NewSessionOptions = {}): Promise<Sessi
     model: options.model,
     engine: options.engine ?? "standard",
     plan_active: options.plan ?? false,
+    ...(options.plan && options.grill && options.grill !== "off" ? { grill: options.grill } : {}),
     fast_mode: options.fast ?? false,
   });
   // session/new 已取写租约；立即建立 `session/attach` 订阅，保证首条消息绝不丢事件。
@@ -892,6 +896,7 @@ export function createQuickSession(
     engine: "standard",
     autonomy: "default",
     plan_active: false,
+    grill: "off",
     fast_mode: fast,
     engine_locked: false,
     permission,
@@ -904,6 +909,7 @@ export function createQuickSession(
     engine: "standard",
     autonomy: "default",
     plan: false,
+    grill: "off",
     fast,
     permission,
   });
@@ -953,10 +959,32 @@ export function setDraftCwd(cwd: string): void {
 /** 切换 plan 叠加态：草稿会话只改本地标记，真实会话走 `session/plan_mode`。 */
 export async function togglePlanMode(sessionId: string, active: boolean): Promise<void> {
   if (sessionId === "draft-session") {
-    patchDraft({ plan: active }, { plan_active: active });
+    patchDraft(
+      active ? { plan: true } : { plan: false, grill: "off" },
+      active ? { plan_active: true } : { plan_active: false, grill: "off" },
+    );
     return;
   }
   applyInfo(await rpc.call<SessionInfo>("session/plan_mode", { session_id: sessionId, active }));
+}
+
+/** 切换 Plan 模式下的 Grill 访谈强度（运行中与待答提问期间均可无锁热切）。 */
+export async function setSessionGrill(sessionId: string, intensity: GrillIntensity): Promise<void> {
+  if (sessionId === "draft-session") {
+    const draft = useSessions.getState().draftSession;
+    const planActive = intensity !== "off" ? true : Boolean(draft?.plan);
+    patchDraft(
+      { plan: planActive, grill: intensity },
+      { plan_active: planActive, grill: intensity },
+    );
+    return;
+  }
+  applyInfo(
+    await rpc.call<SessionInfo>("session/set_grill", {
+      session_id: sessionId,
+      intensity,
+    }),
+  );
 }
 
 /** 切换引擎；跑过首条提示的会话由 core 拒绝（`engine_locked`）。 */

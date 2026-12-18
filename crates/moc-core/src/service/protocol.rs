@@ -38,7 +38,7 @@ use moc_protocol::methods::{
     SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams,
     SessionRetry, SessionRetryParams, SessionRewindParams, SessionSearchParams,
     SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
-    SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
+    SessionSetFastModeParams, SessionSetGrillParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
     SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams,
     SwarmMessagesParams, SwarmMessagesResult, SwarmStart, SwarmStartParams, SwarmViewParams,
@@ -1146,6 +1146,24 @@ impl AgentService for Core {
         mode::plan_mode(&self.inner, ctx, params).await
     }
 
+    async fn session_set_grill(
+        &self,
+        ctx: RequestContext,
+        params: SessionSetGrillParams,
+    ) -> Result<SessionInfo, RpcError> {
+        self.inner
+            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        control::check_session_action(
+            &self.inner,
+            &params.session_id,
+            SessionAction::Grill {
+                intensity: params.intensity,
+            },
+        )
+        .await?;
+        session_config::session_set_grill(self, ctx, params).await
+    }
+
     async fn session_set_model(
         &self,
         ctx: RequestContext,
@@ -1479,6 +1497,7 @@ impl AgentService for Core {
             input: params.input,
             mode: None,
             enter_plan: false,
+            grill: None,
             max_turns: None,
             agent_message: None,
             goal_round: None,
@@ -1535,6 +1554,17 @@ impl AgentService for Core {
             },
         )
         .await?;
+        if let Some(intensity) = params.grill {
+            if intensity.is_active() && params.mode.is_some() {
+                return Err(control::ControlConflict::PromptModeConflict.into_rpc());
+            }
+            control::check_session_action(
+                &self.inner,
+                &params.session_id,
+                SessionAction::Grill { intensity },
+            )
+            .await?;
+        }
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
             None => self.inner.operations.try_admit_main_internal(

@@ -320,6 +320,7 @@ impl Session<'_> {
             input: vec![InputPart::Text { text }],
             mode: (kind != Kind::Delivery).then_some(PromptMode::Ask),
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: Some(self.policy.max_turns),

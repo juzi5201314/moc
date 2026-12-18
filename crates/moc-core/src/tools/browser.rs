@@ -1117,11 +1117,13 @@ async fn confirm_browser_resume(ctx: &ToolCtx, reason: &str) -> Result<(), ToolE
                     label: t!("core.browser.pause_cancel").into_owned(),
                     description: None,
                     preview: None,
+                    tag: None,
                 },
                 AskOption {
                     label: done.clone(),
                     description: None,
                     preview: None,
+                    tag: None,
                 },
             ],
         }],

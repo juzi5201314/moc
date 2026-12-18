@@ -45,6 +45,11 @@ pub(super) fn draw_ask_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let Some(modal) = app.modal.as_ref() else {
         return;
     };
+    let plan_grill = app
+        .session
+        .as_ref()
+        .filter(|session| session.plan_active)
+        .map(|session| session.grill);
     let max_width = if modal.has_option_preview() {
         overlay::CARD_WIDE_MAX_WIDTH
     } else {
@@ -60,12 +65,23 @@ pub(super) fn draw_ask_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         question_area,
         detail_area,
         preview_scroll_max,
-    } = ask_layout(theme, modal, overlay::content_width(width), max_rows);
+    } = ask_layout_with_grill(
+        theme,
+        modal,
+        plan_grill,
+        &app.grill_decisions,
+        overlay::content_width(width),
+        max_rows,
+    );
     // 问题、空行、自定义行是提问卡的最小骨架：极矮终端连骨架都放不下时只截掉底部，
     // 落在可见区外的命中由下方 `row_y` 统一丢弃。
     lines.truncate(max_rows);
+    let title = match plan_grill {
+        Some(level) => format!("{} · grill:{}", modal.title(), level.as_str()),
+        None => modal.title(),
+    };
     let card = overlay::Card {
-        title: modal.title(),
+        title,
         body: lines,
         footer: Some(footer),
     }
@@ -263,6 +279,17 @@ pub(super) fn ask_layout(
     width: usize,
     max_lines: usize,
 ) -> AskLayout {
+    ask_layout_with_grill(theme, modal, None, &[], width, max_lines)
+}
+
+pub(super) fn ask_layout_with_grill(
+    theme: &Theme,
+    modal: &Modal,
+    plan_grill: Option<moc_protocol::GrillIntensity>,
+    decisions: &[moc_protocol::methods::GrillDecision],
+    width: usize,
+    max_lines: usize,
+) -> AskLayout {
     let Modal::Ask {
         params,
         question,
@@ -280,6 +307,9 @@ pub(super) fn ask_layout(
     let mut nav_hits = Vec::new();
     // `preview_scroll` 的本帧上限：详情窗口或确认页各算各的，绘制后写回。
     let mut preview_scroll_max = 0usize;
+    if let Some(crumbs) = grill_breadcrumb_line(decisions, width, theme) {
+        lines.push(crumbs);
+    }
     // 多问时顶部是导航条而不是计数器：`n. header` 逐项排开，当前问反白、
     // 已答带 ✓；每一项记下列范围供鼠标跳问。
     if params.questions.len() > 1 {
@@ -596,6 +626,12 @@ pub(super) fn ask_layout(
     // 多选最后一问 enter 从切勾变成进确认页，提示如实切换。窄屏先丢跳过/换题。
     let last = *question + 1 >= params.questions.len();
     let mut items: Vec<(&str, std::borrow::Cow<'_, str>)> = vec![("shift+x", t!("tui.hint.skip"))];
+    if plan_grill.is_some() {
+        items.push(("alt+g", t!("tui.hint.grill_cycle")));
+    }
+    if !decisions.is_empty() {
+        items.push(("ctrl+d", t!("tui.hint.grill_decisions")));
+    }
     if params.questions.len() > 1 {
         items.push(("tab", t!("tui.hint.next_question")));
     }
@@ -617,6 +653,162 @@ pub(super) fn ask_layout(
         detail_area,
         preview_scroll_max,
     }
+}
+
+/// 单行近端优先（recency-first）决策面包屑：优先展示最新确认的 `Topic: Value` 短签，
+/// 早期溢出项折叠为前缀 `… · `，绝不折行。
+fn grill_breadcrumb_line(
+    decisions: &[moc_protocol::methods::GrillDecision],
+    width: usize,
+    theme: &Theme,
+) -> Option<Line<'static>> {
+    if decisions.is_empty() || width < 8 {
+        return None;
+    }
+    let prefix = t!("tui.ask.decisions_prefix_fmt", count = decisions.len()).into_owned();
+    let prefix_w = str_width(&prefix);
+    let sep = labels::SEP;
+    let sep_w = str_width(sep);
+    let ellipsis = "…";
+    let ellipsis_prefix_w = str_width(ellipsis) + sep_w;
+
+    let mut chosen_rev: Vec<(&str, &str)> = Vec::new();
+    let mut used = prefix_w;
+    let mut overflowed = false;
+
+    for (rev_idx, decision) in decisions.iter().rev().enumerate() {
+        let token_w = str_width(&decision.topic) + 2 + str_width(&decision.value);
+        let need_sep = if chosen_rev.is_empty() { 0 } else { sep_w };
+        let has_older = rev_idx + 1 < decisions.len();
+        let reserve_ellipsis = if has_older { ellipsis_prefix_w } else { 0 };
+        if used + need_sep + token_w + reserve_ellipsis <= width {
+            used += need_sep + token_w;
+            chosen_rev.push((decision.topic.as_str(), decision.value.as_str()));
+        } else {
+            overflowed = true;
+            break;
+        }
+    }
+
+    let mut spans = vec![Span::styled(
+        prefix,
+        Style::new()
+            .fg(theme.accent_thinking)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if chosen_rev.is_empty() {
+        let latest = decisions.last().expect("非空决策列表必有末项");
+        let avail = width.saturating_sub(prefix_w);
+        if avail > 0 {
+            let text = truncate(format!("{}: {}", latest.topic, latest.value), avail).into_owned();
+            spans.push(Span::styled(text, Style::new().fg(theme.text_secondary)));
+        }
+        return Some(Line::from(spans));
+    }
+    if overflowed {
+        spans.push(Span::styled(ellipsis, Style::new().fg(theme.gray_dim)));
+        spans.push(Span::styled(sep, Style::new().fg(theme.gray_dim)));
+    }
+    for (idx, (topic, value)) in chosen_rev.into_iter().rev().enumerate() {
+        if idx > 0 {
+            spans.push(Span::styled(sep, Style::new().fg(theme.gray_dim)));
+        }
+        spans.push(Span::styled(
+            format!("{topic}: "),
+            Style::new().fg(theme.gray),
+        ));
+        spans.push(Span::styled(
+            value.to_owned(),
+            Style::new().fg(theme.text_primary),
+        ));
+    }
+    Some(Line::from(spans))
+}
+
+/// `Ctrl+D` 只读访谈决策总览浮层：按序号列出完整问题与完整答案，关闭后回到原界面不丢草稿。
+pub(in crate::render) fn draw_grill_decisions_overlay(frame: &mut Frame, app: &mut App) {
+    let Some(scroll) = app.grill_decisions_overlay else {
+        return;
+    };
+    if app.grill_decisions.is_empty() {
+        app.grill_decisions_overlay = None;
+        return;
+    }
+    let theme = app.theme;
+    let area = frame.area();
+    frame
+        .buffer_mut()
+        .set_style(area, Style::new().fg(theme.gray_dim).bg(theme.bg_dark));
+    let width = overlay::card_width(area, overlay::CARD_MAX_WIDTH);
+    let inner_width = overlay::content_width(width);
+    let max_rows = overlay::max_body_rows(area, true).max(1);
+
+    let mut all_lines: Vec<Line<'static>> = Vec::new();
+    for (idx, item) in app.grill_decisions.iter().enumerate() {
+        if idx > 0 {
+            all_lines.push(Line::from(String::new()));
+        }
+        all_lines.push(Line::from(vec![
+            Span::styled(format!("#{} ", idx + 1), Style::new().fg(theme.gray_dim)),
+            Span::styled(
+                format!("{}: ", item.topic),
+                Style::new()
+                    .fg(theme.accent_thinking)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                item.value.clone(),
+                Style::new()
+                    .fg(theme.text_primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        let detail_width = inner_width.saturating_sub(4).max(12);
+        for (line_idx, row) in crate::render::wrap::wrap_text(&item.question, detail_width)
+            .into_iter()
+            .enumerate()
+        {
+            let prefix = if line_idx == 0 { "  Q " } else { "    " };
+            all_lines.push(Line::from(vec![
+                Span::styled(prefix, Style::new().fg(theme.gray_dim)),
+                Span::styled(row, Style::new().fg(theme.gray)),
+            ]));
+        }
+        for (line_idx, row) in crate::render::wrap::wrap_text(&item.answer, detail_width)
+            .into_iter()
+            .enumerate()
+        {
+            let prefix = if line_idx == 0 { "  A " } else { "    " };
+            all_lines.push(Line::from(vec![
+                Span::styled(prefix, Style::new().fg(theme.accent_success)),
+                Span::styled(row, Style::new().fg(theme.text_secondary)),
+            ]));
+        }
+    }
+
+    let max_scroll = scroll_window_max(all_lines.len(), max_rows);
+    let clamped = scroll.min(max_scroll);
+    app.grill_decisions_overlay = Some(clamped);
+    let body = scroll_window(all_lines, max_rows, clamped, inner_width, theme);
+    let footer = overlay::footer(
+        &[
+            ("↑/↓", t!("tui.hint.scroll")),
+            ("esc", t!("tui.hint.close")),
+        ],
+        inner_width,
+        theme,
+    );
+    let card = overlay::Card {
+        title: t!(
+            "tui.ask.decisions_title_fmt",
+            count = app.grill_decisions.len()
+        )
+        .into_owned(),
+        body,
+        footer: Some(footer),
+    }
+    .render(frame, area, width, theme);
+    app.key_hits = card.keys;
 }
 
 /// `scroll_window` 实际采用的最大滚动偏移：状态行占去一行，偏移上限要少算它。

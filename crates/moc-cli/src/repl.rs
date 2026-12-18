@@ -578,6 +578,7 @@ async fn run_repl(
                 title: None,
                 engine: args.engine.into(),
                 plan_active: args.plan,
+                grill: moc_protocol::GrillIntensity::Off,
                 fast_mode: false,
             })
             .await?

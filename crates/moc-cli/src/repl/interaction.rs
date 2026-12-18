@@ -137,6 +137,7 @@ pub(super) async fn send_prompt_with_plan(
         input: vec![InputPart::Text { text: prompt }],
         mode,
         enter_plan,
+        grill: None,
         agent_message: None,
         goal_round: None,
         max_turns,

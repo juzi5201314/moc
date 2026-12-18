@@ -3,6 +3,8 @@ use super::entries::{Entry, EntryPayload};
 use super::sanitize_title;
 use crate::error::CoreError;
 use moc_i18n::t;
+use moc_protocol::methods::GrillDecision;
+use moc_protocol::methods::GrillIntensity;
 use moc_protocol::methods::SessionAutonomy;
 use moc_protocol::methods::SessionEngine;
 use moc_protocol::methods::SessionInfo;
@@ -103,6 +105,31 @@ impl SessionTable {
         let mut session = record.state.lock().await.session_info();
         session.lock = self.external_lock(session_id, &record);
         Ok(session)
+    }
+
+    /// 记录 Plan 模式下的 Grill 访谈强度变更。
+    pub async fn set_grill(
+        &self,
+        session_id: &str,
+        intensity: GrillIntensity,
+    ) -> Result<SessionInfo, CoreError> {
+        let record = self.get(session_id).await?;
+        self.append(session_id, EntryPayload::GrillChange { intensity })
+            .await?;
+        let mut session = record.state.lock().await.session_info();
+        session.lock = self.external_lock(session_id, &record);
+        Ok(session)
+    }
+
+    /// 记录当前 Plan 周期内的访谈决策短签快照。
+    pub async fn set_grill_decisions(
+        &self,
+        session_id: &str,
+        decisions: Vec<GrillDecision>,
+    ) -> Result<(), CoreError> {
+        self.append(session_id, EntryPayload::GrillDecisions { decisions })
+            .await?;
+        Ok(())
     }
 
     /// 记录会话执行权限的变更。

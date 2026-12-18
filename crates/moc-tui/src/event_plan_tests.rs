@@ -104,6 +104,7 @@ impl PlanHarness {
                 title: None,
                 engine: SessionEngine::Standard,
                 plan_active: true,
+                grill: Default::default(),
                 fast_mode: false,
             })
             .await
@@ -142,6 +143,7 @@ impl PlanHarness {
                 }],
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,
@@ -886,6 +888,7 @@ async fn plan_execution_load_does_not_switch_after_user_changes_session() {
             title: Some("手动切换的会话".into()),
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -996,6 +999,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: true,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await

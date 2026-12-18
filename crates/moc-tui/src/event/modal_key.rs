@@ -27,6 +27,7 @@ struct Actions {
     fast_mode_apply: Option<bool>,
     subagent_focus: Option<String>,
     subagent_stop: Option<String>,
+    cycle_grill: bool,
 }
 
 pub(super) fn handle_modal_key(
@@ -93,7 +94,11 @@ pub(super) fn handle_modal_key(
         fast_mode_apply,
         subagent_focus,
         subagent_stop,
+        cycle_grill,
     } = actions;
+    if cycle_grill {
+        super::commands::cycle_grill_live(app, connection);
+    }
     if close
         && matches!(
             app.modal,

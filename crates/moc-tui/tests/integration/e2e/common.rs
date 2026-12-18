@@ -216,6 +216,7 @@ pub fn sample_session_info(id: &str, title: &str, cwd: &str) -> SessionInfo {
         engine: SessionEngine::Standard,
         autonomy: SessionAutonomy::Default,
         plan_active: false,
+        grill: Default::default(),
         pending_plans: 0,
         fast_mode: false,
         engine_locked: false,
@@ -261,6 +262,7 @@ pub fn sample_ask_params(question: &str, options: &[&str]) -> AskParams {
                 .iter()
                 .map(|opt| AskOption {
                     label: (*opt).into(),
+                    tag: None,
                     description: None,
                     preview: None,
                 })

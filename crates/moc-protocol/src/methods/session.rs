@@ -13,7 +13,10 @@
 //! `force=false` 的 `session/unlock` 只释放**本进程**持有的锁；对他人持有的锁，
 //! core 返回 [`crate::RpcErrorCode::SessionLocked`]，`force=true` 则无条件清除。
 
-use super::{plan::PlanInfo, todo::TodoPhase};
+use super::{
+    plan::{GrillDecision, GrillIntensity, PlanInfo},
+    todo::TodoPhase,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::method::{ClientRequest, Method};
@@ -355,6 +358,9 @@ pub struct SessionNewParams {
     /// 新会话直接进入 plan 模式。
     #[serde(default)]
     pub plan_active: bool,
+    /// 新会话在 `plan_active = true` 时的初始 Grill 访谈强度。
+    #[serde(default, skip_serializing_if = "GrillIntensity::is_off")]
+    pub grill: GrillIntensity,
     /// 新会话初始 Fast Mode 开关（通常继承上一会话）。
     #[serde(default)]
     pub fast_mode: bool,
@@ -383,6 +389,9 @@ pub struct SessionInfo {
     /// plan 模式是否激活；激活时本次各次提示按计划模式运行。
     #[serde(default)]
     pub plan_active: bool,
+    /// Plan 模式下的 Grill 访谈强度；非 plan 模式下恒为 `Off`。
+    #[serde(default, skip_serializing_if = "GrillIntensity::is_off")]
+    pub grill: GrillIntensity,
     /// 待用户审阅的计划数（状态为 `PlanStatus::Submitted` 的计划）。
     #[serde(default)]
     pub pending_plans: u32,
@@ -632,6 +641,9 @@ pub struct SessionLoadPageResult {
     /// 当前会话目标；无目标或旧 core 为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<GoalView>,
+    /// 当前 Plan 周期内累计的访谈决策短签。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grill_decisions: Vec<GrillDecision>,
 }
 
 /// `session/load` 的结果。
@@ -657,6 +669,9 @@ pub struct SessionLoadResult {
     /// 当前会话目标；无目标或旧 core 为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<GoalView>,
+    /// 当前 Plan 周期内累计的访谈决策短签。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grill_decisions: Vec<GrillDecision>,
 }
 
 /// `session/unload` 的参数。

@@ -55,7 +55,7 @@ use crate::methods::{
     SessionPlanReviseResult, SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams,
     SessionRenameParams, SessionRetryParams, SessionRewindParams, SessionSearchParams,
     SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
-    SessionSetFastModeParams, SessionSetModelParams, SessionSetModelResult,
+    SessionSetFastModeParams, SessionSetGrillParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
     SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
     WebStateDocument, WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
@@ -761,6 +761,13 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: SessionPlanModeParams,
+    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+
+    /// 实时切换 Plan 模式下的 Grill 访谈强度；运行中随时可改，被他人持锁时回 `SessionLocked`。
+    fn session_set_grill(
+        &self,
+        ctx: RequestContext,
+        params: SessionSetGrillParams,
     ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
 
     /// 切换会话命令执行权限；被他人持锁时回 `SessionLocked`。

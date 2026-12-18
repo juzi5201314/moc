@@ -321,6 +321,18 @@ pub fn send_prompt_with_plan(
     enter_plan: bool,
     events: UnboundedSender<AppEvent>,
 ) {
+    send_prompt_with_plan_and_grill(client, session_id, parts, mode, enter_plan, None, events);
+}
+
+pub fn send_prompt_with_plan_and_grill(
+    client: &ClientHandle,
+    session_id: String,
+    parts: Vec<InputPart>,
+    mode: Option<PromptMode>,
+    enter_plan: bool,
+    grill: Option<moc_protocol::GrillIntensity>,
+    events: UnboundedSender<AppEvent>,
+) {
     let client = client.clone();
     tokio::spawn(async move {
         let result = client
@@ -329,6 +341,7 @@ pub fn send_prompt_with_plan(
                 input: parts,
                 mode,
                 enter_plan,
+                grill,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,
@@ -745,6 +758,7 @@ mod tests {
             engine: SessionEngine::Standard,
             autonomy: SessionAutonomy::Default,
             plan_active: false,
+            grill: moc_protocol::GrillIntensity::Off,
             pending_plans: 0,
             fast_mode: false,
             engine_locked: false,

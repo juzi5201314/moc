@@ -135,6 +135,7 @@ import {
   type Suggestion,
   SuggestionMenu,
 } from "./composer-parts";
+import { GrillBar } from "./grill-bar";
 import { MediaPreview } from "./media-preview";
 import { ModelPicker } from "./model-select-popover";
 
@@ -1980,6 +1981,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           )}
         >
           {!inline && !askExpanded && <ComposerStatus sessionId={sessionId} todos={todos} />}
+          {!inline && <GrillBar sessionId={sessionId} disabled={readOnly || blockedBySync} />}
           <FoldPanel open={!inline && !askExpanded && !running && Boolean(recoverable)}>
             {recoverable && (
               <div className="px-1 pb-1.5">

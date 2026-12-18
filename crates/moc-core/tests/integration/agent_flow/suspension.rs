@@ -508,6 +508,7 @@ async fn parent_api_retry_resumes_only_suspended_children_after_restart() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,

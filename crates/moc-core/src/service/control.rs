@@ -15,7 +15,7 @@ use std::sync::Arc;
 use moc_i18n::t;
 use moc_protocol::RpcError;
 use moc_protocol::commands::SessionConflictState;
-use moc_protocol::methods::{GoalPhase, PlanStatus, SwarmPhase};
+use moc_protocol::methods::{GoalPhase, GrillIntensity, PlanStatus, SwarmPhase};
 
 use super::operation::ClientCapabilitySnapshot;
 use super::{CoreInner, invalid_params, to_rpc};
@@ -83,6 +83,8 @@ pub(crate) enum SessionAction {
     PluginCommand,
     /// 切换持久 Plan 模式。
     PlanMode { active: bool },
+    /// 调整 Plan 模式下的 Grill 访谈强度。
+    Grill { intensity: GrillIntensity },
     /// 批准 / 拒绝 / 恢复计划。
     PlanApprove,
     /// 批注修订计划。
@@ -305,6 +307,20 @@ pub(crate) fn check_action(
                 return Err(ControlConflict::SwarmActive);
             }
             if active {
+                if snapshot.is_subagent {
+                    return Err(ControlConflict::SubagentUnsupported(TopLevelFeature::Plan));
+                }
+                if snapshot.goal_active() {
+                    return Err(ControlConflict::GoalActive(TopLevelFeature::Plan));
+                }
+            }
+            Ok(())
+        }
+        SessionAction::Grill { intensity } => {
+            if intensity.is_active() {
+                if snapshot.swarm_active() {
+                    return Err(ControlConflict::SwarmActive);
+                }
                 if snapshot.is_subagent {
                     return Err(ControlConflict::SubagentUnsupported(TopLevelFeature::Plan));
                 }

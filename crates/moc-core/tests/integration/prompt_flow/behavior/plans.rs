@@ -157,6 +157,7 @@ async fn external_workspace_changes_do_not_interrupt_or_enter_prompt_context() {
                     }],
                     mode,
                     enter_plan: false,
+                    grill: None,
                     agent_message: None,
                     goal_round: None,
                     max_turns: None,

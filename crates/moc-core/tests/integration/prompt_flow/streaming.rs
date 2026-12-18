@@ -45,6 +45,7 @@ async fn next_request_retry_follows_committed_text_and_tool_execution() {
                 }],
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None
@@ -101,6 +102,7 @@ async fn connection_retry_is_visible_during_backoff_and_can_be_cancelled() {
                 }],
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,
@@ -229,6 +231,7 @@ async fn authentication_failure_finishes_prompt_and_allows_recovery() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -340,6 +343,7 @@ async fn tool_preview_arrives_before_response_finishes() {
                 }],
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,
@@ -467,6 +471,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -480,6 +485,7 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,

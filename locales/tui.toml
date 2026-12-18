@@ -428,6 +428,8 @@ jobs_failed_fmt = { zh = "获取后台任务列表失败：%{err}", en = "Failed
 engine_locked = { zh = "当前会话引擎已锁定，切换引擎请新建会话。", en = "Session engine is locked; start a new session to switch." }
 engine_failed_fmt = { zh = "切换引擎失败：%{err}", en = "Failed to switch engine: %{err}" }
 plan_failed_fmt = { zh = "切换 plan 模式失败：%{err}", en = "Failed to toggle plan mode: %{err}" }
+grill_failed_fmt = { zh = "切换 Grill 强度失败：%{err}", en = "Failed to set Grill intensity: %{err}" }
+grill_switched_fmt = { zh = "Grill 访谈强度：%{level}", en = "Grill intensity: %{level}" }
 goal_edit_usage = { zh = "用法：/goal edit <objective>", en = "Usage: /goal edit <objective>" }
 goal_none = { zh = "当前未设定目标；使用 /goal <objective> 创建。", en = "No goal set; create one with /goal <objective>." }
 goal_blocked_fmt = { zh = "\nBlocked: %{code}: %{message}\n", en = "\nBlocked: %{code}: %{message}\n" }
@@ -549,6 +551,8 @@ rename = { zh = "Rename", en = "Rename" }
 toggle_enabled = { zh = "Enable/Disable", en = "Enable/Disable" }
 scope = { zh = "Global/Project", en = "Global/Project" }
 back_models = { zh = "Models", en = "Models" }
+grill_cycle = { zh = "Grill", en = "Grill" }
+grill_decisions = { zh = "Decisions", en = "Decisions" }
 
 [tui.modal]
 search_label = { zh = "Search: ", en = "Search: " }
@@ -757,6 +761,8 @@ close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the sess
 quit.desc = { zh = "退出 moc", en = "Quit moc" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
 plan.desc = { zh = "进入或退出 plan 模式；附带内容时直接进入并发送", en = "Enter or exit plan mode; with a prompt, enters and sends it" }
+grill.usage = { zh = "[quick|balanced|deep|off] [prompt]", en = "[quick|balanced|deep|off] [prompt]" }
+grill.desc = { zh = "以交互式访谈对齐方案并产出计划；支持随时热切强度", en = "Interview to align on a plan before drafting; hot-switch intensity anytime" }
 goal.desc = { zh = "查看或设定会话目标，启用后自动续跑", en = "Show or set the session goal; auto-continues while active" }
 swarm.desc = { zh = "规划蜂群任务、打开共享看板或退出蜂群", en = "Plan a swarm task, open the shared board or exit" }
 confirm_plan.desc = { zh = "重新打开当前待审计划", en = "Re-review the pending plan" }
@@ -1098,6 +1104,8 @@ more_items_fmt = { zh = "   %{arrow} %{count} more items", en = "   %{arrow} %{c
 unanswered = { zh = "Unanswered", en = "Unanswered" }
 timeout_unanswered = { zh = "超时未作答", en = "Timed out without an answer" }
 answer = { zh = "Answer", en = "Answer" }
+decisions_prefix_fmt = { zh = "决策(%{count}): ", en = "decisions(%{count}): " }
+decisions_title_fmt = { zh = "已确认决策 (%{count})", en = "Decisions (%{count})" }
 
 [tui.ctx]
 title = { zh = "Context", en = "Context" }

@@ -180,6 +180,7 @@ fn option_preview_detection_follows_current_question() {
             .enumerate()
             .map(|(index, preview)| AskOption {
                 label: format!("选项{index}"),
+                tag: None,
                 description: None,
                 preview: preview.map(str::to_owned),
             })

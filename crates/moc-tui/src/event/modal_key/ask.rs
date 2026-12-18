@@ -39,6 +39,22 @@ pub(super) fn handle(
             parked,
             reply,
         } => {
+            // Alt+G：Plan 模式下原地热切换 Grill 强度，不打断当前提问或丢弃自定义草稿。
+            if matches!(
+                (code, modifiers),
+                (KeyCode::Char('g' | 'G'), KeyModifiers::ALT)
+            ) {
+                actions.cycle_grill = true;
+                return true;
+            }
+            // Ctrl+D（非折叠态且已有决策记录）：打开只读决策总览浮层，保留当前提问与草稿。
+            if !*parked
+                && !app.grill_decisions.is_empty()
+                && matches!((code, modifiers), (KeyCode::Char('d'), KeyModifiers::CONTROL))
+            {
+                app.grill_decisions_overlay = Some(0);
+                return true;
+            }
             // Ctrl+C 与权限弹窗同语义：任何状态（聚焦/折叠/编辑/确认页）下直接取消整单，
             // 不让肌肉记忆落在被吞掉的键上。
             if matches!(

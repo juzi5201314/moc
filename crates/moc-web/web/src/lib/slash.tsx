@@ -20,6 +20,7 @@ import type {
   CommandMeta,
   CommandParamMeta,
   GoalAction,
+  GrillIntensity,
   PluginRunCommandResult,
   SessionConflictTag,
   SessionDebugInfoResult,
@@ -41,6 +42,7 @@ import {
   createQuickSession,
   refreshSideData,
   setSessionAutonomy,
+  setSessionGrill,
   setSessionPermission,
   togglePlanMode,
   triggerSessionCompact,
@@ -57,6 +59,27 @@ const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
   workspace_only: "perm.workspace_only",
 };
 const PERMISSION_MODES: SessionPermission[] = ["full", "workspace", "workspace_only"];
+const GRILL_ORDER: GrillIntensity[] = ["off", "quick", "balanced", "deep"];
+
+function parseGrillIntensity(raw: string): GrillIntensity | null {
+  const lowered = raw.trim().toLowerCase();
+  return GRILL_ORDER.includes(lowered as GrillIntensity) ? (lowered as GrillIntensity) : null;
+}
+
+function nextGrillIntensity(current: GrillIntensity | undefined): GrillIntensity {
+  const idx = GRILL_ORDER.indexOf(current ?? "off");
+  return GRILL_ORDER[(idx + 1) % GRILL_ORDER.length];
+}
+
+function parseGrillArgs(args: string): { level: GrillIntensity | null; prompt: string } {
+  const trimmed = args.trim();
+  if (!trimmed) return { level: null, prompt: "" };
+  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!match) return { level: null, prompt: trimmed };
+  const level = parseGrillIntensity(match[1]);
+  if (!level) return { level: null, prompt: trimmed };
+  return { level, prompt: (match[2] ?? "").trim() };
+}
 
 export type SlashCommand = {
   name: string;
@@ -255,7 +278,9 @@ export function runSlash(
     return true;
   }
   const commandConflict = firstSessionConflict(command.conflicts, ctx, {
-    allowExitPlan: !command.plugin && command.name === "plan" && !args,
+    allowExitPlan:
+      (!command.plugin && command.name === "plan" && !args) ||
+      (!command.plugin && command.name === "grill" && args.trim().toLowerCase() === "off"),
   });
   if (commandConflict) {
     toast(conflictToastMessage(command.name, commandConflict));
@@ -305,10 +330,31 @@ export function runSlash(
     const trimmedArgs = args.trim();
     const editMatch =
       !command.plugin && command.name === "goal" ? /^edit\s+([\s\S]+)$/.exec(trimmedArgs) : null;
-    const nested = findNestedCommand(editMatch ? editMatch[1] : trimmedArgs, commands);
+    const grillTarget =
+      !command.plugin && command.name === "grill" ? parseGrillArgs(trimmedArgs).prompt : null;
+    const nested = findNestedCommand(
+      editMatch ? editMatch[1] : (grillTarget ?? trimmedArgs),
+      commands,
+    );
     if (nested) {
       toast(t("slash.nested_command", { name: command.name, nested }));
       return true;
+    }
+  }
+  if (!command.plugin && command.name === "grill") {
+    const parsedGrill = parseGrillArgs(args);
+    const planActive = Boolean(view?.info.plan_active);
+    if (parsedGrill.prompt && view?.running) {
+      toast(t("slash.running", { name: command.name }));
+      return true;
+    }
+    if (!parsedGrill.prompt && view?.running) {
+      const target =
+        parsedGrill.level ?? (planActive ? nextGrillIntensity(view?.info.grill) : "balanced");
+      if (target !== "off" && !planActive) {
+        toast(t("slash.running", { name: command.name }));
+        return true;
+      }
     }
   }
   if (
@@ -443,6 +489,32 @@ export function runSlash(
           toast(active ? t("slash.plan_on") : t("slash.plan_off"));
         })
         .catch((error) => toast.error(t("slash.plan_failed", { error: errorText(error) })));
+      break;
+    }
+    case "grill": {
+      const { level, prompt } = parseGrillArgs(args);
+      if (prompt) {
+        const intensity = level ?? "balanced";
+        void sendPrompt(sessionId, toInput(prompt, [], []), {
+          enterPlan: intensity !== "off",
+          grill: intensity,
+        });
+        break;
+      }
+      const planActive = Boolean(view?.info.plan_active);
+      const target = level ?? (planActive ? nextGrillIntensity(view?.info.grill) : "balanced");
+      const needEnterPlan = target !== "off" && !planActive && sessionId !== "draft-session";
+      void (async () => {
+        if (needEnterPlan) {
+          await togglePlanMode(sessionId, true);
+        }
+        await setSessionGrill(sessionId, target);
+        toast(
+          t("slash.grill_set", {
+            level: t(`grill.level.${target}` as MsgKey),
+          }),
+        );
+      })().catch((error) => toast.error(t("slash.grill_failed", { error: errorText(error) })));
       break;
     }
     case "confirm-plan": {

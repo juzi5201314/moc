@@ -69,6 +69,8 @@ impl App {
         self.todos.clear();
         self.todo_hud.reset();
         self.goal = None;
+        self.grill_decisions.clear();
+        self.grill_decisions_overlay = None;
         self.session = Some(info);
         self.blocks = blocks;
         self.context_usage = None;

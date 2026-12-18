@@ -361,6 +361,8 @@ impl Renderer {
                     t!("cli.render.plan_mode", state = on_off(active).as_ref())
                 );
             }
+            SessionUpdate::GrillChanged { .. }
+            | SessionUpdate::GrillDecisionsUpdated { .. } => {}
             SessionUpdate::ModelChanged { model } => {
                 let _ = writeln!(
                     out,

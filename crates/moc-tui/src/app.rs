@@ -186,6 +186,10 @@ pub struct App {
     pub todos: Vec<TodoPhase>,
     /// 当前会话目标（`GoalChanged` 最新快照）；无目标为 `None`。
     pub goal: Option<moc_protocol::methods::GoalView>,
+    /// Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。
+    pub grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
+    /// 决策总览只读浮层的滚动偏移；`Some` 时覆盖显示而不破坏底层 Ask 草稿。
+    pub grill_decisions_overlay: Option<usize>,
     pub(crate) swarm: crate::event::swarm::Board,
     /// 右上角 todo HUD 的交互与命中状态。
     pub todo_hud: TodoHudState,
@@ -483,6 +487,8 @@ pub struct App {
     pub attached_sessions: HashMap<String, String>,
     /// `session/attach` 附带的最近一次操作终态，供紧随其后的 `Loaded` 补全缺失的报错便签。
     pub attached_last_outcome: HashMap<String, moc_protocol::methods::OperationOutcomeSummary>,
+    /// `session/attach` 附带的访谈决策快照，供紧随其后的 `Loaded` 恢复。
+    pub attached_grill_decisions: HashMap<String, Vec<moc_protocol::methods::GrillDecision>>,
     /// 当前会话已展示的用户消息 entry ID，用于 `UserMessageCommitted` 与 `SteeringApplied` 去重。
     pub seen_user_entries: std::collections::HashSet<String>,
     /// Core 托管中的活跃交互：`interaction_id -> (request_id, resolved_cancel)`。
@@ -604,6 +610,8 @@ impl App {
             scroll_max_offset: 0,
             todos: Vec::new(),
             goal: None,
+            grill_decisions: Vec::new(),
+            grill_decisions_overlay: None,
             swarm: Default::default(),
             todo_hud: TodoHudState::default(),
             thinking_detail: DetailLevel::default(),
@@ -759,6 +767,7 @@ impl App {
             tool_indices: HashMap::new(),
             attached_sessions: HashMap::new(),
             attached_last_outcome: HashMap::new(),
+            attached_grill_decisions: HashMap::new(),
             seen_user_entries: std::collections::HashSet::new(),
             active_interactions: HashMap::new(),
         }

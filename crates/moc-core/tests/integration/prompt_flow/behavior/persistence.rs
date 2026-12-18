@@ -78,6 +78,7 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -91,6 +92,7 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -183,6 +185,7 @@ async fn unload_is_refused_while_a_prompt_is_in_flight() {
                 }],
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,

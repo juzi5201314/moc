@@ -195,6 +195,38 @@ pub(super) fn handle_key(
     if !matches!(code, KeyCode::Esc) {
         app.clear_pending = false;
     }
+    if let Some(scroll) = app.grill_decisions_overlay.as_mut() {
+        match (code, modifiers) {
+            (KeyCode::Esc, _)
+            | (KeyCode::Char('q'), KeyModifiers::NONE)
+            | (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
+                app.grill_decisions_overlay = None;
+            }
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+                *scroll = scroll.saturating_sub(1);
+            }
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
+                *scroll = scroll.saturating_add(1);
+            }
+            (KeyCode::PageUp, _) | (KeyCode::Char('u'), KeyModifiers::CONTROL) => {
+                *scroll = scroll.saturating_sub(8);
+            }
+            (KeyCode::PageDown, _) => {
+                *scroll = scroll.saturating_add(8);
+            }
+            (KeyCode::Home, _) | (KeyCode::Char('g'), KeyModifiers::NONE) => {
+                *scroll = 0;
+            }
+            (KeyCode::End, _) | (KeyCode::Char('G'), KeyModifiers::SHIFT) => {
+                *scroll = usize::MAX / 2;
+            }
+            (KeyCode::Char('g' | 'G'), KeyModifiers::ALT) => {
+                super::commands::cycle_grill_live(app, connection);
+            }
+            _ => {}
+        }
+        return;
+    }
     if app.modal.is_some() {
         handle_modal_key(app, connection, modifiers, code);
         return;
@@ -399,6 +431,16 @@ pub(super) fn handle_key(
         }
         (KeyCode::Char(']'), KeyModifiers::ALT) if app.focused.is_some() => {
             cycle_focused_agent(app, connection, 1);
+        }
+        (KeyCode::Char('g' | 'G'), KeyModifiers::ALT)
+            if app.session.as_ref().is_some_and(|session| session.plan_active) =>
+        {
+            super::commands::cycle_grill_live(app, connection);
+        }
+        (KeyCode::Char('d'), KeyModifiers::CONTROL)
+            if app.focus == Focus::Prompt && !app.grill_decisions.is_empty() =>
+        {
+            app.grill_decisions_overlay = Some(0);
         }
         (KeyCode::Left, _)
             if app.focused.is_some()

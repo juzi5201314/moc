@@ -86,6 +86,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
             }],
             mode: None,
             enter_plan: false,
+            grill: None,
             agent_message: None,
             goal_round: None,
             max_turns: None,
@@ -454,6 +455,7 @@ async fn session_fusion_pair_applies_and_closes() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -571,6 +573,7 @@ async fn session_level_pick_applies_inline_and_stays_open() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -694,6 +697,7 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await

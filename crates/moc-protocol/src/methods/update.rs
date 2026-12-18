@@ -409,6 +409,14 @@ pub enum SessionUpdate {
     AutonomyChanged { autonomy: SessionAutonomy },
     /// plan 模式变化（`session/plan_mode`，或计划批准退出 plan）。
     PlanModeChanged { active: bool },
+    /// Plan 模式下的 Grill 访谈强度变化（`session/set_grill`，或退出 plan 自动归零）。
+    GrillChanged {
+        intensity: super::plan::GrillIntensity,
+    },
+    /// 当前 Plan 周期内的访谈决策面包屑列表更新。
+    GrillDecisionsUpdated {
+        decisions: Vec<super::plan::GrillDecision>,
+    },
     /// 会话模型变化（`session/set_model`，或计划模式切换引起的模型覆盖与恢复）。
     ModelChanged { model: String },
     /// Fast Mode 开关变化（`session/set_fast_mode`）。
@@ -889,6 +897,18 @@ mod tests {
             (
                 SessionUpdate::PlanModeChanged { active: true },
                 json!({ "type": "plan_mode_changed", "active": true }),
+            ),
+            (
+                SessionUpdate::GrillChanged {
+                    intensity: crate::GrillIntensity::Balanced,
+                },
+                json!({ "type": "grill_changed", "intensity": "balanced" }),
+            ),
+            (
+                SessionUpdate::GrillDecisionsUpdated {
+                    decisions: Vec::new(),
+                },
+                json!({ "type": "grill_decisions_updated", "decisions": [] }),
             ),
             (
                 SessionUpdate::FastModeChanged { enabled: true },

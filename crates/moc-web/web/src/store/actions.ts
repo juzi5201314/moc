@@ -12,6 +12,7 @@ import { rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
 import type {
   BashResult,
+  GrillIntensity,
   InputPart,
   PlanAction,
   PromptMode,
@@ -48,6 +49,8 @@ export type SendOptions = {
   mode?: PromptMode;
   /** 原子切入 Plan 模式后再执行本条提示（`/plan <prompt>` 用）。 */
   enterPlan?: boolean;
+  /** 原子设置 Grill 访谈强度后再执行本条提示（`/grill [level] <prompt>` 用）。 */
+  grill?: GrillIntensity;
   swarm?: boolean;
   echo?: boolean;
   /** 计划执行等自动生成的提示不算用户手动发送的新消息。 */
@@ -216,6 +219,7 @@ async function materialize(sessionId: string): Promise<string> {
     model: draft?.model,
     engine: draft?.engine,
     plan: draft?.plan,
+    grill: draft?.grill,
     fast: draft?.fast,
   });
   // session/new 不带权限与自主程度参数：与核心返回值不同时在创建后补设。
@@ -340,6 +344,7 @@ export async function sendPrompt(
         input,
         ...(!options.swarm && options.mode ? { mode: options.mode } : {}),
         ...(!options.swarm && options.enterPlan ? { enter_plan: true } : {}),
+        ...(!options.swarm && options.grill ? { grill: options.grill } : {}),
       });
     } catch (error) {
       if (isTransportClosed(error)) throw error;

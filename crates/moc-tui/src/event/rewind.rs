@@ -86,6 +86,7 @@ pub(super) fn apply_rewound(
     );
     app.todos = loaded.todos;
     app.goal = loaded.goal;
+    app.grill_decisions = loaded.grill_decisions;
     app.prompt.clear();
     if restore_user {
         restore_user_message(&mut app.prompt, &selected_message);
@@ -145,6 +146,7 @@ pub(super) fn apply_reasked(
     );
     app.todos = loaded.todos;
     app.goal = loaded.goal;
+    app.grill_decisions = loaded.grill_decisions;
     app.usage = Default::default();
     app.set_notice(t!("tui.rewind.retried").into_owned());
     refresh_context(app, connection);

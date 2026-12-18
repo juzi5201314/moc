@@ -260,6 +260,7 @@ impl<B: Backend> Bridge<B> {
                 title: None,
                 engine: self.options().engine,
                 plan_active: self.options().plan,
+                grill: moc_protocol::GrillIntensity::Off,
                 fast_mode: false,
             })
             .await
@@ -510,6 +511,7 @@ impl<B: Backend> Bridge<B> {
                 input,
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,
@@ -589,6 +591,7 @@ mod tests {
             engine: SessionEngine::Standard,
             autonomy: SessionAutonomy::Default,
             plan_active: false,
+            grill: moc_protocol::GrillIntensity::Off,
             pending_plans: 0,
             fast_mode: false,
             engine_locked: false,
@@ -651,6 +654,7 @@ mod tests {
                     agents: Vec::new(),
                     skills_compact: None,
                     recoverable: None,
+                    grill_decisions: Vec::new(),
                 }),
             },
         }
@@ -847,6 +851,7 @@ mod tests {
             plans: Vec::new(),
             child_calls: Vec::new(),
             goal: None,
+            grill_decisions: Vec::new(),
         });
         backend.push::<SessionAttach>(attach_result("ses_1"));
         let (agent, mut client) = Channel::duplex();
@@ -940,6 +945,7 @@ mod tests {
             plans: Vec::new(),
             child_calls: Vec::new(),
             goal: None,
+            grill_decisions: Vec::new(),
         });
         backend.push::<SessionAttach>(attach_result("ses_1"));
         let (result, replay) = bridge
@@ -975,6 +981,7 @@ mod tests {
             plans: Vec::new(),
             child_calls: Vec::new(),
             goal: None,
+            grill_decisions: Vec::new(),
         });
         backend.push::<SessionAttach>(attach_result("ses_1"));
         let (result, replay) = bridge

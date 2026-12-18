@@ -15,6 +15,7 @@ import type {
   ContextUsageResult,
   FinishReason,
   GoalView,
+  GrillDecision,
   HistoryChildGroup,
   HistoryChildPreview,
   HistoryFileStat,
@@ -375,6 +376,8 @@ export type SessionView = {
   jobs: Record<string, JobInfo>;
   /** 当前会话目标（`goal_changed` 最新快照）；无目标为 null。 */
   goal: GoalView | null;
+  /** Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。 */
+  grillDecisions: GrillDecision[];
   swarm: SwarmSummary | null;
   /** 可恢复的休眠/中断工作摘要（会话重启或 `/pause` 后展示 Resume 入口）。 */
   recoverable: RecoverableWorkSummary | null;
@@ -405,6 +408,7 @@ export function createView(info: SessionInfo): SessionView {
     compactingId: null,
     jobs: {},
     goal: null,
+    grillDecisions: [],
     swarm: null,
     recoverable: null,
     seq: 0,
@@ -2474,6 +2478,16 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "plan_mode_changed":
       view.info.plan_active = update.active;
+      if (!update.active) {
+        view.info.grill = "off";
+        view.grillDecisions = [];
+      }
+      break;
+    case "grill_changed":
+      view.info.grill = update.intensity;
+      break;
+    case "grill_decisions_updated":
+      view.grillDecisions = update.decisions;
       break;
     case "fast_mode_changed":
       view.info.fast_mode = update.enabled;

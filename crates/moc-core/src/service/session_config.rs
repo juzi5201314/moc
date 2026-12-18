@@ -15,6 +15,7 @@ use moc_protocol::methods::SessionInfo;
 use moc_protocol::methods::SessionSetAutonomyParams;
 use moc_protocol::methods::SessionSetEngineParams;
 use moc_protocol::methods::SessionSetFastModeParams;
+use moc_protocol::methods::SessionSetGrillParams;
 use moc_protocol::methods::SessionSetModelParams;
 use moc_protocol::methods::SessionSetModelResult;
 use moc_protocol::methods::SessionSetPermissionParams;
@@ -233,6 +234,66 @@ pub(super) async fn session_set_fast_mode(
             enabled: info.fast_mode,
         },
     );
+    Ok(info)
+}
+
+pub(super) async fn session_set_grill(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionSetGrillParams,
+) -> Result<SessionInfo, RpcError> {
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let (plan_active, from) = {
+        let state = record.state.lock().await;
+        (state.plan_active, state.grill)
+    };
+    if params.intensity.is_active() {
+        if !plan_active {
+            return Err(invalid_params(
+                t!("core.mode.grill_requires_plan").into_owned(),
+            ));
+        }
+        let conn_caps = core
+            .inner
+            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+        let effective_caps = core
+            .inner
+            .effective_session_capabilities(&params.session_id, &conn_caps)
+            .await;
+        if !effective_caps.ask_requests {
+            return Err(invalid_params(
+                t!("core.mode.grill_ask_unavailable").into_owned(),
+            ));
+        }
+    }
+    let mut info = core
+        .inner
+        .sessions
+        .set_grill(&params.session_id, params.intensity)
+        .await
+        .map_err(to_rpc)?;
+    info.lock = None;
+    info.permission = core.inner.effective_permission(info.permission);
+    mode::emit_grill_change(&core.inner, &params.session_id, info.grill);
+    let state = record.state.lock().await.metadata();
+    emit_session_config_changed(
+        &core.inner,
+        &state,
+        "grill",
+        from.as_str(),
+        info.grill.as_str(),
+    )
+    .await;
     Ok(info)
 }
 

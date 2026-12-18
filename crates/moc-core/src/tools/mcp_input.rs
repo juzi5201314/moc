@@ -164,11 +164,13 @@ async fn elicit_url(
                 label: "Done".into(),
                 description: Some("I opened the URL and completed the interaction".into()),
                 preview: None,
+                tag: None,
             },
             AskOption {
                 label: "Decline".into(),
                 description: Some("Do not provide the requested information".into()),
                 preview: None,
+                tag: None,
             },
         ],
     };
@@ -255,6 +257,7 @@ fn question_for(field: &Field<'_>, header: &str) -> AskQuestion {
                 label,
                 description,
                 preview: None,
+                tag: None,
             });
         }
         if let Some(default) = prop["default"].as_str() {
@@ -270,11 +273,13 @@ fn question_for(field: &Field<'_>, header: &str) -> AskQuestion {
                 label: "Yes".into(),
                 description: None,
                 preview: None,
+                tag: None,
             },
             AskOption {
                 label: "No".into(),
                 description: None,
                 preview: None,
+                tag: None,
             },
         ];
         if let Some(default) = prop["default"].as_bool() {

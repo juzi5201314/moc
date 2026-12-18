@@ -93,6 +93,7 @@ async fn app_with_core() -> (
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -209,6 +210,7 @@ impl SlowCompactionHarness {
                 title: None,
                 engine: SessionEngine::Standard,
                 plan_active: false,
+                grill: Default::default(),
                 fast_mode: false,
             })
             .await
@@ -231,6 +233,7 @@ impl SlowCompactionHarness {
                 }],
                 mode: None,
                 enter_plan: false,
+                grill: None,
                 agent_message: None,
                 goal_round: None,
                 max_turns: None,
@@ -317,6 +320,7 @@ fn app_with_completion() -> App {
         engine: SessionEngine::Standard,
         autonomy: moc_protocol::SessionAutonomy::Default,
         plan_active: false,
+        grill: Default::default(),
         pending_plans: 0,
         fast_mode: false,
         engine_locked: false,
@@ -381,6 +385,7 @@ async fn setup_test_app_keeping_root() -> (
             title: None,
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
@@ -443,6 +448,7 @@ fn ask_question(id: &str) -> AskQuestion {
         recommended: Vec::new(),
         options: vec![AskOption {
             label: "选项一".into(),
+            tag: None,
             description: None,
             preview: None,
         }],
@@ -459,16 +465,19 @@ fn multi_ask_question() -> AskQuestion {
         options: vec![
             AskOption {
                 label: "缓存".into(),
+                tag: None,
                 description: None,
                 preview: None,
             },
             AskOption {
                 label: "日志".into(),
+                tag: None,
                 description: None,
                 preview: None,
             },
             AskOption {
                 label: "监控".into(),
+                tag: None,
                 description: None,
                 preview: None,
             },
@@ -574,6 +583,7 @@ async fn new_child(
             title: Some(title.to_owned()),
             engine: SessionEngine::Standard,
             plan_active: false,
+            grill: Default::default(),
             fast_mode: false,
         })
         .await
