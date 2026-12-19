@@ -148,24 +148,41 @@ export async function historyAfter(summary: Watermark, since: number, signal: Ab
 }
 
 export function useHistory(summary: SwarmSummary) {
-  const [posts, setPosts] = useState<SwarmMessage[]>([]);
-  const [error, setError] = useState("");
   const { head, root_id, swarm_id } = summary;
+  const key = `${root_id}:${swarm_id}`;
+  const [state, setState] = useState<{ key: string; posts: SwarmMessage[]; error: string }>({
+    key,
+    posts: [],
+    error: "",
+  });
+  const isCurrent = state.key === key;
+  const posts = isCurrent ? state.posts : [];
+  const error = isCurrent ? state.error : "";
   const cursor = posts.at(-1)?.seq ?? 0;
   useEffect(() => {
-    if (cursor === head) return;
+    if (isCurrent && cursor === head) return;
     const controller = new AbortController();
     const { signal } = controller;
-    historyAfter({ head, root_id, swarm_id }, cursor > head ? 0 : cursor, signal)
+    const reset = !isCurrent || cursor > head;
+    historyAfter({ head, root_id, swarm_id }, reset ? 0 : cursor, signal)
       .then((next) => {
         if (signal.aborted) return;
-        setError("");
-        setPosts((prev) => (cursor > head ? next : prev.concat(next)));
+        setState((prev) => ({
+          key,
+          posts: reset || prev.key !== key ? next : prev.posts.concat(next),
+          error: "",
+        }));
       })
       .catch((err) => {
-        if (!signal.aborted) setError(errorText(err));
+        if (!signal.aborted) {
+          setState((prev) => ({
+            key,
+            posts: prev.key === key ? prev.posts : [],
+            error: errorText(err),
+          }));
+        }
       });
     return () => controller.abort();
-  }, [cursor, head, root_id, swarm_id]);
+  }, [isCurrent, key, cursor, head, root_id, swarm_id]);
   return { posts, error, loading: cursor !== head && !error };
 }

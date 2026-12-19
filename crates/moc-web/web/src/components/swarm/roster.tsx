@@ -98,6 +98,7 @@ function MemberRow({
   board,
   member: m,
   readOnly,
+  paused,
   busy,
   commit,
   jump,
@@ -107,6 +108,7 @@ function MemberRow({
   checked,
   onCheck,
 }: BoardProps & {
+  paused: boolean;
   member: SwarmMember;
   open: boolean;
   onToggle: () => void;
@@ -121,9 +123,27 @@ function MemberRow({
   const [briefCollapsible, setBriefCollapsible] = useState(false);
   const [writesExpanded, setWritesExpanded] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
-  const pending = board.summary.phase === "pending";
-  const editable =
-    !readOnly && m.status !== "killed" && Boolean(m.kind) && board.summary.phase !== "planning";
+  const phase = board.summary.phase;
+  const pending = phase === "pending";
+  const rowReadOnly = readOnly || paused;
+  const editable = !rowReadOnly && m.status !== "killed" && Boolean(m.kind) && phase !== "planning";
+  const canPause = !rowReadOnly && isPausable(m, phase);
+  // 整群暂停时后端仍允许 Batch { resume: true } 恢复挂起成员或协调者，因此仅受真实 readOnly 约束。
+  const canResume =
+    !readOnly &&
+    m.status !== "killed" &&
+    m.suspended &&
+    phase !== "pending" &&
+    phase !== "planning" &&
+    phase !== "off";
+  const pauseMember = async () => {
+    const ok = await commit({ type: "batch_pause", names: [m.name] });
+    if (ok) toast.success(t("sw.batch_paused", { n: 1 }));
+  };
+  const resumeMember = async () => {
+    const ok = await commit({ type: "batch", names: [m.name], model: null, resume: true });
+    if (ok) toast.success(t("sw.resuming"));
+  };
   const root = board.summary.root_id;
   const enter = () => {
     if (!m.session_id) return;
@@ -292,6 +312,26 @@ function MemberRow({
               </span>
               {m.session_id && (
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {canResume && (
+                    <Button
+                      variant="success"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => void resumeMember()}
+                    >
+                      {t("sw.paused_resume")}
+                    </Button>
+                  )}
+                  {canPause && (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => void pauseMember()}
+                    >
+                      {t("sw.pause")}
+                    </Button>
+                  )}
                   <Button variant="secondary" size="xs" onClick={enter}>
                     <ArrowUpRightIcon data-icon="inline-start" />
                     {t(m.kind ? "sw.enter" : "sw.back")}
@@ -508,7 +548,7 @@ export function Roster(props: BoardProps & { paused?: boolean; selectSignal?: nu
   const { board, busy, commit, readOnly, selectSignal = 0 } = props;
   const paused = props.paused ?? board.summary.paused;
   const rowReadOnly = readOnly || paused;
-  const rowProps: BoardProps = { ...props, readOnly: rowReadOnly };
+  const rowProps = { ...props, readOnly, paused };
   const t = useT();
   const pending = board.summary.phase === "pending";
   const [query, setQuery] = useState("");

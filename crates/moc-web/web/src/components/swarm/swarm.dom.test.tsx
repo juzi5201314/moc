@@ -1,4 +1,12 @@
-import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
@@ -13,7 +21,7 @@ import type {
   SwarmSummary,
 } from "@/protocol/types";
 import { useTranscript } from "@/store/transcript";
-import { historyAfter } from "./data";
+import { historyAfter, useHistory } from "./data";
 import { groupOverlapWarnings, parseEvidence, parseMemberReason } from "./overview-parts";
 import { parseBriefPost, plainPreview } from "./post-body";
 import { buildIndex, countAt } from "./replay";
@@ -630,4 +638,409 @@ it("Board 结构化折叠成员启动简报帖，Overview 长目标在规划期�
   fireEvent.click(fullBriefBtn);
   expect(view.getByText("src/render/camera.js")).toBeTruthy();
   expect(view.getByText("node --check 通过")).toBeTruthy();
+});
+
+it("planning 转 pending 时自动切到 Members，期间允许手动切回 Overview", async () => {
+  useI18n.setState({ locale: "zh" });
+  const prevSessions = useTranscript.getState().bySession;
+  const planningBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "planning", revision: 1, version: 1 },
+  };
+  const pendingBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "pending", revision: 2, version: 2 },
+  };
+  let current = planningBoard;
+  vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "swarm/view") return { board: current, read_only: false };
+    throw new Error(method);
+  });
+
+  try {
+    useTranscript.setState({
+      bySession: {
+        ...prevSessions,
+        test: createView({ id: "test" } as SessionInfo),
+      },
+    });
+    const view = render(
+      <TooltipProvider>
+        <SwarmPanel sessionId="test" />
+      </TooltipProvider>,
+    );
+    expect(
+      (await view.findByRole("button", { name: /^Overview/ })).getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    current = pendingBoard;
+    act(() => {
+      useTranscript.getState().mutate("test", (s) => {
+        s.swarm = pendingBoard.summary;
+      });
+    });
+    expect(await view.findByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(view.getByRole("button", { name: /^Members/ }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    fireEvent.click(view.getByRole("button", { name: /^Overview/ }));
+    expect(view.getByRole("button", { name: /^Overview/ }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    const pendingRev3: SwarmBoard = {
+      ...pendingBoard,
+      summary: { ...pendingBoard.summary, revision: 3, version: 3 },
+    };
+    current = pendingRev3;
+    act(() => {
+      useTranscript.getState().mutate("test", (s) => {
+        s.swarm = pendingRev3.summary;
+      });
+    });
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: /^Overview/ }).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+  } finally {
+    useTranscript.setState({ bySession: prevSessions });
+  }
+});
+
+it("整群 paused 时 Overview 告警区保留 Recover，但隐藏 Accept/Reject/Remove", async () => {
+  useI18n.setState({ locale: "zh" });
+  const pausedBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "running", paused: true },
+    members: [
+      board.members[0],
+      {
+        ...author,
+        name: "author",
+        session_id: "s-1",
+        status: "stopped",
+        suspended: true,
+        reason: "429",
+        proposed_model: "demo/b",
+      },
+    ],
+  };
+  vi.spyOn(rpc, "call").mockResolvedValue({ board: pausedBoard, read_only: false });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  const attention = await view.findByRole("region", { name: "Attention" });
+  expect(within(attention).queryByRole("button", { name: "Accept" })).toBeNull();
+  expect(within(attention).queryByRole("button", { name: "Reject" })).toBeNull();
+  expect(within(attention).queryByRole("button", { name: "Remove" })).toBeNull();
+
+  fireEvent.click(within(attention).getByRole("button", { name: "Recover" }));
+  expect((await view.findByRole("checkbox", { name: "@author" })).getAttribute("data-state")).toBe(
+    "checked",
+  );
+});
+
+it("Board 搜索敲字不重建列表、防抖期不闪空态且丢弃过期响应", async () => {
+  useI18n.setState({ locale: "zh" });
+  const liveSummary: SwarmSummary = { ...summary, phase: "running", head: 2 };
+  const liveBoard: SwarmBoard = { ...board, summary: liveSummary };
+  const deferred = new Map<string, { resolve: (posts: SwarmMessage[]) => void }>();
+  const makePost = (seq: number, text: string): SwarmMessage => ({
+    seq,
+    at_ms: seq * 1_000,
+    author: "author",
+    channel: "main",
+    text,
+    recipients: [],
+    broadcast: false,
+    control: false,
+  });
+
+  vi.spyOn(rpc, "call").mockImplementation(async (method, rawArgs) => {
+    if (method === "swarm/view") return { board: liveBoard, read_only: false };
+    if (method === "swarm/messages") {
+      const search = ((rawArgs ?? {}) as { search?: string }).search ?? "";
+      if (!search) return { summary: liveSummary, messages: [], more: false };
+      return new Promise((resolve) => {
+        deferred.set(search, {
+          resolve: (messages) => resolve({ summary: liveSummary, messages, more: false }),
+        });
+      });
+    }
+    throw new Error(method);
+  });
+
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+  fireEvent.click(await view.findByRole("button", { name: /^Board/ }));
+  expect(await view.findByText("没有匹配的帖子")).toBeTruthy();
+
+  vi.useFakeTimers();
+  try {
+    const searchInput = view.getByRole("searchbox", { name: "搜索正文" });
+    const scrollContainer = view.container.querySelector(".overflow-y-auto");
+    expect(scrollContainer).toBeTruthy();
+
+    fireEvent.change(searchInput, { target: { value: "a" } });
+    // 防抖尚未触发时即进入 loading，不闪现空态，且列表容器保持同一 DOM 节点
+    expect(view.queryByText("没有匹配的帖子")).toBeNull();
+    expect(view.container.querySelector(".overflow-y-auto")).toBe(scrollContainer);
+
+    await act(async () => {
+      vi.advanceTimersByTime(180);
+    });
+    expect(deferred.has("a")).toBe(true);
+
+    fireEvent.change(searchInput, { target: { value: "ab" } });
+    await act(async () => {
+      vi.advanceTimersByTime(180);
+    });
+    expect(deferred.has("ab")).toBe(true);
+    expect(view.container.querySelector(".overflow-y-auto")).toBe(scrollContainer);
+
+    await act(async () => {
+      deferred.get("ab")?.resolve([makePost(2, "fresh-ab")]);
+    });
+    expect(view.getByText("fresh-ab")).toBeTruthy();
+
+    await act(async () => {
+      deferred.get("a")?.resolve([makePost(1, "stale-a")]);
+    });
+    expect(view.getByText("fresh-ab")).toBeTruthy();
+    expect(view.queryByText("stale-a")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("useHistory 与 Timeline 在切换 swarm_id 或 root_id 时重置缓存防止串群", async () => {
+  useI18n.setState({ locale: "zh" });
+  const prevSessions = useTranscript.getState().bySession;
+  const makePost = (seq: number, text: string): SwarmMessage => ({
+    seq,
+    at_ms: seq * 1_000,
+    author: "author",
+    channel: "main",
+    text,
+    recipients: [],
+    broadcast: false,
+    control: false,
+  });
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method, rawArgs) => {
+    const args = (rawArgs ?? {}) as {
+      session_id: string;
+      swarm_id: string;
+      since?: number;
+      screenshots?: boolean;
+    };
+    if (method === "swarm/view") {
+      const nextSwarm = useTranscript.getState().bySession.test?.swarm;
+      return {
+        board: {
+          ...board,
+          summary: nextSwarm ?? {
+            ...summary,
+            root_id: "r1",
+            swarm_id: "s1",
+            phase: "running",
+            head: 2,
+          },
+        },
+        read_only: false,
+      };
+    }
+    if (method === "swarm/messages") {
+      if (args.screenshots) {
+        const tag = `${args.session_id}:${args.swarm_id}`;
+        return {
+          summary: {
+            ...summary,
+            root_id: args.session_id,
+            swarm_id: args.swarm_id,
+            head: args.swarm_id === "s1" ? 2 : 3,
+          },
+          messages: [
+            {
+              ...makePost(1, `shot-${tag}`),
+              screenshot: "s.png",
+            },
+          ],
+          more: false,
+        };
+      }
+      const head = args.session_id === "r2" ? 3 : 2;
+      const messages = Array.from({ length: head }, (_, i) =>
+        makePost(i + 1, `${args.session_id}:${args.swarm_id}#${i + 1}`),
+      ).filter((m) => m.seq > (args.since ?? 0));
+      return {
+        summary: { ...summary, root_id: args.session_id, swarm_id: args.swarm_id, head },
+        messages,
+        more: false,
+      };
+    }
+    throw new Error(method);
+  });
+
+  const { result, rerender } = renderHook(({ s }) => useHistory(s), {
+    initialProps: { s: { ...summary, root_id: "r1", swarm_id: "s1", head: 2 } },
+  });
+  await waitFor(() =>
+    expect(result.current.posts.map((p) => p.text)).toEqual(["r1:s1#1", "r1:s1#2"]),
+  );
+
+  // 同 head=2 切换 swarm_id：必须立即清空旧帖并重新从头拉取
+  rerender({ s: { ...summary, root_id: "r1", swarm_id: "s2", head: 2 } });
+  expect(result.current.posts).toEqual([]);
+  await waitFor(() =>
+    expect(result.current.posts.map((p) => p.text)).toEqual(["r1:s2#1", "r1:s2#2"]),
+  );
+
+  // 切换 root_id 且 head 变大：必须从 since=0 拉取，绝不拼接旧群
+  rerender({ s: { ...summary, root_id: "r2", swarm_id: "s2", head: 3 } });
+  expect(result.current.posts).toEqual([]);
+  await waitFor(() =>
+    expect(result.current.posts.map((p) => p.text)).toEqual(["r2:s2#1", "r2:s2#2", "r2:s2#3"]),
+  );
+
+  // Timeline 切换 swarm_id 时重置 cursor 并替换截图列表
+  try {
+    call.mockClear();
+    const s1Summary: SwarmSummary = {
+      ...summary,
+      root_id: "r1",
+      swarm_id: "s1",
+      phase: "running",
+      head: 2,
+      revision: 1,
+    };
+    const s2Summary: SwarmSummary = {
+      ...summary,
+      root_id: "r1",
+      swarm_id: "s2",
+      phase: "running",
+      head: 3,
+      revision: 2,
+    };
+    useTranscript.setState({
+      bySession: {
+        ...prevSessions,
+        test: { ...createView({ id: "test" } as SessionInfo), swarm: s1Summary },
+      },
+    });
+    const view = render(
+      <TooltipProvider>
+        <SwarmPanel sessionId="test" />
+      </TooltipProvider>,
+    );
+    expect(await view.findByText(/shot-r1:s1/)).toBeTruthy();
+
+    act(() => {
+      useTranscript.getState().mutate("test", (s) => {
+        s.swarm = s2Summary;
+      });
+    });
+    expect(await view.findByText(/shot-r1:s2/)).toBeTruthy();
+    expect(view.queryByText(/shot-r1:s1/)).toBeNull();
+    const s2ShotCalls = call.mock.calls.filter(
+      ([m, args]) =>
+        m === "swarm/messages" &&
+        (args as { swarm_id?: string; screenshots?: boolean }).swarm_id === "s2" &&
+        (args as { screenshots?: boolean }).screenshots,
+    );
+    expect((s2ShotCalls[0]?.[1] as { since?: number } | undefined)?.since).toBeUndefined();
+  } finally {
+    useTranscript.setState({ bySession: prevSessions });
+  }
+});
+
+it("Members 展开卡支持单成员 Pause 与 Resume（含 paused 态挂起协调者）", async () => {
+  useI18n.setState({ locale: "zh" });
+  const runningBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "running", paused: false },
+    members: [
+      board.members[0],
+      { ...author, name: "author", session_id: "s-1", status: "working" },
+    ],
+  };
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "swarm/view") return { board: runningBoard, read_only: false };
+    if (method === "swarm/control") return { board: runningBoard, read_only: false };
+    throw new Error(method);
+  });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+  fireEvent.click(await view.findByRole("button", { name: /^Members/ }));
+  fireEvent.click(await view.findByRole("button", { name: /@coordinator/ }));
+  expect(view.queryByRole("button", { name: "Pause" })).toBeNull();
+
+  fireEvent.click(view.getByRole("button", { name: /@author/ }));
+  fireEvent.click(await view.findByRole("button", { name: "Pause" }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith("swarm/control", {
+      session_id: "test",
+      swarm_id: "a",
+      version: 3,
+      action: { type: "batch_pause", names: ["author"] },
+    }),
+  );
+
+  cleanup();
+  call.mockClear();
+
+  const pausedBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "running", paused: true },
+    members: [
+      { ...board.members[0], suspended: true, status: "stopped" },
+      { ...author, name: "author", session_id: "s-1", suspended: true, status: "stopped" },
+    ],
+  };
+  call.mockImplementation(async (method) => {
+    if (method === "swarm/view") return { board: pausedBoard, read_only: false };
+    if (method === "swarm/control") return { board: pausedBoard, read_only: false };
+    throw new Error(method);
+  });
+
+  const pausedView = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+  fireEvent.click(await pausedView.findByRole("button", { name: /^Members/ }));
+  fireEvent.click(await pausedView.findByRole("button", { name: /@author/ }));
+  expect(pausedView.queryByRole("button", { name: "Pause" })).toBeNull();
+  const resumeButtons = await pausedView.findAllByRole("button", { name: "Resume" });
+  fireEvent.click(resumeButtons[0]);
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith("swarm/control", {
+      session_id: "test",
+      swarm_id: "a",
+      version: 3,
+      action: { type: "batch", names: ["author"], model: null, resume: true },
+    }),
+  );
+
+  fireEvent.click(pausedView.getByRole("button", { name: /@author/ }));
+  fireEvent.click(pausedView.getByRole("button", { name: /@coordinator/ }));
+  fireEvent.click(await pausedView.findByRole("button", { name: "Resume" }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith("swarm/control", {
+      session_id: "test",
+      swarm_id: "a",
+      version: 3,
+      action: { type: "batch", names: ["coordinator"], model: null, resume: true },
+    }),
+  );
 });

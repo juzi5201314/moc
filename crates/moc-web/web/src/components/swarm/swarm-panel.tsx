@@ -115,17 +115,32 @@ function Raw({ board }: { board: SwarmBoard }) {
 
 function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
   const t = useT();
-  const [shots, setShots] = useState<SwarmMessage[]>([]);
-  const [more, setMore] = useState(false);
-  const [error, setError] = useState("");
   const { root_id, swarm_id, head } = board.summary;
+  const scope = `${root_id}:${swarm_id}`;
+  const [state, setState] = useState<{
+    scope: string;
+    shots: SwarmMessage[];
+    more: boolean;
+    error: string;
+  }>({ scope, shots: [], more: false, error: "" });
+  const isCurrent = state.scope === scope;
+  const shots = isCurrent ? state.shots : [];
+  const more = isCurrent ? state.more : false;
+  const error = isCurrent ? state.error : "";
   const summary = useMemo(() => ({ root_id, swarm_id, head }), [root_id, swarm_id, head]);
   const cursor = useRef(0);
+  const prevScope = useRef(scope);
   useEffect(() => {
+    const scopeChanged = prevScope.current !== scope;
+    if (scopeChanged) {
+      prevScope.current = scope;
+      cursor.current = 0;
+      setState({ scope, shots: [], more: false, error: "" });
+    }
     const since = cursor.current;
-    const latest = !since || since > summary.head;
+    const latest = scopeChanged || !since || since > summary.head;
     let live = true;
-    // 只在首次查看或回退时查最近一页，后续按板头补齐，保留用户翻出的旧图。
+    // 只在首次查看、切换群或回退时查最近一页，后续按板头补齐，保留用户翻出的旧图。
     const load = async () => {
       let after = latest ? undefined : since;
       while (live) {
@@ -136,12 +151,17 @@ function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
           before: summary.head + 1,
         });
         if (!live) return;
-        setError("");
         if (latest) {
-          setShots(page.messages);
-          setMore(page.more);
+          setState({ scope, shots: page.messages, more: page.more, error: "" });
         } else if (page.messages.length) {
-          setShots((prev) => prev.concat(page.messages));
+          setState((prev) => ({
+            scope,
+            shots: prev.scope === scope ? prev.shots.concat(page.messages) : page.messages,
+            more: prev.scope === scope ? prev.more : page.more,
+            error: "",
+          }));
+        } else {
+          setState((prev) => (prev.scope === scope && prev.error ? { ...prev, error: "" } : prev));
         }
         const last = page.messages.at(-1);
         if (latest || !page.more || !last) {
@@ -153,12 +173,19 @@ function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
       }
     };
     void load().catch((e) => {
-      if (live) setError(errorText(e));
+      if (live) {
+        setState((prev) => ({
+          scope,
+          shots: prev.scope === scope ? prev.shots : [],
+          more: prev.scope === scope ? prev.more : false,
+          error: errorText(e),
+        }));
+      }
     });
     return () => {
       live = false;
     };
-  }, [summary]);
+  }, [scope, summary]);
   if (error)
     return (
       <p role="alert" className="text-xs text-destructive">
@@ -174,14 +201,31 @@ function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
           <Button
             variant="ghost"
             size="xs"
-            onClick={() =>
-              void queryBoard(summary, { screenshots: true, before: shots[0].seq, limit: 20 })
+            onClick={() => {
+              const oldest = shots[0];
+              if (!oldest) return;
+              const reqScope = scope;
+              void queryBoard(summary, { screenshots: true, before: oldest.seq, limit: 20 })
                 .then((page) => {
-                  setShots((prev) => page.messages.concat(prev));
-                  setMore(page.more);
+                  if (prevScope.current !== reqScope) return;
+                  setState((prev) =>
+                    prev.scope === reqScope
+                      ? {
+                          scope: reqScope,
+                          shots: page.messages.concat(prev.shots),
+                          more: page.more,
+                          error: "",
+                        }
+                      : prev,
+                  );
                 })
-                .catch((e) => setError(errorText(e)))
-            }
+                .catch((e) => {
+                  if (prevScope.current !== reqScope) return;
+                  setState((prev) =>
+                    prev.scope === reqScope ? { ...prev, error: errorText(e) } : prev,
+                  );
+                });
+            }}
           >
             {t("sw.earlier")}
           </Button>
@@ -248,16 +292,19 @@ function AttentionSection({
   board,
   cwd,
   readOnly,
+  paused,
   busy,
   commit,
   onRecover,
 }: Pick<BoardProps, "board" | "readOnly" | "busy" | "commit"> & {
   cwd?: string;
+  paused: boolean;
   onRecover: () => void;
 }) {
   const t = useT();
   const [confirmKill, setConfirmKill] = useState<string | null>(null);
   const rootId = board.summary.root_id;
+  const canMutate = !readOnly && !paused;
   const coordinator = board.members[0];
   const waiting = board.members.filter(
     (m) => m.status !== "killed" && (m.reason || m.proposed_model || m.suspended),
@@ -296,7 +343,7 @@ function AttentionSection({
 
         {waiting.map((m) => {
           const st = memberState(m);
-          const canKill = !readOnly && Boolean(m.kind) && board.summary.phase !== "pending";
+          const canKill = canMutate && Boolean(m.kind) && board.summary.phase !== "pending";
           const isConfirming = confirmKill === m.name;
 
           return (
@@ -308,7 +355,7 @@ function AttentionSection({
                 <span className="font-semibold text-foreground">@{m.name}</span>
                 <MemberStatus member={m} />
                 <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                  {m.proposed_model && !readOnly && (
+                  {m.proposed_model && canMutate && (
                     <>
                       <Button
                         size="xs"
@@ -514,8 +561,11 @@ function GroupCard({
   );
 }
 
-function Overview(props: BoardProps & { usage: () => void; onRecover: () => void }) {
+function Overview(
+  props: BoardProps & { paused?: boolean; usage: () => void; onRecover: () => void },
+) {
   const { board, jump, onRecover } = props;
+  const paused = props.paused ?? board.summary.paused;
   const t = useT();
   const cwd = useTranscript((s) => s.bySession[board.summary.root_id]?.info.cwd);
   const [showAllDecisions, setShowAllDecisions] = useState(false);
@@ -544,6 +594,7 @@ function Overview(props: BoardProps & { usage: () => void; onRecover: () => void
           board={board}
           cwd={cwd}
           readOnly={props.readOnly}
+          paused={paused}
           busy={props.busy}
           commit={props.commit}
           onRecover={onRecover}
@@ -648,6 +699,14 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
   const t = useT();
   const { summary } = board;
   const [page, setPage] = useState<Page>(summary.phase === "pending" ? "members" : "overview");
+  const prevPhase = useRef(summary.phase);
+  // 规划转待审时自动切到 Members 便于审批，期间仍允许用户手动切往其他页签。
+  useEffect(() => {
+    if (prevPhase.current !== "pending" && summary.phase === "pending") {
+      setPage("members");
+    }
+    prevPhase.current = summary.phase;
+  }, [summary.phase]);
   const [target, setTarget] = useState<number>();
   const jump = useCallback((seq?: number) => {
     setTarget(seq);
@@ -773,7 +832,13 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
       </header>
 
       {page === "overview" && (
-        <Overview {...props} usage={() => setPage("usage")} onRecover={openRecovery} />
+        <Overview
+          {...props}
+          readOnly={readOnly}
+          paused={paused}
+          usage={() => setPage("usage")}
+          onRecover={openRecovery}
+        />
       )}
       {page === "members" && (
         <Roster {...props} readOnly={readOnly} paused={paused} selectSignal={selectSignal} />

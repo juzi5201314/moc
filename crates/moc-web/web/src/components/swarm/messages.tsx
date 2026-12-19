@@ -175,54 +175,102 @@ function Feed({
 }) {
   const t = useT();
   const { summary } = board;
-  const [page, setPage] = useState<{ posts: SwarmMessage[]; more: boolean; head: number }>({
+  const queryFilter = useMemo<Filter>(
+    () => ({
+      channel: filter.channel,
+      author: filter.author,
+      recipient: filter.recipient,
+      search: filter.search,
+    }),
+    [filter.channel, filter.author, filter.recipient, filter.search],
+  );
+  const filterKey = useMemo(() => JSON.stringify(queryFilter), [queryFilter]);
+  const [page, setPage] = useState<{
+    posts: SwarmMessage[];
+    more: boolean;
+    head: number;
+    filterKey: string;
+  }>({
     posts: [],
     more: false,
     head: 0,
+    filterKey: "",
   });
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [follow, setFollow] = useState(!target);
   const [error, setError] = useState("");
   const list = useRef<HTMLDivElement>(null);
-  const loaded = useRef<{ mode: "live" | "target"; head: number } | null>(null);
+  const loaded = useRef<{ mode: "live" | "target"; head: number; filterKey: string } | null>(null);
+  const prevFilterKey = useRef(filterKey);
+  const reqSeq = useRef(0);
   const jumped = useRef(false);
   const [cut] = useState(board.members[0]?.processed ?? 0);
   const { root_id, swarm_id, head } = summary;
+  const mode = target && !follow ? "target" : "live";
   const through = follow ? head : target;
+  // 筛选条件变化后的首帧与防抖等待期均视为加载中，避免空态闪烁。
+  const filterPending = mode === "live" && !error && page.filterKey !== filterKey;
+  const busy = loading || loadingOlder || filterPending;
 
   useEffect(() => {
-    if (through === undefined) return;
-    const mode = target && !follow ? "target" : "live";
-    if (mode === "live" && loaded.current?.mode === "live" && loaded.current.head === head) {
+    const filterChanged = prevFilterKey.current !== filterKey;
+    if (filterChanged) {
+      prevFilterKey.current = filterKey;
+      loaded.current = null;
+      jumped.current = false;
+      setError("");
+      setLoadingOlder(false);
+      if (list.current) list.current.scrollTop = 0;
+      if (!target && !follow) {
+        reqSeq.current += 1;
+        setLoading(true);
+        setFollow(true);
+        return;
+      }
+    }
+    if (through === undefined) {
+      setLoading(false);
       return;
     }
+    if (
+      mode === "live" &&
+      loaded.current?.mode === "live" &&
+      loaded.current.head === head &&
+      loaded.current.filterKey === filterKey
+    ) {
+      return;
+    }
+    const seq = ++reqSeq.current;
     let current = true;
+    const isActive = () => current && seq === reqSeq.current;
+    setLoading(true);
     const load = async () => {
-      setBusy(true);
       try {
         const result = await queryBoard(
           { root_id, swarm_id },
           mode === "target" && target
             ? { since: Math.max(0, target - 60), before: target + 60, limit: 120 }
-            : { ...filter, limit: 200 },
+            : { ...queryFilter, limit: 200 },
         );
-        if (current) {
+        if (isActive()) {
           const ordered = [...result.messages].reverse();
-          loaded.current = { mode, head: result.summary.head };
+          loaded.current = { mode, head: result.summary.head, filterKey };
           setPage({
             posts: ordered,
             more: mode === "target" ? (ordered.at(-1)?.seq ?? 0) > 1 : result.more,
             head: result.summary.head,
+            filterKey,
           });
           setError("");
         }
       } catch (err) {
-        if (current) setError(errorText(err));
+        if (isActive()) setError(errorText(err));
       } finally {
-        if (current) setBusy(false);
+        if (isActive()) setLoading(false);
       }
     };
-    if (filter.search) {
+    if (queryFilter.search) {
       const timer = setTimeout(() => void load(), 180);
       return () => {
         current = false;
@@ -233,7 +281,7 @@ function Feed({
     return () => {
       current = false;
     };
-  }, [through, filter, follow, target, root_id, swarm_id, head]);
+  }, [through, mode, filterKey, queryFilter, follow, target, root_id, swarm_id, head]);
 
   useLayoutEffect(() => {
     const el = list.current;
@@ -249,20 +297,23 @@ function Feed({
   const older = async () => {
     const oldest = page.posts.at(-1);
     if (!oldest || busy) return;
-    setBusy(true);
+    const seq = ++reqSeq.current;
+    setLoadingOlder(true);
     setFollow(false);
     try {
-      const result = await queryBoard(summary, { ...filter, before: oldest.seq });
+      const result = await queryBoard(summary, { ...queryFilter, before: oldest.seq });
+      if (seq !== reqSeq.current) return;
       const earlier = [...result.messages].reverse();
       setPage((prev) => ({
         posts: prev.posts.concat(earlier),
         more: result.more,
         head: prev.head,
+        filterKey: prev.filterKey,
       }));
     } catch (err) {
-      setError(errorText(err));
+      if (seq === reqSeq.current) setError(errorText(err));
     } finally {
-      setBusy(false);
+      if (seq === reqSeq.current) setLoadingOlder(false);
     }
   };
 
@@ -301,7 +352,7 @@ function Feed({
               {error}
             </p>
           )}
-          {!busy && !page.posts.length && (
+          {!busy && !error && !page.posts.length && (
             <p className="py-10 text-center text-xs text-muted-foreground">{t("sw.no_result")}</p>
           )}
           {page.posts.map((post, i) => {
@@ -596,7 +647,7 @@ export function Messages({
       </div>
 
       <Feed
-        key={`${board.summary.root_id}:${board.summary.swarm_id}:${target ?? "latest"}:${JSON.stringify(filter)}`}
+        key={`${board.summary.root_id}:${board.summary.swarm_id}:${target ?? "latest"}`}
         board={board}
         filter={filter}
         target={target}
