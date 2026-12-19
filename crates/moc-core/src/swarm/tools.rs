@@ -41,6 +41,7 @@ impl Role {
                 "name" => actions.contains(&"add"),
                 "channel" | "op" => actions.contains(&"channel"),
                 "title" | "model" => actions.contains(&name.as_str()),
+                "summary" => actions.contains(&"title") || actions.contains(&"add"),
                 _ => actions.contains(&"add"),
             });
         }
@@ -80,7 +81,7 @@ impl Tool for BoardTool {
         let boolean = json!({"type":"boolean"});
         let (properties, required) = match self.0 {
             "swarm" => (
-                json!({"action":string,"offset":number,"limit":number,"title":string,
+                json!({"action":string,"offset":number,"limit":number,"title":string,"summary":string,"summaries":strings,
                 "name":string,"kind":{"type":"string","enum":["explore","execute","review","verify","docs","browser"]},
                 "task":string,"tasks":strings,"n":number,"group":string,"writes":strings,"dependencies":string,
                 "acceptance":string,"channels":strings,"fork":string,"model":string,"channel":string,
@@ -289,7 +290,11 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             }
             "title" => {
                 tx.state.view.summary.title = string("title")?.chars().take(128).collect();
-                json!({"title":tx.state.view.summary.title})
+                if let Some(line) = args["summary"].as_str().map(str::trim) {
+                    tx.state.view.goal_summary = (!line.is_empty())
+                        .then(|| line.chars().take(160).collect());
+                }
+                json!({"title":tx.state.view.summary.title, "summary":tx.state.view.goal_summary})
             }
             "add" => {
                 let a = serde_json::from_value(args.clone()).map_err(|e| invalid(e.to_string()))?;

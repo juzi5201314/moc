@@ -26,6 +26,8 @@ pub(super) struct Assignment {
     pub acceptance: String,
     pub task: Option<String>,
     pub tasks: Option<Vec<String>>,
+    pub summary: Option<String>,
+    pub summaries: Option<Vec<String>>,
     pub n: Option<usize>,
     pub channels: Option<Vec<String>>,
     pub fork: Option<String>,
@@ -39,6 +41,7 @@ fn member(name: String, kind: Option<SwarmKind>, model: String) -> SwarmMember {
         session_id: None,
         recruiter: String::new(),
         group: String::new(),
+        task_title: None,
         brief: String::new(),
         writes: Vec::new(),
         dependencies: String::new(),
@@ -54,6 +57,7 @@ fn member(name: String, kind: Option<SwarmKind>, model: String) -> SwarmMember {
         suspended: false,
         queued: false,
         activity: None,
+        last_post: None,
         steps: 0,
         tokens: 0,
         posts: 0,
@@ -85,6 +89,7 @@ impl State {
             view: SwarmBoard {
                 summary,
                 goal,
+                goal_summary: None,
                 members: vec![lead],
                 channels: vec![SwarmChannel {
                     name: MAIN.into(),
@@ -210,6 +215,14 @@ impl State {
                 return Err(invalid("Brief must be 1–16384 bytes."));
             }
             let mut m = member(id, Some(a.kind), String::new());
+            m.task_title = a
+                .summaries
+                .as_ref()
+                .and_then(|list| list.get(i))
+                .or(a.summary.as_ref())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(120).collect());
             m.brief = brief.clone();
             m.recruiter = actor.into();
             m.group = a.group.clone();

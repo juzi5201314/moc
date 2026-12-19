@@ -214,6 +214,9 @@ pub struct SwarmViewResult {
 pub struct SwarmBoard {
     pub summary: SwarmSummary,
     pub goal: String,
+    /// 可选的一句话目标副标题，供总览 Goal 卡片简洁展示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_summary: Option<String>,
     pub members: Vec<SwarmMember>,
     pub channels: Vec<SwarmChannel>,
     pub models: BTreeMap<String, String>,
@@ -242,6 +245,9 @@ pub struct SwarmMember {
     pub session_id: Option<String>,
     pub recruiter: String,
     pub group: String,
+    /// 可选的一句话短任务标题，用于总览与成员列表，避免直接截断长简报。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_title: Option<String>,
     pub brief: String,
     pub writes: Vec<String>,
     pub dependencies: String,
@@ -260,6 +266,9 @@ pub struct SwarmMember {
     #[serde(default)]
     pub queued: bool,
     pub activity: Option<String>,
+    /// 只读投影的该成员最近一条有效发帖摘要与序号，不推进已读游标。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_post: Option<SwarmEvidence>,
     pub steps: u64,
     pub tokens: u64,
     pub posts: u64,

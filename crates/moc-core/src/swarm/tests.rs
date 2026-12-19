@@ -573,3 +573,17 @@ async fn group_mentions_and_switch_idle_lock_contention() {
     reopened.commit().await.unwrap();
     core.shutdown().await;
 }
+
+#[test]
+fn member_post_projection_and_task_summaries_stay_clean() {
+    assert_eq!(
+        super::board::format_member_post("@coordinator [done] Fixed all 5 UI issues in swarm-panel.tsx."),
+        "Fixed all 5 UI issues in swarm-panel.tsx."
+    );
+    assert_eq!(
+        super::board::format_member_post(
+            "@author [ui] Rebuild overview cards.\nWrite scope (not a lock): [\"a.tsx\"]\nAcceptance: tests"
+        ),
+        "[ui] Rebuild overview cards."
+    );
+}

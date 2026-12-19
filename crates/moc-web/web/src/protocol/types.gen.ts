@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 1a57799174fc321a
+// schema sha256: f157f067a0115cc8
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -8619,6 +8619,10 @@ export interface SwarmBoard {
   decisions: SwarmEvidence[];
   error?: string | null;
   goal: string;
+  /**
+   * 可选的一句话目标副标题，供总览 Goal 卡片简洁展示。
+   */
+  goal_summary?: string | null;
   max_members: number;
   members: SwarmMember[];
   models: {
@@ -8664,6 +8668,10 @@ export interface SwarmMember {
    * 协调者没有任务类型；首批草案的任务成员在批准前没有会话。
    */
   kind?: SwarmKind | null;
+  /**
+   * 只读投影的该成员最近一条有效发帖摘要与序号，不推进已读游标。
+   */
+  last_post?: SwarmEvidence | null;
   mentions_only: boolean;
   model: string;
   name: string;
@@ -8679,6 +8687,10 @@ export interface SwarmMember {
   status: SwarmStatus;
   steps: number;
   suspended: boolean;
+  /**
+   * 可选的一句话短任务标题，用于总览与成员列表，避免直接截断长简报。
+   */
+  task_title?: string | null;
   tokens: number;
   unread: number;
   waiting_since: number;

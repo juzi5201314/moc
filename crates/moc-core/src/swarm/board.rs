@@ -30,6 +30,7 @@ const EVIDENCE_TAGS: [&str; 6] = [
 
 const EVIDENCE_MAX_CHARS: usize = 600;
 const RECENT_MAX_CHARS: usize = 140;
+const MEMBER_POST_MAX_CHARS: usize = 180;
 
 fn word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-')
@@ -111,6 +112,20 @@ pub(super) fn format_recent(actor: &str, text: &str) -> String {
     let source = if body.is_empty() { text } else { body };
     let compact = source.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("@{actor} · {}", truncate_clean(&compact, RECENT_MAX_CHARS))
+}
+
+/// 精炼单条成员发言为只读单行摘要：去掉启动简报尾段、前导点名与结构化标签。
+pub(super) fn format_member_post(text: &str) -> String {
+    let clipped = text
+        .split_once("\nWrite scope (not a lock): ")
+        .map_or(text, |(head, _)| head);
+    let mut body = strip_leading_mentions(clipped);
+    if let Some(tag) = EVIDENCE_TAGS.into_iter().find(|tag| body.starts_with(tag)) {
+        body = strip_leading_mentions(body[tag.len()..].trim_start_matches([':', '：', '-', '—', ' ']));
+    }
+    let source = if body.is_empty() { clipped } else { body };
+    let compact = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_clean(&compact, MEMBER_POST_MAX_CHARS)
 }
 
 pub(super) fn valid_name(name: &str) -> bool {

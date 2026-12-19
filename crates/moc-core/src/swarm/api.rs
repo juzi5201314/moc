@@ -10,7 +10,7 @@ use moc_protocol::methods::{
 use moc_protocol::{RequestContext, RpcError};
 
 use super::board::{
-    active, format_evidence, format_recent, is_brief_post, leading_evidence_tag,
+    active, format_evidence, format_member_post, format_recent, is_brief_post, leading_evidence_tag,
 };
 use super::journal::{Delivery, State, Tx};
 use super::{COORDINATOR, invalid, scheduler, stale, supported};
@@ -58,6 +58,7 @@ pub(crate) async fn start(
             return Err(invalid(moc_i18n::t!("core.swarm.paused")));
         }
         tx.state.view.goal = goal;
+        tx.state.view.goal_summary = None;
         tx.state.view.summary.version += 1;
         tx.state.view.summary.phase = SwarmPhase::Running;
         tx.state.view.decisions.clear();
@@ -300,6 +301,27 @@ pub(crate) async fn view(
             }
         })
         .collect();
+    // 单次逆序扫描为每位成员投影最近一条非控制帖，供总览已完成卡与成员名册直接展示。
+    let mut last_by_author = std::collections::HashMap::<&str, (u64, String)>::new();
+    let member_count = tx.state.view.members.len();
+    for post in tx.store.posts.iter().rev() {
+        let m = &post.message;
+        if m.control || last_by_author.contains_key(m.author.as_str()) {
+            continue;
+        }
+        last_by_author.insert(m.author.as_str(), (m.seq, format_member_post(&m.text)));
+        if last_by_author.len() >= member_count {
+            break;
+        }
+    }
+    for m in &mut tx.state.view.members {
+        m.last_post = last_by_author
+            .get(m.name.as_str())
+            .map(|(seq, text)| moc_protocol::methods::SwarmEvidence {
+                seq: *seq,
+                text: text.clone(),
+            });
+    }
     drop(tx.store);
     for m in &mut tx.state.view.members {
         if (m.status == SwarmStatus::Working || m.kind.is_none())
