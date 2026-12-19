@@ -1060,3 +1060,70 @@ async fn non_primary_frontends_cannot_create_or_discover_swarms() {
     assert!(upstream.received_requests().await.unwrap().is_empty());
     h.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn coordinator_can_run_sync_bash_checks_but_not_background_jobs_or_workspace_edits() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    mount_router(&upstream, move |body| match count.fetch_add(1, Ordering::SeqCst) {
+        0 => {
+            let names = tool_names(body);
+            assert!(names.contains(&"bash"), "协调者应可使用 bash：{names:?}");
+            assert!(!names.contains(&"job"), "协调者不应暴露 job：{names:?}");
+            ResponseTemplate::new(200).set_body_raw(
+                support::tool_stream(vec![
+                    (
+                        "probe",
+                        "bash",
+                        json!({"description": "Run sync probe", "command": "printf 'probe-ok'"}),
+                    ),
+                    (
+                        "bg",
+                        "bash",
+                        json!({"description": "Attempt background job", "command": "printf bg", "async": true}),
+                    ),
+                    (
+                        "mutate",
+                        "bash",
+                        json!({"description": "Attempt workspace write", "command": "printf hacked > sample.txt"}),
+                    ),
+                ]),
+                "text/event-stream",
+            )
+        }
+        1 => add("worker", "execute"),
+        2 => call("submit", "swarm", json!({"action": "submit"})),
+        _ => text_response("unexpected"),
+    })
+    .await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let work = h.root.path().join("work");
+    std::fs::write(work.join("sample.txt"), "original\n").unwrap();
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let history = h.load(&id).await;
+    let results: std::collections::HashMap<_, _> = history
+        .entries
+        .iter()
+        .flat_map(|e| e.message.tool_results())
+        .map(|r| (r.tool_call_id.as_str(), (r.is_error, r.content.as_str())))
+        .collect();
+    assert_eq!(results["probe"].0, false);
+    assert!(results["probe"].1.contains("probe-ok"));
+    assert_eq!(results["bg"].0, true);
+    assert!(
+        results["bg"].1.contains("E_TOOL_DISABLED"),
+        "无 job 权限时应拒绝异步 bash：{}",
+        results["bg"].1
+    );
+    assert_eq!(results["mutate"].0, true);
+    assert!(
+        results["mutate"].1.contains("E_MODE"),
+        "协调者只读角色应拒绝工作区写命令：{}",
+        results["mutate"].1
+    );
+    assert_eq!(std::fs::read_to_string(work.join("sample.txt")).unwrap(), "original\n");
+    h.close().await;
+}

@@ -109,7 +109,7 @@ impl Role {
             "execute" | "clm_context" | "skill" => true,
             _ => match self {
                 Self::Coordinator(_) => {
-                    matches!(tool, "read" | "grep" | "find" | "todo" | "report")
+                    matches!(tool, "read" | "grep" | "find" | "bash" | "todo" | "report")
                 }
                 Self::Member(kind) => !kind.auxiliary(),
             },

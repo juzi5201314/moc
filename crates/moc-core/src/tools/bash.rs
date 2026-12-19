@@ -235,11 +235,15 @@ impl Tool for BashTool {
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
             let shell = crate::shell::resolve_configured(&ctx.config.tools.bash.shell)
                 .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))?;
-            if args.asynchronous && !ctx.config.tools.job.enabled {
-                return Err(ToolError::new(
-                    "E_TOOL_DISABLED",
-                    "job is disabled; cannot create a background task",
-                ));
+            let job_available =
+                ctx.config.tools.job.enabled && ctx.catalog.scope_permits("job");
+            if args.asynchronous && !job_available {
+                let message = if ctx.config.tools.job.enabled {
+                    "job is unavailable in this role; cannot create a background task"
+                } else {
+                    "job is disabled; cannot create a background task"
+                };
+                return Err(ToolError::new("E_TOOL_DISABLED", message));
             }
             let asynchronous = args.asynchronous;
             let job_id = next_job_id(&ctx.paths, &ctx.state).await?;
@@ -288,13 +292,8 @@ impl Tool for BashTool {
             }
             let after = ctx.config.tools.bash.foreground_after_secs;
             let max_running = ctx.config.tools.job.max_running;
-            // job 工具关闭时模型无法管理后台任务，命令只能在前台跑完。
-            let background_after = ctx
-                .config
-                .tools
-                .job
-                .enabled
-                .then(|| (Duration::from_secs(after), max_running));
+            // job 工具关闭或当前角色无 job 权限时模型无法管理后台任务，命令只能在前台跑完。
+            let background_after = job_available.then(|| (Duration::from_secs(after), max_running));
             let mut foreground = ctx.jobs.start_foreground(ctx, spec, process)?;
             match foreground.wait(&ctx.cancel, background_after).await {
                 ForegroundEnd::Backgrounded => Ok(backgrounded_outcome(ctx, &job_id, &log, after)),

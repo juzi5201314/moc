@@ -277,6 +277,14 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
         assert!(
             !plain.permits("spawn_agent") && !plain.permits("yield") && !plain.permits("sidekick")
         );
+        if matches!(role, Role::Coordinator(_)) {
+            assert!(
+                plain.permits("bash")
+                    && !plain.permits("job")
+                    && !plain.permits("write")
+                    && !plain.permits("edit")
+            );
+        }
         if role == Role::Member(SwarmKind::Narrator) {
             assert!(
                 !plain.permits("post_message") && !plain.permits("write") && !plain.permits("bash")

@@ -289,6 +289,11 @@ fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
     })
 }
 
+/// 建议中的工作区写/改内置工具是否真的允许写工作区（排除仅限 WebUI 组件的 `write`）。
+fn workspace_builtin_available(ctx: &ToolCtx, name: &str) -> bool {
+    builtin_available(ctx, name) && !(name == "write" && ctx.catalog.widget_only())
+}
+
 /// 带有显式 shell 运行选项（后台/PTY/常驻/自定义环境变量）时不介入 prefer_builtin 转发或拦截。
 fn has_shell_exec_options(args: &Value) -> bool {
     args.get("async").and_then(Value::as_bool) == Some(true)
@@ -824,18 +829,33 @@ async fn execute_tool(
                     .and_then(Value::as_str)
                     .is_some_and(|value| !value.is_empty()),
             )
-            && verdict
-                .suggestions
-                .iter()
-                .all(|suggestion| builtin_available(ctx, suggestion.tool))
         {
             if verdict.is_read_only() {
-                return forward_to_builtins(ctx, &call.id, &verdict, hooks).await;
+                if verdict
+                    .suggestions
+                    .iter()
+                    .all(|suggestion| builtin_available(ctx, suggestion.tool))
+                {
+                    return forward_to_builtins(ctx, &call.id, &verdict, hooks).await;
+                }
+            } else if verdict
+                .suggestions
+                .iter()
+                .all(|suggestion| workspace_builtin_available(ctx, suggestion.tool))
+            {
+                return Ok(ToolOutcome::failure(
+                    "E_PREFER_BUILTIN",
+                    crate::tools::bash::render_prefer_builtin(&verdict),
+                ));
+            } else if verdict.suggestions.iter().any(|suggestion| {
+                matches!(suggestion.tool, "write" | "edit")
+                    && !workspace_builtin_available(ctx, suggestion.tool)
+            }) {
+                return Ok(ToolOutcome::failure(
+                    "E_MODE",
+                    "Command was NOT executed (no files were modified). Workspace edits are not allowed in the current role or mode.",
+                ));
             }
-            return Ok(ToolOutcome::failure(
-                "E_PREFER_BUILTIN",
-                crate::tools::bash::render_prefer_builtin(&verdict),
-            ));
         }
         if let Some(shell) = active_shell {
             match crate::tools::bash::urlfs::prepare_for(
