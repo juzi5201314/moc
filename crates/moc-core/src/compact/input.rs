@@ -101,19 +101,51 @@ impl<'a> SummaryView<'a> {
                         tracing::info!(session = %state.session.id, output, "摘要超窗，先缩小输出上限并保留当前输入");
                         continue;
                     }
-                    if !self.reduce(state, sampler.model) {
+                    if !self.reduce(state, sampler.model)
+                        && !self.strip_media(state, sampler.model)
+                    {
                         return Err(error.into());
                     }
+                }
+                // 历史中若含损坏或无法编码的图片/媒体，剥离附件退化为纯文本摘要，确保 `/compact` 始终可解困。
+                Err(CoreError::Llm(error @ moc_llm::LlmError::Encode(_)))
+                    if self.strip_media(state, sampler.model) =>
+                {
+                    phase = CallPhase::CapacityRetry;
+                    tracing::warn!(
+                        session = %state.session.id,
+                        %error,
+                        "摘要请求因附件编码失败，已剥离图片与媒体并重试纯文本摘要"
+                    );
                 }
                 result => return result,
             }
         }
     }
 
+    /// 仅当当前摘要视图中存在图片或音视频附件时，将其剥离为纯文本视图以便继续完成压缩。
+    pub fn strip_media(&mut self, state: &SessionState, model: &ResolvedModel) -> bool {
+        if !has_attachments(&self.messages) {
+            return false;
+        }
+        let projected = text_view(&self.messages, model);
+        if projected.is_empty() {
+            return false;
+        }
+        self.messages = Cow::Owned(projected);
+        tracing::info!(
+            session = %state.session.id,
+            stage = ?self.stage,
+            "摘要输入剥离图片与媒体附件后重试"
+        );
+        true
+    }
+
     /// 只按上一次被拒绝的实际视图缩小，不把用户配置的触发窗口当作供应商的硬上限。
     pub fn reduce(&mut self, state: &SessionState, model: &ResolvedModel) -> bool {
         let counter = TokenCounter::for_model(model);
         let before = counter.messages_tokens(&self.messages);
+        let had_attachments = has_attachments(&self.messages);
         loop {
             let (messages, omitted) = match self.stage {
                 Stage::Initial | Stage::LessOutput => {
@@ -162,7 +194,8 @@ impl<'a> SummaryView<'a> {
                 Stage::Essentials => return false,
             };
             let after = counter.messages_tokens(&messages);
-            if messages.is_empty() || after >= before {
+            let removed_attachments = had_attachments && !has_attachments(&messages);
+            if messages.is_empty() || (after >= before && !removed_attachments) {
                 continue;
             }
             self.omitted += omitted;
@@ -270,6 +303,12 @@ fn project_tools(messages: &[Message], state: &SessionState, mode: Projection) -
     projected
 }
 
+pub(super) fn has_attachments(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .any(|m| m.content.has_images() || m.content.has_media())
+}
+
 /// 仅在工具载荷精简仍不足时去掉附件和旧思考；供应商协议要求的占位由回放层补齐。
 fn text_view(messages: &[Message], model: &ResolvedModel) -> Vec<Message> {
     messages
@@ -300,4 +339,86 @@ fn text_view(messages: &[Message], model: &ResolvedModel) -> Vec<Message> {
             (!message.content.is_empty()).then(|| replay::repair_tool_history(message, Some(model)))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CoreConfig, ResolvedConfig};
+    use crate::session::entries::{Entry, SessionOrigin};
+    use crate::session::state::SessionState;
+    use moc_protocol::{SessionEngine, SessionPermission};
+
+    #[test]
+    fn strip_media_clears_images_once_and_preserves_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "[models.roles]\ndefault='p/m'\nexplore='p/m'\nplan='p/m'\n\
+             [providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+             [providers.p.models.m]\n",
+        )
+        .unwrap();
+        let config = ResolvedConfig::load(&CoreConfig {
+            home,
+            cwd: dir.path().to_owned(),
+            user_home: Some(dir.path().join("userhome")),
+            overlays: Vec::new(),
+            session_dir: None,
+            client: moc_llm::Client::new(),
+            ptc_worker: None,
+        })
+        .unwrap();
+        let model = config.resolve_model("p/m").unwrap();
+        let state = SessionState::new(Entry::header(
+            "s_strip_media".into(),
+            ".".into(),
+            model.selector.clone(),
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            SessionOrigin::root(),
+            "test".into(),
+            0,
+        ))
+        .unwrap();
+        let img = moc_llm::ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "YmFk".into(),
+        };
+        let messages = vec![
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentPart::Text("查看截图".into()),
+                    ContentPart::Image {
+                        source: img.clone(),
+                        detail: None,
+                    },
+                ]
+                .into(),
+            },
+            Message::tool_result_with_images("call_1", "读图完成", false, vec![img]),
+        ];
+        let mut view = SummaryView::new(&messages);
+        assert!(view.strip_media(&state, &model));
+        assert!(!has_attachments(&view.messages));
+        assert!(view.messages[0].text().contains("查看截图"));
+        assert!(view.messages[0].text().contains("[attachment omitted]"));
+        assert_eq!(
+            view.messages[1].tool_results().next().unwrap().content,
+            "读图完成"
+        );
+        assert!(
+            view.messages[1]
+                .tool_results()
+                .next()
+                .unwrap()
+                .images
+                .is_empty()
+        );
+        // 二次调用无附件可剥时必须返回 false，防止摘要循环死锁。
+        assert!(!view.strip_media(&state, &model));
+    }
 }

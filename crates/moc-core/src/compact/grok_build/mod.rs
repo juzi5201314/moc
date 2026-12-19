@@ -98,7 +98,11 @@ pub(crate) async fn compact(
                 chars = raw.chars().count(),
                 "Grok Build 预火摘要输出退化，回退到单遍压缩"
             ),
-            Err(error) if matches!(classify_failure(&error), SampleFailure::Deterministic) => {
+            Err(error)
+                if matches!(classify_failure(&error), SampleFailure::Deterministic)
+                    && !(matches!(error, CoreError::Llm(moc_llm::LlmError::Encode(_)))
+                        && super::input::has_attachments(messages)) =>
+            {
                 return Err(error);
             }
             Err(error) => tracing::debug!(
@@ -143,7 +147,16 @@ pub(crate) async fn compact(
                 }
             }
             Err(error) => match classify_failure(&error) {
-                SampleFailure::Deterministic => return Err(error),
+                SampleFailure::Deterministic => {
+                    if matches!(error, CoreError::Llm(moc_llm::LlmError::Encode(_)))
+                        && attempts < MAX_ATTEMPTS
+                        && view.strip_media(state, model)
+                    {
+                        phase = CallPhase::CapacityRetry;
+                        continue;
+                    }
+                    return Err(error);
+                }
                 SampleFailure::Overflow => {
                     if attempts >= MAX_ATTEMPTS {
                         return Err(error);
@@ -154,7 +167,7 @@ pub(crate) async fn compact(
                         %error,
                         "Grok Build 摘要输入超窗"
                     );
-                    if view.reduce(state, model) {
+                    if view.reduce(state, model) || view.strip_media(state, model) {
                         phase = CallPhase::CapacityRetry;
                         continue;
                     }

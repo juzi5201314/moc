@@ -349,3 +349,37 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
     assert!(!batch.control_end);
     assert_eq!(record.state.lock().await.tool_calls_since_todo, 2);
 }
+
+#[tokio::test]
+async fn sanitize_tool_images_strips_corrupted_images_before_persisting() {
+    use base64::Engine as _;
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+        0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let valid = moc_llm::ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: base64::engine::general_purpose::STANDARD.encode(TINY_PNG),
+    };
+    let broken = moc_llm::ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: base64::engine::general_purpose::STANDARD.encode(b"not-an-image"),
+    };
+    let client = moc_llm::Client::new();
+    let mut content = "[shot.png]".to_owned();
+    let mut display = "[shot.png]".to_owned();
+    let mut images = vec![valid.clone(), broken];
+
+    super::sanitize_tool_images(&client, &mut content, Some(&mut display), &mut images).await;
+
+    assert_eq!(images, vec![valid], "仅合法图片应被保留写入历史");
+    assert!(
+        content.contains("Image #2 skipped"),
+        "结果正文应向模型说明被跳过图片原因：{content}"
+    );
+    assert!(display.contains("Image #2 skipped"));
+}

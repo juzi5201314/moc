@@ -223,11 +223,13 @@ async fn commit_prepared(
     } else {
         ToolStatus::Completed
     });
+    let mut images = outcome.images.clone();
+    sanitize_tool_images(&inner.client, &mut content, display.as_mut(), &mut images).await;
     let result = moc_llm::ToolResult {
         tool_call_id: call.id.clone(),
         content,
         is_error: outcome.is_error,
-        images: outcome.images.clone(),
+        images,
     };
     // EndTurn 工具（yield/exit_plan）的结果带上「正常结束」标记，供历史回放和重试判断。
     let finish_reason = (outcome.control == ToolControl::EndTurn).then_some(FinishReason::Stop);
@@ -1026,17 +1028,67 @@ pub(super) async fn persist_tool_result(
     .await
 }
 
+/// 在工具结果写入会话历史之前，按与真实发送相同的规范化口径校验所有内联图片并预热发送缓存。
+/// 无法解码或无法压入单图上限的坏图不会写入 transcript，改为在结果正文追加说明，避免单次工具调用毒死整条会话。
+pub(super) async fn sanitize_tool_images(
+    client: &moc_llm::Client,
+    content: &mut String,
+    mut display: Option<&mut String>,
+    images: &mut Vec<moc_llm::ImageSource>,
+) {
+    if images.is_empty() {
+        return;
+    }
+    let original = std::mem::take(images);
+    let results = match client.validate_images(original.clone()).await {
+        Ok(results) => results,
+        Err(error) => {
+            tracing::warn!(%error, "工具图片落库前校验失败，已跳过全部图片以保护会话");
+            let note = format!(
+                "\n[{} tool image(s) skipped before saving to history: {error}]",
+                original.len()
+            );
+            content.push_str(&note);
+            if let Some(display) = display.as_mut() {
+                display.push_str(&note);
+            }
+            return;
+        }
+    };
+    let mut skipped = Vec::new();
+    for (idx, (image, res)) in original.into_iter().zip(results).enumerate() {
+        match res {
+            Ok(()) => images.push(image),
+            Err(error) => {
+                tracing::warn!(image_index = idx + 1, %error, "工具图片无法规范化发送，落库前跳过");
+                skipped.push(format!(
+                    "[Image #{} skipped before saving to history: {error}]",
+                    idx + 1
+                ));
+            }
+        }
+    }
+    if !skipped.is_empty() {
+        let note = format!("\n{}", skipped.join("\n"));
+        content.push_str(&note);
+        if let Some(display) = display.as_mut() {
+            display.push_str(&note);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn persist_tool_result_with_images(
     inner: &CoreInner,
     session_id: &str,
     tool_call_id: String,
-    content: String,
-    images: Vec<moc_llm::ImageSource>,
+    mut content: String,
+    mut images: Vec<moc_llm::ImageSource>,
     is_error: bool,
     status: ToolStatus,
     duration_ms: u64,
 ) -> Result<(), CoreError> {
+    sanitize_tool_images(&inner.client, &mut content, None, &mut images).await;
     inner
         .sessions
         .append_message(

@@ -203,24 +203,18 @@ pub(crate) async fn run_ask(
     }
     let mut outcome = format_ask_answers(&questions, &result, run_ctx).await;
     if !outcome.images.is_empty() {
-        let images = outcome.images.clone();
-        let validated = tokio::task::spawn_blocking(move || {
-            images
-                .into_iter()
-                .map(|image| {
-                    let err = moc_llm::validate_image(&image).err().map(|e| e.to_string());
-                    (image, err)
-                })
-                .collect::<Vec<_>>()
-        })
-        .await
-        .map_err(|error| ToolError::new("E_INTERNAL", error.to_string()))?;
-        let mut kept = Vec::with_capacity(validated.len());
+        let images = std::mem::take(&mut outcome.images);
+        let results = core
+            .client
+            .validate_images(images.clone())
+            .await
+            .map_err(|error| ToolError::new("E_INTERNAL", error.to_string()))?;
+        let mut kept = Vec::with_capacity(images.len());
         let mut invalid = Vec::new();
-        for (idx, (image, err)) in validated.into_iter().enumerate() {
-            match err {
-                None => kept.push(image),
-                Some(msg) => invalid.push(format!("Image #{}: {msg}", idx + 1)),
+        for (idx, (image, res)) in images.into_iter().zip(results).enumerate() {
+            match res {
+                Ok(()) => kept.push(image),
+                Err(err) => invalid.push(format!("Image #{}: {err}", idx + 1)),
             }
         }
         outcome.images = kept;

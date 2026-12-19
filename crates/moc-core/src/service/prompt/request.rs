@@ -401,8 +401,12 @@ fn image_media_type(path: &str) -> Option<&'static str> {
     }
 }
 
-/// 在用户消息或引导消息落库前预检全部内联图片，防止损坏或不支持的格式污染会话历史。
-pub(crate) async fn validate_message_images(message: &Message) -> Result<(), crate::CoreError> {
+/// 在用户消息或引导消息落库前预检全部内联图片（与发送端同口径，并预热发送缓存），
+/// 防止损坏、不支持或无法编码发送的图片污染会话历史。
+pub(crate) async fn validate_message_images(
+    client: &moc_llm::Client,
+    message: &Message,
+) -> Result<(), crate::CoreError> {
     let mut sources = Vec::new();
     for part in &message.content {
         match part {
@@ -414,15 +418,14 @@ pub(crate) async fn validate_message_images(message: &Message) -> Result<(), cra
     if sources.is_empty() {
         return Ok(());
     }
-    tokio::task::spawn_blocking(move || {
-        for source in &sources {
-            moc_llm::validate_image(source)?;
-        }
-        Ok::<(), moc_llm::LlmError>(())
-    })
-    .await
-    .map_err(|error| crate::CoreError::Session(error.to_string()))?
-    .map_err(crate::CoreError::Llm)
+    for result in client
+        .validate_images(sources)
+        .await
+        .map_err(crate::CoreError::Llm)?
+    {
+        result.map_err(crate::CoreError::Llm)?;
+    }
+    Ok(())
 }
 
 /// 缓存断点的位置信息，由提示编排给出，编码器据此放置断点。

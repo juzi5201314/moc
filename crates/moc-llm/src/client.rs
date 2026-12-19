@@ -259,6 +259,30 @@ impl Client {
         self.inner.images.trim_idle();
     }
 
+    /// 校验内联图片可被解码并可规范化到单图发送预算内，同时预热发送缓存避免落库后紧接着发送时重复压缩。
+    pub async fn validate_images(
+        &self,
+        sources: Vec<crate::ImageSource>,
+    ) -> Result<Vec<Result<(), LlmError>>, LlmError> {
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let permit = Arc::clone(&self.inner.image_workers)
+            .acquire_owned()
+            .await
+            .map_err(|error| LlmError::Encode(error.to_string()))?;
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            sources
+                .iter()
+                .map(|source| inner.images.validate(source))
+                .collect()
+        })
+        .await
+        .map_err(|error| LlmError::Encode(t!("llm.err.image_prepare", error = error).into_owned()))
+    }
+
     /// 查看将实际发送的请求；调用方应在阻塞线程中执行图片处理。
     pub fn inspect_request(
         &self,

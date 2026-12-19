@@ -139,7 +139,7 @@ pub(super) async fn prepare(
             if message.content.is_empty() {
                 return Err(RpcError::of(RpcErrorCode::InvalidParams));
             }
-            super::request::validate_message_images(&message)
+            super::request::validate_message_images(&inner.client, &message)
                 .await
                 .map_err(to_rpc)?;
             super::request::grant_referenced_files(&message, &runtime.sandbox_grants);

@@ -252,7 +252,7 @@ fn tool_images_and_data_urls_use_the_same_preprocessor() {
 
 #[test]
 fn alpha_over_125kib_prefers_png_and_base64_allows_whitespace() {
-    // 生成 >125 KiB 且 <500 KiB 的含真实透明通道 PNG，验证优先保留 PNG 而非转 WebP。
+    // 生成 >125 KiB 且 ≤512 KiB 的含真实透明通道 PNG，验证优先保留 PNG 而非转 WebP 或 JPEG。
     let mut state = 0x9E37_79B9u32;
     let img = image::RgbaImage::from_fn(260, 260, |_, _| {
         state ^= state << 13;
@@ -266,8 +266,8 @@ fn alpha_over_125kib_prefers_png_and_base64_allows_whitespace() {
         .unwrap();
     let raw = raw.into_inner();
     assert!(
-        raw.len() > MAX_IMAGE_BYTES / 4 && raw.len() <= MAX_IMAGE_BYTES,
-        "测试夹具需位于 (125 KiB, 500 KiB]，实际 {}",
+        raw.len() > 125 * 1024 && raw.len() <= ALPHA_PNG_PREFER_BYTES,
+        "测试夹具需位于 (125 KiB, 512 KiB]，实际 {}",
         raw.len()
     );
     let source = ImageSource::Base64 {
@@ -344,4 +344,216 @@ fn inspect_image_bytes_and_tool_preview_downscale_large_images() {
     let preview_info = inspect_image_bytes(&decoded_bytes, Some(&media_type));
     assert!(preview_info.width.unwrap() <= 1024);
     assert!(preview_info.height.unwrap() <= 1024);
+}
+
+#[test]
+fn large_1080p_rgba_screenshot_flattens_to_compact_jpeg_within_1mib() {
+    // 复现 1920×1080 含透明通道的高熵 RGBA PNG（无损 PNG 与无损 WebP 均远超 1 MiB）：
+    // 新策略应将其在原分辨率下铺底转为紧凑 JPEG，避免旧版在 1344×756 直接失败卡死会话。
+    let mut state = 0x1234_5678u32;
+    let img = image::RgbaImage::from_fn(1920, 1080, |x, y| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        // 边缘带半透明圆角阴影，主体为带噪声纹理（防止无损压小）。
+        let alpha = if x < 16 || y < 16 { 180 } else { 255 };
+        image::Rgba([
+            ((x * 3 + (state & 0x3f)) & 0xff) as u8,
+            ((y * 5 + ((state >> 8) & 0x3f)) & 0xff) as u8,
+            (((x ^ y) + ((state >> 16) & 0x3f)) & 0xff) as u8,
+            alpha,
+        ])
+    });
+    let mut raw = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut raw, ImageFormat::Png)
+        .unwrap();
+    let raw = raw.into_inner();
+    assert!(
+        raw.len() > MAX_IMAGE_BYTES,
+        "测试夹具原始 PNG 应大于 1 MiB，实际 {}",
+        raw.len()
+    );
+    let source = ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: STANDARD.encode(&raw),
+    };
+    let normalized = normalize(&source, MAX_IMAGE_BYTES).expect("1080p 透明图必须可规范化发送");
+    let ImageSource::Base64 { media_type, data } = normalized else {
+        panic!("预期 Base64 输出");
+    };
+    let out_bytes = STANDARD.decode(&data).unwrap();
+    assert_eq!(media_type, "image/jpeg");
+    assert!(
+        out_bytes.len() <= MAX_IMAGE_BYTES,
+        "压缩结果不应超 1 MiB，实际 {}",
+        out_bytes.len()
+    );
+    let decoded = image::load_from_memory(&out_bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (1920, 1080));
+}
+
+#[test]
+fn light_foreground_alpha_image_flattens_onto_dark_background() {
+    // 浅色前景（白字/白图标）配透明背景：超无损预算铺底转 JPEG 时应选深底，防止前景隐身。
+    let mut state = 0xCAFE_BABEu32;
+    let img = image::RgbaImage::from_fn(240, 240, |x, y| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        if (60..180).contains(&x) && (60..180).contains(&y) {
+            let jitter = (state & 0x0f) as u8;
+            image::Rgba([240 + jitter, 240 + jitter, 240 + jitter, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    });
+    let mut raw = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut raw, ImageFormat::Png)
+        .unwrap();
+    let source = ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: STANDARD.encode(raw.into_inner()),
+    };
+    // 给一个小于无损 PNG/WebP 但足够 JPEG 的预算，迫使其走铺底转 JPEG 路径。
+    let normalized = normalize(&source, 8 * 1024).unwrap();
+    let ImageSource::Base64 { media_type, data } = normalized else {
+        panic!("预期 Base64 输出");
+    };
+    assert_eq!(media_type, "image/jpeg");
+    let decoded = image::load_from_memory(&STANDARD.decode(&data).unwrap())
+        .unwrap()
+        .to_rgb8();
+    let corner = decoded.get_pixel(5, 5).0;
+    let center = decoded.get_pixel(120, 120).0;
+    assert!(
+        corner[0] < 80 && corner[1] < 80 && corner[2] < 80,
+        "浅色透明图铺底应为深色背景，实际角落像素 {corner:?}"
+    );
+    assert!(
+        center[0] > 200 && center[1] > 200 && center[2] > 200,
+        "浅色前景应保持明亮可见，实际中心像素 {center:?}"
+    );
+}
+
+#[test]
+fn tight_budget_uses_adaptive_downscale_and_reports_capacity_error_when_impossible() {
+    let mut state = 0x55AA_1122u32;
+    let img = image::RgbImage::from_fn(640, 640, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgb([state as u8, (state >> 8) as u8, (state >> 16) as u8])
+    });
+    let mut raw = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(img)
+        .write_to(&mut raw, ImageFormat::Png)
+        .unwrap();
+    let source = ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: STANDARD.encode(raw.into_inner()),
+    };
+    // 12 KiB 预算对 640×640 满屏噪声而言需突破 70% 缩放才能装下。
+    let normalized = normalize(&source, 12 * 1024).expect("动态缩放应将复杂图压入 12 KiB");
+    let ImageSource::Base64 { data, .. } = normalized else {
+        panic!("预期 Base64 输出");
+    };
+    let out_bytes = STANDARD.decode(&data).unwrap();
+    assert!(out_bytes.len() <= 12 * 1024);
+    let decoded = image::load_from_memory(&out_bytes).unwrap();
+    assert!(decoded.width() < 448, "应突破 70% 边长下限，实际宽度 {}", decoded.width());
+
+    // 极端不可能装入任何图片的预算（100 B）应返回容量错误而非编码错误。
+    let err = normalize(&source, 100).unwrap_err();
+    assert!(
+        matches!(err, LlmError::RequestTooLarge(_)) && err.is_capacity_error(),
+        "预算不足应归类为 RequestTooLarge，实际 {err:?}"
+    );
+}
+
+#[test]
+fn broken_or_oversized_history_images_degrade_in_wire_copy_without_blocking_session() {
+    let broken = ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: STANDARD.encode(b"corrupted-history-image"),
+    };
+    let valid = png(120, 120, false);
+
+    // 场景 A：历史消息与历史工具结果里残留损坏图片，当前最新用户消息合法 -> 仅在请求副本中剥离历史坏图。
+    let mut req = ChatRequest {
+        messages: vec![
+            Message {
+                role: Role::User,
+                content: vec![ContentPart::Image {
+                    source: broken.clone(),
+                    detail: None,
+                }]
+                .into(),
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentPart::ToolCall(ToolCall {
+                    id: "call_hist".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                })]
+                .into(),
+            },
+            Message::tool_result_with_images("call_hist", "读图", false, vec![broken]),
+            Message {
+                role: Role::User,
+                content: vec![ContentPart::Image {
+                    source: valid.clone(),
+                    detail: None,
+                }]
+                .into(),
+            },
+        ],
+        max_output_tokens: Some(100),
+        ..Default::default()
+    };
+    let snapshot = req.clone();
+    let prepared = prepare(&ImageCache::default(), &LlmConfig::default(), &req, true)
+        .expect("历史损坏图片不应阻断后续正常对话");
+    assert_eq!(req, snapshot, "原始会话请求不得被就地篡改");
+    assert_eq!(prepared.diagnostics.images, 1, "应保留当前轮合法图片");
+    assert_eq!(prepared.diagnostics.history_images, 0);
+    let wire = prepared.request.as_ref().unwrap();
+    assert!(wire.messages[0].text().contains("omitted"));
+    assert!(wire.messages[2].tool_results().next().unwrap().images.is_empty());
+    assert!(wire.messages[2].tool_results().next().unwrap().content.contains("omitted"));
+
+    // 场景 B：多条历史大图加当前图超出严格 max_request_bytes -> 从最旧历史开始剥离，保住当前轮图片。
+    let mut state = 0x7788_99AAu32;
+    let noisy = image::RgbImage::from_fn(200, 200, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgb([state as u8, (state >> 8) as u8, (state >> 16) as u8])
+    });
+    let mut noisy_raw = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(noisy)
+        .write_to(&mut noisy_raw, ImageFormat::Png)
+        .unwrap();
+    let noisy_src = ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: STANDARD.encode(noisy_raw.into_inner()),
+    };
+    // 场景 B：多条历史大图加当前图超出连全员缩至最低边长都无法容纳的 max_request_bytes ->
+    // 应从最旧历史开始剥离，保住当前轮图片。
+    req = request(vec![noisy_src; 6]);
+    req.options.max_request_bytes = Some(4_500);
+    let prepared = prepare(&ImageCache::default(), &LlmConfig::default(), &req, true)
+        .expect("历史超量积图应自动退让以保住当前轮图片");
+    assert!(prepared.encoded.body.len() <= 4_500);
+    let wire = prepared.request.as_ref().unwrap();
+    assert!(
+        matches!(wire.messages[5].content[0], ContentPart::Image { .. }),
+        "最新当前轮图片必须完整保留"
+    );
+    assert!(
+        wire.messages[0].text().contains("omitted"),
+        "最旧历史图片应先退让为占位说明"
+    );
 }
