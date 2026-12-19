@@ -1,19 +1,28 @@
 import {
+  ArrowLeftIcon,
   ArrowUpRightIcon,
+  BarChart3Icon,
   CheckIcon,
-  ChevronRightIcon,
+  Code2Icon,
   CopyIcon,
-  NetworkIcon,
+  MoreHorizontalIcon,
   RefreshCwIcon,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { Shimmer } from "@/components/ai-elements/shimmer";
 import { IconButton } from "@/components/common/icon-button";
-import { FoldPanel } from "@/components/common/motion";
 import { SegmentedControl } from "@/components/settings/settings-controls";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SwarmBoard, SwarmMember, SwarmMessage } from "@/protocol/types";
@@ -21,24 +30,35 @@ import { usePanel } from "@/store/panel";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { clearSubagentFocus } from "@/store/ui";
-import { BeeChip, memberBeePose } from "./bees";
-import { type BoardProps, errorText, isWorker, queryBoard, useBoard, useHistory } from "./data";
-import { LiveHive } from "./live-hive";
+import { BeeSprite } from "./bees";
+import {
+  type BoardProps,
+  errorText,
+  isWorker,
+  memberState,
+  queryBoard,
+  useBoard,
+  useHistory,
+} from "./data";
 import { Messages, Screenshot } from "./messages";
 import {
-  latestNonDuplicateRecent,
+  buildThreads,
+  GoalCard,
   MemberReasonBlock,
-  MilestoneItem,
   OverlapWarningsAlert,
-  parseMemberReason,
+  ProgressCard,
+  RunningCard,
+  TeamFilterBar,
+  ThreadCard,
+  taskVisualOf,
 } from "./overview-parts";
-import { CitedText, CollapsibleProse, plainPreview } from "./post-body";
-import { MemberStatus, memberState, Roster } from "./roster";
+import { CitedText } from "./post-body";
+import { Roster } from "./roster";
 import { UsagePage } from "./usage";
 
 const Replay = lazy(() => import("./replay"));
-const views = ["overview", "messages", "members", "graph", "usage", "raw"] as const;
-type Page = (typeof views)[number];
+const primaryViews = ["overview", "messages", "members", "graph"] as const;
+type Page = (typeof primaryViews)[number] | "usage" | "raw";
 
 type RawSlice = "members" | "messages" | "board";
 
@@ -64,7 +84,7 @@ function Raw({ board }: { board: SwarmBoard }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 py-3.5">
-      <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-2">
+      <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2">
         <SegmentedControl
           size="xs"
           ariaLabel={t("sw.raw")}
@@ -103,11 +123,11 @@ function Raw({ board }: { board: SwarmBoard }) {
         </Button>
       </div>
       {error && (
-        <p role="alert" className="mx-auto w-full max-w-4xl text-xs text-destructive">
+        <p role="alert" className="mx-auto w-full max-w-3xl text-xs text-destructive">
           {error}
         </p>
       )}
-      <pre className="mx-auto min-h-0 w-full max-w-4xl flex-1 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-code p-3.5 font-mono text-xs leading-relaxed text-foreground ring-1 ring-inset ring-border-subtle">
+      <pre className="mx-auto min-h-0 w-full max-w-3xl flex-1 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-code p-3.5 font-mono text-xs leading-relaxed text-foreground">
         {raw}
       </pre>
     </div>
@@ -195,9 +215,9 @@ function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
     );
   if (!shots.length) return null;
   return (
-    <section className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">{t("sw.screenshots")}</h3>
+    <section className="rounded-xl bg-code px-4 py-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="text-2xs font-medium text-text-tertiary">{t("sw.screenshots")}</span>
         {more && (
           <Button
             variant="ghost"
@@ -232,7 +252,7 @@ function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
           </Button>
         )}
       </div>
-      <div className="flex flex-col gap-1.5 rounded-xl bg-card p-2.5 ring-1 ring-inset ring-border-subtle">
+      <div className="flex flex-col gap-1.5">
         {shots.map((m) => (
           <div key={m.seq} className="flex items-center gap-2">
             <Screenshot post={m} summary={board.summary} />
@@ -245,45 +265,6 @@ function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
             </button>
           </div>
         ))}
-      </div>
-    </section>
-  );
-}
-
-function GoalCard({ goal, jump }: { goal: string; jump: (seq: number) => void }) {
-  const t = useT();
-  const [expanded, setExpanded] = useState(false);
-  const [collapsible, setCollapsible] = useState(false);
-
-  return (
-    <section className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">{t("sw.goal")}</h3>
-        {collapsible && (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((v) => !v)}
-            className="text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-          >
-            {t(expanded ? "sw.shorten" : "sw.expand")}
-          </button>
-        )}
-      </div>
-      <div className="flex flex-col gap-1.5 rounded-xl bg-code px-3.5 py-3 ring-1 ring-inset ring-border-subtle">
-        <CollapsibleProse
-          text={goal}
-          jump={jump}
-          maxHeightClass="max-h-24"
-          maxLines={3}
-          charBudget={180}
-          expanded={expanded}
-          onExpandedChange={setExpanded}
-          onCollapsibleChange={setCollapsible}
-          hideToggle
-          className="text-ui leading-relaxed text-foreground"
-        />
-        <p className="text-2xs text-text-tertiary">{t("sw.shared")}</p>
       </div>
     </section>
   );
@@ -321,276 +302,167 @@ function AttentionSection({
 
   return (
     <section aria-label={t("sw.todo")} className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">{t("sw.todo")}</h3>
-        <span className="font-mono text-2xs tabular-nums text-warn">
-          {waiting.length + (coordinator && coordinator.unread > 0 ? 1 : 0)}
-        </span>
-      </div>
-      <div className="flex flex-col gap-2">
-        {coordinator && coordinator.unread > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn/10 px-3.5 py-2.5 text-xs">
-            <span className="font-medium text-foreground">
-              {t("sw.pending_owner")} · {coordinator.unread} {t("sw.unread")}
-            </span>
-            {coordinator.session_id && (
-              <Button size="xs" variant="secondary" onClick={() => openMember(coordinator)}>
-                <span>{t("sw.back")}</span>
-                <ArrowUpRightIcon data-icon="inline-end" />
-              </Button>
-            )}
-          </div>
-        )}
+      {coordinator && coordinator.unread > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn/[0.08] px-4 py-2.5 text-xs">
+          <span className="inline-flex items-center gap-2 font-medium text-foreground">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
+            {t("sw.pending_owner")} · {coordinator.unread} {t("sw.unread")}
+          </span>
+          {coordinator.session_id && (
+            <Button size="xs" variant="secondary" onClick={() => openMember(coordinator)}>
+              <span>{t("sw.back")}</span>
+              <ArrowUpRightIcon data-icon="inline-end" />
+            </Button>
+          )}
+        </div>
+      )}
 
-        {waiting.map((m) => {
-          const st = memberState(m);
-          const canKill = canMutate && Boolean(m.kind) && board.summary.phase !== "pending";
-          const isConfirming = confirmKill === m.name;
+      {waiting.map((m) => {
+        const st = memberState(m);
+        const canKill = canMutate && Boolean(m.kind) && board.summary.phase !== "pending";
+        const isConfirming = confirmKill === m.name;
 
-          return (
-            <div
-              key={m.name}
-              className="flex flex-col gap-2 rounded-xl bg-warn/10 px-3.5 py-3 text-xs"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-foreground">@{m.name}</span>
-                <MemberStatus member={m} />
-                <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                  {m.proposed_model && canMutate && (
+        return (
+          <div
+            key={m.name}
+            className="flex flex-col gap-2 rounded-xl bg-warn/[0.08] px-4 py-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-warn" />
+              <span className="font-semibold text-foreground">@{m.name}</span>
+              <span className="text-xs font-medium text-warn">{t(`sw.${st}`)}</span>
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                {m.proposed_model && canMutate && (
+                  <>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void commit({ type: "decide_model", name: m.name, accept: true })
+                      }
+                    >
+                      {t("sw.yes")}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        void commit({ type: "decide_model", name: m.name, accept: false })
+                      }
+                    >
+                      {t("sw.no")}
+                    </Button>
+                  </>
+                )}
+                {m.session_id && (
+                  <Button size="xs" variant="secondary" onClick={() => openMember(m)}>
+                    <span>{t(m.kind ? "sw.enter" : "sw.back")}</span>
+                    <ArrowUpRightIcon data-icon="inline-end" />
+                  </Button>
+                )}
+                {m.suspended && !readOnly && (
+                  <Button size="xs" variant="secondary" disabled={busy} onClick={onRecover}>
+                    {t("sw.recover")}
+                  </Button>
+                )}
+                {(m.suspended || m.status === "stopped") &&
+                  canKill &&
+                  (isConfirming ? (
                     <>
                       <Button
                         size="xs"
-                        variant="secondary"
+                        variant="destructive"
                         disabled={busy}
-                        onClick={() =>
-                          void commit({ type: "decide_model", name: m.name, accept: true })
-                        }
+                        onClick={() => {
+                          setConfirmKill(null);
+                          void commit({ type: "kill", name: m.name });
+                        }}
                       >
-                        {t("sw.yes")}
+                        {t("sw.confirm")}
                       </Button>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() =>
-                          void commit({ type: "decide_model", name: m.name, accept: false })
-                        }
-                      >
-                        {t("sw.no")}
+                      <Button size="xs" variant="ghost" onClick={() => setConfirmKill(null)}>
+                        {t("sw.cancel")}
                       </Button>
                     </>
-                  )}
-                  {m.session_id && (
-                    <Button size="xs" variant="secondary" onClick={() => openMember(m)}>
-                      <span>{t(m.kind ? "sw.enter" : "sw.back")}</span>
-                      <ArrowUpRightIcon data-icon="inline-end" />
+                  ) : (
+                    <Button size="xs" variant="ghost" onClick={() => setConfirmKill(m.name)}>
+                      {t("sw.kill")}
                     </Button>
-                  )}
-                  {m.suspended && !readOnly && (
-                    <Button size="xs" variant="secondary" disabled={busy} onClick={onRecover}>
-                      {t("sw.recover")}
-                    </Button>
-                  )}
-                  {(m.suspended || m.status === "stopped") &&
-                    canKill &&
-                    (isConfirming ? (
-                      <>
-                        <Button
-                          size="xs"
-                          variant="destructive"
-                          disabled={busy}
-                          onClick={() => {
-                            setConfirmKill(null);
-                            void commit({ type: "kill", name: m.name });
-                          }}
-                        >
-                          {t("sw.confirm")}
-                        </Button>
-                        <Button size="xs" variant="ghost" onClick={() => setConfirmKill(null)}>
-                          {t("sw.cancel")}
-                        </Button>
-                      </>
-                    ) : (
-                      <Button size="xs" variant="ghost" onClick={() => setConfirmKill(m.name)}>
-                        {t("sw.kill")}
-                      </Button>
-                    ))}
-                </div>
+                  ))}
               </div>
-
-              {m.proposed_model && (
-                <p className="font-mono text-xs text-muted-foreground">
-                  {t("sw.proposal")}: {m.proposed_model}
-                </p>
-              )}
-
-              {m.reason && m.reason !== "waiting_for_user" && (
-                <MemberReasonBlock
-                  reason={m.reason}
-                  cwd={cwd}
-                  tone={st === "interrupted" ? "warn" : "destructive"}
-                />
-              )}
             </div>
-          );
-        })}
-      </div>
+
+            {m.proposed_model && (
+              <p className="font-mono text-xs text-muted-foreground">
+                {t("sw.proposal")}: {m.proposed_model}
+              </p>
+            )}
+
+            {m.reason && m.reason !== "waiting_for_user" && (
+              <MemberReasonBlock
+                reason={m.reason}
+                cwd={cwd}
+                tone={st === "interrupted" ? "warn" : "destructive"}
+              />
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }
 
-function GroupCard({
-  name,
-  list,
-  rootId,
-  cwd,
-  defaultOpen,
-}: {
-  name: string;
-  list: SwarmMember[];
-  rootId: string;
-  cwd?: string;
-  defaultOpen: boolean;
-}) {
-  const t = useT();
-  const [open, setOpen] = useState(defaultOpen);
-  const workingCount = list.filter((m) => memberState(m) === "working").length;
-  const doneCount = list.filter((m) => memberState(m) === "done").length;
-  const warnCount = list.filter((m) => {
-    const st = memberState(m);
-    return st === "interrupted" || st === "user";
-  }).length;
-  const idleCount = Math.max(0, list.length - workingCount - doneCount - warnCount);
-  const allDone = list.length > 0 && doneCount === list.length;
-
-  return (
-    <div className="rounded-xl bg-card ring-1 ring-inset ring-border-subtle">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-2 rounded-xl px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover"
-      >
-        <span
-          aria-hidden="true"
-          className={cn(
-            "size-2 shrink-0 rounded-full",
-            warnCount > 0
-              ? "bg-warn"
-              : workingCount > 0
-                ? "bg-brand"
-                : allDone
-                  ? "bg-success"
-                  : "bg-foreground/25",
-          )}
-        />
-        <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">{name}</span>
-        <span className="flex shrink-0 items-center gap-2 font-mono text-2xs tabular-nums text-text-tertiary">
-          <span
-            aria-hidden="true"
-            className="inline-flex h-1.5 w-9 overflow-hidden rounded-full bg-accent"
-          >
-            {doneCount > 0 && <span className="bg-success" style={{ flex: doneCount }} />}
-            {workingCount > 0 && <span className="bg-brand" style={{ flex: workingCount }} />}
-            {warnCount > 0 && <span className="bg-warn" style={{ flex: warnCount }} />}
-            {idleCount > 0 && <span className="bg-foreground/20" style={{ flex: idleCount }} />}
-          </span>
-          <span className={cn(allDone && "text-success")}>
-            {doneCount}/{list.length}
-          </span>
-          <ChevronRightIcon
-            className={cn(
-              "size-3.5 text-text-tertiary transition-transform duration-150",
-              open && "rotate-90",
-            )}
-          />
-        </span>
-      </button>
-      <FoldPanel open={open}>
-        <ul className="space-y-1.5 border-t border-border-subtle px-3.5 py-2.5">
-          {list.map((m) => {
-            const st = memberState(m);
-            const warn = st === "interrupted" || st === "user";
-            const working = st === "working";
-            const done = st === "done";
-            const summaryText =
-              (m.suspended && m.reason ? parseMemberReason(m.reason, cwd).headline : "") ||
-              m.activity ||
-              plainPreview(m.brief, 200) ||
-              t(`sw.${st}`);
-            return (
-              <li key={m.name} className="flex items-center gap-2 text-xs">
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    warn
-                      ? "bg-warn"
-                      : working
-                        ? "bg-brand"
-                        : done
-                          ? "bg-success"
-                          : "bg-foreground/25",
-                  )}
-                />
-                <span
-                  title={summaryText}
-                  className={cn(
-                    "min-w-0 flex-1 truncate",
-                    warn ? "text-warn" : "text-muted-foreground",
-                  )}
-                >
-                  {summaryText}
-                </span>
-                {m.session_id ? (
-                  <button
-                    type="button"
-                    onClick={() => m.session_id && navigateToSubagent(rootId, m.session_id)}
-                    className="shrink-0 rounded-full transition-opacity hover:opacity-80"
-                  >
-                    <BeeChip name={m.name} pose={memberBeePose(m)} />
-                  </button>
-                ) : (
-                  <BeeChip name={m.name} pose={memberBeePose(m)} />
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      </FoldPanel>
-    </div>
-  );
-}
-
-function Overview(
-  props: BoardProps & { paused?: boolean; usage: () => void; onRecover: () => void },
-) {
+function Overview(props: BoardProps & { paused?: boolean; onRecover: () => void }) {
   const { board, jump, onRecover } = props;
   const paused = props.paused ?? board.summary.paused;
   const t = useT();
   const cwd = useTranscript((s) => s.bySession[board.summary.root_id]?.info.cwd);
-  const [showAllDecisions, setShowAllDecisions] = useState(false);
+  const [selectedWorker, setSelectedWorker] = useState<string | null>(null);
 
-  const workers = board.members.filter(isWorker);
-  const doneWorkers = workers.filter((m) => memberState(m) === "done").length;
-  const groups = new Map<string, SwarmMember[]>();
-  for (const m of workers) {
-    const key = m.group || t("sw.group");
-    const list = groups.get(key) ?? [];
-    list.push(m);
-    groups.set(key, list);
-  }
+  const allWorkers = useMemo(() => board.members.filter(isWorker), [board.members]);
+  const activeFilter =
+    selectedWorker && allWorkers.some((m) => m.name === selectedWorker) ? selectedWorker : null;
+  const workers = activeFilter ? allWorkers.filter((m) => m.name === activeFilter) : allWorkers;
 
-  // 倒序展示最新里程碑，与 Board/TUI 一致，避免把旧消息堆在首屏。
-  const orderedDecisions = useMemo(() => [...board.decisions].reverse(), [board.decisions]);
-  const decisions = showAllDecisions ? orderedDecisions : orderedDecisions.slice(0, 5);
-  const hiddenDecisions = orderedDecisions.length - decisions.length;
-  const latestTicker = latestNonDuplicateRecent(board);
+  const runningMembers = useMemo(
+    () =>
+      workers
+        .filter((m) => {
+          const visual = taskVisualOf(memberState(m));
+          return visual === "working" || visual === "blocked";
+        })
+        .sort((a, b) => {
+          const sa = taskVisualOf(memberState(a)) === "blocked" ? 0 : 1;
+          const sb = taskVisualOf(memberState(b)) === "blocked" ? 0 : 1;
+          return sa - sb;
+        }),
+    [workers],
+  );
+  const doneMembers = useMemo(
+    () => workers.filter((m) => taskVisualOf(memberState(m)) === "done"),
+    [workers],
+  );
+  const queuedMembers = useMemo(
+    () => workers.filter((m) => taskVisualOf(memberState(m)) === "queued"),
+    [workers],
+  );
+  const blockedCount = runningMembers.filter(
+    (m) => taskVisualOf(memberState(m)) === "blocked",
+  ).length;
+  const workingOnlyCount = runningMembers.length - blockedCount;
+
+  const threads = useMemo(() => buildThreads(workers, t("sw.group")), [workers, t]);
+  const openThreads = threads.filter((th) => th.state !== "done").length;
+
+  const showLiveCards =
+    board.summary.phase !== "planning" && board.summary.phase !== "pending" && workers.length > 0;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 text-ui [overflow-wrap:anywhere]">
-      {/* 全宽单流分层布局：顶部按需告警与可折叠目标 → 中部团队与多列分组 → 底部全宽阅读区 */}
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+      {/* 极简单栏工作流：按需告警 → Goal → Running → Done 折叠卡 → Threads 单列白卡 → 底部团队筛选 */}
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
         <AttentionSection
           board={board}
           cwd={cwd}
@@ -605,94 +477,109 @@ function Overview(
           <OverlapWarningsAlert warnings={board.warnings} members={board.members} />
         )}
 
-        {board.goal && <GoalCard goal={board.goal} jump={jump} />}
+        {(board.summary.title || board.goal) && <GoalCard board={board} jump={jump} />}
 
-        <LiveHive board={board} cwd={cwd} usage={props.usage} />
-
-        {workers.length > 0 && (
-          <section className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-medium text-muted-foreground">{t("sw.teams")}</h3>
-              <span className="font-mono text-2xs tabular-nums text-text-tertiary">
-                {t("sw.done_ratio", { done: doneWorkers, total: workers.length })} ·{" "}
-                {t("sw.limit_hint", { max: board.max_members })}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 items-start gap-2 @min-[34rem]/swarm:grid-cols-2 @min-[52rem]/swarm:grid-cols-3">
-              {Array.from(groups, ([name, list]) => (
-                <GroupCard
-                  key={name}
-                  name={name}
-                  list={list}
-                  rootId={board.summary.root_id}
-                  cwd={cwd}
-                  defaultOpen={groups.size <= 3}
-                />
-              ))}
-            </div>
-          </section>
+        {board.summary.phase === "planning" && allWorkers.length === 0 && (
+          <div className="rounded-xl bg-code px-4 py-3.5">
+            <Shimmer as="p" className="text-ui">
+              {t("sw.planning_hint")}
+            </Shimmer>
+          </div>
         )}
 
-        {(orderedDecisions.length > 0 || latestTicker) && (
-          <section className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-medium text-muted-foreground">{t("sw.evidence")}</h3>
-              {orderedDecisions.length > 0 && (
-                <span className="font-mono text-2xs tabular-nums text-text-tertiary">
-                  {orderedDecisions.length}
-                </span>
-              )}
-            </div>
+        {showLiveCards && (
+          <RunningCard members={runningMembers} rootId={board.summary.root_id} cwd={cwd} />
+        )}
 
-            {latestTicker && (
-              <button
-                type="button"
-                onClick={() => jump(latestTicker.seq)}
-                className="flex w-full min-w-0 items-baseline gap-2.5 rounded-xl bg-code px-3.5 py-2 text-left text-xs ring-1 ring-inset ring-border-subtle transition-colors hover:bg-surface-hover"
-              >
-                <span className="shrink-0 text-2xs font-medium text-text-tertiary">
-                  {t("sw.latest_post")}
-                </span>
-                <span className="shrink-0 whitespace-nowrap font-mono font-medium text-brand">
-                  #{latestTicker.seq}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                  <CitedText text={latestTicker.text} />
-                </span>
-              </button>
-            )}
-
-            {orderedDecisions.length > 0 && (
-              <div className="divide-y divide-border-subtle rounded-xl bg-card ring-1 ring-inset ring-border-subtle">
-                {decisions.map((item) => (
-                  <MilestoneItem key={item.seq} item={item} jump={jump} />
-                ))}
-                {hiddenDecisions > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllDecisions(true)}
-                    className="w-full rounded-b-xl px-3.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-                  >
-                    {t("sw.see_all")} ({orderedDecisions.length})
-                  </button>
-                )}
-                {showAllDecisions && orderedDecisions.length > 5 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllDecisions(false)}
-                    className="w-full rounded-b-xl px-3.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-                  >
-                    {t("sw.shorten")}
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
+        {showLiveCards && (
+          <ProgressCard
+            doneMembers={doneMembers}
+            queuedMembers={queuedMembers}
+            runningCount={workingOnlyCount}
+            blockedCount={blockedCount}
+            totalCount={workers.length}
+            openThreads={openThreads}
+            rootId={board.summary.root_id}
+          />
         )}
 
         {board.summary.head > 0 && <Timeline board={board} jump={jump} />}
+
+        {threads.length > 0 && (
+          <section aria-label={t("sw.threads")} className="flex flex-col gap-2 pt-1">
+            <h3 className="px-0.5 text-2xs font-medium text-text-tertiary">{t("sw.threads")}</h3>
+            {threads.map((thread) => (
+              <ThreadCard
+                key={thread.name}
+                thread={thread}
+                rootId={board.summary.root_id}
+                cwd={cwd}
+              />
+            ))}
+          </section>
+        )}
+
+        {board.summary.phase !== "pending" && (
+          <TeamFilterBar
+            workers={allWorkers}
+            selected={activeFilter}
+            onSelect={setSelectedWorker}
+          />
+        )}
       </div>
     </div>
+  );
+}
+
+function LiveIndicator({
+  phase,
+  paused,
+  version,
+}: {
+  phase: SwarmBoard["summary"]["phase"];
+  paused: boolean;
+  version: number;
+}) {
+  const t = useT();
+  const isLive = phase === "running" && !paused;
+  const isPlanning = phase === "planning" && !paused;
+  const label = isLive
+    ? t("sw.latest")
+    : paused
+      ? t("sw.paused")
+      : phase === "complete"
+        ? t("sw.done")
+        : t(`sw.${phase}`);
+  const dotColor = isLive
+    ? "bg-success"
+    : paused || phase === "pending"
+      ? "bg-warn"
+      : isPlanning
+        ? "bg-brand"
+        : phase === "complete"
+          ? "bg-success"
+          : "bg-foreground/25";
+
+  return (
+    <span
+      role="status"
+      title={t("sw.revision", { version })}
+      className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+    >
+      <span className="relative inline-flex size-1.5 shrink-0">
+        {(isLive || isPlanning) && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              "absolute inset-0 rounded-full opacity-55 motion-safe:animate-ping",
+              dotColor,
+            )}
+          />
+        )}
+        <span aria-hidden="true" className={cn("relative size-1.5 rounded-full", dotColor)} />
+      </span>
+      <span>{label}</span>
+    </span>
   );
 }
 
@@ -732,122 +619,154 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
     setSelectSignal((n) => n + 1);
   }, []);
 
-  // 解耦「整群暂停」与「单成员中断」：运行中仅单成员中断时状态保持 Running 蓝，不再误导为暂停态。
-  const badgeVariant = paused
-    ? "warn"
-    : summary.phase === "running"
-      ? "brand"
-      : summary.phase === "complete"
-        ? "success"
-        : "secondary";
+  const isSecondaryPage = page === "usage" || page === "raw";
+
+  const primaryTabs = useMemo(
+    () =>
+      primaryViews.map((value) => ({
+        id: value,
+        label: t(`sw.${value}`),
+        count:
+          value === "messages" && summary.head > 0
+            ? summary.head
+            : value === "members"
+              ? activeCount
+              : undefined,
+      })),
+    [t, summary.head, activeCount],
+  );
 
   return (
     <>
       <header className="flex shrink-0 flex-col border-b border-border-subtle bg-background">
-        {/* 行 1：标题 + 状态徽标 + 恢复入口 */}
-        <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-2">
-          <h2
-            className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground"
-            title={summary.title}
-          >
-            {summary.title}
-          </h2>
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            <Badge variant={badgeVariant} title={t("sw.revision", { version: summary.version })}>
-              {t(paused ? "sw.paused" : `sw.${summary.phase}`)}
-            </Badge>
-            {summary.automatic && (
-              <span className="inline-flex items-center gap-1 text-2xs text-success">
-                <CheckIcon className="size-3" />
-                {t("sw.automatic")}
-              </span>
-            )}
-            {readOnly && <span className="text-2xs text-text-tertiary">{t("sw.readonly")}</span>}
-            {showAction && (
-              <Button
-                variant={paused ? "success" : "secondary"}
-                size="xs"
-                disabled={busy}
-                onClick={openRecovery}
-              >
-                {!paused && interrupted > 0 && (
-                  <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
-                )}
-                <span>
-                  {t(paused ? "sw.resume" : "sw.recover")}
-                  {interrupted > 0 && ` · ${interrupted}`}
-                </span>
-              </Button>
-            )}
-          </div>
-        </div>
+        <div className="mx-auto flex w-full max-w-3xl flex-col px-4">
+          {/* 行 1：标题 + 静默状态点 + 按需恢复按钮 + 更多视图菜单 */}
+          <div className="flex items-center gap-2.5 pt-3 pb-2">
+            <h2
+              className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+              title={summary.title}
+            >
+              {summary.title}
+            </h2>
 
-        {board.error && (
-          <div className="px-4 pb-2">
-            <Alert variant="destructive">
-              <AlertDescription>{board.error}</AlertDescription>
-            </Alert>
-          </div>
-        )}
-
-        {/* 行 2：安静下划线主导航条（保持 button 角色与稳定可访问名） */}
-        <nav
-          aria-label={t("sw.title")}
-          className="flex items-center gap-5 overflow-x-auto px-4 [scrollbar-width:none]"
-        >
-          {views.map((value) => {
-            const active = page === value;
-            const count =
-              value === "messages" && summary.head > 0
-                ? summary.head
-                : value === "members"
-                  ? activeCount
-                  : null;
-            return (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  if (value === "messages") setTarget(undefined);
-                  setPage(value);
-                }}
-                className={cn(
-                  "relative inline-flex h-8.5 shrink-0 items-center gap-1.5 text-ui transition-colors",
-                  active
-                    ? "font-medium text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <span>{t(`sw.${value}`)}</span>
-                {count !== null && (
-                  <span
-                    aria-hidden="true"
-                    className="font-mono text-2xs font-normal tabular-nums text-text-tertiary"
-                  >
-                    {count}
+            <div className="flex shrink-0 items-center gap-2">
+              {showAction && (
+                <Button
+                  variant={paused ? "success" : "secondary"}
+                  size="xs"
+                  disabled={busy}
+                  onClick={openRecovery}
+                >
+                  {!paused && interrupted > 0 && (
+                    <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
+                  )}
+                  <span>
+                    {t(paused ? "sw.resume" : "sw.recover")}
+                    {interrupted > 0 && ` · ${interrupted}`}
                   </span>
-                )}
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-foreground"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
+                </Button>
+              )}
+
+              <LiveIndicator phase={summary.phase} paused={paused} version={summary.version} />
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton size="xs" active={isSecondaryPage} label={t("sw.more_views")}>
+                    <MoreHorizontalIcon />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem onSelect={() => setPage("usage")}>
+                    <BarChart3Icon />
+                    <span>{t("sw.usage")}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setPage("raw")}>
+                    <Code2Icon />
+                    <span>{t("sw.raw")}</span>
+                  </DropdownMenuItem>
+                  {(summary.automatic || readOnly || summary.version > 0) && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel className="font-mono text-2xs font-normal text-text-tertiary">
+                        {t("sw.revision", { version: summary.version })}
+                        {summary.automatic ? ` · ${t("sw.automatic")}` : ""}
+                        {readOnly ? ` · ${t("sw.readonly")}` : ""}
+                      </DropdownMenuLabel>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+
+          {board.error && (
+            <div className="pb-2">
+              <Alert variant="destructive">
+                <AlertDescription>{board.error}</AlertDescription>
+              </Alert>
+            </div>
+          )}
+
+          {/* 行 2：moc 原生无框胶囊页签（Overview / Board / Members / Graph），避免 @container 内 layoutId 投影错位 */}
+          <nav
+            aria-label={t("sw.title")}
+            className="flex items-center gap-1 overflow-x-auto pb-2.5 [scrollbar-width:none]"
+          >
+            {primaryTabs.map((item) => {
+              const active = page === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    if (item.id === "messages") setTarget(undefined);
+                    setPage(item.id);
+                  }}
+                  className={cn(
+                    "inline-flex h-7.5 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs transition-colors",
+                    active
+                      ? "bg-accent font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                  )}
+                >
+                  <span>{item.label}</span>
+                  {item.count !== undefined && (
+                    <span
+                      className={cn(
+                        "font-mono text-2xs tabular-nums",
+                        active ? "text-muted-foreground" : "text-text-tertiary",
+                      )}
+                    >
+                      {item.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
       </header>
 
+      {isSecondaryPage && (
+        <div className="shrink-0 border-b border-border-subtle bg-background">
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setPage("overview")}
+              className="inline-flex items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ArrowLeftIcon className="size-3.5" />
+              <span>{t("sw.back_overview")}</span>
+            </button>
+            <span className="text-text-tertiary">/</span>
+            <span className="font-medium text-foreground">{t(`sw.${page}`)}</span>
+          </div>
+        </div>
+      )}
+
       {page === "overview" && (
-        <Overview
-          {...props}
-          readOnly={readOnly}
-          paused={paused}
-          usage={() => setPage("usage")}
-          onRecover={openRecovery}
-        />
+        <Overview {...props} readOnly={readOnly} paused={paused} onRecover={openRecovery} />
       )}
       {page === "members" && (
         <Roster {...props} readOnly={readOnly} paused={paused} selectSignal={selectSignal} />
@@ -873,7 +792,7 @@ export default function SwarmPanel({ sessionId }: { sessionId: string }) {
       className="@container/swarm flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
     >
       {error && (
-        <div className="px-4 pt-3">
+        <div className="mx-auto w-full max-w-3xl px-4 pt-3">
           <Alert variant="destructive">
             <AlertDescription className="flex w-full items-center justify-between gap-2">
               <span className="min-w-0 flex-1">{error}</span>
@@ -894,7 +813,7 @@ export default function SwarmPanel({ sessionId }: { sessionId: string }) {
         />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <NetworkIcon className="size-6 text-text-tertiary" />
+          <BeeSprite name="coordinator" pose="landed" size="md" />
           <p className="max-w-xs text-ui leading-relaxed text-muted-foreground">
             {loading ? "…" : t("sw.guide")}
           </p>

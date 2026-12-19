@@ -29,6 +29,26 @@ export const isWorker = (m: SwarmMember) =>
 export const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+export type MemberState =
+  | "killed"
+  | "interrupted"
+  | "user"
+  | "queued"
+  | "working"
+  | "done"
+  | "waiting"
+  | "stopped";
+
+export function memberState(m: SwarmMember): MemberState {
+  if (m.status === "killed") return "killed";
+  if (m.suspended) return "interrupted";
+  if (m.reason === "waiting_for_user" || m.proposed_model) return "user";
+  if (m.queued) return "queued";
+  if (m.status === "working") return "working";
+  if (m.done) return "done";
+  return m.status;
+}
+
 type Watermark = Pick<SwarmSummary, "swarm_id" | "root_id" | "head">;
 
 export function queryBoard(

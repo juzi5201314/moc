@@ -977,16 +977,24 @@
   }
 }
 
-/* Swarm 像素蜜蜂振翅、轻浮与蜂巢等待虚线动效（严格响应 reduced-motion）。 */
-@keyframes moc-bee-flap {
-  0% {
-    opacity: 0;
+/* Swarm 矢量蜜蜂振翅、轻浮与蜂巢等待虚线动效（严格响应 reduced-motion）。 */
+@keyframes moc-bee-wing-front {
+  0%,
+  100% {
+    transform: rotate(0deg);
   }
   50% {
-    opacity: 1;
+    transform: rotate(-18deg);
   }
+}
+
+@keyframes moc-bee-wing-back {
+  0%,
   100% {
-    opacity: 0;
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(15deg);
   }
 }
 
@@ -996,7 +1004,7 @@
     transform: translateY(0);
   }
   50% {
-    transform: translateY(-2.5px);
+    transform: translateY(-2px);
   }
 }
 
@@ -1006,17 +1014,25 @@
   }
 }
 
-.moc-bee-wing-alt {
-  opacity: 0;
+.moc-bee-wing-front,
+.moc-bee-wing-back {
+  transform-box: view-box;
+  transform-origin: 13.8px 10.3px;
 }
-.moc-bee-sprite[data-pose="working"] .moc-bee-wing-alt {
-  animation: moc-bee-flap 0.2s steps(1, end) infinite;
+.moc-bee-sprite[data-pose="working"] .moc-bee-wing-front {
+  animation: moc-bee-wing-front 0.24s ease-in-out infinite;
 }
-.moc-bee-sprite[data-pose="wait"] .moc-bee-wing-alt {
-  animation: moc-bee-flap 0.9s steps(1, end) infinite;
+.moc-bee-sprite[data-pose="working"] .moc-bee-wing-back {
+  animation: moc-bee-wing-back 0.24s ease-in-out infinite;
+}
+.moc-bee-sprite[data-pose="wait"] .moc-bee-wing-front {
+  animation: moc-bee-wing-front 0.95s ease-in-out infinite;
+}
+.moc-bee-sprite[data-pose="wait"] .moc-bee-wing-back {
+  animation: moc-bee-wing-back 0.95s ease-in-out infinite;
 }
 .moc-bee-bob {
-  animation: moc-bee-bob 1.2s ease-in-out infinite;
+  animation: moc-bee-bob 1.3s ease-in-out infinite;
 }
 .moc-hive-wait-line {
   stroke-dasharray: 4 4;
@@ -1024,8 +1040,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .moc-bee-sprite[data-pose="working"] .moc-bee-wing-alt,
-  .moc-bee-sprite[data-pose="wait"] .moc-bee-wing-alt,
+  .moc-bee-sprite[data-pose="working"] .moc-bee-wing-front,
+  .moc-bee-sprite[data-pose="working"] .moc-bee-wing-back,
+  .moc-bee-sprite[data-pose="wait"] .moc-bee-wing-front,
+  .moc-bee-sprite[data-pose="wait"] .moc-bee-wing-back,
   .moc-bee-bob,
   .moc-hive-wait-line {
     animation: none;

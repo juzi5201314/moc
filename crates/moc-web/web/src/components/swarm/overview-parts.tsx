@@ -1,15 +1,26 @@
-// Overview 子区块：结构化报错解析、范围重叠分组告警与里程碑卡片。
+// Overview 子区块与共享诊断原语：
+// - 结构化报错解析与范围重叠告警（Overview / Members 复用）
+// - moc 原生柔灰无框内嵌卡（bg-code）：Goal、Running、可折叠 Done 进度卡、单列 Threads 与底部 Team 筛选条。
 
-import { ChevronRightIcon } from "lucide-react";
+import {
+  AlertCircleIcon,
+  CheckCircle2Icon,
+  ChevronRightIcon,
+  CircleDashedIcon,
+  Loader2Icon,
+} from "lucide-react";
 import { useState } from "react";
+import { Shimmer } from "@/components/ai-elements/shimmer";
 import { FoldPanel } from "@/components/common/motion";
 import { DiffStat, relativeToCwd } from "@/components/panels/diff-file";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { SwarmBoard, SwarmEvidence, SwarmMember } from "@/protocol/types";
-import { CollapsibleProse, stripLeadingMentions } from "./post-body";
+import type { SwarmBoard, SwarmMember } from "@/protocol/types";
+import { navigateToSubagent } from "@/store/panel-actions";
+import { BeeChip, BeeTile, MiniSwarmTile, memberBeePose } from "./bees";
+import { type MemberState, memberState } from "./data";
+import { CollapsibleProse, memberTaskTitle, stripLeadingMentions } from "./post-body";
 
 export type RecordedFileChange = {
   path: string;
@@ -131,7 +142,10 @@ export function MemberReasonBlock({
           <button
             type="button"
             aria-expanded={open}
-            onClick={() => setOpen((v) => !v)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen((v) => !v);
+            }}
             className="inline-flex shrink-0 items-center gap-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
             <ChevronRightIcon
@@ -144,7 +158,7 @@ export function MemberReasonBlock({
 
       {hasMore && (
         <FoldPanel open={open}>
-          <div className="flex flex-col gap-2 rounded-lg bg-background/70 p-2.5 ring-1 ring-inset ring-border-subtle">
+          <div className="flex flex-col gap-2 rounded-lg bg-background/70 p-2.5">
             {parsed.details.length > 0 && (
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs leading-relaxed">
                 {parsed.details.map((item) =>
@@ -275,7 +289,7 @@ export function OverlapWarningsAlert({
                   {g.paths.map((path) => (
                     <code
                       key={path}
-                      className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-2xs text-foreground ring-1 ring-inset ring-border-subtle"
+                      className="rounded bg-accent px-1.5 py-0.5 font-mono text-2xs text-foreground"
                     >
                       {path}
                     </code>
@@ -325,51 +339,652 @@ export function parseEvidence(text: string): ParsedEvidence {
   return { author, tag: null, body: stripped || rest };
 }
 
-function tagVariant(tag: EvidenceTag): "success" | "warn" | "brand" {
-  if (tag === "done") return "success";
-  if (tag === "review" || tag === "user") return "brand";
-  return "warn";
+// ---------- 任务状态原语 ----------
+
+type TaskVisual = "working" | "done" | "blocked" | "queued";
+
+export function taskVisualOf(st: MemberState): TaskVisual {
+  if (st === "done") return "done";
+  if (st === "interrupted" || st === "user") return "blocked";
+  if (st === "working") return "working";
+  return "queued";
 }
 
-export function MilestoneItem({
-  item,
-  jump,
+export function TaskStateIcon({ kind }: { kind: TaskVisual }) {
+  if (kind === "done") {
+    return <CheckCircle2Icon aria-hidden="true" className="size-3.5 shrink-0 text-success" />;
+  }
+  if (kind === "working") {
+    return (
+      <Loader2Icon
+        aria-hidden="true"
+        className="size-3.5 shrink-0 text-brand motion-safe:animate-spin"
+      />
+    );
+  }
+  if (kind === "blocked") {
+    return <AlertCircleIcon aria-hidden="true" className="size-3.5 shrink-0 text-warn" />;
+  }
+  return (
+    <CircleDashedIcon aria-hidden="true" className="size-3.5 shrink-0 text-text-tertiary/70" />
+  );
+}
+
+export function ProgressRing({
+  done,
+  running,
+  blocked,
+  total,
 }: {
-  item: SwarmEvidence;
-  jump: (seq: number) => void;
+  done: number;
+  running: number;
+  blocked: number;
+  total: number;
 }) {
-  const parsed = parseEvidence(item.text);
+  if (total > 0 && done >= total) {
+    return <CheckCircle2Icon aria-hidden="true" className="size-4 shrink-0 text-success" />;
+  }
+  const denom = Math.max(1, total);
+  const circumference = 2 * Math.PI * 6.5;
+  const segs: { key: string; count: number; stroke: string }[] = [
+    { key: "done", count: done, stroke: "var(--success)" },
+    { key: "running", count: running, stroke: "var(--brand)" },
+    { key: "blocked", count: blocked, stroke: "var(--warn)" },
+  ];
+  let offset = 0;
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      className="shrink-0 -rotate-90"
+    >
+      <circle cx="8" cy="8" r="6.5" fill="none" stroke="var(--border-strong)" strokeWidth="2" />
+      {segs.map((seg) => {
+        if (!seg.count) return null;
+        const len = (seg.count / denom) * circumference;
+        const el = (
+          <circle
+            key={seg.key}
+            cx="8"
+            cy="8"
+            r="6.5"
+            fill="none"
+            stroke={seg.stroke}
+            strokeWidth="2"
+            strokeDasharray={`${len.toFixed(2)} ${circumference.toFixed(2)}`}
+            strokeDashoffset={(-offset).toFixed(2)}
+          />
+        );
+        offset += len;
+        return el;
+      })}
+    </svg>
+  );
+}
+
+export function MiniProgressBar({
+  done,
+  running,
+  blocked,
+  queued,
+}: {
+  done: number;
+  running: number;
+  blocked: number;
+  queued: number;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex h-1 w-7 shrink-0 gap-px overflow-hidden rounded-full bg-accent"
+    >
+      {done > 0 && <span className="bg-success" style={{ flex: done }} />}
+      {running > 0 && <span className="bg-brand" style={{ flex: running }} />}
+      {blocked > 0 && <span className="bg-warn" style={{ flex: blocked }} />}
+      {queued > 0 && <span className="bg-foreground/15" style={{ flex: queued }} />}
+    </span>
+  );
+}
+
+/** 成员当前一句话动态：优先实时活动，其次中断摘要，再次最新发帖。 */
+export function memberLiveNote(m: SwarmMember, cwd?: string): string {
+  if (m.status === "working" && !m.suspended && m.activity) return m.activity;
+  if (m.suspended && m.reason) return parseMemberReason(m.reason, cwd).headline;
+  if (m.reason && m.reason !== "waiting_for_user") return parseMemberReason(m.reason, cwd).headline;
+  if (m.last_post?.text) return m.last_post.text;
+  return "";
+}
+
+// ---------- Overview 四张核心卡片 ----------
+
+export function GoalCard({ board, jump }: { board: SwarmBoard; jump: (seq: number) => void }) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  const [collapsible, setCollapsible] = useState(false);
+  const title = board.summary.title.trim();
+  const summary = board.goal_summary?.trim();
+  const rawGoal = board.goal.trim();
+  // 若目标本身简短（单行 ≤80 字）且已配副标题，直接作为 Goal 主标题；避免与顶栏标题完全重复。
+  const shortRawGoal = Boolean(rawGoal && !rawGoal.includes("\n") && rawGoal.length <= 80);
+  const headline = summary && shortRawGoal ? rawGoal : title || rawGoal;
+  const showRawGoal = Boolean(!summary && rawGoal && rawGoal !== headline);
 
   return (
-    <article className="flex flex-col gap-1.5 px-3.5 py-3 text-xs">
-      <header className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          className="shrink-0 whitespace-nowrap font-mono font-medium text-brand hover:underline"
-          onClick={() => jump(item.seq)}
-        >
-          #{item.seq}
-        </button>
-        {parsed.author && <span className="font-medium text-foreground">@{parsed.author}</span>}
-        {parsed.tag && <Badge variant={tagVariant(parsed.tag)}>{parsed.tag}</Badge>}
-      </header>
-      <CollapsibleProse
-        text={parsed.body}
-        jump={jump}
-        maxHeightClass="max-h-28"
-        maxLines={5}
-        charBudget={260}
-        className="text-xs leading-relaxed text-muted-foreground"
-        toggleClassName="text-2xs"
-      />
+    <section className="rounded-xl bg-code px-4 py-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-2xs font-medium text-text-tertiary">{t("sw.goal")}</span>
+        {showRawGoal && collapsible && (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+            className="text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {t(expanded ? "sw.shorten" : "sw.expand")}
+          </button>
+        )}
+      </div>
+
+      {headline && (
+        <h3 className="mt-1 text-title font-medium leading-snug text-foreground">{headline}</h3>
+      )}
+
+      {summary ? (
+        <p className="mt-1 text-ui leading-relaxed text-muted-foreground">{summary}</p>
+      ) : showRawGoal ? (
+        <div className="mt-1">
+          <CollapsibleProse
+            text={rawGoal}
+            jump={jump}
+            maxHeightClass="max-h-14"
+            maxLines={2}
+            charBudget={150}
+            expanded={expanded}
+            onExpandedChange={setExpanded}
+            onCollapsibleChange={setCollapsible}
+            hideToggle
+            className="text-ui leading-relaxed text-muted-foreground"
+          />
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function RunningCard({
+  members,
+  rootId,
+  cwd,
+}: {
+  members: SwarmMember[];
+  rootId: string;
+  cwd?: string;
+}) {
+  const t = useT();
+  if (!members.length) return null;
+
+  return (
+    <section aria-label={t("sw.running")} className="rounded-xl bg-code px-4 py-3">
+      <div className="flex items-center gap-2">
+        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-brand" />
+        <h3 className="text-xs font-medium text-foreground">{t("sw.running")}</h3>
+        <span className="font-mono text-2xs tabular-nums text-text-tertiary">{members.length}</span>
+      </div>
+
+      <ul className="mt-2 divide-y divide-border-subtle">
+        {members.map((m) => {
+          const st = memberState(m);
+          const visual = taskVisualOf(st);
+          const title = memberTaskTitle(m) || `@${m.name}`;
+          const note = memberLiveNote(m, cwd);
+          const working = st === "working";
+          const warn = st === "interrupted" || st === "user";
+          const rowInner = (
+            <>
+              <span className="mt-[3px] shrink-0">
+                <TaskStateIcon kind={visual} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
+                    {title}
+                  </span>
+                  <BeeChip name={m.name} pose={memberBeePose(m)} />
+                </div>
+                {note &&
+                  (working ? (
+                    <p className="mt-0.5 truncate text-xs" title={note}>
+                      <Shimmer as="span">{note}</Shimmer>
+                    </p>
+                  ) : (
+                    <p
+                      title={note}
+                      className={cn(
+                        "mt-0.5 truncate text-xs",
+                        warn ? "text-warn" : "text-muted-foreground",
+                      )}
+                    >
+                      {note}
+                    </p>
+                  ))}
+              </div>
+            </>
+          );
+
+          return (
+            <li key={m.name} className="py-1.5 first:pt-1.5 last:pb-0">
+              {m.session_id ? (
+                <button
+                  type="button"
+                  onClick={() => m.session_id && navigateToSubagent(rootId, m.session_id)}
+                  className="-mx-2 flex w-[calc(100%+1rem)] items-start gap-2.5 rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface-hover"
+                >
+                  {rowInner}
+                </button>
+              ) : (
+                <div className="flex items-start gap-2.5 py-1">{rowInner}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+export function ProgressCard({
+  doneMembers,
+  queuedMembers,
+  runningCount,
+  blockedCount,
+  totalCount,
+  openThreads,
+  rootId,
+}: {
+  doneMembers: SwarmMember[];
+  queuedMembers: SwarmMember[];
+  runningCount: number;
+  blockedCount: number;
+  totalCount: number;
+  openThreads: number;
+  rootId: string;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(doneMembers.length > 0 && doneMembers.length <= 3);
+
+  return (
+    <section className="overflow-hidden rounded-xl bg-code">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2.5 px-4 py-3 text-left transition-colors hover:bg-surface-hover"
+      >
+        <ProgressRing
+          done={doneMembers.length}
+          running={runningCount}
+          blocked={blockedCount}
+          total={totalCount}
+        />
+        <span className="text-ui tabular-nums text-muted-foreground">
+          <strong className="font-medium text-foreground">
+            {doneMembers.length} of {totalCount}
+          </strong>{" "}
+          tasks done
+        </span>
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2.5 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
+          {blockedCount > 0 && (
+            <span className="inline-flex items-center gap-1.5 font-medium text-warn">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
+              {t("sw.interruptions", { n: blockedCount })}
+            </span>
+          )}
+          {openThreads > 0 && (
+            <span>
+              {openThreads === 1 ? t("sw.thread_open") : t("sw.threads_open", { n: openThreads })}
+            </span>
+          )}
+          <ChevronRightIcon
+            className={cn(
+              "size-3.5 text-text-tertiary transition-transform duration-150",
+              open ? "-rotate-90" : "rotate-90",
+            )}
+          />
+        </span>
+      </button>
+
+      <FoldPanel open={open}>
+        <div className="border-t border-border-subtle px-4 py-2">
+          {doneMembers.length > 0 ? (
+            <ul className="divide-y divide-border-subtle">
+              {doneMembers.map((m) => {
+                const title = memberTaskTitle(m) || `@${m.name}`;
+                const sub = m.last_post?.text || "";
+                const inner = (
+                  <>
+                    <TaskStateIcon kind="done" />
+                    <div className="min-w-0 flex-1">
+                      <div className="line-clamp-2 text-ui font-medium text-foreground">
+                        {title}
+                      </div>
+                      {sub && <div className="truncate text-xs text-muted-foreground">{sub}</div>}
+                    </div>
+                    <BeeChip name={m.name} pose={memberBeePose(m)} />
+                  </>
+                );
+                return (
+                  <li key={m.name} className="py-1.5 first:pt-1 last:pb-1">
+                    {m.session_id ? (
+                      <button
+                        type="button"
+                        onClick={() => m.session_id && navigateToSubagent(rootId, m.session_id)}
+                        className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-2.5 rounded-lg px-2 py-1 text-left transition-colors hover:bg-surface-hover"
+                      >
+                        {inner}
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2.5 py-1">{inner}</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="py-2 text-xs text-muted-foreground">{t("sw.no_tasks_done")}</p>
+          )}
+
+          {queuedMembers.length > 0 && (
+            <div className="mt-2 border-t border-border-subtle pt-2">
+              <div className="mb-1 text-2xs font-medium text-text-tertiary">
+                {t("sw.up_next")} · {queuedMembers.length}
+              </div>
+              <ul className="divide-y divide-border-subtle">
+                {queuedMembers.map((m) => {
+                  const title = memberTaskTitle(m) || `@${m.name}`;
+                  return (
+                    <li key={m.name} className="flex items-center gap-2.5 py-1.5">
+                      <TaskStateIcon kind="queued" />
+                      <span className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
+                        {title}
+                      </span>
+                      <BeeChip name={m.name} pose={memberBeePose(m)} />
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
+      </FoldPanel>
+    </section>
+  );
+}
+
+export type ThreadGroup = {
+  name: string;
+  list: SwarmMember[];
+  doneCount: number;
+  workingCount: number;
+  warnCount: number;
+  queuedCount: number;
+  state: "warn" | "moving" | "queued" | "done";
+};
+
+export function buildThreads(workers: SwarmMember[], fallbackGroup: string): ThreadGroup[] {
+  const map = new Map<string, SwarmMember[]>();
+  for (const m of workers) {
+    const key = m.group || fallbackGroup;
+    const list = map.get(key) ?? [];
+    list.push(m);
+    map.set(key, list);
+  }
+  const priority: Record<ThreadGroup["state"], number> = {
+    warn: 0,
+    moving: 1,
+    queued: 2,
+    done: 3,
+  };
+  return Array.from(map, ([name, list]) => {
+    let doneCount = 0;
+    let workingCount = 0;
+    let warnCount = 0;
+    let queuedCount = 0;
+    for (const m of list) {
+      const visual = taskVisualOf(memberState(m));
+      if (visual === "done") doneCount++;
+      else if (visual === "working") workingCount++;
+      else if (visual === "blocked") warnCount++;
+      else queuedCount++;
+    }
+    const state: ThreadGroup["state"] =
+      warnCount > 0
+        ? "warn"
+        : workingCount > 0
+          ? "moving"
+          : doneCount === list.length && list.length > 0
+            ? "done"
+            : doneCount > 0
+              ? "moving"
+              : "queued";
+    return { name, list, doneCount, workingCount, warnCount, queuedCount, state };
+  }).sort((a, b) => priority[a.state] - priority[b.state]);
+}
+
+export function ThreadCard({
+  thread,
+  rootId,
+  cwd,
+}: {
+  thread: ThreadGroup;
+  rootId: string;
+  cwd?: string;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(thread.state === "warn");
+
+  const statusLabel =
+    thread.state === "warn"
+      ? t("sw.interrupted")
+      : thread.state === "moving"
+        ? t("sw.moving")
+        : thread.state === "done"
+          ? t("sw.done")
+          : t("sw.not_started");
+
+  const dotClass =
+    thread.state === "warn"
+      ? "bg-warn"
+      : thread.state === "moving"
+        ? "bg-brand"
+        : thread.state === "done"
+          ? "bg-success"
+          : "bg-foreground/25";
+
+  const goalText = thread.list
+    .map((m) => memberTaskTitle(m, 96))
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(" · ");
+
+  const activeMember =
+    thread.list.find((m) => m.suspended) ??
+    thread.list.find((m) => memberState(m) === "working") ??
+    thread.list.find((m) => Boolean(m.last_post?.text));
+  const nowLine = thread.state !== "done" && activeMember ? memberLiveNote(activeMember, cwd) : "";
+
+  return (
+    <article
+      className={cn(
+        "rounded-xl px-4 py-3 transition-colors",
+        thread.state === "done" ? "bg-code/55" : "bg-code",
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-2 text-left"
+      >
+        <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+        <span className="flex min-w-0 flex-1 items-baseline gap-2">
+          <span className="truncate text-sm font-medium text-foreground">{thread.name}</span>
+          <span
+            className={cn(
+              "shrink-0 text-xs",
+              thread.state === "warn" ? "font-medium text-warn" : "text-muted-foreground",
+            )}
+          >
+            {statusLabel}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2 font-mono text-xs tabular-nums text-muted-foreground">
+          <MiniProgressBar
+            done={thread.doneCount}
+            running={thread.workingCount}
+            blocked={thread.warnCount}
+            queued={thread.queuedCount}
+          />
+          <span>
+            {thread.doneCount}/{thread.list.length}
+          </span>
+          <ChevronRightIcon
+            className={cn(
+              "size-3.5 text-text-tertiary transition-transform duration-150",
+              open && "rotate-90",
+            )}
+          />
+        </span>
+      </button>
+
+      {goalText && (
+        <p className="mt-1 pl-3.5 text-ui leading-relaxed text-muted-foreground">{goalText}</p>
+      )}
+
+      {nowLine && (
+        <p className="mt-1.5 truncate pl-3.5 text-xs text-muted-foreground" title={nowLine}>
+          <span className="mr-1.5 font-medium text-foreground/75">{t("sw.now")}</span>
+          <span>{nowLine}</span>
+        </p>
+      )}
+
+      <FoldPanel open={open}>
+        <ul className="mt-2.5 ml-3.5 space-y-1.5 border-t border-border-subtle pt-2.5">
+          {thread.list.map((m) => {
+            const st = memberState(m);
+            const visual = taskVisualOf(st);
+            const title = memberTaskTitle(m) || `@${m.name}`;
+            return (
+              <li key={m.name} className="flex items-center gap-2 text-ui">
+                <TaskStateIcon kind={visual} />
+                <span
+                  title={title}
+                  className={cn(
+                    "min-w-0 flex-1 truncate",
+                    visual === "done"
+                      ? "text-muted-foreground"
+                      : visual === "blocked"
+                        ? "text-warn"
+                        : "text-foreground",
+                  )}
+                >
+                  {title}
+                </span>
+                {m.session_id ? (
+                  <button
+                    type="button"
+                    onClick={() => m.session_id && navigateToSubagent(rootId, m.session_id)}
+                    className="shrink-0 rounded-full transition-opacity hover:opacity-80"
+                  >
+                    <BeeChip name={m.name} pose={memberBeePose(m)} />
+                  </button>
+                ) : (
+                  <BeeChip name={m.name} pose={memberBeePose(m)} />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </FoldPanel>
     </article>
   );
 }
 
-/** 仅当存在比最新 Milestone 更新的普通消息时展示单行最新动态速览，避免与 Milestones 重复。 */
-export function latestNonDuplicateRecent(board: SwarmBoard): SwarmEvidence | null {
-  const latest = board.recent?.[0];
-  if (!latest) return null;
-  const newestMilestone = board.decisions.at(-1)?.seq ?? 0;
-  return latest.seq > newestMilestone ? latest : null;
+export function TeamFilterBar({
+  workers,
+  selected,
+  onSelect,
+}: {
+  workers: SwarmMember[];
+  selected: string | null;
+  onSelect: (name: string | null) => void;
+}) {
+  const t = useT();
+  if (workers.length < 2) return null;
+
+  return (
+    <section aria-label={t("sw.team")} className="flex flex-col gap-2 pt-1">
+      <h3 className="px-0.5 text-2xs font-medium text-text-tertiary">{t("sw.team")}</h3>
+      <div className="flex flex-wrap items-start gap-2.5">
+        <button
+          type="button"
+          aria-pressed={selected === null}
+          onClick={() => onSelect(null)}
+          className="group/bee flex w-[52px] flex-col items-center gap-1 text-center"
+        >
+          <MiniSwarmTile
+            names={workers.slice(0, 3).map((m) => m.name)}
+            selected={selected === null}
+          />
+          <span
+            className={cn(
+              "w-full truncate text-2xs transition-colors",
+              selected === null
+                ? "font-medium text-foreground"
+                : "text-muted-foreground group-hover/bee:text-foreground",
+            )}
+          >
+            {t("sw.all")}
+          </span>
+        </button>
+
+        {workers.map((m) => {
+          const st = memberState(m);
+          const isSel = selected === m.name;
+          const dot =
+            st === "interrupted" || st === "user" ? "warn" : st === "working" ? "working" : null;
+          return (
+            <button
+              key={m.name}
+              type="button"
+              aria-label={`@${m.name} · ${t(`sw.${st}`)}`}
+              aria-pressed={isSel}
+              title={`@${m.name} · ${t(`sw.${st}`)} · ${m.model}`}
+              onClick={() => onSelect(isSel ? null : m.name)}
+              className="group/bee flex w-[52px] flex-col items-center gap-1 text-center"
+            >
+              <BeeTile
+                name={m.name}
+                pose={memberBeePose(m)}
+                size="sm"
+                selected={isSel}
+                statusDot={dot}
+              />
+              <span
+                className={cn(
+                  "w-full truncate text-2xs transition-colors",
+                  isSel
+                    ? "font-medium text-foreground"
+                    : "text-muted-foreground group-hover/bee:text-foreground",
+                )}
+              >
+                {m.name}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
 }

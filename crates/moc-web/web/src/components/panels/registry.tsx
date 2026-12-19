@@ -10,7 +10,6 @@ import {
   ListChecksIcon,
   ListTodoIcon,
   MessagesSquareIcon,
-  NetworkIcon,
   PencilIcon,
   SquareTerminalIcon,
 } from "lucide-react";
@@ -22,6 +21,7 @@ import { relativeToCwd } from "@/components/panels/diff-file";
 import { ChangesTabView, DiffTabView } from "@/components/panels/diff-panel";
 import { BtwTab } from "@/components/panels/inspector-tabs";
 import { JobsPanel } from "@/components/panels/jobs-panel";
+import { BeeSprite } from "@/components/swarm/bees";
 import {
   artifactKindOf,
   findArtifactContextTitle,
@@ -318,7 +318,7 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
       };
     case "swarm":
       return {
-        icon: <NetworkIcon className="size-3.5 shrink-0" />,
+        icon: <BeeSprite name="coordinator" pose="landed" size="xs" />,
         title: t("sw.title"),
         tooltip: t("sw.title"),
       };

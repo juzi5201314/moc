@@ -73,6 +73,7 @@ import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
+import { BeeSprite } from "@/components/swarm/bees";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -118,6 +119,7 @@ import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
 import { watchHistory } from "@/store/history-view";
 import { redo, rewind } from "@/store/lifecycle";
+import { usePanel } from "@/store/panel";
 import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { usePrefs } from "@/store/prefs";
 import { useSubscriptions } from "@/store/subscriptions";
@@ -1981,6 +1983,8 @@ function AssistantTurn({
         />
       )}
 
+      {last && !context.parentSessionId && <SwarmChatEntry sessionId={context.sessionId} />}
+
       {!live && (hasCopyText || turn.footer) && (
         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
           {hasCopyText && (
@@ -2008,6 +2012,51 @@ function AssistantTurn({
           </span>
         </div>
       )}
+    </div>
+  );
+}
+
+/** 蜂群对话内轻量直达入口：紧贴最新助手回复下方，不占卡片体积。 */
+function SwarmChatEntry({ sessionId }: { sessionId: string }) {
+  const t = useT();
+  const swarm = useTranscript((state) => state.bySession[sessionId]?.swarm);
+  if (!swarm || swarm.phase === "off") return null;
+
+  const { phase, paused, pulse } = swarm;
+  const working = pulse?.working ?? 0;
+  const interrupted = pulse?.interrupted ?? 0;
+  const subline =
+    phase === "pending"
+      ? t("sw.pending")
+      : paused
+        ? interrupted > 0
+          ? `${t("sw.paused")} · ${t("sw.interruptions", { n: interrupted })}`
+          : t("sw.paused")
+        : interrupted > 0
+          ? t("sw.interruptions", { n: interrupted })
+          : working > 0
+            ? working === 1
+              ? t("sw.worker_running")
+              : t("sw.workers_running", { n: working })
+            : null;
+
+  return (
+    <div className="flex flex-col items-start gap-0.5 pt-0.5">
+      <button
+        type="button"
+        onClick={() =>
+          usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false })
+        }
+        className="inline-flex items-center gap-1.5 text-ui font-medium text-brand hover:underline"
+      >
+        <BeeSprite
+          name="coordinator"
+          pose={working > 0 && !paused ? "working" : "landed"}
+          size="xs"
+        />
+        <span>{t("sw.open_ui")}</span>
+      </button>
+      {subline && <span className="text-xs text-text-tertiary">{subline}</span>}
     </div>
   );
 }

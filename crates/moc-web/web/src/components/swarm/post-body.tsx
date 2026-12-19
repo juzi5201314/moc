@@ -12,7 +12,7 @@ export function stripLeadingMentions(text: string): string {
   return rest || text;
 }
 
-/** 将多行/Markdown 文本压平为单行纯文本摘要（用于列表副标题、蜂巢卡片与悬浮提示）。 */
+/** 将多行/Markdown 文本压平为单行纯文本摘要（用于列表副标题、线程卡片与悬浮提示）。 */
 export function plainPreview(text: string, maxChars = 240): string {
   const flat = text
     .replace(/```[^\n]*\n?([\s\S]*?)```/g, " $1 ")
@@ -23,6 +23,62 @@ export function plainPreview(text: string, maxChars = 240): string {
     .trim();
   if (!flat || flat.length <= maxChars) return flat;
   return `${flat.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+/** 从成员短任务标题或长简报中提取清晰的一句话标题，去掉前缀样板与冗长路径。 */
+export function memberTaskTitle(
+  member: { name: string; task_title?: string | null; brief: string },
+  maxChars = 76,
+): string {
+  const explicit = member.task_title?.trim();
+  if (explicit) return explicit;
+  const raw = member.brief.trim();
+  if (!raw) return "";
+  // 跳过开头的纯工作区环境说明行（如 "工作区 /repo/app..."），取第一句业务目标。
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const picked =
+    lines.find((line) => !/^(?:工作区|workspace)\s+[/~]/i.test(line)) ?? lines[0] ?? "";
+  let clean = plainPreview(picked, 240)
+    .replace(/^【[^】]{1,24}】\s*/, "")
+    .replace(/^@\S+[\s,:：]+/, "")
+    .replace(
+      /^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment|role|task|你负责|负责)\s*[:：]?\s*/i,
+      "",
+    );
+  // 若简报开头重复成员名（如 "renderer: ..."），去掉冗余前缀。
+  const escaped = member.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  clean = clean.replace(new RegExp(`^@?${escaped}(?![\\w-])\\s*[:：,，–—-]\\s*`, "i"), "");
+  // 只取第一句或分号前主干，避免把整段验收标准混进标题。
+  const firstClause = clean.split(/(?<=[.!?。！？])\s+|；|;\s+/)[0]?.trim() || clean;
+  if (firstClause.length <= maxChars) return firstClause.replace(/[。.]$/, "");
+  return `${firstClause.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+const SHORT_TIME_FMT = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+const DAY_TIME_FMT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+/** 极简发帖时刻：当日仅显 HH:MM（不带秒），跨日附短日期。 */
+export function shortClock(ms: number): string {
+  const date = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  return (sameDay ? SHORT_TIME_FMT : DAY_TIME_FMT).format(date);
 }
 
 /** 估算视觉宽度（全角/CJK 计 2，其余计 1），避免中文短字符串在窄栏下漏判溢出。 */
@@ -269,7 +325,7 @@ export function PostMarkdown({
           return (
             <pre
               key={key}
-              className="overflow-x-auto rounded-lg bg-background/70 px-3 py-2 font-mono text-xs leading-relaxed text-foreground ring-1 ring-inset ring-border-subtle"
+              className="overflow-x-auto rounded-xl bg-code px-3 py-2 font-mono text-xs leading-relaxed text-foreground"
             >
               <code>{block.text}</code>
             </pre>
@@ -580,7 +636,7 @@ export function BriefPostContent({
               {parsed.writes.map((path) => (
                 <code
                   key={path}
-                  className="rounded-md bg-background/70 px-1.5 py-0.5 font-mono text-2xs text-foreground break-all ring-1 ring-inset ring-border-subtle"
+                  className="rounded-md bg-accent px-1.5 py-0.5 font-mono text-2xs text-foreground break-all"
                 >
                   {path}
                 </code>

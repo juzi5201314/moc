@@ -1,5 +1,5 @@
 // 图谱只建一次有序事件索引；拖动和播放仅按当前水位查询成员和边，不重扫对话。
-// 提供两种视图：Hive（SVG 六边形组蜂房 + 像素蜜蜂落位与消息光束）与 Mentions（胶囊节点曲线点名图 + 节点聚焦）。
+// 提供两种视图：Hive（SVG 六边形组蜂房 + 矢量蜜蜂落位与消息光束）与 Mentions（胶囊节点曲线点名图 + 节点聚焦）。
 
 import {
   ArrowRightIcon,
@@ -15,7 +15,6 @@ import {
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
-import { SegmentedControl } from "@/components/settings/settings-controls";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
@@ -31,6 +30,7 @@ import {
   PostMarkdown,
   parseBriefPost,
   plainPreview,
+  shortClock,
   stripLeadingMentions,
 } from "./post-body";
 import { MemberStatus, memberState } from "./roster";
@@ -302,7 +302,7 @@ function HiveMap({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="overflow-x-auto rounded-xl bg-code/55 p-2 ring-1 ring-inset ring-border-subtle">
+      <div className="overflow-x-auto rounded-xl bg-code p-2">
         <div className="relative mx-auto" style={{ width: stageW, height: stageH }}>
           <svg
             role="img"
@@ -316,8 +316,8 @@ function HiveMap({
             {/* 中心协调者蜂房 */}
             <path
               d={hexPath(ox, oy, R)}
-              fill="var(--card)"
-              stroke="var(--border-strong)"
+              fill="var(--background)"
+              stroke="var(--border)"
               strokeWidth={1.2}
             />
             <text
@@ -345,7 +345,7 @@ function HiveMap({
             {/* 各分组蜂房 */}
             {placedCells.map((cell) => {
               const isSel = activeCell?.id === cell.id;
-              const stroke = cell.warn > 0 ? "var(--warn)" : "var(--border-strong)";
+              const stroke = cell.warn > 0 ? "var(--warn)" : "var(--border)";
               const activeRatio = cell.live > 0 ? cell.working / cell.live : 0;
               return (
                 // biome-ignore lint/a11y/useSemanticElements: SVG g 无法改写为 HTML button
@@ -370,7 +370,9 @@ function HiveMap({
                   <path
                     d={hexPath(cell.x, cell.y, R)}
                     fill={
-                      isSel ? "color-mix(in srgb, var(--brand) 9%, var(--card))" : "var(--card)"
+                      isSel
+                        ? "color-mix(in srgb, var(--brand) 9%, var(--background))"
+                        : "var(--background)"
                     }
                     stroke={stroke}
                     strokeWidth={1.2}
@@ -444,18 +446,18 @@ function HiveMap({
             ))}
           </svg>
 
-          {/* 像素蜜蜂精灵叠加层（随坐标平滑飞移） */}
+          {/* 矢量蜜蜂精灵叠加层（随坐标平滑飞移） */}
           {Array.from(beePos, ([name, pos]) => {
             const st = memberState(pos.member);
             const spriteSize = pos.queen ? (compact ? "sm" : "lg") : compact ? "xs" : "md";
             const dims =
               spriteSize === "lg"
-                ? { w: 66, h: 54 }
+                ? { w: 46, h: 40 }
                 : spriteSize === "sm"
-                  ? { w: 33, h: 27 }
+                  ? { w: 24, h: 21 }
                   : spriteSize === "xs"
-                    ? { w: 22, h: 18 }
-                    : { w: 44, h: 36 };
+                    ? { w: 18, h: 15 }
+                    : { w: 30, h: 26 };
             const isWarn = st === "interrupted" || st === "user";
             const isWorking = st === "working";
             const groupKey = pos.member.group || t("sw.group");
@@ -487,7 +489,7 @@ function HiveMap({
                 {isWarn && (
                   <span
                     aria-hidden="true"
-                    className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-warn ring-2 ring-card"
+                    className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-warn ring-2 ring-code"
                   />
                 )}
               </button>
@@ -511,7 +513,7 @@ function HiveMap({
 
       {/* 选中蜂房分组成员详情卡 */}
       {activeCell && (
-        <div className="flex flex-col gap-2 rounded-xl bg-card p-3.5 ring-1 ring-inset ring-border-subtle">
+        <div className="flex flex-col gap-2 rounded-xl bg-code p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-baseline gap-2">
               <strong className="text-sm font-semibold text-foreground">{activeCell.title}</strong>
@@ -731,7 +733,7 @@ function MentionsGraph({
   return (
     <div className="flex flex-col gap-3 @min-[46rem]/swarm:grid @min-[46rem]/swarm:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)] @min-[46rem]/swarm:items-start">
       <div className="flex min-w-0 flex-col gap-2">
-        <div className="rounded-xl bg-code/55 p-2.5 ring-1 ring-inset ring-border-subtle">
+        <div className="rounded-xl bg-code p-2.5">
           {focused && (
             <div className="mb-1.5 flex items-center justify-between px-1 text-xs text-muted-foreground">
               <span>
@@ -908,19 +910,22 @@ function MentionsGraph({
                     width={p.w}
                     height={p.h}
                     rx={p.h / 2}
-                    fill={hot ? "color-mix(in srgb, var(--brand) 10%, var(--card))" : "var(--card)"}
-                    stroke={hot ? "var(--brand)" : "var(--border-strong)"}
+                    fill={
+                      hot
+                        ? "color-mix(in srgb, var(--brand) 10%, var(--background))"
+                        : "var(--background)"
+                    }
+                    stroke={hot ? "var(--brand)" : "var(--border)"}
                     strokeWidth={hot ? 1.5 : 1}
                     strokeDasharray={member.status === "killed" ? "2 2" : undefined}
                   />
                   {beeSrc && (
                     <image
                       href={beeSrc}
-                      x={p.x - p.w / 2 + 7}
-                      y={p.y - 9}
-                      width={22}
-                      height={18}
-                      style={{ imageRendering: "pixelated" }}
+                      x={p.x - p.w / 2 + 8}
+                      y={p.y - 8.5}
+                      width={20}
+                      height={17}
                     />
                   )}
                   <circle
@@ -988,7 +993,7 @@ function MentionsGraph({
 
       {/* 频次 Top 边折叠列表 */}
       {filteredLinks.length > 0 && (
-        <div className="flex min-w-0 flex-col gap-1.5 rounded-xl bg-card p-3 ring-1 ring-inset ring-border-subtle">
+        <div className="flex min-w-0 flex-col gap-1.5 rounded-xl bg-code p-3">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-medium text-foreground">
               {focused ? `@${focused}` : t("sw.top_links")}
@@ -1114,9 +1119,9 @@ export default function Replay({ board }: { board: SwarmBoard }) {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
-      <div ref={hostRef} className="mx-auto flex w-full max-w-5xl flex-col gap-3.5">
+      <div ref={hostRef} className="mx-auto flex w-full max-w-3xl flex-col gap-3.5">
         {/* 2 行回放控制条 */}
-        <div className="flex flex-col gap-2.5 rounded-xl bg-code p-3 ring-1 ring-inset ring-border-subtle">
+        <div className="flex flex-col gap-2.5 rounded-xl bg-code p-3">
           {posts.length > 0 && (
             <div className="flex items-center gap-1.5">
               <IconButton
@@ -1203,16 +1208,35 @@ export default function Replay({ board }: { board: SwarmBoard }) {
           )}
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
-            <SegmentedControl
-              ariaLabel={t("sw.graph")}
-              size="xs"
-              value={options.hive ? "hive" : "links"}
-              options={[
-                { value: "hive", label: "Hive" },
-                { value: "links", label: t("sw.relations") },
-              ]}
-              onChange={(mode) => setOptions({ ...options, hive: mode === "hive" })}
-            />
+            <fieldset
+              aria-label={t("sw.graph")}
+              className="m-0 inline-flex w-fit items-center gap-0.5 rounded-lg border-0 p-0.5 ring-1 ring-inset ring-border-subtle"
+            >
+              {(
+                [
+                  { value: true, label: "Hive" },
+                  { value: false, label: t("sw.relations") },
+                ] as const
+              ).map((opt) => {
+                const active = options.hive === opt.value;
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setOptions({ ...options, hive: opt.value })}
+                    className={cn(
+                      "inline-flex h-6 shrink-0 items-center rounded-md px-2 text-2xs transition-colors",
+                      active
+                        ? "bg-accent font-medium text-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </fieldset>
 
             {current && (
               <span className="font-mono text-2xs tabular-nums text-text-tertiary">
@@ -1320,7 +1344,7 @@ export default function Replay({ board }: { board: SwarmBoard }) {
 
             {/* 当前回放帖子完整摘要卡 */}
             {current && (
-              <div className="flex flex-col gap-1.5 rounded-xl bg-code p-3.5 ring-1 ring-inset ring-border-subtle">
+              <div className="flex flex-col gap-1.5 rounded-xl bg-code p-3.5">
                 <div className="flex flex-wrap items-baseline gap-2 text-xs">
                   <span className="font-semibold text-foreground">@{current.author}</span>
                   {current.channel !== "main" && (
@@ -1335,7 +1359,7 @@ export default function Replay({ board }: { board: SwarmBoard }) {
                     </span>
                   )}
                   <time className="ml-auto shrink-0 font-mono text-2xs tabular-nums text-text-tertiary">
-                    #{current.seq} · {new Date(current.at_ms).toLocaleTimeString()}
+                    #{current.seq} · {shortClock(current.at_ms)}
                   </time>
                 </div>
                 <div className="max-h-40 overflow-y-auto">

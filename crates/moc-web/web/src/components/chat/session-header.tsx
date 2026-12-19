@@ -6,7 +6,6 @@ import {
   ChevronRightIcon,
   CopyIcon,
   FolderIcon,
-  HexagonIcon,
   Loader2Icon,
   LockIcon,
   Minimize2Icon,
@@ -22,6 +21,7 @@ import {
 import { Fragment, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { BeeSprite } from "@/components/swarm/bees";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -116,12 +116,10 @@ function SwarmButton({ sessionId }: { sessionId: string }) {
         }
       >
         {!history && (
-          <HexagonIcon
-            aria-hidden="true"
-            className={cn(
-              "size-3 shrink-0 fill-current",
-              !!pulse?.working && "motion-safe:animate-pulse",
-            )}
+          <BeeSprite
+            name="coordinator"
+            pose={pulse?.working && !paused ? "working" : "landed"}
+            size="xs"
           />
         )}
         {label}

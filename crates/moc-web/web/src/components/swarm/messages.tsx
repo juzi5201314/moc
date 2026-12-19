@@ -1,11 +1,9 @@
 import {
   ArrowDownIcon,
   ArrowRightIcon,
-  ArrowUpToLineIcon,
-  CornerDownLeftIcon,
   ImageIcon,
+  ListFilterIcon,
   SearchIcon,
-  SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -29,10 +27,10 @@ import type { SwarmBoard, SwarmMessage, SwarmMessagesParams, SwarmSummary } from
 import { BeeTile } from "./bees";
 import { errorText, queryBoard } from "./data";
 import {
-  BriefPostContent,
   CitedText,
-  CollapsibleProse,
+  PostMarkdown,
   parseBriefPost,
+  shortClock,
   stripLeadingMentions,
 } from "./post-body";
 
@@ -113,53 +111,220 @@ function recipientList(post: SwarmMessage): string[] {
   return post.recipients.filter((r) => r !== post.author);
 }
 
-function sameRecipients(a: SwarmMessage, b: SwarmMessage): boolean {
-  if (a.broadcast !== b.broadcast) return false;
-  const ra = recipientList(a);
-  const rb = recipientList(b);
-  return ra.length === rb.length && ra.every((r, idx) => r === rb[idx]);
+/** 估算是否超过 5 行折叠阈值，配合真实 DOM 溢出检测避免无意义折叠。 */
+function estimateOverflow(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  let width = 0;
+  let lines = 1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code === 10) {
+      lines++;
+      if (lines > 5) return true;
+    } else {
+      width += code > 0x7f ? 2 : 1;
+      if (width > 340) return true;
+    }
+  }
+  return false;
 }
 
-const PostBodyCard = memo(function PostBodyCard({
+const PostRow = memo(function PostRow({
   post,
+  summary,
   highlighted,
-  hasRecipients,
-  compact,
+  unreadHighlight,
   jump,
+  onSelectChannel,
 }: {
   post: SwarmMessage;
+  summary: SwarmSummary;
   highlighted: boolean;
-  hasRecipients: boolean;
-  compact: boolean;
+  unreadHighlight: boolean;
   jump: (seq: number) => void;
+  onSelectChannel: (channel: string) => void;
 }) {
-  const body = hasRecipients ? stripLeadingMentions(post.text) : post.text;
-  const briefPost = useMemo(() => parseBriefPost(body), [body]);
+  const t = useT();
+  const recipients = recipientList(post);
+  const hasRecipients = recipients.length > 0 || post.broadcast;
+  const rawBody = hasRecipients ? stripLeadingMentions(post.text) : post.text;
+  const briefPost = useMemo(() => parseBriefPost(rawBody), [rawBody]);
+  const proseText = briefPost ? briefPost.brief : rawBody;
+  const hasBriefMeta = Boolean(
+    briefPost && (briefPost.writes.length > 0 || briefPost.dependencies || briefPost.acceptance),
+  );
+
+  const [expanded, setExpanded] = useState(false);
+  const [measuredOverflow, setMeasuredOverflow] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const heuristicLong = useMemo(() => estimateOverflow(proseText), [proseText]);
+  const collapsible = heuristicLong || measuredOverflow || hasBriefMeta;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 正文或展开态变化时重测视觉溢出
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    const content = contentRef.current;
+    if (!wrap || !content) {
+      setMeasuredOverflow(false);
+      return;
+    }
+    const measure = () => {
+      if (expanded) return;
+      if (wrap.clientHeight > 0) {
+        setMeasuredOverflow(content.scrollHeight > wrap.clientHeight + 3);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [proseText, expanded]);
+
+  const clamped = collapsible && !expanded;
+
+  const handleRowClick = (e: React.MouseEvent<HTMLElement>) => {
+    if (!collapsible) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button, a, input, select, textarea")) return;
+    const selection = window.getSelection?.()?.toString();
+    if (selection) return;
+    setExpanded((v) => !v);
+  };
 
   return (
-    <div
+    // biome-ignore lint/a11y/useKeyWithClickEvents: 键盘交互由行内展开按钮完整承载
+    <article
+      onClick={handleRowClick}
       className={cn(
-        compact ? "mt-1" : "mt-1.5",
-        "rounded-xl bg-code px-3.5 py-2.5 ring-1 ring-inset",
-        highlighted ? "bg-brand/5 ring-brand/40" : "ring-border-subtle",
+        "grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 rounded-xl px-2.5 py-2.5 transition-colors",
+        collapsible && "cursor-pointer",
+        highlighted
+          ? "bg-brand/[0.08]"
+          : unreadHighlight
+            ? "bg-code/85 hover:bg-code"
+            : "hover:bg-surface-hover",
       )}
     >
-      {briefPost ? (
-        <BriefPostContent parsed={briefPost} jump={jump} />
-      ) : (
-        <CollapsibleProse
-          text={body}
-          jump={jump}
-          maxHeightClass="max-h-40"
-          maxLines={7}
-          charBudget={360}
-        />
-      )}
-    </div>
+      <div className="pt-0.5">
+        <BeeTile name={post.author} pose="landed" size="xs" />
+      </div>
+
+      <div className="min-w-0">
+        <header className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-5">
+          <span className="text-ui font-semibold text-foreground">@{post.author}</span>
+          {post.channel !== "main" && (
+            <button
+              type="button"
+              onClick={() => onSelectChannel(post.channel)}
+              className="inline-flex h-[18px] items-center rounded-full bg-brand/10 px-1.5 font-mono text-2xs text-brand transition-colors hover:bg-brand/15"
+            >
+              #{post.channel}
+            </button>
+          )}
+          {hasRecipients && (
+            <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+              <ArrowRightIcon className="size-3 shrink-0 text-text-tertiary" />
+              <span className="truncate">
+                {recipients.map((r) => `@${r}`).join(" ")}
+                {post.broadcast ? (recipients.length ? " @all" : "@all") : ""}
+              </span>
+            </span>
+          )}
+          <time
+            className="ml-auto shrink-0 whitespace-nowrap font-mono text-2xs tabular-nums text-text-tertiary"
+            title={`#${post.seq} · ${new Date(post.at_ms).toLocaleString()}`}
+          >
+            #{post.seq} · {shortClock(post.at_ms)}
+          </time>
+        </header>
+
+        <div className="mt-0.5">
+          <div
+            ref={wrapRef}
+            className={cn(
+              clamped &&
+                "max-h-[7.75em] overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]",
+            )}
+          >
+            <div ref={contentRef}>
+              <PostMarkdown
+                text={proseText}
+                jump={jump}
+                className="text-ui leading-[1.55] text-foreground/85"
+              />
+            </div>
+          </div>
+
+          {expanded && briefPost && hasBriefMeta && (
+            <div className="mt-2 flex flex-col gap-1.5 border-t border-border-subtle pt-2 text-xs">
+              {briefPost.writes.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="mr-1 text-2xs font-medium text-text-tertiary">
+                    {t("sw.writes")}
+                  </span>
+                  {briefPost.writes.map((path) => (
+                    <code
+                      key={path}
+                      className="rounded-md bg-accent px-1.5 py-0.5 font-mono text-2xs text-foreground break-all"
+                    >
+                      {path}
+                    </code>
+                  ))}
+                </div>
+              )}
+              {briefPost.dependencies && (
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-2xs font-medium text-text-tertiary">
+                    {t("sw.dependencies")}
+                  </span>
+                  <span className="text-muted-foreground [overflow-wrap:anywhere]">
+                    <CitedText text={briefPost.dependencies} jump={jump} />
+                  </span>
+                </div>
+              )}
+              {briefPost.acceptance && (
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-2xs font-medium text-text-tertiary">
+                    {t("sw.acceptance")}
+                  </span>
+                  <span className="text-muted-foreground [overflow-wrap:anywhere]">
+                    <CitedText text={briefPost.acceptance} jump={jump} />
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {collapsible && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+              className={cn(
+                "mt-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground",
+                !expanded && "sr-only focus:not-sr-only",
+              )}
+            >
+              {t(expanded ? "sw.show_less" : "sw.show_more")}
+            </button>
+          )}
+        </div>
+
+        {post.screenshot && (
+          <div className="mt-1.5">
+            <Screenshot summary={summary} post={post} />
+          </div>
+        )}
+      </div>
+    </article>
   );
 });
 
-/** 倒序展示消息板（最新帖置顶，旧帖向下续页）；请求签名变化时整体替换窗口，模型已读与界面滚动分离。 */
+/** 正序聊天流（旧在上、新在下，默认贴底自动跟随最新帖）；与 Antigravity Board 阅读流一致。 */
 function Feed({
   board,
   filter,
@@ -221,7 +386,6 @@ function Feed({
       jumped.current = false;
       setError("");
       setLoadingOlder(false);
-      if (list.current) list.current.scrollTop = 0;
       if (!target && !follow) {
         reqSeq.current += 1;
         setLoading(true);
@@ -254,11 +418,10 @@ function Feed({
             : { ...queryFilter, limit: 200 },
         );
         if (isActive()) {
-          const ordered = [...result.messages].reverse();
           loaded.current = { mode, head: result.summary.head, filterKey };
           setPage({
-            posts: ordered,
-            more: mode === "target" ? (ordered.at(-1)?.seq ?? 0) > 1 : result.more,
+            posts: result.messages,
+            more: mode === "target" ? (result.messages[0]?.seq ?? 0) > 1 : result.more,
             head: result.summary.head,
             filterKey,
           });
@@ -287,7 +450,7 @@ function Feed({
     const el = list.current;
     if (!el || !page.posts.length) return;
     if (follow) {
-      el.scrollTop = 0;
+      el.scrollTop = el.scrollHeight;
     } else if (target && !jumped.current) {
       jumped.current = true;
       el.querySelector(`[data-seq="${target}"]`)?.scrollIntoView?.({ block: "center" });
@@ -295,21 +458,27 @@ function Feed({
   }, [page, follow, target]);
 
   const older = async () => {
-    const oldest = page.posts.at(-1);
+    const oldest = page.posts[0];
     if (!oldest || busy) return;
     const seq = ++reqSeq.current;
+    const el = list.current;
+    const prevHeight = el?.scrollHeight ?? 0;
     setLoadingOlder(true);
     setFollow(false);
     try {
       const result = await queryBoard(summary, { ...queryFilter, before: oldest.seq });
       if (seq !== reqSeq.current) return;
-      const earlier = [...result.messages].reverse();
       setPage((prev) => ({
-        posts: prev.posts.concat(earlier),
+        posts: result.messages.concat(prev.posts),
         more: result.more,
         head: prev.head,
         filterKey: prev.filterKey,
       }));
+      requestAnimationFrame(() => {
+        if (el && prevHeight > 0) {
+          el.scrollTop += el.scrollHeight - prevHeight;
+        }
+      });
     } catch (err) {
       if (seq === reqSeq.current) setError(errorText(err));
     } finally {
@@ -317,9 +486,10 @@ function Feed({
     }
   };
 
-  const unread = useMemo(() => {
-    for (let i = page.posts.length - 1; i >= 0; i--) {
-      const post = page.posts[i];
+  // 首条未读帖序号：在其上方展示极简左对齐 New 分隔线。
+  const firstUnreadSeq = useMemo(() => {
+    if (cut <= 0) return undefined;
+    for (const post of page.posts) {
       if (post.seq > cut && post.author !== "coordinator" && !post.control) {
         return post.seq;
       }
@@ -333,42 +503,46 @@ function Feed({
       return;
     }
     setFollow(true);
+    if (list.current) {
+      list.current.scrollTop = list.current.scrollHeight;
+    }
   };
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={list}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-ui [overflow-anchor:none]"
+        className="min-h-0 flex-1 overflow-y-auto px-4 pt-1 pb-6 text-ui [overflow-anchor:none]"
         onScroll={(e) => {
           const el = e.currentTarget;
-          if (el.scrollTop > 60 && follow) setFollow(false);
-          else if (el.scrollTop <= 4 && !follow && !target && page.head >= head) setFollow(true);
+          const distToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distToBottom > 64 && follow) setFollow(false);
+          else if (distToBottom <= 8 && !follow && !target && page.head >= head) setFollow(true);
         }}
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-col">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-0.5">
+          {page.more && (
+            <div className="mb-2 flex justify-center">
+              <Button variant="secondary" size="xs" disabled={busy} onClick={older}>
+                {t("sw.load_earlier")}
+              </Button>
+            </div>
+          )}
+
           {error && (
             <p role="alert" className="pb-2 text-xs text-destructive">
               {error}
             </p>
           )}
           {!busy && !error && !page.posts.length && (
-            <p className="py-10 text-center text-xs text-muted-foreground">{t("sw.no_result")}</p>
+            <p className="py-12 text-center text-xs text-muted-foreground">{t("sw.no_result")}</p>
           )}
-          {page.posts.map((post, i) => {
-            const previous = page.posts[i - 1];
+
+          {page.posts.map((post) => {
             const highlighted = post.seq === target && !follow;
-            const joined =
-              Boolean(previous) &&
-              !highlighted &&
-              !post.control &&
-              !previous.control &&
-              previous.author === post.author &&
-              previous.channel === post.channel &&
-              sameRecipients(previous, post) &&
-              previous.seq !== unread;
-            const recipients = recipientList(post);
-            const hasRecipients = recipients.length > 0 || post.broadcast;
+            const showNewDivider = post.seq === firstUnreadSeq;
+            const unreadHighlight =
+              cut > 0 && post.seq > cut && post.author !== "coordinator" && !post.control;
 
             if (post.control) {
               return (
@@ -376,7 +550,7 @@ function Feed({
                   key={post.seq}
                   data-seq={post.seq}
                   className={cn(
-                    "mt-2 flex items-baseline gap-2 rounded-lg px-2 py-1 text-xs text-text-tertiary [contain-intrinsic-size:auto_32px] [content-visibility:auto]",
+                    "my-1 flex items-baseline gap-2 rounded-lg px-2.5 py-1 text-xs text-text-tertiary [contain-intrinsic-size:auto_28px] [content-visibility:auto]",
                     highlighted && "bg-accent text-foreground",
                   )}
                 >
@@ -384,7 +558,7 @@ function Feed({
                     <CitedText text={post.text} jump={jump} />
                   </span>
                   <span className="shrink-0 whitespace-nowrap font-mono text-2xs tabular-nums">
-                    #{post.seq} · {new Date(post.at_ms).toLocaleTimeString()}
+                    #{post.seq} · {shortClock(post.at_ms)}
                   </span>
                 </div>
               );
@@ -394,95 +568,38 @@ function Feed({
               <div
                 key={post.seq}
                 data-seq={post.seq}
-                className="[contain-intrinsic-size:auto_96px] [content-visibility:auto]"
+                className="[contain-intrinsic-size:auto_88px] [content-visibility:auto]"
               >
-                <article
-                  className={cn(
-                    "grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-2.5",
-                    joined ? "mt-2.5" : i > 0 ? "mt-4" : "",
-                  )}
-                >
-                  <div className="pt-0.5">
-                    {!joined && <BeeTile name={post.author} pose="landed" size="xs" />}
-                  </div>
-                  <div className="min-w-0">
-                    <header className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                      {!joined && (
-                        <span className="text-ui font-semibold text-foreground">
-                          @{post.author}
-                        </span>
-                      )}
-                      {!joined && post.channel !== "main" && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectChannel(post.channel)}
-                          className="inline-flex items-center rounded-md bg-brand/10 px-1.5 py-0.5 font-mono text-2xs leading-none text-brand transition-colors hover:bg-brand/15"
-                        >
-                          #{post.channel}
-                        </button>
-                      )}
-                      {!joined && hasRecipients && (
-                        <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-                          <ArrowRightIcon className="size-3 shrink-0 text-text-tertiary" />
-                          <span className="truncate">
-                            {recipients.map((r) => `@${r}`).join(" ")}
-                            {post.broadcast ? (recipients.length ? " @all" : "@all") : ""}
-                          </span>
-                        </span>
-                      )}
-                      <time
-                        className="ml-auto shrink-0 whitespace-nowrap font-mono text-2xs tabular-nums text-text-tertiary"
-                        title={`#${post.seq} · ${new Date(post.at_ms).toLocaleString()}`}
-                      >
-                        #{post.seq} · {new Date(post.at_ms).toLocaleTimeString()}
-                      </time>
-                    </header>
-
-                    <PostBodyCard
-                      post={post}
-                      highlighted={highlighted}
-                      hasRecipients={hasRecipients}
-                      compact={joined}
-                      jump={jump}
-                    />
-
-                    {post.screenshot && (
-                      <div className="mt-1.5">
-                        <Screenshot summary={summary} post={post} />
-                      </div>
-                    )}
-                  </div>
-                </article>
-                {post.seq === unread && (
-                  <div className="my-3 flex items-center gap-2 text-2xs font-medium text-brand">
-                    <span className="h-px flex-1 bg-brand/25" />
-                    <span>{t("sw.unread")}</span>
+                {showNewDivider && (
+                  <div className="my-3 flex items-center gap-2.5 px-2.5 text-2xs font-medium text-brand">
+                    <span>{t("sw.new_divider")}</span>
                     <span className="h-px flex-1 bg-brand/25" />
                   </div>
                 )}
+
+                <PostRow
+                  post={post}
+                  summary={summary}
+                  highlighted={highlighted}
+                  unreadHighlight={unreadHighlight}
+                  jump={jump}
+                  onSelectChannel={onSelectChannel}
+                />
               </div>
             );
           })}
-          {page.more && (
-            <div className="mt-4 flex justify-center">
-              <Button variant="secondary" size="xs" disabled={busy} onClick={older}>
-                <ArrowDownIcon data-icon="inline-start" />
-                {t("sw.earlier")}
-              </Button>
-            </div>
-          )}
         </div>
       </div>
 
       {!follow && (
-        <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
+        <div className="pointer-events-none absolute right-4 bottom-4 z-10">
           <button
             type="button"
             onClick={followLatest}
-            className="pointer-events-auto inline-flex h-7 items-center gap-1.5 rounded-full bg-popover/95 px-3 text-xs font-medium text-foreground shadow-[var(--elevation-popover)] backdrop-blur-md transition-colors hover:bg-popover"
+            className="pointer-events-auto inline-flex h-7 items-center gap-1.5 rounded-full bg-popover/95 px-3 text-xs font-medium text-foreground backdrop-blur-md shadow-[var(--elevation-popover)] transition-colors hover:bg-surface-hover"
           >
-            <ArrowUpToLineIcon className="size-3.5 text-muted-foreground" />
-            <span>{t(page.head < head ? "sw.new_posts" : "sw.follow")}</span>
+            <ArrowDownIcon className="size-3.5 text-muted-foreground" />
+            <span>{t(page.head < head ? "sw.new_posts" : "sw.latest_btn")}</span>
           </button>
         </div>
       )}
@@ -501,7 +618,6 @@ export function Messages({
 }) {
   const t = useT();
   const [filter, setFilter] = useState<Filter>({});
-  const [ref, setRef] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const members = useMemo(() => board.members.map((m) => m.name), [board.members]);
 
@@ -512,7 +628,6 @@ export function Messages({
 
   const clearAll = () => {
     setFilter({});
-    setRef("");
     if (target) jump();
   };
 
@@ -524,44 +639,31 @@ export function Messages({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 border-b border-border-subtle bg-background">
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 py-2.5">
-          {/* 行 1：搜索 + #seq 定位 + 筛选抽屉开关 */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="relative flex min-w-32 flex-1 items-center">
+      {/* 极简搜索条：仅保留搜索框（支持输入 #seq 回车直达）+ 单一筛选图标钮 */}
+      <div className="shrink-0 bg-background">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-4 pt-3 pb-2">
+          <div className="flex items-center gap-1.5">
+            <form
+              className="relative flex min-w-0 flex-1 items-center"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const raw = filter.search?.trim() ?? "";
+                const seqMatch = raw.match(/^#([1-9]\d{0,8})$/);
+                if (seqMatch) {
+                  setFilter({});
+                  jump(Number(seqMatch[1]));
+                }
+              }}
+            >
               <SearchIcon className="pointer-events-none absolute left-2.5 size-3.5 text-text-tertiary" />
               <Input
-                className="h-8 w-full pl-8 text-xs"
+                className="h-8 w-full pl-8 text-ui"
                 type="search"
                 aria-label={t("sw.search")}
                 placeholder={t("sw.search")}
                 value={filter.search ?? ""}
                 onChange={(e) => change("search", e.target.value)}
               />
-            </div>
-
-            <form
-              className="flex items-center gap-1"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const n = Number(ref.trim().replace(/^#/, ""));
-                if (Number.isSafeInteger(n) && n > 0) {
-                  setFilter({});
-                  jump(n);
-                }
-              }}
-            >
-              <Input
-                aria-label={t("sw.jump_hint")}
-                className="h-8 w-20 font-mono text-xs tabular-nums"
-                inputMode="numeric"
-                placeholder="#seq"
-                value={ref}
-                onChange={(e) => setRef(e.target.value)}
-              />
-              <IconButton type="submit" size="sm" label={t("sw.jump")}>
-                <CornerDownLeftIcon />
-              </IconButton>
             </form>
 
             <div className="relative">
@@ -571,7 +673,7 @@ export function Messages({
                 label={t("sw.filter")}
                 onClick={() => setFiltersOpen((v) => !v)}
               >
-                <SlidersHorizontalIcon />
+                <ListFilterIcon />
               </IconButton>
               {hasHiddenFilter && !filtersOpen && (
                 <span
@@ -589,7 +691,6 @@ export function Messages({
             )}
           </div>
 
-          {/* 行 2：频道水平切换条（仅多频道时显现） */}
           {showChannels && (
             <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none]">
               <button
@@ -626,7 +727,6 @@ export function Messages({
             </div>
           )}
 
-          {/* 按需折叠的作者 / 收件人筛选抽屉 */}
           <FoldPanel open={filtersOpen}>
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <FilterChoice

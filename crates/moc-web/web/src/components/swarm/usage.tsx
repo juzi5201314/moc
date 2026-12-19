@@ -91,8 +91,8 @@ export function SwarmBreakdown({ usage }: { usage: SwarmUsage }) {
       aria-label={t("sw.subtotal")}
       className="flex min-w-0 flex-col gap-3 text-xs tabular-nums"
     >
-      {/* 顶部三栏 KPI 汇总卡：对齐 UsageTab 视觉阶梯 */}
-      <div className="flex flex-col gap-3 rounded-xl bg-code p-3.5 ring-1 ring-inset ring-border-subtle">
+      {/* 顶部三栏 KPI 汇总卡：对齐 moc 原生柔灰内嵌卡 */}
+      <div className="flex flex-col gap-3 rounded-xl bg-code p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-xs font-semibold text-foreground">{t("sw.subtotal")}</h3>
           <span
@@ -157,10 +157,7 @@ export function SwarmBreakdown({ usage }: { usage: SwarmUsage }) {
               const share = total ? amount / total : 0;
               const open = expanded.has(m.name);
               return (
-                <div
-                  key={m.name}
-                  className="overflow-hidden rounded-xl bg-card ring-1 ring-inset ring-border-subtle"
-                >
+                <div key={m.name} className="overflow-hidden rounded-xl bg-code">
                   <button
                     type="button"
                     aria-expanded={open}
@@ -209,7 +206,7 @@ export function SwarmBreakdown({ usage }: { usage: SwarmUsage }) {
                   </button>
 
                   <FoldPanel open={open}>
-                    <div className="flex flex-col gap-2 border-t border-border-subtle bg-code/50 px-3 py-2.5">
+                    <div className="flex flex-col gap-2 border-t border-border-subtle px-3 py-2.5">
                       <Metrics data={m} />
                       {!m.models.length ? (
                         <span className="text-xs text-muted-foreground">
@@ -220,7 +217,7 @@ export function SwarmBreakdown({ usage }: { usage: SwarmUsage }) {
                           {m.models.map((row) => (
                             <div
                               key={row.model}
-                              className="flex flex-col gap-1 rounded-lg bg-code px-2.5 py-2"
+                              className="flex flex-col gap-1 rounded-lg bg-background/75 px-2.5 py-2"
                             >
                               <div className="flex flex-wrap items-baseline justify-between gap-2 font-mono text-2xs">
                                 <span className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
