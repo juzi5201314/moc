@@ -290,6 +290,19 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
                 !plain.permits("post_message") && !plain.permits("write") && !plain.permits("bash")
             );
         }
+        let mut def = crate::tools::Tool::def(&BoardTool("swarm"));
+        role.define(&mut def);
+        let actions: Vec<&str> = def.parameters["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            actions.contains(&"resume"),
+            role == Role::Coordinator(SwarmPhase::Running),
+            "仅运行态/完成态协调者暴露 resume 动作：{role:?} -> {actions:?}"
+        );
     }
     assert_eq!(all.len(), 4);
 }

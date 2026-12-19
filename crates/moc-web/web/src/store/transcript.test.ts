@@ -23,6 +23,7 @@ vi.mock("./prefs", () => ({
 import { rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
 import { hasOwnPrompt, reanswerAsk, retrySession, sendPrompt } from "./actions";
+import { useComposer } from "./composer";
 import { closeSession, loadOlder, openSession, reloadReadOnly } from "./lifecycle";
 import { SESSION_UNREAD_KEY, useSessionMeta } from "./session-meta";
 import { resetSubscriptionsForTest } from "./subscriptions";
@@ -220,6 +221,61 @@ describe("提示失败收尾", () => {
     expectIdle();
     expect(errors()).toHaveLength(1);
     expect(contents()).toContain("恢复成功");
+  });
+
+  it("发送在落盘前被后端拒绝时撤回未送达气泡、还原草稿且不残留错误与 Retry", async () => {
+    useTranscript.getState().ensureView(info);
+    useComposer.getState().clearDraft(info.id);
+    vi.mocked(rpc.call).mockImplementation(async (method) => {
+      if (method === "session/context") return CONTEXT;
+      if (method === "session/list") return { sessions: [] };
+      if (method === "session/history")
+        return { type: "page", page: { entries: [], has_more: false } };
+      send({
+        type: "operation_started",
+        operation_id: "op-reject",
+        kind: "prompt",
+        started_at_ms: 1,
+      });
+      send({
+        type: "operation_finished",
+        outcome: {
+          operation_id: "op-reject",
+          kind: "prompt",
+          phase: "failed",
+          error: "会话错误：蜂群已挂起，请先恢复工作",
+          finished_at_ms: 2,
+        },
+      });
+      throw new RpcError(ErrorCode.InternalError, "会话错误：蜂群已挂起，请先恢复工作", {
+        prompt_started: false,
+      });
+    });
+    await sendPrompt(info.id, [{ type: "text", text: "帮我总结一下" }]);
+    expectIdle();
+    expect(
+      useTranscript.getState().bySession[info.id].blocks.filter((block) => block.kind === "user"),
+    ).toHaveLength(0);
+    expect(errors()).toHaveLength(0);
+    expect(useComposer.getState().drafts[info.id]?.text).toBe("帮我总结一下");
+    useComposer.getState().clearDraft(info.id);
+  });
+
+  it("retry 收到服务端 InvalidParams 拒绝时不向对话末尾叠加红叉错误", async () => {
+    useTranscript.getState().ensureView(info);
+    vi.mocked(rpc.call).mockImplementation(async (method) => {
+      if (method === "session/context") return CONTEXT;
+      if (method === "session/list") return { sessions: [] };
+      if (method === "session/history")
+        return { type: "page", page: { entries: [], has_more: false } };
+      throw new RpcError(
+        ErrorCode.InvalidParams,
+        "上一轮已正常结束，没有可重试的内容；请直接发送新消息",
+      );
+    });
+    await retrySession(info.id);
+    expectIdle();
+    expect(errors()).toHaveLength(0);
   });
 });
 

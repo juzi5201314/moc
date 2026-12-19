@@ -381,6 +381,8 @@ export type SessionView = {
   swarm: SwarmSummary | null;
   /** 可恢复的休眠/中断工作摘要（会话重启或 `/pause` 后展示 Resume 入口）。 */
   recoverable: RecoverableWorkSummary | null;
+  /** 最近一次主操作是否在提示启动/落盘前即被服务端拒绝（`operation_finished` 无 `prompt_id`）。 */
+  preStartRejected?: boolean;
   seq: number;
 };
 
@@ -1850,6 +1852,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.running = true;
       view.activeOperationId = update.operation_id;
       view.activeOperationKind = update.kind;
+      view.preStartRejected = false;
       break;
     case "operation_finished": {
       if (!view.activeOperationId || view.activeOperationId === update.outcome.operation_id) {
@@ -1859,10 +1862,18 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       }
       const outcome = update.outcome;
       const errorText = outcome.error?.trim();
+      const tail = view.blocks.at(-1);
+      const rejectedBeforeStart =
+        outcome.phase === "failed" &&
+        !outcome.prompt_id &&
+        (outcome.kind === "prompt" || outcome.kind === "retry") &&
+        !(tail && isErrorFooter(tail));
+      view.preStartRejected = rejectedBeforeStart;
       if (
         outcome.phase === "failed" &&
         errorText &&
         (outcome.kind === "prompt" || outcome.kind === "retry") &&
+        !rejectedBeforeStart &&
         !hasTrailingTurnError(view.blocks)
       ) {
         insertTrailingTurnError(view, errorText);
@@ -3009,15 +3020,29 @@ export function appendLocalUser(
   text: string,
   images: ImageSource[],
   attachments: UserAttachment[] = [],
-): void {
+): string {
+  const id = nextId(view);
+  view.preStartRejected = false;
   pushUserBlock(view, {
     kind: "user",
-    id: nextId(view),
+    id,
     text,
     images,
     attachments,
     atMs: Date.now(),
   });
+  return id;
+}
+
+/** 仅当本端乐观插入的用户气泡尚未落盘且未启动回复时撤回，避免留下幽灵气泡。 */
+export function rollbackLocalUser(view: SessionView, blockId: string): boolean {
+  if (view.live) return false;
+  const index = view.blocks.findIndex(
+    (block) => block.kind === "user" && block.id === blockId && !block.entryId,
+  );
+  if (index < 0 || index !== view.blocks.length - 1) return false;
+  view.blocks.splice(index, 1);
+  return true;
 }
 
 export function appendLocalStatus(view: SessionView, tone: StatusTone, text: string): void {

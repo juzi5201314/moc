@@ -15,6 +15,7 @@ import {
   applyUpdate,
   createView,
   interruptLive,
+  rollbackLocalUser,
   type SessionView,
   syncJobsSnapshot,
   type UserAttachment,
@@ -63,7 +64,8 @@ export type TranscriptState = {
     text: string,
     images: ImageSource[],
     attachments?: UserAttachment[],
-  ) => void;
+  ) => string | null;
+  rollbackLocalUser: (sessionId: string, blockId: string) => boolean;
   localStatus: (sessionId: string, tone: "info" | "warn" | "error", text: string) => void;
   failPrompt: (sessionId: string) => void;
   /** 仅用于测试或显式本地中止。 */
@@ -169,12 +171,25 @@ export const useTranscript = create<TranscriptState>()((set) => ({
   },
   localUser: (sessionId, text, images, attachments) => {
     flushDeltas();
+    let created: string | null = null;
     set(
       withBlockChanges((state: TranscriptState) => {
         const view = state.bySession[sessionId];
-        if (view) appendLocalUser(view, text, images, attachments);
+        if (view) created = appendLocalUser(view, text, images, attachments);
       }),
     );
+    return created;
+  },
+  rollbackLocalUser: (sessionId, blockId) => {
+    flushDeltas();
+    let removed = false;
+    set(
+      withBlockChanges((state: TranscriptState) => {
+        const view = state.bySession[sessionId];
+        if (view) removed = rollbackLocalUser(view, blockId);
+      }),
+    );
+    return removed;
   },
   localStatus: (sessionId, tone, text) => {
     flushDeltas();

@@ -111,7 +111,7 @@ pub(crate) async fn run_retry(
         )
         .await
         .map_err(to_rpc)?;
-        if !resumed_agents.is_empty() || resumed_swarm != 0 {
+        if !resumed_agents.is_empty() || resumed_swarm.resumed {
             let has_active_goal = record
                 .state
                 .lock()
@@ -134,7 +134,8 @@ pub(crate) async fn run_retry(
                 .iter()
                 .filter(|agent| crate::fusion_view::visible_agent(agent))
                 .count()
-                + resumed_swarm;
+                + resumed_swarm.agents;
+            // 恢复成功属于状态提醒而非失败中止，不置 `terminal: true`，避免前端渲染红叉与误挂 Retry 按钮。
             op_ctx.emit(moc_protocol::methods::SessionUpdate::GuardNotice {
                 prompt_id: prompt_id.clone(),
                 message: if visible == 0 {
@@ -143,7 +144,7 @@ pub(crate) async fn run_retry(
                     moc_i18n::t!("core.err.resumed_background_summary", agents = visible)
                         .into_owned()
                 },
-                terminal: true,
+                terminal: false,
                 transient: false,
             });
             op_ctx.emit(moc_protocol::methods::SessionUpdate::PromptFinished {
@@ -164,7 +165,7 @@ pub(crate) async fn run_retry(
                 },
             });
             drop(guard);
-            if resumed_swarm != 0
+            if resumed_swarm.resumed
                 && let Some(summary) = crate::swarm::summary(&inner, &session_id).await
             {
                 crate::swarm::kick(&inner, &session_id, &summary.swarm_id);

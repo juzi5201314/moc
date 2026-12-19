@@ -24,7 +24,7 @@ impl Role {
             }
             Self::Member(SwarmKind::Narrator) => &["status", "narrate"],
             Self::Coordinator(_) => &[
-                "status", "models", "title", "add", "model", "kill", "channel",
+                "status", "models", "title", "add", "model", "kill", "resume", "channel",
             ],
             Self::Member(_) => &["status", "models", "add", "model", "kill", "channel"],
         }
@@ -56,7 +56,7 @@ impl Tool for BoardTool {
     fn description(&self) -> &'static str {
         match self.0 {
             "swarm" => {
-                "Manage this swarm. add requires name, kind, group, task (optional n) or tasks, writes, dependencies and acceptance. Use fork only to copy an existing member's conversation. submit ends planning; only the user or kernel can approve. Use status for the roster."
+                "Manage this swarm. add requires name, kind, group, task (optional n) or tasks, writes, dependencies and acceptance. Use fork only to copy an existing member's conversation. submit ends planning; only the user or kernel can approve. Use status for the roster and resume (optional name or 'all') to resume suspended members."
             }
             "post_message" => {
                 "Post to the board. Address @name, @group, @#channel or @all; cite #seq. Optional screenshot must be your own image artifact URI."
@@ -326,6 +326,16 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                 stop = tx.state.kill(&actor, &name)?;
                 tx.control_post(&actor, format!("kill {name}"));
                 json!({"removed":name})
+            }
+            "resume" => {
+                let target = args["name"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_lowercase);
+                let resumed = tx.resume_members(target.as_deref()).await?;
+                tx.control_post(&actor, format!("resume {}", resumed.join(", ")));
+                json!({"resumed": resumed})
             }
             "model" => {
                 tx.state.allowed(&actor, &name, true)?;

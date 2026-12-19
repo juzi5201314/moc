@@ -148,7 +148,7 @@ pub(crate) async fn run_prompt_with_lock(
             None,
             Some(error.message.clone()),
         );
-        return Err(error);
+        return Err(mark_pre_start_error(error));
     }
     op_ctx.emit(SessionUpdate::LockChanged {
         lock: inner.sessions.lease_info(&session_id, &record),
@@ -166,7 +166,7 @@ pub(crate) async fn run_prompt_with_lock(
             None,
             Some(error.message.clone()),
         );
-        return Err(error);
+        return Err(mark_pre_start_error(error));
     }
     let runtime = inner.runtime(&session_id).await;
     *runtime.pending_suspend.lock() = None;
@@ -243,35 +243,39 @@ pub(crate) async fn run_prompt_with_lock(
         Err(_) if op_ctx.cancel.is_cancelled() => FinishReason::Cancelled,
         Err(_) => FinishReason::Other("error".into()),
     };
+    let sequence_after = record.state.lock().await.prompt_sequence;
+    let prompt_started = result.is_ok() || sequence_after != sequence_before;
     let final_prompt_id = match &result {
         Ok(result) => result.prompt_id.clone(),
-        Err(_) => crate::ids::prompt_id(record.state.lock().await.prompt_sequence),
+        Err(_) => crate::ids::prompt_id(sequence_after),
     };
-    if let Err(error) = &result
-        && finish_reason != FinishReason::Cancelled
-        && !error.notified
-    {
-        let message = error.rpc.message.trim();
-        if !message.is_empty() {
-            super::warnings::emit_fatal(&op_ctx, &final_prompt_id, message);
+    if prompt_started {
+        if let Err(error) = &result
+            && finish_reason != FinishReason::Cancelled
+            && !error.notified
+        {
+            let message = error.rpc.message.trim();
+            if !message.is_empty() {
+                super::warnings::emit_fatal(&op_ctx, &final_prompt_id, message);
+            }
         }
-    }
-    match &result {
-        Ok(result) => {
-            op_ctx.emit(SessionUpdate::PromptFinished {
-                prompt_id: result.prompt_id.clone(),
-                message: result.message.clone(),
-                finish_reason: result.finish_reason.clone(),
-                usage: result.usage,
-            });
-        }
-        Err(_) => {
-            op_ctx.emit(SessionUpdate::PromptFinished {
-                prompt_id: final_prompt_id.clone(),
-                message: Message::default(),
-                finish_reason: finish_reason.clone(),
-                usage: Usage::default(),
-            });
+        match &result {
+            Ok(result) => {
+                op_ctx.emit(SessionUpdate::PromptFinished {
+                    prompt_id: result.prompt_id.clone(),
+                    message: result.message.clone(),
+                    finish_reason: result.finish_reason.clone(),
+                    usage: result.usage,
+                });
+            }
+            Err(_) => {
+                op_ctx.emit(SessionUpdate::PromptFinished {
+                    prompt_id: final_prompt_id.clone(),
+                    message: Message::default(),
+                    finish_reason: finish_reason.clone(),
+                    usage: Usage::default(),
+                });
+            }
         }
     }
     runtime.steering.lock().await.accepting = false;
@@ -312,7 +316,13 @@ pub(crate) async fn run_prompt_with_lock(
             .await
             .map_err(to_rpc)?;
     }
-    let result = result.map_err(|error| error.rpc);
+    let result = result.map_err(|error| {
+        if prompt_started {
+            error.rpc
+        } else {
+            mark_pre_start_error(error.rpc)
+        }
+    });
     for entry in super::super::management::drain_steering(&inner, &session_id, true)
         .await
         .map_err(to_rpc)?
@@ -384,9 +394,9 @@ pub(crate) async fn run_prompt_with_lock(
     emit_operation_finished(
         &op_ctx,
         op_kind,
-        Some(final_prompt_id),
+        prompt_started.then_some(final_prompt_id),
         phase,
-        Some(finish_reason.clone()),
+        prompt_started.then_some(finish_reason.clone()),
         error_text,
     );
 
@@ -606,6 +616,13 @@ pub(crate) async fn run_prompt_with_lock(
     }
 
     result
+}
+
+fn mark_pre_start_error(mut error: RpcError) -> RpcError {
+    if error.data.is_none() {
+        error.data = Some(serde_json::json!({ "prompt_started": false }));
+    }
+    error
 }
 
 fn emit_operation_finished(

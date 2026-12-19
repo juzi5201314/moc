@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use moc_protocol::methods::{SwarmKind, SwarmPhase, SwarmPulse, SwarmStatus};
 
-use super::board::active;
+use super::board::{active, matches};
 use super::journal::{Delivery, State, Tx};
 use super::{COORDINATOR, roster, stale, supported};
 use crate::CoreError;
@@ -55,18 +55,25 @@ impl Tx {
     /// 进程重启后，原来在途或排队的工作也须等待明确授权。只改事务副本，查看不写磁盘。
     pub fn project_recovery(&mut self) {
         let view = &mut self.state.view;
+        let complete = view.summary.phase == SwarmPhase::Complete;
         if !matches!(view.summary.phase, SwarmPhase::Off | SwarmPhase::Pending)
             && (view.summary.paused || self.store.live.is_none())
         {
             for m in &mut view.members {
+                if !active(m)
+                    || (complete && m.kind.is_some_and(|k| k != SwarmKind::Narrator))
+                {
+                    continue;
+                }
                 if m.status == SwarmStatus::Working
                     || (m.status == SwarmStatus::Waiting && self.state.mail.contains_key(&m.name))
                 {
                     m.suspended = true;
                     view.summary.paused = true;
+                } else if m.suspended {
+                    view.summary.paused = true;
                 }
             }
-            view.summary.paused |= view.summary.phase == SwarmPhase::Running;
         }
         self.state.refresh_pulse();
     }
@@ -184,10 +191,56 @@ impl Tx {
         Ok(count)
     }
 
+    /// 供协调者工具按需恢复指定（或全部）挂起的非协调者活跃成员。
+    pub async fn resume_members(&mut self, target: Option<&str>) -> Result<Vec<String>, CoreError> {
+        let matched: Vec<(String, bool)> = self
+            .state
+            .view
+            .members
+            .iter()
+            .filter(|m| {
+                active(m)
+                    && m.kind.is_some()
+                    && m.session_id.is_some()
+                    && match target {
+                        None | Some("all") => m.suspended,
+                        Some(name) => matches(&m.name, name),
+                    }
+            })
+            .map(|m| (m.name.clone(), m.suspended))
+            .collect();
+        if matched.is_empty() {
+            return Err(super::invalid(match target {
+                None | Some("all") => "No suspended members to resume.",
+                Some(_) => "No matching active member.",
+            }));
+        }
+        let targets: Vec<String> = matched
+            .into_iter()
+            .filter_map(|(name, suspended)| suspended.then_some(name))
+            .collect();
+        if targets.is_empty() {
+            return Err(super::invalid("Target member is not suspended."));
+        }
+        let selected: HashSet<&str> = targets.iter().map(String::as_str).collect();
+        self.restore(Some(&selected)).await?;
+        if let Some(caps) = self.store.live.clone() {
+            self.rearm(caps);
+        }
+        Ok(targets)
+    }
+
     fn rearm(&mut self, caps: ClientCapabilitySnapshot) {
         self.state.view.summary.paused = false;
         self.recovery = Some(caps);
     }
+}
+
+/// 蜂群恢复结果：区分“仅解除暂停/重新布防”与“实际恢复的挂起成员数”。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SwarmResume {
+    pub resumed: bool,
+    pub agents: usize,
 }
 
 /// 统一恢复不动已停驻成员，不重发简报，也不让旧审批自动生效。
@@ -195,9 +248,9 @@ pub(crate) async fn resume(
     inner: &Arc<CoreInner>,
     root: &str,
     caps: &ClientCapabilitySnapshot,
-) -> Result<usize, CoreError> {
+) -> Result<SwarmResume, CoreError> {
     if !supported(&caps.frontend) {
-        return Ok(0);
+        return Ok(SwarmResume::default());
     }
     let record = inner.sessions.get(root).await?;
     if record
@@ -208,19 +261,22 @@ pub(crate) async fn resume(
         .as_ref()
         .is_none_or(|c| matches!(c.summary.phase, SwarmPhase::Off | SwarmPhase::Pending))
     {
-        return Ok(0);
+        return Ok(SwarmResume::default());
     }
     let mut tx = Tx::open(inner, root).await?;
     tx.project_recovery();
     let paused = tx.state.view.summary.paused;
     let count = tx.restore(None).await?;
     if !paused && count == 0 && tx.state.mail.is_empty() {
-        return Ok(0);
+        return Ok(SwarmResume::default());
     }
     tx.rearm(caps.clone());
     tx.state.view.summary.version += 1;
     tx.commit().await?;
-    Ok(count.max(1))
+    Ok(SwarmResume {
+        resumed: true,
+        agents: count,
+    })
 }
 
 pub(super) fn pace(inner: &CoreInner, providers: HashSet<String>) {

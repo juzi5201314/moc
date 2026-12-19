@@ -107,6 +107,7 @@ import {
   type PendingItem,
   retainDraftImages,
   splitDraftImages,
+  stashSubmittedDraft,
   toInput,
   useComposer,
 } from "@/store/composer";
@@ -1387,11 +1388,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     useComposer.getState().restore(sessionId, outgoing.keep);
     if (!running) {
       const uploads = files.filter((file) => !file.path);
+      const sentDraft = { text, images, files, pastes };
+      stashSubmittedDraft(sessionId, sentDraft);
       void sendPrompt(sessionId, input, {
         ...(swarm ? { swarm } : {}),
-        ...(uploads.length > 0
-          ? { uploads: { files: uploads, draft: { text, images, files, pastes } } }
-          : {}),
+        ...(uploads.length > 0 ? { uploads: { files: uploads, draft: sentDraft } } : {}),
       });
       return;
     }

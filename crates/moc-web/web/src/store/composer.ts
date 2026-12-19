@@ -83,6 +83,19 @@ export type ComposerState = {
 
 const EMPTY: Draft = { text: "", images: [], files: [] };
 
+/** 本次提交前暂存的原始草稿：若后端在落盘前拒绝发送，立即无损还原回输入框。 */
+const submittedDrafts = new Map<string, Draft>();
+
+export function stashSubmittedDraft(sessionId: string, draft: Draft): void {
+  submittedDrafts.set(sessionId, draft);
+}
+
+export function takeSubmittedDraft(sessionId: string): Draft | undefined {
+  const draft = submittedDrafts.get(sessionId);
+  if (draft) submittedDrafts.delete(sessionId);
+  return draft;
+}
+
 export const useComposer = create<ComposerState>()((set) => ({
   drafts: {},
   pending: {},
@@ -252,6 +265,7 @@ export const useComposer = create<ComposerState>()((set) => ({
     }),
   dropSession: (sessionId) =>
     set((state) => {
+      submittedDrafts.delete(sessionId);
       const hasDraft = sessionId in state.drafts;
       const hasPending = sessionId in state.pending;
       if (!hasDraft && !hasPending) return {};

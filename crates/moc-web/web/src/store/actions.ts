@@ -27,6 +27,7 @@ import {
   type PendingItem,
   retainDraftImages,
   splitDraftImages,
+  takeSubmittedDraft,
   toInput,
   useComposer,
 } from "./composer";
@@ -59,6 +60,33 @@ export type SendOptions = {
    * 上传失败时把 `draft` 恢复进输入框。 */
   uploads?: { files: ComposerFile[]; draft: Draft };
 };
+
+function isPreStartRejectionError(error: unknown): boolean {
+  if (!(error instanceof RpcError)) return false;
+  if (
+    typeof error.data === "object" &&
+    error.data !== null &&
+    "prompt_started" in error.data &&
+    (error.data as { prompt_started?: unknown }).prompt_started === false
+  ) {
+    return true;
+  }
+  return (
+    error.code === ErrorCode.InvalidParams ||
+    error.code === ErrorCode.SessionBusy ||
+    error.code === ErrorCode.SessionLocked
+  );
+}
+
+function restoreDraftIfIdle(sessionId: string, draft: Draft): void {
+  const composer = useComposer.getState();
+  const current = composer.drafts[sessionId];
+  const userTyped = Boolean(
+    current &&
+      (current.text.length > 0 || current.files.length > 0 || (current.pastes?.length ?? 0) > 0),
+  );
+  if (!userTyped) composer.restore(sessionId, draft);
+}
 
 function errorText(error: unknown): string {
   return error instanceof RpcError || error instanceof Error ? error.message : String(error);
@@ -292,6 +320,7 @@ export async function sendPrompt(
   }
   if (isSessionSyncing(sessionId)) return;
   if (prompt.length === 0 && !options.uploads?.files.length) return;
+  const submittedDraft = takeSubmittedDraft(sessionId) ?? options.uploads?.draft;
   let input = prompt;
   let target: string;
   try {
@@ -324,6 +353,7 @@ export async function sendPrompt(
     }
   }
 
+  let localUserId: string | null = null;
   if (options.echo ?? true) {
     const text = input.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
     const images = input.flatMap((part) => (part.type === "image" ? [part.source] : []));
@@ -332,7 +362,7 @@ export async function sendPrompt(
         ? [{ path: part.path, kind: "file" as const, ref: `#${part.name}` }]
         : [],
     );
-    useTranscript.getState().localUser(target, text, images, attachments);
+    localUserId = useTranscript.getState().localUser(target, text, images, attachments);
   }
   ensureListed(target);
   if (!options.automatic) useSessions.getState().bumpSession(target);
@@ -348,6 +378,22 @@ export async function sendPrompt(
       });
     } catch (error) {
       if (isTransportClosed(error)) throw error;
+      const transcript = useTranscript.getState();
+      const rejectedBeforeStart = Boolean(
+        transcript.bySession[target]?.preStartRejected || isPreStartRejectionError(error),
+      );
+      if (localUserId && rejectedBeforeStart && transcript.rollbackLocalUser(target, localUserId)) {
+        transcript.failPrompt(target);
+        const fallbackText = input
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("\n");
+        const draft =
+          submittedDraft ??
+          (fallbackText ? { text: fallbackText, images: [], files: [] } : undefined);
+        if (draft) restoreDraftIfIdle(target, draft);
+        toast.error(t("act.send_failed", { error: errorText(error) }));
+        return;
+      }
       reportError(t("act.send_failed", { error: errorText(error) }));
     }
   });
@@ -372,6 +418,14 @@ export async function retrySession(sessionId: string): Promise<void> {
       await rpc.call<PromptResult>("session/retry", { session_id: sessionId });
     } catch (error) {
       if (isTransportClosed(error)) throw error;
+      const transcript = useTranscript.getState();
+      const view = transcript.bySession[sessionId];
+      // 服务端明确判定当前没有可重试内容（如上一轮已正常结束）：不再往对话末尾追加红叉触发死循环 Retry。
+      if (error instanceof RpcError && error.code === ErrorCode.InvalidParams && !view?.live) {
+        transcript.failPrompt(sessionId);
+        toast.error(t("act.retry_failed", { error: errorText(error) }));
+        return;
+      }
       reportError(t("act.retry_failed", { error: errorText(error) }));
     }
   });

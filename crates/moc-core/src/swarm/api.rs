@@ -65,7 +65,8 @@ pub(crate) async fn start(
         .await?
     } else {
         let mut tx = Tx::open(inner, root).await?;
-        if tx.store.live.is_none() && tx.state.view.summary.phase == SwarmPhase::Running {
+        tx.project_recovery();
+        if tx.state.view.summary.paused {
             return Err(invalid(moc_i18n::t!("core.swarm.paused")));
         }
         tx.state.view.goal = goal;
@@ -108,10 +109,7 @@ pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSu
         .iter()
         .filter(|m| active(m) && m.kind.is_some() && m.suspended)
         .count() as u32;
-    let recoverable = count.max(u32::from(
-        summary.paused && summary.phase == SwarmPhase::Running,
-    ));
-    (Some(summary), recoverable)
+    (Some(summary), count)
 }
 
 pub(crate) async fn summary(inner: &CoreInner, sid: &str) -> Option<SwarmSummary> {
@@ -452,14 +450,14 @@ pub(crate) async fn control(
         tx.commit().await.map_err(to_rpc)?;
         return view(inner, ctx, &p.session_id).await;
     }
+    tx.project_recovery();
     let exiting = matches!(p.action, SwarmAction::Off | SwarmAction::Cancel);
-    if !exiting
-        && (summary.paused || (tx.store.live.is_none() && summary.phase == SwarmPhase::Running))
-    {
+    if !exiting && tx.state.view.summary.paused {
         return Err(to_rpc(invalid(moc_i18n::t!("core.swarm.paused"))));
     }
-    let pending = summary.phase == SwarmPhase::Pending;
-    if !exiting && summary.phase == SwarmPhase::Planning {
+    let phase = tx.state.view.summary.phase;
+    let pending = phase == SwarmPhase::Pending;
+    if !exiting && phase == SwarmPhase::Planning {
         return Err(to_rpc(stale()));
     }
     let cwd = record.state.lock().await.session.cwd.clone();

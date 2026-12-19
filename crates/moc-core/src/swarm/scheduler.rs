@@ -278,10 +278,25 @@ pub(crate) async fn begin(
     {
         return Err(stale());
     }
-    if tx.state.view.summary.paused
-        || (tx.store.live.is_none() && tx.state.view.summary.phase == SwarmPhase::Running)
-    {
-        return Err(invalid(moc_i18n::t!("core.swarm.paused")));
+    let paused = tx.state.view.summary.paused
+        || (tx.store.live.is_none() && tx.state.view.summary.phase == SwarmPhase::Running);
+    if paused {
+        if actor == COORDINATOR && run == PromptRun::Normal {
+            // 先按冷恢复投影，将上次退出/暂停前在途或排队的成员锁在 suspended 隔离态，
+            // 再解除群级暂停锁，允许用户直接与协调者对话而不会擅自拉起中断工蜂。
+            let was_paused = tx.state.view.summary.paused;
+            tx.project_recovery();
+            tx.state.view.summary.paused = false;
+            if was_paused {
+                tx.state.view.summary.version += 1;
+            }
+            tx.state.delivering.remove(COORDINATOR);
+            if matches!(tx.state.mail.get(COORDINATOR), Some(Delivery::Retry)) {
+                tx.state.mail.remove(COORDINATOR);
+            }
+        } else {
+            return Err(invalid(moc_i18n::t!("core.swarm.paused")));
+        }
     }
     if matches!(run, PromptRun::SwarmWake | PromptRun::SwarmRetry)
         && (!tx.store.running.contains(id) || !tx.state.mail.contains_key(&actor))
@@ -569,7 +584,12 @@ pub(crate) async fn pause(inner: &Arc<CoreInner>, root: &str) -> Result<(), Core
     if tx.store.live.is_none() {
         return Ok(());
     }
-    if tx.state.view.summary.phase == SwarmPhase::Running || !tx.store.running.is_empty() {
+    let has_work = !tx.store.running.is_empty()
+        || !tx.state.mail.is_empty()
+        || tx.state.view.members.iter().any(|m| {
+            super::board::active(m) && (m.status == SwarmStatus::Working || m.suspended)
+        });
+    if has_work {
         tx.store.submitted_by = None;
         tx.state.view.summary.paused = tx.state.view.summary.phase != SwarmPhase::Pending;
         tx.project_recovery();

@@ -1127,3 +1127,197 @@ async fn coordinator_can_run_sync_bash_checks_but_not_background_jobs_or_workspa
     assert_eq!(std::fs::read_to_string(work.join("sample.txt")).unwrap(), "original\n");
     h.close().await;
 }
+
+#[tokio::test]
+async fn idle_running_swarm_survives_restart_without_false_pause_and_accepts_coordinator_prompt() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    mount_router(&upstream, move |_| {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => add("worker", "execute"),
+            1 => call("submit", "swarm", json!({"action": "submit"})),
+            // 工蜂完成后回到 Waiting，但协调者尚未发 [done] 帖，阶段仍为 Running。
+            2 => call("rest", "swarm_wait", json!({})),
+            3 => text_response("已收到你的追问，全部成员均空闲待命"),
+            _ => text_response("unexpected"),
+        }
+    })
+    .await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let draft = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&draft, SwarmAction::Approve))
+        .await
+        .unwrap();
+    let idle = wait_for(&h, &id, |b| {
+        b.members[1].steps == 1 && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert_eq!(idle.summary.phase, SwarmPhase::Running);
+    assert!(!idle.summary.paused);
+
+    // 优雅停机再重启：全员静止时不应落盘或投影虚假的 paused 与 1 个挂起子代理。
+    let h = h.restart_for("webui").await;
+    let attached = support::attach_control(&h.client, &id).await;
+    let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("测试快照过大")
+    };
+    assert!(snapshot.recoverable.is_none(), "无挂起成员时不应提示可恢复进度");
+    let after_restart = board(&h, &id).await;
+    assert!(!after_restart.summary.paused);
+
+    // 重启后直接对协调者发消息必须成功，不应被「蜂群已挂起」拒绝。
+    let reply = h.prompt(&id, "全部做完了吗？给我总结一下").await;
+    assert!(reply.message.text().contains("已收到你的追问"));
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn coordinator_prompt_rearms_paused_swarm_keeping_suspended_workers_isolated_and_resumes_via_tool()
+{
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let busy = Arc::new(tokio::sync::Notify::new());
+    let started = busy.clone();
+    mount_router(&upstream, move |body| {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => add("author", "execute"),
+            1 => call("submit", "swarm", json!({"action": "submit"})),
+            2 => {
+                started.notify_one();
+                text_response("interrupted").set_delay(Duration::from_secs(30))
+            }
+            // 用户给协调者发消息：先通过 status 看到 author 处于 suspended，再决定暂不恢复。
+            3 => call("inspect", "swarm", json!({"action": "status"})),
+            4 => {
+                let tool_content = body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "tool")
+                    .and_then(|m| m["content"].as_str())
+                    .expect("应包含 swarm status 工具返回");
+                let status: Value = serde_json::from_str(tool_content).unwrap();
+                assert_eq!(
+                    status["members"][1]["suspended"],
+                    json!(true),
+                    "协调者应能看见中断成员状态：{status}"
+                );
+                text_response("author 当前处于挂起态，等待你的指令")
+            }
+            // 用户下达恢复指令：协调者调用 swarm(action="resume", name="author")。
+            5 => call("wake", "swarm", json!({"action": "resume", "name": "author"})),
+            6 => text_response("已恢复 author 继续执行"),
+            7 => call("finish", "post_message", json!({"text": "[done] resumed work finished"})),
+            _ => text_response("done"),
+        }
+    })
+    .await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let pending = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&pending, SwarmAction::Approve))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), busy.notified())
+        .await
+        .unwrap();
+
+    // 中途暂停并重启 moc。
+    let paused_res = h
+        .client
+        .call::<SessionPause>(SessionPauseParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(paused_res.paused_agents, 1);
+    let h = h.restart_for("webui").await;
+    support::attach_control(&h.client, &id).await;
+
+    // 重启后直接向协调者发消息：放行协调者对话，同时中断工蜂仍保持 suspended 隔离不偷跑。
+    let reply = h.prompt(&id, "先帮我看下蜂群现状").await;
+    assert!(reply.message.text().contains("挂起态"));
+    let isolated = board(&h, &id).await;
+    assert!(!isolated.summary.paused);
+    assert!(isolated.members[1].suspended, "中断工蜂不应被普通对话擅自拉起");
+    assert_eq!(calls.load(Ordering::SeqCst), 5, "不得擅自向中断工蜂发模型请求");
+
+    // 协调者经 swarm(action="resume") 显式恢复挂起成员，工蜂继续跑完原简报并正常发帖。
+    let resumed_reply = h.prompt(&id, "把 author 拉起来继续完成任务").await;
+    assert!(resumed_reply.message.text().contains("已恢复 author"));
+    let finished = wait_for(&h, &id, |b| {
+        !b.members[1].suspended && b.summary.head >= 2 && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert!(finished.recent.iter().any(|ev| ev.text.contains("resumed work finished")));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn retry_resume_emits_non_terminal_guard_notice_with_accurate_count() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let busy = Arc::new(tokio::sync::Notify::new());
+    let started = busy.clone();
+    mount_router(&upstream, move |_| {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => add("author", "execute"),
+            1 => call("submit", "swarm", json!({"action": "submit"})),
+            2 => {
+                started.notify_one();
+                text_response("interrupted").set_delay(Duration::from_secs(30))
+            }
+            3 => call("rest", "swarm_wait", json!({})),
+            _ => text_response("unexpected"),
+        }
+    })
+    .await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let pending = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&pending, SwarmAction::Approve))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), busy.notified())
+        .await
+        .unwrap();
+    h.client
+        .call::<SessionPause>(SessionPauseParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+
+    let mut events = h.events.subscribe();
+    h.client
+        .call::<SessionRetry>(SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let mut saw_resume_notice = false;
+    while let Ok(update) = events.try_recv() {
+        if let SessionUpdate::GuardNotice {
+            terminal, message, ..
+        } = update
+            && message.contains('1')
+        {
+            assert!(!terminal, "恢复成功通知不得标为 terminal 错误：{message}");
+            saw_resume_notice = true;
+        }
+    }
+    assert!(saw_resume_notice, "应收到恢复子代理的非终态 GuardNotice");
+    h.close().await;
+}
