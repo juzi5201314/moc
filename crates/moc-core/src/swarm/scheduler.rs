@@ -84,7 +84,7 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
         } else {
             match delivery {
                 Delivery::Brief => (
-                    super::roster::brief(m),
+                    super::roster::worker_brief(m),
                     Some(SwarmWakeMeta {
                         swarm_id: group.to_owned(),
                         kind: SwarmWakeKind::Brief,

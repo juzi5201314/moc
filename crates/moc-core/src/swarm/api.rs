@@ -230,7 +230,6 @@ pub(crate) async fn view(
         }
     }
     tx.project_recovery();
-    tx.state.recompute_warnings();
     // 兼容历史日志快照：用完整正文重算本轮证据（过滤正文误匹配的标签，修正旧版 300 字符硬截断）
     // 并回填存活工蜂的已完成态，只读投影不改写磁盘。
     if !tx.state.view.decisions.is_empty() {
@@ -286,6 +285,7 @@ pub(crate) async fn view(
             }
         }
     }
+    tx.state.recompute_warnings();
     tx.state.view.recent = tx
         .store
         .posts

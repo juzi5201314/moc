@@ -68,6 +68,9 @@ pub(super) fn leading_evidence_tag(text: &str) -> Option<&'static str> {
 
 pub(super) fn is_brief_post(text: &str) -> bool {
     text.contains("\nWrite scope (not a lock): ")
+        || (text.starts_with('@')
+            && leading_evidence_tag(text).is_none()
+            && text.contains("\nWrite scope: "))
 }
 
 /// 按自然边界安全截断文本并在发生截断时补省略号，避免在单词、标识符或数字中间硬切断。
@@ -107,18 +110,34 @@ pub(super) fn format_evidence(actor: &str, text: &str) -> String {
     format!("{actor}: {}", truncate_clean(text, EVIDENCE_MAX_CHARS))
 }
 
+fn strip_brief_meta(text: &str) -> &str {
+    let mut cut = text.len();
+    for marker in ["\nWrite scope (not a lock): ", "\nWrite scope: "] {
+        if let Some(idx) = text.find(marker) {
+            cut = cut.min(idx);
+        }
+    }
+    if text.starts_with('@') && leading_evidence_tag(text).is_none() {
+        for marker in ["\nDependencies: ", "\nAcceptance: "] {
+            if let Some(idx) = text.find(marker) {
+                cut = cut.min(idx);
+            }
+        }
+    }
+    &text[..cut]
+}
+
 pub(super) fn format_recent(actor: &str, text: &str) -> String {
-    let body = strip_leading_mentions(text);
-    let source = if body.is_empty() { text } else { body };
+    let clipped = strip_brief_meta(text);
+    let body = strip_leading_mentions(clipped);
+    let source = if body.is_empty() { clipped } else { body };
     let compact = source.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("@{actor} · {}", truncate_clean(&compact, RECENT_MAX_CHARS))
 }
 
 /// 精炼单条成员发言为只读单行摘要：去掉启动简报尾段、前导点名与结构化标签。
 pub(super) fn format_member_post(text: &str) -> String {
-    let clipped = text
-        .split_once("\nWrite scope (not a lock): ")
-        .map_or(text, |(head, _)| head);
+    let clipped = strip_brief_meta(text);
     let mut body = strip_leading_mentions(clipped);
     if let Some(tag) = EVIDENCE_TAGS.into_iter().find(|tag| body.starts_with(tag)) {
         body = strip_leading_mentions(body[tag.len()..].trim_start_matches([':', '：', '-', '—', ' ']));

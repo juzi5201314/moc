@@ -344,16 +344,24 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
             ),
             t.gray_bright,
         );
+        let writes_line = format!(
+            "{}: {}",
+            tr("writes"),
+            if m.writes.is_empty() {
+                "—".to_owned()
+            } else {
+                m.writes.join(", ")
+            }
+        );
+        r.fold_line(&writes_line, 2, expanded, t.text_secondary);
         for (key, value) in [
-            ("writes", m.writes.join(", ")),
-            ("dependencies", m.dependencies.clone()),
-            ("acceptance", m.acceptance.clone()),
+            ("dependencies", m.dependencies.as_str()),
+            ("acceptance", m.acceptance.as_str()),
         ] {
-            let line = format!(
-                "{}: {}",
-                tr(key),
-                if value.is_empty() { "—" } else { &value }
-            );
+            if value.is_empty() {
+                continue;
+            }
+            let line = format!("{}: {value}", tr(key));
             r.fold_line(&line, 2, expanded, t.text_secondary);
         }
     }

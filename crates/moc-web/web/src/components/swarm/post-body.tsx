@@ -519,18 +519,50 @@ function parseDebugStringList(raw: string): string[] {
   return out;
 }
 
-const BRIEF_MARKER = "\nWrite scope (not a lock): ";
+const LEGACY_BRIEF_MARKER = "\nWrite scope (not a lock): ";
+const BRIEF_META_PREFIXES = ["\nWrite scope: ", "\nDependencies: ", "\nAcceptance: "] as const;
+const EVIDENCE_HEAD_RE = /^\[(done|review|risk|blocked|user|stall)\]/;
+
+/** 解析写入路径行：兼容旧版 Rust Debug 数组与新版逗号分隔路径。 */
+function parseWritesLine(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    return parseDebugStringList(trimmed);
+  }
+  return trimmed
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 /**
- * 识别内核在成员启动时自动发布的任务简报帖（格式固定为
- * `[@name] [group] <brief>\nWrite scope (not a lock): [...]\nDependencies: ...\nAcceptance: ...`）。
+ * 识别内核在成员启动时自动发布的任务简报帖，同时兼容：
+ * - 旧版：`@name [group] <brief>\nWrite scope (not a lock): [...]\nDependencies: ...\nAcceptance: ...`
+ * - 新版：`@name <brief>\nWrite scope: a, b\nDependencies: ...\nAcceptance: ...`（各尾段按需出现）
  */
 export function parseBriefPost(text: string): ParsedBriefPost | null {
-  const markerIdx = text.indexOf(BRIEF_MARKER);
-  if (markerIdx < 0) return null;
+  let markerIdx = text.indexOf(LEGACY_BRIEF_MARKER);
+  let tail: string;
+
+  if (markerIdx >= 0) {
+    tail = `Write scope: ${text.slice(markerIdx + LEGACY_BRIEF_MARKER.length)}`;
+  } else {
+    if (!text.startsWith("@")) return null;
+    const strippedHead = stripLeadingMentions(text);
+    if (EVIDENCE_HEAD_RE.test(strippedHead)) return null;
+    markerIdx = -1;
+    for (const prefix of BRIEF_META_PREFIXES) {
+      const idx = text.indexOf(prefix);
+      if (idx >= 0 && (markerIdx < 0 || idx < markerIdx)) {
+        markerIdx = idx;
+      }
+    }
+    if (markerIdx < 0) return null;
+    tail = text.slice(markerIdx + 1);
+  }
 
   const head = stripLeadingMentions(text.slice(0, markerIdx).trim());
-  const tail = text.slice(markerIdx + BRIEF_MARKER.length);
 
   let group: string | null = null;
   let brief = head;
@@ -541,13 +573,16 @@ export function parseBriefPost(text: string): ParsedBriefPost | null {
   }
 
   const lines = tail.split("\n");
-  const writes = parseDebugStringList(lines[0] ?? "");
+  let writes: string[] = [];
   let dependencies = "";
   let acceptance = "";
   let field: "dependencies" | "acceptance" | null = null;
 
-  for (const line of lines.slice(1)) {
-    if (line.startsWith("Dependencies:")) {
+  for (const line of lines) {
+    if (line.startsWith("Write scope:")) {
+      field = null;
+      writes = parseWritesLine(line.slice("Write scope:".length));
+    } else if (line.startsWith("Dependencies:")) {
       field = "dependencies";
       dependencies = line.slice("Dependencies:".length).trim();
     } else if (line.startsWith("Acceptance:")) {

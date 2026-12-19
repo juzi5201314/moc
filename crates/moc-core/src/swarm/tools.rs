@@ -55,7 +55,7 @@ impl Tool for BoardTool {
     fn description(&self) -> &'static str {
         match self.0 {
             "swarm" => {
-                "Manage this swarm. add requires name, kind, group, task (optional n) or tasks, writes, dependencies and acceptance. Use fork only to copy an existing member's conversation. submit ends planning; only the user or kernel can approve. Use status for the roster and resume (optional name or 'all') to resume suspended members."
+                "Manage this swarm. add requires name, kind, group, and task (optional n) or tasks; optional summary/summaries, writes (omit or empty for read-only), dependencies, acceptance, channels, and fork (copy an existing member's conversation). submit ends planning; only the user or kernel can approve. Use status for the roster, models for available selectors, model to switch a member's model, kill to remove a member, resume (optional name or 'all') to resume suspended members, and channel for board channels."
             }
             "post_message" => {
                 "Post to the board. Address @name, @group, @#channel or @all; cite #seq. Optional screenshot must be your own image artifact URI."

@@ -425,6 +425,22 @@ it("Board 采用正序聊天流、顶部加载旧帖，点击折叠简报帖展�
     acceptance: "node --check 通过",
   });
 
+  // 兼容新版精简简报格式，且不误判带 [done] 证据标签的普通交付帖
+  expect(
+    parseBriefPost(
+      "@renderer Own src/render/camera.js and src/render/renderer.js.\nWrite scope: src/render/camera.js, src/render/renderer.js",
+    ),
+  ).toEqual({
+    group: null,
+    brief: "Own src/render/camera.js and src/render/renderer.js.",
+    writes: ["src/render/camera.js", "src/render/renderer.js"],
+    dependencies: "",
+    acceptance: "",
+  });
+  expect(
+    parseBriefPost("@coordinator [done] All green.\nDependencies: updated lockfile"),
+  ).toBeNull();
+
   const liveSummary: SwarmSummary = { ...summary, phase: "running", head: 4 };
   const liveBoard: SwarmBoard = {
     ...board,

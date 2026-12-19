@@ -21,8 +21,11 @@ pub(super) struct Assignment {
     pub name: String,
     pub kind: SwarmKind,
     pub group: String,
+    #[serde(default)]
     pub writes: Vec<String>,
+    #[serde(default)]
     pub dependencies: String,
+    #[serde(default)]
     pub acceptance: String,
     pub task: Option<String>,
     pub tasks: Option<Vec<String>>,
@@ -169,11 +172,9 @@ impl State {
             || matches(&name, "monitor")
             || a.kind.auxiliary()
             || a.group.trim().is_empty()
-            || a.acceptance.trim().is_empty()
-            || a.dependencies.trim().is_empty()
         {
             return Err(invalid(
-                "Provide a unique worker name, task kind, group, interface dependencies and acceptance criteria.",
+                "Provide a unique worker name, task kind and deliverable group.",
             ));
         }
         let count = match (&a.task, &a.tasks, a.n) {
@@ -196,6 +197,16 @@ impl State {
         {
             return Err(invalid("Fork an existing member or coordinator only."));
         }
+        let group = a.group.trim().to_owned();
+        let dependencies = a.dependencies.trim().to_owned();
+        let acceptance = a.acceptance.trim().to_owned();
+        let writes: Vec<String> = a
+            .writes
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect();
         let numbered = a.tasks.is_some() || a.n.is_some();
         for i in 0..count {
             let id = if numbered {
@@ -223,12 +234,12 @@ impl State {
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .map(|s| s.chars().take(120).collect());
-            m.brief = brief.clone();
+            m.brief = brief.trim().to_owned();
             m.recruiter = actor.into();
-            m.group = a.group.clone();
-            m.dependencies = a.dependencies.clone();
-            m.writes = a.writes.clone();
-            m.acceptance = a.acceptance.clone();
+            m.group = group.clone();
+            m.dependencies = dependencies.clone();
+            m.writes = writes.clone();
+            m.acceptance = acceptance.clone();
             m.channels = channels.clone();
             m.fork = a.fork.clone();
             self.view.members.push(m);
@@ -237,7 +248,8 @@ impl State {
         self.refresh_draft(config)
     }
 
-    /// 仅基于当前仍可运行的成员重算写入范围重叠告警：已移除（Killed）与已停止/失败（Stopped）成员不参与冲突检测。
+    /// 仅基于当前仍未完工或正在运行的成员重算写入范围重叠告警：
+    /// 已移除（Killed）、已停止/失败（Stopped）以及已完工且空闲（done 且未运行/未排队/未挂起）的成员不参与冲突检测。
     pub fn recompute_warnings(&mut self) {
         self.view.warnings.clear();
         let runnable: Vec<_> = self
@@ -245,8 +257,13 @@ impl State {
             .members
             .iter()
             .filter(|m| {
-                matches!(m.status, SwarmStatus::Working | SwarmStatus::Waiting)
-                    && !m.writes.is_empty()
+                !m.writes.is_empty()
+                    && (m.status == SwarmStatus::Working
+                        || (m.status == SwarmStatus::Waiting
+                            && (!m.done
+                                || m.suspended
+                                || m.queued
+                                || self.mail.contains_key(&m.name))))
             })
             .collect();
         let mut seen = std::collections::BTreeSet::new();
@@ -375,14 +392,54 @@ pub(super) fn resolve(config: &ResolvedConfig, selector: &str) -> Result<String,
     Ok(resolved.selector)
 }
 
-pub(super) fn brief(m: &SwarmMember) -> String {
+fn append_brief_meta(out: &mut String, m: &SwarmMember, first_sep: &str) {
+    let mut sep = first_sep;
+    if !m.writes.is_empty() {
+        out.push_str(sep);
+        out.push_str("Write scope: ");
+        out.push_str(&m.writes.join(", "));
+        sep = "\n";
+    }
+    if !m.dependencies.is_empty() {
+        out.push_str(sep);
+        out.push_str("Dependencies: ");
+        out.push_str(&m.dependencies);
+        sep = "\n";
+    }
+    if !m.acceptance.is_empty() {
+        out.push_str(sep);
+        out.push_str("Acceptance: ");
+        out.push_str(&m.acceptance);
+    }
+}
+
+/// 公开贴到消息板上的成员简报：仅附带非空结构化尾段，不再输出 Rust Debug 数组或空占位。
+pub(super) fn board_brief(m: &SwarmMember) -> String {
     if m.kind.is_some_and(SwarmKind::auxiliary) {
         return m.brief.clone();
     }
-    format!(
-        "@{} [{}] {}\nWrite scope (not a lock): {:?}\nDependencies: {}\nAcceptance: {}",
-        m.name, m.group, m.brief, m.writes, m.dependencies, m.acceptance
-    )
+    let mut out = format!("@{} {}", m.name, m.brief.trim());
+    append_brief_meta(&mut out, m, "\n");
+    out
+}
+
+/// 投递给成员首轮的自然语言任务消息（对齐 Antigravity 首消息风格）。
+pub(super) fn worker_brief(m: &SwarmMember) -> String {
+    if m.kind.is_some_and(SwarmKind::auxiliary) {
+        return m.brief.clone();
+    }
+    let recruiter = if m.recruiter.is_empty() {
+        COORDINATOR
+    } else {
+        m.recruiter.as_str()
+    };
+    let mut out = format!(
+        "You have just started. You are @{}. Brief from @{recruiter}:\n\n{}",
+        m.name,
+        m.brief.trim()
+    );
+    append_brief_meta(&mut out, m, "\n\n");
+    out
 }
 
 impl Tx {
@@ -536,7 +593,7 @@ impl Tx {
                 self.post(
                     &m.recruiter,
                     m.channels.first().map(String::as_str),
-                    brief(m),
+                    board_brief(m),
                     None,
                     true,
                 )?;

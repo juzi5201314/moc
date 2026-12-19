@@ -359,11 +359,37 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
     state.recompute_warnings();
     assert!(state.view.warnings.is_empty());
 
-    // 若人工恢复为 Waiting，重叠告警重新出现；移除后再次消除。
+    // 若人工恢复为 Waiting，重叠告警重新出现。
     state.view.summary.phase = SwarmPhase::Running;
-    state.member_mut("ui-hud").unwrap().status = SwarmStatus::Waiting;
+    {
+        let old = state.member_mut("ui-hud").unwrap();
+        old.status = SwarmStatus::Waiting;
+        old.suspended = false;
+    }
     state.recompute_warnings();
     assert_eq!(state.view.warnings.len(), 1);
+
+    // 已完工且空闲的旧成员不再与后续新成员触发假重叠；若重新进入工作、排队或挂起，告警恢复。
+    state.member_mut("ui-hud").unwrap().done = true;
+    state.recompute_warnings();
+    assert!(state.view.warnings.is_empty());
+
+    state.member_mut("ui-hud").unwrap().status = SwarmStatus::Working;
+    state.recompute_warnings();
+    assert_eq!(state.view.warnings.len(), 1);
+
+    state.member_mut("ui-hud").unwrap().status = SwarmStatus::Waiting;
+    state
+        .mail
+        .insert("ui-hud".into(), super::journal::Delivery::Board);
+    state.recompute_warnings();
+    assert_eq!(state.view.warnings.len(), 1);
+
+    state.mail.remove("ui-hud");
+    state.member_mut("ui-hud").unwrap().suspended = true;
+    state.recompute_warnings();
+    assert_eq!(state.view.warnings.len(), 1);
+
     state.kill(COORDINATOR, "ui-hud").unwrap();
     assert!(state.view.warnings.is_empty());
 }
@@ -585,5 +611,73 @@ fn member_post_projection_and_task_summaries_stay_clean() {
             "@author [ui] Rebuild overview cards.\nWrite scope (not a lock): [\"a.tsx\"]\nAcceptance: tests"
         ),
         "[ui] Rebuild overview cards."
+    );
+    assert_eq!(
+        super::board::format_member_post(
+            "@author Rebuild overview cards.\nWrite scope: a.tsx, b.tsx"
+        ),
+        "Rebuild overview cards."
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let cfg = core.inner.project_config(tmp.path()).unwrap();
+    let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
+
+    // 省略可选字段（writes / dependencies / acceptance）也能正常入队，且首消息与板子简报保持自然精简。
+    let reviewer: Assignment = serde_json::from_value(json!({
+        "name": "reviewer",
+        "kind": "review",
+        "group": "parser",
+        "task": "Review #4 in src/parser.rs and report defects to @parser."
+    }))
+    .unwrap();
+    state.add(COORDINATOR, reviewer, &cfg).unwrap();
+    let m = state.member("reviewer").unwrap();
+    assert!(m.writes.is_empty());
+    assert!(m.dependencies.is_empty());
+    assert!(m.acceptance.is_empty());
+    assert_eq!(
+        super::roster::board_brief(m),
+        "@reviewer Review #4 in src/parser.rs and report defects to @parser."
+    );
+    assert_eq!(
+        super::roster::worker_brief(m),
+        "You have just started. You are @reviewer. Brief from @coordinator:\n\nReview #4 in src/parser.rs and report defects to @parser."
+    );
+
+    let author: Assignment = serde_json::from_value(json!({
+        "name": "parser",
+        "kind": "execute",
+        "group": "parser",
+        "writes": ["src/parser.rs", "src/lexer.rs"],
+        "task": "Fix the three failing parser cases and hand off to @reviewer."
+    }))
+    .unwrap();
+    state.add(COORDINATOR, author, &cfg).unwrap();
+    let m = state.member("parser").unwrap();
+    assert_eq!(
+        super::roster::board_brief(m),
+        "@parser Fix the three failing parser cases and hand off to @reviewer.\nWrite scope: src/parser.rs, src/lexer.rs"
+    );
+    assert_eq!(
+        super::roster::worker_brief(m),
+        "You have just started. You are @parser. Brief from @coordinator:\n\nFix the three failing parser cases and hand off to @reviewer.\n\nWrite scope: src/parser.rs, src/lexer.rs"
     );
 }
