@@ -77,6 +77,8 @@ pub(crate) struct Board {
     older: bool,
     filter: String,
     expanded: BTreeSet<u64>,
+    expanded_members: BTreeSet<String>,
+    goal_expanded: bool,
     follow: bool,
     selected: usize,
     scroll: usize,

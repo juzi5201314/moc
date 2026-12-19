@@ -15,13 +15,14 @@ import { clearSubagentFocus } from "@/store/ui";
 import { BeeSprite, BeeTile, memberBeePose } from "./bees";
 import { type BoardProps, isAuxiliary } from "./data";
 import { parseMemberReason } from "./overview-parts";
+import { plainPreview } from "./post-body";
 import { MemberStatus, memberState } from "./roster";
 
 function activityOf(member: SwarmMember, cwd?: string): string {
   if (member.reason && member.reason !== "waiting_for_user") {
     return parseMemberReason(member.reason, cwd).headline;
   }
-  return member.activity || member.brief;
+  return member.activity || plainPreview(member.brief, 240);
 }
 
 export function LiveHive({

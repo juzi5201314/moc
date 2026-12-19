@@ -28,7 +28,13 @@ import { cn } from "@/lib/utils";
 import type { SwarmBoard, SwarmMessage, SwarmMessagesParams, SwarmSummary } from "@/protocol/types";
 import { BeeTile } from "./bees";
 import { errorText, queryBoard } from "./data";
-import { CitedText, PostMarkdown, stripLeadingMentions } from "./post-body";
+import {
+  BriefPostContent,
+  CitedText,
+  CollapsibleProse,
+  parseBriefPost,
+  stripLeadingMentions,
+} from "./post-body";
 
 export { CitedText };
 
@@ -127,10 +133,8 @@ const PostBodyCard = memo(function PostBodyCard({
   compact: boolean;
   jump: (seq: number) => void;
 }) {
-  const t = useT();
-  const [expanded, setExpanded] = useState(false);
   const body = hasRecipients ? stripLeadingMentions(post.text) : post.text;
-  const isLong = body.length > 420 || body.split("\n", 8).length >= 8;
+  const briefPost = useMemo(() => parseBriefPost(body), [body]);
 
   return (
     <div
@@ -140,23 +144,16 @@ const PostBodyCard = memo(function PostBodyCard({
         highlighted ? "bg-brand/5 ring-brand/40" : "ring-border-subtle",
       )}
     >
-      <div className={cn("relative", isLong && !expanded && "max-h-40 overflow-hidden")}>
-        <PostMarkdown text={body} jump={jump} />
-        {isLong && !expanded && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-code to-transparent"
-          />
-        )}
-      </div>
-      {isLong && (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="mt-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-        >
-          {t(expanded ? "sw.shorten" : "sw.expand")}
-        </button>
+      {briefPost ? (
+        <BriefPostContent parsed={briefPost} jump={jump} />
+      ) : (
+        <CollapsibleProse
+          text={body}
+          jump={jump}
+          maxHeightClass="max-h-40"
+          maxLines={7}
+          charBudget={360}
+        />
       )}
     </div>
   );

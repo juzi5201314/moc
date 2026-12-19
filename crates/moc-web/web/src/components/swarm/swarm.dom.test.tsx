@@ -15,6 +15,7 @@ import type {
 import { useTranscript } from "@/store/transcript";
 import { historyAfter } from "./data";
 import { groupOverlapWarnings, parseEvidence, parseMemberReason } from "./overview-parts";
+import { parseBriefPost, plainPreview } from "./post-body";
 import { buildIndex, countAt } from "./replay";
 import SwarmPanel from "./swarm-panel";
 
@@ -470,4 +471,163 @@ it("Board 默认倒序置顶最新帖、旧帖向下续页，且同作者不同�
   // #2 与 #1 同作者且同收件人 (@data-defs)：合并显示，不重复渲染孤立的 `-> @data-defs`
   expect(header1.textContent).not.toContain("@coordinator");
   expect(header1.textContent).not.toContain("@data-defs");
+});
+
+it("Members 展开长提示词时操作控件置顶、简报按 Markdown 排版并默认折叠", async () => {
+  useI18n.setState({ locale: "zh" });
+  const longBrief = [
+    "工作区 /repo/app (共享文件系统)。纯静态 ESM、无构建、无 npm 依赖。",
+    "【角色】renderer: 只写 `src/render/camera.js` 与 `src/render/renderer.js`。",
+    "【camera.js】export class Camera { resize(w, h); screenToWorld(sx, sy); }",
+    "【renderer.js】export class Renderer { constructor(canvas); async init(); }",
+    "- init: 先创建 SpriteAtlas，尝试动态 import Three，失败自动回退 Canvas2D。",
+    "- render: 渲染地形、建筑、单位与选中高亮，并维持 60fps。",
+  ].join("\n");
+
+  const runningBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "running", paused: false },
+    members: [
+      board.members[0],
+      {
+        ...author,
+        name: "renderer",
+        group: "render",
+        session_id: "s-render",
+        status: "working",
+        brief: longBrief,
+        writes: ["src/render/camera.js", "src/render/renderer.js"],
+      },
+    ],
+  };
+
+  vi.spyOn(rpc, "call").mockResolvedValue({ board: runningBoard, read_only: false });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  fireEvent.click(await view.findByRole("button", { name: /^Members/ }));
+  const rowToggle = await view.findByRole("button", { name: /@renderer/ });
+  // 折叠态副标题压平多行提示词与反引号，避免原始 Markdown 漏出
+  expect(plainPreview(longBrief, 40)).not.toContain("\n");
+  expect(plainPreview(longBrief, 80)).not.toContain("`");
+
+  fireEvent.click(rowToggle);
+
+  const modelPicker = await view.findByRole("button", { name: "Model · renderer" });
+  const openSession = view.getByRole("button", { name: "Open session" });
+  const expandBrief = view.getByRole("button", { name: "Full brief" });
+
+  // 模型切换与会话操作位于 DOM 前方，不被长提示词顶出视口
+  expect(
+    modelPicker.compareDocumentPosition(expandBrief) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    openSession.compareDocumentPosition(expandBrief) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(expandBrief.getAttribute("aria-expanded")).toBe("false");
+
+  // 简报支持中文【段标】与行内代码排版，默认折叠，点击后切换展开/收起
+  const strongTexts = Array.from(view.container.querySelectorAll("strong")).map(
+    (el) => el.textContent,
+  );
+  expect(strongTexts).toContain("【角色】");
+  expect(strongTexts).toContain("【camera.js】");
+  expect(view.container.querySelector(".max-h-24")).toBeTruthy();
+
+  fireEvent.click(expandBrief);
+  const collapseBrief = view.getByRole("button", { name: "Collapse" });
+  expect(collapseBrief.getAttribute("aria-expanded")).toBe("true");
+  expect(view.container.querySelector(".max-h-24")).toBeNull();
+
+  fireEvent.click(collapseBrief);
+  expect(view.getByRole("button", { name: "Full brief" }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+});
+
+it("Board 结构化折叠成员启动简报帖，Overview 长目标在规划期亦可折叠", async () => {
+  useI18n.setState({ locale: "zh" });
+  const rawBriefPost = [
+    "@renderer [render] 工作区 /repo/app。",
+    "【角色】只写渲染模块，先读 `atlas.js` 再改代码。",
+    "【renderer.js】实现 Three 与 Canvas2D 双后端。",
+    "- 保持纯 ESM 零构建。",
+    'Write scope (not a lock): ["src/render/camera.js", "src/render/renderer.js"]',
+    "Dependencies: atlas.js",
+    "Acceptance: node --check 通过",
+  ].join("\n");
+
+  expect(parseBriefPost(rawBriefPost)).toEqual({
+    group: "render",
+    brief: [
+      "工作区 /repo/app。",
+      "【角色】只写渲染模块，先读 `atlas.js` 再改代码。",
+      "【renderer.js】实现 Three 与 Canvas2D 双后端。",
+      "- 保持纯 ESM 零构建。",
+    ].join("\n"),
+    writes: ["src/render/camera.js", "src/render/renderer.js"],
+    dependencies: "atlas.js",
+    acceptance: "node --check 通过",
+  });
+
+  const longGoal = [
+    "## 目标",
+    "重构蜂群渲染与通信层，确保 **长提示词** 不再撑爆面板。",
+    "- 保留完整信息并按需展开",
+    "- 支持 `node --check` 离线验收",
+  ].join("\n");
+
+  const planningBoard: SwarmBoard = {
+    ...board,
+    goal: longGoal,
+    summary: { ...summary, phase: "planning", head: 1 },
+    members: [board.members[0], { ...author, name: "renderer", session_id: "s-1" }],
+  };
+
+  vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "swarm/view") return { board: planningBoard, read_only: false };
+    if (method === "swarm/messages") {
+      return {
+        summary: planningBoard.summary,
+        messages: [
+          {
+            seq: 1,
+            at_ms: 1_000,
+            author: "coordinator",
+            channel: "main",
+            text: rawBriefPost,
+            recipients: ["renderer"],
+            broadcast: false,
+            control: false,
+          },
+        ],
+        more: false,
+      };
+    }
+    throw new Error(method);
+  });
+
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  // Overview 长目标在 planning 阶段也能折叠，且已按 Markdown 排版
+  const expandGoal = await view.findByRole("button", { name: "Expand" });
+  expect(expandGoal.getAttribute("aria-expanded")).toBe("false");
+  expect(view.container.textContent).not.toContain("**长提示词**");
+
+  // 切到 Board：启动简报帖以结构化 Brief 卡片展示，不裸露原始 Write scope Rust 调试数组
+  fireEvent.click(view.getByRole("button", { name: /^Board/ }));
+  const fullBriefBtn = await view.findByRole("button", { name: "Full brief" });
+  expect(view.container.textContent).toContain("2 paths");
+  expect(view.container.textContent).not.toContain("Write scope (not a lock):");
+
+  fireEvent.click(fullBriefBtn);
+  expect(view.getByText("src/render/camera.js")).toBeTruthy();
+  expect(view.getByText("node --check 通过")).toBeTruthy();
 });

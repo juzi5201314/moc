@@ -70,6 +70,26 @@ impl Rows {
                 .map(|v| Line::styled(v, Style::new().fg(color))),
         );
     }
+    /// 按最大行数折叠长正文（未展开且超行时末行补 `…`），返回文本是否超过折叠阈值。
+    fn fold_line(&mut self, text: &str, max_lines: usize, expanded: bool, color: Color) -> bool {
+        let wrapped = wrap_text(text, self.width);
+        let overflow = max_lines > 0 && wrapped.len() > max_lines;
+        if expanded || !overflow {
+            self.lines.extend(
+                wrapped
+                    .into_iter()
+                    .map(|v| Line::styled(v, Style::new().fg(color))),
+            );
+            return overflow;
+        }
+        for v in wrapped.iter().take(max_lines - 1) {
+            self.lines
+                .push(Line::styled(v.clone(), Style::new().fg(color)));
+        }
+        let clipped = truncate(format!("{}…", wrapped[max_lines - 1]), self.width).into_owned();
+        self.lines.push(Line::styled(clipped, Style::new().fg(color)));
+        true
+    }
     fn item(&mut self, index: usize, selected: bool, text: String, theme: &Theme) {
         let style = if selected {
             Style::new()
@@ -150,7 +170,9 @@ fn overview(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
             ));
         }
     }
-    r.line(&b.goal, t.text_primary);
+    if !b.goal.is_empty() && r.fold_line(&b.goal, 3, s.goal_expanded, t.text_primary) {
+        r.line(format!("  [e] {}", tr("expand")), t.gray_bright);
+    }
     r.line(tr("shared"), t.text_secondary);
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for m in b
@@ -309,6 +331,7 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
     if let Some(activity) = &m.activity {
         r.line(activity, t.accent_running);
     }
+    let expanded = s.expanded_members.contains(&m.name);
     if m.kind.is_some() {
         r.line(
             format!(
@@ -321,20 +344,17 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
             ),
             t.gray_bright,
         );
-        r.line(&m.brief, t.text_primary);
         for (key, value) in [
             ("writes", m.writes.join(", ")),
             ("dependencies", m.dependencies.clone()),
             ("acceptance", m.acceptance.clone()),
         ] {
-            r.line(
-                format!(
-                    "{}: {}",
-                    tr(key),
-                    if value.is_empty() { "—" } else { &value }
-                ),
-                t.text_secondary,
+            let line = format!(
+                "{}: {}",
+                tr(key),
+                if value.is_empty() { "—" } else { &value }
             );
+            r.fold_line(&line, 2, expanded, t.text_secondary);
         }
     }
     for w in &b.warnings {
@@ -368,6 +388,9 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
         ),
         t.gray_bright,
     );
+    if !m.brief.is_empty() && r.fold_line(&m.brief, 3, expanded, t.text_primary) {
+        r.line(format!("  [e] {}", tr("expand")), t.gray_bright);
+    }
 }
 
 fn messages(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme, height: usize) {
@@ -431,10 +454,12 @@ fn messages(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme, height: usize) {
             ));
         }
         let full = selected && s.expanded.contains(&post.seq);
-        let text = if full {
+        let text: std::borrow::Cow<'_, str> = if full {
             post.text.as_str().into()
         } else {
-            truncate(&post.text[..], r.width * 2)
+            truncate(post.text.replace(['\n', '\r'], " "), r.width * 2)
+                .into_owned()
+                .into()
         };
         for token in text.split_inclusive(char::is_whitespace) {
             let fg = if token.contains('@') || token.starts_with('#') {
@@ -616,9 +641,10 @@ fn buttons(s: &Board) -> Vec<(KeyCode, String)> {
                     }
                     keys.extend([(Enter, "enter"), (Char('h'), "removed")]);
                 }
+                keys.push((Char('e'), "expand"));
             }
             Tab::Overview => {
-                keys.extend([(Char('#'), "jump"), (Char('i'), "preview")]);
+                keys.extend([(Char('e'), "expand"), (Char('#'), "jump"), (Char('i'), "preview")]);
             }
             Tab::Messages => keys.extend([
                 (Char('/'), "filter"),
@@ -910,5 +936,34 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     }
     for (i, line) in r.lines.into_iter().skip(offset).take(height).enumerate() {
         frame.render_widget(line, Rect::new(body.x, body.y + i as u16, body.width, 1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fold_line_clamps_long_text_with_ellipsis_and_expands_on_demand() {
+        let mut r = Rows {
+            width: 20,
+            lines: Vec::new(),
+            targets: Vec::new(),
+            anchor: None,
+        };
+        let long = "第一行说明\n第二行说明\n第三行说明\n第四行说明\n第五行说明";
+        assert!(r.fold_line(long, 3, false, Color::White));
+        assert_eq!(r.lines.len(), 3);
+        let last = r.lines[2].to_string();
+        assert!(last.ends_with('…'), "expected trailing ellipsis, got {last:?}");
+        assert!(last.width() <= 20);
+
+        r.lines.clear();
+        assert!(r.fold_line(long, 3, true, Color::White));
+        assert_eq!(r.lines.len(), 5);
+
+        r.lines.clear();
+        assert!(!r.fold_line("短文本", 3, false, Color::White));
+        assert_eq!(r.lines.len(), 1);
     }
 }

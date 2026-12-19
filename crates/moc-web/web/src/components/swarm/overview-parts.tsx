@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SwarmBoard, SwarmEvidence, SwarmMember } from "@/protocol/types";
-import { PostMarkdown, stripLeadingMentions } from "./post-body";
+import { CollapsibleProse, stripLeadingMentions } from "./post-body";
 
 export type RecordedFileChange = {
   path: string;
@@ -338,10 +338,7 @@ export function MilestoneItem({
   item: SwarmEvidence;
   jump: (seq: number) => void;
 }) {
-  const t = useT();
-  const [expanded, setExpanded] = useState(false);
   const parsed = parseEvidence(item.text);
-  const isLong = parsed.body.length > 260 || parsed.body.split("\n", 6).length >= 6;
 
   return (
     <article className="flex flex-col gap-1.5 px-3.5 py-3 text-xs">
@@ -356,28 +353,15 @@ export function MilestoneItem({
         {parsed.author && <span className="font-medium text-foreground">@{parsed.author}</span>}
         {parsed.tag && <Badge variant={tagVariant(parsed.tag)}>{parsed.tag}</Badge>}
       </header>
-      <div className={cn("relative", isLong && !expanded && "max-h-28 overflow-hidden")}>
-        <PostMarkdown
-          text={parsed.body}
-          jump={jump}
-          className="text-xs leading-relaxed text-muted-foreground"
-        />
-        {isLong && !expanded && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-card to-transparent"
-          />
-        )}
-      </div>
-      {isLong && (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="self-start text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-        >
-          {t(expanded ? "sw.shorten" : "sw.expand")}
-        </button>
-      )}
+      <CollapsibleProse
+        text={parsed.body}
+        jump={jump}
+        maxHeightClass="max-h-28"
+        maxLines={5}
+        charBudget={260}
+        className="text-xs leading-relaxed text-muted-foreground"
+        toggleClassName="text-2xs"
+      />
     </article>
   );
 }

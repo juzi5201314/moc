@@ -26,7 +26,13 @@ import { navigateToSubagent } from "@/store/panel-actions";
 import { BeeSprite, beeDataUrl, memberBeePose } from "./bees";
 import { errorText, isAuxiliary, queryBoard, useHistory } from "./data";
 import { parseMemberReason } from "./overview-parts";
-import { PostMarkdown, stripLeadingMentions } from "./post-body";
+import {
+  BriefPostContent,
+  PostMarkdown,
+  parseBriefPost,
+  plainPreview,
+  stripLeadingMentions,
+} from "./post-body";
 import { MemberStatus, memberState } from "./roster";
 
 export function countAt(events: number[], seq: number) {
@@ -535,7 +541,7 @@ function HiveMap({
                     <p className="truncate text-2xs text-muted-foreground">
                       {m.suspended && m.reason
                         ? parseMemberReason(m.reason).headline
-                        : m.activity || m.brief}
+                        : m.activity || plainPreview(m.brief, 200)}
                     </p>
                   )}
                 </div>
@@ -1333,13 +1339,18 @@ export default function Replay({ board }: { board: SwarmBoard }) {
                   </time>
                 </div>
                 <div className="max-h-40 overflow-y-auto">
-                  <PostMarkdown
-                    text={
+                  {(() => {
+                    const body =
                       current.recipients.length || current.broadcast
                         ? stripLeadingMentions(current.text)
-                        : current.text
-                    }
-                  />
+                        : current.text;
+                    const parsedBrief = parseBriefPost(body);
+                    return parsedBrief ? (
+                      <BriefPostContent key={current.seq} parsed={parsedBrief} defaultExpanded />
+                    ) : (
+                      <PostMarkdown text={body} />
+                    );
+                  })()}
                 </div>
               </div>
             )}

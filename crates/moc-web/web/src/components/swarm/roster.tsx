@@ -2,6 +2,7 @@ import {
   ArrowUpRightIcon,
   CheckIcon,
   ChevronRightIcon,
+  CopyIcon,
   RotateCcwIcon,
   SearchIcon,
 } from "lucide-react";
@@ -9,6 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { RoleModelPicker } from "@/components/chat/model-select-popover";
+import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -24,8 +26,9 @@ import { navigateToSubagent } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { clearSubagentFocus } from "@/store/ui";
 import { BeeTile, memberBeePose } from "./bees";
-import { type BoardProps, isWorker } from "./data";
+import { type BoardProps, errorText, isWorker } from "./data";
 import { MemberReasonBlock, OverlapWarningsAlert, parseMemberReason } from "./overview-parts";
+import { CollapsibleProse, plainPreview } from "./post-body";
 
 function Picker({
   label,
@@ -97,6 +100,7 @@ function MemberRow({
   readOnly,
   busy,
   commit,
+  jump,
   open,
   onToggle,
   selectable,
@@ -113,6 +117,10 @@ function MemberRow({
   const t = useT();
   const cwd = useTranscript((s) => s.bySession[board.summary.root_id]?.info.cwd);
   const [confirm, setConfirm] = useState(false);
+  const [briefOpen, setBriefOpen] = useState(false);
+  const [briefCollapsible, setBriefCollapsible] = useState(false);
+  const [writesExpanded, setWritesExpanded] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
   const pending = board.summary.phase === "pending";
   const editable =
     !readOnly && m.status !== "killed" && Boolean(m.kind) && board.summary.phase !== "planning";
@@ -134,7 +142,13 @@ function MemberRow({
       ? parseMemberReason(m.reason, cwd).headline
       : "") ||
     m.activity ||
-    m.brief;
+    plainPreview(m.brief, 240);
+  const maxVisibleWrites = 8;
+  const visibleWrites =
+    writesExpanded || m.writes.length <= maxVisibleWrites
+      ? m.writes
+      : m.writes.slice(0, maxVisibleWrites);
+  const hiddenWrites = m.writes.length - visibleWrites.length;
 
   const headerButton = (
     <button
@@ -235,76 +249,9 @@ function MemberRow({
         headerButton
       )}
 
-      {/* 渐进披露详情区：完整简报、路径胶囊、依赖与验收、换模与操作 */}
+      {/* 渐进披露详情区：告警与操作置顶、范围与元数据居中、排版简报默认折叠不撑爆视口 */}
       <FoldPanel open={open}>
         <div className="flex flex-col gap-3 border-t border-border-subtle px-3.5 py-3 text-xs">
-          {m.brief && (
-            <p className="whitespace-pre-wrap text-ui leading-relaxed text-foreground">{m.brief}</p>
-          )}
-
-          {m.kind && (
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-col gap-1">
-                <span className="text-2xs font-medium text-text-tertiary">{t("sw.writes")}</span>
-                {m.writes.length > 0 ? (
-                  <div className="flex flex-wrap gap-1">
-                    {m.writes.map((path) => (
-                      <code
-                        key={path}
-                        className="rounded-md bg-code px-1.5 py-0.5 font-mono text-2xs text-foreground break-all"
-                      >
-                        {path}
-                      </code>
-                    ))}
-                  </div>
-                ) : (
-                  <span className="text-muted-foreground">{t("sw.read_only_scope")}</span>
-                )}
-              </div>
-
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
-                {(
-                  [
-                    ["sw.dependencies", m.dependencies],
-                    ["sw.acceptance", m.acceptance],
-                    ["sw.recruiter", m.recruiter && `@${m.recruiter}`],
-                    ["sw.channels", allChannels.map((c) => `#${c}`).join(" ")],
-                  ] as const
-                ).map(
-                  ([label, value]) =>
-                    value && (
-                      <div key={label} className="contents">
-                        <dt className="text-text-tertiary">{t(label)}</dt>
-                        <dd className="whitespace-pre-wrap text-foreground">{value}</dd>
-                      </div>
-                    ),
-                )}
-              </dl>
-            </div>
-          )}
-
-          {/* 模型配置 */}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-2xs font-medium text-text-tertiary">
-              {t("sw.model_title")} · {source}
-            </span>
-            {editable ? (
-              <Picker
-                label={`${t("sw.model")} · ${m.name}`}
-                disabled={busy}
-                model={m.next_model ?? m.model}
-                onChange={(model) => void commit({ type: "model", name: m.name, model })}
-              />
-            ) : (
-              <span className="font-mono text-xs text-foreground">{m.model}</span>
-            )}
-            {m.next_model && (
-              <p className="text-xs text-muted-foreground">
-                {m.model} → {t("sw.next")} {m.next_model}
-              </p>
-            )}
-          </div>
-
           {m.proposed_model && (
             <Alert variant="warning">
               <AlertTitle>{t("sw.proposal")}</AlertTitle>
@@ -327,40 +274,23 @@ function MemberRow({
             </Alert>
           )}
 
-          {m.session_id && (
-            <>
-              {m.activity && (
-                <p className="text-xs leading-relaxed text-muted-foreground">{m.activity}</p>
-              )}
-              {m.reason && m.reason !== "waiting_for_user" && (
-                <div className="rounded-lg bg-destructive/10 px-3 py-2">
-                  <MemberReasonBlock reason={m.reason} cwd={cwd} tone="destructive" />
-                </div>
-              )}
+          {m.session_id && m.reason && m.reason !== "waiting_for_user" && (
+            <div className="rounded-lg bg-destructive/10 px-3 py-2">
+              <MemberReasonBlock reason={m.reason} cwd={cwd} tone="destructive" />
+            </div>
+          )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
-                <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-2xs tabular-nums text-text-tertiary">
-                  <span>
-                    {m.steps} {t("sw.steps")}
-                  </span>
-                  <span>
-                    {m.posts} {t("sw.posts")}
-                  </span>
-                  <span>
-                    {t("sw.unread")} {m.unread}
-                  </span>
-                  <span title={`${m.tokens.toLocaleString()} tokens`}>
-                    {compactTokens(m.tokens) || "0"} tokens
-                  </span>
-                  <span>
-                    {t("sw.through")} #{m.processed}
-                  </span>
-                  <span>
-                    {t("sw.wait_cursor")} #{m.waiting_since}
-                  </span>
-                  <span>{t(m.mentions_only ? "sw.mentions" : "sw.visible")}</span>
-                </div>
+          {m.session_id && m.activity && (
+            <p className="text-xs leading-relaxed text-muted-foreground">{m.activity}</p>
+          )}
 
+          {/* 模型配置与会话操作置顶，展开即可操作，不受下方提示词长度干扰 */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-2xs font-medium text-text-tertiary">
+                {t("sw.model_title")} · {source}
+              </span>
+              {m.session_id && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button variant="secondary" size="xs" onClick={enter}>
                     <ArrowUpRightIcon data-icon="inline-start" />
@@ -389,8 +319,184 @@ function MemberRow({
                       </Button>
                     ))}
                 </div>
+              )}
+            </div>
+            {editable ? (
+              <Picker
+                label={`${t("sw.model")} · ${m.name}`}
+                disabled={busy}
+                model={m.next_model ?? m.model}
+                onChange={(model) => void commit({ type: "model", name: m.name, model })}
+              />
+            ) : (
+              <span className="font-mono text-xs text-foreground">{m.model}</span>
+            )}
+            {m.next_model && (
+              <p className="text-xs text-muted-foreground">
+                {m.model} → {t("sw.next")} {m.next_model}
+              </p>
+            )}
+          </div>
+
+          {m.kind && (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-2xs font-medium text-text-tertiary">{t("sw.writes")}</span>
+                {m.writes.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {visibleWrites.map((path) => (
+                      <code
+                        key={path}
+                        className="rounded-md bg-code px-1.5 py-0.5 font-mono text-2xs text-foreground break-all"
+                      >
+                        {path}
+                      </code>
+                    ))}
+                    {hiddenWrites > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setWritesExpanded(true)}
+                        className="rounded-md bg-accent px-1.5 py-0.5 font-mono text-2xs text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        +{hiddenWrites}
+                      </button>
+                    )}
+                    {writesExpanded && m.writes.length > maxVisibleWrites && (
+                      <button
+                        type="button"
+                        onClick={() => setWritesExpanded(false)}
+                        className="px-1 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        {t("sw.shorten")}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <span className="text-muted-foreground">{t("sw.read_only_scope")}</span>
+                )}
               </div>
-            </>
+
+              {(m.dependencies || m.acceptance || m.recruiter || allChannels.length > 0) && (
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+                  {m.dependencies && (
+                    <div className="contents">
+                      <dt className="text-text-tertiary">{t("sw.dependencies")}</dt>
+                      <dd className="min-w-0 text-foreground">
+                        <CollapsibleProse
+                          text={m.dependencies}
+                          jump={jump}
+                          maxHeightClass="max-h-16"
+                          maxLines={3}
+                          charBudget={160}
+                          className="text-xs leading-relaxed text-foreground"
+                          toggleClassName="text-2xs"
+                        />
+                      </dd>
+                    </div>
+                  )}
+                  {m.acceptance && (
+                    <div className="contents">
+                      <dt className="text-text-tertiary">{t("sw.acceptance")}</dt>
+                      <dd className="min-w-0 text-foreground">
+                        <CollapsibleProse
+                          text={m.acceptance}
+                          jump={jump}
+                          maxHeightClass="max-h-16"
+                          maxLines={3}
+                          charBudget={160}
+                          className="text-xs leading-relaxed text-foreground"
+                          toggleClassName="text-2xs"
+                        />
+                      </dd>
+                    </div>
+                  )}
+                  {m.recruiter && (
+                    <div className="contents">
+                      <dt className="text-text-tertiary">{t("sw.recruiter")}</dt>
+                      <dd className="text-foreground">@{m.recruiter}</dd>
+                    </div>
+                  )}
+                  <div className="contents">
+                    <dt className="text-text-tertiary">{t("sw.channels")}</dt>
+                    <dd className="font-mono text-2xs text-foreground">
+                      {allChannels.map((c) => `#${c}`).join(" ")}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+            </div>
+          )}
+
+          {m.brief && (
+            <div className="flex flex-col gap-1.5 rounded-lg bg-code px-3 py-2.5">
+              <div className="flex items-center gap-2">
+                <span className="text-2xs font-medium text-text-tertiary">{t("sw.brief")}</span>
+                <div className="ml-auto flex items-center gap-1.5">
+                  <IconButton
+                    size="xs"
+                    label={t(copiedBrief ? "sw.copied" : "sw.copy")}
+                    onClick={() =>
+                      void navigator.clipboard
+                        .writeText(m.brief)
+                        .then(() => {
+                          setCopiedBrief(true);
+                          toast.success(t("sw.copied"));
+                          window.setTimeout(() => setCopiedBrief(false), 1400);
+                        })
+                        .catch((err) => toast.error(errorText(err)))
+                    }
+                  >
+                    {copiedBrief ? <CheckIcon className="text-success" /> : <CopyIcon />}
+                  </IconButton>
+                  {briefCollapsible && (
+                    <button
+                      type="button"
+                      aria-expanded={briefOpen}
+                      onClick={() => setBriefOpen((v) => !v)}
+                      className="text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      {t(briefOpen ? "sw.shorten" : "sw.expand_full")}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <CollapsibleProse
+                text={m.brief}
+                jump={jump}
+                maxHeightClass="max-h-24"
+                maxLines={4}
+                charBudget={220}
+                expanded={briefOpen}
+                onExpandedChange={setBriefOpen}
+                onCollapsibleChange={setBriefCollapsible}
+                hideToggle
+                className="text-xs leading-relaxed text-foreground"
+              />
+            </div>
+          )}
+
+          {m.session_id && (
+            <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 border-t border-border-subtle pt-2 font-mono text-2xs tabular-nums text-text-tertiary">
+              <span>
+                {m.steps} {t("sw.steps")}
+              </span>
+              <span>
+                {m.posts} {t("sw.posts")}
+              </span>
+              <span>
+                {t("sw.unread")} {m.unread}
+              </span>
+              <span title={`${m.tokens.toLocaleString()} tokens`}>
+                {compactTokens(m.tokens) || "0"} tokens
+              </span>
+              <span>
+                {t("sw.through")} #{m.processed}
+              </span>
+              <span>
+                {t("sw.wait_cursor")} #{m.waiting_since}
+              </span>
+              <span>{t(m.mentions_only ? "sw.mentions" : "sw.visible")}</span>
+            </div>
           )}
         </div>
       </FoldPanel>

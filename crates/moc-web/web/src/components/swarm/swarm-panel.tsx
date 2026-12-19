@@ -31,7 +31,7 @@ import {
   OverlapWarningsAlert,
   parseMemberReason,
 } from "./overview-parts";
-import { CitedText } from "./post-body";
+import { CitedText, CollapsibleProse, plainPreview } from "./post-body";
 import { MemberStatus, memberState, Roster } from "./roster";
 import { UsagePage } from "./usage";
 
@@ -205,19 +205,10 @@ function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
   );
 }
 
-function GoalCard({
-  goal,
-  phase,
-  jump,
-}: {
-  goal: string;
-  phase: SwarmBoard["summary"]["phase"];
-  jump: (seq: number) => void;
-}) {
+function GoalCard({ goal, jump }: { goal: string; jump: (seq: number) => void }) {
   const t = useT();
-  const isLong = goal.length > 140 || goal.includes("\n");
-  const collapsible = isLong && phase !== "planning" && phase !== "pending";
   const [expanded, setExpanded] = useState(false);
+  const [collapsible, setCollapsible] = useState(false);
 
   return (
     <section className="flex flex-col gap-1.5">
@@ -226,6 +217,7 @@ function GoalCard({
         {collapsible && (
           <button
             type="button"
+            aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
             className="text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
@@ -234,14 +226,18 @@ function GoalCard({
         )}
       </div>
       <div className="flex flex-col gap-1.5 rounded-xl bg-code px-3.5 py-3 ring-1 ring-inset ring-border-subtle">
-        <p
-          className={cn(
-            "whitespace-pre-wrap text-ui leading-relaxed text-foreground",
-            collapsible && !expanded && "line-clamp-2",
-          )}
-        >
-          <CitedText text={goal} jump={jump} />
-        </p>
+        <CollapsibleProse
+          text={goal}
+          jump={jump}
+          maxHeightClass="max-h-24"
+          maxLines={3}
+          charBudget={180}
+          expanded={expanded}
+          onExpandedChange={setExpanded}
+          onCollapsibleChange={setCollapsible}
+          hideToggle
+          className="text-ui leading-relaxed text-foreground"
+        />
         <p className="text-2xs text-text-tertiary">{t("sw.shared")}</p>
       </div>
     </section>
@@ -472,7 +468,7 @@ function GroupCard({
             const summaryText =
               (m.suspended && m.reason ? parseMemberReason(m.reason, cwd).headline : "") ||
               m.activity ||
-              m.brief ||
+              plainPreview(m.brief, 200) ||
               t(`sw.${st}`);
             return (
               <li key={m.name} className="flex items-center gap-2 text-xs">
@@ -557,7 +553,7 @@ function Overview(props: BoardProps & { usage: () => void; onRecover: () => void
           <OverlapWarningsAlert warnings={board.warnings} members={board.members} />
         )}
 
-        {board.goal && <GoalCard goal={board.goal} phase={board.summary.phase} jump={jump} />}
+        {board.goal && <GoalCard goal={board.goal} jump={jump} />}
 
         <LiveHive board={board} cwd={cwd} usage={props.usage} />
 

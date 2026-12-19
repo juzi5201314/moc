@@ -253,6 +253,18 @@ pub(in crate::event) fn key(
             s.show_killed = !s.show_killed;
             s.members_index = 0;
         }
+        KeyCode::Char('e') if s.tab == Tab::Members => {
+            if let Some(name) = s.member().map(|m| m.name.clone()) {
+                if !s.expanded_members.remove(&name) {
+                    s.expanded_members.insert(name);
+                }
+                s.scroll = 0;
+            }
+        }
+        KeyCode::Char('e') if s.tab == Tab::Overview => {
+            s.goal_expanded = !s.goal_expanded;
+            s.scroll = 0;
+        }
         KeyCode::Char('x')
             if s.tab == Tab::Members
                 && running
