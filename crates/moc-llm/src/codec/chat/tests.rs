@@ -911,3 +911,96 @@ fn tool_result_images_are_bypassed_as_user_message() {
         ])
     );
 }
+
+#[test]
+fn parallel_tool_result_images_follow_all_tool_messages() {
+    let req = ChatRequest {
+        messages: vec![
+            Message {
+                role: Role::Assistant,
+                content: crate::message_content![
+                    ContentPart::ToolCall(ToolCall::new("call_1", "read", "{\"path\":\"a.png\"}")),
+                    ContentPart::ToolCall(ToolCall::new("call_2", "read", "{\"path\":\"b.txt\"}")),
+                    ContentPart::ToolCall(ToolCall::new("call_3", "read", "{\"path\":\"c.png\"}")),
+                ],
+            },
+            Message::tool_result_with_images(
+                "call_1",
+                "a.png",
+                false,
+                vec![ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "AAAA".into(),
+                }],
+            ),
+            Message::tool_result("call_2", "b.txt", false),
+            Message::tool_result_with_images(
+                "call_3",
+                "c.png",
+                false,
+                vec![ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: "CCCC".into(),
+                }],
+            ),
+            Message::assistant_text("已查看两张图"),
+        ],
+        ..Default::default()
+    };
+    let inspection = crate::codec::inspect_request(&config(), &req, false).unwrap();
+    assert_eq!(
+        inspection.body["messages"],
+        json!([
+            {"role": "assistant", "content": null, "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.png\"}"}},
+                {"id": "call_2", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"b.txt\"}"}},
+                {"id": "call_3", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"c.png\"}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "a.png"},
+            {"role": "tool", "tool_call_id": "call_2", "content": "b.txt"},
+            {"role": "tool", "tool_call_id": "call_3", "content": "c.png"},
+            {"role": "user", "content": [
+                {"type": "text", "text": "[image returned by tool call_1]"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                {"type": "text", "text": "[image returned by tool call_3]"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,CCCC"}},
+            ]},
+            {"role": "assistant", "content": "已查看两张图"},
+        ])
+    );
+    for source in &inspection.sources {
+        assert!(
+            inspection.body.pointer(&source.pointer).is_some(),
+            "来源路径必须存在: {}",
+            source.pointer
+        );
+    }
+    let tool1_pointers: Vec<&str> = inspection
+        .sources
+        .iter()
+        .filter(|s| s.message_index == 1)
+        .map(|s| s.pointer.as_str())
+        .collect();
+    let tool3_pointers: Vec<&str> = inspection
+        .sources
+        .iter()
+        .filter(|s| s.message_index == 3)
+        .map(|s| s.pointer.as_str())
+        .collect();
+    assert_eq!(
+        tool1_pointers,
+        vec![
+            "/messages/1",
+            "/messages/4/content/0",
+            "/messages/4/content/1"
+        ]
+    );
+    assert_eq!(
+        tool3_pointers,
+        vec![
+            "/messages/3",
+            "/messages/4/content/2",
+            "/messages/4/content/3"
+        ]
+    );
+}

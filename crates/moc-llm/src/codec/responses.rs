@@ -343,12 +343,18 @@ fn encode_input(
     mut sources: Option<&mut Vec<super::RequestSource>>,
 ) -> Result<Vec<Value>, LlmError> {
     let mut items = Vec::with_capacity(req.messages.len());
+    // 连续 `Role::Tool` 批次附带的图片延后到所有 `function_call_output` 之后合并为一条 `user` 消息补发，
+    // 避免在并行工具回执之间插入 `user` 消息破坏工具配对。
+    let mut pending_tool_images: Vec<(usize, Value)> = Vec::new();
     let plan = if persistent {
         ReasoningEchoPlan::ItemsOnly
     } else {
         echo::plan(cfg, req)
     };
     for (index, message) in req.messages.iter().enumerate() {
+        if message.role != Role::Tool {
+            flush_tool_images(&mut items, &mut pending_tool_images, sources.as_deref_mut());
+        }
         let temporary;
         let message = if message.content.is_archived() {
             temporary = Message {
@@ -368,8 +374,13 @@ fn encode_input(
             Role::Assistant => {
                 encode_assistant_items(plan, persistent, message, breakpoint, &mut items)?;
             }
-            // tool 结果携带的图片无法进入 function_call_output，编码为紧随的 user 消息。
-            Role::Tool => items.extend(encode_tool_result(cfg, message, breakpoint)?),
+            Role::Tool => items.push(encode_tool_result(
+                cfg,
+                message,
+                breakpoint,
+                index,
+                &mut pending_tool_images,
+            )?),
         }
         if let Some(sources) = sources.as_deref_mut() {
             super::inspection::openai_sources(
@@ -382,6 +393,7 @@ fn encode_input(
             );
         }
     }
+    flush_tool_images(&mut items, &mut pending_tool_images, sources);
     Ok(items)
 }
 
@@ -530,7 +542,9 @@ fn encode_tool_result(
     _cfg: &LlmConfig,
     message: &Message,
     breakpoint: bool,
-) -> Result<Vec<Value>, LlmError> {
+    message_index: usize,
+    pending_images: &mut Vec<(usize, Value)>,
+) -> Result<Value, LlmError> {
     let Some(result) = message.tool_results().next() else {
         return Err(LlmError::Encode(
             t!("llm.err.tool_missing_result").into_owned(),
@@ -539,29 +553,57 @@ fn encode_tool_result(
     if breakpoint {
         return Err(LlmError::Encode(t!("llm.err.resp_cache_text").into_owned()));
     }
-    let mut items = vec![json!({
+    let output_item = json!({
         "type": "function_call_output",
         "call_id": result.tool_call_id,
         "output": result.content,
-    })];
-    if result.images.is_empty() {
-        return Ok(items);
+    });
+    if !result.images.is_empty() {
+        // 图片旁路：function_call_output 只收文本，暂存后待整批连续 tool 消息结束再以独立 user message item 补发。
+        pending_images.reserve(result.images.len() + 1);
+        pending_images.push((
+            message_index,
+            json!({
+                "type": "input_text",
+                "text": format!("[image returned by tool {}]", result.tool_call_id),
+            }),
+        ));
+        for source in &result.images {
+            pending_images.push((message_index, encode_image(source, None)?));
+        }
     }
-    // 图片旁路：function_call_output 只收文本，以独立 user message item 补发。
-    let mut blocks = Vec::with_capacity(result.images.len() + 1);
-    blocks.push(json!({
-        "type": "input_text",
-        "text": format!("[image returned by tool {}]", result.tool_call_id),
-    }));
-    for source in &result.images {
-        blocks.push(encode_image(source, None)?);
+    Ok(output_item)
+}
+
+fn flush_tool_images(
+    items: &mut Vec<Value>,
+    pending: &mut Vec<(usize, Value)>,
+    sources: Option<&mut Vec<super::RequestSource>>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let wire_index = items.len();
+    let mut blocks = Vec::with_capacity(pending.len());
+    if let Some(sources) = sources {
+        for (block_index, (message_index, block)) in pending.drain(..).enumerate() {
+            super::inspection::source(
+                sources,
+                message_index,
+                0,
+                format!("/input/{wire_index}/content/{block_index}"),
+                None,
+            );
+            blocks.push(block);
+        }
+    } else {
+        blocks.extend(pending.drain(..).map(|(_, block)| block));
     }
     items.push(json!({
         "type": "message",
         "role": "user",
         "content": blocks,
     }));
-    Ok(items)
 }
 
 /// 给最后一个文本内容块打上显式缓存断点。

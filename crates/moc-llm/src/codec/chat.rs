@@ -194,7 +194,13 @@ fn encode_messages(
     mut sources: Option<&mut Vec<super::RequestSource>>,
 ) -> Result<Vec<Value>, LlmError> {
     let mut out = Vec::with_capacity(req.messages.len());
+    // 连续 `Role::Tool` 批次附带的图片延后到该批次所有 `tool` 消息之后合并为一条 `user` 消息补发，
+    // 避免在并行 `tool_calls` 的 `tool` 响应之间插入 `user` 消息破坏协议配对。
+    let mut pending_tool_images: Vec<(usize, Value)> = Vec::new();
     for (index, message) in req.messages.iter().enumerate() {
+        if message.role != Role::Tool {
+            flush_tool_images(&mut out, &mut pending_tool_images, sources.as_deref_mut());
+        }
         let temporary;
         let message = if message.content.is_archived() {
             temporary = Message {
@@ -214,8 +220,13 @@ fn encode_messages(
             Role::User => out.push(encode_user(cfg, message, breakpoint)?),
             Role::Custom => out.push(encode_custom(cfg, message, breakpoint)?),
             Role::Assistant => out.push(encode_assistant(cfg, plan, message, breakpoint)?),
-            // tool 消息携带的图片无法进入 tool 角色，编码为紧随其后的 user 消息。
-            Role::Tool => out.extend(encode_tool_result(cfg, message, breakpoint)?),
+            Role::Tool => out.push(encode_tool_result(
+                cfg,
+                message,
+                breakpoint,
+                index,
+                &mut pending_tool_images,
+            )?),
         }
         if let Some(sources) = sources.as_deref_mut() {
             super::inspection::openai_sources(
@@ -228,6 +239,7 @@ fn encode_messages(
             );
         }
     }
+    flush_tool_images(&mut out, &mut pending_tool_images, sources);
     Ok(out)
 }
 
@@ -360,7 +372,9 @@ fn encode_tool_result(
     _cfg: &LlmConfig,
     message: &Message,
     breakpoint: bool,
-) -> Result<Vec<Value>, LlmError> {
+    message_index: usize,
+    pending_images: &mut Vec<(usize, Value)>,
+) -> Result<Value, LlmError> {
     let Some(result) = message.tool_results().next() else {
         return Err(LlmError::Encode(
             t!("llm.err.tool_missing_result").into_owned(),
@@ -372,25 +386,53 @@ fn encode_tool_result(
     } else {
         Value::String(result.content.clone())
     };
-    let mut out = vec![json!({
+    let tool_message = json!({
         "role": "tool",
         "tool_call_id": result.tool_call_id,
         "content": content,
-    })];
-    if result.images.is_empty() {
-        return Ok(out);
+    });
+    if !result.images.is_empty() {
+        // 图片旁路：tool 角色只收字符串，暂存后待整批连续 tool 消息结束再以独立 user 消息补发。
+        pending_images.reserve(result.images.len() + 1);
+        pending_images.push((
+            message_index,
+            json!({
+                "type": "text",
+                "text": format!("[image returned by tool {}]", result.tool_call_id),
+            }),
+        ));
+        for source in &result.images {
+            pending_images.push((message_index, encode_image(source, None)?));
+        }
     }
-    // 图片旁路：tool 角色只收字符串，以独立 user 消息补发。
-    let mut blocks = Vec::with_capacity(result.images.len() + 1);
-    blocks.push(json!({
-        "type": "text",
-        "text": format!("[image returned by tool {}]", result.tool_call_id),
-    }));
-    for source in &result.images {
-        blocks.push(encode_image(source, None)?);
+    Ok(tool_message)
+}
+
+fn flush_tool_images(
+    out: &mut Vec<Value>,
+    pending: &mut Vec<(usize, Value)>,
+    sources: Option<&mut Vec<super::RequestSource>>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let wire_index = out.len();
+    let mut blocks = Vec::with_capacity(pending.len());
+    if let Some(sources) = sources {
+        for (block_index, (message_index, block)) in pending.drain(..).enumerate() {
+            super::inspection::source(
+                sources,
+                message_index,
+                0,
+                format!("/messages/{wire_index}/content/{block_index}"),
+                None,
+            );
+            blocks.push(block);
+        }
+    } else {
+        blocks.extend(pending.drain(..).map(|(_, block)| block));
     }
     out.push(json!({"role": "user", "content": Value::Array(blocks)}));
-    Ok(out)
 }
 
 fn encode_tool_def(cfg: &LlmConfig, def: &ToolDef) -> Value {
