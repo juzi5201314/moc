@@ -28,6 +28,7 @@ struct TestClient {
     updates: Arc<Mutex<Vec<SessionUpdateParams>>>,
     events: tokio::sync::broadcast::Sender<SessionUpdateParams>,
     lagged: Arc<Mutex<Vec<SessionSubscriptionLaggedParams>>>,
+    statuses: Arc<Mutex<Vec<SessionStatusSummary>>>,
 }
 
 async fn connect_client(
@@ -45,6 +46,8 @@ async fn connect_client(
     let events_tx = events.clone();
     let lagged = Arc::new(Mutex::new(Vec::new()));
     let lagged_sink = Arc::clone(&lagged);
+    let statuses = Arc::new(Mutex::new(Vec::new()));
+    let statuses_sink = Arc::clone(&statuses);
 
     let (handle, _) = ClientBuilder::new(ClientInfo {
         name: name.into(),
@@ -73,6 +76,10 @@ async fn connect_client(
         lagged_sink.lock().push(params);
         std::future::ready(())
     })
+    .on_notification::<SessionStatusUpdated, _, _>(move |params, _| {
+        statuses_sink.lock().push(params);
+        std::future::ready(())
+    })
     .connect(client_side)
     .await
     .expect("连接测试客户端");
@@ -83,6 +90,7 @@ async fn connect_client(
         updates,
         events,
         lagged,
+        statuses,
     }
 }
 
@@ -891,5 +899,93 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
 
     client_b.handle.close().await;
     client_b.conn.wait().await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(text_stream("ok"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false").await;
+    let client = connect_client(&h, "client-status", true, 64 * 1024, None).await;
+    let sid = h.session(SessionEngine::Standard).await;
+    let _ = attach_snapshot(&client.handle, &sid, SessionAttachMode::Control).await;
+
+    let send_prompt = |text: &str| PromptParams {
+        session_id: sid.clone(),
+        input: vec![InputPart::Text { text: text.into() }],
+        mode: None,
+        enter_plan: false,
+        grill: None,
+        agent_message: None,
+        goal_round: None,
+        max_turns: None,
+    };
+
+    client
+        .handle
+        .call::<SessionPrompt>(send_prompt("第一轮"))
+        .await
+        .expect("第一轮提示");
+    client
+        .handle
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: sid.clone(),
+        })
+        .await
+        .expect("卸载会话");
+
+    // 卸载后再附着并跑第二轮，模拟空闲维护淘汰后重开工作。
+    let _ = attach_snapshot(&client.handle, &sid, SessionAttachMode::Control).await;
+    client
+        .handle
+        .call::<SessionPrompt>(send_prompt("第二轮"))
+        .await
+        .expect("第二轮提示");
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let matched = {
+                let guard = client.statuses.lock();
+                guard
+                    .iter()
+                    .filter(|s| s.session_id == sid && s.state == SessionRunState::Running)
+                    .count()
+                    >= 2
+            };
+            if matched {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("应收到两轮 Running 状态推送");
+
+    let session_statuses: Vec<SessionStatusSummary> = client
+        .statuses
+        .lock()
+        .iter()
+        .filter(|s| s.session_id == sid)
+        .cloned()
+        .collect();
+    for pair in session_statuses.windows(2) {
+        assert!(
+            pair[1].version > pair[0].version,
+            "跨 unload 重建后状态版本号必须严格单调递增: {:?} -> {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+
+    client.handle.close().await;
+    client.conn.wait().await;
     h.close().await;
 }

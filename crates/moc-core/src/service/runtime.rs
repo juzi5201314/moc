@@ -151,7 +151,12 @@ impl CoreInner {
         let broadcaster = Arc::new(move |summary: SessionStatusSummary| {
             broadcast_status_to_sinks(&sinks, summary);
         });
-        let hub = SessionEventHub::new(session_id.to_owned(), epoch, broadcaster);
+        let hub = SessionEventHub::new(
+            session_id.to_owned(),
+            epoch,
+            Arc::clone(&self.next_status_version),
+            broadcaster,
+        );
         hubs.insert(session_id.to_owned(), Arc::clone(&hub));
         hub
     }

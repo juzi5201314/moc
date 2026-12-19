@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use moc_llm::FinishReason;
@@ -32,6 +33,8 @@ const SUBSCRIBER_MAX_EVENTS: usize = 512;
 const SUBSCRIBER_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// 滞后通知发出超时；超时仍卡住底层通道时主动断开该慢连接。
 const LAGGED_NOTIFY_TIMEOUT: Duration = Duration::from_secs(2);
+/// `session/status_updated` 在出站通道瞬时满载时的异步补发超时。
+const STATUS_NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 全局事件扇出器引用：由 `CoreInner` 提供给每个 `SessionEventHub` 推送 `session/status_updated`。
 pub(crate) type StatusBroadcaster = Arc<dyn Fn(SessionStatusSummary) + Send + Sync>;
@@ -183,11 +186,19 @@ struct HubState {
 pub(crate) struct SessionEventHub {
     session_id: String,
     state: Mutex<HubState>,
+    /// 进程内单调递增的状态版本号分配器，确保 hub 经 unload/空闲淘汰重建后版本号永不回退。
+    next_status_version: Arc<AtomicU64>,
     broadcaster: StatusBroadcaster,
 }
 
 impl SessionEventHub {
-    pub(crate) fn new(session_id: String, epoch: u64, broadcaster: StatusBroadcaster) -> Arc<Self> {
+    pub(crate) fn new(
+        session_id: String,
+        epoch: u64,
+        next_status_version: Arc<AtomicU64>,
+        broadcaster: StatusBroadcaster,
+    ) -> Arc<Self> {
+        let initial_version = next_status_version.fetch_add(1, Ordering::Relaxed);
         Arc::new(Self {
             session_id,
             state: Mutex::new(HubState {
@@ -206,11 +217,12 @@ impl SessionEventHub {
                 swarm: None,
                 title: None,
                 updated_at_ms: None,
-                status_version: 0,
+                status_version: initial_version,
                 last_status: None,
                 subscribers: HashMap::new(),
                 unloaded: false,
             }),
+            next_status_version,
             broadcaster,
         })
     }
@@ -496,7 +508,12 @@ impl SessionEventHub {
             for sub_id in lagged_ids {
                 guard.subscribers.remove(&sub_id);
             }
-            let status_to_broadcast = maybe_bump_status(&self.session_id, &mut guard, false);
+            let status_to_broadcast = maybe_bump_status(
+                &self.session_id,
+                &mut guard,
+                &self.next_status_version,
+                false,
+            );
             (seq, lagged_notices, status_to_broadcast)
         };
 
@@ -532,7 +549,12 @@ impl SessionEventHub {
             if guard.active_operation.is_none() && guard.last_outcome.is_none() {
                 guard.persisted_finish_reason = last_finish_reason;
             }
-            maybe_bump_status(&self.session_id, &mut guard, false)
+            maybe_bump_status(
+                &self.session_id,
+                &mut guard,
+                &self.next_status_version,
+                false,
+            )
         };
         if let Some(summary) = status {
             (self.broadcaster)(summary);
@@ -550,7 +572,12 @@ impl SessionEventHub {
                 Some(summary) => merge_swarm_summary(&self.session_id, &mut guard, summary),
                 None => guard.swarm = None,
             }
-            maybe_bump_status(&self.session_id, &mut guard, false)
+            maybe_bump_status(
+                &self.session_id,
+                &mut guard,
+                &self.next_status_version,
+                false,
+            )
         };
         if let Some(summary) = status {
             (self.broadcaster)(summary);
@@ -589,7 +616,7 @@ impl SessionEventHub {
             guard.browser_waiting = false;
             guard.unloaded = true;
             if deleted {
-                guard.status_version = guard.status_version.saturating_add(1);
+                guard.status_version = self.next_status_version.fetch_add(1, Ordering::Relaxed);
                 Some(SessionStatusSummary {
                     session_id: self.session_id.clone(),
                     version: guard.status_version,
@@ -609,7 +636,12 @@ impl SessionEventHub {
                     updated_at_ms: Some(now_ms()),
                 })
             } else {
-                maybe_bump_status(&self.session_id, &mut guard, true)
+                maybe_bump_status(
+                    &self.session_id,
+                    &mut guard,
+                    &self.next_status_version,
+                    true,
+                )
             }
         };
         if let Some(summary) = status {
@@ -894,6 +926,7 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
 fn maybe_bump_status(
     session_id: &str,
     state: &mut HubState,
+    next_status_version: &AtomicU64,
     force: bool,
 ) -> Option<SessionStatusSummary> {
     let summary_preview = build_status_summary(session_id, state);
@@ -915,7 +948,7 @@ fn maybe_bump_status(
     if !force && state.last_status.as_ref() == Some(&fingerprint) {
         return None;
     }
-    state.status_version = state.status_version.saturating_add(1);
+    state.status_version = next_status_version.fetch_add(1, Ordering::Relaxed);
     state.last_status = Some(fingerprint);
     Some(SessionStatusSummary {
         version: state.status_version,
@@ -1548,9 +1581,9 @@ fn estimate_update_bytes(update: &SessionUpdate) -> usize {
     }
 }
 
-/// 向全部在线全局连接广播 `session/status_updated`（非阻塞，自动剔除已关闭连接）。
+/// 向全部在线全局连接广播 `session/status_updated`（优先非阻塞快路径，通道瞬时满载时异步补发）。
 pub(crate) fn broadcast_status_to_sinks(
-    sinks: &Mutex<HashMap<u64, UpdateSink>>,
+    sinks: &Arc<Mutex<HashMap<u64, UpdateSink>>>,
     summary: SessionStatusSummary,
 ) {
     let targets: Vec<(u64, UpdateSink)> = sinks
@@ -1567,12 +1600,33 @@ pub(crate) fn broadcast_status_to_sinks(
             dead.push(id);
             continue;
         }
-        if sink
-            .try_notify::<SessionStatusUpdated>(summary.clone())
-            .is_err()
-            && sink.is_closed()
-        {
-            dead.push(id);
+        match sink.try_notify::<SessionStatusUpdated>(summary.clone()) {
+            Ok(()) => {}
+            Err(_) if sink.is_closed() => {
+                dead.push(id);
+            }
+            Err(_) => {
+                // 出站通道因高频流式输出瞬时满载时异步补发，避免丢失 running/idle/waiting 等关键状态跃迁；
+                // 前端按 `(session_id, version)` 单调合并，即使并发补发乱序到达也不会回退。
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    let sinks = Arc::clone(sinks);
+                    let summary = summary.clone();
+                    tokio::spawn(async move {
+                        let sent = tokio::time::timeout(
+                            STATUS_NOTIFY_TIMEOUT,
+                            sink.notify::<SessionStatusUpdated>(summary),
+                        )
+                        .await;
+                        if matches!(
+                            sent,
+                            Ok(Err(moc_protocol::ProtocolError::ConnectionClosed))
+                        ) || sink.is_closed()
+                        {
+                            sinks.lock().remove(&id);
+                        }
+                    });
+                }
+            }
         }
     }
     if !dead.is_empty() {
@@ -1629,6 +1683,7 @@ mod tests {
         let hub = SessionEventHub::new(
             "ses_test".into(),
             1,
+            Arc::new(AtomicU64::new(1)),
             Arc::new(move |summary| {
                 sink.lock().push(summary);
             }),
@@ -2132,5 +2187,68 @@ mod tests {
         assert!(hub.status_summary().unwrap().swarm.is_some());
         hub.sync_swarm(None);
         assert!(hub.status_summary().unwrap().swarm.is_none());
+    }
+
+    #[test]
+    fn recreated_hub_after_unload_keeps_monotonic_status_version() {
+        let versions = Arc::new(AtomicU64::new(1));
+        let emitted = Arc::new(Mutex::new(Vec::new()));
+        let make_hub = |epoch: u64| {
+            let sink = emitted.clone();
+            SessionEventHub::new(
+                "ses_evict".into(),
+                epoch,
+                Arc::clone(&versions),
+                Arc::new(move |summary| sink.lock().push(summary)),
+            )
+        };
+
+        // 首代 hub 完成一次提示后被空闲维护或 session/unload 卸载，广播高版本 Idle。
+        let hub1 = make_hub(1);
+        hub1.publish(
+            Some("op-1".into()),
+            SessionUpdate::OperationStarted {
+                operation_id: "op-1".into(),
+                kind: OperationKind::Prompt,
+                prompt_id: Some("p-1".into()),
+                started_at_ms: 10,
+            },
+        );
+        hub1.publish(
+            Some("op-1".into()),
+            SessionUpdate::OperationFinished {
+                outcome: OperationOutcomeSummary {
+                    operation_id: "op-1".into(),
+                    kind: OperationKind::Prompt,
+                    phase: OperationPhase::Completed,
+                    prompt_id: Some("p-1".into()),
+                    finished_at_ms: 20,
+                    finish_reason: Some(FinishReason::Stop),
+                    error: None,
+                },
+            },
+        );
+        hub1.mark_unloaded(false);
+        let unloaded = emitted.lock().last().cloned().expect("卸载时应广播 Idle 摘要");
+        assert_eq!(unloaded.state, SessionRunState::Idle);
+
+        // 重建第二代 hub 后，初始摘要与新运行态广播的版本号都必须严格大于卸载前版本。
+        let hub2 = make_hub(2);
+        let initial = hub2.status_summary().expect("新建 hub 应返回摘要");
+        assert!(initial.version > unloaded.version);
+
+        hub2.publish(
+            Some("op-2".into()),
+            SessionUpdate::OperationStarted {
+                operation_id: "op-2".into(),
+                kind: OperationKind::Prompt,
+                prompt_id: Some("p-2".into()),
+                started_at_ms: 30,
+            },
+        );
+        let running = emitted.lock().last().cloned().expect("重启运行应广播 Running 摘要");
+        assert_eq!(running.state, SessionRunState::Running);
+        assert!(running.version > initial.version);
+        assert!(running.version > unloaded.version);
     }
 }

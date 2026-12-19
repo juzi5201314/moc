@@ -419,6 +419,65 @@ describe("2.0 订阅同步与断线恢复", () => {
     expect(useSessions.getState().statuses[s.id]?.state).toBe("running");
   });
 
+  it("断线重连（含重启 Core 版本号归零）后新连接状态摘要覆盖旧版本并清理陈旧条目", async () => {
+    const active = makeSession("ses_restart_a");
+    const stale = makeSession("ses_restart_b");
+    const notify = rpcState.handlers.get("session/status_updated");
+
+    notify?.({
+      session_id: active.id,
+      version: 10,
+      state: "idle",
+      pending_interactions: 0,
+      pending_plans: 0,
+    } satisfies SessionStatusSummary);
+    notify?.({
+      session_id: stale.id,
+      version: 8,
+      state: "running",
+      active_operation_id: "op_old",
+      active_operation_kind: "prompt",
+      pending_interactions: 0,
+      pending_plans: 0,
+    } satisfies SessionStatusSummary);
+
+    // 断线期间保留已有状态展示，不立即闪屏清空。
+    for (const listener of rpcState.status) listener("offline");
+    expect(useSessions.getState().statuses[active.id]?.version).toBe(10);
+    expect(useSessions.getState().statuses[stale.id]?.state).toBe("running");
+
+    // 重连到重启后的 Core：版本号重新从 1 开始，新 running 状态必须立即生效。
+    notify?.({
+      session_id: active.id,
+      version: 1,
+      state: "running",
+      active_operation_id: "op_new",
+      active_operation_kind: "prompt",
+      pending_interactions: 0,
+      pending_plans: 0,
+    } satisfies SessionStatusSummary);
+    expect(useSessions.getState().statuses[active.id]?.version).toBe(1);
+    expect(useSessions.getState().statuses[active.id]?.state).toBe("running");
+
+    // 新连接的 session/list 清理旧连接遗留的陈旧 running 条目，且同连接内仍按版本号防回退。
+    vi.mocked(rpc.call).mockResolvedValueOnce({
+      sessions: [active, stale],
+      statuses: [
+        {
+          session_id: active.id,
+          version: 0,
+          state: "idle",
+          pending_interactions: 0,
+          pending_plans: 0,
+        },
+      ],
+    });
+    await useSessions.getState().refresh();
+    expect(useSessions.getState().statuses[active.id]?.version).toBe(1);
+    expect(useSessions.getState().statuses[active.id]?.state).toBe("running");
+    expect(useSessions.getState().statuses[stale.id]).toBeUndefined();
+  });
+
   it("侧栏仅在工作结束时上提组内会话，工作区顺序始终稳定", async () => {
     const first = { ...makeSession("first"), cwd: "/first", updated_at_ms: 3 };
     const recent = { ...makeSession("recent"), updated_at_ms: 2 };

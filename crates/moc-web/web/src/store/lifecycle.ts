@@ -61,7 +61,7 @@ import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
 import { runSessionCleanups } from "./session-cleanup";
 import { useSessionMeta } from "./session-meta";
-import { type DraftSession, useSessions } from "./sessions";
+import { advanceStatusEpoch, type DraftSession, useSessions } from "./sessions";
 import {
   abortAttach,
   activeSubscriptions,
@@ -1530,6 +1530,7 @@ clientListeners.status.add((status) => {
   // 离线仅标记订阅待同步，保留当前视图、流式片段与交互卡片，等待重连恢复。
   if (status === "offline") {
     markAllDisconnected();
+    advanceStatusEpoch();
   }
 });
 

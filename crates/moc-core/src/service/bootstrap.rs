@@ -438,6 +438,7 @@ impl Core {
             global_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             session_hubs: parking_lot::Mutex::new(HashMap::new()),
             session_epochs: parking_lot::Mutex::new(HashMap::new()),
+            next_status_version: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             operations: Arc::new(super::operation::OperationRegistry::default()),
             interactions: Arc::new(super::interactions::InteractionRegistry::default()),
             skills_compact: parking_lot::Mutex::new(None),

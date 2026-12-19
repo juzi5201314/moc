@@ -68,9 +68,10 @@ export function notifyStatusTransition(
   session: SessionInfo | undefined,
   previous: SessionStatusSummary | undefined,
   current: SessionStatusSummary,
+  epochChanged = false,
 ): void {
   if (!session || session.parent_session_id || current.state === "deleted") return;
-  if (previous && previous.version >= current.version) return;
+  if (previous && !epochChanged && previous.version >= current.version) return;
 
   const sessionTitle = current.title || session.title || t("hd.untitled");
   const prevWaiting = previous?.waiting_kind ?? null;

@@ -61,16 +61,37 @@ export type SessionsState = {
 
 /** 刷新序号：丢弃晚到的旧 `session/list` 响应，避免覆盖新发送后的列表状态。 */
 let refreshSeq = 0;
+/** 当前 WebSocket 连接代际：断线重连后递增，防止重启 Core 导致版本号归零时被旧连接摘要阻挡。 */
+let statusEpoch = 0;
+/** 记录每条状态摘要落库时的连接代际（WeakMap 随对象替换自动回收，且不与测试直接 setState 冲突）。 */
+const summaryEpochs = new WeakMap<SessionStatusSummary, number>();
+
+/** 连接断开时推进状态代际：离线期间保留旧摘要展示，重连后的新摘要不受旧连接版本号阻挡。 */
+export function advanceStatusEpoch(): void {
+  statusEpoch += 1;
+}
 
 function mergeStatusMap(
   current: Record<string, SessionStatusSummary>,
   incoming: SessionStatusSummary[],
+  epoch = statusEpoch,
+  pruneStale = false,
 ): Record<string, SessionStatusSummary> {
-  if (incoming.length === 0) return current;
   let next: Record<string, SessionStatusSummary> | null = null;
+  if (pruneStale) {
+    for (const [id, existing] of Object.entries(current)) {
+      const existingEpoch = summaryEpochs.get(existing) ?? epoch;
+      if (existingEpoch < epoch) {
+        next ??= { ...current };
+        delete next[id];
+      }
+    }
+  }
   for (const summary of incoming) {
     const existing = (next ?? current)[summary.session_id];
-    if (existing && existing.version > summary.version) continue;
+    const existingEpoch = existing ? (summaryEpochs.get(existing) ?? epoch) : epoch;
+    if (existing && existingEpoch === epoch && existing.version > summary.version) continue;
+    summaryEpochs.set(summary, epoch);
     next ??= { ...current };
     next[summary.session_id] = summary;
   }
@@ -88,12 +109,13 @@ function recordWorkFinished(
   session: SessionInfo | undefined,
   previous: SessionStatusSummary | undefined,
   current: SessionStatusSummary,
+  epochChanged = false,
 ): void {
   if (
     !session ||
     session.parent_session_id ||
     !previous ||
-    previous.version >= current.version ||
+    (!epochChanged && previous.version >= current.version) ||
     (previous.active_operation_kind !== "prompt" && previous.active_operation_kind !== "retry") ||
     previous.active_operation_id === current.active_operation_id ||
     current.state === "deleted"
@@ -115,13 +137,14 @@ export const useSessions = create<SessionsState>()((set, get) => ({
 
   refresh: async () => {
     const seq = ++refreshSeq;
+    const epoch = statusEpoch;
     const result = await rpc.call<SessionListResult>("session/list", {});
-    if (seq !== refreshSeq) return;
+    if (seq !== refreshSeq || epoch !== statusEpoch) return;
     const listed = new Set(result.sessions.map((session) => session.id));
     const extra = Object.fromEntries(Object.entries(get().extra).filter(([id]) => !listed.has(id)));
     const previousStatuses = get().statuses;
     const incomingStatuses = result.statuses ?? [];
-    const statuses = mergeStatusMap(previousStatuses, incomingStatuses);
+    const statuses = mergeStatusMap(previousStatuses, incomingStatuses, epoch, true);
     const sessions = allSessions({ list: result.sessions, extra });
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const meta = useSessionMeta.getState();
@@ -132,10 +155,13 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     // 重连时，列表响应也能补上已经观察到开始的工作终态。
     for (const summary of incomingStatuses) {
       if (statuses[summary.session_id] === summary) {
+        const previous = previousStatuses[summary.session_id];
+        const previousEpoch = previous ? (summaryEpochs.get(previous) ?? epoch) : epoch;
         recordWorkFinished(
           byId.get(summary.session_id),
-          previousStatuses[summary.session_id],
+          previous,
           summary,
+          previousEpoch !== epoch,
         );
       }
     }
@@ -144,7 +170,10 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   applyStatus: (summary) => {
     const { statuses, list, extra } = get();
     const existing = statuses[summary.session_id];
-    if (existing && existing.version > summary.version) return;
+    const existingEpoch = existing ? (summaryEpochs.get(existing) ?? statusEpoch) : statusEpoch;
+    const epochChanged = Boolean(existing && existingEpoch !== statusEpoch);
+    if (existing && !epochChanged && existing.version > summary.version) return;
+    summaryEpochs.set(summary, statusEpoch);
     const nextStatuses = { ...statuses, [summary.session_id]: summary };
     const patchInfo = (session: SessionInfo): SessionInfo => ({
       ...session,
@@ -160,8 +189,8 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     if (summary.state === "running" && !summary.last_outcome) {
       useSessionMeta.getState().clearDismissedOutcome(summary.session_id);
     }
-    recordWorkFinished(known, existing, summary);
-    notifyStatusTransition(known, existing, summary);
+    recordWorkFinished(known, existing, summary, epochChanged);
+    notifyStatusTransition(known, existing, summary, epochChanged);
     if (listed) {
       set({
         statuses: nextStatuses,

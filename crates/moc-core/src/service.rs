@@ -120,6 +120,9 @@ pub(crate) struct CoreInner {
     pub session_hubs: parking_lot::Mutex<HashMap<String, Arc<events::SessionEventHub>>>,
     /// 每个会话曾经分配过的最大 epoch，确保卸载再加载时 epoch 严格递增。
     pub session_epochs: parking_lot::Mutex<HashMap<String, u64>>,
+    /// 进程内全局单调递增的会话状态版本号分配器（从 1 起，保留 0 给磁盘冷扫描），
+    /// 确保会话经空闲维护或 unload 重建 `SessionEventHub` 后 `status_version` 永不回退。
+    pub next_status_version: Arc<AtomicU64>,
     /// Core 同步操作注册表（准入、取消、原子交接）。
     pub operations: Arc<operation::OperationRegistry>,
     /// Core 统一待决交互协调器（ask / 权限确认）。

@@ -583,6 +583,7 @@ mod tests {
                 events: crate::service::events::SessionEventHub::new(
                     "ses".into(),
                     1,
+                    Arc::new(std::sync::atomic::AtomicU64::new(1)),
                     Arc::new(|_| {}),
                 ),
                 tool_display: None,
