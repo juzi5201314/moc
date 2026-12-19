@@ -816,14 +816,24 @@ impl CoreInner {
         });
     }
 
-    /// 收集当前仍处于活跃/待恢复状态的子代理及其父会话 ID，防止空闲回收误卸运行中的代理树。
+    /// 收集当前仍处于活跃/待恢复状态的子代理及其父会话 ID，以及处于活跃/布防态的蜂群根会话 ID，
+    /// 防止空闲回收误卸运行中的代理树或解除蜂群布防。
     async fn live_agent_protected_ids(&self) -> std::collections::HashSet<String> {
-        let registry = self.agents.lock().await;
-        let mut protected = std::collections::HashSet::new();
-        for runtime in registry.items.values() {
-            if crate::agents::live(runtime.info.status) || runtime.info.auto_recovering {
-                protected.insert(runtime.info.id.clone());
-                protected.insert(runtime.info.parent_id.clone());
+        let mut protected = {
+            let registry = self.agents.lock().await;
+            let mut protected = std::collections::HashSet::new();
+            for runtime in registry.items.values() {
+                if crate::agents::live(runtime.info.status) || runtime.info.auto_recovering {
+                    protected.insert(runtime.info.id.clone());
+                    protected.insert(runtime.info.parent_id.clone());
+                }
+            }
+            protected
+        };
+        let runtimes = self.runtimes.lock().await;
+        for (id, rt) in runtimes.iter() {
+            if swarm_keeps_runtime_alive(rt) {
+                protected.insert(id.clone());
             }
         }
         protected
@@ -872,6 +882,7 @@ impl CoreInner {
                 || has_pending_inbox
                 || runtime.goal_armed.is_armed()
                 || runtime.agent_finishing.load(Ordering::Acquire)
+                || swarm_keeps_runtime_alive(&runtime)
             {
                 return false;
             }
@@ -880,10 +891,25 @@ impl CoreInner {
         if !is_subagent {
             self.browser.close_session(session_id).await;
         }
-        self.unload_session_hub(session_id, false);
-        self.sessions.unload_locked(session_id, record);
-        self.context_views.lock().remove_session(session_id);
-        self.runtimes.lock().await.remove(session_id);
+        let removed_runtime = {
+            let mut runtimes = self.runtimes.lock().await;
+            if runtimes.get(session_id).is_some_and(|rt| {
+                rt.goal_armed.is_armed()
+                    || rt.agent_finishing.load(Ordering::Acquire)
+                    || swarm_keeps_runtime_alive(rt)
+            }) || self.operations.is_session_busy(session_id)
+                || self
+                    .session_hub_if_present(session_id)
+                    .is_some_and(|hub| hub.has_subscribers() || hub.has_pending_interactions())
+            {
+                return false;
+            }
+            self.unload_session_hub(session_id, false);
+            self.sessions.unload_locked(session_id, record);
+            self.context_views.lock().remove_session(session_id);
+            runtimes.remove(session_id)
+        };
+        drop(removed_runtime);
         true
     }
 
@@ -943,6 +969,7 @@ impl CoreInner {
                         || self.operations.is_session_busy(id)
                         || rt.agent_finishing.load(Ordering::Acquire)
                         || rt.goal_armed.is_armed()
+                        || swarm_keeps_runtime_alive(rt)
                         || rt
                             .jobs
                             .list()
@@ -1572,5 +1599,37 @@ async fn broadcast_mcp_status(
         for id in dead {
             table.remove(&id);
         }
+    }
+}
+
+/// 非阻塞判断蜂群运行时是否仍处于活跃或布防态；锁被在途事务持有时保守视为活跃，避免误回收或死锁。
+fn swarm_keeps_runtime_alive(runtime: &SessionRuntime) -> bool {
+    let Some(store) = runtime.swarm.get() else {
+        return false;
+    };
+    match store.try_lock() {
+        Err(_) => true,
+        Ok(guard) => guard.keeps_runtime_alive(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::SandboxSupport;
+
+    #[tokio::test]
+    async fn swarm_runtime_guard_treats_locked_store_as_active() {
+        let runtime = SessionRuntime::new(&SandboxSupport::full_only());
+        assert!(!swarm_keeps_runtime_alive(&runtime));
+
+        let store = runtime.swarm.get_or_init(Default::default);
+        assert!(!swarm_keeps_runtime_alive(&runtime));
+
+        // 事务持有 Store 锁期间必须保守视为活跃，且不阻塞等待锁。
+        let guard = store.lock().await;
+        assert!(swarm_keeps_runtime_alive(&runtime));
+        drop(guard);
+        assert!(!swarm_keeps_runtime_alive(&runtime));
     }
 }

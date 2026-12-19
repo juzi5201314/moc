@@ -98,6 +98,32 @@ impl Store {
         }
     }
 
+    /// 蜂群是否仍处于进程内活跃或布防态（运行中、排队投递、待自动审批、监控计时或已布防的未收尾阶段）。
+    ///
+    /// 用于阻止空闲维护误回收根会话运行时而意外解除蜂群布防；
+    /// 已完成（`Complete` 且无在途/待投递）、已暂停（`disarm`）或已关闭（`Off`）的蜂群可安全回收。
+    pub(crate) fn keeps_runtime_alive(&self) -> bool {
+        if !self.running.is_empty()
+            || !self.blocked.is_empty()
+            || self.timer.is_some()
+            || self.submitted_by.is_some()
+        {
+            return true;
+        }
+        if self.live.is_none() {
+            return false;
+        }
+        let Some(state) = self.data.as_ref() else {
+            // `live` 已置位但尚未写入内存状态时保守保留。
+            return true;
+        };
+        !state.mail.is_empty()
+            || matches!(
+                state.view.summary.phase,
+                SwarmPhase::Planning | SwarmPhase::Running
+            )
+    }
+
     fn load(record: &SessionRecord, commit: Commit) -> Result<Self, CoreError> {
         let mut store = Self::default();
         let mut file = File::open(path(record, &commit.summary)?)?;
@@ -437,5 +463,65 @@ impl Tx {
             super::scheduler::kick(&self.inner, &self.root, &summary.swarm_id);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_runtime_alive_protects_armed_or_active_swarm_and_allows_idle_eviction() {
+        let mut store = Store::default();
+        assert!(!store.keeps_runtime_alive());
+
+        // 仅布防（尚未写入内存态）或处于 Planning / Running 阶段时必须保留运行时。
+        store.live = Some(ClientCapabilitySnapshot::default());
+        assert!(store.keeps_runtime_alive());
+
+        let mut state = State::new("root", "goal".into(), "demo/m:off".into(), 4);
+        state.view.summary.phase = SwarmPhase::Planning;
+        store.data = Some(state);
+        assert!(store.keeps_runtime_alive());
+
+        store.data.as_mut().unwrap().view.summary.phase = SwarmPhase::Running;
+        assert!(store.keeps_runtime_alive());
+
+        // Pending 仅在待自动审批（submitted_by）时保护；普通静待用户审批可安全回收。
+        store.data.as_mut().unwrap().view.summary.phase = SwarmPhase::Pending;
+        assert!(!store.keeps_runtime_alive());
+        store.submitted_by = Some("op_1".into());
+        assert!(store.keeps_runtime_alive());
+        store.submitted_by = None;
+
+        // Complete 若仍有待投递邮箱（如协调者最终汇报）则保护，清空后允许回收避免长期常驻。
+        store.data.as_mut().unwrap().view.summary.phase = SwarmPhase::Complete;
+        assert!(!store.keeps_runtime_alive());
+        store
+            .data
+            .as_mut()
+            .unwrap()
+            .mail
+            .insert("coordinator".into(), Delivery::Board);
+        assert!(store.keeps_runtime_alive());
+        store.data.as_mut().unwrap().mail.clear();
+        assert!(!store.keeps_runtime_alive());
+
+        // 即使已解除布防，只要还有在途成员、阻塞等待者或监控计时器仍必须保护。
+        store.disarm();
+        assert!(!store.keeps_runtime_alive());
+
+        store.running.insert("worker_1".into());
+        assert!(store.keeps_runtime_alive());
+        store.running.clear();
+
+        store.blocked.insert("worker_1".into());
+        assert!(store.keeps_runtime_alive());
+        store.blocked.clear();
+
+        store.timer = Some(CancellationToken::new());
+        assert!(store.keeps_runtime_alive());
+        store.disarm();
+        assert!(!store.keeps_runtime_alive());
     }
 }
