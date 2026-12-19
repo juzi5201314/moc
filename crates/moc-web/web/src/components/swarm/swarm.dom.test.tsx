@@ -320,3 +320,52 @@ it("Overview 正确区分运行中单成员中断、已完成态、重叠聚合�
 
   useTranscript.setState({ bySession: prevSessions });
 });
+
+it("运行态无中断时不显示 Batch model；Members 多选支持批量暂停与批量移除", async () => {
+  useI18n.setState({ locale: "zh" });
+  const runningBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "running", paused: false },
+    members: [
+      board.members[0],
+      { ...author, name: "author", session_id: "s-1", status: "working" },
+      { ...author, name: "reader", session_id: "s-2", status: "waiting" },
+    ],
+  };
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "swarm/view") return { board: runningBoard, read_only: false };
+    if (method === "swarm/control") return { board: runningBoard, read_only: false };
+    throw new Error(method);
+  });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+  await view.findByRole("button", { name: /Overview/ });
+  expect(view.queryByRole("button", { name: /Batch model/ })).toBeNull();
+
+  fireEvent.click(view.getByRole("button", { name: /Members/ }));
+  fireEvent.click(await view.findByRole("button", { name: "All members" }));
+  fireEvent.click(view.getByRole("button", { name: "Pause · 2" }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith("swarm/control", {
+      session_id: "test",
+      swarm_id: "a",
+      version: 3,
+      action: { type: "batch_pause", names: ["author", "reader"] },
+    }),
+  );
+
+  fireEvent.click(view.getByRole("button", { name: "All members" }));
+  fireEvent.click(view.getByRole("button", { name: "Remove · 2" }));
+  fireEvent.click(view.getByRole("button", { name: "Confirm" }));
+  await waitFor(() =>
+    expect(call).toHaveBeenCalledWith("swarm/control", {
+      session_id: "test",
+      swarm_id: "a",
+      version: 3,
+      action: { type: "batch_kill", names: ["author", "reader"] },
+    }),
+  );
+});

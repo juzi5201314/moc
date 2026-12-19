@@ -469,7 +469,8 @@ pub(crate) async fn after_child(
     let state = record.state.lock().await;
     stats(m, &state);
     m.activity = None;
-    m.suspended = matches!(status, AgentStatus::Suspended | AgentStatus::Failed);
+    let keep_paused = m.suspended;
+    m.suspended = keep_paused || matches!(status, AgentStatus::Suspended | AgentStatus::Failed);
     m.status = if matches!(status, AgentStatus::Stopped | AgentStatus::Failed) {
         SwarmStatus::Stopped
     } else {
@@ -487,7 +488,7 @@ pub(crate) async fn after_child(
         None
     };
     drop(state);
-    if status == AgentStatus::Stopped {
+    if status == AgentStatus::Stopped && !keep_paused {
         tx.state.mail.remove(actor);
         tx.state.delivering.remove(actor);
     } else if !m.suspended {
@@ -499,6 +500,9 @@ pub(crate) async fn after_child(
             // 当前轮已消费后台通知，不再为同一条作业结果请求模型。
             tx.state.mail.remove(actor);
         }
+        tx.state.delivering.remove(actor);
+    } else if status == AgentStatus::Completed {
+        // 批量暂停与本轮正常收尾竞态时保留挂起态，同时清掉已完成的投递标记避免恢复时重复续跑。
         tx.state.delivering.remove(actor);
     }
     tx.commit().await
@@ -526,6 +530,60 @@ pub(crate) async fn job_done(inner: &Arc<CoreInner>, id: &str) -> Result<(), Cor
         tx.commit().await?;
     }
     Ok(())
+}
+
+pub(super) async fn pause_sessions(inner: &Arc<CoreInner>, root: &str, ids: &[String]) {
+    for id in ids {
+        inner.supervisor.remove(id);
+        inner.operations.cancel_main(id, None);
+        if let Some(agent) = inner.agents.lock().await.items.get(id) {
+            agent.cancel.cancel();
+        }
+        inner.interactions.cancel_all_for_session(id);
+    }
+    let store = inner
+        .runtimes
+        .lock()
+        .await
+        .get(root)
+        .and_then(|rt| rt.swarm.get().cloned());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mut done = true;
+        {
+            let agents = inner.agents.lock().await;
+            if ids
+                .iter()
+                .any(|id| agents.items.get(id).is_some_and(|rt| crate::agents::live(rt.info.status)))
+            {
+                done = false;
+            }
+        }
+        if done {
+            let runtimes = inner.runtimes.lock().await;
+            if ids.iter().any(|id| {
+                runtimes
+                    .get(id)
+                    .is_some_and(|rt| rt.agent_finishing.load(std::sync::atomic::Ordering::Acquire))
+            }) {
+                done = false;
+            }
+        }
+        if done && let Some(store) = store.as_ref() {
+            let running = &store.lock().await.running;
+            if ids.iter().any(|id| running.contains(id)) {
+                done = false;
+            }
+        }
+        if done {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(%root, "等待蜂群成员挂起收尾超时");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 pub(super) async fn cancel_sessions(inner: &CoreInner, ids: &[String]) {

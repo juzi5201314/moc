@@ -15,14 +15,14 @@ use crate::error::CoreError;
 use crate::session::entries::EntryPayload;
 use crate::session::store::now_ms;
 
-/// RAII 守卫：离开 `pause_session_tree` 时从 `hibernating_sessions` 移除本次休眠的会话集合。
-struct HibernateGuard {
+/// RAII 守卫：离开作用域时从 `hibernating_sessions` 移除本次休眠的会话集合。
+pub(crate) struct HibernateGuard {
     inner: Arc<CoreInner>,
     ids: Vec<String>,
 }
 
 impl HibernateGuard {
-    fn enter(inner: &Arc<CoreInner>, ids: Vec<String>) -> Self {
+    pub(crate) fn enter(inner: &Arc<CoreInner>, ids: Vec<String>) -> Self {
         {
             let mut set = inner.hibernating_sessions.write();
             for id in &ids {

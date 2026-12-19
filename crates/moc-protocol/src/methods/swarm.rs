@@ -176,6 +176,14 @@ pub enum SwarmAction {
         model: Option<String>,
         resume: bool,
     },
+    /// 精确成员名（不含协调者）。挂起选中成员并在途取消保存进度，不影响其他成员。
+    BatchPause {
+        names: Vec<String>,
+    },
+    /// 精确成员名（不含协调者）。整批校验后移除并取消对应子会话。
+    BatchKill {
+        names: Vec<String>,
+    },
     KindModel {
         kind: SwarmKind,
         model: String,

@@ -153,10 +153,6 @@ pub(in crate::event) fn key(
         }
         return;
     }
-    if s.batch.is_some() {
-        recovery::key(app, c, code);
-        return;
-    }
     if let Some(mode) = s.edit {
         match code {
             KeyCode::Esc => s.edit = None,
@@ -171,6 +167,35 @@ pub(in crate::event) fn key(
         }
         return;
     }
+    if s.batch.is_some()
+        && (s.tab != Tab::Members
+            || matches!(
+                code,
+                KeyCode::Char('1'..='6') | KeyCode::Tab | KeyCode::BackTab
+            ))
+        && let Some(batch) = s.batch.as_mut()
+    {
+        batch.confirm = None;
+    }
+    if matches!(
+        code,
+        KeyCode::Char(' ')
+            | KeyCode::Char('a')
+            | KeyCode::Char('f')
+            | KeyCode::Char('=')
+            | KeyCode::Char('c')
+            | KeyCode::Char('m')
+            | KeyCode::Char('s')
+            | KeyCode::Char('p')
+            | KeyCode::Char('x')
+            | KeyCode::Enter
+            | KeyCode::Esc
+            | KeyCode::Char('q')
+    ) && recovery::handle_key(app, c, code)
+    {
+        return;
+    }
+    let s = &mut app.swarm;
     if matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
         s.playing = false;
         app.set_modal(None);
@@ -200,8 +225,13 @@ pub(in crate::event) fn key(
         KeyCode::Down | KeyCode::Char('j') => move_cursor(s, 1),
         KeyCode::Char('a') if pending => control(app, c, SwarmAction::Approve),
         KeyCode::Char('r') if pending && !s.read_only => edit(s, Edit::Revise),
-        KeyCode::Char('r') if s.can_manage && !app.read_only => {
-            s.batch = Some(recovery::Batch::new(b));
+        KeyCode::Char('r')
+            if s.can_manage
+                && !app.read_only
+                && (b.summary.paused || b.summary.pulse.interrupted > 0) =>
+        {
+            s.tab = Tab::Members;
+            s.batch = Some(recovery::Batch::interrupted(b));
             s.scroll = 0;
             s.playing = false;
         }
@@ -361,20 +391,6 @@ pub(in crate::event) fn key(
 pub(in crate::event) fn mouse(app: &mut App, c: &EmbeddedConnection, event: MouseEvent) {
     let p = (event.column, event.row).into();
     let s = &mut app.swarm;
-    if s.batch.is_some()
-        && matches!(
-            event.kind,
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-        )
-    {
-        let code = if event.kind == MouseEventKind::ScrollUp {
-            KeyCode::Up
-        } else {
-            KeyCode::Down
-        };
-        recovery::key(app, c, code);
-        return;
-    }
     match event.kind {
         MouseEventKind::ScrollUp => move_cursor(s, -1),
         MouseEventKind::ScrollDown => move_cursor(s, 1),
@@ -391,12 +407,7 @@ pub(in crate::event) fn mouse(app: &mut App, c: &EmbeddedConnection, event: Mous
             if let Some((_, code)) = s.hits.iter().find(|(r, _)| r.contains(p)).copied() {
                 key(app, c, KeyModifiers::NONE, code);
             } else if let Some((_, i)) = s.rows.iter().find(|(r, _)| r.contains(p)) {
-                if let (Some(batch), Some(b)) = (&mut s.batch, &s.view) {
-                    if !batch.confirm {
-                        batch.cursor = *i;
-                        batch.toggle(b);
-                    }
-                } else if s.tab == Tab::Members {
+                if s.tab == Tab::Members {
                     s.members_index = *i;
                 } else {
                     s.selected = *i;

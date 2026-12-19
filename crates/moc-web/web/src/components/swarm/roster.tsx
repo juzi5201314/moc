@@ -5,13 +5,15 @@ import {
   RotateCcwIcon,
   SearchIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { RoleModelPicker } from "@/components/chat/model-select-popover";
 import { FoldPanel } from "@/components/common/motion";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { type MsgKey, useT } from "@/lib/i18n";
@@ -78,6 +80,17 @@ export function MemberStatus({ member }: { member: SwarmMember }) {
   return <Badge variant={variant}>{t(`sw.${state}`)}</Badge>;
 }
 
+function isSelectable(m: SwarmMember): boolean {
+  return Boolean(m.session_id) && m.status !== "killed" && (Boolean(m.kind) || m.suspended);
+}
+
+function isPausable(m: SwarmMember, phase: BoardProps["board"]["summary"]["phase"]): boolean {
+  if (!m.kind || !m.session_id || m.status === "killed" || m.suspended || m.status === "stopped") {
+    return false;
+  }
+  return phase === "running" || (phase === "complete" && m.kind === "narrator");
+}
+
 function MemberRow({
   board,
   member: m,
@@ -86,10 +99,16 @@ function MemberRow({
   commit,
   open,
   onToggle,
+  selectable,
+  checked,
+  onCheck,
 }: BoardProps & {
   member: SwarmMember;
   open: boolean;
   onToggle: () => void;
+  selectable?: boolean;
+  checked?: boolean;
+  onCheck?: (next: boolean) => void;
 }) {
   const t = useT();
   const cwd = useTranscript((s) => s.bySession[board.summary.root_id]?.info.cwd);
@@ -117,86 +136,104 @@ function MemberRow({
     m.activity ||
     m.brief;
 
+  const headerButton = (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className={cn(
+        "grid min-w-0 flex-1 grid-cols-[50px_minmax(0,1fr)] items-start gap-x-3 rounded-xl text-left",
+        selectable ? "py-2.5 pr-2.5" : "w-full p-2.5",
+      )}
+    >
+      <BeeTile
+        name={m.name}
+        pose={memberBeePose(m)}
+        size="md"
+        statusDot={isWarn ? "warn" : isWorking ? "working" : st === "done" ? "done" : null}
+      />
+
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="flex min-w-0 items-center gap-2">
+          <strong className="truncate text-sm font-semibold text-foreground">@{m.name}</strong>
+          {m.session_id && <MemberStatus member={m} />}
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums text-text-tertiary">
+            <span className="hidden truncate @min-[28rem]/swarm:inline" title={m.model}>
+              {modelName(m.model)}
+            </span>
+            {m.tokens > 0 && (
+              <span title={`${m.tokens.toLocaleString()} tokens`}>· {compactTokens(m.tokens)}</span>
+            )}
+            <ChevronRightIcon
+              className={cn(
+                "size-3.5 text-text-tertiary transition-transform duration-150",
+                open && "rotate-90",
+              )}
+            />
+          </span>
+        </span>
+
+        <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <span>
+            {t(`sw.${m.kind ?? "coordinator"}`)}
+            {m.group && ` · ${m.group}`}
+          </span>
+          {m.kind && m.writes.length > 0 && (
+            <span className="rounded-md bg-accent px-1.5 py-px font-mono text-2xs text-text-tertiary">
+              {m.writes.length} {m.writes.length === 1 ? "path" : "paths"}
+            </span>
+          )}
+          {extraChannels.length > 0 && (
+            <span className="rounded-md bg-accent px-1.5 py-px font-mono text-2xs text-text-tertiary">
+              {extraChannels.map((c) => `#${c}`).join(" ")}
+            </span>
+          )}
+        </span>
+
+        {!open &&
+          previewLine &&
+          (isWorking ? (
+            <span className="mt-0.5 block truncate text-xs" title={previewLine}>
+              <Shimmer as="span">{previewLine}</Shimmer>
+            </span>
+          ) : (
+            <span
+              title={previewLine}
+              className={cn(
+                "mt-0.5 block truncate text-xs",
+                isWarn ? "text-warn" : "text-muted-foreground",
+              )}
+            >
+              {previewLine}
+            </span>
+          ))}
+      </span>
+    </button>
+  );
+
   return (
     <article
       className={cn(
         "rounded-xl transition-colors [overflow-wrap:anywhere]",
-        open ? "bg-card ring-1 ring-inset ring-border-subtle" : "hover:bg-surface-hover",
+        open || checked ? "bg-card ring-1 ring-inset ring-border-subtle" : "hover:bg-surface-hover",
         m.status === "killed" && "opacity-65",
       )}
     >
-      {/* 紧凑主行：2× 像素蜂 + 姓名/状态 + 模型/紧凑用量 + 折叠箭头 */}
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={onToggle}
-        className="grid w-full grid-cols-[50px_minmax(0,1fr)] items-start gap-x-3 rounded-xl p-2.5 text-left"
-      >
-        <BeeTile
-          name={m.name}
-          pose={memberBeePose(m)}
-          size="md"
-          statusDot={isWarn ? "warn" : isWorking ? "working" : st === "done" ? "done" : null}
-        />
-
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-2">
-            <strong className="truncate text-sm font-semibold text-foreground">@{m.name}</strong>
-            {m.session_id && <MemberStatus member={m} />}
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 font-mono text-2xs tabular-nums text-text-tertiary">
-              <span className="hidden truncate @min-[28rem]/swarm:inline" title={m.model}>
-                {modelName(m.model)}
-              </span>
-              {m.tokens > 0 && (
-                <span title={`${m.tokens.toLocaleString()} tokens`}>
-                  · {compactTokens(m.tokens)}
-                </span>
-              )}
-              <ChevronRightIcon
-                className={cn(
-                  "size-3.5 text-text-tertiary transition-transform duration-150",
-                  open && "rotate-90",
-                )}
-              />
-            </span>
-          </span>
-
-          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <span>
-              {t(`sw.${m.kind ?? "coordinator"}`)}
-              {m.group && ` · ${m.group}`}
-            </span>
-            {m.kind && m.writes.length > 0 && (
-              <span className="rounded-md bg-accent px-1.5 py-px font-mono text-2xs text-text-tertiary">
-                {m.writes.length} {m.writes.length === 1 ? "path" : "paths"}
-              </span>
-            )}
-            {extraChannels.length > 0 && (
-              <span className="rounded-md bg-accent px-1.5 py-px font-mono text-2xs text-text-tertiary">
-                {extraChannels.map((c) => `#${c}`).join(" ")}
-              </span>
-            )}
-          </span>
-
-          {!open &&
-            previewLine &&
-            (isWorking ? (
-              <span className="mt-0.5 block truncate text-xs" title={previewLine}>
-                <Shimmer as="span">{previewLine}</Shimmer>
-              </span>
-            ) : (
-              <span
-                title={previewLine}
-                className={cn(
-                  "mt-0.5 block truncate text-xs",
-                  isWarn ? "text-warn" : "text-muted-foreground",
-                )}
-              >
-                {previewLine}
-              </span>
-            ))}
-        </span>
-      </button>
+      {/* 紧凑主行：多选框（按需） + 2× 像素蜂 + 姓名/状态 + 模型/紧凑用量 + 折叠箭头 */}
+      {selectable ? (
+        <div className="flex items-start gap-2">
+          <Checkbox
+            aria-label={`@${m.name}`}
+            checked={Boolean(checked)}
+            disabled={busy}
+            className="mt-4 ml-2.5 shrink-0"
+            onCheckedChange={(val) => onCheck?.(val === true)}
+          />
+          {headerButton}
+        </div>
+      ) : (
+        headerButton
+      )}
 
       {/* 渐进披露详情区：完整简报、路径胶囊、依赖与验收、换模与操作 */}
       <FoldPanel open={open}>
@@ -361,8 +398,11 @@ function MemberRow({
   );
 }
 
-export function Roster(props: BoardProps) {
-  const { board, busy, commit, readOnly } = props;
+export function Roster(props: BoardProps & { paused?: boolean; selectSignal?: number }) {
+  const { board, busy, commit, readOnly, selectSignal = 0 } = props;
+  const paused = props.paused ?? board.summary.paused;
+  const rowReadOnly = readOnly || paused;
+  const rowProps: BoardProps = { ...props, readOnly: rowReadOnly };
   const t = useT();
   const pending = board.summary.phase === "pending";
   const [query, setQuery] = useState("");
@@ -373,6 +413,11 @@ export function Roster(props: BoardProps) {
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(pending ? board.members.filter((m) => m.kind).map((m) => m.name) : []),
   );
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [selectionVersion, setSelectionVersion] = useState<number | null>(null);
+  const [batchModel, setBatchModel] = useState("");
+  const [confirmBatchKill, setConfirmBatchKill] = useState(false);
+  const lastSignal = useRef(0);
 
   const workers = board.members.filter(isWorker);
   const kinds = useMemo(
@@ -391,6 +436,94 @@ export function Roster(props: BoardProps) {
   const nonCoordinator = board.members.filter((m) => Boolean(m.kind));
   const liveOthers = nonCoordinator.filter((m) => m.status !== "killed" && matches(m));
   const retired = nonCoordinator.filter((m) => m.status === "killed" && matches(m));
+
+  const selectableMembers = board.members.filter(isSelectable);
+  const selectableBees = selectableMembers.filter((m) => Boolean(m.kind));
+  const visibleBees = liveOthers.filter(isSelectable);
+  const interrupted = selectableMembers.filter((m) => m.suspended);
+  const canBatch =
+    !readOnly &&
+    !pending &&
+    board.summary.phase !== "planning" &&
+    board.summary.phase !== "off" &&
+    (paused || selectableMembers.length > 0);
+
+  useEffect(() => {
+    if (!selectSignal || selectSignal === lastSignal.current) return;
+    lastSignal.current = selectSignal;
+    const next = board.members.filter((m) => isSelectable(m) && m.suspended);
+    setSelected(new Set(next.map((m) => m.name)));
+    setSelectionVersion(next.length > 0 ? board.summary.version : null);
+    setBatchModel("");
+    setConfirmBatchKill(false);
+  }, [selectSignal, board.members, board.summary.version]);
+
+  const targets = selectableMembers.filter((m) => selected.has(m.name));
+  const retry = targets.filter((m) => m.suspended);
+  const pausable = targets.filter((m) => isPausable(m, board.summary.phase));
+  const coordinatorSelected = targets.some((m) => !m.kind);
+  const rearm = paused && interrupted.length === 0;
+  const stale =
+    selected.size > 0 &&
+    selectionVersion !== null &&
+    (board.summary.version !== selectionVersion || targets.length !== selected.size);
+
+  const updateSelection = (next: Set<string>) => {
+    setSelected(next);
+    setConfirmBatchKill(false);
+    setSelectionVersion(next.size > 0 ? board.summary.version : null);
+    if (next.size === 0) setBatchModel("");
+  };
+
+  const resetBatch = () => {
+    setSelected(new Set());
+    setSelectionVersion(null);
+    setBatchModel("");
+    setConfirmBatchKill(false);
+  };
+
+  const toggleCheck = (name: string, nextChecked: boolean) => {
+    const next = new Set(selected);
+    if (nextChecked) next.add(name);
+    else next.delete(name);
+    updateSelection(next);
+  };
+
+  const runBatchModel = async (resume: boolean) => {
+    const chosen = batchModel ? targets : retry;
+    const ok = await commit({
+      type: "batch",
+      names: chosen.map((m) => m.name),
+      model: batchModel || null,
+      resume,
+    });
+    if (ok) {
+      toast.success(t(resume ? "sw.resuming" : "sw.staged"));
+      resetBatch();
+    }
+  };
+
+  const runBatchPause = async () => {
+    const ok = await commit({
+      type: "batch_pause",
+      names: pausable.map((m) => m.name),
+    });
+    if (ok) {
+      toast.success(t("sw.batch_paused", { n: pausable.length }));
+      resetBatch();
+    }
+  };
+
+  const runBatchKill = async () => {
+    const ok = await commit({
+      type: "batch_kill",
+      names: targets.map((m) => m.name),
+    });
+    if (ok) {
+      toast.success(t("sw.batch_killed", { n: targets.length }));
+      resetBatch();
+    }
+  };
 
   const isActiveMember = (m: SwarmMember) => {
     const st = memberState(m);
@@ -434,10 +567,13 @@ export function Roster(props: BoardProps) {
           {list.map((m) => (
             <MemberRow
               key={m.name}
-              {...props}
+              {...rowProps}
               member={m}
               open={expanded.has(m.name)}
               onToggle={() => toggleOne(m.name)}
+              selectable={canBatch && isSelectable(m)}
+              checked={selected.has(m.name)}
+              onCheck={(next) => toggleCheck(m.name, next)}
             />
           ))}
         </div>
@@ -467,6 +603,42 @@ export function Roster(props: BoardProps) {
             </Button>
           </div>
 
+          {/* 快捷多选条（运行态/已暂停可批量操作时展示） */}
+          {canBatch && (selectableBees.length > 0 || interrupted.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visibleBees.length > 0 && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => updateSelection(new Set(visibleBees.map((m) => m.name)))}
+                >
+                  {t(q ? "sw.select_visible" : "sw.bees")}
+                </Button>
+              )}
+              {interrupted.length > 0 && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => updateSelection(new Set(interrupted.map((m) => m.name)))}
+                >
+                  {t("sw.select_failed")}
+                </Button>
+              )}
+              {selected.size > 0 && (
+                <Button size="xs" variant="ghost" disabled={busy} onClick={resetBatch}>
+                  {t("sw.clear_selection")}
+                </Button>
+              )}
+              {selected.size > 0 && (
+                <span className="ml-auto font-mono text-2xs tabular-nums text-text-tertiary">
+                  {t("sw.selection", { n: targets.length, failed: retry.length })}
+                </span>
+              )}
+            </div>
+          )}
+
           <p className="text-xs leading-relaxed text-muted-foreground">
             {t(pending ? "sw.reviewing" : "sw.shared")}
           </p>
@@ -475,7 +647,7 @@ export function Roster(props: BoardProps) {
             <OverlapWarningsAlert warnings={board.warnings} members={board.members} />
           )}
 
-          {pending && !readOnly && kinds.length > 0 && (
+          {pending && !rowReadOnly && kinds.length > 0 && (
             <fieldset className="flex flex-col gap-2.5 rounded-xl bg-code p-3.5 ring-1 ring-inset ring-border-subtle">
               <legend className="sr-only">{t("sw.batch")}</legend>
               <span className="text-xs font-medium text-foreground">{t("sw.batch")}</span>
@@ -500,10 +672,13 @@ export function Roster(props: BoardProps) {
           {coordinator && matches(coordinator) && (
             <div className="border-b border-border-subtle pb-3">
               <MemberRow
-                {...props}
+                {...rowProps}
                 member={coordinator}
                 open={expanded.has(coordinator.name)}
                 onToggle={() => toggleOne(coordinator.name)}
+                selectable={canBatch && isSelectable(coordinator)}
+                checked={selected.has(coordinator.name)}
+                onCheck={(next) => toggleCheck(coordinator.name, next)}
               />
             </div>
           )}
@@ -539,7 +714,7 @@ export function Roster(props: BoardProps) {
                   {retired.map((m) => (
                     <MemberRow
                       key={m.name}
-                      {...props}
+                      {...rowProps}
                       member={m}
                       open={expanded.has(m.name)}
                       onToggle={() => toggleOne(m.name)}
@@ -551,6 +726,111 @@ export function Roster(props: BoardProps) {
           )}
         </div>
       </div>
+
+      {/* 运行态吸底批量操作栏：选中成员或整群挂起待恢复调度时展示 */}
+      {canBatch && (selected.size > 0 || rearm) && (
+        <footer className="shrink-0 border-t border-border-subtle bg-background px-4 py-3">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2.5">
+            {stale ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p role="alert" className="text-xs text-warn">
+                  {t("sw.selection_changed")}
+                </p>
+                <Button size="xs" variant="secondary" disabled={busy} onClick={resetBatch}>
+                  {t("sw.clear_selection")}
+                </Button>
+              </div>
+            ) : confirmBatchKill ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1 text-xs text-warn">
+                  {t("sw.confirm_batch_kill", { n: targets.length })}
+                </span>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() => void runBatchKill()}
+                >
+                  {t("sw.confirm")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setConfirmBatchKill(false)}
+                >
+                  {t("sw.cancel")}
+                </Button>
+              </div>
+            ) : (
+              <>
+                {targets.length > 0 && (
+                  <RoleModelPicker
+                    ariaLabel={t("sw.model")}
+                    value={batchModel}
+                    displayLabel={batchModel || t("sw.keep")}
+                    disabled={busy}
+                    specials={[{ value: "", label: t("sw.keep"), keywords: ["keep"] }]}
+                    onChange={setBatchModel}
+                  />
+                )}
+                {coordinatorSelected && batchModel && (
+                  <p className="text-xs text-warn">{t("sw.change_lead")}</p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="min-w-0 flex-1 text-2xs leading-relaxed text-text-tertiary">
+                    {retry.length > 0 || rearm ? t("sw.billing") : ""}
+                  </p>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {!paused && !coordinatorSelected && pausable.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => void runBatchPause()}
+                      >
+                        {t("sw.pause_count", { n: pausable.length })}
+                      </Button>
+                    )}
+                    {!coordinatorSelected && targets.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={!batchModel || busy}
+                        onClick={() => void runBatchModel(false)}
+                      >
+                        {t("sw.stage")}
+                      </Button>
+                    )}
+                    {!paused && !coordinatorSelected && targets.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => setConfirmBatchKill(true)}
+                      >
+                        {t("sw.kill_count", { n: targets.length })}
+                      </Button>
+                    )}
+                    {(interrupted.length > 0 || rearm) && (
+                      <Button
+                        size="sm"
+                        variant="success"
+                        disabled={busy || (!retry.length && !(rearm && !batchModel))}
+                        onClick={() => void runBatchModel(true)}
+                      >
+                        {rearm
+                          ? t("sw.resume_scheduler")
+                          : t("sw.resume_count", { n: retry.length })}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </footer>
+      )}
 
       {/* 待审吸底审批栏：清晰顶部分隔线，与 PlanReviewFooter 风格一致 */}
       {pending && !readOnly && (

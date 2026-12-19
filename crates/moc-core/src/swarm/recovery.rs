@@ -132,6 +132,65 @@ impl Tx {
         Ok(())
     }
 
+    /// 精确成员名批量挂起（不含协调者）。返回当前正在运行、需要按休眠语义取消并等待收尾的会话 ID。
+    pub fn batch_pause(&mut self, names: &[String]) -> Result<Vec<String>, CoreError> {
+        let complete = self.state.view.summary.phase == SwarmPhase::Complete;
+        let mut selected = HashSet::with_capacity(names.len());
+        if names.is_empty() || names.len() > self.state.view.members.len() {
+            return Err(stale());
+        }
+        for name in names {
+            let m = self.state.member(name)?;
+            if !selected.insert(name.as_str())
+                || m.kind.is_none()
+                || m.session_id.is_none()
+                || (complete && m.kind != Some(SwarmKind::Narrator))
+            {
+                return Err(stale());
+            }
+        }
+        let mut running_ids = Vec::new();
+        let mut paused_any = false;
+        for name in names {
+            let m = self.state.member_mut(name)?;
+            if m.suspended || m.status == SwarmStatus::Stopped {
+                continue;
+            }
+            if let Some(id) = m.session_id.as_ref()
+                && self.store.running.contains(id)
+            {
+                running_ids.push(id.clone());
+            }
+            m.suspended = true;
+            m.status = SwarmStatus::Waiting;
+            m.activity = None;
+            paused_any = true;
+        }
+        if !paused_any {
+            return Err(stale());
+        }
+        Ok(running_ids)
+    }
+
+    /// 精确成员名批量移除（不含协调者）。整批校验通过后才修改名册并收集待取消会话 ID。
+    pub fn batch_kill(&mut self, names: &[String]) -> Result<Vec<String>, CoreError> {
+        let mut selected = HashSet::with_capacity(names.len());
+        if names.is_empty() || names.len() > self.state.view.members.len() {
+            return Err(stale());
+        }
+        for name in names {
+            let m = self.state.member(name)?;
+            if !selected.insert(name.as_str()) || m.kind.is_none() {
+                return Err(stale());
+            }
+        }
+        let mut stop = Vec::new();
+        for name in names {
+            stop.extend(self.state.kill(COORDINATOR, name)?);
+        }
+        Ok(stop)
+    }
+
     /// 只有输入还未写入会话时才补送原始投递。其余情况走原生重试剪尾，保留工具结果。
     /// `/retry` 的协调者由调用方直接接管，看板操作则经邮箱排队，避免两路重复启动。
     async fn restore(&mut self, selection: Option<&HashSet<&str>>) -> Result<usize, CoreError> {

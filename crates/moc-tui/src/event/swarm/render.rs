@@ -237,14 +237,27 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
     let Some(m) = s.member() else {
         return;
     };
+    let show_checks = s.can_manage && b.summary.phase != SwarmPhase::Pending;
     let start = s.members_index.saturating_sub(3);
     for (i, member) in s.members().enumerate().skip(start).take(7) {
         let selected = i == s.members_index;
+        let check = if show_checks && recovery::eligible(member) {
+            if s.batch
+                .as_ref()
+                .is_some_and(|batch| batch.selected.contains(&member.name))
+            {
+                "[×] "
+            } else {
+                "[ ] "
+            }
+        } else {
+            ""
+        };
         r.item(
             i,
             selected,
             format!(
-                "{} {} · {}  {}  {}  ({})",
+                "{} {check}{} · {}  {}  {}  ({})",
                 if selected { "›" } else { " " },
                 member.name,
                 kind(member),
@@ -256,6 +269,51 @@ fn roster(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
         );
     }
     r.anchor = None;
+    if let Some(batch) = &s.batch {
+        let interrupted = batch.targets(b).filter(|m| m.suspended).count();
+        let model = batch.model.clone().unwrap_or_else(|| tr("keep_models"));
+        r.line(
+            format!(
+                "{}: {}   {}: {interrupted}   {}: {model}",
+                tr("selected"),
+                batch.selected.len(),
+                tr("interrupted"),
+                tr("next"),
+            ),
+            t.accent_running,
+        );
+        if let Some(confirm) = batch.confirm {
+            match confirm {
+                recovery::Confirm::Resume => {
+                    r.line(tr("recover_cost"), t.accent_warning);
+                    if batch.model.is_some() && batch.targets(b).any(|m| m.kind.is_none()) {
+                        r.line(tr("lead_warning"), t.accent_warning);
+                    }
+                    for target in batch
+                        .targets(b)
+                        .filter(|m| batch.model.is_some() || m.suspended)
+                    {
+                        let next = batch
+                            .model
+                            .as_ref()
+                            .or(target.next_model.as_ref())
+                            .unwrap_or(&target.model);
+                        let action = if target.suspended {
+                            tr("paused_resume")
+                        } else {
+                            tr("next")
+                        };
+                        r.line(format!("{action}  @{}  → {next}", target.name), t.text_primary);
+                    }
+                }
+                recovery::Confirm::Kill => {
+                    r.line(tr("confirm_batch_kill"), t.accent_warning);
+                    let names: Vec<_> = batch.targets(b).map(|m| format!("@{}", m.name)).collect();
+                    r.line(names.join("  "), t.text_primary);
+                }
+            }
+        }
+    }
     r.line(
         format!("{} · {}  {} ({})", m.name, kind(m), m.model, tr(&m.source)),
         t.accent_model,
@@ -499,97 +557,51 @@ fn graph(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
     }
 }
 
-fn recovery_rows(batch: &recovery::Batch, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
-    let interrupted = batch.targets(b).filter(|m| m.suspended).count();
-    let model = batch.model.clone().unwrap_or_else(|| tr("keep_models"));
-    r.line(
-        format!(
-            "{}: {}   {}: {interrupted}",
-            tr("next"),
-            model,
-            tr("interrupted")
-        ),
-        t.accent_running,
-    );
-    if batch.confirm {
-        r.line(tr("recover_cost"), t.accent_warning);
-        if batch.model.is_some() && batch.targets(b).any(|m| m.kind.is_none()) {
-            r.line(tr("lead_warning"), t.accent_warning);
-        }
-        for m in batch
-            .targets(b)
-            .filter(|m| batch.model.is_some() || m.suspended)
-        {
-            let next = batch
-                .model
-                .as_ref()
-                .or(m.next_model.as_ref())
-                .unwrap_or(&m.model);
-            let action = if m.suspended {
-                tr("paused_resume")
-            } else {
-                tr("next")
-            };
-            r.line(format!("{action}  @{}  → {next}", m.name), t.text_primary);
-        }
-        return;
-    }
-    r.line(tr("recover_hint"), t.text_secondary);
-    for (i, m) in b
-        .members
-        .iter()
-        .filter(|m| recovery::eligible(m))
-        .enumerate()
-    {
-        let mark = if batch.selected.contains(&m.name) {
-            "[×]"
-        } else {
-            "[ ]"
-        };
-        r.item(
-            i,
-            i == batch.cursor,
-            format!("{mark} @{}  {}  {}", m.name, status(m), m.model),
-            t,
-        );
-        if let Some(next) = &m.next_model {
-            r.line(format!("    → {next}"), t.accent_model);
-        }
-        if m.suspended
-            && let Some(reason) = &m.reason
-        {
-            r.line(format!("    {reason}"), t.accent_warning);
-        }
-    }
-}
 fn buttons(s: &Board) -> Vec<(KeyCode, String)> {
     use KeyCode::{Char, Enter, Esc};
     let mut keys = Vec::new();
     if let Some(b) = &s.view {
         let pending = b.summary.phase == SwarmPhase::Pending;
-        if let Some(batch) = &s.batch {
-            if batch.confirm {
-                return vec![(Enter, tr("confirm_resume")), (Esc, tr("cancel"))];
+        if s.tab == Tab::Members
+            && !pending
+            && let Some(batch) = &s.batch
+        {
+            if let Some(confirm) = batch.confirm {
+                return vec![
+                    (
+                        Enter,
+                        tr(match confirm {
+                            recovery::Confirm::Resume => "confirm_resume",
+                            recovery::Confirm::Kill => "confirm",
+                        }),
+                    ),
+                    (Esc, tr("cancel")),
+                ];
             }
             if batch.can_resume(b) {
                 keys.push((Enter, "paused_resume"));
             }
+            if batch.can_pause(b) {
+                keys.push((Char('p'), "pause"));
+            }
             if batch.can_stage(b) {
                 keys.push((Char('s'), "stage"));
             }
+            keys.push((Char('m'), "model"));
+            if batch.can_kill(b) {
+                keys.push((Char('x'), "kill"));
+            }
             keys.extend([
                 (Char(' '), "toggle"),
-                (Char('m'), "manage"),
                 (Char('a'), "all_bees"),
                 (Char('f'), "failed_only"),
                 (Char('='), "same_model"),
-                (Esc, "cancel"),
+                (Char('c'), "clear"),
             ]);
             return keys.into_iter().map(|(key, id)| (key, tr(id))).collect();
         }
-        if s.can_manage {
-            let interrupted = b.summary.paused || b.summary.pulse.interrupted > 0;
-            keys.push((Char('r'), if interrupted { "recover" } else { "manage" }));
+        if s.can_manage && (b.summary.paused || b.summary.pulse.interrupted > 0) {
+            keys.push((Char('r'), "recover"));
         }
         let narrator = b
             .members
@@ -614,6 +626,9 @@ fn buttons(s: &Board) -> Vec<(KeyCode, String)> {
                     }
                 }
                 if !pending {
+                    if s.can_manage {
+                        keys.extend([(Char(' '), "toggle"), (Char('a'), "all_bees")]);
+                    }
                     keys.extend([(Enter, "enter"), (Char('h'), "removed")]);
                 }
             }
@@ -759,37 +774,23 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     let w = inner.width / TABS.len() as u16;
-    if let Some(batch) = &s.batch {
-        let text = format!(
-            " {}  ·  {} {}  ·  {}",
-            tr("recover_title"),
-            tr("selected"),
-            batch.selected.len(),
-            batch.model.clone().unwrap_or_else(|| tr("keep_models"))
-        );
+    for (i, key) in ["overview", "messages", "members", "graph", "raw", "usage"]
+        .iter()
+        .enumerate()
+    {
+        let tab = Rect::new(inner.x + i as u16 * w, inner.y, w, 1);
+        let style = if s.tab == TABS[i] {
+            Style::new().bg(t.bg_selection).fg(t.accent_user)
+        } else {
+            Style::new().fg(t.text_secondary)
+        };
         frame.render_widget(
-            Paragraph::new(text).style(Style::new().fg(t.accent_model).bg(t.bg_selection)),
-            Rect::new(inner.x, inner.y, inner.width, 1),
+            Paragraph::new(format!("{} {}", i + 1, tr(key))).style(style),
+            tab,
         );
-    } else {
-        for (i, key) in ["overview", "messages", "members", "graph", "raw", "usage"]
-            .iter()
-            .enumerate()
-        {
-            let tab = Rect::new(inner.x + i as u16 * w, inner.y, w, 1);
-            let style = if s.tab == TABS[i] {
-                Style::new().bg(t.bg_selection).fg(t.accent_user)
-            } else {
-                Style::new().fg(t.text_secondary)
-            };
-            frame.render_widget(
-                Paragraph::new(format!("{} {}", i + 1, tr(key))).style(style),
-                tab,
-            );
-            s.hits.push((tab, KeyCode::Char((b'1' + i as u8) as char)));
-        }
+        s.hits.push((tab, KeyCode::Char((b'1' + i as u8) as char)));
     }
-    let footer_h = if s.batch.is_some() && inner.height > 8 && inner.width < 72 {
+    let footer_h = if s.tab == Tab::Members && s.batch.is_some() && inner.height > 8 && inner.width < 72 {
         3
     } else if inner.height > 8 {
         2
@@ -844,11 +845,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         r.line(error, t.accent_error);
     }
     if let Some(b) = &s.view {
-        if let Some(batch) = &s.batch {
-            recovery_rows(batch, b, &mut r, t);
-        } else {
-            match s.tab {
-                Tab::Overview => overview(s, b, &mut r, t),
+        match s.tab {
+            Tab::Overview => overview(s, b, &mut r, t),
                 Tab::Members => roster(s, b, &mut r, t),
                 Tab::Messages => messages(s, b, &mut r, t, body.height as usize),
                 Tab::Usage => {
@@ -908,7 +906,6 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
                     }
                 }
             }
-        }
     } else {
         r.line(
             if s.flight || app.prompt_running {
@@ -921,7 +918,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     }
     let height = body.height as usize;
     let mut offset = 0;
-    if s.tab != Tab::Raw || s.batch.is_some() {
+    if s.tab != Tab::Raw {
         let anchor = r.anchor.map_or(0, |line| line.saturating_sub(height / 3));
         let max = r.lines.len().saturating_sub(height);
         s.max_scroll = max.saturating_sub(anchor);

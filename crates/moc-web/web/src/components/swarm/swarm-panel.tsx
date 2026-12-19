@@ -34,7 +34,6 @@ import {
   parseMemberReason,
 } from "./overview-parts";
 import { CitedText, PostMarkdown } from "./post-body";
-import { Recovery } from "./recovery";
 import { MemberStatus, memberState, Roster } from "./roster";
 import { UsagePage } from "./usage";
 
@@ -787,18 +786,16 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
     setTarget(seq);
     setPage("messages");
   }, []);
-  const props = { board, readOnly: readOnly || summary.paused, busy, commit, jump };
-  const [managing, setManaging] = useState(false);
+  const paused = summary.paused;
+  const props = { board, readOnly: readOnly || paused, busy, commit, jump };
+  const [selectSignal, setSelectSignal] = useState(0);
   const interrupted = board.members.filter((m) => m.suspended && m.status !== "killed").length;
   const activeCount = board.members.filter((m) => m.status !== "killed").length;
-  const paused = summary.paused;
-  const canManage =
-    !readOnly &&
-    summary.phase !== "pending" &&
-    (paused ||
-      interrupted > 0 ||
-      board.members.some((m) => m.kind && m.session_id && m.status !== "killed"));
-  const showManager = managing && canManage;
+  const showAction = !readOnly && summary.phase !== "pending" && (paused || interrupted > 0);
+  const openRecovery = useCallback(() => {
+    setPage("members");
+    setSelectSignal((n) => n + 1);
+  }, []);
 
   // 解耦「整群暂停」与「单成员中断」：运行中仅单成员中断时状态保持 Running 蓝，不再误导为暂停态。
   const badgeVariant = paused
@@ -811,124 +808,114 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
 
   return (
     <>
-      {!showManager && (
-        <header className="flex shrink-0 flex-col border-b border-border-subtle bg-background">
-          {/* 行 1：标题 + 状态徽标 + 管理/恢复入口 */}
-          <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-2">
-            <h2
-              className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground"
-              title={summary.title}
-            >
-              {summary.title}
-            </h2>
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              <Badge variant={badgeVariant} title={t("sw.revision", { version: summary.version })}>
-                {t(paused ? "sw.paused" : `sw.${summary.phase}`)}
-              </Badge>
-              {summary.automatic && (
-                <span className="inline-flex items-center gap-1 text-2xs text-success">
-                  <CheckIcon className="size-3" />
-                  {t("sw.automatic")}
-                </span>
-              )}
-              {readOnly && <span className="text-2xs text-text-tertiary">{t("sw.readonly")}</span>}
-              {canManage && (
-                <Button
-                  variant={paused ? "success" : "secondary"}
-                  size="xs"
-                  disabled={busy}
-                  onClick={() => setManaging(true)}
-                >
-                  {!paused && interrupted > 0 && (
-                    <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
-                  )}
-                  <span>
-                    {t(paused ? "sw.resume" : interrupted > 0 ? "sw.recover" : "sw.manage")}
-                    {interrupted > 0 && ` · ${interrupted}`}
-                  </span>
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {board.error && (
-            <div className="px-4 pb-2">
-              <Alert variant="destructive">
-                <AlertDescription>{board.error}</AlertDescription>
-              </Alert>
-            </div>
-          )}
-
-          {/* 行 2：安静下划线主导航条（保持 button 角色与稳定可访问名） */}
-          <nav
-            aria-label={t("sw.title")}
-            className="flex items-center gap-5 overflow-x-auto px-4 [scrollbar-width:none]"
+      <header className="flex shrink-0 flex-col border-b border-border-subtle bg-background">
+        {/* 行 1：标题 + 状态徽标 + 恢复入口 */}
+        <div className="flex flex-wrap items-center gap-2 px-4 pt-3 pb-2">
+          <h2
+            className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground"
+            title={summary.title}
           >
-            {views.map((value) => {
-              const active = page === value;
-              const count =
-                value === "messages" && summary.head > 0
-                  ? summary.head
-                  : value === "members"
-                    ? activeCount
-                    : null;
-              return (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setPage(value)}
-                  className={cn(
-                    "relative inline-flex h-8.5 shrink-0 items-center gap-1.5 text-ui transition-colors",
-                    active
-                      ? "font-medium text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <span>{t(`sw.${value}`)}</span>
-                  {count !== null && (
-                    <span
-                      aria-hidden="true"
-                      className="font-mono text-2xs font-normal tabular-nums text-text-tertiary"
-                    >
-                      {count}
-                    </span>
-                  )}
-                  {active && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-foreground"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </header>
-      )}
+            {summary.title}
+          </h2>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <Badge variant={badgeVariant} title={t("sw.revision", { version: summary.version })}>
+              {t(paused ? "sw.paused" : `sw.${summary.phase}`)}
+            </Badge>
+            {summary.automatic && (
+              <span className="inline-flex items-center gap-1 text-2xs text-success">
+                <CheckIcon className="size-3" />
+                {t("sw.automatic")}
+              </span>
+            )}
+            {readOnly && <span className="text-2xs text-text-tertiary">{t("sw.readonly")}</span>}
+            {showAction && (
+              <Button
+                variant={paused ? "success" : "secondary"}
+                size="xs"
+                disabled={busy}
+                onClick={openRecovery}
+              >
+                {!paused && interrupted > 0 && (
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
+                )}
+                <span>
+                  {t(paused ? "sw.resume" : "sw.recover")}
+                  {interrupted > 0 && ` · ${interrupted}`}
+                </span>
+              </Button>
+            )}
+          </div>
+        </div>
 
-      {showManager ? (
-        <Recovery board={board} busy={busy} commit={commit} close={() => setManaging(false)} />
-      ) : (
-        <>
-          {page === "overview" && (
-            <Overview
-              {...props}
-              usage={() => setPage("usage")}
-              onRecover={() => setManaging(true)}
-            />
-          )}
-          {page === "members" && <Roster {...props} />}
-          {page === "messages" && <Messages board={board} jump={jump} target={target} />}
-          {page === "graph" && (
-            <Suspense fallback={null}>
-              <Replay board={board} />
-            </Suspense>
-          )}
-          {page === "usage" && <UsagePage board={board} />}
-          {page === "raw" && <Raw board={board} />}
-        </>
+        {board.error && (
+          <div className="px-4 pb-2">
+            <Alert variant="destructive">
+              <AlertDescription>{board.error}</AlertDescription>
+            </Alert>
+          </div>
+        )}
+
+        {/* 行 2：安静下划线主导航条（保持 button 角色与稳定可访问名） */}
+        <nav
+          aria-label={t("sw.title")}
+          className="flex items-center gap-5 overflow-x-auto px-4 [scrollbar-width:none]"
+        >
+          {views.map((value) => {
+            const active = page === value;
+            const count =
+              value === "messages" && summary.head > 0
+                ? summary.head
+                : value === "members"
+                  ? activeCount
+                  : null;
+            return (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setPage(value)}
+                className={cn(
+                  "relative inline-flex h-8.5 shrink-0 items-center gap-1.5 text-ui transition-colors",
+                  active
+                    ? "font-medium text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span>{t(`sw.${value}`)}</span>
+                {count !== null && (
+                  <span
+                    aria-hidden="true"
+                    className="font-mono text-2xs font-normal tabular-nums text-text-tertiary"
+                  >
+                    {count}
+                  </span>
+                )}
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-foreground"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      {page === "overview" && (
+        <Overview {...props} usage={() => setPage("usage")} onRecover={openRecovery} />
       )}
+      {page === "members" && (
+        <Roster {...props} readOnly={readOnly} paused={paused} selectSignal={selectSignal} />
+      )}
+      {page === "messages" && <Messages board={board} jump={jump} target={target} />}
+      {page === "graph" && (
+        <Suspense fallback={null}>
+          <Replay board={board} />
+        </Suspense>
+      )}
+      {page === "usage" && <UsagePage board={board} />}
+      {page === "raw" && <Raw board={board} />}
     </>
   );
 }

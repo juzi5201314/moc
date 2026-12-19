@@ -13316,6 +13316,48 @@
         },
         {
           "additionalProperties": false,
+          "description": "精确成员名（不含协调者）。挂起选中成员并在途取消保存进度，不影响其他成员。",
+          "properties": {
+            "names": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "batch_pause",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "names"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "精确成员名（不含协调者）。整批校验后移除并取消对应子会话。",
+          "properties": {
+            "names": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "batch_kill",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "names"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "$ref": "#/$defs/SwarmKind"

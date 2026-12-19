@@ -465,6 +465,8 @@ pub(crate) async fn control(
     let config = || inner.project_config(Path::new(&cwd)).map_err(to_rpc);
     tx.arm(caps);
     let mut stop = Vec::new();
+    let mut pause_ids = Vec::new();
+    let mut hibernate_guard = None;
     let cancel_root = exiting && tx.store.running.contains(&p.session_id);
     tx.state.view.error = None;
     match p.action {
@@ -551,6 +553,21 @@ pub(crate) async fn control(
                 tx.switch_idle(&name).await.map_err(to_rpc)?;
             }
         }
+        SwarmAction::BatchPause { names } if !pending => {
+            pause_ids = tx.batch_pause(&names).map_err(to_rpc)?;
+            if !pause_ids.is_empty() {
+                hibernate_guard = Some(crate::service::pause::HibernateGuard::enter(
+                    inner,
+                    pause_ids.clone(),
+                ));
+            }
+        }
+        SwarmAction::BatchKill { names } if !pending => {
+            stop = tx.batch_kill(&names).map_err(to_rpc)?;
+            for name in &names {
+                tx.control_post(COORDINATOR, format!("kill {name}"));
+            }
+        }
         SwarmAction::Kill { name } if !pending => {
             stop = tx.state.kill(COORDINATOR, &name).map_err(to_rpc)?;
             tx.control_post(COORDINATOR, format!("kill {name}"));
@@ -605,5 +622,9 @@ pub(crate) async fn control(
         inner.interactions.cancel_all_for_session(&p.session_id);
     }
     scheduler::cancel_sessions(inner, &stop).await;
+    if !pause_ids.is_empty() {
+        scheduler::pause_sessions(inner, &p.session_id, &pause_ids).await;
+        drop(hibernate_guard);
+    }
     view(inner, ctx, &p.session_id).await
 }

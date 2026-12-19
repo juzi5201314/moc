@@ -1321,3 +1321,160 @@ async fn retry_resume_emits_non_terminal_guard_notice_with_accurate_count() {
     assert!(saw_resume_notice, "应收到恢复子代理的非终态 GuardNotice");
     h.close().await;
 }
+
+#[tokio::test]
+async fn batch_pause_resume_and_batch_kill_affect_only_selected_members() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let busy_started = Arc::new(tokio::sync::Notify::new());
+    let notify = busy_started.clone();
+    mount_router(&upstream, move |body| {
+        let idx = count.fetch_add(1, Ordering::SeqCst);
+        let text = body.to_string();
+        match idx {
+            0 => call(
+                "add-two",
+                "swarm",
+                json!({
+                    "action": "add",
+                    "name": "worker",
+                    "kind": "execute",
+                    "group": "core",
+                    "writes": [],
+                    "dependencies": "none",
+                    "acceptance": "ok",
+                    "tasks": ["slow", "fast"]
+                }),
+            ),
+            1 => call("submit", "swarm", json!({"action": "submit"})),
+            _ if text.contains("slow") => {
+                if idx <= 3 {
+                    notify.notify_one();
+                    text_response("delayed").set_delay(Duration::from_secs(30))
+                } else {
+                    call("rest-1", "swarm_wait", json!({}))
+                }
+            }
+            _ => call("rest-2", "swarm_wait", json!({})),
+        }
+    })
+    .await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let pending = board(&h, &id).await;
+    h.client
+        .call::<SwarmControl>(control(&pending, SwarmAction::Approve))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), busy_started.notified())
+        .await
+        .unwrap();
+    let running = wait_for(&h, &id, |b| {
+        b.members
+            .iter()
+            .any(|m| m.name == "worker-2" && m.status == SwarmStatus::Waiting && !m.suspended)
+    })
+    .await;
+
+    // 整批校验：空名单、包含协调者或不存在成员均不得产生副作用
+    assert!(
+        h.client
+            .call::<SwarmControl>(control(&running, SwarmAction::BatchPause { names: vec![] }))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.client
+            .call::<SwarmControl>(control(
+                &running,
+                SwarmAction::BatchPause {
+                    names: vec!["worker-1".into(), "coordinator".into()]
+                }
+            ))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.client
+            .call::<SwarmControl>(control(
+                &running,
+                SwarmAction::BatchKill {
+                    names: vec!["worker-1".into(), "missing".into()]
+                }
+            ))
+            .await
+            .is_err()
+    );
+
+    // 只暂停 worker-1：不得把整群置为 paused，worker-2 保持正常 Waiting
+    let after_pause = h
+        .client
+        .call::<SwarmControl>(control(
+            &running,
+            SwarmAction::BatchPause {
+                names: vec!["worker-1".into()],
+            },
+        ))
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    assert!(!after_pause.summary.paused);
+    let w1 = after_pause
+        .members
+        .iter()
+        .find(|m| m.name == "worker-1")
+        .unwrap();
+    let w2 = after_pause
+        .members
+        .iter()
+        .find(|m| m.name == "worker-2")
+        .unwrap();
+    assert!(w1.suspended, "被暂停的在途成员应保存为 suspended");
+    assert!(!w2.suspended && w2.status == SwarmStatus::Waiting);
+
+    // 立即恢复 worker-1，不应撞上 stale
+    h.client
+        .call::<SwarmControl>(control(
+            &after_pause,
+            SwarmAction::Batch {
+                names: vec!["worker-1".into()],
+                model: None,
+                resume: true,
+            },
+        ))
+        .await
+        .unwrap();
+    let resumed = wait_for(&h, &id, |b| {
+        b.members
+            .iter()
+            .find(|m| m.name == "worker-1")
+            .is_some_and(|m| !m.suspended && m.status == SwarmStatus::Waiting)
+            && b.summary.pulse.working == 0
+    })
+    .await;
+
+    // 批量移除两名成员
+    let killed = h
+        .client
+        .call::<SwarmControl>(control(
+            &resumed,
+            SwarmAction::BatchKill {
+                names: vec!["worker-1".into(), "worker-2".into()],
+            },
+        ))
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    assert!(
+        killed
+            .members
+            .iter()
+            .filter(|m| m.kind.is_some())
+            .all(|m| m.status == SwarmStatus::Killed)
+    );
+    h.close().await;
+}

@@ -156,7 +156,6 @@ impl Board {
 
     pub(super) fn live(&self) -> bool {
         self.tab == Tab::Overview
-            && self.batch.is_none()
             && self.preview.is_none()
             && self
                 .active_summary()
@@ -644,10 +643,6 @@ pub(super) fn apply(app: &mut App, c: &EmbeddedConnection, reply: Reply) {
         });
     if kind == Fetch::Batch || !s.can_manage {
         s.batch = None;
-    }
-    if kind == Fetch::Batch {
-        s.tab = Tab::Overview;
-        s.scroll = 0;
     }
     s.view = view.board;
     if let Some(v) = s.view.as_ref() {

@@ -19,8 +19,9 @@ live = { zh = "Live hive", en = "Live hive" }
 queued = { zh = "Queued", en = "Queued" }
 interrupted = { zh = "Interrupted", en = "Interrupted" }
 recover = { zh = "Resume swarm", en = "Resume swarm" }
-manage = { zh = "Batch model", en = "Batch model" }
-recover_title = { zh = "Models & Recovery", en = "Models & Recovery" }
+pause = { zh = "Pause", en = "Pause" }
+clear = { zh = "Clear", en = "Clear" }
+confirm_batch_kill = { zh = "移除选中成员？工作区修改会保留。", en = "Remove selected members? Workspace edits remain." }
 toggle = { zh = "Select", en = "Select" }
 same_model = { zh = "Same model", en = "Same model" }
 all_bees = { zh = "All", en = "All" }
