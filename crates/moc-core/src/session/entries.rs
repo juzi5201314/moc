@@ -658,6 +658,7 @@ pub struct AgentSessionMeta {
 impl AgentSessionMeta {
     pub fn retired_actor(&self) -> bool {
         self.workflow_run.is_some()
+            || self.swarm.as_ref().is_some_and(|member| member.kind.is_none())
     }
     /// 契约字段全空时不向会话头写入 agent。
     pub fn is_empty(&self) -> bool {

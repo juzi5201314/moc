@@ -346,13 +346,15 @@ async fn mark_suspended_stopped(
 pub(crate) async fn subagent_prompt(inner: &CoreInner, session_id: &str) -> Option<SubagentPrompt> {
     if let Ok(record) = inner.sessions.get(session_id).await {
         let state = record.state.lock().await;
-        if let Some(identity) = state.swarm_member() {
-            if identity.kind.auxiliary() {
+        if let Some(identity) = state.swarm_member()
+            && let Some(kind) = identity.kind
+        {
+            if kind.auxiliary() {
                 return Some(SubagentPrompt {
                     block: format!(
                         "<swarm-member>You are @{} ({}). Follow only your board role. Do not implement or delegate tasks, or contact the user.</swarm-member>",
                         identity.name,
-                        identity.kind.key()
+                        kind.key()
                     ),
                     roster: String::new(),
                 });
@@ -361,7 +363,7 @@ pub(crate) async fn subagent_prompt(inner: &CoreInner, session_id: &str) -> Opti
                 block: format!(
                     "<swarm-member>\nYou are @{} ({}). Work only on your brief in this shared workspace. Preserve others' edits. Scope is not a lock. Do not create worktrees, branches, clones or commits, merge or push. Read relevant posts on wake. Hand off directly on the board with @name and #seq; send user decisions to @coordinator. Reviewers report defects to the author, who fixes them. Report evidence with @coordinator [done]. Wait with swarm_wait instead of polling. Never yield to the parent.\n</swarm-member>",
                     identity.name,
-                    identity.kind.key()
+                    kind.key()
                 ),
                 roster: String::new(),
             });

@@ -50,7 +50,6 @@ verify = "inherit"
 docs = "inherit"
 browser = "inherit"
 monitor = "inherit"
-narrator = "inherit"
 
 [providers]
 # 供应商与模型字段在 /config 的供应商页维护；逐模型 compat 字段以 src/config/catalog.rs

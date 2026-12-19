@@ -835,6 +835,13 @@ fn remove_deprecated_keys(raw: &mut Value) {
             shake.remove(key);
         }
     }
+    if let Some(swarm_models) = raw
+        .get_mut("swarm")
+        .and_then(|swarm| swarm.get_mut("models"))
+        .and_then(Value::as_table_mut)
+    {
+        swarm_models.remove("narrator");
+    }
 }
 
 fn apply_model_defaults(raw: &mut Value) -> Result<(), CoreError> {

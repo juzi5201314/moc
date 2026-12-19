@@ -169,7 +169,6 @@ fn swarm_source(name: &str) -> Option<&'static str> {
         "swarm" => include_str!("builtin/swarm/SKILL.md"),
         "swarm-pane" => include_str!("builtin/swarm-pane/SKILL.md"),
         "swarm-monitor" => include_str!("builtin/swarm-monitor/SKILL.md"),
-        "swarm-narrator" => include_str!("builtin/swarm-narrator/SKILL.md"),
         _ => return None,
     })
 }

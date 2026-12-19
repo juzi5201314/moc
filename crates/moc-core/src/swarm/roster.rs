@@ -65,7 +65,7 @@ fn member(name: String, kind: Option<SwarmKind>, model: String) -> SwarmMember {
 }
 
 impl State {
-    pub fn new(root: &str, goal: String, model: String, limit: usize, preferences: String) -> Self {
+    pub fn new(root: &str, goal: String, model: String, limit: usize) -> Self {
         let mut lead = member(COORDINATOR.into(), None, model);
         lead.session_id = Some(root.into());
         lead.status = SwarmStatus::Working;
@@ -95,10 +95,6 @@ impl State {
                 decisions: Vec::new(),
                 recent: Vec::new(),
                 max_members: limit,
-                preferences,
-                feedback: String::new(),
-                narration: None,
-                narrator_error: None,
                 error: None,
             },
             overrides: BTreeMap::new(),
@@ -166,7 +162,6 @@ impl State {
         if !valid_name(&name)
             || matches!(name.as_str(), "coordinator" | "all")
             || matches(&name, "monitor")
-            || matches(&name, "narrator")
             || a.kind.auxiliary()
             || a.group.trim().is_empty()
             || a.acceptance.trim().is_empty()
@@ -287,12 +282,9 @@ impl State {
         };
         let mut m = member(name.clone(), Some(kind), String::new());
         m.recruiter = COORDINATOR.into();
-        m.mentions_only = kind == SwarmKind::Monitor;
-        m.brief = match kind {
-            SwarmKind::Narrator => "Read the board and maintain the sourced overview.",
-            _ => "Check the suspected stall. Inspect swarm status and the relevant board posts.",
-        }
-        .into();
+        m.mentions_only = true;
+        m.brief =
+            "Check the suspected stall. Inspect swarm status and the relevant board posts.".into();
         self.view.members.push(m);
         self.refresh_draft(config)?;
         Ok(name)
@@ -468,7 +460,7 @@ impl Tx {
                 swarm: Some(MemberRef {
                     swarm_id: self.state.view.summary.swarm_id.clone(),
                     name: m.name.clone(),
-                    kind,
+                    kind: Some(kind),
                 }),
                 ..Default::default()
             };

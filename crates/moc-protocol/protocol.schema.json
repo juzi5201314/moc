@@ -13414,44 +13414,6 @@
             "name"
           ],
           "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "type": {
-              "const": "narrator",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "enabled"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "save_default": {
-              "type": "boolean"
-            },
-            "text": {
-              "type": "string"
-            },
-            "type": {
-              "const": "feedback",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "text",
-            "save_default"
-          ],
-          "type": "object"
         }
       ]
     },
@@ -13475,9 +13437,6 @@
             "null"
           ]
         },
-        "feedback": {
-          "type": "string"
-        },
         "goal": {
           "type": "string"
         },
@@ -13497,25 +13456,6 @@
             "type": "string"
           },
           "type": "object"
-        },
-        "narration": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SwarmNarration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "narrator_error": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "preferences": {
-          "type": "string"
         },
         "recent": {
           "description": "只读投影的最近几条消息摘要，不参与已读游标。",
@@ -13542,9 +13482,7 @@
         "models",
         "warnings",
         "decisions",
-        "max_members",
-        "preferences",
-        "feedback"
+        "max_members"
       ],
       "type": "object"
     },
@@ -13615,8 +13553,7 @@
         "verify",
         "docs",
         "browser",
-        "monitor",
-        "narrator"
+        "monitor"
       ],
       "type": "string"
     },
@@ -13976,35 +13913,6 @@
         "summary",
         "messages",
         "more"
-      ],
-      "type": "object"
-    },
-    "SwarmNarration": {
-      "additionalProperties": false,
-      "properties": {
-        "overview": {
-          "type": "string"
-        },
-        "receipt": {
-          "type": "string"
-        },
-        "threads": {
-          "items": {
-            "$ref": "#/$defs/SwarmEvidence"
-          },
-          "type": "array"
-        },
-        "through": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "through",
-        "overview",
-        "threads",
-        "receipt"
       ],
       "type": "object"
     },

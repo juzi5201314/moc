@@ -23,7 +23,7 @@ export type BoardProps = {
   jump: (seq: number) => void;
 };
 
-export const isAuxiliary = (kind?: SwarmKind | null) => kind === "narrator" || kind === "monitor";
+export const isAuxiliary = (kind?: SwarmKind | null) => kind === "monitor";
 export const isWorker = (m: SwarmMember) =>
   Boolean(m.kind) && !isAuxiliary(m.kind) && m.status !== "killed";
 export const errorText = (error: unknown) =>

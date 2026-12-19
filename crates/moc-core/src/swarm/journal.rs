@@ -102,7 +102,7 @@ impl Store {
         let mut store = Self::default();
         let mut file = File::open(path(record, &commit.summary)?)?;
         let pos = commit.position;
-        let mut state: State = read(&mut file, pos.snapshot, pos.end)?;
+        let mut state = read_state(&mut file, pos.snapshot, pos.end)?;
         if state.view.summary != commit.summary {
             return Err(stale());
         }
@@ -138,16 +138,74 @@ fn path(record: &SessionRecord, summary: &SwarmSummary) -> Result<std::path::Pat
         .join(format!("{}.jsonl", summary.swarm_id)))
 }
 
+fn read_bytes(file: &mut File, start: u64, end: u64) -> Result<Vec<u8>, CoreError> {
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(end.checked_sub(start).ok_or_else(stale)?)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn read<T: serde::de::DeserializeOwned>(
     file: &mut File,
     start: u64,
     end: u64,
 ) -> Result<T, CoreError> {
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = Vec::new();
-    file.take(end.checked_sub(start).ok_or_else(stale)?)
-        .read_to_end(&mut bytes)?;
+    let bytes = read_bytes(file, start, end)?;
     serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))
+}
+
+fn read_state(file: &mut File, start: u64, end: u64) -> Result<State, CoreError> {
+    let bytes = read_bytes(file, start, end)?;
+    parse_state(&bytes)
+}
+
+/// 解析状态快照；历史日志中若含已移除的 `"narrator"` 成员，则在内存中平滑过滤，不阻断历史查看。
+pub(super) fn parse_state(bytes: &[u8]) -> Result<State, CoreError> {
+    if let Ok(state) = serde_json::from_slice::<State>(bytes) {
+        return Ok(state);
+    }
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| invalid(e.to_string()))?;
+    let mut removed = Vec::new();
+    if let Some(view) = raw.get_mut("view").and_then(serde_json::Value::as_object_mut) {
+        if let Some(members) = view
+            .get_mut("members")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            members.retain(|m| {
+                let is_narrator =
+                    m.get("kind").and_then(serde_json::Value::as_str) == Some("narrator");
+                if is_narrator
+                    && let Some(name) = m.get("name").and_then(serde_json::Value::as_str)
+                {
+                    removed.push(name.to_owned());
+                }
+                !is_narrator
+            });
+        }
+        if let Some(models) = view
+            .get_mut("models")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            models.remove("narrator");
+        }
+    }
+    if !removed.is_empty()
+        && let Some(root) = raw.as_object_mut()
+    {
+        for map_key in ["overrides", "mail", "delivering", "ahead"] {
+            if let Some(map) = root
+                .get_mut(map_key)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                for name in &removed {
+                    map.remove(name);
+                }
+            }
+        }
+    }
+    serde_json::from_value(raw).map_err(|e| invalid(e.to_string()))
 }
 
 /// 直到根日志引用成员之前，子会话属于创建事务。失败、取消和部分创建都不能遗留孤儿。

@@ -186,30 +186,6 @@ fn overview(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
             t.accent_running,
         );
     }
-    if let Some(n) = &b.narration {
-        let stale = if n.through < b.summary.head || b.narrator_error.is_some() {
-            tr("stale")
-        } else {
-            String::new()
-        };
-        r.line(
-            format!("{} · #{}   {stale}", tr("narrator"), n.through),
-            t.accent_thinking,
-        );
-        r.line(&n.overview, t.text_primary);
-        for item in &n.threads {
-            r.line(format!("#{}  {}", item.seq, item.text), t.text_secondary);
-        }
-        if !n.receipt.is_empty() {
-            r.line(
-                format!("{}  {}", tr("receipt"), n.receipt),
-                t.accent_success,
-            );
-        }
-    }
-    if let Some(error) = &b.narrator_error {
-        r.line(error, t.accent_warning);
-    }
     if !b.decisions.is_empty() {
         r.line(tr("evidence"), t.accent_assistant);
     }
@@ -603,10 +579,6 @@ fn buttons(s: &Board) -> Vec<(KeyCode, String)> {
         if s.can_manage && (b.summary.paused || b.summary.pulse.interrupted > 0) {
             keys.push((Char('r'), "recover"));
         }
-        let narrator = b
-            .members
-            .iter()
-            .any(|m| m.kind == Some(SwarmKind::Narrator) && m.status != SwarmStatus::Killed);
         if pending && !s.read_only {
             keys.extend([
                 (Char('a'), "approve"),
@@ -633,14 +605,6 @@ fn buttons(s: &Board) -> Vec<(KeyCode, String)> {
                 }
             }
             Tab::Overview => {
-                if !s.read_only
-                    && matches!(b.summary.phase, SwarmPhase::Running | SwarmPhase::Complete)
-                {
-                    keys.push((Char('n'), if narrator { "silence" } else { "narrate" }));
-                    if narrator {
-                        keys.extend([(Char('f'), "feedback"), (Char('d'), "preference")]);
-                    }
-                }
                 keys.extend([(Char('#'), "jump"), (Char('i'), "preview")]);
             }
             Tab::Messages => keys.extend([
@@ -675,8 +639,6 @@ fn footer(frame: &mut Frame, area: Rect, s: &mut Board, t: &Theme) {
             Edit::Revise => "revise",
             Edit::Filter => "filter_hint",
             Edit::Jump => "jump",
-            Edit::Feedback => "feedback",
-            Edit::DefaultPreference => "preference",
             Edit::ConfirmKill => "confirm_kill",
             Edit::ConfirmCancel => "confirm_cancel",
         });

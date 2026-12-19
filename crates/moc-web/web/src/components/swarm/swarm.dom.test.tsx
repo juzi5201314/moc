@@ -60,8 +60,6 @@ const board: SwarmBoard = {
   channels: [{ name: "main", archived: false }],
   decisions: [],
   warnings: [],
-  feedback: "",
-  preferences: "",
 };
 const initialLang = useI18n.getState().locale;
 afterEach(() => {
@@ -207,7 +205,7 @@ it("蜂群模型引用随模型和供应商重命名，保留思考等级", () =
   });
 });
 
-it("Overview 正确区分运行中单成员中断、已完成态、重叠聚合、错误折叠与 Narrator 富文本", async () => {
+it("Overview 正确区分运行中单成员中断、已完成态、重叠聚合、错误折叠与里程碑展示", async () => {
   useI18n.setState({ locale: "zh" });
   const prevSessions = useTranscript.getState().bySession;
   useTranscript.setState({
@@ -258,16 +256,10 @@ it("Overview 正确区分运行中单成员中断、已完成态、重叠聚合�
     summary: { ...summary, phase: "running", paused: false, head: 10 },
     warnings: ["ui-hud ↔ ui-hud-fix: src/ui/hud.js", "ui-hud ↔ ui-hud-fix: src/ui/hud.css"],
     decisions: [
-      { seq: 5, text: "core: [done] @coordinator 核心完成" },
-      { seq: 9, text: "renderer: [done] @coordinator 渲染完成" },
+      { seq: 5, text: "core: [done] @coordinator 核心完成 `node --check`" },
+      { seq: 9, text: "renderer: [done] @coordinator 渲染完成 #5" },
     ],
     recent: [{ seq: 10, text: "@ui-hud-fix · 正在验证修复" }],
-    narration: {
-      through: 10,
-      overview: "- 第一项：核对 `DEFS` 并引用 #9",
-      threads: [{ seq: 5, text: "自检 `node --check` 并引用 #9" }],
-      receipt: "",
-    },
     members: [
       board.members[0],
       {
@@ -288,7 +280,7 @@ it("Overview 正确区分运行中单成员中断、已完成态、重叠聚合�
         reason,
       },
       { ...author, name: "ui-hud-fix", session_id: "s-fix", group: "ui", status: "working" },
-      { ...author, name: "narrator", kind: "narrator", session_id: "s-nar", status: "waiting" },
+      { ...author, name: "monitor", kind: "monitor", session_id: "s-mon", status: "waiting" },
     ],
   };
 
@@ -303,20 +295,20 @@ it("Overview 正确区分运行中单成员中断、已完成态、重叠聚合�
   expect(await view.findByRole("button", { name: "Recover · 1" })).toBeTruthy();
   expect(view.queryByRole("button", { name: /Resume swarm/ })).toBeNull();
 
-  // 业务团队网格含已完成态，且排除 narrator
+  // 业务团队网格含已完成态，且排除 monitor 等辅助角色
   expect(view.getByRole("button", { name: "@core · Done" })).toBeTruthy();
-  expect(view.queryByRole("button", { name: /@narrator/ })).toBeNull();
+  expect(view.queryByRole("button", { name: /@monitor/ })).toBeNull();
 
   // Attention 可展开查看结构化诊断与相对路径变更
   const attention = view.getByRole("region", { name: "Attention" });
   fireEvent.click(within(attention).getByRole("button", { name: "Details" }));
   expect(within(attention).getByText("src/ui/hud.js")).toBeTruthy();
 
-  // Narrator 正文列表与线程内行内代码/引用均正确解析，不裸露反引号
-  const narrator = view.getByRole("region", { name: "Narrator" });
-  expect(narrator.querySelector("ul li")).toBeTruthy();
-  expect(narrator.querySelectorAll("code").length).toBeGreaterThanOrEqual(2);
-  expect(narrator.textContent).not.toContain("`node --check`");
+  // Overview 直接展示里程碑，且行内代码正确解析不裸露反引号
+  expect(view.getByText("Milestones")).toBeTruthy();
+  const codeTexts = Array.from(view.container.querySelectorAll("code")).map((el) => el.textContent);
+  expect(codeTexts).toContain("node --check");
+  expect(view.container.textContent).not.toContain("`node --check`");
 
   useTranscript.setState({ bySession: prevSessions });
 });

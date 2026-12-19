@@ -82,7 +82,6 @@ settings = { zh = "Settings", en = "Settings" }
 proposal = { zh = "建议切换模型", en = "Proposed model switch" }
 yes = { zh = "Accept", en = "Accept" }
 no = { zh = "Reject", en = "Reject" }
-stale = { zh = "Stale", en = "Stale" }
 source = { zh = "Source", en = "Source" }
 latest = { zh = "Live", en = "Live" }
 prev = { zh = "Older", en = "Older" }
@@ -92,10 +91,6 @@ jump = { zh = "Go to", en = "Go to" }
 screenshots = { zh = "Screenshots", en = "Screenshots" }
 preview = { zh = "Preview", en = "Preview" }
 no_graphics = { zh = "当前终端不支持图形预览，请到成员会话查看截图。", en = "Terminal graphics unavailable; view screenshots in the member session." }
-feedback = { zh = "Feedback", en = "Feedback" }
-preference = { zh = "Save default", en = "Save default" }
-narrate = { zh = "Narrator on", en = "Narrator on" }
-silence = { zh = "Narrator off", en = "Narrator off" }
 play = { zh = "Play/Pause", en = "Play/Pause" }
 speed = { zh = "Speed", en = "Speed" }
 relations = { zh = "Mentions", en = "Mentions" }
@@ -117,13 +112,11 @@ progress = { zh = "Workers", en = "Workers" }
 filters_clear = { zh = "Clear filters", en = "Clear filters" }
 through = { zh = "Processed", en = "Processed" }
 wait_cursor = { zh = "Wait cursor", en = "Wait cursor" }
-receipt = { zh = "Receipt", en = "Receipt" }
 send = { zh = "Submit", en = "Submit" }
 time = { zh = "Time", en = "Time" }
 refresh = { zh = "Refresh", en = "Refresh" }
 savegif = { zh = "Export GIF", en = "Export GIF" }
 empty = { zh = "等待首条消息", en = "Waiting for the first message" }
-narrator = { zh = "Narrator", en = "Narrator" }
 name = { zh = "Name", en = "Name" }
 kind = { zh = "Kind", en = "Kind" }
 model_title = { zh = "Model & Effort", en = "Model & Effort" }

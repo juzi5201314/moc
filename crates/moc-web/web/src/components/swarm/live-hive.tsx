@@ -1,5 +1,5 @@
 // 实时成员状态栏：像素蜜蜂团队网格 + 选中成员详情卡。
-// 按名册稳定排列，辅助角色（narrator/monitor）不混入业务团队网格与工作率分母；
+// 按名册稳定排列，辅助角色（monitor）不混入业务团队网格与工作率分母；
 // 统一四态色：进行中（brand 蓝）、已完工（success 绿）、中断/待输入（warn 橙）、空闲待命（中性灰）。
 
 import { ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";

@@ -15,11 +15,6 @@ fn edit(s: &mut Board, mode: Edit) {
     s.edit = Some(mode);
     s.text = match mode {
         Edit::Filter => s.filter.clone(),
-        Edit::DefaultPreference => s
-            .view
-            .as_ref()
-            .map(|b| b.preferences.clone())
-            .unwrap_or_default(),
         _ => String::new(),
     };
 }
@@ -52,14 +47,6 @@ fn submit_edit(app: &mut App, c: &EmbeddedConnection, mode: Edit) {
             }
         }
         Edit::Revise => control(app, c, SwarmAction::Revise { feedback: text }),
-        Edit::DefaultPreference | Edit::Feedback => control(
-            app,
-            c,
-            SwarmAction::Feedback {
-                text,
-                save_default: mode == Edit::DefaultPreference,
-            },
-        ),
         Edit::ConfirmKill => {
             if let Some(name) = s.member().map(|m| m.name.clone()) {
                 control(app, c, SwarmAction::Kill { name });
@@ -331,30 +318,6 @@ pub(in crate::event) fn key(
                 let seq = m.seq;
                 fetch(app, c, Fetch::Preview(seq), None);
             }
-        }
-        KeyCode::Char('n') if s.tab == Tab::Overview && running => {
-            let enabled = !b
-                .members
-                .iter()
-                .any(|m| m.kind == Some(SwarmKind::Narrator) && m.status != SwarmStatus::Killed);
-            control(app, c, SwarmAction::Narrator { enabled });
-        }
-        KeyCode::Char('f' | 'd')
-            if s.tab == Tab::Overview
-                && running
-                && !s.read_only
-                && b.members.iter().any(|m| {
-                    m.kind == Some(SwarmKind::Narrator) && m.status != SwarmStatus::Killed
-                }) =>
-        {
-            edit(
-                s,
-                if code == KeyCode::Char('d') {
-                    Edit::DefaultPreference
-                } else {
-                    Edit::Feedback
-                },
-            );
         }
         KeyCode::Char('c') if s.tab == Tab::Raw => {
             let text = s.raw.clone();

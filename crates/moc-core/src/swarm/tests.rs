@@ -61,13 +61,7 @@ async fn frozen_recipients_sparse_reads_and_atomic_batch_survive_replay() {
     let mut tx = Tx::lock(
         inner,
         &root,
-        Some(State::new(
-            &root,
-            "Test".into(),
-            "demo/main:off".into(),
-            3,
-            String::new(),
-        )),
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 3)),
     )
     .await
     .unwrap();
@@ -251,7 +245,6 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
         Role::Coordinator(SwarmPhase::Planning),
         Role::Coordinator(SwarmPhase::Running),
         Role::Member(SwarmKind::Monitor),
-        Role::Member(SwarmKind::Narrator),
         Role::Member(SwarmKind::Review),
     ] {
         let mut index = crate::skills::SkillIndex::empty();
@@ -285,11 +278,6 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
                     && !plain.permits("edit")
             );
         }
-        if role == Role::Member(SwarmKind::Narrator) {
-            assert!(
-                !plain.permits("post_message") && !plain.permits("write") && !plain.permits("bash")
-            );
-        }
         let mut def = crate::tools::Tool::def(&BoardTool("swarm"));
         role.define(&mut def);
         let actions: Vec<&str> = def.parameters["properties"]["action"]["enum"]
@@ -304,7 +292,7 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
             "仅运行态/完成态协调者暴露 resume 动作：{role:?} -> {actions:?}"
         );
     }
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 3);
 }
 
 #[test]
@@ -348,7 +336,7 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
     )
     .unwrap();
     let cfg = core.inner.project_config(tmp.path()).unwrap();
-    let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4, String::new());
+    let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
     state.add(COORDINATOR, assignment("ui-hud", None, "main"), &cfg).unwrap();
     state
         .add(COORDINATOR, assignment("ui-hud-fix", None, "main"), &cfg)
@@ -378,4 +366,74 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
     assert_eq!(state.view.warnings.len(), 1);
     state.kill(COORDINATOR, "ui-hud").unwrap();
     assert!(state.view.warnings.is_empty());
+}
+
+#[test]
+fn legacy_narrator_config_member_and_snapshot_load_compatibly() {
+    // 1. 旧配置文件中残留 swarm.models.narrator 时应静默忽略而不报错。
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n[swarm.models]\nnarrator='demo/main:off'\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let cfg = core.inner.project_config(tmp.path()).unwrap();
+    assert!(cfg.swarm.models.contains_key(&SwarmKind::Monitor));
+
+    // 2. 旧版 swarm-narrator 子会话头可反序列化并识别为退役角色与历史成员，避免重新执行或泄漏进普通子代理列表。
+    assert!(super::is_member_preset(Some("swarm-narrator")));
+    let meta: crate::session::entries::AgentSessionMeta = serde_json::from_value(json!({
+        "preset": "swarm-narrator",
+        "swarm": { "swarm_id": "sw-1", "name": "narrator", "kind": "narrator" }
+    }))
+    .unwrap();
+    assert!(meta.retired_actor());
+    assert_eq!(meta.swarm.as_ref().unwrap().kind, None);
+
+    // 3. 含旧版 narrator 成员与 narration/preferences/feedback 字段的日志快照可平滑加载并剔除已移除成员。
+    let base = State::new("root", "goal".into(), "demo/main:off".into(), 4);
+    let mut raw = serde_json::to_value(&base).unwrap();
+    let view = raw["view"].as_object_mut().unwrap();
+    view.insert("preferences".into(), json!("关注进度"));
+    view.insert("feedback".into(), json!("精简输出"));
+    view.insert("narrator_error".into(), json!("stale"));
+    view.insert(
+        "narration".into(),
+        json!({"through": 1, "overview": "旧摘要", "threads": [], "receipt": ""}),
+    );
+    view["models"]
+        .as_object_mut()
+        .unwrap()
+        .insert("narrator".into(), json!("demo/main:off"));
+    let mut legacy_member = view["members"][0].clone();
+    legacy_member["name"] = json!("narrator");
+    legacy_member["kind"] = json!("narrator");
+    view["members"].as_array_mut().unwrap().push(legacy_member);
+    raw["mail"]
+        .as_object_mut()
+        .unwrap()
+        .insert("narrator".into(), json!("Board"));
+    raw["overrides"]
+        .as_object_mut()
+        .unwrap()
+        .insert("narrator".into(), json!("demo/main:off"));
+
+    let loaded = super::journal::parse_state(&serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert_eq!(loaded.view.members.len(), 1);
+    assert_eq!(loaded.view.members[0].name, COORDINATOR);
+    assert!(!loaded.view.models.contains_key("narrator"));
+    assert!(!loaded.mail.contains_key("narrator"));
+    assert!(!loaded.overrides.contains_key("narrator"));
 }

@@ -150,9 +150,7 @@ fn sees_all(m: &SwarmMember) -> bool {
 
 impl Post {
     fn visible_to(&self, name: &str) -> bool {
-        matches(name, "monitor")
-            || matches(name, "narrator")
-            || self.visible.iter().any(|n| n == name)
+        matches(name, "monitor") || self.visible.iter().any(|n| n == name)
     }
     fn incoming(&self, name: &str) -> bool {
         !self.message.control && self.message.author != name && self.visible_to(name)
@@ -329,8 +327,7 @@ impl Tx {
                     && !brief
                     && !m.suspended
                     && (actor == COORDINATOR
-                        || self.state.view.summary.phase == SwarmPhase::Running
-                        || m.kind == Some(SwarmKind::Narrator))
+                        || self.state.view.summary.phase == SwarmPhase::Running)
                     && m.status != SwarmStatus::Stopped
                     && m.kind != Some(SwarmKind::Monitor)
                 {
@@ -366,11 +363,7 @@ impl Tx {
             if actor == COORDINATOR && text.trim_start().starts_with("[done]") && tokens.is_empty()
             {
                 view.summary.phase = SwarmPhase::Complete;
-                self.state.mail.retain(|name, _| {
-                    view.members
-                        .iter()
-                        .any(|m| m.name == *name && m.kind == Some(SwarmKind::Narrator))
-                });
+                self.state.mail.clear();
             } else if actor == COORDINATOR && !recipients.is_empty() {
                 view.summary.phase = SwarmPhase::Running;
             }
@@ -530,7 +523,6 @@ impl Tx {
         json!({"summary": view.summary, "goal":view.goal, "channels": view.channels,
             "members": view.members.iter().skip(offset).take(limit).collect::<Vec<_>>(),
             "total":view.members.len(), "warnings":view.warnings, "error":view.error,
-            "preferences":view.preferences, "feedback":view.feedback,
             "open_board":{"command":"/swarm", "session_id":self.root,"swarm_id":view.summary.swarm_id}})
     }
 }

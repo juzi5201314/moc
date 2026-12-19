@@ -6,7 +6,7 @@ import {
   NetworkIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
@@ -14,8 +14,6 @@ import { SegmentedControl } from "@/components/settings/settings-controls";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Textarea } from "@/components/ui/textarea";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SwarmBoard, SwarmMember, SwarmMessage } from "@/protocol/types";
@@ -33,7 +31,7 @@ import {
   OverlapWarningsAlert,
   parseMemberReason,
 } from "./overview-parts";
-import { CitedText, PostMarkdown } from "./post-body";
+import { CitedText } from "./post-body";
 import { MemberStatus, memberState, Roster } from "./roster";
 import { UsagePage } from "./usage";
 
@@ -203,129 +201,6 @@ function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
           </div>
         ))}
       </div>
-    </section>
-  );
-}
-
-function Narrator({ board, commit, readOnly, busy, jump }: BoardProps) {
-  const t = useT();
-  const enabled = board.members.some((m) => m.kind === "narrator" && m.status !== "killed");
-  const [feedback, setFeedback] = useState("");
-  const [save, setSave] = useState(false);
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const saveId = useId();
-  const data = board.narration;
-  if (!data && readOnly) return null;
-  return (
-    <section aria-label={t("sw.narrator")} className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h3 className="text-xs font-medium text-muted-foreground">{t("sw.narrator")}</h3>
-          {data && (
-            <span className="font-mono text-2xs tabular-nums text-text-tertiary">
-              #{data.through}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5">
-          {enabled && !readOnly && (
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => setFeedbackOpen((v) => !v)}
-            >
-              {t("sw.feedback")}
-            </Button>
-          )}
-          {!readOnly && (
-            <Button
-              size="xs"
-              variant="secondary"
-              disabled={busy}
-              onClick={() => void commit({ type: "narrator", enabled: !enabled })}
-            >
-              {t(enabled ? "sw.silence" : "sw.narrate")}
-            </Button>
-          )}
-        </div>
-      </div>
-      {(board.narrator_error || (data && data.through < board.summary.head)) && (
-        <p className="text-xs text-warn">
-          {t("sw.stale")} · #{data?.through ?? 0} {board.narrator_error}
-        </p>
-      )}
-      {data && (
-        <div className="flex flex-col gap-3 rounded-xl bg-code p-4 text-ui leading-relaxed ring-1 ring-inset ring-border-subtle [overflow-wrap:anywhere]">
-          <PostMarkdown text={data.overview} jump={jump} />
-          {data.threads.length > 0 && (
-            <div className="flex flex-col gap-1.5 border-t border-border-subtle pt-3 text-xs">
-              {data.threads.map((item) => (
-                <div key={`${item.seq}-${item.text}`} className="flex items-baseline gap-2.5">
-                  <button
-                    type="button"
-                    className="shrink-0 whitespace-nowrap font-mono font-medium text-brand hover:underline"
-                    onClick={() => jump(item.seq)}
-                  >
-                    #{item.seq}
-                  </button>
-                  <span className="min-w-0 flex-1 leading-relaxed text-muted-foreground">
-                    <CitedText text={item.text} jump={jump} />
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          {data.receipt && (
-            <p className="text-2xs text-text-tertiary">
-              {t("sw.receipt")} · {data.receipt}
-            </p>
-          )}
-        </div>
-      )}
-      {enabled && !readOnly && (
-        <FoldPanel open={feedbackOpen || Boolean(feedback)}>
-          <form
-            className="flex flex-col gap-2 rounded-xl bg-card p-3 ring-1 ring-inset ring-border-subtle"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void commit({ type: "feedback", text: feedback, save_default: save }).then((ok) => {
-                if (ok) {
-                  setFeedback("");
-                  setFeedbackOpen(false);
-                }
-              });
-            }}
-          >
-            {board.preferences && (
-              <p className="text-xs text-muted-foreground">
-                {t("sw.current")} · {board.preferences}
-              </p>
-            )}
-            <Textarea
-              rows={2}
-              aria-label={t("sw.feedback")}
-              placeholder={t("sw.feedback_hint")}
-              value={feedback}
-              onChange={(e) => setFeedback(e.target.value)}
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor={saveId} className="flex items-center gap-1.5 text-xs">
-                <Checkbox id={saveId} checked={save} onCheckedChange={(v) => setSave(v === true)} />
-                {t("sw.preference")}
-              </label>
-              <Button
-                type="submit"
-                size="sm"
-                variant="secondary"
-                disabled={busy || !feedback.trim()}
-              >
-                {t("sw.feedback")}
-              </Button>
-            </div>
-          </form>
-        </FoldPanel>
-      )}
     </section>
   );
 }
@@ -708,10 +583,6 @@ function Overview(props: BoardProps & { usage: () => void; onRecover: () => void
               ))}
             </div>
           </section>
-        )}
-
-        {board.summary.phase !== "planning" && board.summary.phase !== "pending" && (
-          <Narrator {...props} />
         )}
 
         {(orderedDecisions.length > 0 || latestTicker) && (

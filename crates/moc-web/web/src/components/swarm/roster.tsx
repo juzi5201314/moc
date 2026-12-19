@@ -88,7 +88,7 @@ function isPausable(m: SwarmMember, phase: BoardProps["board"]["summary"]["phase
   if (!m.kind || !m.session_id || m.status === "killed" || m.suspended || m.status === "stopped") {
     return false;
   }
-  return phase === "running" || (phase === "complete" && m.kind === "narrator");
+  return phase === "running";
 }
 
 function MemberRow({

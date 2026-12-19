@@ -17,8 +17,7 @@ pub(super) fn pausable(m: &SwarmMember, phase: SwarmPhase) -> bool {
         && m.session_id.is_some()
         && !matches!(m.status, SwarmStatus::Killed | SwarmStatus::Stopped)
         && !m.suspended
-        && (phase == SwarmPhase::Running
-            || (phase == SwarmPhase::Complete && m.kind == Some(SwarmKind::Narrator)))
+        && phase == SwarmPhase::Running
 }
 
 pub(super) struct Batch {

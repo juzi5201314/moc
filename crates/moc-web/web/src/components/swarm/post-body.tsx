@@ -83,7 +83,7 @@ function renderInline(text: string, jump?: (seq: number) => void, keyPrefix = ""
   return nodes;
 }
 
-/** 单段行内引用渲染：用于 Goal、证据、最近消息、讲解员摘要等紧凑文本。不传 jump 时渲染纯展示胶囊避免嵌套按钮。 */
+/** 单段行内引用渲染：用于 Goal、证据、最近消息等紧凑文本。不传 jump 时渲染纯展示胶囊避免嵌套按钮。 */
 export function CitedText({ text, jump }: { text: string; jump?: (seq: number) => void }) {
   return <>{renderInline(text, jump, "c")}</>;
 }

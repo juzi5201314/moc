@@ -12,9 +12,6 @@ stale = { zh = "蜂群或名单版本已变化，请刷新看板", en = "The swa
 member = { zh = "请从协调会话的蜂群看板管理成员", en = "Manage members from the coordinator's swarm board" }
 paused = { zh = "蜂群已挂起，请先恢复工作", en = "The swarm is paused. Resume work first" }
 exit_first = { zh = "请先用 /swarm off 退出蜂群，再切换工作模式", en = "Use /swarm off before switching work modes" }
-citation = { zh = "讲解引用无效或过时，保留上次有效内容", en = "Invalid or outdated citations. Keeping the last valid overview" }
-empty_feedback = { zh = "请输入讲解反馈", en = "Enter feedback for the narrator" }
-feedback_pending = { zh = "等待讲解员确认最新反馈", en = "Waiting for the narrator to acknowledge the latest feedback" }
 [core.config]
 invalid_language = { zh = "language 仅支持 auto、zh、en", en = "language only supports auto, zh, and en" }
 invalid_title_language = { zh = "session.title_language 不能包含控制字符或换行", en = "session.title_language must not contain control characters or newlines" }
@@ -129,7 +126,7 @@ desc = { zh = "Explore 子代理使用的模型。", en = "Model used by the Exp
 
 [core.config.fields.swarm_max_members]
 label = { zh = "Task Member Limit", en = "Task Member Limit" }
-desc = { zh = "任务成员人数上限（监控与讲解单独计数）。", en = "Max active task members (monitor and narrator are counted separately)." }
+desc = { zh = "任务成员人数上限（监控员单独计数）。", en = "Max active task members (monitor is counted separately)." }
 
 [core.config.fields.swarm_models_explore]
 label = { zh = "Explore", en = "Explore" }
@@ -159,9 +156,6 @@ desc = { zh = "浏览器成员的模型与思考等级（inherit 跟随协调者
 label = { zh = "Monitor", en = "Monitor" }
 desc = { zh = "监控成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Monitor (inherit follows coordinator)." }
 
-[core.config.fields.swarm_models_narrator]
-label = { zh = "Narrator", en = "Narrator" }
-desc = { zh = "讲解成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Narrator (inherit follows coordinator)." }
 [core.config.fields.models_roles_title]
 label = { zh = "Session Title", en = "Session Title" }
 desc = { zh = "自动生成会话标题的模型。", en = "Model used for automatic session titles." }

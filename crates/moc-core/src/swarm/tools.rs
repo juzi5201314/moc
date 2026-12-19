@@ -2,7 +2,7 @@
 
 use futures_util::future::BoxFuture;
 use moc_llm::ToolDef;
-use moc_protocol::methods::{SwarmKind, SwarmMessagesParams, SwarmNarration, SwarmPhase};
+use moc_protocol::methods::{SwarmKind, SwarmMessagesParams, SwarmPhase};
 use serde_json::{Value, json};
 
 use super::journal::Tx;
@@ -22,7 +22,6 @@ impl Role {
             Self::Coordinator(SwarmPhase::Pending) | Self::Member(SwarmKind::Monitor) => {
                 &["status", "models"]
             }
-            Self::Member(SwarmKind::Narrator) => &["status", "narrate"],
             Self::Coordinator(_) => &[
                 "status", "models", "title", "add", "model", "kill", "resume", "channel",
             ],
@@ -42,7 +41,6 @@ impl Role {
                 "name" => actions.contains(&"add"),
                 "channel" | "op" => actions.contains(&"channel"),
                 "title" | "model" => actions.contains(&name.as_str()),
-                "narration" => actions.contains(&"narrate"),
                 _ => actions.contains(&"add"),
             });
         }
@@ -86,10 +84,7 @@ impl Tool for BoardTool {
                 "name":string,"kind":{"type":"string","enum":["explore","execute","review","verify","docs","browser"]},
                 "task":string,"tasks":strings,"n":number,"group":string,"writes":strings,"dependencies":string,
                 "acceptance":string,"channels":strings,"fork":string,"model":string,"channel":string,
-                "op":{"type":"string","enum":["list","create","subscribe","unsubscribe","archive"]},
-                "narration":{"type":"object","properties":{"through":number,"overview":string,"receipt":string,
-                    "threads":{"type":"array","items":{"type":"object","properties":{"seq":number,"text":string},"required":["seq","text"]}}},
-                    "required":["through","overview","threads","receipt"]}}),
+                "op":{"type":"string","enum":["list","create","subscribe","unsubscribe","archive"]}}),
                 vec!["action"],
             ),
             "post_message" => (
@@ -344,45 +339,6 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                 tx.switch_idle(&name).await?;
                 tx.state.view.summary.version += 1;
                 json!(tx.state.member(&name)?)
-            }
-            "narrate" => {
-                let parsed = serde_json::from_value::<SwarmNarration>(args["narration"].clone());
-                // 已在生成中的讲解看不到刚到的反馈，必须等下一次带反馈的唤醒再回执。
-                if matches!(
-                    tx.state.mail.get(&actor),
-                    Some(super::journal::Delivery::Task(_))
-                ) {
-                    return Err(invalid(
-                        "New feedback arrived. Wait for the next delivery before acknowledging it.",
-                    ));
-                }
-                let head = tx.state.view.summary.head;
-                let Some(n) = parsed.ok().filter(|n| {
-                    !n.overview.trim().is_empty()
-                        && n.through <= head
-                        && n.through <= processed
-                        && !n.threads.is_empty()
-                        && n.threads
-                            .iter()
-                            .all(|t| t.seq != 0 && t.seq <= n.through && !t.text.trim().is_empty())
-                        && tx
-                            .state
-                            .view
-                            .narration
-                            .as_ref()
-                            .is_none_or(|old| old.through <= n.through)
-                        && (tx.state.view.feedback.is_empty() || !n.receipt.is_empty())
-                }) else {
-                    tx.state.view.narrator_error =
-                        Some(moc_i18n::t!("core.swarm.citation").into_owned());
-                    tx.commit().await?;
-                    return Err(invalid(
-                        "Read the board and cite existing posts in a valid overview.",
-                    ));
-                };
-                tx.state.view.narration = Some(n);
-                tx.state.view.narrator_error = None;
-                json!({"saved":true})
             }
             _ => return Err(stale()),
         },

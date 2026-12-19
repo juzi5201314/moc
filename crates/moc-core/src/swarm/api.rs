@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use moc_protocol::methods::{
-    SwarmAction, SwarmControlParams, SwarmKind, SwarmMessagesParams, SwarmMessagesResult,
-    SwarmPhase, SwarmStatus, SwarmSummary, SwarmViewResult,
+    SwarmAction, SwarmControlParams, SwarmMessagesParams, SwarmMessagesResult, SwarmPhase,
+    SwarmStatus, SwarmSummary, SwarmViewResult,
 };
 use moc_protocol::{RequestContext, RpcError};
 
@@ -45,22 +45,10 @@ pub(crate) async fn start(
         )
     };
     let mut tx = if fresh {
-        let preferences =
-            match tokio::fs::read_to_string(config.home.join("swarm-preferences.txt")).await {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(e) => return Err(e.into()),
-            };
         Tx::lock(
             inner,
             root,
-            Some(State::new(
-                root,
-                goal,
-                model,
-                config.swarm.max_members,
-                preferences,
-            )),
+            Some(State::new(root, goal, model, config.swarm.max_members)),
         )
         .await?
     } else {
@@ -571,47 +559,6 @@ pub(crate) async fn control(
         SwarmAction::Kill { name } if !pending => {
             stop = tx.state.kill(COORDINATOR, &name).map_err(to_rpc)?;
             tx.control_post(COORDINATOR, format!("kill {name}"));
-        }
-        SwarmAction::Narrator { enabled } if !pending => {
-            if enabled {
-                let name = tx
-                    .state
-                    .auxiliary(SwarmKind::Narrator, config()?.as_ref())
-                    .map_err(to_rpc)?;
-                tx.launch(None).await.map_err(to_rpc)?;
-                tx.state.mail.entry(name).or_insert(Delivery::Board);
-            } else {
-                stop = tx.state.kill(COORDINATOR, "narrator").map_err(to_rpc)?;
-            }
-        }
-        SwarmAction::Feedback { text, save_default } if !pending => {
-            if text.trim().is_empty() {
-                return Err(invalid_params(
-                    moc_i18n::t!("core.swarm.empty_feedback").into_owned(),
-                ));
-            }
-            let name = tx
-                .state
-                .view
-                .members
-                .iter()
-                .find(|m| active(m) && m.kind == Some(SwarmKind::Narrator))
-                .ok_or_else(|| to_rpc(stale()))?
-                .name
-                .clone();
-            if save_default {
-                tokio::fs::write(
-                    config()?.home.join("swarm-preferences.txt"),
-                    text.as_bytes(),
-                )
-                .await
-                .map_err(|e| to_rpc(e.into()))?;
-                tx.state.view.preferences = text.clone();
-            }
-            tx.state.view.feedback = text;
-            tx.state.view.narrator_error =
-                Some(moc_i18n::t!("core.swarm.feedback_pending").into_owned());
-            tx.state.mail.insert(name, Delivery::Task("Read the latest preferences and feedback via status; update the view and receipt.".into()));
         }
         _ => return Err(to_rpc(stale())),
     }

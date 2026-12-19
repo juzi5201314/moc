@@ -66,11 +66,10 @@ pub enum SwarmKind {
     Docs,
     Browser,
     Monitor,
-    Narrator,
 }
 
 impl SwarmKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::Explore,
         Self::Execute,
         Self::Review,
@@ -78,7 +77,6 @@ impl SwarmKind {
         Self::Docs,
         Self::Browser,
         Self::Monitor,
-        Self::Narrator,
     ];
 
     pub fn key(self) -> &'static str {
@@ -90,12 +88,11 @@ impl SwarmKind {
             Self::Docs => "docs",
             Self::Browser => "browser",
             Self::Monitor => "monitor",
-            Self::Narrator => "narrator",
         }
     }
 
     pub fn auxiliary(self) -> bool {
-        matches!(self, Self::Monitor | Self::Narrator)
+        matches!(self, Self::Monitor)
     }
 }
 
@@ -195,13 +192,6 @@ pub enum SwarmAction {
     Kill {
         name: String,
     },
-    Narrator {
-        enabled: bool,
-    },
-    Feedback {
-        text: String,
-        save_default: bool,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,10 +223,6 @@ pub struct SwarmBoard {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<SwarmEvidence>,
     pub max_members: usize,
-    pub preferences: String,
-    pub feedback: String,
-    pub narrator_error: Option<String>,
-    pub narration: Option<SwarmNarration>,
     pub error: Option<String>,
 }
 
@@ -307,16 +293,6 @@ pub struct SwarmMemberUsage {
 pub struct SwarmEvidence {
     pub seq: u64,
     pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct SwarmNarration {
-    pub through: u64,
-    pub overview: String,
-    pub threads: Vec<SwarmEvidence>,
-    pub receipt: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

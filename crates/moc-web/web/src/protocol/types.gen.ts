@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: a8f1d51949424e9d
+// schema sha256: 8728d1baedaee12a
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1807,15 +1807,6 @@ export type SwarmAction =
   | {
       name: string;
       type: "kill";
-    }
-  | {
-      enabled: boolean;
-      type: "narrator";
-    }
-  | {
-      save_default: boolean;
-      text: string;
-      type: "feedback";
     };
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1828,8 +1819,7 @@ export type SwarmKind =
   | "verify"
   | "docs"
   | "browser"
-  | "monitor"
-  | "narrator";
+  | "monitor";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SwarmStatus".
@@ -8587,16 +8577,12 @@ export interface SwarmBoard {
   channels: SwarmChannel[];
   decisions: SwarmEvidence[];
   error?: string | null;
-  feedback: string;
   goal: string;
   max_members: number;
   members: SwarmMember[];
   models: {
     [k: string]: string;
   };
-  narration?: SwarmNarration | null;
-  narrator_error?: string | null;
-  preferences: string;
   /**
    * 只读投影的最近几条消息摘要，不参与已读游标。
    */
@@ -8656,16 +8642,6 @@ export interface SwarmMember {
   unread: number;
   waiting_since: number;
   writes: string[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SwarmNarration".
- */
-export interface SwarmNarration {
-  overview: string;
-  receipt: string;
-  threads: SwarmEvidence[];
-  through: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

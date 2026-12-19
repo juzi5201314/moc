@@ -213,12 +213,10 @@ const MODEL_REF_PATHS: readonly { label: string; path: string[] }[] = [
   { label: "models.roles.image_gen", path: ["models", "roles", "image_gen"] },
   { label: "models.fusion.lead", path: ["models", "fusion", "lead"] },
   { label: "models.fusion.sidekick", path: ["models", "fusion", "sidekick"] },
-  ...["explore", "execute", "review", "verify", "docs", "browser", "monitor", "narrator"].map(
-    (kind) => ({
-      label: `swarm.models.${kind}`,
-      path: ["swarm", "models", kind],
-    }),
-  ),
+  ...["explore", "execute", "review", "verify", "docs", "browser", "monitor"].map((kind) => ({
+    label: `swarm.models.${kind}`,
+    path: ["swarm", "models", kind],
+  })),
 ];
 
 const BUILTIN_LEVEL_SET = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);

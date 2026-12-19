@@ -34,7 +34,8 @@ pub(crate) fn is_member(session: &moc_protocol::methods::SessionInfo) -> bool {
 pub(crate) fn is_member_preset(preset: Option<&str>) -> bool {
     preset
         .and_then(|p| p.strip_prefix("swarm-"))
-        .is_some_and(|s| SwarmKind::ALL.iter().any(|k| k.key() == s))
+        // 保留旧版 "narrator" 识别，避免已退役历史子会话泄漏进普通子代理列表。
+        .is_some_and(|s| s == "narrator" || SwarmKind::ALL.iter().any(|k| k.key() == s))
 }
 
 pub(crate) const COORDINATOR: &str = "coordinator";
@@ -57,7 +58,22 @@ fn stale() -> CoreError {
 pub struct MemberRef {
     pub swarm_id: String,
     pub name: String,
-    pub kind: SwarmKind,
+    /// `None` 仅用于反序列化已移除的旧版 `"narrator"` 成员头；活跃成员必为 `Some`。
+    #[serde(deserialize_with = "deserialize_member_kind")]
+    pub kind: Option<SwarmKind>,
+}
+
+fn deserialize_member_kind<'de, D>(deserializer: D) -> Result<Option<SwarmKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    match raw.as_deref() {
+        None | Some("narrator") => Ok(None),
+        Some(other) => serde_json::from_value(serde_json::Value::String(other.to_owned()))
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +89,7 @@ impl SessionState {
 
     pub(crate) fn swarm_role(&self) -> Option<Role> {
         if let Some(identity) = self.swarm_member() {
-            return Some(Role::Member(identity.kind));
+            return identity.kind.map(Role::Member);
         }
         let summary = &self.swarm.as_ref()?.summary;
         (summary.phase != SwarmPhase::Off && summary.root_id == self.session.id)
@@ -87,7 +103,6 @@ impl Role {
             Self::Coordinator(SwarmPhase::Planning) => &["swarm", "swarm-pane"],
             Self::Coordinator(_) => &["swarm"],
             Self::Member(SwarmKind::Monitor) => &["swarm-monitor"],
-            Self::Member(SwarmKind::Narrator) => &["swarm-narrator"],
             _ => &[],
         }
     }
@@ -99,12 +114,10 @@ impl Role {
             | "wait_agent" | "yield" | "sidekick" | "get_goal" | "create_goal" | "update_goal"
             | "plan" | "exit_plan" => false,
             "swarm" => true,
-            "post_message" | "read_board" | "swarm_wait" => {
-                !matches!(
-                    self,
-                    Self::Coordinator(SwarmPhase::Planning | SwarmPhase::Pending | SwarmPhase::Off)
-                ) && !(self == Self::Member(SwarmKind::Narrator) && tool == "post_message")
-            }
+            "post_message" | "read_board" | "swarm_wait" => !matches!(
+                self,
+                Self::Coordinator(SwarmPhase::Planning | SwarmPhase::Pending | SwarmPhase::Off)
+            ),
             "ask" => matches!(self, Self::Coordinator(_)),
             "execute" | "clm_context" | "skill" => true,
             _ => match self {

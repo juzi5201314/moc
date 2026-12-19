@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use moc_protocol::methods::{SwarmKind, SwarmPhase, SwarmPulse, SwarmStatus};
+use moc_protocol::methods::{SwarmPhase, SwarmPulse, SwarmStatus};
 
 use super::board::{active, matches};
 use super::journal::{Delivery, State, Tx};
@@ -25,11 +25,8 @@ impl State {
                 continue;
             }
             pulse.members += 1;
-            // 已验收的任务不能被整群恢复重新拉起；协调者的最终汇报和讲解仍可续接。
-            if m.suspended
-                && phase == SwarmPhase::Complete
-                && m.kind.is_some_and(|k| k != SwarmKind::Narrator)
-            {
+            // 已验收的任务不能被整群恢复重新拉起；协调者的最终汇报仍可续接。
+            if m.suspended && phase == SwarmPhase::Complete && m.kind.is_some() {
                 m.suspended = false;
                 if m.status == SwarmStatus::Working {
                     m.status = SwarmStatus::Waiting;
@@ -60,9 +57,7 @@ impl Tx {
             && (view.summary.paused || self.store.live.is_none())
         {
             for m in &mut view.members {
-                if !active(m)
-                    || (complete && m.kind.is_some_and(|k| k != SwarmKind::Narrator))
-                {
+                if !active(m) || (complete && m.kind.is_some()) {
                     continue;
                 }
                 if m.status == SwarmStatus::Working
@@ -144,7 +139,7 @@ impl Tx {
             if !selected.insert(name.as_str())
                 || m.kind.is_none()
                 || m.session_id.is_none()
-                || (complete && m.kind != Some(SwarmKind::Narrator))
+                || complete
             {
                 return Err(stale());
             }

@@ -46,8 +46,6 @@ enum Edit {
     Filter,
     Jump,
     Revise,
-    Feedback,
-    DefaultPreference,
     ConfirmKill,
     ConfirmCancel,
 }
