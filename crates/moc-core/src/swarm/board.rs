@@ -140,6 +140,18 @@ pub(super) fn matches(name: &str, target: &str) -> bool {
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+fn matches_group(m: &SwarmMember, tokens: &BTreeSet<String>) -> bool {
+    if m.kind.is_some_and(SwarmKind::auxiliary) {
+        return false;
+    }
+    let group = m.group.trim().to_lowercase();
+    !group.is_empty()
+        && !group.starts_with('#')
+        && !matches!(group.as_str(), "all" | COORDINATOR)
+        && !matches(&group, "monitor")
+        && tokens.contains(&group)
+}
+
 pub(super) fn active(m: &SwarmMember) -> bool {
     m.status != SwarmStatus::Killed
 }
@@ -314,6 +326,7 @@ impl Tx {
             }
             let addressed = broadcast
                 || tokens.iter().any(|t| matches(&m.name, t))
+                || (!brief && matches_group(m, &tokens))
                 || channels
                     .iter()
                     .any(|c| sees_all(m) || m.channels.iter().any(|s| s == c));

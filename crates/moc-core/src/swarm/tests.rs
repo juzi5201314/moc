@@ -437,3 +437,139 @@ fn legacy_narrator_config_member_and_snapshot_load_compatibly() {
     assert!(!loaded.mail.contains_key("narrator"));
     assert!(!loaded.overrides.contains_key("narrator"));
 }
+
+#[tokio::test]
+async fn group_mentions_and_switch_idle_lock_contention() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n[providers.other]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.other.models.test]\n[swarm]\nmax_members=6\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let inner = &core.inner;
+    let cfg = inner.project_config(tmp.path()).unwrap();
+    let root = inner
+        .sessions
+        .create(
+            tmp.path(),
+            "demo/main:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let record = inner.sessions.get(&root).await.unwrap();
+    inner
+        .sessions
+        .ensure_write_lease(&root, &record, "tui")
+        .await
+        .unwrap();
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 6)),
+    )
+    .await
+    .unwrap();
+    let with_group = |name: &str, group: &str| {
+        let mut a = assignment(name, None, "main");
+        a.group = group.into();
+        a
+    };
+    tx.state.add(COORDINATOR, with_group("parser", "前端组"), &cfg).unwrap();
+    tx.state.add(COORDINATOR, with_group("ui-1", "前端组"), &cfg).unwrap();
+    tx.state.add(COORDINATOR, with_group("ui-2", "Parser"), &cfg).unwrap();
+    tx.state.add(COORDINATOR, with_group("reserved", "coordinator"), &cfg).unwrap();
+    tx.state.add(COORDINATOR, with_group("guard", "monitor"), &cfg).unwrap();
+    let monitor_name = tx.state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
+    tx.state.member_mut(&monitor_name).unwrap().group = "前端组".into();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "tui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.store.disarm();
+    tx.state.mail.clear();
+
+    // brief 模式只按成员名点名，即使 parser 同名于 ui-2 的 group 也不误伤。
+    tx.post(COORDINATOR, None, "@parser [前端组] brief".into(), None, true)
+        .unwrap();
+    assert_eq!(tx.posts.last().unwrap().message.recipients, vec!["parser"]);
+
+    // 大小写不敏感、Unicode 分组名、排除发送者自己与辅助成员 monitor，且不重复计未读。
+    let baseline = tx.state.member("ui-1").unwrap().unread;
+    let group_seq = tx
+        .post("parser", None, "@前端组 @UI-1 check".into(), None, false)
+        .unwrap();
+    assert_eq!(tx.posts.last().unwrap().message.recipients, vec!["ui-1"]);
+    assert_eq!(tx.state.member("ui-1").unwrap().unread, baseline + 1);
+    tx.post("parser", None, "@PARSER ping".into(), None, false)
+        .unwrap();
+    assert_eq!(tx.posts.last().unwrap().message.recipients, vec!["ui-2"]);
+
+    // 保留词 @coordinator、@monitor 不会误匹配同名 group 的普通成员。
+    tx.post("parser", None, "@coordinator ping".into(), None, false)
+        .unwrap();
+    assert_eq!(tx.posts.last().unwrap().message.recipients, vec![COORDINATOR]);
+    tx.post("parser", None, "@monitor ping".into(), None, false)
+        .unwrap();
+    assert_eq!(tx.posts.last().unwrap().message.recipients, vec![monitor_name.clone()]);
+    assert!(tx.post("parser", None, "@#main".into(), None, false).is_err());
+
+    // 锁竞争时 switch_idle 安全返回 Ok(())，保留并持久化 next_model；释放锁后完成切换。
+    assert!(tx.state.mail.contains_key("ui-1"));
+    tx.state.mail.clear();
+    let child_id = tx
+        .state
+        .member("ui-1")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
+    let child = inner.sessions.get(&child_id).await.unwrap();
+    let guard = child.try_prompt_lock().unwrap();
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "tui".into(),
+        ..Default::default()
+    });
+    tx.state
+        .select(&cfg, "ui-1", "other/test:off", true)
+        .unwrap();
+    assert!(tx.switch_idle("ui-1").await.is_ok());
+    assert_eq!(
+        tx.state.member("ui-1").unwrap().next_model.as_deref(),
+        Some("other/test:off")
+    );
+    tx.commit().await.unwrap();
+
+    let mut reopened = Tx::open(inner, &root).await.unwrap();
+    assert_eq!(reopened.wait("ui-1", None, true).unwrap(), Some(group_seq));
+    assert_eq!(
+        reopened.state.member("ui-1").unwrap().next_model.as_deref(),
+        Some("other/test:off")
+    );
+    drop(guard);
+    reopened.switch_idle("ui-1").await.unwrap();
+    let m = reopened.state.member("ui-1").unwrap();
+    assert_eq!(m.model, "other/test:off");
+    assert!(m.next_model.is_none());
+    reopened.commit().await.unwrap();
+    core.shutdown().await;
+}

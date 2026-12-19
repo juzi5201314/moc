@@ -197,7 +197,10 @@ impl Tx {
             return Ok(());
         }
         let record = self.inner.sessions.get(&id).await?;
-        let _lock = record.try_prompt_lock()?;
+        // 刚收尾尚未释放提示锁时保留 next_model，留待下次投递在 switch_locked 中切换。
+        let Ok(_lock) = record.try_prompt_lock() else {
+            return Ok(());
+        };
         self.switch_locked(name, &record).await
     }
 

@@ -57,9 +57,8 @@ impl State {
             && !self.watch.dormant()
             && !self.view.members.iter().any(|m| {
                 active(m)
-                    && (m.suspended
-                        || (m.status == SwarmStatus::Stopped
-                            && matches!(m.kind, None | Some(SwarmKind::Monitor))))
+                    && matches!(m.kind, None | Some(SwarmKind::Monitor))
+                    && (m.suspended || m.status == SwarmStatus::Stopped)
             })
     }
 }
@@ -209,5 +208,39 @@ mod tests {
             w.check();
         }
         assert!(w.dormant(), "五次静默检查且无告警时停表");
+    }
+
+    #[test]
+    fn monitor_enabled_ignores_suspended_or_stopped_workers() {
+        let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
+        state.view.summary.phase = SwarmPhase::Running;
+        state.view.members[0].status = SwarmStatus::Waiting;
+        let mut worker = state.view.members[0].clone();
+        worker.name = "worker-1".into();
+        worker.kind = Some(SwarmKind::Execute);
+        worker.suspended = true;
+        worker.status = SwarmStatus::Stopped;
+        let mut monitor = state.view.members[0].clone();
+        monitor.name = "monitor".into();
+        monitor.kind = Some(SwarmKind::Monitor);
+        state.view.members.push(worker);
+        state.view.members.push(monitor);
+        assert!(state.monitor_enabled());
+
+        state.view.members[0].suspended = true;
+        assert!(!state.monitor_enabled());
+        state.view.members[0].suspended = false;
+        state.view.members[0].status = SwarmStatus::Stopped;
+        assert!(!state.monitor_enabled());
+        state.view.members[0].status = SwarmStatus::Waiting;
+        assert!(state.monitor_enabled());
+
+        state.view.members[2].suspended = true;
+        assert!(!state.monitor_enabled());
+        state.view.members[2].suspended = false;
+        state.view.members[2].status = SwarmStatus::Stopped;
+        assert!(!state.monitor_enabled());
+        state.view.members[2].status = SwarmStatus::Killed;
+        assert!(state.monitor_enabled());
     }
 }
