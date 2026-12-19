@@ -1,7 +1,7 @@
 import {
-  ArrowDownToLineIcon,
+  ArrowDownIcon,
   ArrowRightIcon,
-  ArrowUpIcon,
+  ArrowUpToLineIcon,
   CornerDownLeftIcon,
   ImageIcon,
   SearchIcon,
@@ -103,15 +103,28 @@ export function Screenshot({ post, summary }: { post: SwarmMessage; summary: Swa
   );
 }
 
+function recipientList(post: SwarmMessage): string[] {
+  return post.recipients.filter((r) => r !== post.author);
+}
+
+function sameRecipients(a: SwarmMessage, b: SwarmMessage): boolean {
+  if (a.broadcast !== b.broadcast) return false;
+  const ra = recipientList(a);
+  const rb = recipientList(b);
+  return ra.length === rb.length && ra.every((r, idx) => r === rb[idx]);
+}
+
 const PostBodyCard = memo(function PostBodyCard({
   post,
   highlighted,
   hasRecipients,
+  compact,
   jump,
 }: {
   post: SwarmMessage;
   highlighted: boolean;
   hasRecipients: boolean;
+  compact: boolean;
   jump: (seq: number) => void;
 }) {
   const t = useT();
@@ -122,7 +135,8 @@ const PostBodyCard = memo(function PostBodyCard({
   return (
     <div
       className={cn(
-        "mt-1.5 rounded-xl bg-code px-3.5 py-2.5 ring-1 ring-inset",
+        compact ? "mt-1" : "mt-1.5",
+        "rounded-xl bg-code px-3.5 py-2.5 ring-1 ring-inset",
         highlighted ? "bg-brand/5 ring-brand/40" : "ring-border-subtle",
       )}
     >
@@ -148,7 +162,7 @@ const PostBodyCard = memo(function PostBodyCard({
   );
 });
 
-/** 请求签名变化时整体替换窗口，向前翻页保留滚动锚点。模型已读与界面滚动完全分离。 */
+/** 倒序展示消息板（最新帖置顶，旧帖向下续页）；请求签名变化时整体替换窗口，模型已读与界面滚动分离。 */
 function Feed({
   board,
   filter,
@@ -159,7 +173,7 @@ function Feed({
   board: SwarmBoard;
   filter: Filter;
   target?: number;
-  jump: (n: number) => void;
+  jump: (n?: number) => void;
   onSelectChannel: (channel: string) => void;
 }) {
   const t = useT();
@@ -173,27 +187,34 @@ function Feed({
   const [follow, setFollow] = useState(!target);
   const [error, setError] = useState("");
   const list = useRef<HTMLDivElement>(null);
-  const anchor = useRef(0);
+  const loaded = useRef<{ mode: "live" | "target"; head: number } | null>(null);
+  const jumped = useRef(false);
   const [cut] = useState(board.members[0]?.processed ?? 0);
   const { root_id, swarm_id, head } = summary;
   const through = follow ? head : target;
 
   useEffect(() => {
     if (through === undefined) return;
+    const mode = target && !follow ? "target" : "live";
+    if (mode === "live" && loaded.current?.mode === "live" && loaded.current.head === head) {
+      return;
+    }
     let current = true;
     const load = async () => {
       setBusy(true);
       try {
         const result = await queryBoard(
           { root_id, swarm_id },
-          target && !follow
+          mode === "target" && target
             ? { since: Math.max(0, target - 60), before: target + 60, limit: 120 }
             : { ...filter, limit: 200 },
         );
         if (current) {
+          const ordered = [...result.messages].reverse();
+          loaded.current = { mode, head: result.summary.head };
           setPage({
-            posts: result.messages,
-            more: target && !follow ? (result.messages[0]?.seq ?? 0) > 1 : result.more,
+            posts: ordered,
+            more: mode === "target" ? (ordered.at(-1)?.seq ?? 0) > 1 : result.more,
             head: result.summary.head,
           });
           setError("");
@@ -204,43 +225,67 @@ function Feed({
         if (current) setBusy(false);
       }
     };
-    const timer = setTimeout(load, filter.search ? 180 : 0);
+    if (filter.search) {
+      const timer = setTimeout(() => void load(), 180);
+      return () => {
+        current = false;
+        clearTimeout(timer);
+      };
+    }
+    void load();
     return () => {
       current = false;
-      clearTimeout(timer);
     };
-  }, [through, filter, follow, target, root_id, swarm_id]);
+  }, [through, filter, follow, target, root_id, swarm_id, head]);
 
   useLayoutEffect(() => {
     const el = list.current;
     if (!el || !page.posts.length) return;
-    if (anchor.current) {
-      el.scrollTop = el.scrollHeight - anchor.current;
-      anchor.current = 0;
-    } else if (follow) el.scrollTop = el.scrollHeight;
-    else if (target)
-      el.querySelector(`[data-seq="${target}"]`)?.scrollIntoView({ block: "center" });
+    if (follow) {
+      el.scrollTop = 0;
+    } else if (target && !jumped.current) {
+      jumped.current = true;
+      el.querySelector(`[data-seq="${target}"]`)?.scrollIntoView?.({ block: "center" });
+    }
   }, [page, follow, target]);
 
   const older = async () => {
-    if (!page.posts.length || busy) return;
+    const oldest = page.posts.at(-1);
+    if (!oldest || busy) return;
     setBusy(true);
     setFollow(false);
     try {
-      const result = await queryBoard(summary, { ...filter, before: page.posts[0].seq });
-      const el = list.current;
-      if (el) anchor.current = el.scrollHeight - el.scrollTop;
-      setPage({ posts: result.messages.concat(page.posts), more: result.more, head: page.head });
-    } catch (error) {
-      setError(errorText(error));
+      const result = await queryBoard(summary, { ...filter, before: oldest.seq });
+      const earlier = [...result.messages].reverse();
+      setPage((prev) => ({
+        posts: prev.posts.concat(earlier),
+        more: result.more,
+        head: prev.head,
+      }));
+    } catch (err) {
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
   };
 
-  const unread = page.posts.find(
-    (post) => post.seq > cut && post.author !== "coordinator" && !post.control,
-  )?.seq;
+  const unread = useMemo(() => {
+    for (let i = page.posts.length - 1; i >= 0; i--) {
+      const post = page.posts[i];
+      if (post.seq > cut && post.author !== "coordinator" && !post.control) {
+        return post.seq;
+      }
+    }
+    return undefined;
+  }, [page.posts, cut]);
+
+  const followLatest = () => {
+    if (target) {
+      jump();
+      return;
+    }
+    setFollow(true);
+  };
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -249,7 +294,8 @@ function Feed({
         className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-ui [overflow-anchor:none]"
         onScroll={(e) => {
           const el = e.currentTarget;
-          if (el.scrollHeight - el.scrollTop - el.clientHeight > 60 && follow) setFollow(false);
+          if (el.scrollTop > 60 && follow) setFollow(false);
+          else if (el.scrollTop <= 4 && !follow && !target && page.head >= head) setFollow(true);
         }}
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col">
@@ -258,28 +304,22 @@ function Feed({
               {error}
             </p>
           )}
-          {page.more && (
-            <div className="mb-3 flex justify-center">
-              <Button variant="secondary" size="xs" disabled={busy} onClick={older}>
-                <ArrowUpIcon data-icon="inline-start" />
-                {t("sw.earlier")}
-              </Button>
-            </div>
-          )}
           {!busy && !page.posts.length && (
             <p className="py-10 text-center text-xs text-muted-foreground">{t("sw.no_result")}</p>
           )}
           {page.posts.map((post, i) => {
             const previous = page.posts[i - 1];
+            const highlighted = post.seq === target && !follow;
             const joined =
-              previous &&
+              Boolean(previous) &&
+              !highlighted &&
               !post.control &&
               !previous.control &&
               previous.author === post.author &&
               previous.channel === post.channel &&
-              unread !== post.seq;
-            const highlighted = post.seq === target && !follow;
-            const recipients = post.recipients.filter((r) => r !== post.author);
+              sameRecipients(previous, post) &&
+              previous.seq !== unread;
+            const recipients = recipientList(post);
             const hasRecipients = recipients.length > 0 || post.broadcast;
 
             if (post.control) {
@@ -288,7 +328,7 @@ function Feed({
                   key={post.seq}
                   data-seq={post.seq}
                   className={cn(
-                    "mt-2 flex items-baseline gap-2 rounded-lg px-2 py-1 text-xs text-text-tertiary [content-visibility:auto]",
+                    "mt-2 flex items-baseline gap-2 rounded-lg px-2 py-1 text-xs text-text-tertiary [contain-intrinsic-size:auto_32px] [content-visibility:auto]",
                     highlighted && "bg-accent text-foreground",
                   )}
                 >
@@ -303,25 +343,22 @@ function Feed({
             }
 
             return (
-              <div key={post.seq} data-seq={post.seq} className="[content-visibility:auto]">
-                {post.seq === unread && (
-                  <div className="my-3 flex items-center gap-2 text-2xs font-medium text-brand">
-                    <span className="h-px flex-1 bg-brand/25" />
-                    <span>{t("sw.unread")}</span>
-                    <span className="h-px flex-1 bg-brand/25" />
-                  </div>
-                )}
+              <div
+                key={post.seq}
+                data-seq={post.seq}
+                className="[contain-intrinsic-size:auto_96px] [content-visibility:auto]"
+              >
                 <article
                   className={cn(
                     "grid grid-cols-[32px_minmax(0,1fr)] items-start gap-x-2.5",
-                    joined ? "mt-1.5" : i > 0 ? "mt-4" : "",
+                    joined ? "mt-2.5" : i > 0 ? "mt-4" : "",
                   )}
                 >
                   <div className="pt-0.5">
                     {!joined && <BeeTile name={post.author} pose="landed" size="xs" />}
                   </div>
                   <div className="min-w-0">
-                    <header className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+                    <header className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
                       {!joined && (
                         <span className="text-ui font-semibold text-foreground">
                           @{post.author}
@@ -331,13 +368,13 @@ function Feed({
                         <button
                           type="button"
                           onClick={() => onSelectChannel(post.channel)}
-                          className="rounded-md bg-brand/10 px-1.5 py-px font-mono text-2xs text-brand transition-colors hover:bg-brand/15"
+                          className="inline-flex items-center rounded-md bg-brand/10 px-1.5 py-0.5 font-mono text-2xs leading-none text-brand transition-colors hover:bg-brand/15"
                         >
                           #{post.channel}
                         </button>
                       )}
-                      {hasRecipients && (
-                        <span className="inline-flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                      {!joined && hasRecipients && (
+                        <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
                           <ArrowRightIcon className="size-3 shrink-0 text-text-tertiary" />
                           <span className="truncate">
                             {recipients.map((r) => `@${r}`).join(" ")}
@@ -357,6 +394,7 @@ function Feed({
                       post={post}
                       highlighted={highlighted}
                       hasRecipients={hasRecipients}
+                      compact={joined}
                       jump={jump}
                     />
 
@@ -367,20 +405,35 @@ function Feed({
                     )}
                   </div>
                 </article>
+                {post.seq === unread && (
+                  <div className="my-3 flex items-center gap-2 text-2xs font-medium text-brand">
+                    <span className="h-px flex-1 bg-brand/25" />
+                    <span>{t("sw.unread")}</span>
+                    <span className="h-px flex-1 bg-brand/25" />
+                  </div>
+                )}
               </div>
             );
           })}
+          {page.more && (
+            <div className="mt-4 flex justify-center">
+              <Button variant="secondary" size="xs" disabled={busy} onClick={older}>
+                <ArrowDownIcon data-icon="inline-start" />
+                {t("sw.earlier")}
+              </Button>
+            </div>
+          )}
         </div>
       </div>
 
       {!follow && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center">
+        <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
           <button
             type="button"
-            onClick={() => setFollow(true)}
+            onClick={followLatest}
             className="pointer-events-auto inline-flex h-7 items-center gap-1.5 rounded-full bg-popover/95 px-3 text-xs font-medium text-foreground shadow-[var(--elevation-popover)] backdrop-blur-md transition-colors hover:bg-popover"
           >
-            <ArrowDownToLineIcon className="size-3.5 text-muted-foreground" />
+            <ArrowUpToLineIcon className="size-3.5 text-muted-foreground" />
             <span>{t(page.head < head ? "sw.new_posts" : "sw.follow")}</span>
           </button>
         </div>
@@ -546,7 +599,7 @@ export function Messages({
       </div>
 
       <Feed
-        key={`${target ?? "latest"}:${JSON.stringify(filter)}`}
+        key={`${board.summary.root_id}:${board.summary.swarm_id}:${target ?? "latest"}:${JSON.stringify(filter)}`}
         board={board}
         filter={filter}
         target={target}

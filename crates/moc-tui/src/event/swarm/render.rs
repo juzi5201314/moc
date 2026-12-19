@@ -379,14 +379,23 @@ fn messages(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme, height: usize) {
         .iter()
         .find(|m| m.session_id.as_ref() == Some(&s.session))
         .map_or(0, |m| m.processed);
-    let start = s.selected.saturating_sub(height);
-    let mut unread = false;
+    // 倒序渲染（最新帖置顶），内部仍维持 s.posts 升序以复用图谱回放与二分定位。
+    let oldest_unread = s
+        .posts
+        .iter()
+        .find(|p| !p.control && p.seq > processed)
+        .map(|p| p.seq);
+    let pos = s.posts.len().saturating_sub(1).saturating_sub(s.selected);
+    let start = pos.saturating_sub(height);
     let mut previous = None;
-    for (i, post) in s.posts.iter().enumerate().skip(start).take(2 * height + 1) {
-        if !post.control && !unread && post.seq > processed {
-            r.line(format!("──── {} ────", tr("unread")), t.accent_warning);
-            unread = true;
-        }
+    for (i, post) in s
+        .posts
+        .iter()
+        .enumerate()
+        .rev()
+        .skip(start)
+        .take(2 * height + 1)
+    {
         let group = (&post.author, &post.channel);
         let selected = i == s.selected;
         let secs = post.at_ms / 1000;
@@ -438,6 +447,10 @@ fn messages(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme, height: usize) {
             spans.push(Span::styled(token.to_owned(), Style::new().fg(fg)));
         }
         r.lines.extend(wrap_spans(&spans, r.width));
+        if oldest_unread == Some(post.seq) {
+            r.line(format!("──── {} ────", tr("unread")), t.accent_warning);
+            previous = None;
+        }
     }
     if s.posts.is_empty() {
         r.line(tr("empty"), t.gray_bright);

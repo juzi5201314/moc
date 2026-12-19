@@ -361,3 +361,113 @@ it("运行态无中断时不显示 Batch model；Members 多选支持批量暂�
     }),
   );
 });
+
+it("Board 默认倒序置顶最新帖、旧帖向下续页，且同作者不同收件人不合并也不孤立显示箭头", async () => {
+  useI18n.setState({ locale: "zh" });
+  const liveSummary: SwarmSummary = { ...summary, phase: "running", head: 4 };
+  const liveBoard: SwarmBoard = {
+    ...board,
+    summary: liveSummary,
+    decisions: [{ seq: 1, text: "coordinator: [done] 早期里程碑" }],
+    members: [
+      { ...board.members[0], processed: 2 },
+      { ...author, name: "data-defs", session_id: "s-1", status: "working" },
+      { ...author, name: "sim-war", session_id: "s-2", status: "working" },
+    ],
+  };
+  const allPosts: SwarmMessage[] = [
+    {
+      seq: 1,
+      at_ms: 1_000,
+      author: "coordinator",
+      channel: "main",
+      text: "@data-defs 第一条任务",
+      recipients: ["data-defs"],
+      broadcast: false,
+      control: false,
+    },
+    {
+      seq: 2,
+      at_ms: 2_000,
+      author: "coordinator",
+      channel: "main",
+      text: "@data-defs 第二条补充",
+      recipients: ["data-defs"],
+      broadcast: false,
+      control: false,
+    },
+    {
+      seq: 3,
+      at_ms: 3_000,
+      author: "coordinator",
+      channel: "main",
+      text: "@sim-war 第三条任务",
+      recipients: ["sim-war"],
+      broadcast: false,
+      control: false,
+    },
+    {
+      seq: 4,
+      at_ms: 4_000,
+      author: "sim-war",
+      channel: "main",
+      text: "@coordinator 最新进度",
+      recipients: ["coordinator"],
+      broadcast: false,
+      control: false,
+    },
+  ];
+
+  vi.spyOn(rpc, "call").mockImplementation(async (method, rawArgs) => {
+    if (method === "swarm/view") return { board: liveBoard, read_only: false };
+    if (method === "swarm/messages") {
+      const args = (rawArgs ?? {}) as { before?: number; since?: number };
+      if (args.since !== undefined) {
+        return { summary: liveSummary, messages: allPosts.slice(0, 2), more: false };
+      }
+      if (args.before === 3) {
+        return { summary: liveSummary, messages: allPosts.slice(0, 2), more: false };
+      }
+      return { summary: liveSummary, messages: allPosts.slice(2), more: true };
+    }
+    throw new Error(method);
+  });
+
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  // 先从 Overview 跳转旧帖 #1，再点击 Board 导航应回到最新倒序视图
+  const milestoneLink = await view.findByRole("button", { name: "#1" });
+  fireEvent.click(milestoneLink);
+  expect(await view.findByText("第一条任务")).toBeTruthy();
+
+  fireEvent.click(view.getByRole("button", { name: /^Board/ }));
+  expect(await view.findByText("最新进度")).toBeTruthy();
+
+  const seqs = () =>
+    Array.from(view.container.querySelectorAll("[data-seq]")).map((el) =>
+      Number(el.getAttribute("data-seq")),
+    );
+  expect(seqs()).toEqual([4, 3]);
+
+  // 向下续页加载更早消息：追加到底部并保持倒序 [4, 3, 2, 1]
+  fireEvent.click(view.getByRole("button", { name: "Load older" }));
+  expect(await view.findByText("第一条任务")).toBeTruthy();
+  expect(seqs()).toEqual([4, 3, 2, 1]);
+
+  // #3 (@coordinator -> @sim-war) 与 #2 (@coordinator -> @data-defs) 收件人不同：不能合并，均保留 @coordinator 与垂直居中对齐
+  const post2 = view.container.querySelector('[data-seq="2"]') as HTMLElement;
+  const post1 = view.container.querySelector('[data-seq="1"]') as HTMLElement;
+  const header2 = post2.querySelector("header") as HTMLElement;
+  const header1 = post1.querySelector("header") as HTMLElement;
+  expect(header2.className).toContain("items-center");
+  expect(header2.textContent).toContain("@coordinator");
+  expect(header2.textContent).toContain("@data-defs");
+
+  // #2 与 #1 同作者且同收件人 (@data-defs)：合并显示，不重复渲染孤立的 `-> @data-defs`
+  expect(header1.textContent).not.toContain("@coordinator");
+  expect(header1.textContent).not.toContain("@data-defs");
+});

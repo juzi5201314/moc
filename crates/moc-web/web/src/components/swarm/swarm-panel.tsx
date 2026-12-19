@@ -744,7 +744,10 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
                 key={value}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setPage(value)}
+                onClick={() => {
+                  if (value === "messages") setTarget(undefined);
+                  setPage(value);
+                }}
                 className={cn(
                   "relative inline-flex h-8.5 shrink-0 items-center gap-1.5 text-ui transition-colors",
                   active

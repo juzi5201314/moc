@@ -116,9 +116,10 @@ fn move_cursor(s: &mut Board, step: isize) {
             s.scroll = 0;
         }
         Tab::Messages => {
+            // 消息板倒序展示（最新帖置顶）：向下移动朝向更早下标，向上移动回到最新帖。
             s.selected = s
                 .selected
-                .saturating_add_signed(step)
+                .saturating_add_signed(-step)
                 .min(s.posts.len().saturating_sub(1));
             s.follow = s.selected + 1 >= s.posts.len();
             s.scroll = 0;
@@ -292,11 +293,22 @@ pub(in crate::event) fn key(
             s.follow = false;
             fetch(app, c, Fetch::Earlier, None);
         }
+        KeyCode::Home if s.tab == Tab::Messages => {
+            s.follow = true;
+            s.scroll = 0;
+            fetch(app, c, Fetch::Recent, None);
+        }
+        KeyCode::End if s.tab == Tab::Messages => {
+            s.follow = false;
+            s.selected = 0;
+            s.scroll = 0;
+        }
         KeyCode::End | KeyCode::Char('l') => {
             s.playing = false;
             s.step = None;
             s.follow = true;
             if s.tab == Tab::Messages {
+                s.scroll = 0;
                 fetch(app, c, Fetch::Recent, None);
             }
         }
@@ -374,7 +386,7 @@ pub(in crate::event) fn mouse(app: &mut App, c: &EmbeddedConnection, event: Mous
                     s.members_index = *i;
                 } else {
                     s.selected = *i;
-                    s.follow = false;
+                    s.follow = *i + 1 >= s.posts.len();
                 }
                 s.scroll = 0;
             }

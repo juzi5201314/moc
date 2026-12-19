@@ -710,6 +710,7 @@ pub(super) fn apply(app: &mut App, c: &EmbeddedConnection, reply: Reply) {
                 s.older = page.more;
                 if s.follow {
                     s.selected = s.posts.len().saturating_sub(1);
+                    s.scroll = 0;
                 }
             }
         }
