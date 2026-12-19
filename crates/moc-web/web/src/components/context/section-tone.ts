@@ -16,6 +16,7 @@ const ORIGIN_META: Record<string, { label: string; tone: string }> = {
   session_state: { label: "Session state", tone: "bg-chart-7" },
   agent_message: { label: "Agent message", tone: "bg-chart-2" },
   goal_round: { label: "Goal round", tone: "bg-chart-7" },
+  swarm_wake: { label: "Swarm wake", tone: "bg-chart-2" },
   instruction: { label: "Instruction", tone: "bg-chart-3" },
   system_prompt: { label: "System prompt", tone: "bg-chart-3" },
   clm_context: { label: "CLM context", tone: "bg-chart-3" },

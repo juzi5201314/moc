@@ -167,6 +167,15 @@ pub struct ToolPreviewResolution {
 pub enum SessionUpdate {
     /// 增量只传可比较的版本和水位，按需补读名册、消息。
     SwarmChanged { summary: super::SwarmSummary },
+    /// 蜂群调度器向成员写入了一条系统唤醒消息（`Role::Custom` + 结构化元信息）。
+    ///
+    /// 前端据此渲染为紧凑活动行，而不是用户消息气泡。
+    SwarmWake {
+        entry_id: String,
+        at_ms: u64,
+        meta: super::SwarmWakeMeta,
+        body: String,
+    },
     /// 父会话中的子代理卡片已创建。
     AgentStarted { agent: super::agent::AgentInfo },
     /// 子代理运行状态或最新输出变化。

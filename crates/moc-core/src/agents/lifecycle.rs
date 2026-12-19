@@ -163,6 +163,7 @@ pub(super) fn activate(
     Box::pin(async move {
         let Wakeup {
             agent,
+            swarm_wake,
             prompt_lock,
             retry,
             emit_user,
@@ -271,8 +272,8 @@ pub(super) fn activate(
                 op_guard,
                 PromptParams {
                     session_id: agent_id.clone(),
-                    // retry 唤醒不带新输入；剪尾重放由 run_prompt_locked 负责。
-                    input: if retry {
+                    // retry 与无新输入的蜂群后台唤醒不带输入；剪尾重放或 JobNotice 由提示管线负责。
+                    input: if retry || task.is_empty() {
                         Vec::new()
                     } else {
                         vec![InputPart::Text { text: task }]
@@ -289,7 +290,7 @@ pub(super) fn activate(
                 if retry {
                     PromptRun::Retry
                 } else if swarm {
-                    PromptRun::SwarmWake
+                    PromptRun::SwarmWake(swarm_wake)
                 } else if emit_user {
                     PromptRun::AgentUserWake
                 } else {
@@ -717,6 +718,7 @@ pub(crate) async fn activate_swarm(
     caps: ClientCapabilitySnapshot,
     session: &SessionInfo,
     text: String,
+    swarm_wake: Option<moc_protocol::methods::SwarmWakeMeta>,
     retry: bool,
     lock: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<(), CoreError> {
@@ -736,6 +738,7 @@ pub(crate) async fn activate_swarm(
         text,
         cancel,
         Wakeup {
+            swarm_wake,
             prompt_lock: Some(lock),
             retry,
             ..Default::default()
@@ -764,6 +767,7 @@ pub(crate) async fn retry_wakeup(
         cancel,
         Wakeup {
             agent: None,
+            swarm_wake: None,
             prompt_lock: Some(prompt_lock),
             retry: true,
             emit_user: false,

@@ -34,14 +34,15 @@ pub(crate) use lifecycle::wake_for_jobs;
 mod warnings;
 
 /// 提示运行类型，仅在 crate 内部区分输入处理语义。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PromptRun {
     /// 普通提示：解析并校验新输入，写入用户消息。
     Normal,
     /// 前端显式 /swarm 任务；只有这个入口可以建立新群。
     Swarm,
-    /// 群内唤醒投递，不允许被解析成用户斜杠命令。
-    SwarmWake,
+    /// 群内唤醒投递，不允许被解析成用户斜杠命令；
+    /// `Some` 为带结构化元信息的系统唤醒，`None` 为后台任务唤醒（直接复用 `JobNotice`）。
+    SwarmWake(Option<moc_protocol::methods::SwarmWakeMeta>),
     /// 看板只重试已选中的协调者，不顺带恢复其它成员或普通子代理。
     SwarmRetry,
     /// 用户经 `agent/message`（`from_user = true`）唤醒空闲子代理：写入普通用户消息并回显 `SteeringApplied`。
@@ -50,6 +51,12 @@ pub(crate) enum PromptRun {
     Retry,
     /// 后台唤醒：保持现有上下文，不解析输入、不剪尾、不追加用户消息。
     Wake,
+}
+
+impl PromptRun {
+    pub(crate) fn is_swarm_wake(&self) -> bool {
+        matches!(self, Self::SwarmWake(_))
+    }
 }
 
 pub(crate) async fn run_prompt(

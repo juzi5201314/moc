@@ -30,6 +30,7 @@ pub(super) struct Prepared {
     pub(super) plugin_context: moc_plugin::CallContext,
     pub(super) agent_meta: Option<moc_protocol::methods::AgentMessageMeta>,
     pub(super) goal_meta: Option<moc_protocol::methods::GoalRoundMeta>,
+    pub(super) swarm_wake: Option<moc_protocol::methods::SwarmWakeMeta>,
     pub(super) source: &'static str,
     pub(super) images: usize,
     pub(super) first_prompt: bool,
@@ -40,9 +41,9 @@ pub(super) async fn prepare(
     op: &OperationContext,
     params: &mut moc_protocol::methods::PromptParams,
     record: &Arc<crate::session::SessionRecord>,
-    run: PromptRun,
+    run: &PromptRun,
 ) -> Result<Prepared, RpcError> {
-    if run == PromptRun::Swarm {
+    if *run == PromptRun::Swarm {
         let state = record.state.lock().await;
         crate::swarm::check_start(&state).map_err(to_rpc)?;
     } else {
@@ -92,7 +93,7 @@ pub(super) async fn prepare(
             }
         }
         if crate::swarm::supported(&op.capabilities.frontend) {
-            if run == PromptRun::Retry && !record.state.lock().await.session.is_subagent() {
+            if *run == PromptRun::Retry && !record.state.lock().await.session.is_subagent() {
                 crate::swarm::resume(inner, &params.session_id, &op.capabilities)
                     .await
                     .map_err(to_rpc)?;
@@ -123,8 +124,15 @@ pub(super) async fn prepare(
     // `/retry` 剪掉的失败回合如果整批工具都没跑，就直接重放这批调用，省掉一次模型请求。
     let mut replay_calls: Option<Vec<ReplayCall>> = None;
     let mut input_image_names = Vec::new();
+    let swarm_wake = match run {
+        PromptRun::SwarmWake(meta) => meta.clone(),
+        _ => None,
+    };
     let user_message = match run {
-        PromptRun::Normal | PromptRun::AgentUserWake | PromptRun::Swarm | PromptRun::SwarmWake => {
+        PromptRun::Normal
+        | PromptRun::AgentUserWake
+        | PromptRun::Swarm
+        | PromptRun::SwarmWake(Some(_)) => {
             let runtime = inner.runtime(&params.session_id).await;
             input_image_names = super::title::collect_image_names(&params.input);
             let message = project_input(
@@ -192,7 +200,7 @@ pub(super) async fn prepare(
                     )));
             }
             // 在重放等待或请求模型前唤醒挂起子代理；每个子代理在自己的提示入口继续恢复后代。
-            let mut resumed = if run == PromptRun::SwarmRetry {
+            let mut resumed = if *run == PromptRun::SwarmRetry {
                 Vec::new()
             } else {
                 crate::agents::resume_suspended_descendants(
@@ -233,7 +241,7 @@ pub(super) async fn prepare(
             }
             None
         }
-        PromptRun::Wake => None,
+        PromptRun::Wake | PromptRun::SwarmWake(None) => None,
     };
     // 原子 `/plan <prompt>`：冲突检查与输入/图片校验全部通过后再切入持久 plan 模式，
     // 保证校验失败时零副作用、不残留半提交的 `plan_active = true`。
@@ -301,6 +309,8 @@ pub(super) async fn prepare(
         "agent"
     } else if goal_meta.is_some() {
         "goal"
+    } else if swarm_wake.is_some() {
+        "swarm"
     } else {
         "user"
     };
@@ -317,7 +327,7 @@ pub(super) async fn prepare(
     let user_message = match user_message {
         Some(message) => {
             let original_text = message.text();
-            let generated = run == PromptRun::SwarmWake
+            let generated = run.is_swarm_wake()
                 || (has_plan && super::title::is_generated_plan_prompt(&original_text));
             let rewrite = crate::service::plugin_events::message_received(
                 &plugins,
@@ -342,18 +352,18 @@ pub(super) async fn prepare(
                 && goal_meta.is_none()
                 && agent_meta.is_none()
                 && !state_snapshot.session.is_subagent()
-                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake)
+                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake(_))
             {
                 title_input = Some(super::title::TitleInput::from_message(
                     &message,
                     input_image_names,
                 ));
             }
-            // 代理与 goal 续跑消息原样写入会话：skill 调用对用户输入的改写不适用。
+            // 代理、goal 续跑与蜂群唤醒消息原样写入会话：skill 调用对用户输入的改写不适用。
             let before_skill = message.clone();
             let message = if agent_meta.is_none()
                 && goal_meta.is_none()
-                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake)
+                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake(_))
                 && message.text().starts_with("/skill:")
             {
                 let effective_caps = inner
@@ -384,12 +394,15 @@ pub(super) async fn prepare(
     };
     let first_prompt = matches!(
         run,
-        PromptRun::Normal | PromptRun::AgentUserWake | PromptRun::Swarm | PromptRun::SwarmWake
+        PromptRun::Normal
+            | PromptRun::AgentUserWake
+            | PromptRun::Swarm
+            | PromptRun::SwarmWake(Some(_))
     ) && state_snapshot.prompt_sequence == 0;
     let mut user_entry_id = None;
     if let Some(user_message) = &user_message {
-        match &agent_meta {
-            Some(meta) => {
+        match (&agent_meta, &goal_meta, &swarm_wake) {
+            (Some(meta), _, _) => {
                 inner
                     .sessions
                     .append_agent_message(&params.session_id, user_message.clone(), meta.clone())
@@ -400,37 +413,49 @@ pub(super) async fn prepare(
                     body: user_message.text(),
                 });
             }
-            None => match &goal_meta {
-                Some(meta) => {
-                    inner
-                        .sessions
-                        .append_goal_message(&params.session_id, user_message.clone(), meta.clone())
-                        .await
-                        .map_err(to_rpc)?;
-                    op.emit(SessionUpdate::GoalRoundMessage {
-                        meta: meta.clone(),
-                        body: user_message.text(),
+            (None, Some(meta), _) => {
+                inner
+                    .sessions
+                    .append_goal_message(&params.session_id, user_message.clone(), meta.clone())
+                    .await
+                    .map_err(to_rpc)?;
+                op.emit(SessionUpdate::GoalRoundMessage {
+                    meta: meta.clone(),
+                    body: user_message.text(),
+                });
+            }
+            (None, None, Some(meta)) => {
+                let body = user_message.text();
+                let entry = inner
+                    .sessions
+                    .append_swarm_wake(&params.session_id, meta.clone(), body.clone())
+                    .await
+                    .map_err(to_rpc)?;
+                op.emit(SessionUpdate::SwarmWake {
+                    entry_id: entry.id().to_owned(),
+                    at_ms: entry.at_ms(),
+                    meta: meta.clone(),
+                    body,
+                });
+            }
+            (None, None, None) => {
+                let entry = inner
+                    .sessions
+                    .append_user_input(&params.session_id, user_message.clone(), user_input)
+                    .await
+                    .map_err(to_rpc)?;
+                let entry_id = entry.id().to_owned();
+                if *run == PromptRun::AgentUserWake {
+                    op.emit(SessionUpdate::SteeringApplied {
+                        id: 0,
+                        text: user_message.text(),
+                        entry_id: Some(entry_id.clone()),
                     });
                 }
-                None => {
-                    let entry = inner
-                        .sessions
-                        .append_user_input(&params.session_id, user_message.clone(), user_input)
-                        .await
-                        .map_err(to_rpc)?;
-                    let entry_id = entry.id().to_owned();
-                    if run == PromptRun::AgentUserWake {
-                        op.emit(SessionUpdate::SteeringApplied {
-                            id: 0,
-                            text: user_message.text(),
-                            entry_id: Some(entry_id.clone()),
-                        });
-                    }
-                    user_entry_id = Some(entry_id);
-                }
-            },
+                user_entry_id = Some(entry_id);
+            }
         }
-        if run == PromptRun::Swarm {
+        if *run == PromptRun::Swarm {
             crate::swarm::start(inner, op, user_message.text(), &project_config)
                 .await
                 .map_err(to_rpc)?;
@@ -464,6 +489,7 @@ pub(super) async fn prepare(
         plugin_context,
         agent_meta,
         goal_meta,
+        swarm_wake,
         source,
         images,
         first_prompt,

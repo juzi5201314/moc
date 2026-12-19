@@ -484,6 +484,12 @@ pub enum Block {
         meta: moc_protocol::methods::GoalRoundMeta,
         body: String,
     },
+    /// 蜂群调度器派发的系统唤醒（消息板更新、初始简报或内部任务）。
+    SwarmWake {
+        entry_id: Option<String>,
+        meta: moc_protocol::methods::SwarmWakeMeta,
+        body: String,
+    },
     /// 系统提示（授权等待、错误、压缩等）。
     Note { text: String, tone: NoteTone },
 }
@@ -506,7 +512,8 @@ impl Block {
             | Block::AgentMessage { .. }
             | Block::AgentResult { .. }
             | Block::JobNotice { .. }
-            | Block::GoalRound { .. } => true,
+            | Block::GoalRound { .. }
+            | Block::SwarmWake { .. } => true,
             Block::Tool(tool) => tool.expandable(),
             Block::Note {
                 tone: NoteTone::Error,

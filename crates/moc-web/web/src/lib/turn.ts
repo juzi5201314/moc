@@ -143,7 +143,12 @@ function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
     }
     if (block.kind === "job-notice" && !jobNeedsAttention(block.job)) continue;
     // 同轮内若在过时的终态尾注后继续产生新的模型输出/工具调用（如续跑重试），清掉旧尾注。
-    if (block.kind === "text" || block.kind === "tool" || block.kind === "reasoning") {
+    if (
+      block.kind === "text" ||
+      block.kind === "tool" ||
+      block.kind === "reasoning" ||
+      block.kind === "swarm-wake"
+    ) {
       current.footer = undefined;
     }
     if (block.kind === "text") current.texts.push(block);
@@ -560,6 +565,8 @@ export function activitySnippet(block: Block, limit = 80): string {
     case "agent-message":
     case "agent-result":
       return clip(block.body);
+    case "swarm-wake":
+      return block.head !== undefined ? `#${block.head}` : clip(block.body);
     case "status":
     case "note":
       return clip(block.text);

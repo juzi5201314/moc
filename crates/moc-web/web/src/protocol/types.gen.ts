@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 8728d1baedaee12a
+// schema sha256: 1a57799174fc321a
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -857,6 +857,13 @@ export type JobOrigin = "foreground" | "explicit" | "auto_background" | "user_ba
  */
 export type JobStatus = ("running" | "exited" | "killed" | "timed_out") | "killing";
 /**
+ * 蜂群调度器唤醒成员的投递类别。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmWakeKind".
+ */
+export type SwarmWakeKind = "board" | "brief" | "task";
+/**
  * 正常作答的结构化答案载荷。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1194,6 +1201,13 @@ export type SessionUpdate =
   | {
       summary: SwarmSummary;
       type: "swarm_changed";
+    }
+  | {
+      at_ms: number;
+      body: string;
+      entry_id: string;
+      meta: SwarmWakeMeta;
+      type: "swarm_wake";
     }
   | {
       agent: AgentInfo;
@@ -4306,6 +4320,12 @@ export interface TranscriptEntry {
    */
   response?: ResponseMeta | null;
   /**
+   * 蜂群调度器的系统唤醒元信息；`None` 表示非蜂群唤醒消息。
+   *
+   * 消息本身以 `Role::Custom` 落库并参与模型上下文，前端据此渲染为紧凑活动行。
+   */
+  swarm_wake?: SwarmWakeMeta | null;
+  /**
    * 该消息对应的工具执行状态；`None` 表示与工具无关。
    */
   tool?: ToolExecution | null;
@@ -4471,6 +4491,20 @@ export interface TextSpan {
    * 首个增量到达的 UNIX 毫秒时间戳。
    */
   start_ms: number;
+}
+/**
+ * 蜂群唤醒消息的结构化元信息；随 transcript 持久化并用于模型包装与前端活动行展示。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SwarmWakeMeta".
+ */
+export interface SwarmWakeMeta {
+  /**
+   * 唤醒时刻消息板的最新帖序号；`board` 类型必填，便于前端跳转对应帖。
+   */
+  head?: number | null;
+  kind: SwarmWakeKind;
+  swarm_id: string;
 }
 /**
  * 一次工具执行的终态。
@@ -7819,6 +7853,13 @@ export interface SessionUpdateParams {
     | {
         summary: SwarmSummary;
         type: "swarm_changed";
+      }
+    | {
+        at_ms: number;
+        body: string;
+        entry_id: string;
+        meta: SwarmWakeMeta;
+        type: "swarm_wake";
       }
     | {
         agent: AgentInfo;

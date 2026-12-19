@@ -414,6 +414,19 @@ impl Renderer {
             SessionUpdate::GoalRoundMessage { meta, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.goal_round", round = meta.round));
             }
+            SessionUpdate::SwarmWake { meta, .. } => {
+                let line = match meta.kind {
+                    moc_protocol::methods::SwarmWakeKind::Board => t!(
+                        "cli.render.swarm_wake_board",
+                        head = meta.head.unwrap_or_default()
+                    ),
+                    moc_protocol::methods::SwarmWakeKind::Brief => {
+                        t!("cli.render.swarm_wake_brief")
+                    }
+                    moc_protocol::methods::SwarmWakeKind::Task => t!("cli.render.swarm_wake_task"),
+                };
+                let _ = writeln!(out, "{line}");
+            }
             SessionUpdate::BrowserStateChanged { state } => {
                 if state.control_mode == moc_protocol::BrowserControlMode::WaitingForUser {
                     let reason = state.pause_reason.as_deref().unwrap_or("");

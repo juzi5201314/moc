@@ -66,10 +66,11 @@ pub(super) async fn run_prompt_locked(
         plugin_context,
         agent_meta,
         goal_meta,
+        swarm_wake,
         source,
         images,
         first_prompt,
-    } = input::prepare(&inner, op, &mut params, &record, run).await?;
+    } = input::prepare(&inner, op, &mut params, &record, &run).await?;
     let runtime = inner.runtime(&params.session_id).await;
     let guard = runtime
         .guard
@@ -80,9 +81,12 @@ pub(super) async fn run_prompt_locked(
     let mut state = record.state.lock().await;
     if !matches!(
         run,
-        PromptRun::Normal | PromptRun::AgentUserWake | PromptRun::Swarm | PromptRun::SwarmWake
+        PromptRun::Normal
+            | PromptRun::AgentUserWake
+            | PromptRun::Swarm
+            | PromptRun::SwarmWake(Some(_))
     ) {
-        // 重试与后台唤醒不落库用户消息，`prompt_sequence` 不会随 append 自增；
+        // 重试与后台唤醒不落库用户/唤醒消息，`prompt_sequence` 不会随 append 自增；
         // 这里显式推进一位，保证本次 `prompt_id` 与上一条提示不撞号（该计数由
         // transcript 推导、不写入磁盘，协议层也不解释它，重启后重新计数即可）。
         state.prompt_sequence = state.prompt_sequence.saturating_add(1);
@@ -103,11 +107,15 @@ pub(super) async fn run_prompt_locked(
             )
             .await?;
         } else if let Some(user_message) = &user_message {
+            let clm_message = match &swarm_wake {
+                Some(meta) => Message::custom(meta.context_text(&user_message.text())),
+                None => user_message.clone(),
+            };
             crate::tools::clm::append_message(
                 &inner.sessions,
                 &record.state,
                 &params.session_id,
-                user_message,
+                &clm_message,
             )
             .await?;
         }

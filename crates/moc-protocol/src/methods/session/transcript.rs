@@ -215,6 +215,11 @@ pub struct TranscriptEntry {
     /// 前端把投递渲染成卡片用。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_notice: Option<JobInfo>,
+    /// 蜂群调度器的系统唤醒元信息；`None` 表示非蜂群唤醒消息。
+    ///
+    /// 消息本身以 `Role::Custom` 落库并参与模型上下文，前端据此渲染为紧凑活动行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_wake: Option<super::super::swarm::SwarmWakeMeta>,
     /// 模型响应的展示元信息；其它消息与旧会话日志没有此字段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponseMeta>,
@@ -257,6 +262,11 @@ impl TranscriptEntry {
                 agent.from_id,
                 self.message.text()
             )));
+        }
+        if let Some(wake) = &self.swarm_wake {
+            return Some(crate::Message::custom(
+                wake.context_text(&self.message.text()),
+            ));
         }
         Some(match &self.bash {
             Some(bash) => bash.context_message(&self.message),

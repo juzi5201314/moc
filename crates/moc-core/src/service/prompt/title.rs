@@ -435,6 +435,7 @@ fn collect_history(entries: &[StoredEntry]) -> Result<(String, HistoryInput), Rp
                 || entry.bash.is_some()
                 || entry.reminder.is_some()
                 || entry.job_notice.is_some()
+                || entry.swarm_wake.is_some()
                 || matches!(user_input, Some(UserInput::Generated))
                 || !has_manual_signal(&entry.message, user_input, has_plan)
             {
@@ -2324,6 +2325,7 @@ mod tests {
                     goal_round: None,
                     reminder: None,
                     job_notice: None,
+                    swarm_wake: None,
                     response: None,
                     compaction: None,
                     finish_reason: None,

@@ -183,6 +183,7 @@ impl Session<'_> {
                 reminder: None,
                 agent_result: None,
                 job_notice: None,
+                swarm_wake: None,
                 response: None,
                 user_input: None,
                 context_anchor: None,

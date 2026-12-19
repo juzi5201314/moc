@@ -20,6 +20,7 @@ use super::messages::assistant_message;
 use super::messages::goal_round_block;
 use super::messages::job_notice_block;
 use super::messages::note_block;
+use super::messages::swarm_wake_block;
 use super::messages::thinking_block;
 use super::messages::user_message;
 use super::text::hang;
@@ -169,6 +170,19 @@ pub(super) fn estimate_entry_height(
             };
             shown + usize::from(omitted) + 2
         }
+        Block::SwarmWake { meta, body, .. } => {
+            let rows = wrapped_text_rows(body, prose_width(width)).len();
+            let (shown, omitted) = match (meta.kind, level) {
+                (_, DetailLevel::Hidden) => (0, false),
+                (moc_protocol::methods::SwarmWakeKind::Board, DetailLevel::Brief) => (0, false),
+                (_, DetailLevel::Brief) => (
+                    rows.min(AGENT_MESSAGE_PREVIEW_ROWS),
+                    rows > AGENT_MESSAGE_PREVIEW_ROWS,
+                ),
+                (_, DetailLevel::Full) => (rows, false),
+            };
+            shown + usize::from(omitted) + 2
+        }
     }
 }
 
@@ -263,6 +277,9 @@ pub(super) fn render_entry_single(
         }
         Block::GoalRound { meta, body } => {
             EntryLines::plain(goal_round_block(meta, body, width, theme, level))
+        }
+        Block::SwarmWake { meta, body, .. } => {
+            EntryLines::plain(swarm_wake_block(meta, body, width, theme, level))
         }
         Block::Note { text, tone } => {
             EntryLines::plain(note_block(text, *tone, width, level, theme))

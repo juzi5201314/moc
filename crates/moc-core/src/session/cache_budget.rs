@@ -21,6 +21,7 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 &entry.agent,
                 &entry.goal_round,
                 &entry.reminder,
+                &entry.swarm_wake,
                 user_input,
                 context_anchor,
                 &entry.failure,

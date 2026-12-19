@@ -186,6 +186,7 @@ pub(crate) async fn run_prompt_with_lock(
     // 否则 pause 取消后轮还没收完就 resume，会被晚到的摘位盖掉续跑状态。
     let goal_armed_snapshot = runtime.goal_armed.snapshot();
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
+    let is_swarm_start = run == PromptRun::Swarm;
     let sequence_before = record.state.lock().await.prompt_sequence;
     let result = run_prompt_locked(
         Arc::clone(&inner),
@@ -430,7 +431,7 @@ pub(crate) async fn run_prompt_with_lock(
         .await;
 
     if !is_subagent
-        && (plugin_state.swarm.is_some() || run == PromptRun::Swarm)
+        && (plugin_state.swarm.is_some() || is_swarm_start)
         && crate::swarm::supported(&op_ctx.capabilities.frontend)
         && record.state.lock().await.swarm.is_some()
     {

@@ -439,6 +439,28 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::GoalRoundMessage { meta, body } => {
             app.push_block(Block::GoalRound { meta, body })
         }
+        SessionUpdate::SwarmWake {
+            entry_id,
+            at_ms,
+            meta,
+            body,
+        } => {
+            if !app.blocks.iter().any(|existing| {
+                matches!(
+                    &existing.block,
+                    Block::SwarmWake { entry_id: Some(id), .. } if id == &entry_id
+                )
+            }) {
+                app.blocks.push(crate::transcript::Entry {
+                    at_ms: Some(at_ms),
+                    ..crate::transcript::Entry::new(Block::SwarmWake {
+                        entry_id: Some(entry_id),
+                        meta,
+                        body,
+                    })
+                });
+            }
+        }
         SessionUpdate::GoalChanged { goal } => {
             app.goal = goal;
         }

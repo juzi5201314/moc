@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SwarmBoard, SwarmMember, SwarmMessage } from "@/protocol/types";
+import { usePanel } from "@/store/panel";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { clearSubagentFocus } from "@/store/ui";
@@ -712,6 +713,14 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
     setTarget(seq);
     setPage("messages");
   }, []);
+  const focus = usePanel((state) => state.swarmFocus[summary.root_id]);
+  useEffect(() => {
+    if (!focus) return;
+    if (!focus.swarmId || focus.swarmId === summary.swarm_id) {
+      jump(focus.seq);
+    }
+    usePanel.getState().clearSwarmFocus(summary.root_id);
+  }, [focus, summary.root_id, summary.swarm_id, jump]);
   const paused = summary.paused;
   const props = { board, readOnly: readOnly || paused, busy, commit, jump };
   const [selectSignal, setSelectSignal] = useState(0);

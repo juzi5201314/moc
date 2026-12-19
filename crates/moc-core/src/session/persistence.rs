@@ -370,6 +370,17 @@ impl SessionTable {
         .await
     }
 
+    /// 追加一条蜂群系统唤醒 entry（`Role::Custom` + 结构化元信息）。
+    pub async fn append_swarm_wake(
+        &self,
+        session_id: &str,
+        meta: moc_protocol::methods::SwarmWakeMeta,
+        body: String,
+    ) -> Result<Entry, CoreError> {
+        self.append(session_id, EntryPayload::SwarmWake { meta, body })
+            .await
+    }
+
     /// 追加一条目标变更 entry；`None` 载荷是清除墓碑。
     pub async fn append_goal_change(
         &self,

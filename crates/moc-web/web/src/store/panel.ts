@@ -424,10 +424,18 @@ export type OpenTabResult = {
   replaced?: TabRef;
 };
 
+export type SwarmFocusRequest = {
+  swarmId?: string;
+  seq: number;
+  nonce: number;
+};
+
 export type PanelState = {
   bySession: Record<string, SessionPanel>;
   /** 仅首次初始化时消费旧版 inspectorTab 偏好，之后新建会话走默认状态。 */
   legacyConsumed: boolean;
+  /** 进程内一次性看板跳帖信号（不持久化）；供活动行点击 `#seq` 直达消息板对应帖。 */
+  swarmFocus: Record<string, SwarmFocusRequest>;
 
   setOpen: (sessionId: string, open: boolean) => void;
   toggleOpen: (sessionId: string) => void;
@@ -463,6 +471,8 @@ export type PanelState = {
   activateTabByIndex: (sessionId: string, index: number) => void;
 
   remapFilePaths: (remap: (path: string) => string) => void;
+  focusSwarmPost: (sessionId: string, seq: number, swarmId?: string) => void;
+  clearSwarmFocus: (sessionId: string) => void;
   migrateDraft: (newSessionId: string) => void;
   dropSession: (sessionId: string) => void;
 };
@@ -492,6 +502,7 @@ export function hasTabMatching(
 }
 
 const initialPersisted = loadPersisted();
+let swarmFocusNonce = 0;
 
 export const usePanel = create<PanelState>()((set, get) => {
   const ensure = (sessionId: string): SessionPanel => {
@@ -520,6 +531,7 @@ export const usePanel = create<PanelState>()((set, get) => {
   return {
     bySession: initialPersisted,
     legacyConsumed: Object.keys(initialPersisted).length > 0,
+    swarmFocus: {},
 
     setOpen: (sessionId, open) =>
       update(sessionId, (panel) => ({
@@ -1143,6 +1155,24 @@ export const usePanel = create<PanelState>()((set, get) => {
       savePersisted(nextBySession);
     },
 
+    focusSwarmPost: (sessionId, seq, swarmId) => {
+      get().openTab(sessionId, { kind: "swarm" }, { preview: false });
+      swarmFocusNonce += 1;
+      set((state) => ({
+        swarmFocus: {
+          ...state.swarmFocus,
+          [sessionId]: { swarmId, seq, nonce: swarmFocusNonce },
+        },
+      }));
+    },
+
+    clearSwarmFocus: (sessionId) => {
+      const { swarmFocus } = get();
+      if (!(sessionId in swarmFocus)) return;
+      const { [sessionId]: _removed, ...rest } = swarmFocus;
+      set({ swarmFocus: rest });
+    },
+
     migrateDraft: (newSessionId) => {
       const { bySession } = get();
       const draft = bySession["draft-session"];
@@ -1154,11 +1184,14 @@ export const usePanel = create<PanelState>()((set, get) => {
     },
 
     dropSession: (sessionId) => {
-      const { bySession } = get();
-      if (!(sessionId in bySession)) return;
+      const { bySession, swarmFocus } = get();
+      const hasPanel = sessionId in bySession;
+      const hasFocus = sessionId in swarmFocus;
+      if (!hasPanel && !hasFocus) return;
       const { [sessionId]: _removed, ...rest } = bySession;
-      set({ bySession: rest });
-      savePersisted(rest);
+      const { [sessionId]: _removedFocus, ...restFocus } = swarmFocus;
+      set({ bySession: rest, swarmFocus: restFocus });
+      if (hasPanel) savePersisted(rest);
     },
   };
 });

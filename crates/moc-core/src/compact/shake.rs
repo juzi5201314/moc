@@ -248,15 +248,17 @@ fn prune(
         let Entry::Message {
             message,
             bash: None,
+            swarm_wake,
             ..
         } = entry
         else {
             continue;
         };
         if message.role != Role::Tool {
-            if matches!(message.role, Role::User | Role::Assistant) {
-                before_dialogue =
-                    message.role == Role::User || message.content.tool_call_ids().next().is_none();
+            if matches!(message.role, Role::User | Role::Assistant) || swarm_wake.is_some() {
+                before_dialogue = message.role == Role::User
+                    || swarm_wake.is_some()
+                    || message.content.tool_call_ids().next().is_none();
                 if before_dialogue {
                     read_run = 0;
                 }

@@ -199,6 +199,7 @@ pub(super) async fn deliver(
                 cancel,
                 Wakeup {
                     agent: woken,
+                    swarm_wake: None,
                     prompt_lock: Some(prompt_lock),
                     retry: false,
                     emit_user: from.is_none(),

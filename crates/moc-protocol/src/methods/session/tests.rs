@@ -241,3 +241,36 @@ fn goal_params_and_view_shapes() {
         json!({ "goal_id": "goal_1", "revision": 2, "round": 4 })
     );
 }
+
+#[test]
+fn swarm_wake_entry_wraps_context_as_custom_message() {
+    let wake = crate::methods::SwarmWakeMeta {
+        swarm_id: "sw_1".into(),
+        kind: crate::methods::SwarmWakeKind::Board,
+        head: Some(103),
+    };
+    let entry = TranscriptEntry {
+        id: "e1".into(),
+        at_ms: 10,
+        message: crate::Message::custom("Board update through #103."),
+        tool: None,
+        bash: None,
+        agent: None,
+        agent_result: None,
+        goal_round: None,
+        reminder: None,
+        job_notice: None,
+        swarm_wake: Some(wake),
+        response: None,
+        compaction: None,
+        finish_reason: None,
+        failure: None,
+        error: None,
+    };
+    let ctx = entry.context_message().expect("蜂群唤醒应进入模型上下文");
+    assert_eq!(ctx.role, crate::Role::Custom);
+    assert_eq!(
+        ctx.text(),
+        "<swarm-wake kind=\"board\" head=\"103\">\nBoard update through #103.\n</swarm-wake>"
+    );
+}

@@ -42,6 +42,7 @@ import type {
   SkillsCompactAction,
   SkillsCompactResult,
   SwarmSummary,
+  SwarmWakeKind,
   TodoPhase,
   ToolDiff,
   ToolFileDiff,
@@ -205,6 +206,17 @@ export type Block =
       kind: "goal-round";
       id: string;
       round: number;
+      body: string;
+      atMs: number;
+      history?: HistoryBodyRef;
+    }
+  | {
+      kind: "swarm-wake";
+      id: string;
+      entryId?: string;
+      swarmId: string;
+      wakeKind: SwarmWakeKind;
+      head?: number;
       body: string;
       atMs: number;
       history?: HistoryBodyRef;
@@ -899,6 +911,20 @@ export function entriesToBlocks(
       });
       continue;
     }
+    if (entry.swarm_wake) {
+      blocks.push({
+        history,
+        kind: "swarm-wake",
+        id: nextId(),
+        entryId: entry.id,
+        swarmId: entry.swarm_wake.swarm_id,
+        wakeKind: entry.swarm_wake.kind,
+        head: entry.swarm_wake.head ?? undefined,
+        body: messageText(message),
+        atMs: entry.at_ms,
+      });
+      continue;
+    }
     // 没有模型响应可承载终态时，core 写入只供展示的空 Custom 记录。
     if (message.role === "Custom" && entry.finish_reason) {
       const errorDetail = entry.error?.trim();
@@ -1240,6 +1266,7 @@ function isPlainUserEntry(entry: TranscriptEntry): boolean {
     !entry.agent_result &&
     !entry.job_notice &&
     !entry.goal_round &&
+    !entry.swarm_wake &&
     !entry.reminder
   );
 }
@@ -2672,6 +2699,24 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         body: update.body,
         atMs: now,
       });
+      break;
+    case "swarm_wake":
+      if (
+        !view.blocks.some(
+          (block) => block.kind === "swarm-wake" && block.entryId === update.entry_id,
+        )
+      ) {
+        view.blocks.push({
+          kind: "swarm-wake",
+          id: nextId(view),
+          entryId: update.entry_id,
+          swarmId: update.meta.swarm_id,
+          wakeKind: update.meta.kind,
+          head: update.meta.head ?? undefined,
+          body: update.body,
+          atMs: update.at_ms,
+        });
+      }
       break;
     case "goal_changed":
       view.goal = update.goal ?? null;

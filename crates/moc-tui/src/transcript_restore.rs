@@ -74,6 +74,18 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
             }));
             continue;
         }
+        // 蜂群系统唤醒：独立活动行/卡片，不冒充用户输入。
+        if let Some(meta) = &record.swarm_wake {
+            blocks.push(Entry {
+                at_ms: Some(record.at_ms),
+                ..Entry::new(Block::SwarmWake {
+                    entry_id: Some(record.id.clone()),
+                    meta: meta.clone(),
+                    body: message.text(),
+                })
+            });
+            continue;
+        }
         // 运行时提醒是模型内部状态，不属于对话，不进 scrollback。
         if record.reminder.is_some() {
             continue;
@@ -406,6 +418,7 @@ mod tests {
             reminder: None,
             agent_result: None,
             job_notice: None,
+            swarm_wake: None,
             response: None,
             finish_reason: None,
             failure: None,
@@ -661,6 +674,32 @@ mod tests {
                 tone: NoteTone::Error,
                 text,
             } if !text.is_empty()
+        ));
+    }
+
+    #[test]
+    fn swarm_wake_entries_restore_as_swarm_wake_blocks() {
+        let mut wake = entry(
+            Message::custom("Board update through #103. Read relevant posts with read_board before responding."),
+            None,
+        );
+        wake.id = "e_wake".into();
+        wake.at_ms = 42;
+        wake.swarm_wake = Some(moc_protocol::methods::SwarmWakeMeta {
+            swarm_id: "sw_1".into(),
+            kind: moc_protocol::methods::SwarmWakeKind::Board,
+            head: Some(103),
+        });
+        let blocks = blocks_from_entries(&[wake]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].at_ms, Some(42));
+        assert!(matches!(
+            &blocks[0].block,
+            Block::SwarmWake { entry_id, meta, body }
+                if entry_id.as_deref() == Some("e_wake")
+                    && meta.kind == moc_protocol::methods::SwarmWakeKind::Board
+                    && meta.head == Some(103)
+                    && body.contains("#103")
         ));
     }
 }

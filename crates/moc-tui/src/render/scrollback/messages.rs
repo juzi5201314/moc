@@ -585,6 +585,86 @@ pub(super) fn goal_round_block(
     lines
 }
 
+/// 蜂群唤醒卡片：`board` 默认单行展示，展开（Full）才露原文；`brief`/`task` 同代理消息预览。
+pub(super) fn swarm_wake_block(
+    meta: &moc_protocol::methods::SwarmWakeMeta,
+    body: &str,
+    width: usize,
+    theme: &Theme,
+    level: DetailLevel,
+) -> Vec<Line<'static>> {
+    use moc_protocol::methods::SwarmWakeKind;
+    let mut header = vec![
+        Span::raw(" ".repeat(TITLE_INDENT)),
+        Span::styled("⬢ ", Style::new().fg(theme.accent_tool)),
+    ];
+    match meta.kind {
+        SwarmWakeKind::Board => {
+            header.push(Span::styled(
+                t!("tui.subagent.swarm_board").into_owned(),
+                Style::new()
+                    .fg(theme.accent_tool)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            if let Some(head) = meta.head {
+                header.push(Span::styled(
+                    format!("#{head}{}", labels::SEP),
+                    Style::new().fg(theme.text_primary),
+                ));
+            }
+        }
+        SwarmWakeKind::Brief => {
+            header.push(Span::styled(
+                t!("tui.subagent.swarm_brief").into_owned(),
+                Style::new()
+                    .fg(theme.accent_tool)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            header.push(Span::styled(labels::SEP, Style::new().fg(theme.gray_dim)));
+        }
+        SwarmWakeKind::Task => {
+            header.push(Span::styled(
+                t!("tui.subagent.swarm_task").into_owned(),
+                Style::new()
+                    .fg(theme.accent_tool)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            header.push(Span::styled(labels::SEP, Style::new().fg(theme.gray_dim)));
+        }
+    }
+    header.push(Span::styled(
+        t!("tui.subagent.swarm_badge").into_owned(),
+        Style::new().fg(theme.gray_bright),
+    ));
+    let mut lines = vec![clip_line(Line::from(header), width)];
+    let indent = " ".repeat(PROSE_INDENT);
+    let rows = wrapped_text_rows(body, prose_width(width));
+    let total = rows.len();
+    let shown = match (meta.kind, level) {
+        (_, DetailLevel::Hidden) => 0,
+        (SwarmWakeKind::Board, DetailLevel::Brief) => 0,
+        (_, DetailLevel::Brief) => total.min(AGENT_MESSAGE_PREVIEW_ROWS),
+        (_, DetailLevel::Full) => total,
+    };
+    for row in rows.into_iter().take(shown) {
+        lines.push(Line::from(vec![
+            Span::raw(indent.clone()),
+            Span::styled(row, Style::new().fg(theme.text_primary)),
+        ]));
+    }
+    if shown > 0 && shown < total {
+        lines.push(Line::from(vec![
+            Span::raw(indent),
+            Span::styled(
+                labels::more_lines(total - shown),
+                Style::new().fg(theme.gray_dim),
+            ),
+        ]));
+    }
+    lines.push(Line::default());
+    lines
+}
+
 /// 默认视图下超长错误便签最多展示的折行数；超出时收起并提示展开。
 const BRIEF_ERROR_ROWS: usize = 4;
 

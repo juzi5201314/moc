@@ -534,22 +534,27 @@ impl SessionState {
                 agent_result,
                 goal,
                 reminder,
+                job_notice,
+                swarm_wake,
                 ..
             } => {
                 // 提醒是模型内部状态，不是用户提示：算进 `prompt_sequence` 会让 prompt ID 错位。
-                // goal 续跑轮是一个完整提示（需要独立的 prompt_id），照常计数。
-                if message.role == Role::User
-                    && bash.is_none()
-                    && reminder.is_none()
+                // goal 续跑轮与蜂群系统唤醒都是完整提示（需要独立 prompt_id 并清空上轮终态），照常计数。
+                if (message.role == Role::User && bash.is_none() && reminder.is_none())
+                    || swarm_wake.is_some()
                 {
                     if agent.is_none() {
                         self.prompt_sequence = self.prompt_sequence.saturating_add(1);
-                        // 有了第一条用户提示，引擎随即锁定。
+                        // 有了第一条提示，引擎随即锁定。
                         self.session.engine_locked = true;
                     }
                     self.last_finish_reason = None;
                     self.last_suspend = None;
                     self.last_yield = None;
+                } else if job_notice.is_some() {
+                    // 后台任务唤醒写入 JobNotice 后代表新一轮待处理上下文，需清空先前终态以便崩溃恢复判定。
+                    self.last_finish_reason = None;
+                    self.last_suspend = None;
                 } else if message.role == Role::Tool
                     && *finish_reason != Some(FinishReason::Stop)
                 {

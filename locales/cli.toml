@@ -277,6 +277,9 @@ permission_wait = { zh = "\n[Awaiting tool permission: %{id}]", en = "\n[Awaitin
 goal_cleared = { zh = "\n[已清除 Goal]", en = "\n[Goal cleared]" }
 goal = { zh = "\n[Goal: %{objective} · round %{rounds}]", en = "\n[Goal: %{objective} · round %{rounds}]" }
 goal_round = { zh = "\n[Goal continuation: round %{round}]", en = "\n[Goal continuation: round %{round}]" }
+swarm_wake_board = { zh = "\n[Swarm: board update #%{head}]", en = "\n[Swarm: board update #%{head}]" }
+swarm_wake_brief = { zh = "\n[Swarm: brief]", en = "\n[Swarm: brief]" }
+swarm_wake_task = { zh = "\n[Swarm: task]", en = "\n[Swarm: task]" }
 
 [cli.render.plan]
 draft = { zh = "draft", en = "draft" }

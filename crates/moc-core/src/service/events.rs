@@ -1540,6 +1540,7 @@ fn estimate_update_bytes(update: &SessionUpdate) -> usize {
             _ => BASE,
         },
         SessionUpdate::JobOutput { tail, .. } => BASE + tail.len(),
+        SessionUpdate::SwarmWake { body, .. } => BASE + body.len(),
         SessionUpdate::PlanSubmitted { plan } | SessionUpdate::PlanUpdated { plan } => {
             BASE + plan.markdown.len()
         }

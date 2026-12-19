@@ -68,6 +68,7 @@ impl StoredEntry {
                 goal: entry.goal_round.clone(),
                 reminder: entry.reminder.clone(),
                 job_notice: entry.job_notice.clone(),
+                swarm_wake: entry.swarm_wake.clone(),
                 response: entry.response.clone(),
                 user_input: user_input.clone(),
                 context_anchor: context_anchor.clone(),

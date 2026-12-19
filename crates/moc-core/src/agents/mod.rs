@@ -255,6 +255,8 @@ pub(crate) struct SpawnSpec {
 struct Wakeup {
     /// 来源信息；写入会话后显示为代理间消息，用户直发时为 `None`。
     agent: Option<AgentMessageMeta>,
+    /// 蜂群唤醒元信息；后台任务唤醒为 `None`。
+    swarm_wake: Option<moc_protocol::methods::SwarmWakeMeta>,
     /// 派发前已抢占的提示锁。
     prompt_lock: Option<tokio::sync::OwnedMutexGuard<()>>,
     /// `sidekick` 工具的 `mode="retry"`：不带新消息重跑，`run_prompt_locked`

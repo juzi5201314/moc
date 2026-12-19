@@ -25,6 +25,7 @@ import {
   type NoteBlock,
   reconcileJobBlocks,
   reusedBlockIds,
+  startsHistoryTurn,
   syncJobsSnapshot,
   type ToolBlock,
 } from "./transcript-model";
@@ -2163,4 +2164,61 @@ it("终态错误详情经回放/快照/operation_finished 多路径恢复且不�
   expect(diag.tone).toBe("error");
   expect(diag.text).toContain("HTTP 429");
   expect(diag.text).toContain("3");
+});
+
+it("swarm_wake 历史回放与实时事件渲染为活动块且按 entry_id 去重，不冒充用户消息", () => {
+  const restored = entriesToBlocks([
+    {
+      id: "e_wake_1",
+      at_ms: 1000,
+      message: {
+        role: "Custom",
+        content: [
+          {
+            Text: "Board update through #103. Read relevant posts with read_board before responding.",
+          },
+        ],
+      },
+      swarm_wake: { swarm_id: "sw_1", kind: "board", head: 103 },
+    },
+  ]);
+  expect(restored).toMatchObject([
+    {
+      kind: "swarm-wake",
+      entryId: "e_wake_1",
+      swarmId: "sw_1",
+      wakeKind: "board",
+      head: 103,
+      atMs: 1000,
+    },
+  ]);
+  expect(
+    startsHistoryTurn({
+      id: "e_wake_1",
+      at_ms: 1000,
+      message: { role: "Custom", content: [{ Text: "Board update through #103." }] },
+      swarm_wake: { swarm_id: "sw_1", kind: "board", head: 103 },
+    }),
+  ).toBe(false);
+
+  const view = createView(INFO);
+  applyUpdate(view, {
+    type: "swarm_wake",
+    entry_id: "e_wake_2",
+    at_ms: 2000,
+    meta: { swarm_id: "sw_1", kind: "board", head: 109 },
+    body: "Board update through #109. Read relevant posts with read_board before responding.",
+  });
+  // 重复回放同一 entry_id 应去重
+  applyUpdate(view, {
+    type: "swarm_wake",
+    entry_id: "e_wake_2",
+    at_ms: 2000,
+    meta: { swarm_id: "sw_1", kind: "board", head: 109 },
+    body: "Board update through #109. Read relevant posts with read_board before responding.",
+  });
+  expect(view.blocks.filter((b) => b.kind === "user")).toHaveLength(0);
+  expect(view.blocks.filter((b) => b.kind === "swarm-wake")).toMatchObject([
+    { entryId: "e_wake_2", swarmId: "sw_1", wakeKind: "board", head: 109, atMs: 2000 },
+  ]);
 });

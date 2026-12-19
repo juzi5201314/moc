@@ -1224,6 +1224,10 @@ result = { zh = "Subagent result ", en = "Subagent result " }
 goal = { zh = "goal ", en = "goal " }
 round_fmt = { zh = "round %{round}%{sep}", en = "round %{round}%{sep}" }
 auto = { zh = "auto", en = "auto" }
+swarm_board = { zh = "Board update ", en = "Board update " }
+swarm_brief = { zh = "Swarm brief", en = "Swarm brief" }
+swarm_task = { zh = "Swarm task", en = "Swarm task" }
+swarm_badge = { zh = "swarm", en = "swarm" }
 running_fmt = { zh = " · %{count} running", en = " · %{count} running" }
 
 [tui.todo]

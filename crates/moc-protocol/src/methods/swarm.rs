@@ -350,3 +350,45 @@ pub struct SwarmMessage {
     pub broadcast: bool,
     pub screenshot: Option<String>,
 }
+
+/// 蜂群调度器唤醒成员的投递类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmWakeKind {
+    /// 消息板有新帖或点名，需要通过 `read_board` 审阅后处理。
+    Board,
+    /// 成员首次开工的初始简报。
+    Brief,
+    /// 调度器或监控员下达的内部指令（草案退回修订、停滞核查等）。
+    Task,
+}
+
+/// 蜂群唤醒消息的结构化元信息；随 transcript 持久化并用于模型包装与前端活动行展示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SwarmWakeMeta {
+    pub swarm_id: String,
+    pub kind: SwarmWakeKind,
+    /// 唤醒时刻消息板的最新帖序号；`board` 类型必填，便于前端跳转对应帖。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<u64>,
+}
+
+impl SwarmWakeMeta {
+    /// 为模型上下文包装明确的系统边界，避免在无 `developer` 角色的协议中被当成人类输入。
+    pub fn context_text(&self, body: &str) -> String {
+        let kind = match self.kind {
+            SwarmWakeKind::Board => "board",
+            SwarmWakeKind::Brief => "brief",
+            SwarmWakeKind::Task => "task",
+        };
+        match self.head {
+            Some(head) => {
+                format!("<swarm-wake kind=\"{kind}\" head=\"{head}\">\n{body}\n</swarm-wake>")
+            }
+            None => format!("<swarm-wake kind=\"{kind}\">\n{body}\n</swarm-wake>"),
+        }
+    }
+}

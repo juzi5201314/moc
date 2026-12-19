@@ -220,6 +220,7 @@ fn normalize_origin_label(label: &str) -> (&str, &'static str) {
         "代理消息" => ("Agent message", "agent_message"),
         "手动命令" => ("Manual command", "manual_command"),
         "目标续跑" => ("Goal round", "goal_round"),
+        "蜂群唤醒" => ("Swarm wake", "swarm_wake"),
         "运行时注入" => ("Runtime injection", "runtime_injection"),
         "用户输入" => ("User input", "user_input"),
         "模型输出" => ("Assistant output", "assistant_output"),

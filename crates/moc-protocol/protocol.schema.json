@@ -11115,6 +11115,37 @@
           "type": "object"
         },
         {
+          "description": "蜂群调度器向成员写入了一条系统唤醒消息（`Role::Custom` + 结构化元信息）。\n\n前端据此渲染为紧凑活动行，而不是用户消息气泡。",
+          "properties": {
+            "at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "body": {
+              "type": "string"
+            },
+            "entry_id": {
+              "type": "string"
+            },
+            "meta": {
+              "$ref": "#/$defs/SwarmWakeMeta"
+            },
+            "type": {
+              "const": "swarm_wake",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entry_id",
+            "at_ms",
+            "meta",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
           "description": "父会话中的子代理卡片已创建。",
           "properties": {
             "agent": {
@@ -14131,6 +14162,52 @@
       ],
       "type": "object"
     },
+    "SwarmWakeKind": {
+      "description": "蜂群调度器唤醒成员的投递类别。",
+      "oneOf": [
+        {
+          "const": "board",
+          "description": "消息板有新帖或点名，需要通过 `read_board` 审阅后处理。",
+          "type": "string"
+        },
+        {
+          "const": "brief",
+          "description": "成员首次开工的初始简报。",
+          "type": "string"
+        },
+        {
+          "const": "task",
+          "description": "调度器或监控员下达的内部指令（草案退回修订、停滞核查等）。",
+          "type": "string"
+        }
+      ]
+    },
+    "SwarmWakeMeta": {
+      "additionalProperties": false,
+      "description": "蜂群唤醒消息的结构化元信息；随 transcript 持久化并用于模型包装与前端活动行展示。",
+      "properties": {
+        "head": {
+          "description": "唤醒时刻消息板的最新帖序号；`board` 类型必填，便于前端跳转对应帖。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SwarmWakeKind"
+        },
+        "swarm_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "swarm_id",
+        "kind"
+      ],
+      "type": "object"
+    },
     "TextSpan": {
       "additionalProperties": false,
       "description": "一段 assistant 正文从首个到末个流式增量的墙钟时间窗。",
@@ -14898,6 +14975,17 @@
             }
           ],
           "description": "模型响应的展示元信息；其它消息与旧会话日志没有此字段。"
+        },
+        "swarm_wake": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SwarmWakeMeta"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "蜂群调度器的系统唤醒元信息；`None` 表示非蜂群唤醒消息。\n\n消息本身以 `Role::Custom` 落库并参与模型上下文，前端据此渲染为紧凑活动行。"
         },
         "tool": {
           "anyOf": [

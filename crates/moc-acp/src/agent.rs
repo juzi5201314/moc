@@ -626,6 +626,7 @@ mod tests {
             reminder: None,
             agent_result: None,
             job_notice: None,
+            swarm_wake: None,
             response: None,
             finish_reason: None,
             failure: None,

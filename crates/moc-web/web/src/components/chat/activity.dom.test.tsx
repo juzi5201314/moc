@@ -1153,3 +1153,46 @@ it("会话可视化工件在活动流展示自然语言标题且不展开 HTML d
     usePanel.setState(initialPanel);
   }
 });
+
+it("swarm-wake 渲染为紧凑活动行，点击 #seq 打开蜂群看板并定位到对应帖", () => {
+  const initialPanel = usePanel.getState();
+  const view = render(
+    <TooltipProvider>
+      <ActivityGroup
+        blocks={[
+          {
+            kind: "swarm-wake",
+            id: "sw-1",
+            entryId: "e-sw-1",
+            swarmId: "sw_demo",
+            wakeKind: "board",
+            head: 103,
+            body: "Board update through #103. Read relevant posts with read_board before responding.",
+            atMs: 1000,
+          },
+        ]}
+        live={false}
+        sessionId="swarm-row-session"
+      />
+    </TooltipProvider>,
+  );
+  try {
+    expect(view.getByText("Board update")).toBeTruthy();
+    expect(view.getByText("swarm")).toBeTruthy();
+    // board 唤醒默认折叠原文，保持活动流简洁
+    expect(view.queryByText(/Read relevant posts/)).toBeNull();
+
+    // 点击 #103 打开蜂群面板并登记跳帖焦点
+    fireEvent.click(view.getByRole("button", { name: "#103" }));
+    const state = usePanel.getState();
+    const panel = selectSessionPanel(state, "swarm-row-session");
+    expect(panel.groups.primary.tabs.some((tab) => tab.key === "swarm")).toBe(true);
+    expect(state.swarmFocus["swarm-row-session"]).toMatchObject({
+      swarmId: "sw_demo",
+      seq: 103,
+    });
+  } finally {
+    view.unmount();
+    usePanel.setState(initialPanel);
+  }
+});

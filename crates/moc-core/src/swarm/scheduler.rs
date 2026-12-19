@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use moc_protocol::methods::{
     AgentStatus, InputPart, OperationKind, PromptParams, SessionAutonomy,
-    SessionModelOverflowAction, SwarmPhase, SwarmStatus,
+    SessionModelOverflowAction, SwarmPhase, SwarmStatus, SwarmWakeKind, SwarmWakeMeta,
 };
 
 use super::journal::{Delivery, Tx};
@@ -69,19 +69,52 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
             tx.defer(id, record, None);
             continue;
         };
-        // 切换模型持久化与名册展示必须一起提交，不能只更新子会话。
-        changed |= m.next_model.is_some();
         // 已写入的在途输入先续跑；并发到达的新投递仍留在邮箱，不能追加为重试输入。
         let retry = matches!(delivery, Delivery::Retry) || tx.state.delivering.contains_key(&name);
-        let text = match delivery {
-            Delivery::Brief => super::roster::brief(m),
-            Delivery::Task(text) => text,
-            Delivery::Board => format!(
-                "Board update through #{}. Read relevant posts with read_board before responding.",
-                tx.state.view.summary.head
-            ),
-            Delivery::Job => "A background job finished. Inspect the job notification.".into(),
-            Delivery::Retry => String::new(),
+        if !retry && matches!(delivery, Delivery::Job) && !inner.runtime(&id).await.jobs.wants_wake() {
+            // 重启或并发轮已消化后台通知时，直接清理过期 Job 投递，不再无故唤醒模型。
+            tx.state.mail.remove(&name);
+            changed = true;
+            continue;
+        }
+        // 切换模型持久化与名册展示必须一起提交，不能只更新子会话。
+        changed |= m.next_model.is_some();
+        let (text, wake_meta) = if retry {
+            (String::new(), None)
+        } else {
+            match delivery {
+                Delivery::Brief => (
+                    super::roster::brief(m),
+                    Some(SwarmWakeMeta {
+                        swarm_id: group.to_owned(),
+                        kind: SwarmWakeKind::Brief,
+                        head: None,
+                    }),
+                ),
+                Delivery::Task(text) => (
+                    text,
+                    Some(SwarmWakeMeta {
+                        swarm_id: group.to_owned(),
+                        kind: SwarmWakeKind::Task,
+                        head: None,
+                    }),
+                ),
+                Delivery::Board => {
+                    let head = tx.state.view.summary.head;
+                    (
+                        format!(
+                            "Board update through #{head}. Read relevant posts with read_board before responding.",
+                        ),
+                        Some(SwarmWakeMeta {
+                            swarm_id: group.to_owned(),
+                            kind: SwarmWakeKind::Board,
+                            head: Some(head),
+                        }),
+                    )
+                }
+                Delivery::Job => (String::new(), None),
+                Delivery::Retry => (String::new(), None),
+            }
         };
         if let Err(e) = tx.switch_locked(&name, &record).await {
             let m = tx.state.member_mut(&name)?;
@@ -117,7 +150,7 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
                 guard,
                 PromptParams {
                     session_id: id,
-                    input: if retry {
+                    input: if retry || text.is_empty() {
                         Vec::new()
                     } else {
                         vec![InputPart::Text { text }]
@@ -134,16 +167,23 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
                 if retry {
                     PromptRun::SwarmRetry
                 } else {
-                    PromptRun::SwarmWake
+                    PromptRun::SwarmWake(wake_meta)
                 },
             )
             .await;
         } else {
             let info = record.state.lock().await.session_info();
             tx.store.running.insert(id.clone());
-            if let Err(e) =
-                crate::agents::activate_swarm(inner.clone(), caps.clone(), &info, text, retry, lock)
-                    .await
+            if let Err(e) = crate::agents::activate_swarm(
+                inner.clone(),
+                caps.clone(),
+                &info,
+                text,
+                wake_meta,
+                retry,
+                lock,
+            )
+            .await
             {
                 tx.store.running.remove(&id);
                 if let Some(release) = inner.operations.main_release(&id) {
@@ -247,7 +287,7 @@ pub(crate) async fn begin(
     inner: &Arc<CoreInner>,
     op: &OperationContext,
     record: &SessionRecord,
-    run: PromptRun,
+    run: &PromptRun,
 ) -> Result<(), CoreError> {
     let id = &op.session_id;
     let (root, actor, group) = {
@@ -263,7 +303,7 @@ pub(crate) async fn begin(
         {
             (id.clone(), COORDINATOR.into(), c.summary.swarm_id.clone())
         } else {
-            return if matches!(run, PromptRun::SwarmWake | PromptRun::SwarmRetry) {
+            return if matches!(run, PromptRun::SwarmWake(_) | PromptRun::SwarmRetry) {
                 Err(stale())
             } else {
                 Ok(())
@@ -284,7 +324,7 @@ pub(crate) async fn begin(
     let paused = tx.state.view.summary.paused
         || (tx.store.live.is_none() && tx.state.view.summary.phase == SwarmPhase::Running);
     if paused {
-        if actor == COORDINATOR && run == PromptRun::Normal {
+        if actor == COORDINATOR && *run == PromptRun::Normal {
             // 先按冷恢复投影，将上次退出/暂停前在途或排队的成员锁在 suspended 隔离态，
             // 再解除群级暂停锁，允许用户直接与协调者对话而不会擅自拉起中断工蜂。
             let was_paused = tx.state.view.summary.paused;
@@ -301,7 +341,7 @@ pub(crate) async fn begin(
             return Err(invalid(moc_i18n::t!("core.swarm.paused")));
         }
     }
-    if matches!(run, PromptRun::SwarmWake | PromptRun::SwarmRetry)
+    if matches!(run, PromptRun::SwarmWake(_) | PromptRun::SwarmRetry)
         && (!tx.store.running.contains(id) || !tx.state.mail.contains_key(&actor))
     {
         return Err(stale());
@@ -318,7 +358,7 @@ pub(crate) async fn begin(
             .into();
         tx.arm(op.capabilities.clone());
     }
-    if run == PromptRun::SwarmWake {
+    if run.is_swarm_wake() {
         let delivery = tx.state.mail.remove(&actor).ok_or_else(stale)?;
         let before = record.state.lock().await.transcript.len();
         tx.state

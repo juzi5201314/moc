@@ -1392,3 +1392,125 @@ async fn batch_pause_resume_and_batch_kill_affect_only_selected_members() {
     );
     h.close().await;
 }
+
+#[tokio::test]
+async fn swarm_wakeups_persist_as_custom_entries_without_impersonating_user() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen_bodies = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let count = calls.clone();
+    let captured = seen_bodies.clone();
+    mount_router(&upstream, move |req| {
+        captured.lock().push(req.to_string());
+        match count.fetch_add(1, Ordering::SeqCst) {
+            // 协调者规划并提交草案
+            0 => add("author", "execute"),
+            1 => call("submit", "swarm", json!({"action":"submit"})),
+            // 成员收到 Brief，发帖 @coordinator 唤醒协调者
+            2 => call(
+                "report",
+                "post_message",
+                json!({"text":"@coordinator [done] implementation ready"}),
+            ),
+            3 => call("rest", "swarm_wait", json!({})),
+            // 协调者被 Board 唤醒，读取消息板并汇报
+            4 => call("read", "read_board", json!({"since": 0})),
+            5 => text_response("all verified"),
+            _ => text_response("unexpected"),
+        }
+    })
+    .await;
+
+    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+    let pending = board(&h, &id).await;
+    let live = h
+        .client
+        .call::<SwarmControl>(control(&pending, SwarmAction::Approve))
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    let worker_id = live.members[1].session_id.clone().unwrap();
+
+    // 等待成员发帖并触发协调者完成 Board 唤醒轮次
+    let done = wait_for(&h, &id, |b| {
+        b.summary.head >= 2
+            && b.members[0].steps >= 3
+            && b.members[0].status == SwarmStatus::Waiting
+            && b.members[1].status == SwarmStatus::Waiting
+    })
+    .await;
+    assert_eq!(done.summary.head, 2);
+
+    // 1. 根会话（协调者）：仅有用户最初发起的那一条 Role::User；Board 唤醒以 Role::Custom + swarm_wake 落库
+    let root_entries = h.load(&id).await.entries;
+    let root_users: Vec<_> = root_entries
+        .iter()
+        .filter(|e| e.message.role == moc_protocol::Role::User)
+        .collect();
+    assert_eq!(root_users.len(), 1, "协调者历史中不应出现伪造的用户消息");
+    assert_eq!(root_users[0].message.text(), "修复解析器并独立验收");
+
+    let board_wakes: Vec<_> = root_entries
+        .iter()
+        .filter_map(|e| e.swarm_wake.as_ref().map(|meta| (e, meta)))
+        .collect();
+    assert_eq!(board_wakes.len(), 1);
+    assert_eq!(board_wakes[0].0.message.role, moc_protocol::Role::Custom);
+    assert_eq!(board_wakes[0].1.kind, SwarmWakeKind::Board);
+    assert_eq!(board_wakes[0].1.head, Some(2));
+    assert!(board_wakes[0].0.message.text().contains("#2"));
+
+    // 2. 实时更新流：仅初始用户输入发 UserMessageCommitted，Board 唤醒发 SessionUpdate::SwarmWake
+    let updates = h.updates.lock().clone();
+    let committed_users = updates
+        .iter()
+        .filter(|u| matches!(u, SessionUpdate::UserMessageCommitted { .. }))
+        .count();
+    assert_eq!(committed_users, 1, "蜂群唤醒不得触发 UserMessageCommitted");
+    assert!(
+        updates.iter().any(|u| matches!(
+            u,
+            SessionUpdate::SwarmWake { meta, .. }
+                if meta.kind == SwarmWakeKind::Board && meta.head == Some(2)
+        )),
+        "实时事件流应发出 SessionUpdate::SwarmWake"
+    );
+
+    // 3. 成员子会话：零条 Role::User，初始简报以 Role::Custom + SwarmWakeKind::Brief 落库
+    let worker_entries = h.load(&worker_id).await.entries;
+    assert!(
+        worker_entries
+            .iter()
+            .all(|e| e.message.role != moc_protocol::Role::User),
+        "成员子会话不应以人类用户身份写入简报"
+    );
+    let brief_entry = worker_entries
+        .iter()
+        .find(|e| e.swarm_wake.is_some())
+        .expect("成员子会话应含 Brief 唤醒条目");
+    assert_eq!(brief_entry.message.role, moc_protocol::Role::Custom);
+    assert_eq!(
+        brief_entry.swarm_wake.as_ref().unwrap().kind,
+        SwarmWakeKind::Brief
+    );
+
+    // 4. 发往上游模型的请求带有明确 <swarm-wake> 包装
+    let bodies = seen_bodies.lock().clone();
+    assert!(
+        bodies
+            .iter()
+            .any(|b| b.contains("<swarm-wake kind=\\\"brief\\\">")),
+        "成员简报应带 <swarm-wake kind=\"brief\"> 边界发往模型"
+    );
+    assert!(
+        bodies
+            .iter()
+            .any(|b| b.contains("<swarm-wake kind=\\\"board\\\" head=\\\"2\\\">")),
+        "消息板唤醒应带 <swarm-wake kind=\"board\" head=\"2\"> 边界发往模型"
+    );
+
+    h.close().await;
+}

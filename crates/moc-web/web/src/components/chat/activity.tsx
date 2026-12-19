@@ -1770,6 +1770,76 @@ function GoalRoundRow({
   );
 }
 
+function SwarmWakeRow({
+  block,
+  axis,
+  sessionId,
+}: {
+  block: Extract<Block, { kind: "swarm-wake" }>;
+  axis: DetailLevel;
+  sessionId: string;
+}) {
+  const t = useT();
+  const isBoard = block.wakeKind === "board";
+  const [level, setLevel] = useThreadRowState(`tools:swarm:${block.id}`, isBoard ? "hidden" : axis);
+  const head = headLines(block.body, BRIEF_BODY_ROWS);
+  const lines = level === "full" ? block.body : head.lines.join("\n");
+  const verb =
+    block.wakeKind === "board"
+      ? t("act.swarm_board")
+      : block.wakeKind === "brief"
+        ? t("act.swarm_brief")
+        : t("act.swarm_task");
+  const target = isBoard && block.head !== undefined ? `#${block.head}` : undefined;
+  const openBoardPost =
+    isBoard && block.head !== undefined
+      ? () =>
+          usePanel
+            .getState()
+            .focusSwarmPost(rootSessionOf(sessionId), block.head as number, block.swarmId)
+      : undefined;
+  return (
+    <div>
+      <RowHeader
+        atMs={block.atMs}
+        verb={verb}
+        target={target}
+        onTargetClick={openBoardPost}
+        inlineSuffix
+        suffix={<span className="text-2xs text-text-tertiary">{t("act.swarm_badge")}</span>}
+        interactive
+        open={level === "full"}
+        sticky
+        onToggle={() =>
+          setLevel(isBoard ? (level === "full" ? "hidden" : "full") : toggledLevel(axis, level))
+        }
+      />
+      <FoldPanel open={level !== "hidden"} className="space-y-1.5 pt-0.5 pb-2">
+        <div className="rounded-lg bg-code px-3.5 py-2.5 text-sm text-muted-foreground">
+          {level === "full" && block.history ? (
+            <FullHistoryText
+              sessionId={sessionId}
+              source={block.history}
+              render={(text) => <PlainLines text={text} />}
+            />
+          ) : (
+            <PlainLines text={lines} />
+          )}
+          {level === "brief" && head.hidden > 0 && (
+            <button
+              type="button"
+              onClick={() => setLevel("full")}
+              className="mt-1 block text-2xs text-text-tertiary hover:text-foreground"
+            >
+              {t("act.more_lines", { n: head.hidden })}
+            </button>
+          )}
+        </div>
+      </FoldPanel>
+    </div>
+  );
+}
+
 /**
  * 一组连续的活动行。外层 StreamRow 按块稳定 id 挂载（流式新增平滑展开，档位切换不重播入场动画）；
  * 内层行按所属层的档位设 key，全局档位一变就按新档位重建，收回手动展开。
@@ -1851,6 +1921,9 @@ export function ActivityGroup({
               break;
             case "goal-round":
               row = <GoalRoundRow key={tools} block={block} axis={tools} sessionId={sessionId} />;
+              break;
+            case "swarm-wake":
+              row = <SwarmWakeRow key={tools} block={block} axis={tools} sessionId={sessionId} />;
               break;
             case "status":
               row = (

@@ -159,6 +159,9 @@ pub enum Entry {
         /// 已送达模型的任务通知的任务快照；`None` 表示非任务通知消息。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         job_notice: Option<JobInfo>,
+        /// 蜂群调度的系统唤醒元信息；普通输入没有这个字段。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        swarm_wake: Option<moc_protocol::methods::SwarmWakeMeta>,
         /// 模型响应的展示元信息；其它消息与旧日志没有这个字段。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         response: Option<moc_protocol::ResponseMeta>,
@@ -464,6 +467,11 @@ pub enum EntryPayload {
         /// 投递时的任务快照。
         job: JobInfo,
         /// 通知原文（含 `<system-reminder>` 外壳）。
+        body: String,
+    },
+    /// 蜂群调度器派发的系统唤醒消息：`Role::Custom` 正文 + 结构化元信息。
+    SwarmWake {
+        meta: moc_protocol::methods::SwarmWakeMeta,
         body: String,
     },
     Bash {

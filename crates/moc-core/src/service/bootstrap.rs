@@ -509,7 +509,8 @@ impl Core {
                                         && te.agent.is_none()
                                         && te.goal_round.is_none()
                                         && te.reminder.is_none()
-                                        && te.job_notice.is_none() =>
+                                        && te.job_notice.is_none()
+                                        && te.swarm_wake.is_none() =>
                                 {
                                     hub.publish(
                                         active_op,

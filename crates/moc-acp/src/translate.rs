@@ -602,6 +602,17 @@ pub(crate) fn session_update(
         MocUpdate::GoalRoundMessage { meta, body } => {
             vec![user_chunk(format!("[goal round {}] {}", meta.round, body))]
         }
+        MocUpdate::SwarmWake { meta, body, .. } => {
+            let tag = match (meta.kind, meta.head) {
+                (moc_protocol::methods::SwarmWakeKind::Board, Some(head)) => {
+                    format!("[swarm board #{head}]")
+                }
+                (moc_protocol::methods::SwarmWakeKind::Board, None) => "[swarm board]".into(),
+                (moc_protocol::methods::SwarmWakeKind::Brief, _) => "[swarm brief]".into(),
+                (moc_protocol::methods::SwarmWakeKind::Task, _) => "[swarm task]".into(),
+            };
+            vec![user_chunk(format!("{tag} {body}"))]
+        }
         MocUpdate::SteeringApplied { text, .. } if !text.is_empty() => {
             vec![user_chunk(text.clone())]
         }
@@ -692,11 +703,17 @@ pub(crate) fn replay_entry(entry: &TranscriptEntry) -> Vec<SessionUpdate> {
     // 代理间消息 / goal 续跑：前缀来源标记，与实时推送的展示保持一致。
     let prefix = if let Some(meta) = &entry.agent {
         Some(format!("[{}] ", meta.from_title))
+    } else if let Some(meta) = &entry.goal_round {
+        Some(format!("[goal round {}] ", meta.round))
     } else {
-        entry
-            .goal_round
-            .as_ref()
-            .map(|meta| format!("[goal round {}] ", meta.round))
+        entry.swarm_wake.as_ref().map(|meta| match (meta.kind, meta.head) {
+            (moc_protocol::methods::SwarmWakeKind::Board, Some(head)) => {
+                format!("[swarm board #{head}] ")
+            }
+            (moc_protocol::methods::SwarmWakeKind::Board, None) => "[swarm board] ".into(),
+            (moc_protocol::methods::SwarmWakeKind::Brief, _) => "[swarm brief] ".into(),
+            (moc_protocol::methods::SwarmWakeKind::Task, _) => "[swarm task] ".into(),
+        })
     };
     for part in &message.content {
         match part {
@@ -722,6 +739,11 @@ pub(crate) fn replay_entry(entry: &TranscriptEntry) -> Vec<SessionUpdate> {
             }
             ContentPart::Text(text) => match message.role {
                 Role::User => updates.push(user_chunk(format!(
+                    "{}{}",
+                    prefix.as_deref().unwrap_or(""),
+                    text
+                ))),
+                Role::Custom if entry.swarm_wake.is_some() => updates.push(user_chunk(format!(
                     "{}{}",
                     prefix.as_deref().unwrap_or(""),
                     text

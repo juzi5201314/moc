@@ -228,6 +228,7 @@ async fn rewind_wheel_scrolls_timeline_not_selection() {
         goal_round: None,
         reminder: None,
         job_notice: None,
+        swarm_wake: None,
         response: None,
         finish_reason: None,
         failure: None,

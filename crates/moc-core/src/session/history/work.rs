@@ -39,6 +39,7 @@ fn starts_turn(entry: &TranscriptEntry) -> bool {
             && entry.compaction.is_none()
             && entry.goal_round.is_none()
             && entry.job_notice.is_none()
+            && entry.swarm_wake.is_none()
             && entry.reminder.is_none())
 }
 
@@ -121,7 +122,11 @@ pub(super) fn before_reply(
     // 只有本轮最后一条回复能收拢前文，续跑中的中间回复不能截断工作段。
     if frozen.transcript[end + 1..]
         .iter()
-        .find(|entry| entry.message.role != Role::Custom || entry.bash.is_some())
+        .find(|entry| {
+            entry.message.role != Role::Custom
+                || entry.bash.is_some()
+                || entry.swarm_wake.is_some()
+        })
         .is_some_and(|entry| !starts_turn(entry))
     {
         return None;
@@ -184,7 +189,8 @@ fn summarize(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<Fold> 
             visible |= entry.compaction.is_some()
                 || entry.agent.is_some()
                 || entry.agent_result.is_some()
-                || entry.goal_round.is_some();
+                || entry.goal_round.is_some()
+                || entry.swarm_wake.is_some();
             continue;
         }
         let is_reply = position == range.len();

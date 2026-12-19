@@ -424,6 +424,8 @@ pub(crate) fn model_messages_traced(
                 "手动命令"
             } else if entry.goal_round.is_some() {
                 "目标续跑"
+            } else if entry.swarm_wake.is_some() {
+                "蜂群唤醒"
             } else {
                 match message.role {
                     Role::Custom => "运行时注入",

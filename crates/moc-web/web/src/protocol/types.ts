@@ -106,6 +106,7 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   fast_mode_changed: true,
   goal_changed: true,
   swarm_changed: true,
+  swarm_wake: true,
   goal_round_message: true,
   todo_changed: true,
   todo_reminder: true,
