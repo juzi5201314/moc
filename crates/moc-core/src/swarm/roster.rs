@@ -49,6 +49,7 @@ fn member(name: String, kind: Option<SwarmKind>, model: String) -> SwarmMember {
         next_model: None,
         proposed_model: None,
         status: SwarmStatus::Waiting,
+        done: false,
         reason: None,
         suspended: false,
         queued: false,
@@ -222,22 +223,38 @@ impl State {
             m.acceptance = a.acceptance.clone();
             m.channels = channels.clone();
             m.fork = a.fork.clone();
-            for other in self.view.members.iter().filter(|m| active(m)) {
-                for path in &m.writes {
+            self.view.members.push(m);
+        }
+        self.recompute_warnings();
+        self.refresh_draft(config)
+    }
+
+    /// 仅基于当前存活成员重算写入范围重叠告警，移除成员后自动消警且不重复上报同一对成员的同一路径。
+    pub fn recompute_warnings(&mut self) {
+        self.view.warnings.clear();
+        let active_members: Vec<_> = self
+            .view
+            .members
+            .iter()
+            .filter(|m| active(m) && !m.writes.is_empty())
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for (i, left) in active_members.iter().enumerate() {
+            for right in &active_members[i + 1..] {
+                for path in &right.writes {
                     let prefix = Path::new(path.split(['*', '?', '[']).next().unwrap_or_default());
-                    if other.writes.iter().any(|p| {
+                    if left.writes.iter().any(|p| {
                         let p = Path::new(p.split(['*', '?', '[']).next().unwrap_or_default());
                         p.starts_with(prefix) || prefix.starts_with(p)
-                    }) {
+                    }) && seen.insert((left.name.as_str(), right.name.as_str(), path.as_str()))
+                    {
                         self.view
                             .warnings
-                            .push(format!("{} ↔ {}: {path}", other.name, m.name));
+                            .push(format!("{} ↔ {}: {path}", left.name, right.name));
                     }
                 }
             }
-            self.view.members.push(m);
         }
-        self.refresh_draft(config)
     }
 
     pub fn auxiliary(
@@ -337,6 +354,7 @@ impl State {
             self.mail.remove(&target);
             self.delivering.remove(&target);
         }
+        self.recompute_warnings();
         Ok(ids)
     }
 }

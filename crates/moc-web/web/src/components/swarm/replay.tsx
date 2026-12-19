@@ -25,6 +25,7 @@ import type { SwarmBoard, SwarmMember, SwarmMessage, SwarmReplay } from "@/proto
 import { navigateToSubagent } from "@/store/panel-actions";
 import { BeeSprite, beeDataUrl, memberBeePose } from "./bees";
 import { errorText, isAuxiliary, queryBoard, useHistory } from "./data";
+import { parseMemberReason } from "./overview-parts";
 import { PostMarkdown, stripLeadingMentions } from "./post-body";
 import { MemberStatus, memberState } from "./roster";
 
@@ -530,9 +531,11 @@ function HiveMap({
                       {modelName(m.model)}
                     </span>
                   </div>
-                  {(m.activity || m.brief) && (
+                  {(m.activity || m.brief || m.reason) && (
                     <p className="truncate text-2xs text-muted-foreground">
-                      {m.suspended && m.reason ? m.reason : m.activity || m.brief}
+                      {m.suspended && m.reason
+                        ? parseMemberReason(m.reason).headline
+                        : m.activity || m.brief}
                     </p>
                   )}
                 </div>
@@ -854,10 +857,12 @@ function MentionsGraph({
               const bcastCount = options.broadcast ? 0 : countAt(broadcasts.get(name) ?? [], seq);
               const dotFill =
                 st === "working"
-                  ? "var(--success)"
-                  : st === "interrupted" || st === "user"
-                    ? "var(--warn)"
-                    : "none";
+                  ? "var(--brand)"
+                  : st === "done"
+                    ? "var(--success)"
+                    : st === "interrupted" || st === "user"
+                      ? "var(--warn)"
+                      : "none";
 
               return (
                 // biome-ignore lint/a11y/useSemanticElements: SVG g 无法改写为 HTML button

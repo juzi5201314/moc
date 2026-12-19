@@ -259,6 +259,8 @@ pub struct SwarmMember {
     pub next_model: Option<String>,
     pub proposed_model: Option<String>,
     pub status: SwarmStatus,
+    #[serde(default)]
+    pub done: bool,
     pub reason: Option<String>,
     pub suspended: bool,
     #[serde(default)]

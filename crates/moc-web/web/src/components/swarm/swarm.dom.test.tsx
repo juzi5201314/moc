@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
@@ -12,7 +12,9 @@ import type {
   SwarmMessage,
   SwarmSummary,
 } from "@/protocol/types";
+import { useTranscript } from "@/store/transcript";
 import { historyAfter } from "./data";
+import { groupOverlapWarnings, parseEvidence, parseMemberReason } from "./overview-parts";
 import { buildIndex, countAt } from "./replay";
 import SwarmPanel from "./swarm-panel";
 
@@ -203,4 +205,118 @@ it("蜂群模型引用随模型和供应商重命名，保留思考等级", () =
   expect(renameProviderInDoc(renamed.doc, "demo", "prod").doc).toMatchObject({
     swarm: { models: { review: "prod/b:high", execute: "inherit" } },
   });
+});
+
+it("Overview 正确区分运行中单成员中断、已完成态、重叠聚合、错误折叠与 Narrator 富文本", async () => {
+  useI18n.setState({ locale: "zh" });
+  const prevSessions = useTranscript.getState().bySession;
+  useTranscript.setState({
+    bySession: {
+      ...prevSessions,
+      test: createView({ id: "test", cwd: "/repo/app" } as SessionInfo),
+    },
+  });
+
+  const reason = [
+    "Subagent prompt failed: HTTP 400 请求参数错误 · 模型推理 · Upstream request failed: [BadRequest] truncated…",
+    "请求阶段: 模型推理",
+    "上游消息: Upstream request failed: [BadRequest] missing tool message",
+    "",
+    "Recorded file changes:",
+    "/repo/app/src/ui/hud.js +10,-2",
+  ].join("\n");
+
+  const parsed = parseMemberReason(reason, "/repo/app");
+  expect(parsed.headline).toBe("Subagent prompt failed: HTTP 400 请求参数错误 · 模型推理");
+  expect(parsed.details).toHaveLength(2);
+  expect(parsed.changes).toEqual([
+    { path: "src/ui/hud.js", added: 10, removed: 2, partial: false },
+  ]);
+
+  expect(
+    groupOverlapWarnings([
+      "ui-hud ↔ ui-hud-fix: src/ui/hud.js",
+      "ui-hud ↔ ui-hud-fix: src/ui/hud.css",
+    ]),
+  ).toEqual([
+    {
+      key: "ui-hud↔ui-hud-fix",
+      left: "ui-hud",
+      right: "ui-hud-fix",
+      paths: ["src/ui/hud.js", "src/ui/hud.css"],
+    },
+  ]);
+
+  expect(parseEvidence("renderer: [done] @coordinator 渲染完成")).toEqual({
+    author: "renderer",
+    tag: "done",
+    body: "渲染完成",
+  });
+
+  const runningBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "running", paused: false, head: 10 },
+    warnings: ["ui-hud ↔ ui-hud-fix: src/ui/hud.js", "ui-hud ↔ ui-hud-fix: src/ui/hud.css"],
+    decisions: [
+      { seq: 5, text: "core: [done] @coordinator 核心完成" },
+      { seq: 9, text: "renderer: [done] @coordinator 渲染完成" },
+    ],
+    recent: [{ seq: 10, text: "@ui-hud-fix · 正在验证修复" }],
+    narration: {
+      through: 10,
+      overview: "- 第一项：核对 `DEFS` 并引用 #9",
+      threads: [{ seq: 5, text: "自检 `node --check` 并引用 #9" }],
+      receipt: "",
+    },
+    members: [
+      board.members[0],
+      {
+        ...author,
+        name: "core",
+        session_id: "s-core",
+        group: "core",
+        status: "waiting",
+        done: true,
+      },
+      {
+        ...author,
+        name: "ui-hud",
+        session_id: "s-hud",
+        group: "ui",
+        status: "stopped",
+        suspended: true,
+        reason,
+      },
+      { ...author, name: "ui-hud-fix", session_id: "s-fix", group: "ui", status: "working" },
+      { ...author, name: "narrator", kind: "narrator", session_id: "s-nar", status: "waiting" },
+    ],
+  };
+
+  vi.spyOn(rpc, "call").mockResolvedValue({ board: runningBoard, read_only: false });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  // 运行中仅单成员中断：不误报 Resume swarm，应展示 Recover · 1
+  expect(await view.findByRole("button", { name: "Recover · 1" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: /Resume swarm/ })).toBeNull();
+
+  // 业务团队网格含已完成态，且排除 narrator
+  expect(view.getByRole("button", { name: "@core · Done" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: /@narrator/ })).toBeNull();
+
+  // Attention 可展开查看结构化诊断与相对路径变更
+  const attention = view.getByRole("region", { name: "Attention" });
+  fireEvent.click(within(attention).getByRole("button", { name: "Details" }));
+  expect(within(attention).getByText("src/ui/hud.js")).toBeTruthy();
+
+  // Narrator 正文列表与线程内行内代码/引用均正确解析，不裸露反引号
+  const narrator = view.getByRole("region", { name: "Narrator" });
+  expect(narrator.querySelector("ul li")).toBeTruthy();
+  expect(narrator.querySelectorAll("code").length).toBeGreaterThanOrEqual(2);
+  expect(narrator.textContent).not.toContain("`node --check`");
+
+  useTranscript.setState({ bySession: prevSessions });
 });

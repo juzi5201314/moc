@@ -13601,6 +13601,10 @@
         "dependencies": {
           "type": "string"
         },
+        "done": {
+          "default": false,
+          "type": "boolean"
+        },
         "fork": {
           "type": [
             "string",

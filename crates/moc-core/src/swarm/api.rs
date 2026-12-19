@@ -9,7 +9,9 @@ use moc_protocol::methods::{
 };
 use moc_protocol::{RequestContext, RpcError};
 
-use super::board::active;
+use super::board::{
+    active, format_evidence, format_recent, is_brief_post, leading_evidence_tag,
+};
 use super::journal::{Delivery, State, Tx};
 use super::{COORDINATOR, invalid, scheduler, stale, supported};
 use crate::service::operation::OperationContext;
@@ -70,6 +72,9 @@ pub(crate) async fn start(
         tx.state.view.summary.version += 1;
         tx.state.view.summary.phase = SwarmPhase::Running;
         tx.state.view.decisions.clear();
+        for m in &mut tx.state.view.members {
+            m.done = false;
+        }
         tx.state.watch = Default::default();
         tx.state.member_mut(COORDINATOR)?.model = model;
         tx
@@ -238,21 +243,74 @@ pub(crate) async fn view(
         }
     }
     tx.project_recovery();
+    tx.state.recompute_warnings();
+    // 兼容历史日志快照：用完整正文重算本轮证据（过滤正文误匹配的标签，修正旧版 300 字符硬截断）
+    // 并回填存活工蜂的已完成态，只读投影不改写磁盘。
+    if !tx.state.view.decisions.is_empty() {
+        let mut refreshed = Vec::with_capacity(tx.state.view.decisions.len());
+        for ev in &tx.state.view.decisions {
+            if let Some(post) = tx
+                .store
+                .posts
+                .get(ev.seq.saturating_sub(1) as usize)
+                .filter(|p| p.message.seq == ev.seq)
+            {
+                let m = &post.message;
+                if !m.control && !is_brief_post(&m.text) && leading_evidence_tag(&m.text).is_some()
+                {
+                    refreshed.push(moc_protocol::methods::SwarmEvidence {
+                        seq: m.seq,
+                        text: format_evidence(&m.author, &m.text),
+                    });
+                }
+            } else {
+                refreshed.push(ev.clone());
+            }
+        }
+        tx.state.view.decisions = refreshed;
+    }
+    if let Some(first_seq) = tx.state.view.decisions.first().map(|ev| ev.seq)
+        && tx.state.view.members.iter().any(|m| {
+            active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && !m.done
+        })
+    {
+        let start_idx = first_seq.saturating_sub(1) as usize;
+        let mut done_by_member = std::collections::HashMap::<&str, bool>::new();
+        for post in tx.store.posts.get(start_idx..).into_iter().flatten() {
+            let m = &post.message;
+            if m.control || is_brief_post(&m.text) {
+                continue;
+            }
+            if let Some(tag) = leading_evidence_tag(&m.text) {
+                if tag == "[done]" {
+                    done_by_member.insert(m.author.as_str(), true);
+                } else if matches!(tag, "[blocked]" | "[risk]") {
+                    done_by_member.insert(m.author.as_str(), false);
+                }
+            }
+        }
+        for m in &mut tx.state.view.members {
+            if active(m)
+                && m.kind.is_some_and(|k| !k.auxiliary())
+                && !m.done
+                && done_by_member.get(m.name.as_str()).copied().unwrap_or(false)
+            {
+                m.done = true;
+            }
+        }
+    }
     tx.state.view.recent = tx
         .store
         .posts
         .iter()
         .rev()
+        .filter(|p| !p.message.control)
         .take(3)
         .map(|p| {
             let m = &p.message;
             moc_protocol::methods::SwarmEvidence {
                 seq: m.seq,
-                text: format!(
-                    "@{} · {}",
-                    m.author,
-                    m.text.chars().take(150).collect::<String>()
-                ),
+                text: format_recent(&m.author, &m.text),
             }
         })
         .collect();

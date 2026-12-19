@@ -45,6 +45,7 @@ off = { zh = "Off", en = "Off" }
 paused = { zh = "Paused", en = "Paused" }
 automatic = { zh = "Auto", en = "Auto" }
 working = { zh = "Working", en = "Working" }
+done = { zh = "Done", en = "Done" }
 waiting = { zh = "Waiting", en = "Waiting" }
 stopped = { zh = "Stopped", en = "Stopped" }
 killed = { zh = "Removed", en = "Removed" }
@@ -1420,6 +1421,7 @@ retrying = { zh = "Retrying", en = "Retrying" }
 rate_limited = { zh = "Rate-limited", en = "Rate-limited" }
 queued = { zh = "Queued", en = "Queued" }
 working = { zh = "Working", en = "Working" }
+done = { zh = "Done", en = "Done" }
 waiting = { zh = "Waiting", en = "Waiting" }
 running = { zh = "Running", en = "Running" }
 thinking = { zh = "Thinking", en = "Thinking" }

@@ -6,7 +6,7 @@ import type { CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 import type { SwarmMember } from "@/protocol/types";
 
-export type BeePose = "working" | "wait" | "landed" | "parked";
+export type BeePose = "working" | "wait" | "landed" | "parked" | "error";
 
 const BEE_W = 22;
 const BEE_H = 18;
@@ -69,11 +69,15 @@ export function beeTileStyle(name: string): CSSProperties {
   };
 }
 
-/** 由 SwarmMember 运行态映射像素蜜蜂姿态。 */
-export function memberBeePose(m: Pick<SwarmMember, "status" | "suspended" | "reason">): BeePose {
+/** 由 SwarmMember 运行态映射像素蜜蜂姿态：中断态静止告警，不再振翅；已完工态清醒停落。 */
+export function memberBeePose(
+  m: Pick<SwarmMember, "status" | "suspended" | "reason" | "done">,
+): BeePose {
   if (m.status === "killed") return "landed";
-  if (m.suspended || m.reason === "waiting_for_user") return "wait";
+  if (m.suspended) return "error";
+  if (m.reason === "waiting_for_user") return "wait";
   if (m.status === "working") return "working";
+  if (m.done) return "landed";
   return "parked";
 }
 
@@ -107,8 +111,9 @@ function drawBeeCanvas(name: string, pose: BeePose, frame: 0 | 1): string | null
   };
 
   const queen = name === "coordinator";
-  const landed = pose === "landed" || pose === "parked";
+  const landed = pose === "landed" || pose === "parked" || pose === "error";
   const asleep = pose === "parked";
+  const errored = pose === "error";
 
   const px = (x: number, y: number, color: string) => {
     if (x < 0 || y < 0 || x >= BEE_W || y >= BEE_H) return;
@@ -245,7 +250,7 @@ function drawBeeCanvas(name: string, pose: BeePose, frame: 0 | 1): string | null
   // 尾针与表情
   px(19, 10, ramp.ol);
   px(20, 10, ramp.ol);
-  if (asleep) {
+  if (asleep || errored) {
     px(6, 10, ramp.ol);
     px(7, 10, ramp.ol);
   } else {
@@ -302,6 +307,19 @@ function drawBeeCanvas(name: string, pose: BeePose, frame: 0 | 1): string | null
       [3, 3],
     ]) {
       px(x, y, "#8c90a6");
+    }
+  } else if (errored) {
+    for (const [x, y] of [
+      [1, 0],
+      [2, 0],
+      [1, 1],
+      [2, 1],
+      [1, 2],
+      [2, 2],
+      [1, 4],
+      [2, 4],
+    ]) {
+      px(x, y, "#d97706");
     }
   }
 
@@ -420,7 +438,7 @@ export function BeeTile({
         : size === "lg"
           ? "h-[60px] w-[68px] rounded-xl"
           : "h-11 w-[50px] rounded-[10px]";
-  const spriteSize = size === "xs" ? "xs" : size === "lg" ? "lg" : "md";
+  const spriteSize = size === "xs" ? "xs" : size === "sm" ? "sm" : size === "lg" ? "lg" : "md";
 
   return (
     <span
@@ -438,11 +456,7 @@ export function BeeTile({
         <span
           className={cn(
             "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background",
-            statusDot === "working"
-              ? "bg-success"
-              : statusDot === "warn"
-                ? "bg-warn"
-                : "bg-success",
+            statusDot === "working" ? "bg-brand" : statusDot === "warn" ? "bg-warn" : "bg-success",
           )}
         />
       )}

@@ -19,8 +19,98 @@ pub(super) struct Post {
     visible: Vec<String>,
 }
 
+const EVIDENCE_TAGS: [&str; 6] = [
+    "[done]",
+    "[review]",
+    "[risk]",
+    "[blocked]",
+    "[user]",
+    "[stall]",
+];
+
+const EVIDENCE_MAX_CHARS: usize = 600;
+const RECENT_MAX_CHARS: usize = 140;
+
 fn word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-')
+}
+
+/// 剥离正文开头连续的 `@name` / `@#channel` 点名串与常见标点分隔。
+pub(super) fn strip_leading_mentions(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim_start();
+        let Some(after_at) = trimmed.strip_prefix('@') else {
+            return trimmed;
+        };
+        let body = after_at.strip_prefix('#').unwrap_or(after_at);
+        let len = body
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+            .unwrap_or(body.len());
+        if len == 0 {
+            return trimmed;
+        }
+        let rest = &body[len..];
+        text = rest
+            .strip_prefix(',')
+            .or_else(|| rest.strip_prefix(':'))
+            .or_else(|| rest.strip_prefix('，'))
+            .or_else(|| rest.strip_prefix('：'))
+            .unwrap_or(rest);
+    }
+}
+
+/// 仅识别剥离前导点名后位于正文开头的结构化标签，避免正文中顺口提及 `[done]` 等字样被误判。
+pub(super) fn leading_evidence_tag(text: &str) -> Option<&'static str> {
+    let head = strip_leading_mentions(text);
+    EVIDENCE_TAGS.into_iter().find(|tag| head.starts_with(tag))
+}
+
+pub(super) fn is_brief_post(text: &str) -> bool {
+    text.contains("\nWrite scope (not a lock): ")
+}
+
+/// 按自然边界安全截断文本并在发生截断时补省略号，避免在单词、标识符或数字中间硬切断。
+pub(super) fn truncate_clean(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.char_indices();
+    let Some((limit_byte, _)) = chars.nth(max_chars) else {
+        return trimmed.to_owned();
+    };
+    let slice = &trimmed[..limit_byte];
+    let min_chars = max_chars * 7 / 10;
+    let boundary = slice
+        .char_indices()
+        .enumerate()
+        .filter(|(idx, _)| *idx >= min_chars)
+        .filter_map(|(_, (byte_idx, ch))| {
+            if ch.is_whitespace() {
+                Some(byte_idx)
+            } else if matches!(
+                ch,
+                '。' | '；' | '，' | '、' | '！' | '？' | '）' | '】' | '》' | '.' | ';' | ',' | ')' | ']'
+            ) {
+                Some(byte_idx + ch.len_utf8())
+            } else {
+                None
+            }
+        })
+        .last()
+        .unwrap_or(limit_byte);
+    let cut = slice[..boundary]
+        .trim_end()
+        .trim_end_matches(['(', '[', '（', '【', '-', '/', '·']);
+    format!("{}…", cut.trim_end())
+}
+
+pub(super) fn format_evidence(actor: &str, text: &str) -> String {
+    format!("{actor}: {}", truncate_clean(text, EVIDENCE_MAX_CHARS))
+}
+
+pub(super) fn format_recent(actor: &str, text: &str) -> String {
+    let body = strip_leading_mentions(text);
+    let source = if body.is_empty() { text } else { body };
+    let compact = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("@{actor} · {}", truncate_clean(&compact, RECENT_MAX_CHARS))
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -253,23 +343,24 @@ impl Tx {
         }
         let view = &mut self.state.view;
         if !brief {
-            if [
-                "[done]",
-                "[review]",
-                "[risk]",
-                "[blocked]",
-                "[user]",
-                "[stall]",
-            ]
-            .iter()
-            .any(|tag| text.contains(tag))
-            {
+            if let Some(tag) = leading_evidence_tag(&text) {
                 view.decisions.push(SwarmEvidence {
                     seq,
-                    text: format!("{actor}: {}", text.chars().take(300).collect::<String>()),
+                    text: format_evidence(actor, &text),
                 });
                 if view.decisions.len() > 64 {
                     view.decisions.remove(0);
+                }
+                if let Some(sender) = view
+                    .members
+                    .iter_mut()
+                    .find(|m| m.name == actor && active(m) && m.kind.is_some_and(|k| !k.auxiliary()))
+                {
+                    if tag == "[done]" {
+                        sender.done = true;
+                    } else if matches!(tag, "[blocked]" | "[risk]") {
+                        sender.done = false;
+                    }
                 }
             }
             if actor == COORDINATOR && text.trim_start().starts_with("[done]") && tokens.is_empty()

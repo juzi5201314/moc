@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import type { SwarmMember } from "@/protocol/types";
 import { BeeSprite, memberBeePose } from "./bees";
 import type { BoardProps } from "./data";
+import { parseMemberReason } from "./overview-parts";
 import { MemberStatus } from "./roster";
 
 function names(members: SwarmMember[]): Set<string> {
@@ -156,7 +157,7 @@ export function Recovery({
                       className="line-clamp-2 pl-7 text-xs text-warn [overflow-wrap:anywhere]"
                       title={m.reason}
                     >
-                      {m.reason}
+                      {parseMemberReason(m.reason).headline}
                     </p>
                   )}
                 </div>

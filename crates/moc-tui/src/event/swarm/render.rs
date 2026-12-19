@@ -38,6 +38,7 @@ fn status(m: &SwarmMember) -> String {
     }
     tr(match m.status {
         SwarmStatus::Working => "working",
+        SwarmStatus::Waiting if m.done => "done",
         SwarmStatus::Waiting => "waiting",
         SwarmStatus::Stopped => "stopped",
         SwarmStatus::Killed => "killed",
@@ -123,6 +124,8 @@ fn overview(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
                 (if s.blink { "⬢" } else { "⬡" }, t.accent_running)
             } else if m.queued {
                 ("◷", t.accent_thinking)
+            } else if m.done {
+                ("✓", t.accent_success)
             } else {
                 ("·", t.text_secondary)
             };

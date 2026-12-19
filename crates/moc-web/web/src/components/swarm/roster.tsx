@@ -19,9 +19,11 @@ import { compactTokens, modelName } from "@/lib/models";
 import { cn } from "@/lib/utils";
 import type { SwarmMember } from "@/protocol/types";
 import { navigateToSubagent } from "@/store/panel-actions";
+import { useTranscript } from "@/store/transcript";
 import { clearSubagentFocus } from "@/store/ui";
 import { BeeTile, memberBeePose } from "./bees";
 import { type BoardProps, isWorker } from "./data";
+import { MemberReasonBlock, OverlapWarningsAlert, parseMemberReason } from "./overview-parts";
 
 function Picker({
   label,
@@ -57,18 +59,23 @@ export function memberState(m: SwarmMember) {
   if (m.suspended) return "interrupted";
   if (m.reason === "waiting_for_user" || m.proposed_model) return "user";
   if (m.queued) return "queued";
+  if (m.status === "working") return "working";
+  if (m.done) return "done";
   return m.status;
 }
 
 export function MemberStatus({ member }: { member: SwarmMember }) {
   const t = useT();
   const state = memberState(member);
-  const highlight = state === "interrupted" || state === "user";
-  return (
-    <Badge variant={highlight ? "warn" : state === "working" ? "brand" : "secondary"}>
-      {t(`sw.${state}`)}
-    </Badge>
-  );
+  const variant =
+    state === "interrupted" || state === "user"
+      ? "warn"
+      : state === "working"
+        ? "brand"
+        : state === "done"
+          ? "success"
+          : "secondary";
+  return <Badge variant={variant}>{t(`sw.${state}`)}</Badge>;
 }
 
 function MemberRow({
@@ -85,6 +92,7 @@ function MemberRow({
   onToggle: () => void;
 }) {
   const t = useT();
+  const cwd = useTranscript((s) => s.bySession[board.summary.root_id]?.info.cwd);
   const [confirm, setConfirm] = useState(false);
   const pending = board.summary.phase === "pending";
   const editable =
@@ -102,8 +110,10 @@ function MemberRow({
   const extraChannels = Array.from(new Set(m.channels)).filter((c) => c && c !== "main");
   const allChannels = Array.from(new Set(["main", ...m.channels]));
   const previewLine =
-    (m.suspended && m.reason) ||
-    (m.reason && m.reason !== "waiting_for_user" ? m.reason : "") ||
+    (m.suspended && m.reason ? parseMemberReason(m.reason, cwd).headline : "") ||
+    (m.reason && m.reason !== "waiting_for_user"
+      ? parseMemberReason(m.reason, cwd).headline
+      : "") ||
     m.activity ||
     m.brief;
 
@@ -126,7 +136,7 @@ function MemberRow({
           name={m.name}
           pose={memberBeePose(m)}
           size="md"
-          statusDot={isWarn ? "warn" : isWorking ? "working" : null}
+          statusDot={isWarn ? "warn" : isWorking ? "working" : st === "done" ? "done" : null}
         />
 
         <span className="flex min-w-0 flex-col gap-0.5">
@@ -286,9 +296,9 @@ function MemberRow({
                 <p className="text-xs leading-relaxed text-muted-foreground">{m.activity}</p>
               )}
               {m.reason && m.reason !== "waiting_for_user" && (
-                <p className="whitespace-pre-wrap rounded-lg bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
-                  {m.reason}
-                </p>
+                <div className="rounded-lg bg-destructive/10 px-3 py-2">
+                  <MemberReasonBlock reason={m.reason} cwd={cwd} tone="destructive" />
+                </div>
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
@@ -462,10 +472,7 @@ export function Roster(props: BoardProps) {
           </p>
 
           {board.warnings.length > 0 && (
-            <Alert variant="warning">
-              <AlertTitle>{t("sw.overlap")}</AlertTitle>
-              <AlertDescription>{board.warnings.join(" · ")}</AlertDescription>
-            </Alert>
+            <OverlapWarningsAlert warnings={board.warnings} members={board.members} />
           )}
 
           {pending && !readOnly && kinds.length > 0 && (

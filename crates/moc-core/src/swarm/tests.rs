@@ -293,3 +293,54 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
     }
     assert_eq!(all.len(), 4);
 }
+
+#[test]
+fn evidence_tag_truncation_recent_and_warning_recompute() {
+    use super::board::{format_recent, leading_evidence_tag, truncate_clean};
+
+    assert_eq!(
+        leading_evidence_tag("@sim-core @sim-war 完成后请在 board 发 [done]"),
+        None
+    );
+    assert_eq!(
+        leading_evidence_tag("@coordinator, @verifier [done] 交付完成"),
+        Some("[done]")
+    );
+    assert_eq!(leading_evidence_tag("[risk] 存在并发竞争"), Some("[risk]"));
+
+    let long = format!("{} alphaBetaGammaDelta", "word ".repeat(30));
+    let cut = truncate_clean(&long, 160);
+    assert!(cut.ends_with('…'));
+    assert!(!cut.contains("alphaBeta"));
+
+    let recent = format_recent("renderer", "@verifier-front @coordinator [done] 渲染器已交付");
+    assert_eq!(recent, "@renderer · [done] 渲染器已交付");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let cfg = core.inner.project_config(tmp.path()).unwrap();
+    let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4, String::new());
+    state.add(COORDINATOR, assignment("ui-hud", None, "main"), &cfg).unwrap();
+    state
+        .add(COORDINATOR, assignment("ui-hud-fix", None, "main"), &cfg)
+        .unwrap();
+    assert_eq!(state.view.warnings.len(), 1);
+    state.kill(COORDINATOR, "ui-hud").unwrap();
+    assert!(state.view.warnings.is_empty());
+}
