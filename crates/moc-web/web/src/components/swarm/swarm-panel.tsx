@@ -473,7 +473,7 @@ function AttentionSection({
                       {t("sw.recover")}
                     </Button>
                   )}
-                  {m.suspended &&
+                  {(m.suspended || m.status === "stopped") &&
                     canKill &&
                     (isConfirming ? (
                       <>

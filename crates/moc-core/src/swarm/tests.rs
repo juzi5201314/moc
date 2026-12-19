@@ -341,6 +341,28 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
         .add(COORDINATOR, assignment("ui-hud-fix", None, "main"), &cfg)
         .unwrap();
     assert_eq!(state.view.warnings.len(), 1);
+
+    // 旧成员失败停机后不再触发重叠告警，且蜂群完成时不会把它洗白回 Waiting。
+    {
+        let old = state.member_mut("ui-hud").unwrap();
+        old.session_id = Some("s-hud".into());
+        old.status = SwarmStatus::Stopped;
+        old.suspended = true;
+    }
+    state.recompute_warnings();
+    assert!(state.view.warnings.is_empty());
+
+    state.view.summary.phase = SwarmPhase::Complete;
+    state.refresh_pulse();
+    assert_eq!(state.member("ui-hud").unwrap().status, SwarmStatus::Stopped);
+    state.recompute_warnings();
+    assert!(state.view.warnings.is_empty());
+
+    // 若人工恢复为 Waiting，重叠告警重新出现；移除后再次消除。
+    state.view.summary.phase = SwarmPhase::Running;
+    state.member_mut("ui-hud").unwrap().status = SwarmStatus::Waiting;
+    state.recompute_warnings();
+    assert_eq!(state.view.warnings.len(), 1);
     state.kill(COORDINATOR, "ui-hud").unwrap();
     assert!(state.view.warnings.is_empty());
 }

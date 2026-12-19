@@ -229,18 +229,21 @@ impl State {
         self.refresh_draft(config)
     }
 
-    /// 仅基于当前存活成员重算写入范围重叠告警，移除成员后自动消警且不重复上报同一对成员的同一路径。
+    /// 仅基于当前仍可运行的成员重算写入范围重叠告警：已移除（Killed）与已停止/失败（Stopped）成员不参与冲突检测。
     pub fn recompute_warnings(&mut self) {
         self.view.warnings.clear();
-        let active_members: Vec<_> = self
+        let runnable: Vec<_> = self
             .view
             .members
             .iter()
-            .filter(|m| active(m) && !m.writes.is_empty())
+            .filter(|m| {
+                matches!(m.status, SwarmStatus::Working | SwarmStatus::Waiting)
+                    && !m.writes.is_empty()
+            })
             .collect();
         let mut seen = std::collections::BTreeSet::new();
-        for (i, left) in active_members.iter().enumerate() {
-            for right in &active_members[i + 1..] {
+        for (i, left) in runnable.iter().enumerate() {
+            for right in &runnable[i + 1..] {
                 for path in &right.writes {
                     let prefix = Path::new(path.split(['*', '?', '[']).next().unwrap_or_default());
                     if left.writes.iter().any(|p| {

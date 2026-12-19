@@ -102,10 +102,11 @@ impl Store {
         let mut store = Self::default();
         let mut file = File::open(path(record, &commit.summary)?)?;
         let pos = commit.position;
-        let state: State = read(&mut file, pos.snapshot, pos.end)?;
+        let mut state: State = read(&mut file, pos.snapshot, pos.end)?;
         if state.view.summary != commit.summary {
             return Err(stale());
         }
+        state.recompute_warnings();
         let mut next = Some(pos);
         while let Some(p) = next {
             let delta: Delta = read(&mut file, p.start, p.snapshot)?;
@@ -272,6 +273,7 @@ impl Tx {
             .ensure_write_lease(&self.root, &self.record, "moc-core")
             .await?;
         self.state.refresh_pulse();
+        self.state.recompute_warnings();
         let summary = &mut self.state.view.summary;
         // 旧界面上确认的批量操作不能恢复确认后才中断的其它工作。
         if let Some(old) = self.store.commit.as_ref().map(|c| &c.summary)

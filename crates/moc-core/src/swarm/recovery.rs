@@ -31,7 +31,9 @@ impl State {
                 && m.kind.is_some_and(|k| k != SwarmKind::Narrator)
             {
                 m.suspended = false;
-                m.status = SwarmStatus::Waiting;
+                if m.status == SwarmStatus::Working {
+                    m.status = SwarmStatus::Waiting;
+                }
                 m.reason = None;
                 self.delivering.remove(&m.name);
                 self.mail.remove(&m.name);
