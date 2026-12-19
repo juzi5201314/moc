@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use moc_protocol::ModelPricing;
+use moc_protocol::{ModelPricing, PricingCandidate};
 
 use super::parse::CatalogPriceEntry;
 
@@ -52,11 +52,31 @@ struct Candidate {
     is_zero_priced: bool,
 }
 
+#[derive(Debug, Clone)]
+struct SuggestEntry {
+    entry_idx: usize,
+    display_id: String,
+    provider: String,
+    bare_lower: String,
+    norm_bare: String,
+    dateless_bare: String,
+    is_dated: bool,
+    search_blob: String,
+    tokens: Vec<String>,
+    authority: u8,
+    deprecated: bool,
+    is_zero_priced: bool,
+    has_noisy_suffix: bool,
+    has_tier_suffix: bool,
+}
+
 /// 单个在线价格源的预构建查找索引（O(1) 哈希查表）。
 #[derive(Debug, Default)]
 pub struct SourceIndex {
     pub source_id: String,
     entries: Vec<CatalogPriceEntry>,
+    /// 供自动推荐与搜索使用的去重条目列表（按 `display_id` 去重，保留高权威在役条目）。
+    suggest_entries: Vec<SuggestEntry>,
     /// `(canonical_provider, lower_model_id)` → 最佳候选
     by_provider_exact: HashMap<(String, String), Candidate>,
     /// `lower_model_id`（含 `lab/model` 与裸 `model`）→ 最佳候选
@@ -78,6 +98,7 @@ impl SourceIndex {
             entries,
             ..Self::default()
         };
+        let mut suggest_pos: HashMap<String, usize> = HashMap::new();
         for entry_idx in 0..index.entries.len() {
             let entry = &index.entries[entry_idx];
             let provider = canonical_provider_tag(&entry.provider);
@@ -95,10 +116,53 @@ impl SourceIndex {
             };
             let authority = entry_authority(&provider, raw_id, entry.canonical_id.as_deref(), is_zero);
             let deprecated = entry.deprecated;
+            let raw_lower = raw_id.to_ascii_lowercase();
+            let bare_lower = raw_lower
+                .rsplit_once('/')
+                .map_or(raw_lower.as_str(), |(_, tail)| tail);
+            let norm_bare = normalize_model_key(bare_lower);
+            let (dateless_bare, date_rank_bare) = strip_date_suffix(&norm_bare);
+            let display_key = display_id.to_ascii_lowercase();
+            let candidate_suggest = SuggestEntry {
+                entry_idx,
+                display_id: display_id.clone(),
+                provider: provider.clone(),
+                bare_lower: bare_lower.to_owned(),
+                search_blob: format!("{display_key} {norm_bare}"),
+                tokens: split_model_tokens(&norm_bare),
+                is_dated: !date_rank_bare.is_empty(),
+                norm_bare,
+                dateless_bare,
+                authority,
+                deprecated,
+                is_zero_priced: is_zero,
+                has_noisy_suffix: has_noisy_variant_suffix(bare_lower),
+                has_tier_suffix: has_tier_variant_suffix(bare_lower),
+            };
+            match suggest_pos.get(&display_key).copied() {
+                None => {
+                    let pos = index.suggest_entries.len();
+                    suggest_pos.insert(display_key, pos);
+                    index.suggest_entries.push(candidate_suggest);
+                }
+                Some(pos) => {
+                    let cur = &index.suggest_entries[pos];
+                    let better = (candidate_suggest.deprecated != cur.deprecated
+                        && !candidate_suggest.deprecated)
+                        || (candidate_suggest.deprecated == cur.deprecated
+                            && (candidate_suggest.is_zero_priced != cur.is_zero_priced
+                                && !candidate_suggest.is_zero_priced))
+                        || (candidate_suggest.deprecated == cur.deprecated
+                            && candidate_suggest.is_zero_priced == cur.is_zero_priced
+                            && candidate_suggest.authority > cur.authority);
+                    if better {
+                        index.suggest_entries[pos] = candidate_suggest;
+                    }
+                }
+            }
 
             // 收集本条目对应的模型键视角：(有效 provider 标签, 裸模型名, 是否允许参与跨供应商回退)
             let mut views: Vec<(String, String, bool)> = Vec::new();
-            let raw_lower = raw_id.to_ascii_lowercase();
             let is_free_variant = has_free_marker(&raw_lower);
             // 零元订阅通道（非显式 `:free`/`-free`）仅匹配自身 provider，绝不污染跨供应商回退。
             let allow_cross = !(is_zero && !is_free_variant && authority <= 10);
@@ -290,6 +354,314 @@ pub fn resolve_across_sources(
         }
     }
     best.map(|(_, _, _, matched)| matched)
+}
+
+/// 在多个按优先级排序的源索引中，为未匹配模型自动推荐候选，或按关键词检索可绑定模型。
+pub fn suggest_across_sources(
+    sources: &[&SourceIndex],
+    provider_id: &str,
+    model_id: &str,
+    base_url: Option<&str>,
+    query: Option<&str>,
+    limit: usize,
+) -> Vec<PricingCandidate> {
+    if limit == 0 || sources.is_empty() {
+        return Vec::new();
+    }
+    let query_trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+    let mut best_by_target: HashMap<String, (i32, usize, PricingCandidate)> = HashMap::new();
+
+    if let Some(q) = query_trimmed {
+        let q_lower = q.to_ascii_lowercase();
+        let terms: Vec<&str> = q_lower
+            .split(|ch: char| ch.is_whitespace() || ch == ',')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let q_norm = normalize_model_key(&q_lower);
+        for (order, index) in sources.iter().enumerate() {
+            for entry in &index.suggest_entries {
+                if !terms
+                    .iter()
+                    .all(|term| entry.search_blob.contains(term) || entry.norm_bare.contains(term))
+                {
+                    continue;
+                }
+                let score = score_search_entry(entry, &q_lower, &q_norm);
+                let target_key = entry.display_id.to_ascii_lowercase();
+                let cand = PricingCandidate {
+                    target: entry.display_id.clone(),
+                    source: index.source_id.clone(),
+                    matched_id: entry.display_id.clone(),
+                    pricing: index.entries[entry.entry_idx].pricing,
+                };
+                update_best_suggestion(&mut best_by_target, target_key, score, order, cand);
+            }
+        }
+    } else {
+        let model_trimmed = model_id.trim();
+        if model_trimmed.is_empty() {
+            return Vec::new();
+        }
+        let bare = model_trimmed
+            .rsplit('/')
+            .next()
+            .unwrap_or(model_trimmed)
+            .to_ascii_lowercase();
+        let q_norm = normalize_model_key(&bare);
+        let (q_dateless, _) = strip_date_suffix(&q_norm);
+        let q_tokens = split_model_tokens(&q_norm);
+        let want_free = has_free_marker(&bare);
+        let provider_hints = infer_provider_hints(provider_id, model_trimmed, base_url);
+
+        for (order, index) in sources.iter().enumerate() {
+            for entry in &index.suggest_entries {
+                if entry.is_zero_priced && !want_free {
+                    continue;
+                }
+                let Some(score) = score_auto_entry(
+                    entry,
+                    &bare,
+                    &q_norm,
+                    &q_dateless,
+                    &q_tokens,
+                    want_free,
+                    &provider_hints,
+                ) else {
+                    continue;
+                };
+                let target_key = entry.display_id.to_ascii_lowercase();
+                let cand = PricingCandidate {
+                    target: entry.display_id.clone(),
+                    source: index.source_id.clone(),
+                    matched_id: entry.display_id.clone(),
+                    pricing: index.entries[entry.entry_idx].pricing,
+                };
+                update_best_suggestion(&mut best_by_target, target_key, score, order, cand);
+            }
+        }
+    }
+
+    let mut ranked: Vec<(i32, usize, PricingCandidate)> = best_by_target.into_values().collect();
+    ranked.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.target.len().cmp(&b.2.target.len()))
+            .then_with(|| a.2.target.cmp(&b.2.target))
+    });
+    ranked.truncate(limit);
+    ranked.into_iter().map(|(_, _, cand)| cand).collect()
+}
+
+fn update_best_suggestion(
+    map: &mut HashMap<String, (i32, usize, PricingCandidate)>,
+    key: String,
+    score: i32,
+    order: usize,
+    cand: PricingCandidate,
+) {
+    match map.get(&key) {
+        Some((cur_score, cur_order, _)) if (*cur_score, std::cmp::Reverse(*cur_order)) >= (score, std::cmp::Reverse(order)) => {}
+        _ => {
+            map.insert(key, (score, order, cand));
+        }
+    }
+}
+
+fn score_search_entry(entry: &SuggestEntry, q_lower: &str, q_norm: &str) -> i32 {
+    let mut score = if entry.bare_lower == q_lower || entry.norm_bare == q_norm {
+        1000
+    } else if entry.bare_lower.starts_with(q_lower) || entry.norm_bare.starts_with(q_norm) {
+        800
+    } else if entry.display_id.to_ascii_lowercase().starts_with(q_lower) {
+        760
+    } else {
+        500
+    };
+    score -= i32::try_from(entry.bare_lower.len().min(60)).unwrap_or(60);
+    score += i32::from(entry.authority / 5);
+    if !entry.is_dated {
+        score += 20;
+    }
+    if entry.deprecated {
+        score -= 150;
+    }
+    if entry.is_zero_priced {
+        score -= 80;
+    }
+    if entry.has_noisy_suffix {
+        score -= 100;
+    }
+    score
+}
+
+fn score_auto_entry(
+    entry: &SuggestEntry,
+    q_bare: &str,
+    q_norm: &str,
+    q_dateless: &str,
+    q_tokens: &[String],
+    want_free: bool,
+    provider_hints: &[String],
+) -> Option<i32> {
+    let c_norm = entry.norm_bare.as_str();
+    if c_norm.is_empty() {
+        return None;
+    }
+    let mut score = if entry.bare_lower == q_bare || c_norm == q_norm {
+        1000
+    } else if !q_dateless.is_empty() && entry.dateless_bare == q_dateless {
+        920
+    } else if is_boundary_prefix(q_norm, c_norm) {
+        // 候选是待匹配模型的完整 token 前缀（如 `deepseek-v4-1-flash-wb` → `deepseek-v4-1-flash`）
+        let cand_len = i32::try_from(c_norm.len()).unwrap_or(0);
+        let diff = i32::try_from(q_norm.len().saturating_sub(c_norm.len())).unwrap_or(0);
+        720 + cand_len * 4 - diff * 2
+    } else if is_boundary_suffix(q_norm, c_norm) {
+        // 候选是待匹配模型的完整 token 后缀（如 `proxy-claude-opus-5-5` → `claude-opus-5-5`）
+        let cand_len = i32::try_from(c_norm.len()).unwrap_or(0);
+        let diff = i32::try_from(q_norm.len().saturating_sub(c_norm.len())).unwrap_or(0);
+        680 + cand_len * 4 - diff * 2
+    } else if is_boundary_substr(q_norm, c_norm) {
+        // 候选嵌入在待匹配模型中间（如 `cpa-deepseek-v4-1-flash-wb` → `deepseek-v4-1-flash`）
+        let cand_len = i32::try_from(c_norm.len()).unwrap_or(0);
+        let diff = i32::try_from(q_norm.len().saturating_sub(c_norm.len())).unwrap_or(0);
+        640 + cand_len * 4 - diff * 2
+    } else if is_boundary_prefix(c_norm, q_norm) {
+        let q_len = i32::try_from(q_norm.len()).unwrap_or(0);
+        let diff = i32::try_from(c_norm.len().saturating_sub(q_norm.len())).unwrap_or(0);
+        500 + q_len * 4 - diff * 2
+    } else {
+        let overlap = token_overlap(q_tokens, &entry.tokens);
+        let min_req = q_tokens.len().min(entry.tokens.len()).min(2);
+        if overlap < min_req || min_req == 0 {
+            return None;
+        }
+        let denom = q_tokens.len().max(entry.tokens.len()).max(1);
+        let ratio = i32::try_from(overlap * 100 / denom).unwrap_or(0);
+        200 + ratio * 3
+    };
+
+    if provider_hints.iter().any(|h| h == &entry.provider) {
+        score += 45;
+    }
+    score += i32::from(entry.authority / 5);
+    if !entry.is_dated {
+        score += 20;
+    }
+    if entry.deprecated {
+        score -= 150;
+    }
+    if entry.has_noisy_suffix && !(want_free && has_free_marker(&entry.bare_lower)) {
+        score -= 140;
+    }
+    // 查询本身不含档位/加速词时，避免把基础模型变体误推给 `-fast` / `-pro` / `-mini` 等
+    if entry.has_tier_suffix && !shares_tier_token(q_tokens, &entry.tokens) {
+        score -= 70;
+    }
+    (score >= 280).then_some(score)
+}
+
+fn split_model_tokens(norm: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in norm.split(['-', '_', '/', ':', '.']) {
+        if !part.is_empty() && !out.iter().any(|t| t == part) {
+            out.push(part.to_owned());
+        }
+    }
+    out
+}
+
+fn token_overlap(a: &[String], b: &[String]) -> usize {
+    a.iter().filter(|t| b.iter().any(|u| u == *t)).count()
+}
+
+fn is_boundary_char(byte: u8) -> bool {
+    matches!(byte, b'-' | b'_' | b':' | b'/' | b'.')
+}
+
+fn is_boundary_prefix(haystack: &str, needle: &str) -> bool {
+    needle.len() >= 4
+        && haystack.len() > needle.len()
+        && haystack.starts_with(needle)
+        && is_boundary_char(haystack.as_bytes()[needle.len()])
+}
+
+fn is_boundary_suffix(haystack: &str, needle: &str) -> bool {
+    needle.len() >= 4
+        && haystack.len() > needle.len()
+        && haystack.ends_with(needle)
+        && is_boundary_char(haystack.as_bytes()[haystack.len() - needle.len() - 1])
+}
+
+fn is_boundary_substr(haystack: &str, needle: &str) -> bool {
+    if needle.len() < 4 || haystack.len() <= needle.len() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(needle) {
+        let pos = start + offset;
+        let end = pos + needle.len();
+        let left_ok = pos == 0 || is_boundary_char(bytes[pos - 1]);
+        let right_ok = end == bytes.len() || is_boundary_char(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+        if start >= haystack.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn has_noisy_variant_suffix(bare_lower: &str) -> bool {
+    [
+        ":batch",
+        ":tee",
+        ":peft",
+        ":free",
+        "-free",
+        "-abliterated",
+        "-uncensored",
+        "-roleplay",
+        "-legal",
+        "-healthcare",
+        "-lossless",
+        "-maas",
+    ]
+    .iter()
+    .any(|marker| bare_lower.contains(marker))
+}
+
+const TIER_TOKENS: &[&str] = &[
+    "fast",
+    "ultrafast",
+    "highspeed",
+    "economy",
+    "spot",
+    "flex",
+    "mini",
+    "nano",
+    "lite",
+    "pro",
+    "max",
+    "ultra",
+    "prime",
+    "codex",
+];
+
+fn has_tier_variant_suffix(bare_lower: &str) -> bool {
+    bare_lower
+        .split(['-', '_', ':', '/'])
+        .any(|part| TIER_TOKENS.contains(&part))
+}
+
+fn shares_tier_token(q_tokens: &[String], c_tokens: &[String]) -> bool {
+    c_tokens
+        .iter()
+        .filter(|t| TIER_TOKENS.contains(&t.as_str()))
+        .all(|t| q_tokens.iter().any(|qt| qt == t))
 }
 
 fn insert_best<K: Eq + std::hash::Hash>(

@@ -68,7 +68,7 @@ pub(super) async fn steer(
     if message.content.is_empty() {
         return Err(CoreError::Config(t!("core.err.message_empty").into_owned()));
     }
-    super::prompt::request::validate_message_images(&message).await?;
+    super::prompt::request::validate_message_images(&inner.client, &message).await?;
     super::prompt::request::grant_referenced_files(&message, &runtime.sandbox_grants);
     if !runtime.steering.lock().await.accepting {
         return Ok(SteerResult {
@@ -576,6 +576,58 @@ pub(super) async fn manage(
             inner.broadcast_pricing_updated(status.clone());
             Ok(ConfigReply::PricingStatus(status))
         }
+        ConfigAction::PricingSuggest { model_id, query } => {
+            let config = inner.config();
+            let limit = if query.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+                12
+            } else {
+                6
+            };
+            Ok(ConfigReply::PricingSuggestions(
+                inner
+                    .pricing
+                    .suggest(&config, &model_id, query.as_deref(), limit),
+            ))
+        }
+        ConfigAction::SetPricingAlias { model_id, target } => {
+            let key = crate::pricing::strip_builtin_thinking_level(
+                crate::config::model::request_selector(model_id.trim()),
+            )
+            .to_owned();
+            if key.is_empty() || key.chars().any(char::is_control) {
+                return Err(CoreError::Config(
+                    moc_i18n::t!(
+                        "core.pricing.alias_invalid",
+                        alias = model_id,
+                        target = target.as_deref().unwrap_or("")
+                    )
+                    .into_owned(),
+                ));
+            }
+            let cleaned_target = match target {
+                Some(raw) => {
+                    let trimmed = raw.trim().to_owned();
+                    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                        return Err(CoreError::Config(
+                            moc_i18n::t!(
+                                "core.pricing.alias_invalid",
+                                alias = key,
+                                target = raw
+                            )
+                            .into_owned(),
+                        ));
+                    }
+                    Some(trimmed)
+                }
+                None => None,
+            };
+            let cwd = inner.config().cwd.clone();
+            let resolved = persist_pricing_alias(inner, &cwd, key, cleaned_target).await?;
+            inner.pricing.notify_config_changed();
+            let status = inner.pricing.status(&resolved);
+            inner.broadcast_pricing_updated(status.clone());
+            Ok(ConfigReply::PricingStatus(status))
+        }
         ConfigAction::Maintenance { apply } => {
             let cancel = ctx.cancel();
             let _epoch = tokio::select! {
@@ -656,6 +708,77 @@ pub(crate) async fn persist_sandbox_rule(
     inner.project_configs.write().clear();
     inner.reset_provider_gates();
     Ok(())
+}
+
+/// 将单条价格别名原子写入或移出全局 `[models.pricing.aliases]`，并热更新内存配置缓存。
+async fn persist_pricing_alias(
+    inner: &Arc<CoreInner>,
+    cwd: &Path,
+    model_id: String,
+    target: Option<String>,
+) -> Result<Arc<crate::config::ResolvedConfig>, CoreError> {
+    let _write = inner.config_write.lock().await;
+    let boot = inner.boot.clone();
+    let cwd_buf = cwd.to_path_buf();
+    let resolved = tokio::task::spawn_blocking(
+        move || -> Result<crate::config::ResolvedConfig, CoreError> {
+            let view = editor::inspect(&boot, ConfigScope::Global, &cwd_buf)?;
+            let mut doc = if view.document.is_object() {
+                view.document
+            } else {
+                serde_json::json!({})
+            };
+            let root = doc.as_object_mut().expect("doc 为 JSON 对象");
+            match target {
+                Some(val) => {
+                    let models = root
+                        .entry("models")
+                        .or_insert_with(|| serde_json::json!({}));
+                    if !models.is_object() {
+                        *models = serde_json::json!({});
+                    }
+                    let pricing = models
+                        .as_object_mut()
+                        .expect("models 为 JSON 对象")
+                        .entry("pricing")
+                        .or_insert_with(|| serde_json::json!({}));
+                    if !pricing.is_object() {
+                        *pricing = serde_json::json!({});
+                    }
+                    let aliases = pricing
+                        .as_object_mut()
+                        .expect("pricing 为 JSON 对象")
+                        .entry("aliases")
+                        .or_insert_with(|| serde_json::json!({}));
+                    if !aliases.is_object() {
+                        *aliases = serde_json::json!({});
+                    }
+                    aliases
+                        .as_object_mut()
+                        .expect("aliases 为 JSON 对象")
+                        .insert(model_id, serde_json::Value::String(val));
+                }
+                None => {
+                    if let Some(aliases) = root
+                        .get_mut("models")
+                        .and_then(|v| v.get_mut("pricing"))
+                        .and_then(|v| v.get_mut("aliases"))
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        aliases.retain(|k, _| !k.eq_ignore_ascii_case(&model_id));
+                    }
+                }
+            }
+            editor::save(&boot, ConfigScope::Global, &cwd_buf, doc, &view.revision)
+        },
+    )
+    .await
+    .map_err(|error| CoreError::Config(error.to_string()))??;
+    let arc = Arc::new(resolved);
+    *inner.config.write() = Arc::clone(&arc);
+    inner.project_configs.write().clear();
+    inner.reset_provider_gates();
+    Ok(arc)
 }
 
 #[cfg(test)]

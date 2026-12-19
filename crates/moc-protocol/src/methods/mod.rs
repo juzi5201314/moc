@@ -121,9 +121,10 @@ pub use lifecycle::{
 };
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
-    ExecutableKind, FieldKind, MaintenanceReport, PricingCatalogStatus, PricingSourceStatus,
-    PricingUpdated, ProviderTestResult, SessionSteer, SessionUnsteer, SettingsDocument,
-    ShellTestResult, SteerParams, SteerResult, UnsteerParams, UnsteerResult,
+    ExecutableKind, FieldKind, MaintenanceReport, PricingCandidate, PricingCatalogStatus,
+    PricingSourceStatus, PricingUpdated, ProviderTestResult, SessionSteer, SessionUnsteer,
+    SettingsDocument, ShellTestResult, SteerParams, SteerResult, UnpricedModelInfo, UnsteerParams,
+    UnsteerResult,
 };
 pub use mcp::{
     McpList, McpListParams, McpReconnect, McpReconnectParams, McpServerInfo, McpServerPhase,

@@ -498,3 +498,149 @@ pricing = {{ input = 9.0, output = 27.0 }}
     core.shutdown().await;
 }
 
+#[tokio::test]
+async fn suggests_variant_candidates_and_persists_aliases() {
+    use crate::{Core, CoreConfig};
+    use moc_protocol::ClientBuilder;
+    use moc_protocol::methods::{ClientInfo, ConfigAction, ConfigManage, ConfigReply};
+    use moc_protocol::{Server, transport};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models-dev.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "deepseek": {
+                "models": {
+                    "deepseek-v4.1-flash": { "cost": { "input": 0.14, "output": 0.56 } },
+                    "deepseek-v4.1-flash-1017-abliterated": { "cost": { "input": 0.3, "output": 1.2 } },
+                    "deepseek-v4.1-flash-fast": { "cost": { "input": 0.6, "output": 2.4 } }
+                }
+            },
+            "anthropic": {
+                "models": {
+                    "claude-opus-5-5": { "cost": { "input": 4.0, "output": 20.0 } }
+                }
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let url = format!("{}/models-dev.json", server.uri());
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            r#"[models.pricing]
+auto = true
+refresh_interval_hours = 0
+sources = ["{url}"]
+
+[providers.cpa-cx]
+api = "openai_responses"
+base_url = "http://localhost:18318/v1"
+api_key = "test-key"
+
+[providers.cpa-cx.models."deepseek-v4.1-flash-wb"]
+context_window = 128000
+"#
+        ),
+    )
+    .unwrap();
+
+    let boot = CoreConfig {
+        home: dir.path().to_path_buf(),
+        cwd,
+        user_home: Some(dir.path().to_path_buf()),
+        session_dir: Some(dir.path().join("sessions")),
+        ..CoreConfig::default()
+    };
+    let core =
+        Core::new_with_sandbox_support(boot, crate::sandbox::SandboxSupport::full_only()).unwrap();
+    let rpc_server = Server::new((*core).clone());
+    let (server_side, client_side) = transport::duplex(65536);
+    let _conn = rpc_server.spawn(server_side);
+    let (client, _) = ClientBuilder::new(ClientInfo {
+        name: "pricing-alias".into(),
+        version: "1".into(),
+        frontend: "test".into(),
+    })
+    .connect(client_side)
+    .await
+    .unwrap();
+
+    let _ = client
+        .call::<ConfigManage>(ConfigAction::RefreshPricing { source: None })
+        .await
+        .unwrap();
+
+    // 1. 变种后缀 `-wb` 不静默误匹配，但 status 自动推荐基准版排第 1
+    let ConfigReply::PricingStatus(status) = client
+        .call::<ConfigManage>(ConfigAction::PricingStatus)
+        .await
+        .unwrap()
+    else {
+        panic!("预期返回 PricingStatus");
+    };
+    assert_eq!(status.matched_models, 0);
+    assert_eq!(status.unpriced_models.len(), 1);
+    assert_eq!(
+        status.unpriced_models[0].model_id,
+        "cpa-cx/deepseek-v4.1-flash-wb"
+    );
+    assert_eq!(
+        status.unpriced_models[0].suggestions[0].target,
+        "deepseek/deepseek-v4.1-flash"
+    );
+
+    // 2. 关键词检索命中其他模型
+    let ConfigReply::PricingSuggestions(search_hits) = client
+        .call::<ConfigManage>(ConfigAction::PricingSuggest {
+            model_id: "cpa-cx/deepseek-v4.1-flash-wb".into(),
+            query: Some("opus".into()),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("预期返回 PricingSuggestions");
+    };
+    assert_eq!(search_hits[0].target, "anthropic/claude-opus-5-5");
+
+    // 3. 绑定 alias（自动剥离末尾思考等级）后立即生效并移出 unpriced_models
+    let ConfigReply::PricingStatus(bound) = client
+        .call::<ConfigManage>(ConfigAction::SetPricingAlias {
+            model_id: "cpa-cx/deepseek-v4.1-flash-wb:high".into(),
+            target: Some("deepseek/deepseek-v4.1-flash".into()),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("预期返回 PricingStatus");
+    };
+    assert_eq!(bound.matched_models, 1);
+    assert!(bound.unpriced_models.is_empty());
+    assert_eq!(
+        bound.aliases.get("cpa-cx/deepseek-v4.1-flash-wb"),
+        Some(&"deepseek/deepseek-v4.1-flash".to_owned())
+    );
+
+    // 4. 解绑后恢复未定价
+    let ConfigReply::PricingStatus(unbound) = client
+        .call::<ConfigManage>(ConfigAction::SetPricingAlias {
+            model_id: "cpa-cx/deepseek-v4.1-flash-wb".into(),
+            target: None,
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("预期返回 PricingStatus");
+    };
+    assert_eq!(unbound.matched_models, 0);
+    assert_eq!(unbound.unpriced_models.len(), 1);
+    assert!(unbound.aliases.is_empty());
+
+    core.shutdown().await;
+}
+

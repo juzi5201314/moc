@@ -229,7 +229,8 @@ impl SettingsPanel {
             Ok(ConfigReply::Models(_))
             | Ok(ConfigReply::ExecutableChoices(_))
             | Ok(ConfigReply::ProviderTest(_))
-            | Ok(ConfigReply::ShellTest(_)) => {}
+            | Ok(ConfigReply::ShellTest(_))
+            | Ok(ConfigReply::PricingSuggestions(_)) => {}
             Ok(ConfigReply::Maintenance(report)) => {
                 self.view = View::Maintenance { report, offset: 0 }
             }

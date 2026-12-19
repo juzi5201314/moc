@@ -35,6 +35,8 @@ auto = true
 refresh_interval_hours = 24
 # 按优先级依次匹配的在线价格源：内置支持 models.dev、litellm、openrouter，也可直接填写自定义 HTTP(S) JSON 地址
 sources = ["models.dev", "litellm", "openrouter"]
+# 模型价格别名映射：将私有变体（如 "cpa-cx/deepseek-v4.1-flash-wb"）绑定到在线目录规范模型 ID，价格仍随目录自动更新
+aliases = {}
 
 [swarm]
 max_members = 16

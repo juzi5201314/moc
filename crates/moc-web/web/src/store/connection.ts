@@ -12,6 +12,7 @@ import {
   type ConfigReply,
   type InitializeResult,
   PROTOCOL_VERSION,
+  type PricingCandidate,
   type PricingCatalogStatus,
 } from "@/protocol/types";
 import { useSessionMeta } from "./session-meta";
@@ -35,6 +36,8 @@ export type ConnectionState = {
   refreshCommands: () => Promise<void>;
   refreshPricingStatus: () => Promise<PricingCatalogStatus | null>;
   refreshPricing: (source?: string) => Promise<PricingCatalogStatus>;
+  suggestPricing: (modelId: string, query?: string) => Promise<PricingCandidate[]>;
+  setPricingAlias: (modelId: string, target: string | null) => Promise<PricingCatalogStatus>;
 };
 
 export const useConnection = create<ConnectionState>()((set, get) => ({
@@ -92,6 +95,34 @@ export const useConnection = create<ConnectionState>()((set, get) => ({
     } finally {
       set({ pricingRefreshing: false });
     }
+  },
+  suggestPricing: async (modelId: string, query?: string) => {
+    const reply = await rpc.call<ConfigReply>("config/manage", {
+      action: "pricing_suggest",
+      model_id: modelId,
+      ...(query?.trim() ? { query: query.trim() } : {}),
+    });
+    if (reply.kind !== "pricing_suggestions") {
+      throw new Error(t("sd.bad_reply"));
+    }
+    return reply.data;
+  },
+  setPricingAlias: async (modelId: string, target: string | null) => {
+    const reply = await rpc.call<ConfigReply>("config/manage", {
+      action: "set_pricing_alias",
+      model_id: modelId,
+      ...(target ? { target } : {}),
+    });
+    if (reply.kind !== "pricing_status") {
+      throw new Error(t("sd.bad_reply"));
+    }
+    set((state) => ({
+      pricingStatus: reply.data,
+      pricingRefreshing: reply.data.refreshing,
+      pricingRevision: state.pricingRevision + 1,
+    }));
+    await get().refreshConfig();
+    return reply.data;
   },
 }));
 

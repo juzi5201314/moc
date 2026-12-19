@@ -317,7 +317,12 @@ fn walk(
         && path
             .first()
             .is_some_and(|root| root == "providers" || root == "defaults");
+    let is_pricing_aliases = path.len() == 3
+        && path[0] == "models"
+        && path[1] == "pricing"
+        && path[2] == "aliases";
     let object_editor = is_model_pricing
+        || is_pricing_aliases
         || path.last().is_some_and(|key| {
             matches!(
                 key.as_str(),

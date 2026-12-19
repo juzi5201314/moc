@@ -8,7 +8,7 @@
 pub mod matcher;
 pub mod parse;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::StreamExt;
 use moc_i18n::t;
 use moc_protocol::{
-    ModelPricing, PricingCatalogStatus, PricingOrigin, PricingSourceStatus,
+    ModelPricing, PricingCandidate, PricingCatalogStatus, PricingOrigin, PricingSourceStatus,
+    UnpricedModelInfo,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ use tokio::sync::{Mutex, Notify};
 
 use crate::CoreError;
 use crate::config::ResolvedConfig;
-use matcher::{PricingMatch, SourceIndex, resolve_across_sources};
+use matcher::{PricingMatch, SourceIndex, resolve_across_sources, suggest_across_sources};
 use parse::{CatalogPriceEntry, SourceFormat, parse_payload};
 
 /// 内置价格源 ID 与默认地址。
@@ -63,6 +64,9 @@ pub struct PricingConfig {
     pub refresh_interval_hours: u64,
     /// 按优先级顺序启用的在线价格源（内置名或自定义 `http(s)://` URL）。
     pub sources: Vec<String>,
+    /// 模型价格别名映射：将自定义变体 ID（`provider/model` 或裸名）显式绑定到在线目录中的规范模型 ID。
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
 }
 
 impl Default for PricingConfig {
@@ -71,6 +75,7 @@ impl Default for PricingConfig {
             auto: true,
             refresh_interval_hours: DEFAULT_REFRESH_INTERVAL_HOURS,
             sources: DEFAULT_SOURCES.iter().map(|s| (*s).to_owned()).collect(),
+            aliases: BTreeMap::new(),
         }
     }
 }
@@ -139,7 +144,57 @@ pub fn validate_pricing_config(config: &PricingConfig) -> Result<(), CoreError> 
     for source in &config.sources {
         PricingSourceSpec::parse(source)?;
     }
+    for (alias, target) in &config.aliases {
+        if alias.trim().is_empty()
+            || alias.chars().any(char::is_control)
+            || target.trim().is_empty()
+            || target.chars().any(char::is_control)
+        {
+            return Err(CoreError::Config(
+                t!("core.pricing.alias_invalid", alias = alias, target = target).into_owned(),
+            ));
+        }
+    }
     Ok(())
+}
+
+/// 在价格别名映射中查找 `provider_id/model_id` 或裸 `model_id`（优先精确匹配，再忽略 ASCII 大小写）。
+fn lookup_alias<'a>(
+    aliases: &'a BTreeMap<String, String>,
+    provider_id: &str,
+    model_id: &str,
+) -> Option<&'a str> {
+    if aliases.is_empty() {
+        return None;
+    }
+    let full = if provider_id.is_empty() {
+        None
+    } else {
+        Some(format!("{provider_id}/{model_id}"))
+    };
+    if let Some(ref f) = full
+        && let Some(target) = aliases.get(f).map(|s| s.trim()).filter(|s| !s.is_empty())
+    {
+        return Some(target);
+    }
+    if let Some(target) = aliases
+        .get(model_id)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(target);
+    }
+    if let Some(ref f) = full
+        && let Some((_, target)) = aliases
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case(f) && !v.trim().is_empty())
+    {
+        return Some(target.trim());
+    }
+    aliases
+        .iter()
+        .find(|(k, v)| k.eq_ignore_ascii_case(model_id) && !v.trim().is_empty())
+        .map(|(_, v)| v.trim())
 }
 
 /// 解析并去重配置中的全部价格源（保留用户指定的优先级顺序）。
@@ -265,7 +320,7 @@ impl PricingService {
         self.wake.notified().await;
     }
 
-    /// 按「手动配置 → 在线自动匹配」解析指定模型的有效定价与来源。
+    /// 按「手动配置 → 显式价格别名 → 在线自动匹配」解析指定模型的有效定价与来源。
     pub fn resolve_effective(
         &self,
         config: &PricingConfig,
@@ -277,7 +332,8 @@ impl PricingService {
         if let Some(pricing) = manual {
             return (Some(pricing), Some(PricingOrigin::Manual));
         }
-        if !config.auto {
+        let has_alias = lookup_alias(&config.aliases, provider_id, model_id).is_some();
+        if !has_alias && !config.auto {
             return (None, None);
         }
         let Some(matched) = self.match_online(config, provider_id, model_id, base_url) else {
@@ -292,7 +348,7 @@ impl PricingService {
         )
     }
 
-    /// 仅从在线缓存目录中匹配模型价格（不看手动配置）。
+    /// 仅从在线缓存目录中匹配模型价格（不看手动配置；优先检查 `aliases` 显式绑定）。
     pub fn match_online(
         &self,
         config: &PricingConfig,
@@ -300,7 +356,8 @@ impl PricingService {
         model_id: &str,
         base_url: Option<&str>,
     ) -> Option<PricingMatch> {
-        if !config.auto {
+        let alias_target = lookup_alias(&config.aliases, provider_id, model_id);
+        if alias_target.is_none() && !config.auto {
             return None;
         }
         let specs = resolve_sources(config);
@@ -316,7 +373,61 @@ impl PricingService {
         if indexes.is_empty() {
             return None;
         }
+        if let Some(target) = alias_target {
+            let (alias_provider, alias_model) = match target.split_once('/') {
+                Some((p, m)) if !p.is_empty() && !m.is_empty() => (p, m),
+                _ => ("", target),
+            };
+            return resolve_across_sources(&indexes, alias_provider, alias_model, None);
+        }
         resolve_across_sources(&indexes, provider_id, model_id, base_url)
+    }
+
+    /// 为指定模型自动推荐或按关键词检索可绑定的在线价格目录候选。
+    pub fn suggest(
+        &self,
+        config: &ResolvedConfig,
+        selector: &str,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Vec<PricingCandidate> {
+        let specs = resolve_sources(&config.pricing);
+        if specs.is_empty() {
+            return Vec::new();
+        }
+        let actual = crate::config::model::request_selector(selector);
+        let stripped = strip_builtin_thinking_level(actual);
+        let (provider_id, model_id, base_url) = if let Ok(resolved) = config.resolve_model(actual) {
+            (
+                resolved.provider_id,
+                resolved.model_id,
+                Some(resolved.llm.base_url),
+            )
+        } else {
+            let (p, m) = match stripped.split_once('/') {
+                Some((p, m)) if !p.is_empty() && !m.is_empty() => (p, m),
+                _ => ("", stripped),
+            };
+            (
+                p.to_owned(),
+                m.to_owned(),
+                config.provider_base_url(p).map(str::to_owned),
+            )
+        };
+        let guard = self.state.read();
+        let indexes: Vec<&SourceIndex> = specs
+            .iter()
+            .filter_map(|spec| guard.sources.get(&spec.id).map(|rt| &rt.index))
+            .filter(|idx| idx.len() > 0)
+            .collect();
+        suggest_across_sources(
+            &indexes,
+            &provider_id,
+            &model_id,
+            base_url.as_deref(),
+            query,
+            limit,
+        )
     }
 
     /// 为 `session/usage` 中的一行历史模型选择器解析权威定价：
@@ -400,10 +511,11 @@ impl PricingService {
 
         let models = config.available_models();
         let configured_models = models.len();
-        let matched_models = models
-            .iter()
-            .filter(|model| {
-                self.resolve_effective(
+        let mut matched_models = 0usize;
+        let mut unpriced = Vec::new();
+        for model in &models {
+            let priced = self
+                .resolve_effective(
                     &config.pricing,
                     model.pricing,
                     &model.provider_id,
@@ -411,9 +523,45 @@ impl PricingService {
                     Some(&model.llm.base_url),
                 )
                 .0
-                .is_some()
-            })
-            .count();
+                .is_some();
+            if priced {
+                matched_models += 1;
+            } else {
+                unpriced.push((
+                    model.id.clone(),
+                    model.provider_id.clone(),
+                    model.model_id.clone(),
+                    model.llm.base_url.clone(),
+                ));
+            }
+        }
+        let unpriced_models = if unpriced.is_empty() {
+            Vec::new()
+        } else {
+            let guard = self.state.read();
+            let indexes: Vec<&SourceIndex> = specs
+                .iter()
+                .filter_map(|spec| guard.sources.get(&spec.id).map(|rt| &rt.index))
+                .filter(|idx| idx.len() > 0)
+                .collect();
+            unpriced
+                .into_iter()
+                .map(|(id, provider_id, model_id, base_url)| {
+                    let suggestions = suggest_across_sources(
+                        &indexes,
+                        &provider_id,
+                        &model_id,
+                        Some(&base_url),
+                        None,
+                        3,
+                    );
+                    UnpricedModelInfo {
+                        model_id: id,
+                        suggestions,
+                    }
+                })
+                .collect()
+        };
 
         let next_refresh_at_ms = if config.pricing.auto
             && config.pricing.refresh_interval_hours > 0
@@ -442,6 +590,8 @@ impl PricingService {
             last_updated_at_ms,
             next_refresh_at_ms,
             sources,
+            aliases: config.pricing.aliases.clone(),
+            unpriced_models,
         }
     }
 
@@ -846,7 +996,7 @@ fn save_cache_to_disk(path: &Path, cache: &PersistedCache) {
 }
 
 /// 从已移除模型的历史 selector 尾部剥离内置思考等级（保留 `:free`、`:32b` 等模型名后缀）。
-fn strip_builtin_thinking_level(selector: &str) -> &str {
+pub(crate) fn strip_builtin_thinking_level(selector: &str) -> &str {
     let Some((base, level)) = selector.rsplit_once(':') else {
         return selector;
     };

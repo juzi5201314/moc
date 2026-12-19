@@ -190,6 +190,10 @@ desc = { zh = "后台定时拉取最新在线价格的间隔小时数（默认 2
 label = { zh = "Pricing Sources", en = "Pricing Sources" }
 desc = { zh = "按优先级顺序匹配的在线价格源，支持内置源（models.dev、litellm、openrouter）或自定义 HTTP(S) JSON 地址。", en = "Online pricing feeds tried in priority order: built-ins (models.dev, litellm, openrouter) or custom HTTP(S) JSON URLs." }
 
+[core.config.fields.models_pricing_aliases]
+label = { zh = "Pricing Aliases", en = "Pricing Aliases" }
+desc = { zh = "将带自定义前缀或后缀的变体模型绑定到在线目录中的规范模型 ID，单价仍随价格表自动更新。", en = "Map custom model variants with extra prefixes or suffixes to canonical catalog IDs while keeping auto-updated pricing." }
+
 [core.config.fields.models_fusion_sidekick]
 label = { zh = "Fusion Sidekick", en = "Fusion Sidekick" }
 desc = { zh = "负责实现与测试的执行模型。", en = "Execution model for implementation and testing." }
@@ -1841,6 +1845,7 @@ pause_cancel = { zh = "取消此次等待", en = "Cancel this wait" }
 [core.pricing]
 interval_invalid = { zh = "models.pricing.refresh_interval_hours 须在 0 到 8760 之间", en = "models.pricing.refresh_interval_hours must be between 0 and 8760" }
 source_invalid = { zh = "models.pricing.sources 包含无效价格源 `%{value}`：仅支持 models.dev、litellm、openrouter 或 http(s):// 地址", en = "Invalid pricing source `%{value}` in models.pricing.sources: expected models.dev, litellm, openrouter, or an http(s):// URL" }
+alias_invalid = { zh = "models.pricing.aliases 包含无效绑定 `%{alias}` → `%{target}`", en = "Invalid pricing alias `%{alias}` → `%{target}` in models.pricing.aliases" }
 source_not_found = { zh = "未配置价格源 `%{source}`", en = "Pricing source `%{source}` is not configured" }
 fetch_failed = { zh = "拉取失败：%{error}", en = "Fetch failed: %{error}" }
 http_status = { zh = "HTTP %{status}", en = "HTTP %{status}" }

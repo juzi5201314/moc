@@ -875,6 +875,8 @@ fn usage_formats_cost_and_pricing_status() {
             checked_at_ms: Some(1_700_000_000_000),
             error: None,
         }],
+        aliases: Default::default(),
+        unpriced_models: Vec::new(),
     };
     let pricing_text = crate::event::usage::format_pricing_status(&status, true);
     assert!(pricing_text.contains("3/4"), "{pricing_text}");

@@ -2,6 +2,7 @@
 
 import {
   ArrowUpIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   CircleXIcon,
   Loader2Icon,
@@ -16,6 +17,12 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { IconButton } from "@/components/common/icon-button";
 import { PlainLines } from "@/components/common/plain-lines";
+import {
+  displayShortModel,
+  formatPricingPair,
+  normalizeAliasModelKey,
+  PricingBindPopover,
+} from "@/components/settings/pricing-bind";
 import { SwarmBreakdown } from "@/components/swarm/usage";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,7 +46,13 @@ import { cacheHitRate, formatCost, outputTps, outputTpsValue } from "@/lib/usage
 import { type FetchState, useFetch } from "@/lib/use-fetch";
 import { cn } from "@/lib/utils";
 import { rpc } from "@/protocol/client";
-import type { AgentInfo, AgentListResult, SessionUsageResult } from "@/protocol/types";
+import type {
+  AgentInfo,
+  AgentListResult,
+  ModelInfo,
+  PricingCandidate,
+  SessionUsageResult,
+} from "@/protocol/types";
 import { useBtw } from "@/store/btw";
 import { selectModels, useConnection } from "@/store/connection";
 import { focusSubagentInMain } from "@/store/panel-actions";
@@ -371,6 +384,207 @@ function UsageRow({
   );
 }
 
+const MAX_INLINE_UNPRICED = 3;
+
+function MissingPricingBanner({
+  data,
+  models,
+  refreshing,
+  onRefresh,
+  onReload,
+}: {
+  data: SessionUsageResult;
+  models: ModelInfo[];
+  refreshing: boolean;
+  onRefresh: () => void;
+  onReload: () => void;
+}) {
+  const t = useT();
+  const suggestPricing = useConnection((state) => state.suggestPricing);
+  const setPricingAlias = useConnection((state) => state.setPricingAlias);
+  const pricingRevision = useConnection((state) => state.pricingRevision);
+  const [suggestionsById, setSuggestionsById] = useState<Record<string, PricingCandidate[]>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const unpricedIds = useMemo(() => {
+    const seen = new Set<string>();
+    const collect = (rows: SessionUsageResult["models"]) => {
+      for (const row of rows) {
+        if (modelCost(row, models) !== null) continue;
+        const key = normalizeAliasModelKey(row.model, models);
+        if (key && key !== "total") seen.add(key);
+      }
+    };
+    collect(data.models);
+    if (data.swarm) {
+      for (const member of data.swarm.members) collect(member.models);
+    }
+    return [...seen];
+  }, [data, models]);
+
+  const unpricedKey = unpricedIds.join("\0");
+  const visibleIds = unpricedIds.slice(0, MAX_INLINE_UNPRICED);
+  const remaining = Math.max(0, unpricedIds.length - visibleIds.length);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 依赖稳定的 unpricedKey 与 pricingRevision 避免无谓重查
+  useEffect(() => {
+    if (visibleIds.length === 0) {
+      setSuggestionsById({});
+      return;
+    }
+    let active = true;
+    void Promise.all(
+      visibleIds.map(async (id) => {
+        try {
+          const list = await suggestPricing(id);
+          return [id, list] as const;
+        } catch {
+          return [id, [] as PricingCandidate[]] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (!active) return;
+      const next: Record<string, PricingCandidate[]> = {};
+      for (const [id, list] of entries) next[id] = list;
+      setSuggestionsById(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [unpricedKey, pricingRevision, suggestPricing]);
+
+  const openPricingSettings = () => {
+    useUi.getState().set({ statusPopover: null });
+    openSettings("pricing");
+  };
+
+  const handleBind = async (modelId: string, candidate: PricingCandidate) => {
+    setBusyId(modelId);
+    try {
+      await setPricingAlias(modelId, candidate.target);
+      onReload();
+      toast.success(
+        t("it.pricing_bound", { model: displayShortModel(modelId), target: candidate.target }),
+      );
+    } catch (err) {
+      toast.error(t("it.pricing_bind_failed", { error: errorText(err) }));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="overflow-hidden rounded-lg bg-surface-hover">
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-2xs text-muted-foreground">
+        <span className="min-w-0 truncate">{t("it.pricing_missing")}</span>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={refreshing}
+            onClick={onRefresh}
+            className="h-6 px-1.5 text-2xs"
+          >
+            <RefreshCwIcon className={cn("size-3", refreshing && "animate-spin")} />
+            {t("it.pricing_refresh")}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={openPricingSettings}
+            className="h-6 px-1.5 text-2xs"
+          >
+            {t("it.pricing_settings")}
+          </Button>
+        </div>
+      </div>
+
+      {visibleIds.length > 0 && (
+        <div className="divide-y divide-border-subtle/60 border-t border-border-subtle/70">
+          {visibleIds.map((modelId) => {
+            const suggestions = suggestionsById[modelId] ?? [];
+            const best = suggestions[0];
+            const busy = busyId === modelId;
+            return (
+              <div key={modelId} className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                <div className="min-w-0 flex-1">
+                  <div title={modelId} className="truncate font-mono text-2xs text-foreground">
+                    {displayShortModel(modelId)}
+                  </div>
+                  {best && (
+                    <div
+                      title={`${best.source} · ${best.matched_id}`}
+                      className="mt-0.5 truncate font-mono text-2xs tabular-nums text-text-tertiary"
+                    >
+                      → {best.target} · {formatPricingPair(best.pricing)}
+                    </div>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {best && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => void handleBind(modelId, best)}
+                      className="h-6 px-2 text-2xs"
+                    >
+                      {t("it.pricing_bind")}
+                    </Button>
+                  )}
+                  <PricingBindPopover
+                    modelId={modelId}
+                    initialSuggestions={suggestions}
+                    disabled={busy}
+                    side="left"
+                    align="center"
+                    onSelect={(cand) => void handleBind(modelId, cand)}
+                  >
+                    {best ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        aria-label={t("it.pricing_pick_other")}
+                        title={t("it.pricing_pick_other")}
+                        className="h-6 w-5 px-0"
+                      >
+                        <ChevronDownIcon className="size-3" />
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        className="h-6 px-2 text-2xs"
+                      >
+                        {t("it.pricing_match")}
+                      </Button>
+                    )}
+                  </PricingBindPopover>
+                </div>
+              </div>
+            );
+          })}
+          {remaining > 0 && (
+            <button
+              type="button"
+              onClick={openPricingSettings}
+              className="flex w-full items-center justify-between px-2.5 py-1 text-left text-2xs text-text-tertiary transition-colors hover:text-foreground"
+            >
+              <span>{t("it.pricing_more_unpriced", { n: remaining })}</span>
+              <span>{t("it.pricing_settings")} →</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function UsageTab({
   sessionId,
   usage,
@@ -490,34 +704,13 @@ export function UsageTab({
         </div>
 
         {cost === null && (
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-hover px-2.5 py-1.5 text-2xs text-muted-foreground">
-            <span className="min-w-0 truncate">{t("it.pricing_missing")}</span>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={pricingRefreshing}
-                onClick={() => void handleRefreshPricing()}
-                className="h-6 px-1.5 text-2xs"
-              >
-                <RefreshCwIcon className={cn("size-3", pricingRefreshing && "animate-spin")} />
-                {t("it.pricing_refresh")}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  useUi.getState().set({ statusPopover: null });
-                  openSettings("pricing");
-                }}
-                className="h-6 px-1.5 text-2xs"
-              >
-                {t("it.pricing_settings")}
-              </Button>
-            </div>
-          </div>
+          <MissingPricingBanner
+            data={data}
+            models={models}
+            refreshing={pricingRefreshing}
+            onRefresh={() => void handleRefreshPricing()}
+            onReload={reload}
+          />
         )}
 
         {/* 精简键值明细：省去大量空值占位方块 */}

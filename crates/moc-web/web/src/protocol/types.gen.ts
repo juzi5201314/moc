@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 5f3be90e1bc95086
+// schema sha256: a29793159edb3744
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -523,6 +523,16 @@ export type ConfigAction =
       source?: string | null;
     }
   | {
+      action: "pricing_suggest";
+      model_id: string;
+      query?: string | null;
+    }
+  | {
+      action: "set_pricing_alias";
+      model_id: string;
+      target?: string | null;
+    }
+  | {
       action: "maintenance";
       apply: boolean;
     };
@@ -643,6 +653,10 @@ export type ConfigReply =
   | {
       data: PricingCatalogStatus;
       kind: "pricing_status";
+    }
+  | {
+      data: PricingCandidate[];
+      kind: "pricing_suggestions";
     }
   | {
       data: string;
@@ -3400,6 +3414,12 @@ export interface MaintenanceReport {
  */
 export interface PricingCatalogStatus {
   /**
+   * 当前生效的模型价格别名映射（源模型 ID → 绑定目标模型 ID）。
+   */
+  aliases?: {
+    [k: string]: string;
+  };
+  /**
    * 是否启用在线价格自动匹配。
    */
   auto: boolean;
@@ -3435,6 +3455,10 @@ export interface PricingCatalogStatus {
    * 所有启用源当前缓存的模型价格总条数。
    */
   total_models: number;
+  /**
+   * 当前未定价的已配置对话模型及其自动推荐候选。
+   */
+  unpriced_models?: UnpricedModelInfo[];
 }
 /**
  * 单个在线价格源的同步状态。
@@ -3471,6 +3495,68 @@ export interface PricingSourceStatus {
    * 实际拉取 URL。
    */
   url: string;
+}
+/**
+ * 当前未获得定价的已配置模型及其自动推荐候选。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "UnpricedModelInfo".
+ */
+export interface UnpricedModelInfo {
+  /**
+   * 模型 ID（`provider/model`）。
+   */
+  model_id: string;
+  /**
+   * 基于在线价格缓存自动推荐的最佳候选列表（按相关度降序）。
+   */
+  suggestions?: PricingCandidate[];
+}
+/**
+ * 可用于绑定模型价格别名的在线目录候选条目。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PricingCandidate".
+ */
+export interface PricingCandidate {
+  /**
+   * 在该源中的完整展示键。
+   */
+  matched_id: string;
+  pricing: ModelPricing1;
+  /**
+   * 命中的在线价格源标识（如 `models.dev`、`litellm`、`openrouter` 或自定义 URL）。
+   */
+  source: string;
+  /**
+   * 写入 `models.pricing.aliases` 的目标模型标识（如 `deepseek/deepseek-v4.1-flash`）。
+   */
+  target: string;
+}
+/**
+ * 每百万 token 定价（美元）。
+ *
+ * `input` / `output` 必填；缓存两项选填，未配置时前端可按全价估算或跳过。
+ * 注意 moc-llm 的 `Usage::input_tokens` 已折入缓存命中部分，费用应按
+ * `input - cached` 计非命中输入、`cached` 按 `cache_read` 单价计。
+ */
+export interface ModelPricing1 {
+  /**
+   * 缓存命中输入，每百万 token；`None` 表示未配置。
+   */
+  cache_read?: number | null;
+  /**
+   * 缓存写入输入，每百万 token；`None` 表示未配置。
+   */
+  cache_write?: number | null;
+  /**
+   * 非缓存输入，每百万 token。
+   */
+  input: number;
+  /**
+   * 输出，每百万 token。
+   */
+  output: number;
 }
 /**
  * 当前会话按阈值自动压缩的策略。

@@ -2,7 +2,14 @@
 // - 管理 `[models.pricing]`（自动匹配开关、定时更新间隔、价格源优先级与自定义 URL）；
 // - 展示匹配覆盖率、最近同步/下次计划时间与每个价格源的实时状态，支持全量或单源手动刷新。
 
-import { ArrowDownIcon, ArrowUpIcon, PlusIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  ChevronDownIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -13,12 +20,14 @@ import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type {
   ConfigField,
+  PricingCandidate,
   PricingCatalogStatus,
   PricingSourceStatus,
   SettingsDocument,
 } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
+import { formatPricingPair, PricingBindPopover } from "./pricing-bind";
 import { useSettings, writeField } from "./settings-store";
 
 const BUILTIN_SOURCES = ["models.dev", "litellm", "openrouter"] as const;
@@ -304,7 +313,9 @@ export function PricingCatalogSection({
   const refreshing = useConnection((state) => state.pricingRefreshing);
   const refreshPricingStatus = useConnection((state) => state.refreshPricingStatus);
   const refreshPricing = useConnection((state) => state.refreshPricing);
+  const setPricingAlias = useConnection((state) => state.setPricingAlias);
   const [busySource, setBusySource] = useState<string | null>(null);
+  const [busyAlias, setBusyAlias] = useState<string | null>(null);
 
   useEffect(() => {
     void doc.revision;
@@ -315,6 +326,9 @@ export function PricingCatalogSection({
   const autoField = fields.find((field) => field.path[2] === "auto");
   const intervalField = fields.find((field) => field.path[2] === "refresh_interval_hours");
   const sourcesField = fields.find((field) => field.path[2] === "sources");
+
+  const aliasEntries = Object.entries(status?.aliases ?? {});
+  const unpricedModels = status?.unpriced_models ?? [];
 
   const handleRefresh = async (source?: string) => {
     if (source) setBusySource(source);
@@ -334,72 +348,215 @@ export function PricingCatalogSection({
     }
   };
 
-  return (
-    <section className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <h3 className="text-xs font-medium text-text-tertiary">{t("ss.pricing_title")}</h3>
-        <div className="flex items-center gap-2">
-          {status && (
-            <span className="font-mono text-2xs tabular-nums text-text-tertiary">
-              {t("ss.pricing_coverage", {
-                matched: status.matched_models,
-                total: status.configured_models,
-                cached: status.total_models.toLocaleString(),
-              })}
-            </span>
-          )}
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            disabled={!online || refreshing || busySource !== null}
-            onClick={() => void handleRefresh()}
-          >
-            <RefreshCwIcon
-              className={cn("size-3", (refreshing || busySource !== null) && "animate-spin")}
-            />
-            {t("ss.pricing_refresh")}
-          </Button>
-        </div>
-      </div>
+  const handleBindAlias = async (modelId: string, candidate: PricingCandidate) => {
+    setBusyAlias(modelId);
+    try {
+      await setPricingAlias(modelId, candidate.target);
+      toast.success(t("it.pricing_bound", { model: modelId, target: candidate.target }));
+    } catch (error) {
+      toast.error(t("it.pricing_bind_failed", { error: errorText(error) }));
+    } finally {
+      setBusyAlias(null);
+    }
+  };
 
-      <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
-        {autoField && <FieldRow field={autoField} doc={doc} />}
-        {intervalField && <FieldRow field={intervalField} doc={doc} />}
-        {status && (
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 text-2xs text-text-tertiary">
-            <span
-              title={
-                status.last_updated_at_ms ? localDateTime(status.last_updated_at_ms) : undefined
-              }
+  const handleRemoveAlias = async (modelId: string) => {
+    setBusyAlias(modelId);
+    try {
+      await setPricingAlias(modelId, null);
+      toast.success(t("it.pricing_unbound", { model: modelId }));
+    } catch (error) {
+      toast.error(t("it.pricing_bind_failed", { error: errorText(error) }));
+    } finally {
+      setBusyAlias(null);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <section className="space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <h3 className="text-xs font-medium text-text-tertiary">{t("ss.pricing_title")}</h3>
+          <div className="flex items-center gap-2">
+            {status && (
+              <span className="font-mono text-2xs tabular-nums text-text-tertiary">
+                {t("ss.pricing_coverage", {
+                  matched: status.matched_models,
+                  total: status.configured_models,
+                  cached: status.total_models.toLocaleString(),
+                })}
+              </span>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={!online || refreshing || busySource !== null}
+              onClick={() => void handleRefresh()}
             >
-              {status.last_updated_at_ms
-                ? t("ss.pricing_updated", { time: relativeTime(status.last_updated_at_ms) })
-                : t("ss.pricing_not_synced")}
-            </span>
-            <span
-              className="font-mono tabular-nums"
-              title={
-                status.next_refresh_at_ms ? localDateTime(status.next_refresh_at_ms) : undefined
-              }
-            >
-              {status.auto && status.refresh_interval_hours > 0 && status.next_refresh_at_ms
-                ? t("ss.pricing_next_sync", { time: formatNextSync(status.next_refresh_at_ms) })
-                : t("ss.pricing_manual_only")}
+              <RefreshCwIcon
+                className={cn("size-3", (refreshing || busySource !== null) && "animate-spin")}
+              />
+              {t("ss.pricing_refresh")}
+            </Button>
+          </div>
+        </div>
+
+        <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+          {autoField && <FieldRow field={autoField} doc={doc} />}
+          {intervalField && <FieldRow field={intervalField} doc={doc} />}
+          {status && (
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 text-2xs text-text-tertiary">
+              <span
+                title={
+                  status.last_updated_at_ms ? localDateTime(status.last_updated_at_ms) : undefined
+                }
+              >
+                {status.last_updated_at_ms
+                  ? t("ss.pricing_updated", { time: relativeTime(status.last_updated_at_ms) })
+                  : t("ss.pricing_not_synced")}
+              </span>
+              <span
+                className="font-mono tabular-nums"
+                title={
+                  status.next_refresh_at_ms ? localDateTime(status.next_refresh_at_ms) : undefined
+                }
+              >
+                {status.auto && status.refresh_interval_hours > 0 && status.next_refresh_at_ms
+                  ? t("ss.pricing_next_sync", { time: formatNextSync(status.next_refresh_at_ms) })
+                  : t("ss.pricing_manual_only")}
+              </span>
+            </div>
+          )}
+          {sourcesField && (
+            <PricingSourcesRow
+              field={sourcesField}
+              doc={doc}
+              status={status}
+              busySource={busySource}
+              refreshing={refreshing}
+              onRefreshSource={(source) => void handleRefresh(source)}
+            />
+          )}
+        </div>
+      </section>
+
+      {unpricedModels.length > 0 && (
+        <section className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div>
+              <h3 className="text-xs font-medium text-text-tertiary">
+                {t("ss.pricing_unpriced_title")}
+              </h3>
+              <p className="mt-0.5 text-2xs text-text-tertiary">{t("ss.pricing_unpriced_desc")}</p>
+            </div>
+            <span className="font-mono text-2xs tabular-nums text-text-tertiary">
+              {unpricedModels.length}
             </span>
           </div>
-        )}
-        {sourcesField && (
-          <PricingSourcesRow
-            field={sourcesField}
-            doc={doc}
-            status={status}
-            busySource={busySource}
-            refreshing={refreshing}
-            onRefreshSource={(source) => void handleRefresh(source)}
-          />
-        )}
-      </div>
-    </section>
+          <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+            {unpricedModels.map((item) => {
+              const suggestions = item.suggestions ?? [];
+              const best = suggestions[0];
+              const busy = busyAlias === item.model_id;
+              return (
+                <div
+                  key={item.model_id}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div
+                      title={item.model_id}
+                      className="truncate font-mono text-xs text-foreground"
+                    >
+                      {item.model_id}
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-2xs tabular-nums text-text-tertiary">
+                      {best
+                        ? `→ ${best.target} · ${formatPricingPair(best.pricing)} · ${best.source}`
+                        : t("ss.pricing_no_suggestion")}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {best && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={!online || busy}
+                        onClick={() => void handleBindAlias(item.model_id, best)}
+                      >
+                        {t("it.pricing_bind")}
+                      </Button>
+                    )}
+                    <PricingBindPopover
+                      modelId={item.model_id}
+                      initialSuggestions={suggestions}
+                      disabled={!online || busy}
+                      onSelect={(cand) => void handleBindAlias(item.model_id, cand)}
+                    >
+                      {best ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          aria-label={t("it.pricing_pick_other")}
+                          title={t("it.pricing_pick_other")}
+                          className="w-6 px-0"
+                        >
+                          <ChevronDownIcon className="size-3.5" />
+                        </Button>
+                      ) : (
+                        <Button type="button" variant="secondary" size="xs">
+                          {t("it.pricing_match")}
+                        </Button>
+                      )}
+                    </PricingBindPopover>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {aliasEntries.length > 0 && (
+        <section className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div>
+              <h3 className="text-xs font-medium text-text-tertiary">
+                {t("ss.pricing_aliases_title")}
+              </h3>
+              <p className="mt-0.5 text-2xs text-text-tertiary">{t("ss.pricing_aliases_desc")}</p>
+            </div>
+            <span className="font-mono text-2xs tabular-nums text-text-tertiary">
+              {aliasEntries.length}
+            </span>
+          </div>
+          <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+            {aliasEntries.map(([sourceId, targetId]) => (
+              <div key={sourceId} className="flex items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-mono text-xs text-foreground">{sourceId}</div>
+                  <div className="mt-0.5 truncate font-mono text-2xs text-text-tertiary">
+                    → {targetId}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={!online || busyAlias === sourceId}
+                  aria-label={`${t("it.pricing_remove_alias")} ${sourceId}`}
+                  title={t("it.pricing_remove_alias")}
+                  onClick={() => void handleRemoveAlias(sourceId)}
+                  className="flex size-6 shrink-0 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-accent hover:text-destructive disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <XIcon className="size-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
   );
 }

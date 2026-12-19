@@ -2513,6 +2513,54 @@
         },
         {
           "additionalProperties": false,
+          "description": "为未匹配模型推荐或检索可绑定的在线价格目录候选。",
+          "properties": {
+            "action": {
+              "const": "pricing_suggest",
+              "type": "string"
+            },
+            "model_id": {
+              "type": "string"
+            },
+            "query": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "model_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "绑定或移除模型价格别名（`target` 为空表示移除绑定）。",
+          "properties": {
+            "action": {
+              "const": "set_pricing_alias",
+              "type": "string"
+            },
+            "model_id": {
+              "type": "string"
+            },
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "model_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "action": {
               "const": "maintenance",
@@ -2798,6 +2846,25 @@
             },
             "kind": {
               "const": "pricing_status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/$defs/PricingCandidate"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "pricing_suggestions",
               "type": "string"
             }
           },
@@ -7324,9 +7391,45 @@
       ],
       "type": "object"
     },
+    "PricingCandidate": {
+      "description": "可用于绑定模型价格别名的在线目录候选条目。",
+      "properties": {
+        "matched_id": {
+          "description": "在该源中的完整展示键。",
+          "type": "string"
+        },
+        "pricing": {
+          "$ref": "#/$defs/ModelPricing",
+          "description": "对应的每百万 token 单价（美元）。"
+        },
+        "source": {
+          "description": "命中的在线价格源标识（如 `models.dev`、`litellm`、`openrouter` 或自定义 URL）。",
+          "type": "string"
+        },
+        "target": {
+          "description": "写入 `models.pricing.aliases` 的目标模型标识（如 `deepseek/deepseek-v4.1-flash`）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "source",
+        "matched_id",
+        "pricing"
+      ],
+      "type": "object"
+    },
     "PricingCatalogStatus": {
       "description": "在线模型价格目录整体状态与覆盖统计。",
       "properties": {
+        "aliases": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "当前生效的模型价格别名映射（源模型 ID → 绑定目标模型 ID）。",
+          "type": "object"
+        },
         "auto": {
           "description": "是否启用在线价格自动匹配。",
           "type": "boolean"
@@ -7384,6 +7487,14 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "unpriced_models": {
+          "default": [],
+          "description": "当前未定价的已配置对话模型及其自动推荐候选。",
+          "items": {
+            "$ref": "#/$defs/UnpricedModelInfo"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -14814,6 +14925,27 @@
         "id",
         "at_ms",
         "message"
+      ],
+      "type": "object"
+    },
+    "UnpricedModelInfo": {
+      "description": "当前未获得定价的已配置模型及其自动推荐候选。",
+      "properties": {
+        "model_id": {
+          "description": "模型 ID（`provider/model`）。",
+          "type": "string"
+        },
+        "suggestions": {
+          "default": [],
+          "description": "基于在线价格缓存自动推荐的最佳候选列表（按相关度降序）。",
+          "items": {
+            "$ref": "#/$defs/PricingCandidate"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "model_id"
       ],
       "type": "object"
     },

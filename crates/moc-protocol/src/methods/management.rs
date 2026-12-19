@@ -1,5 +1,7 @@
 //! 配置编辑、供应商模型发现与存储维护。
 
+use std::collections::BTreeMap;
+
 use super::{Empty, InputPart};
 use crate::method::{ClientRequest, Method, ServerNotification};
 use serde::{Deserialize, Serialize};
@@ -71,6 +73,18 @@ pub enum ConfigAction {
     RefreshPricing {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+    },
+    /// 为未匹配模型推荐或检索可绑定的在线价格目录候选。
+    PricingSuggest {
+        model_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+    /// 绑定或移除模型价格别名（`target` 为空表示移除绑定）。
+    SetPricingAlias {
+        model_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
     },
     Maintenance {
         apply: bool,
@@ -240,8 +254,33 @@ pub struct PricingSourceStatus {
     pub error: Option<String>,
 }
 
+/// 可用于绑定模型价格别名的在线目录候选条目。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PricingCandidate {
+    /// 写入 `models.pricing.aliases` 的目标模型标识（如 `deepseek/deepseek-v4.1-flash`）。
+    pub target: String,
+    /// 命中的在线价格源标识（如 `models.dev`、`litellm`、`openrouter` 或自定义 URL）。
+    pub source: String,
+    /// 在该源中的完整展示键。
+    pub matched_id: String,
+    /// 对应的每百万 token 单价（美元）。
+    pub pricing: super::config::ModelPricing,
+}
+
+/// 当前未获得定价的已配置模型及其自动推荐候选。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UnpricedModelInfo {
+    /// 模型 ID（`provider/model`）。
+    pub model_id: String,
+    /// 基于在线价格缓存自动推荐的最佳候选列表（按相关度降序）。
+    #[serde(default)]
+    pub suggestions: Vec<PricingCandidate>,
+}
+
 /// 在线模型价格目录整体状态与覆盖统计。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PricingCatalogStatus {
     /// 是否启用在线价格自动匹配。
@@ -265,6 +304,12 @@ pub struct PricingCatalogStatus {
     /// 按匹配优先级排列的各在线源状态。
     #[serde(default)]
     pub sources: Vec<PricingSourceStatus>,
+    /// 当前生效的模型价格别名映射（源模型 ID → 绑定目标模型 ID）。
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+    /// 当前未定价的已配置对话模型及其自动推荐候选。
+    #[serde(default)]
+    pub unpriced_models: Vec<UnpricedModelInfo>,
 }
 
 /// 服务端通知：在线价格目录更新完成后扇出，前端可无感刷新模型单价与用量费用。
@@ -290,6 +335,7 @@ pub enum ConfigReply {
     ShellTest(ShellTestResult),
     Maintenance(MaintenanceReport),
     PricingStatus(PricingCatalogStatus),
+    PricingSuggestions(Vec<PricingCandidate>),
     Updated(String),
 }
 
