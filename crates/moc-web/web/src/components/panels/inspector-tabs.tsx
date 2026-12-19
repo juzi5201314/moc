@@ -510,7 +510,7 @@ export function UsageTab({
                 size="xs"
                 onClick={() => {
                   useUi.getState().set({ statusPopover: null });
-                  openSettings("roles");
+                  openSettings("pricing");
                 }}
                 className="h-6 px-1.5 text-2xs"
               >

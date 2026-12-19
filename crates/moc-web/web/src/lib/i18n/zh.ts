@@ -1547,6 +1547,8 @@ export const zh = {
   "sd.path_copied": "已复制配置文件路径。",
   "sd.plugins": "Plugins",
   "sd.plugins_desc": "当前工作区已加载的插件与运行限制。",
+  "sd.pricing": "Pricing",
+  "sd.pricing_desc": "管理在线模型价格自动匹配、定时更新、价格源优先级与手动刷新。",
   "sd.providers": "Providers",
   "sd.providers_desc": "管理上游服务商与模型列表。",
   "sd.roles": "Roles",

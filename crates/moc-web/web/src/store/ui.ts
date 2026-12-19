@@ -7,6 +7,7 @@ export type SettingsSection =
   | "general"
   | "providers"
   | "roles"
+  | "pricing"
   | "swarm"
   | "instructions"
   | "skills"

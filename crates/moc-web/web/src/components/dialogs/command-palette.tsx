@@ -5,6 +5,7 @@
 import {
   CommandIcon,
   CpuIcon,
+  DollarSignIcon,
   FileSearchIcon,
   GlobeIcon,
   ListChecksIcon,
@@ -46,6 +47,7 @@ import { openSettings, type SettingsSection, useUi } from "@/store/ui";
 const SETTINGS_ENTRIES: { section: SettingsSection; label: MsgKey; icon: ReactNode }[] = [
   { section: "providers", label: "sd.providers", icon: <ServerIcon /> },
   { section: "roles", label: "sd.roles", icon: <SparklesIcon /> },
+  { section: "pricing", label: "sd.pricing", icon: <DollarSignIcon /> },
   { section: "browser", label: "sd.browser", icon: <GlobeIcon /> },
   { section: "general", label: "pal.general", icon: <Settings2Icon /> },
   { section: "shortcuts", label: "sd.shortcuts", icon: <CommandIcon /> },

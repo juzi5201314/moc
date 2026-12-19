@@ -180,7 +180,7 @@ desc = { zh = "负责规划、调查与评审的主导模型。", en = "Lead mod
 
 [core.config.fields.models_pricing_auto]
 label = { zh = "Auto Pricing", en = "Auto Pricing" }
-desc = { zh = "未手动配置模型单价时，自动从在线价格源匹配并估算用量费用。", en = "Automatically match prices from online pricing feeds when a model has no manual pricing." }
+desc = { zh = "未手动配置模型单价时，自动从在线价格源匹配并估算用量费用；手动配置的 pricing 始终优先。", en = "Automatically match prices from online pricing feeds when a model has no manual pricing; manual pricing always takes precedence." }
 
 [core.config.fields.models_pricing_refresh_interval_hours]
 label = { zh = "Auto-Refresh Interval (hours)", en = "Auto-Refresh Interval (hours)" }
@@ -1316,7 +1316,7 @@ tip_11 = { zh = "`/usage` 查看当前会话各模型的调用次数、token、�
 tip_12 = { zh = "`/context` 查看实际发送给模型的内容：System Prompt、工具定义与每条消息", en = "`/context` inspects what is actually sent to the model: system prompt, tool definitions, and every message" }
 tip_13 = { zh = "`/autonomy` 调整自主级别：unattended 模式下自动回答提问，并自动批准执行计划", en = "`/autonomy` adjusts autonomy: unattended auto-answers questions and auto-approves submitted plans" }
 tip_14 = { zh = "回复生成中发出的消息会直接补充进当前轮次，无需等待完成", en = "Messages sent while a reply is streaming steer the current turn directly without waiting" }
-tip_15 = { zh = "在模型配置中填写 `pricing`，即可显示单价与会话费用估算", en = "Set `pricing` in a model config to show unit prices and estimated session cost" }
+tip_15 = { zh = "在线模型价格会自动匹配并估算费用；在模型配置中填写 `pricing` 可覆盖单价，可在 `Settings → Pricing` 管理价格源与刷新", en = "Online model pricing matches automatically for cost estimates; set `pricing` on a model to override it, and manage feeds in `Settings → Pricing`" }
 tip_16 = { zh = "在模型配置中开启 `fast_mode = true`，模型选择器将显示 Fast Mode 开关", en = "Set `fast_mode = true` on a model to show a Fast Mode toggle in the model picker" }
 tip_17 = { zh = "在消息中单独写 `@path/to/image.png`，可直接附带本地图片发给多模态模型", en = "Write `@path/to/image.png` on its own in a message to attach a local image for multimodal models" }
 tip_18 = { zh = "放入项目 `.moc/plugins` 的插件会自动加载，可扩展自定义工具与斜杠命令", en = "Plugins placed in `.moc/plugins` load automatically to add custom tools and slash commands" }

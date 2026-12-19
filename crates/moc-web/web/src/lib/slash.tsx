@@ -727,7 +727,7 @@ export function runSlash(
       if (rest === "") {
         useUi.getState().set({ statusPopover: { sessionId, kind: "usage" } });
       } else if (rest === "pricing") {
-        openSettings("roles");
+        openSettings("pricing");
       } else if (rest === "refresh" || rest.startsWith("refresh ")) {
         const source = rest.slice("refresh".length).trim() || undefined;
         void useConnection

@@ -1584,6 +1584,9 @@ export const en: Record<MsgKey, string> = {
   "sd.path_copied": "Copied config path.",
   "sd.plugins": "Plugins",
   "sd.plugins_desc": "Loaded workspace plugins and host limits.",
+  "sd.pricing": "Pricing",
+  "sd.pricing_desc":
+    "Manage online pricing auto-matching, scheduled updates, source priority, and manual refresh.",
   "sd.providers": "Providers",
   "sd.providers_desc": "Manage upstream providers and configured models.",
   "sd.roles": "Roles",

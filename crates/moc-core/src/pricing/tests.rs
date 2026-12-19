@@ -243,25 +243,24 @@ fn matcher_handles_aliases_relays_dates_dots_free_and_local() {
         .is_none()
     );
 
-    // 6. 本地 Ollama / loopback 不误套用云端定价
-    assert!(
-        resolve_across_sources(
-            &sources,
-            "ollama",
-            "gpt-5",
-            Some("http://127.0.0.1:11434/v1")
-        )
-        .is_none()
-    );
-    assert!(
-        resolve_across_sources(
-            &sources,
-            "custom-local",
-            "gpt-5",
-            Some("http://localhost:8000/v1")
-        )
-        .is_none()
-    );
+    // 6. 本地端点（如本地反代）同样正常参与在线定价匹配
+    let local_proxy = resolve_across_sources(
+        &sources,
+        "custom-local",
+        "gpt-5",
+        Some("http://localhost:8000/v1"),
+    )
+    .expect("matched gpt-5 via localhost proxy");
+    assert_eq!(local_proxy.pricing.input, 1.25);
+
+    let loopback = resolve_across_sources(
+        &sources,
+        "ollama",
+        "gpt-5",
+        Some("http://127.0.0.1:11434/v1"),
+    )
+    .expect("matched gpt-5 via loopback endpoint");
+    assert_eq!(loopback.pricing.input, 1.25);
 }
 
 #[tokio::test]

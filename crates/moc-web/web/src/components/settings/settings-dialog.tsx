@@ -6,6 +6,7 @@ import {
   CommandIcon,
   CopyIcon,
   CpuIcon,
+  DollarSignIcon,
   FileTextIcon,
   GlobeIcon,
   HardDriveIcon,
@@ -34,8 +35,10 @@ import { cn } from "@/lib/utils";
 import type { ConfigField, ConfigScope, SettingsDocument } from "@/protocol/types";
 import { type SettingsSection, useUi } from "@/store/ui";
 import { FieldList } from "./field";
+import { PricingCatalogSection } from "./pricing-section";
 import {
   GeneralSection,
+  isPricingField,
   isRoleField,
   MaintenanceCard,
   PluginsOverview,
@@ -111,6 +114,13 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         description: "sd.roles_desc",
         icon: <SparklesIcon />,
         fields: isRoleField,
+      },
+      {
+        id: "pricing",
+        label: "sd.pricing",
+        description: "sd.pricing_desc",
+        icon: <DollarSignIcon />,
+        fields: isPricingField,
       },
       {
         id: "swarm",
@@ -587,9 +597,13 @@ function SearchResults({
       {doc &&
         groups.map(({ section, fields }) => (
           <section key={section.id} className="space-y-1.5">
-            <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t(section.label)}</h3>
+            {section.id !== "pricing" && (
+              <h3 className="px-0.5 text-xs font-medium text-text-tertiary">{t(section.label)}</h3>
+            )}
             {section.id === "swarm" ? (
               <SwarmSection doc={doc} fields={fields} />
+            ) : section.id === "pricing" ? (
+              <PricingCatalogSection doc={doc} fields={fields} />
             ) : section.id === "sandbox" ? (
               <SettingsContent source={sandbox}>
                 {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} onlyMatched />}
@@ -689,6 +703,8 @@ export function SettingsDialog() {
         </SettingsContent>
       );
     if (section === "roles") return <RolesSection doc={doc} />;
+    if (section === "pricing")
+      return <PricingCatalogSection doc={doc} fields={doc.fields.filter(isPricingField)} />;
     if (section === "swarm") return <SwarmSection doc={doc} />;
     if (section === "browser")
       return (

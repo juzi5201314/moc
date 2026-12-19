@@ -4,8 +4,7 @@
 //! 1. Provider 别名与中转网关映射（如 `gemini` ↔ `google`、`xai` ↔ `x-ai`、`my-relay` → 原厂第一方）；
 //! 2. 防止订阅制/免费代理的 `$0/$0` 条目污染跨供应商回退匹配；
 //! 3. 格式差异归一化（`models/`、Bedrock 区域/版本前缀、数字间 `.`↔`-`、常见路由尾缀）；
-//! 4. 日期/预览版本快照双向剥离（`claude-sonnet-4-5-20250929` ↔ `claude-sonnet-4-5`）；
-//! 5. 本地推理地址（Ollama / loopback）默认不匹配云端计费。
+//! 4. 日期/预览版本快照双向剥离（`claude-sonnet-4-5-20250929` ↔ `claude-sonnet-4-5`）。
 
 use std::collections::HashMap;
 
@@ -260,9 +259,6 @@ pub fn resolve_across_sources(
     model_id: &str,
     base_url: Option<&str>,
 ) -> Option<PricingMatch> {
-    if is_local_endpoint(provider_id, base_url) {
-        return None;
-    }
     let model_trimmed = model_id.trim();
     if model_trimmed.is_empty() {
         return None;
@@ -400,27 +396,6 @@ fn is_first_party_provider(provider: &str) -> bool {
             | "baichuan"
             | "stepfun"
             | "yi"
-    )
-}
-
-/// 判断是否明确为本地推理服务（不应误套用云端 API 单价）。
-fn is_local_endpoint(provider_id: &str, base_url: Option<&str>) -> bool {
-    let provider = provider_id.trim().to_ascii_lowercase();
-    if matches!(
-        provider.as_str(),
-        "ollama" | "lmstudio" | "lm-studio" | "llama.cpp" | "llamacpp" | "local"
-    ) {
-        return true;
-    }
-    let Some(url) = base_url.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let Ok(parsed) = reqwest::Url::parse(url) else {
-        return false;
-    };
-    matches!(
-        parsed.host_str(),
-        Some("localhost" | "127.0.0.1" | "::1" | "[::1]" | "0.0.0.0")
     )
 }
 
