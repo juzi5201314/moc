@@ -210,7 +210,7 @@ impl Tool for BashTool {
                         "maxLength":500,
                         "description":"Why this command needs the wider mode; shown to the user in the approval prompt."
                     },
-                    "force_bash":{"type":"boolean","description":"Skip built-in tool forwarding and E_PREFER_BUILTIN checks for this call. Default false; only when no built-in tool can do the job."}
+                    "force_bash":{"type":"boolean","description":"Bypass E_PREFER_BUILTIN checks for this call. Default false; set true only when no built-in tool can do the job."}
                 }),
                 &["description", "command"],
             ),
@@ -321,7 +321,7 @@ impl Tool for BashTool {
 }
 
 const COMMAND_SUMMARY: &str =
-    "Run a shell command; lifecycle=persistent requires async=true and no timeout_secs.";
+    "Run a shell command (never use for workspace file reads, content searches, path listings, or single-file edits—call read/grep/find/edit/write directly); lifecycle=persistent requires async=true and no timeout_secs.";
 /// 工具描述里关于自动转后台的说明：模型应当预先知道长命令不会一直阻塞。
 const BACKGROUND_NOTE: &str = "Long foreground commands move to background automatically after tools.bash.foreground_after_secs. Prefer narrow, non-interactive commands; start known-long runs with async=true. Reserve persistent for long-lived services.";
 

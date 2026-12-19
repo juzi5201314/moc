@@ -56,6 +56,7 @@ pub(super) fn rg_translate(
         false,
     );
     let mut shape = GrepShape::default();
+    let mut type_patterns = Vec::new();
     let mut u_count = 0;
     for tok in &toks {
         let Tok::Flag { name, value } = tok else {
@@ -77,12 +78,13 @@ pub(super) fn rg_translate(
             }
             "g" | "glob" => {
                 let glob = value.as_deref()?;
-                if glob.starts_with('!') {
+                let trimmed = glob.trim();
+                if trimmed.is_empty() || trimmed == "!" {
                     return None;
                 }
                 shape.globs.push(glob.to_owned());
             }
-            "t" | "type" => shape.globs.extend(type_globs(value.as_deref()?)?),
+            "t" | "type" => type_patterns.extend(type_globs(value.as_deref()?)?),
             "hidden" | "." => shape.hidden = Some(true),
             "no-ignore" | "u" => {
                 u_count += 1;
@@ -113,6 +115,16 @@ pub(super) fn rg_translate(
             .any(|p| p.contains(char::is_uppercase))
     {
         shape.case = Some(false);
+    }
+    if !type_patterns.is_empty() {
+        // `-t` 与 `-g` 在 rg 里分属两层过滤；先放类型白名单再放排除 `-g`，
+        // 避免 `rg -g '!*_test.rs' -t rust` 里类型白名单排在后面反盖掉排除规则。
+        // 若 `-g` 同时含正选 glob，rg 语义是交集而非并集，保守放行给 bash。
+        if shape.globs.iter().any(|g| !g.starts_with('!')) {
+            return None;
+        }
+        type_patterns.extend(shape.globs);
+        shape.globs = type_patterns;
     }
     let paths = search_roots(&files, input, downstream, scope)?;
     grep_suggestions(&paths, shape).map(|s| (Kind::Grep, s))
@@ -271,6 +283,13 @@ fn grep_suggestions(paths: &[Option<String>], mut shape: GrepShape) -> Option<Ve
         .word(shape.word)
         .build_many(&shape.patterns)
         .ok()?;
+    if !shape.globs.is_empty() {
+        let mut builder = ignore::overrides::OverrideBuilder::new(".");
+        for glob in &shape.globs {
+            builder.add(glob).ok()?;
+        }
+        builder.build().ok()?;
+    }
     let mut out = Vec::new();
     for path in paths {
         let mut args = Map::new();

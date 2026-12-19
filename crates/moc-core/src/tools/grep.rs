@@ -160,7 +160,7 @@ impl Tool for GrepTool {
         "grep"
     }
     fn description(&self) -> &'static str {
-        "Search with one pattern or any of several literals in a single scan. Use before reading large files. Truncated lines include exact read arguments (structuredContent.reads); set positions=true for all lines. skip pages files; offset resumes lines in one file. Only complete local lines with [path#TAG] authorize edits."
+        "Preferred workspace content search (ripgrep-backed; use instead of bash rg/grep). Search one regex or multiple literals in a single scan with optional glob include/!exclude filters. Use before reading large files. Truncated lines include exact read arguments (structuredContent.reads); set positions=true for all lines. skip pages files; offset resumes lines in one file. Only complete local lines with [path#TAG] authorize edits."
     }
     fn tier(&self) -> Tier {
         Tier::Read
@@ -176,7 +176,7 @@ impl Tool for GrepTool {
                     "pattern":{"type":"string","minLength":1,"description":"Rust regex, or plain text with literal=true. Provide either pattern or literals."},
                     "literals":{"type":"array","minItems":1,"items":{"type":"string","minLength":1},"description":"Match any of these plain strings without regex escaping. Use instead of pattern."},
                     "path":{"type":"string","description":"Scan root or resource URI; default cwd"},
-                    "glob":{"type":"array","items":{"type":"string"}},
+                    "glob":{"type":"array","items":{"type":"string"},"description":"File globs to include or exclude with leading `!` (e.g. [\"*.rs\", \"!*_test.rs\"])"},
                     "case":{"type":"boolean","description":"Case-sensitive; default true"},
                     "gitignore":{"type":"boolean","description":"Respect .gitignore, .ignore and git excludes; default true. Set false to search ignored files"},
                     "hidden":{"type":"boolean","description":"Include dotfiles and .git; default false"},
@@ -809,13 +809,45 @@ struct Search {
     root: PathBuf,
     cwd: PathBuf,
     matcher: grep_regex::RegexMatcher,
-    include: globset::GlobSet,
+    overrides: ignore::overrides::Override,
     config: crate::config::GrepConfig,
     cancel: CancellationToken,
     deadline: Instant,
     single_file: bool,
     /// 本次调用的总匹配预算：`limit` 参数在全局预算内生效。
     match_budget: usize,
+}
+
+/// 按 ripgrep 覆写语义编译 `glob`（支持前导 `!` 排除；经 `filter_entry` 应用而不覆盖 `.gitignore`）。
+fn build_overrides(
+    root: &Path,
+    single_file: bool,
+    globs: Option<&[String]>,
+) -> Result<ignore::overrides::Override, ToolError> {
+    let Some(patterns) = globs.filter(|patterns| !patterns.is_empty()) else {
+        return Ok(ignore::overrides::Override::empty());
+    };
+    let base = if single_file {
+        root.parent().unwrap_or(root)
+    } else {
+        root
+    };
+    let mut builder = ignore::overrides::OverrideBuilder::new(base);
+    for pattern in patterns {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() || trimmed == "!" {
+            return Err(ToolError::new(
+                "E_BAD_GLOB",
+                format!("invalid empty glob pattern: {pattern:?}"),
+            ));
+        }
+        builder
+            .add(pattern)
+            .map_err(|error| ToolError::new("E_BAD_GLOB", error.to_string()))?;
+    }
+    builder
+        .build()
+        .map_err(|error| ToolError::new("E_BAD_GLOB", error.to_string()))
 }
 
 impl Search {
@@ -826,16 +858,6 @@ impl Search {
         cancel: CancellationToken,
     ) -> Result<Self, ToolError> {
         let matcher = build_matcher(&args)?;
-        let mut include = globset::GlobSetBuilder::new();
-        for pattern in args.glob.as_deref().unwrap_or_default() {
-            include.add(
-                globset::Glob::new(pattern)
-                    .map_err(|error| ToolError::new("E_BAD_GLOB", error.to_string()))?,
-            );
-        }
-        let include = include
-            .build()
-            .map_err(|error| ToolError::new("E_BAD_GLOB", error.to_string()))?;
         // cwd 与 walker 产出需同形（canonical）才能相对化展示路径；
         // macOS 上 cwd 常是 /var/...，walker 给的是 /private/var/...。
         let cwd = crate::tools::normalized(&cwd);
@@ -847,6 +869,7 @@ impl Search {
                 "grep offset requires one file; narrow path first",
             ));
         }
+        let overrides = build_overrides(&root, single_file, args.glob.as_deref())?;
         let deadline = Instant::now() + Duration::from_millis(config.timeout_ms);
         let match_budget = match_budget(&args, &config);
         Ok(Self {
@@ -854,7 +877,7 @@ impl Search {
             root,
             cwd,
             matcher,
-            include,
+            overrides,
             config,
             cancel,
             deadline,
@@ -878,6 +901,14 @@ impl Search {
             .ignore(gitignore)
             .same_file_system(!self.args.cross_filesystems)
             .threads(std::thread::available_parallelism().map_or(1, usize::from));
+        // 通过 filter_entry 应用 glob 覆写：既在目录层直接剪枝 `!dir`，又不凌驾于 `.gitignore` 之上。
+        if !self.overrides.is_empty() {
+            let overrides = self.overrides.clone();
+            walker.filter_entry(move |entry| {
+                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+                !overrides.matched(entry.path(), is_dir).is_ignore()
+            });
+        }
         let candidates = Mutex::new(Vec::new());
         let incomplete = AtomicBool::new(false);
         walker.build_parallel().run(|| {
@@ -897,11 +928,9 @@ impl Search {
                     return ignore::WalkState::Continue;
                 }
                 let path = entry.path();
-                if !self.include.is_empty()
-                    && !self
-                        .include
-                        .is_match(path.strip_prefix(&self.root).unwrap_or(path))
-                    && !self.include.is_match(path.file_name().unwrap_or_default())
+                if self.single_file
+                    && !self.overrides.is_empty()
+                    && self.overrides.matched(path, false).is_ignore()
                 {
                     return ignore::WalkState::Continue;
                 }
@@ -1913,5 +1942,70 @@ mod pattern_mode_tests {
             empty.is_regex(),
         );
         assert!(!empty_err.to_string().contains("Hint:"));
+    }
+
+    #[test]
+    fn glob_supports_negated_exclusions_without_bypassing_gitignore() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(".git")).unwrap();
+        std::fs::create_dir_all(root.path().join("src")).unwrap();
+        std::fs::create_dir_all(root.path().join("vendor")).unwrap();
+        std::fs::create_dir_all(root.path().join("ignored")).unwrap();
+        std::fs::write(root.path().join(".gitignore"), "ignored/\n").unwrap();
+        std::fs::write(root.path().join("src/lib.rs"), "needle\n").unwrap();
+        std::fs::write(root.path().join("src/lib_test.rs"), "needle\n").unwrap();
+        std::fs::write(root.path().join("src/notes.md"), "needle\n").unwrap();
+        std::fs::write(root.path().join("vendor/dep.rs"), "needle\n").unwrap();
+        std::fs::write(root.path().join("ignored/gen.rs"), "needle\n").unwrap();
+
+        // 正选 + 负选并排除目录，同时继续遵守 .gitignore（ignored/gen.rs 不得泄露）。
+        let output = run(
+            root.path(),
+            serde_json::json!({
+                "pattern": "needle",
+                "files_only": true,
+                "glob": ["*.rs", "!*_test.rs", "!vendor"]
+            }),
+        );
+        assert_eq!(output, "src/lib.rs", "{output}");
+
+        // 仅传排除 glob 时匹配其余全部未忽略文件。
+        let output = run(
+            root.path(),
+            serde_json::json!({
+                "pattern": "needle",
+                "files_only": true,
+                "glob": ["!*_test.rs", "!vendor"]
+            }),
+        );
+        let mut lines: Vec<&str> = output.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["src/lib.rs", "src/notes.md"], "{output}");
+
+        // 单文件根同样受排除 glob 约束。
+        let output = run(
+            root.path(),
+            serde_json::json!({
+                "pattern": "needle",
+                "path": "src/lib_test.rs",
+                "files_only": true,
+                "glob": ["!*_test.rs"]
+            }),
+        );
+        assert_eq!(output, "No matches found", "{output}");
+
+        // 空的 `!` 必须返回 E_BAD_GLOB。
+        let args: GrepArgs =
+            serde_json::from_value(serde_json::json!({"pattern": "needle", "glob": ["!"]}))
+                .unwrap();
+        let err = Search::new(
+            args,
+            root.path().to_path_buf(),
+            crate::config::GrepConfig::default(),
+            CancellationToken::new(),
+        )
+        .err()
+        .expect("空排除模式应报错");
+        assert_eq!(err.code, "E_BAD_GLOB");
     }
 }

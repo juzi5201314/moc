@@ -117,17 +117,41 @@ fn eval_tree(tree: &Tree, scope: &mut Scope, suggestions: &mut Vec<Suggestion>) 
         if item.asynchronous {
             return false;
         }
+        let mut prev_was_grep = false;
         for (op, pipe) in &item.chain {
-            // `||` 属于条件回退分支（如 `test -f a || echo init > a`），不能静态等价替代。
             if matches!(op, LinkOp::Or) {
+                // 仅放行搜索命令后紧跟的 `|| true` / `|| :`（常见于吞掉 rg/grep 无匹配退出码 1）；
+                // 其它 `||` 属于条件回退分支（如 `test -f a || echo init > a`），不能静态等价替代。
+                if prev_was_grep && is_noop_true(pipe) {
+                    prev_was_grep = false;
+                    continue;
+                }
                 return false;
             }
+            let before = suggestions.len();
             if !eval_pipe(pipe, scope, suggestions) {
                 return false;
             }
+            prev_was_grep = suggestions.len() > before
+                && suggestions[before..].iter().all(|s| s.tool == "grep");
         }
     }
     true
+}
+
+/// 仅匹配纯吞掉退出码的无害兜底：`true` 或 `:`（无取反、无重定向、无环境变量前缀、无参数）。
+fn is_noop_true(pipe: &Pipe) -> bool {
+    if pipe.bang || pipe.timed {
+        return false;
+    }
+    let [Cmd::Simple(simple)] = pipe.commands.as_slice() else {
+        return false;
+    };
+    !simple.has_env_prefix
+        && !simple.has_opaque_item
+        && simple.redirects.is_empty()
+        && simple.argv.len() == 1
+        && matches!(verb(simple), Some("true" | ":"))
 }
 
 fn eval_pipe(pipe: &Pipe, scope: &mut Scope, suggestions: &mut Vec<Suggestion>) -> bool {

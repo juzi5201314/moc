@@ -189,6 +189,32 @@ fn grep_family_translations() {
             "grep '[a+b]' src/a.rs",
             &["grep {\"path\":\"src/a.rs\",\"pattern\":\"[a+b]\"}"],
         ),
+        // 排除 glob 与 rg -t 组合：类型白名单始终排在排除规则之前。
+        (
+            "rg -g '!target' foo",
+            &["grep {\"glob\":[\"!target\"],\"pattern\":\"foo\"}"],
+        ),
+        (
+            "rg -g '*.rs' -g '!*_test.rs' foo src",
+            &["grep {\"glob\":[\"*.rs\",\"!*_test.rs\"],\"path\":\"src\",\"pattern\":\"foo\"}"],
+        ),
+        (
+            "rg -g '!*_test.rs' -t rust foo src",
+            &["grep {\"glob\":[\"*.rs\",\"!*_test.rs\"],\"path\":\"src\",\"pattern\":\"foo\"}"],
+        ),
+        // 搜索命令后接 `|| true` / `|| :`（常见于吞掉无匹配退出码 1）可安全转发。
+        (
+            "rg foo src || true",
+            &["grep {\"path\":\"src\",\"pattern\":\"foo\"}"],
+        ),
+        (
+            "grep -rn foo src || :",
+            &["grep {\"gitignore\":false,\"hidden\":true,\"path\":\"src\",\"pattern\":\"foo\"}"],
+        ),
+        (
+            "cd src && rg foo . | head -20 || true",
+            &["grep {\"path\":\"src\",\"pattern\":\"foo\"}"],
+        ),
     ];
     for (command, expected) in cases {
         check_case(command, expected);
@@ -420,7 +446,10 @@ fn legitimate_shell_usage_is_left_alone() {
         "rg -v foo src",
         "rg -o 'v\\d+' src",
         "rg -U 'a\nb' src",
-        "rg -g '!target' foo",
+        "rg -t rust -g '*.toml' foo src",
+        "rg -g '!' foo src",
+        "rg foo src || echo none",
+        "cat src/a.rs || true",
         "grep -c foo src/a.rs",
         "grep -rv foo src",
         "grep -r --exclude-dir=node_modules foo .",
