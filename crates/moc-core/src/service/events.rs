@@ -16,9 +16,9 @@ use moc_protocol::methods::{
     LiveRetryNotice, LiveToolSnapshot, LiveToolStatus, MAX_BTW_HISTORY_TURNS, OperationKind,
     OperationOutcomeSummary, OperationPhase, PendingInteraction, PlanStatus, ProviderWaitKind,
     SessionActivityKind, SessionAttachMode, SessionOutcomeStatus, SessionRunState,
-    SessionStatusSummary,
-    SessionStatusUpdated, SessionSubscriptionLagged, SessionSubscriptionLaggedParams,
-    SessionUpdate, SessionUpdateParams, SessionWaitingKind, SkillsCompactSnapshot, SkillsProgress,
+    SessionStatusSummary, SessionStatusUpdated, SessionSubscriptionLagged,
+    SessionSubscriptionLaggedParams, SessionSwarmStatus, SessionUpdate, SessionUpdateParams,
+    SessionWaitingKind, SkillsCompactSnapshot, SkillsProgress, SwarmPhase, SwarmSummary,
 };
 use parking_lot::Mutex;
 use tokio::sync::Notify;
@@ -148,6 +148,7 @@ struct StatusFingerprint {
     retry_attempt: Option<u32>,
     retry_max_attempts: Option<u32>,
     last_outcome: Option<SessionOutcomeStatus>,
+    swarm: Option<SessionSwarmStatus>,
     title: Option<String>,
 }
 
@@ -168,6 +169,8 @@ struct HubState {
     browser_waiting: bool,
     /// 磁盘回放得到的最近一次结束原因（内存尚未记录 `last_outcome` 时回退使用）。
     persisted_finish_reason: Option<FinishReason>,
+    /// 根会话关联蜂群的最近摘要（用于按 `(swarm_id, revision)` 去旧并投影给侧栏）。
+    swarm: Option<SwarmSummary>,
     title: Option<String>,
     updated_at_ms: Option<u64>,
     status_version: u64,
@@ -200,6 +203,7 @@ impl SessionEventHub {
                 pending_plans: 0,
                 browser_waiting: false,
                 persisted_finish_reason: None,
+                swarm: None,
                 title: None,
                 updated_at_ms: None,
                 status_version: 0,
@@ -441,7 +445,12 @@ impl SessionEventHub {
             guard.seq = guard.seq.saturating_add(1);
             let (seq, raw_seq, chat_seq, epoch) =
                 (guard.seq, guard.raw_seq, guard.chat_seq, guard.epoch);
-            apply_update_to_projection(&mut guard, operation_id.as_deref(), &update);
+            apply_update_to_projection(
+                &self.session_id,
+                &mut guard,
+                operation_id.as_deref(),
+                &update,
+            );
 
             let mut lagged_ids = Vec::new();
             let mut lagged_notices = Vec::new();
@@ -530,6 +539,24 @@ impl SessionEventHub {
         }
     }
 
+    /// 在会话附着获取最新蜂群摘要后同步侧栏投影（仅根会话生效，不生成重复事件）。
+    pub(crate) fn sync_swarm(&self, summary: Option<&SwarmSummary>) {
+        let status = {
+            let mut guard = self.state.lock();
+            if guard.unloaded {
+                return;
+            }
+            match summary {
+                Some(summary) => merge_swarm_summary(&self.session_id, &mut guard, summary),
+                None => guard.swarm = None,
+            }
+            maybe_bump_status(&self.session_id, &mut guard, false)
+        };
+        if let Some(summary) = status {
+            (self.broadcaster)(summary);
+        }
+    }
+
     /// 标记会话已卸载或删除：向在线订阅发出 `SessionUnloaded`，关闭全部订阅队列，
     /// 删除时广播 `SessionRunState::Deleted`。
     pub(crate) fn mark_unloaded(&self, deleted: bool) {
@@ -577,6 +604,7 @@ impl SessionEventHub {
                     retry_attempt: None,
                     retry_max_attempts: None,
                     last_outcome: None,
+                    swarm: None,
                     title: guard.title.clone(),
                     updated_at_ms: Some(now_ms()),
                 })
@@ -763,6 +791,39 @@ fn outcome_status_of(state: &HubState) -> Option<SessionOutcomeStatus> {
         .and_then(|reason| persisted_outcome_status(reason, state.updated_at_ms))
 }
 
+fn swarm_status_of(summary: Option<&SwarmSummary>) -> Option<SessionSwarmStatus> {
+    let summary = summary?;
+    match summary.phase {
+        SwarmPhase::Off => None,
+        SwarmPhase::Complete
+            if summary.pulse.working == 0
+                && summary.pulse.queued == 0
+                && summary.pulse.interrupted == 0 =>
+        {
+            None
+        }
+        _ => Some(SessionSwarmStatus {
+            phase: summary.phase,
+            paused: summary.paused,
+            pulse: summary.pulse.clone(),
+        }),
+    }
+}
+
+fn merge_swarm_summary(session_id: &str, state: &mut HubState, summary: &SwarmSummary) {
+    if summary.root_id != session_id {
+        return;
+    }
+    if state
+        .swarm
+        .as_ref()
+        .is_some_and(|cur| cur.swarm_id == summary.swarm_id && cur.revision > summary.revision)
+    {
+        return;
+    }
+    state.swarm = Some(summary.clone());
+}
+
 fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSummary {
     let has_active_btw = state.btw_turns.iter().any(|turn| {
         matches!(
@@ -824,6 +885,7 @@ fn build_status_summary(session_id: &str, state: &HubState) -> SessionStatusSumm
         retry_attempt,
         retry_max_attempts,
         last_outcome: outcome_status_of(state),
+        swarm: swarm_status_of(state.swarm.as_ref()),
         title: state.title.clone(),
         updated_at_ms: state.updated_at_ms,
     }
@@ -847,6 +909,7 @@ fn maybe_bump_status(
         retry_attempt: summary_preview.retry_attempt,
         retry_max_attempts: summary_preview.retry_max_attempts,
         last_outcome: summary_preview.last_outcome.clone(),
+        swarm: summary_preview.swarm.clone(),
         title: summary_preview.title.clone(),
     };
     if !force && state.last_status.as_ref() == Some(&fingerprint) {
@@ -861,6 +924,7 @@ fn maybe_bump_status(
 }
 
 fn apply_update_to_projection(
+    session_id: &str,
     state: &mut HubState,
     _operation_id: Option<&str>,
     update: &SessionUpdate,
@@ -1310,6 +1374,9 @@ fn apply_update_to_projection(
                 op.reasoning_started_at_ms = None;
                 op.active_tools.clear();
             }
+        }
+        SessionUpdate::SwarmChanged { summary } => {
+            merge_swarm_summary(session_id, state, summary);
         }
         SessionUpdate::PromptFinished { .. } => {
             if let Some(op) = &mut state.active_operation {
@@ -1925,5 +1992,144 @@ mod tests {
             Some("upstream 500")
         );
         assert!(!emitted.lock().is_empty());
+    }
+
+    #[test]
+    fn hub_tracks_root_swarm_status_without_overriding_run_state() {
+        use moc_protocol::methods::SwarmPulse;
+
+        let (hub, emitted) = new_test_hub();
+        let make = |root_id: &str, revision: u64, phase: SwarmPhase, paused: bool, pulse| {
+            SwarmSummary {
+                root_id: root_id.into(),
+                swarm_id: "sw_1".into(),
+                phase,
+                title: "demo".into(),
+                revision,
+                version: 1,
+                head: 0,
+                paused,
+                automatic: false,
+                pulse,
+            }
+        };
+
+        // 非根会话忽略 SwarmChanged
+        hub.publish(
+            None,
+            SessionUpdate::SwarmChanged {
+                summary: make(
+                    "other_root",
+                    1,
+                    SwarmPhase::Running,
+                    false,
+                    SwarmPulse {
+                        members: 5,
+                        working: 2,
+                        queued: 0,
+                        interrupted: 0,
+                    },
+                ),
+            },
+        );
+        assert!(hub.status_summary().unwrap().swarm.is_none());
+
+        // 协调者空闲时，根会话仅写入 swarm 投影，state 仍保持 Idle
+        hub.publish(
+            None,
+            SessionUpdate::SwarmChanged {
+                summary: make(
+                    "ses_test",
+                    2,
+                    SwarmPhase::Running,
+                    false,
+                    SwarmPulse {
+                        members: 5,
+                        working: 2,
+                        queued: 0,
+                        interrupted: 0,
+                    },
+                ),
+            },
+        );
+        let summary = hub.status_summary().unwrap();
+        assert_eq!(summary.state, SessionRunState::Idle);
+        let swarm = summary.swarm.expect("root swarm should be tracked");
+        assert_eq!(swarm.phase, SwarmPhase::Running);
+        assert_eq!(swarm.pulse.working, 2);
+        assert_eq!(swarm.pulse.members, 5);
+        assert!(!emitted.lock().is_empty());
+
+        // 旧 revision 不覆盖；同 revision 的 pulse 变更仍会更新
+        emitted.lock().clear();
+        hub.publish(
+            None,
+            SessionUpdate::SwarmChanged {
+                summary: make(
+                    "ses_test",
+                    1,
+                    SwarmPhase::Running,
+                    false,
+                    SwarmPulse {
+                        members: 5,
+                        working: 1,
+                        queued: 0,
+                        interrupted: 0,
+                    },
+                ),
+            },
+        );
+        assert_eq!(hub.status_summary().unwrap().swarm.unwrap().pulse.working, 2);
+        assert!(emitted.lock().is_empty());
+
+        hub.publish(
+            None,
+            SessionUpdate::SwarmChanged {
+                summary: make(
+                    "ses_test",
+                    2,
+                    SwarmPhase::Running,
+                    false,
+                    SwarmPulse {
+                        members: 5,
+                        working: 1,
+                        queued: 0,
+                        interrupted: 0,
+                    },
+                ),
+            },
+        );
+        assert_eq!(hub.status_summary().unwrap().swarm.unwrap().pulse.working, 1);
+        assert_eq!(emitted.lock().len(), 1);
+
+        // Complete 且无活动/中断成员或 Off 时清空侧栏蜂群投影
+        hub.publish(
+            None,
+            SessionUpdate::SwarmChanged {
+                summary: make("ses_test", 3, SwarmPhase::Complete, false, SwarmPulse::default()),
+            },
+        );
+        assert!(hub.status_summary().unwrap().swarm.is_none());
+
+        hub.publish(
+            None,
+            SessionUpdate::SwarmChanged {
+                summary: make(
+                    "ses_test",
+                    4,
+                    SwarmPhase::Running,
+                    true,
+                    SwarmPulse {
+                        members: 5,
+                        working: 0,
+                        queued: 0,
+                        interrupted: 1,
+                    },
+                ),
+            },
+        );
+        assert!(hub.status_summary().unwrap().swarm.is_some());
+        hub.sync_swarm(None);
+        assert!(hub.status_summary().unwrap().swarm.is_none());
     }
 }

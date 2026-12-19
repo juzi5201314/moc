@@ -9,6 +9,7 @@ import {
   type SessionInfo,
   type SessionOutcomeStatus,
   type SessionStatusSummary,
+  type SessionSwarmStatus,
   type SessionWaitingKind,
 } from "@/protocol/types";
 
@@ -27,6 +28,13 @@ export type SessionDisplayKind =
   | "rate_limited"
   | "queued"
   | "compacting"
+  | "swarm_pending"
+  | "swarm_interrupted"
+  | "swarm_paused"
+  | "swarm_planning"
+  | "swarm_working"
+  | "swarm_queued"
+  | "swarm_idle"
   | "working"
   | "todo"
   | "cancelled"
@@ -83,6 +91,7 @@ export type ActiveSessionSignals = {
   pendingAsks?: number;
   pendingPlans?: number;
   browserWaiting?: boolean;
+  swarm?: SessionSwarmStatus | null;
 };
 
 export type ResolveSessionStatusInput = {
@@ -258,6 +267,32 @@ function classifyOutcome(
   return null;
 }
 
+function resolveActiveSwarm(
+  summary: SessionStatusSummary | null | undefined,
+  active: boolean,
+  local?: ActiveSessionSignals,
+): SessionSwarmStatus | null {
+  const raw = active && local?.swarm !== undefined ? local.swarm : summary?.swarm;
+  if (!raw || raw.phase === "off") return null;
+  const pulse = raw.pulse ?? { members: 0, working: 0, queued: 0, interrupted: 0 };
+  if (
+    raw.phase === "complete" &&
+    pulse.working <= 0 &&
+    pulse.queued <= 0 &&
+    pulse.interrupted <= 0
+  ) {
+    return null;
+  }
+  return { phase: raw.phase, paused: Boolean(raw.paused), pulse };
+}
+
+function swarmWorkingLabel(swarm: SessionSwarmStatus, translate: typeof defaultTranslate): string {
+  const members = swarm.pulse?.members ?? 0;
+  const working = swarm.pulse?.working ?? 0;
+  if (members > 0) return translate("sb.status_swarm_working", { working, members });
+  return translate("sb.status_swarm_running");
+}
+
 export function resolveSessionStatus(input: ResolveSessionStatusInput): ResolvedSessionStatus {
   const {
     session,
@@ -271,6 +306,7 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
   } = input;
 
   const isRunning = (active && Boolean(local?.running)) || summary?.state === "running";
+  const swarm = resolveActiveSwarm(summary, active, local);
 
   const outcomeKey = isRunning ? undefined : outcomeKeyOf(summary);
   const outcomeDismissed = Boolean(outcomeKey && dismissedOutcome === outcomeKey);
@@ -325,11 +361,30 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     };
   }
 
-  // P1：未消隐的失败与护栏异常停止（仅非运行态；新一轮操作开始即自动解除）
-  if (!isRunning && !outcomeDismissed) {
-    if (summary?.last_outcome) {
-      const classified = classifyOutcome(summary.last_outcome, translate);
-      if (classified && classified.category !== "cancelled") {
+  // P0.5：蜂群规划草案待审批（非阻塞阻塞弹窗，但需提醒用户进入看板处理）
+  if (swarm?.phase === "pending") {
+    return {
+      kind: "swarm_pending",
+      category: "waiting",
+      tone: "warn",
+      priority: 78,
+      label: translate("sb.status_swarm_pending"),
+      outcomeKey,
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: false,
+      isAbnormal: false,
+      isUnread: unread,
+      canMarkDone: todo || unread,
+    };
+  }
+
+  // P1：未消隐的失败与护栏异常停止（协调者 Failed 最高；其余异常可让位于更明确的蜂群中断/暂停）
+  let abnormalOutcome: ReturnType<typeof classifyOutcome> = null;
+  if (!isRunning && !outcomeDismissed && summary?.last_outcome) {
+    const classified = classifyOutcome(summary.last_outcome, translate);
+    if (classified && classified.category !== "cancelled") {
+      if (classified.kind === "failed") {
         return {
           kind: classified.kind,
           category: classified.category,
@@ -346,7 +401,60 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
           canMarkDone: true,
         };
       }
+      abnormalOutcome = classified;
     }
+  }
+
+  if (swarm && (swarm.pulse?.interrupted ?? 0) > 0) {
+    return {
+      kind: "swarm_interrupted",
+      category: "warning",
+      tone: "warn",
+      priority: 69,
+      label: translate("sb.status_swarm_interrupted", { n: swarm.pulse?.interrupted ?? 0 }),
+      outcomeKey,
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: false,
+      isAbnormal: false,
+      isUnread: unread,
+      canMarkDone: todo || unread,
+    };
+  }
+
+  if (swarm?.paused) {
+    return {
+      kind: "swarm_paused",
+      category: "warning",
+      tone: "warn",
+      priority: 67,
+      label: translate("sb.status_swarm_paused"),
+      outcomeKey,
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: false,
+      isAbnormal: false,
+      isUnread: unread,
+      canMarkDone: todo || unread,
+    };
+  }
+
+  if (abnormalOutcome) {
+    return {
+      kind: abnormalOutcome.kind,
+      category: abnormalOutcome.category,
+      tone: abnormalOutcome.tone,
+      priority: abnormalOutcome.priority,
+      label: abnormalOutcome.label,
+      detail: abnormalOutcome.detail,
+      outcomeKey,
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: false,
+      isAbnormal: true,
+      isUnread: unread,
+      canMarkDone: true,
+    };
   }
 
   // P2：进行中（细分为自动重试 / 压缩上下文 / 常规 Working）
@@ -425,12 +533,109 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         canMarkDone: todo || unread,
       };
     }
+    if (swarm?.phase === "planning") {
+      return {
+        kind: "swarm_planning",
+        category: "running",
+        tone: "brand",
+        priority: 51,
+        label: translate("sb.status_swarm_planning"),
+        isTodo: todo,
+        isBlocking: false,
+        isRunning: true,
+        isAbnormal: false,
+        isUnread: unread,
+        canMarkDone: todo || unread,
+      };
+    }
+    if (swarm?.phase === "running" && (swarm.pulse?.working ?? 0) > 0) {
+      const members = swarm.pulse?.members ?? 0;
+      const working = swarm.pulse?.working ?? 0;
+      return {
+        kind: "swarm_working",
+        category: "running",
+        tone: "brand",
+        priority: 50,
+        label:
+          members > 0
+            ? translate("sb.status_swarm_working_both", { working, members })
+            : translate("sb.running"),
+        isTodo: todo,
+        isBlocking: false,
+        isRunning: true,
+        isAbnormal: false,
+        isUnread: unread,
+        canMarkDone: todo || unread,
+      };
+    }
+    if (swarm?.phase === "running" && (swarm.pulse?.queued ?? 0) > 0) {
+      return {
+        kind: "swarm_queued",
+        category: "running",
+        tone: "brand",
+        priority: 49,
+        label: translate("sb.status_swarm_queued", { n: swarm.pulse?.queued ?? 0 }),
+        isTodo: todo,
+        isBlocking: false,
+        isRunning: true,
+        isAbnormal: false,
+        isUnread: unread,
+        canMarkDone: todo || unread,
+      };
+    }
     return {
       kind: "working",
       category: "running",
       tone: "neutral",
       priority: 50,
       label: translate("sb.running"),
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: true,
+      isAbnormal: false,
+      isUnread: unread,
+      canMarkDone: todo || unread,
+    };
+  }
+
+  // P2.5：协调者空闲但蜂群仍在后台运行 / 排队 / 规划
+  if (swarm?.phase === "planning") {
+    return {
+      kind: "swarm_planning",
+      category: "running",
+      tone: "brand",
+      priority: 51,
+      label: translate("sb.status_swarm_planning"),
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: true,
+      isAbnormal: false,
+      isUnread: unread,
+      canMarkDone: todo || unread,
+    };
+  }
+  if (swarm?.phase === "running" && (swarm.pulse?.working ?? 0) > 0) {
+    return {
+      kind: "swarm_working",
+      category: "running",
+      tone: "brand",
+      priority: 50,
+      label: swarmWorkingLabel(swarm, translate),
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: true,
+      isAbnormal: false,
+      isUnread: unread,
+      canMarkDone: todo || unread,
+    };
+  }
+  if (swarm?.phase === "running" && (swarm.pulse?.queued ?? 0) > 0) {
+    return {
+      kind: "swarm_queued",
+      category: "running",
+      tone: "brand",
+      priority: 49,
+      label: translate("sb.status_swarm_queued", { n: swarm.pulse?.queued ?? 0 }),
       isTodo: todo,
       isBlocking: false,
       isRunning: true,
@@ -455,6 +660,24 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       isAbnormal: false,
       isUnread: unread,
       canMarkDone: true,
+    };
+  }
+
+  // P3.5：仍处于开启态但当前无成员在途的蜂群（静态蓝色六边形，不计入运行中聚合）
+  if (swarm?.phase === "running") {
+    return {
+      kind: "swarm_idle",
+      category: "idle",
+      tone: "brand",
+      priority: 35,
+      label: swarmWorkingLabel(swarm, translate),
+      outcomeKey,
+      isTodo: false,
+      isBlocking: false,
+      isRunning: false,
+      isAbnormal: false,
+      isUnread: unread,
+      canMarkDone: unread,
     };
   }
 

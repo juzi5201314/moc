@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: a29793159edb3744
+// schema sha256: d0133043bcebbf37
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -6668,6 +6668,10 @@ export interface SessionStatusSummary {
   retry_max_attempts?: number | null;
   session_id: string;
   state: SessionRunState;
+  /**
+   * 根会话关联蜂群的精简运行态（不覆盖协调者自身的 `state`）。
+   */
+  swarm?: SessionSwarmStatus | null;
   title?: string | null;
   updated_at_ms?: number | null;
   /**
@@ -6691,6 +6695,26 @@ export interface SessionOutcomeStatus {
   finished_at_ms?: number | null;
   operation_id?: string | null;
   phase: OperationPhase;
+}
+/**
+ * 供侧栏展示的精简蜂群状态（仅含阶段、暂停标记与人数脉冲，不含名册与消息）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionSwarmStatus".
+ */
+export interface SessionSwarmStatus {
+  paused?: boolean;
+  phase: SwarmPhase;
+  pulse?: SwarmPulse1;
+}
+/**
+ * 随会话通知一起下发；关闭看板时不需要再拉名册。人数包含协调者和辅助成员。
+ */
+export interface SwarmPulse1 {
+  interrupted: number;
+  members: number;
+  queued: number;
+  working: number;
 }
 /**
  * `session/load` 的参数。
@@ -8708,7 +8732,7 @@ export interface SwarmMessagesResult {
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SwarmPulse".
  */
-export interface SwarmPulse1 {
+export interface SwarmPulse2 {
   interrupted: number;
   members: number;
   queued: number;

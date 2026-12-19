@@ -619,6 +619,18 @@ fn is_zero_u32(value: &u32) -> bool {
     *value == 0
 }
 
+/// 供侧栏展示的精简蜂群状态（仅含阶段、暂停标记与人数脉冲，不含名册与消息）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionSwarmStatus {
+    pub phase: super::SwarmPhase,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
+    #[serde(default)]
+    pub pulse: super::SwarmPulse,
+}
+
 /// 单个会话带单调版本号的简要运行状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -654,6 +666,9 @@ pub struct SessionStatusSummary {
     /// 最近一次已完成主操作或持久化回放的精简终态（失败/护栏停止/取消）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_outcome: Option<SessionOutcomeStatus>,
+    /// 根会话关联蜂群的精简运行态（不覆盖协调者自身的 `state`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<SessionSwarmStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

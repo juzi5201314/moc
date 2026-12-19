@@ -10939,6 +10939,17 @@
         "state": {
           "$ref": "#/$defs/SessionRunState"
         },
+        "swarm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionSwarmStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "根会话关联蜂群的精简运行态（不覆盖协调者自身的 `state`）。"
+        },
         "title": {
           "type": [
             "string",
@@ -11009,6 +11020,31 @@
         "epoch",
         "expected_seq",
         "latest_seq"
+      ],
+      "type": "object"
+    },
+    "SessionSwarmStatus": {
+      "additionalProperties": false,
+      "description": "供侧栏展示的精简蜂群状态（仅含阶段、暂停标记与人数脉冲，不含名册与消息）。",
+      "properties": {
+        "paused": {
+          "type": "boolean"
+        },
+        "phase": {
+          "$ref": "#/$defs/SwarmPhase"
+        },
+        "pulse": {
+          "$ref": "#/$defs/SwarmPulse",
+          "default": {
+            "interrupted": 0,
+            "members": 0,
+            "queued": 0,
+            "working": 0
+          }
+        }
+      },
+      "required": [
+        "phase"
       ],
       "type": "object"
     },

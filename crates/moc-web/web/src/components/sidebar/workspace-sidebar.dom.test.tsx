@@ -913,3 +913,69 @@ it("手动标记 Todo 的会话保持置顶，不跨区拖动，标为 Done 后�
   });
   expect(visibleTitles()).toEqual(["会话 9", "会话 2", "会话 1", "会话 8", "会话 3", "会话 4"]);
 });
+
+it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色蓝字状态", () => {
+  useLayout.setState({ expandedWorkspaces: { "/repo/webmc": true } });
+  const session: SessionInfo = {
+    id: "s-swarm",
+    title: "RimWorld 移植为 Web 游戏",
+    cwd: "/repo/webmc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 100,
+    updated_at_ms: 200,
+  };
+  act(() => {
+    useSessions.getState().upsert(session);
+    useSessions.getState().applyStatus({
+      session_id: "s-swarm",
+      version: 1,
+      state: "idle",
+      pending_interactions: 0,
+      pending_plans: 0,
+      swarm: {
+        phase: "running",
+        pulse: { members: 15, working: 6, queued: 0, interrupted: 0 },
+      },
+    });
+  });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+  const label = sidebar.getByText("Swarm · 6/15 working");
+  expect(label.className).toContain("text-brand");
+  expect(label.className).not.toContain("bg-brand");
+  const icon = sidebar
+    .getByRole("button", { name: "RimWorld 移植为 Web 游戏" })
+    .parentElement?.querySelector('[data-status-kind="swarm_working"]');
+  expect(icon?.tagName.toLowerCase()).toBe("svg");
+
+  act(() => {
+    useSessions.getState().applyStatus({
+      session_id: "s-swarm",
+      version: 2,
+      state: "idle",
+      pending_interactions: 0,
+      pending_plans: 0,
+      swarm: {
+        phase: "running",
+        paused: true,
+        pulse: { members: 15, working: 0, queued: 0, interrupted: 1 },
+      },
+    });
+  });
+  const warnLabel = sidebar.getByText("Swarm · 1 interrupted");
+  expect(warnLabel.className).toContain("text-warn");
+  expect(
+    sidebar
+      .getByRole("button", { name: "RimWorld 移植为 Web 游戏" })
+      .parentElement?.querySelector('[data-status-kind="swarm_interrupted"]'),
+  ).toBeTruthy();
+});

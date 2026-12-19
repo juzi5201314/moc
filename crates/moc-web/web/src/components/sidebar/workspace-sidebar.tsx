@@ -7,6 +7,7 @@ import {
   CircleDotIcon,
   CopyIcon,
   FolderPlusIcon,
+  HexagonIcon,
   LockIcon,
   MoreHorizontalIcon,
   PencilIcon,
@@ -779,6 +780,9 @@ function WorkspaceFoldedBadge({
         )
       : false,
   );
+  const activeSwarm = useTranscript((state) =>
+    active ? state.bySession[active]?.swarm : undefined,
+  );
 
   const bucket = useMemo(() => {
     const activePendingPlans = activeView?.plans.filter(
@@ -798,6 +802,7 @@ function WorkspaceFoldedBadge({
               pendingAsks: activeAsks,
               pendingPlans: activePendingPlans,
               browserWaiting: activeBrowserWaiting,
+              swarm: activeSwarm,
             }
           : undefined,
         unread: Boolean(unread[session.id]),
@@ -820,6 +825,7 @@ function WorkspaceFoldedBadge({
     activeAsks,
     activeCompacting,
     activeBrowserWaiting,
+    activeSwarm,
     translate,
   ]);
 
@@ -886,6 +892,41 @@ function SessionStatusIndicator({ status }: { status: ResolvedSessionStatus }) {
             ? "running"
             : status.category;
 
+  if (
+    status.kind === "swarm_working" ||
+    status.kind === "swarm_queued" ||
+    status.kind === "swarm_planning"
+  ) {
+    return (
+      <HexagonIcon
+        data-indicator={indicator}
+        data-status-kind={status.kind}
+        className="size-2.5 shrink-0 fill-current text-brand motion-safe:animate-pulse"
+      />
+    );
+  }
+  if (
+    status.kind === "swarm_pending" ||
+    status.kind === "swarm_interrupted" ||
+    status.kind === "swarm_paused"
+  ) {
+    return (
+      <HexagonIcon
+        data-indicator={indicator}
+        data-status-kind={status.kind}
+        className="size-2.5 shrink-0 fill-current text-warn"
+      />
+    );
+  }
+  if (status.kind === "swarm_idle") {
+    return (
+      <HexagonIcon
+        data-indicator={indicator}
+        data-status-kind={status.kind}
+        className="size-2.5 shrink-0 fill-current text-brand"
+      />
+    );
+  }
   if (status.kind === "retrying" || status.kind === "rate_limited" || status.kind === "queued") {
     return (
       <span
@@ -997,6 +1038,9 @@ function SessionRow({
         )
       : false,
   );
+  const localSwarm = useTranscript((state) =>
+    active ? state.bySession[session.id]?.swarm : undefined,
+  );
 
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
   const todo = useSessionMeta((state) => Boolean(state.todos[session.id]));
@@ -1016,6 +1060,7 @@ function SessionRow({
               pendingAsks: localAsks,
               pendingPlans: localPendingPlans,
               browserWaiting: localBrowserWaiting,
+              swarm: active ? localSwarm : undefined,
             }
           : undefined,
         unread,
@@ -1027,12 +1072,14 @@ function SessionRow({
       session,
       statusSummary,
       useLocal,
+      active,
       runningInView,
       localCompacting,
       localPermissions,
       localAsks,
       localPendingPlans,
       localBrowserWaiting,
+      localSwarm,
       unread,
       todo,
       dismissedOutcome,
@@ -1228,7 +1275,8 @@ function SessionRow({
                   ? "text-warn"
                   : resolved.tone === "destructive"
                     ? "text-destructive"
-                    : resolved.kind === "todo"
+                    : resolved.kind === "todo" ||
+                        (resolved.tone === "brand" && resolved.category !== "unread")
                       ? "font-medium text-brand"
                       : active
                         ? "text-muted-foreground"

@@ -207,4 +207,111 @@ describe("resolveSessionStatus", () => {
       leadCount: 1,
     });
   });
+
+  it("协调者空闲时仍可展示蜂群运行、中断、暂停与待审状态", () => {
+    expect(
+      resolve({
+        state: "idle",
+        swarm: {
+          phase: "running",
+          pulse: { members: 15, working: 6, queued: 0, interrupted: 0 },
+        },
+      }),
+    ).toMatchObject({
+      kind: "swarm_working",
+      category: "running",
+      tone: "brand",
+      isRunning: true,
+      label: "Swarm · 6/15 working",
+    });
+
+    expect(
+      resolve({
+        state: "running",
+        swarm: {
+          phase: "running",
+          pulse: { members: 5, working: 2, queued: 0, interrupted: 0 },
+        },
+      }),
+    ).toMatchObject({
+      kind: "swarm_working",
+      category: "running",
+      tone: "brand",
+      isRunning: true,
+      label: "Working · 2/5 swarm",
+    });
+
+    expect(
+      resolve({
+        state: "idle",
+        swarm: {
+          phase: "running",
+          paused: true,
+          pulse: { members: 5, working: 0, queued: 0, interrupted: 1 },
+        },
+      }),
+    ).toMatchObject({
+      kind: "swarm_interrupted",
+      category: "warning",
+      tone: "warn",
+      label: "Swarm · 1 interrupted",
+    });
+
+    expect(
+      resolve({
+        state: "idle",
+        swarm: {
+          phase: "pending",
+          pulse: { members: 4, working: 0, queued: 0, interrupted: 0 },
+        },
+      }),
+    ).toMatchObject({
+      kind: "swarm_pending",
+      category: "waiting",
+      tone: "warn",
+      isBlocking: false,
+      label: "Swarm · pending",
+    });
+
+    // 开启但暂时无成员在途时仍显示静态蜂群状态，但不计入 running 汇总
+    const resting = resolve({
+      state: "idle",
+      swarm: {
+        phase: "running",
+        pulse: { members: 5, working: 0, queued: 0, interrupted: 0 },
+      },
+    });
+    expect(resting).toMatchObject({
+      kind: "swarm_idle",
+      category: "idle",
+      tone: "brand",
+      isRunning: false,
+      label: "Swarm · 0/5 working",
+    });
+    expect(summarizeStatuses([resting], t)).toMatchObject({ running: 0, lead: null });
+
+    // 已完成且无活动成员时回退为空闲
+    expect(
+      resolve({
+        state: "idle",
+        swarm: {
+          phase: "complete",
+          pulse: { members: 5, working: 0, queued: 0, interrupted: 0 },
+        },
+      }),
+    ).toMatchObject({ kind: "idle", category: "idle" });
+
+    // 协调者阻塞等待始终优先于蜂群运行
+    expect(
+      resolve({
+        state: "waiting_interaction",
+        waiting_kind: "permission",
+        pending_interactions: 1,
+        swarm: {
+          phase: "running",
+          pulse: { members: 5, working: 2, queued: 0, interrupted: 0 },
+        },
+      }),
+    ).toMatchObject({ kind: "waiting_permission", category: "waiting" });
+  });
 });

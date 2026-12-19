@@ -116,8 +116,8 @@ pub use lifecycle::{
     SessionDetach, SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
     SessionInteractionReplyResult, SessionOutcomeStatus, SessionRunState, SessionSnapshot,
     SessionStatusSummary, SessionStatusUpdated, SessionSubscriptionLagged,
-    SessionSubscriptionLaggedParams, SessionWaitingKind, SkillsCompactSnapshot,
-    SkillsCompactStatePhase,
+    SessionSubscriptionLaggedParams, SessionSwarmStatus, SessionWaitingKind,
+    SkillsCompactSnapshot, SkillsCompactStatePhase,
 };
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,

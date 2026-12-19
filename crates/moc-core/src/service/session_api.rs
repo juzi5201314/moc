@@ -514,7 +514,9 @@ pub(super) async fn session_attach(
     };
 
     let (swarm, swarm_recovery) = if crate::swarm::supported(&ctx.client().frontend) {
-        crate::swarm::attach(&core.inner, &params.session_id).await
+        let attached = crate::swarm::attach(&core.inner, &params.session_id).await;
+        hub.sync_swarm(attached.0.as_ref());
+        attached
     } else {
         (None, 0)
     };

@@ -70,6 +70,9 @@ export function useGlobalSessionSummary(): {
         )
       : false,
   );
+  const activeSwarm = useTranscript((state) =>
+    active ? state.bySession[active]?.swarm : undefined,
+  );
 
   const activePendingPlans = useMemo(
     () => activeView?.plans.filter((plan) => plan.status === "submitted").length,
@@ -97,6 +100,7 @@ export function useGlobalSessionSummary(): {
               pendingAsks: activeAsks,
               pendingPlans: activePendingPlans,
               browserWaiting: activeBrowserWaiting,
+              swarm: activeSwarm,
             }
           : undefined,
         unread: Boolean(unread[session.id]),
@@ -133,6 +137,7 @@ export function useGlobalSessionSummary(): {
     activeAsks,
     activePendingPlans,
     activeBrowserWaiting,
+    activeSwarm,
     translate,
   ]);
 }

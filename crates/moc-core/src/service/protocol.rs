@@ -912,6 +912,7 @@ impl AgentService for Core {
                         retry_attempt: None,
                         retry_max_attempts: None,
                         last_outcome,
+                        swarm: None,
                         title: Some(session.title.clone()),
                         updated_at_ms: Some(session.updated_at_ms),
                     });
