@@ -12,6 +12,19 @@ export function stripLeadingMentions(text: string): string {
   return rest || text;
 }
 
+const LEADING_EVIDENCE_TAG_RE = /^\[(done|review|risk|blocked|user|stall)\]\s*/;
+
+/** 剥离帖子开头的 @点名 与 [done]/[review] 等证据标签并压平为单行摘要，保留正文本身。 */
+export function cleanPostSnippet(text: string, maxChars = 160): string {
+  let rest = stripLeadingMentions(text.trim());
+  const tagMatch = rest.match(LEADING_EVIDENCE_TAG_RE);
+  if (tagMatch) {
+    rest = stripLeadingMentions(rest.slice(tagMatch[0].length).trim());
+  }
+  const clean = plainPreview(rest, maxChars);
+  return clean || plainPreview(text, maxChars);
+}
+
 /** 将多行/Markdown 文本压平为单行纯文本摘要（用于列表副标题、线程卡片与悬浮提示）。 */
 export function plainPreview(text: string, maxChars = 240): string {
   const flat = text

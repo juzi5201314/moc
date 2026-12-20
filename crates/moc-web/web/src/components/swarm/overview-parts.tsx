@@ -20,7 +20,12 @@ import type { SwarmBoard, SwarmMember } from "@/protocol/types";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { BeeChip, BeeTile, MiniSwarmTile, memberBeePose } from "./bees";
 import { type MemberState, memberState } from "./data";
-import { CollapsibleProse, memberTaskTitle, stripLeadingMentions } from "./post-body";
+import {
+  CollapsibleProse,
+  cleanPostSnippet,
+  memberTaskTitle,
+  stripLeadingMentions,
+} from "./post-body";
 
 export type RecordedFileChange = {
   path: string;
@@ -448,12 +453,12 @@ export function MiniProgressBar({
   );
 }
 
-/** 成员当前一句话动态：优先实时活动，其次中断摘要，再次最新发帖。 */
+/** 成员当前一句话动态：优先实时活动，其次中断摘要，再次最新发帖（剥离 @点名 与标签噪音）。 */
 export function memberLiveNote(m: SwarmMember, cwd?: string): string {
   if (m.status === "working" && !m.suspended && m.activity) return m.activity;
   if (m.suspended && m.reason) return parseMemberReason(m.reason, cwd).headline;
   if (m.reason && m.reason !== "waiting_for_user") return parseMemberReason(m.reason, cwd).headline;
-  if (m.last_post?.text) return m.last_post.text;
+  if (m.last_post?.text) return cleanPostSnippet(m.last_post.text, 160);
   return "";
 }
 
@@ -661,7 +666,7 @@ export function ProgressCard({
             <ul className="divide-y divide-border-subtle">
               {doneMembers.map((m) => {
                 const title = memberTaskTitle(m) || `@${m.name}`;
-                const sub = m.last_post?.text || "";
+                const sub = m.last_post?.text ? cleanPostSnippet(m.last_post.text, 160) : "";
                 const inner = (
                   <>
                     <TaskStateIcon kind="done" />
@@ -724,6 +729,7 @@ export function ProgressCard({
 
 export type ThreadGroup = {
   name: string;
+  summary?: string;
   list: SwarmMember[];
   doneCount: number;
   workingCount: number;
@@ -732,7 +738,18 @@ export type ThreadGroup = {
   state: "warn" | "moving" | "queued" | "done";
 };
 
-export function buildThreads(workers: SwarmMember[], fallbackGroup: string): ThreadGroup[] {
+const MEMBER_VISUAL_PRIORITY: Record<TaskVisual, number> = {
+  blocked: 0,
+  working: 1,
+  queued: 2,
+  done: 3,
+};
+
+export function buildThreads(
+  workers: SwarmMember[],
+  fallbackGroup: string,
+  groupSummaries?: Record<string, string> | null,
+): ThreadGroup[] {
   const map = new Map<string, SwarmMember[]>();
   for (const m of workers) {
     const key = m.group || fallbackGroup;
@@ -746,7 +763,12 @@ export function buildThreads(workers: SwarmMember[], fallbackGroup: string): Thr
     queued: 2,
     done: 3,
   };
-  return Array.from(map, ([name, list]) => {
+  return Array.from(map, ([name, rawList]) => {
+    const list = [...rawList].sort(
+      (a, b) =>
+        MEMBER_VISUAL_PRIORITY[taskVisualOf(memberState(a))] -
+        MEMBER_VISUAL_PRIORITY[taskVisualOf(memberState(b))],
+    );
     let doneCount = 0;
     let workingCount = 0;
     let warnCount = 0;
@@ -768,21 +790,61 @@ export function buildThreads(workers: SwarmMember[], fallbackGroup: string): Thr
             : doneCount > 0
               ? "moving"
               : "queued";
-    return { name, list, doneCount, workingCount, warnCount, queuedCount, state };
+    const summary = groupSummaries?.[name]?.trim() || undefined;
+    return { name, summary, list, doneCount, workingCount, warnCount, queuedCount, state };
   }).sort((a, b) => priority[a.state] - priority[b.state]);
+}
+
+function ThreadMemberRow({ member, rootId }: { member: SwarmMember; rootId: string }) {
+  const st = memberState(member);
+  const visual = taskVisualOf(st);
+  const title = memberTaskTitle(member) || `@${member.name}`;
+  return (
+    <li className="flex items-center gap-2 text-ui">
+      <TaskStateIcon kind={visual} />
+      <span
+        title={title}
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          visual === "done"
+            ? "text-muted-foreground"
+            : visual === "blocked"
+              ? "text-warn"
+              : "text-foreground",
+        )}
+      >
+        {title}
+      </span>
+      {member.session_id ? (
+        <button
+          type="button"
+          onClick={() => member.session_id && navigateToSubagent(rootId, member.session_id)}
+          className="shrink-0 rounded-full transition-opacity hover:opacity-80"
+        >
+          <BeeChip name={member.name} pose={memberBeePose(member)} />
+        </button>
+      ) : (
+        <BeeChip name={member.name} pose={memberBeePose(member)} />
+      )}
+    </li>
+  );
 }
 
 export function ThreadCard({
   thread,
   rootId,
   cwd,
+  defaultOpen = false,
 }: {
   thread: ThreadGroup;
   rootId: string;
   cwd?: string;
+  defaultOpen?: boolean;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(thread.state === "warn");
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen ?? defaultOpen;
+  const [showCompleted, setShowCompleted] = useState(false);
 
   const statusLabel =
     thread.state === "warn"
@@ -802,17 +864,27 @@ export function ThreadCard({
           ? "bg-success"
           : "bg-foreground/25";
 
-  const goalText = thread.list
-    .map((m) => memberTaskTitle(m, 96))
-    .filter(Boolean)
-    .slice(0, 2)
-    .join(" · ");
+  const goalText =
+    thread.summary ||
+    thread.list
+      .map((m) => memberTaskTitle(m, 72))
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(" · ");
+  // 已完工线程在折叠态隐藏摘要，缩成单行避免历史卡片墙拖长总览。
+  const showGoal = Boolean(goalText && (thread.state !== "done" || open));
 
   const activeMember =
-    thread.list.find((m) => m.suspended) ??
-    thread.list.find((m) => memberState(m) === "working") ??
+    thread.list.find((m) => taskVisualOf(memberState(m)) === "blocked") ??
+    thread.list.find((m) => taskVisualOf(memberState(m)) === "working") ??
     thread.list.find((m) => Boolean(m.last_post?.text));
   const nowLine = thread.state !== "done" && activeMember ? memberLiveNote(activeMember, cwd) : "";
+
+  const activeItems = thread.list.filter((m) => taskVisualOf(memberState(m)) !== "done");
+  const doneItems = thread.list.filter((m) => taskVisualOf(memberState(m)) === "done");
+  // 未完工线程内已完成项达到 3 条时折叠收纳，把视线留给阻塞、运行与排队中的任务。
+  const foldDone = thread.state !== "done" && doneItems.length >= 3;
+  const primaryItems = foldDone ? activeItems : thread.list;
 
   return (
     <article
@@ -824,7 +896,7 @@ export function ThreadCard({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setManualOpen(!open)}
         className="flex w-full items-center gap-2 text-left"
       >
         <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
@@ -858,8 +930,10 @@ export function ThreadCard({
         </span>
       </button>
 
-      {goalText && (
-        <p className="mt-1 pl-3.5 text-ui leading-relaxed text-muted-foreground">{goalText}</p>
+      {showGoal && (
+        <p className="mt-1 truncate pl-3.5 text-ui text-muted-foreground" title={goalText}>
+          {goalText}
+        </p>
       )}
 
       {nowLine && (
@@ -870,44 +944,132 @@ export function ThreadCard({
       )}
 
       <FoldPanel open={open}>
-        <ul className="mt-2.5 ml-3.5 space-y-1.5 border-t border-border-subtle pt-2.5">
-          {thread.list.map((m) => {
-            const st = memberState(m);
-            const visual = taskVisualOf(st);
-            const title = memberTaskTitle(m) || `@${m.name}`;
-            return (
-              <li key={m.name} className="flex items-center gap-2 text-ui">
-                <TaskStateIcon kind={visual} />
-                <span
-                  title={title}
+        <div className="mt-2.5 ml-3.5 border-t border-border-subtle pt-2.5">
+          {primaryItems.length > 0 && (
+            <ul className="space-y-1.5">
+              {primaryItems.map((m) => (
+                <ThreadMemberRow key={m.name} member={m} rootId={rootId} />
+              ))}
+            </ul>
+          )}
+
+          {foldDone && (
+            <div className={cn(primaryItems.length > 0 && "mt-2")}>
+              <button
+                type="button"
+                aria-expanded={showCompleted}
+                onClick={() => setShowCompleted((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronRightIcon
                   className={cn(
-                    "min-w-0 flex-1 truncate",
-                    visual === "done"
-                      ? "text-muted-foreground"
-                      : visual === "blocked"
-                        ? "text-warn"
-                        : "text-foreground",
+                    "size-3 text-text-tertiary transition-transform duration-150",
+                    showCompleted && "rotate-90",
                   )}
-                >
-                  {title}
+                />
+                <span>
+                  {t(showCompleted ? "sw.hide_completed" : "sw.show_completed", {
+                    n: doneItems.length,
+                  })}
                 </span>
-                {m.session_id ? (
-                  <button
-                    type="button"
-                    onClick={() => m.session_id && navigateToSubagent(rootId, m.session_id)}
-                    className="shrink-0 rounded-full transition-opacity hover:opacity-80"
-                  >
-                    <BeeChip name={m.name} pose={memberBeePose(m)} />
-                  </button>
-                ) : (
-                  <BeeChip name={m.name} pose={memberBeePose(m)} />
-                )}
-              </li>
-            );
-          })}
-        </ul>
+              </button>
+              <FoldPanel open={showCompleted}>
+                <ul className="mt-1.5 space-y-1.5">
+                  {doneItems.map((m) => (
+                    <ThreadMemberRow key={m.name} member={m} rootId={rootId} />
+                  ))}
+                </ul>
+              </FoldPanel>
+            </div>
+          )}
+        </div>
       </FoldPanel>
     </article>
+  );
+}
+
+/** Threads 区域：默认展开阻塞与首个活跃线程；已完成线程超 2 条时归档至底部可折叠分组。 */
+export function ThreadsSection({
+  threads,
+  rootId,
+  cwd,
+}: {
+  threads: ThreadGroup[];
+  rootId: string;
+  cwd?: string;
+}) {
+  const t = useT();
+  const [manualDoneOpen, setManualDoneOpen] = useState<boolean | null>(null);
+
+  if (!threads.length) return null;
+
+  const activeThreads = threads.filter((th) => th.state !== "done");
+  const doneThreads = threads.filter((th) => th.state === "done");
+  const firstMovingName = activeThreads.find((th) => th.state === "moving")?.name;
+  const archiveDone = doneThreads.length > 2;
+  const doneOpen = manualDoneOpen ?? activeThreads.length === 0;
+
+  return (
+    <section aria-label={t("sw.threads")} className="flex flex-col gap-2 pt-1">
+      <h3 className="px-0.5 text-2xs font-medium text-text-tertiary">{t("sw.threads")}</h3>
+
+      {activeThreads.map((thread) => (
+        <ThreadCard
+          key={thread.name}
+          thread={thread}
+          rootId={rootId}
+          cwd={cwd}
+          defaultOpen={thread.state === "warn" || thread.name === firstMovingName}
+        />
+      ))}
+
+      {!archiveDone &&
+        doneThreads.map((thread) => (
+          <ThreadCard
+            key={thread.name}
+            thread={thread}
+            rootId={rootId}
+            cwd={cwd}
+            defaultOpen={false}
+          />
+        ))}
+
+      {archiveDone && (
+        <div className="pt-0.5">
+          <button
+            type="button"
+            aria-expanded={doneOpen}
+            onClick={() => setManualDoneOpen(!doneOpen)}
+            className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+          >
+            <ChevronRightIcon
+              className={cn(
+                "size-3.5 text-text-tertiary transition-transform duration-150",
+                doneOpen && "rotate-90",
+              )}
+            />
+            <span>{t("sw.completed_threads")}</span>
+            <span className="font-mono text-2xs tabular-nums text-text-tertiary">
+              {doneThreads.length}
+            </span>
+          </button>
+
+          <FoldPanel open={doneOpen}>
+            <div className="mt-1.5 flex flex-col gap-2">
+              {doneThreads.map((thread) => (
+                <ThreadCard
+                  key={thread.name}
+                  thread={thread}
+                  rootId={rootId}
+                  cwd={cwd}
+                  defaultOpen={false}
+                />
+              ))}
+            </div>
+          </FoldPanel>
+        </div>
+      )}
+    </section>
   );
 }
 

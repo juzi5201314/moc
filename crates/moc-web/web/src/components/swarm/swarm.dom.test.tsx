@@ -22,8 +22,13 @@ import type {
 } from "@/protocol/types";
 import { useTranscript } from "@/store/transcript";
 import { historyAfter, useHistory } from "./data";
-import { groupOverlapWarnings, parseEvidence, parseMemberReason } from "./overview-parts";
-import { memberTaskTitle, parseBriefPost, plainPreview } from "./post-body";
+import {
+  buildThreads,
+  groupOverlapWarnings,
+  parseEvidence,
+  parseMemberReason,
+} from "./overview-parts";
+import { cleanPostSnippet, memberTaskTitle, parseBriefPost, plainPreview } from "./post-body";
 import { buildIndex, countAt } from "./replay";
 import SwarmPanel from "./swarm-panel";
 
@@ -958,4 +963,190 @@ it("useHistory 与 Timeline 在切换 swarm_id 或 root_id 时重置缓存防止
   } finally {
     useTranscript.setState({ bySession: prevSessions });
   }
+});
+
+it("Screenshots 胶片带按最新靠左净化文案，并支持画廊灯箱翻图与跳帖", async () => {
+  useI18n.setState({ locale: "zh" });
+  expect(
+    cleanPostSnippet("[done] @coordinator @renderer @ui-shell 引用 #17 — 主界面渲染正常"),
+  ).toBe("引用 #17 — 主界面渲染正常");
+  expect(cleanPostSnippet("@coordinator @verifier 校验研究面板正常")).toBe("校验研究面板正常");
+
+  const shotSummary: SwarmSummary = {
+    ...summary,
+    root_id: "r1",
+    swarm_id: "s1",
+    phase: "running",
+    head: 12,
+  };
+  const shotBoard: SwarmBoard = {
+    ...board,
+    summary: shotSummary,
+    members: [
+      board.members[0],
+      { ...author, name: "verifier", session_id: "v1", status: "working" },
+    ],
+  };
+  const shotPosts: SwarmMessage[] = [
+    {
+      seq: 5,
+      at_ms: 1_000,
+      author: "verifier",
+      channel: "main",
+      text: "[done] @coordinator @renderer 旧版截图",
+      recipients: ["coordinator", "renderer"],
+      broadcast: false,
+      control: false,
+      screenshot: "artifact://artifacts/old.png",
+    },
+    {
+      seq: 12,
+      at_ms: 2_000,
+      author: "verifier",
+      channel: "main",
+      text: "[done] @coordinator @ui-shell 最新验证画面",
+      recipients: ["coordinator", "ui-shell"],
+      broadcast: false,
+      control: false,
+      screenshot: "artifact://artifacts/new.png",
+    },
+  ];
+
+  vi.spyOn(rpc, "call").mockImplementation(async (method, rawArgs) => {
+    if (method === "swarm/view") return { board: shotBoard, read_only: false };
+    if (method === "swarm/messages") {
+      const args = (rawArgs ?? {}) as { screenshots?: boolean };
+      return {
+        summary: shotSummary,
+        messages: args.screenshots ? shotPosts : shotPosts,
+        more: false,
+      };
+    }
+    throw new Error(method);
+  });
+
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  const section = await view.findByRole("region", { name: "Screenshots" });
+  const tiles = within(section).getAllByRole("button", { name: /^Preview #/ });
+  // 最新截图 #12 排在最左，#5 在右；文案剥离了开头 [done] 与 @mentions。
+  expect(tiles.map((el) => el.getAttribute("aria-label"))).toEqual([
+    "Preview #12 @verifier",
+    "Preview #5 @verifier",
+  ]);
+  expect(within(section).getByText("最新验证画面")).toBeTruthy();
+  expect(within(section).getByText("旧版截图")).toBeTruthy();
+  expect(within(section).queryByText(/@coordinator/)).toBeNull();
+
+  // 点击最新缩略图进入画廊灯箱，走 /swarm/screenshot 路由并支持下一张切到 #5。
+  fireEvent.click(tiles[0]);
+  const dialog = await view.findByRole("dialog");
+  const img = dialog.querySelector("img");
+  expect(img?.getAttribute("src")).toContain("/swarm/screenshot");
+  expect(img?.getAttribute("src")).toContain("seq=12");
+  expect(within(dialog).getByText("1/2")).toBeTruthy();
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
+  expect(dialog.querySelector("img")?.getAttribute("src")).toContain("seq=5");
+  expect(within(dialog).getByText("2/2")).toBeTruthy();
+
+  // 点击 Go to #5 关闭灯箱并跳到 Board 页签。
+  fireEvent.click(within(dialog).getByRole("button", { name: "Go to #5" }));
+  await waitFor(() =>
+    expect(view.getByRole("button", { name: /^Board/ }).getAttribute("aria-pressed")).toBe("true"),
+  );
+});
+
+it("Threads 优先使用 group_summaries、组内状态置顶折叠已完成项，并将超 2 条已完成线程归档", async () => {
+  useI18n.setState({ locale: "zh" });
+  const makeMember = (
+    name: string,
+    group: string,
+    overrides: Partial<SwarmMember> = {},
+  ): SwarmMember => ({
+    ...author,
+    name,
+    group,
+    task_title: `Task ${name}`,
+    session_id: `s-${name}`,
+    status: "waiting",
+    done: false,
+    ...overrides,
+  });
+
+  const members: SwarmMember[] = [
+    board.members[0],
+    // 首个 moving 线程（parity）：3 个 done + 1 个 working，验证排序与组内折叠
+    makeMember("p-done-1", "parity", { done: true }),
+    makeMember("p-done-2", "parity", { done: true }),
+    makeMember("p-done-3", "parity", { done: true }),
+    makeMember("p-run", "parity", { status: "working", activity: "Running parity checks" }),
+    // 第二个 moving 线程（audio）：默认折叠
+    makeMember("a-run", "audio", { status: "working", activity: "Mixing audio" }),
+    // 3 个 done 线程：超过 2 条应归入底部 Completed 分组
+    makeMember("d1", "phase-1", { done: true }),
+    makeMember("d2", "phase-2", { done: true }),
+    makeMember("d3", "phase-3", { done: true }),
+  ];
+
+  // 校验 buildThreads 组内排序（working 在 done 前）与 group_summaries 透传
+  const built = buildThreads(members.slice(1), "Group", {
+    parity: "Ship embark finder, chunk SoA and 3D map UI",
+    "phase-1": "Bootstrap core state",
+  });
+  const parityGroup = built.find((g) => g.name === "parity");
+  expect(parityGroup?.summary).toBe("Ship embark finder, chunk SoA and 3D map UI");
+  expect(parityGroup?.list[0]?.name).toBe("p-run");
+
+  const bigBoard: SwarmBoard = {
+    ...board,
+    summary: { ...summary, phase: "running", head: 0 },
+    group_summaries: {
+      parity: "Ship embark finder, chunk SoA and 3D map UI",
+      "phase-1": "Bootstrap core state",
+    },
+    members,
+  };
+
+  vi.spyOn(rpc, "call").mockResolvedValue({ board: bigBoard, read_only: false });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  const threadsSection = await view.findByRole("region", { name: "Threads" });
+  // parity 使用协议 group_summaries 且作为首个活跃线程默认展开；audio 默认折叠。
+  expect(
+    within(threadsSection).getByText("Ship embark finder, chunk SoA and 3D map UI"),
+  ).toBeTruthy();
+  const parityBtn = within(threadsSection).getByRole("button", { name: /parity/ });
+  const audioBtn = within(threadsSection).getByRole("button", { name: /audio/ });
+  expect(parityBtn.getAttribute("aria-expanded")).toBe("true");
+  expect(audioBtn.getAttribute("aria-expanded")).toBe("false");
+
+  // parity 展开态优先展示运行中的 p-run，并把 3 条已完成折叠进 Show 3 completed。
+  expect(within(threadsSection).getByText("Task p-run")).toBeTruthy();
+  const showCompleted = within(threadsSection).getByRole("button", { name: "Show 3 completed" });
+  expect(showCompleted.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(showCompleted);
+  expect(within(threadsSection).getByRole("button", { name: "Hide completed" })).toBeTruthy();
+  expect(within(threadsSection).getByText("Task p-done-1")).toBeTruthy();
+
+  // 3 条已完成线程归入默认收起的 Completed 3 分组，且展开分组后单卡折叠态隐藏摘要。
+  const completedToggle = within(threadsSection).getByRole("button", { name: /Completed\s*3/ });
+  expect(completedToggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(completedToggle);
+  expect(completedToggle.getAttribute("aria-expanded")).toBe("true");
+  const phase1Btn = within(threadsSection).getByRole("button", { name: /phase-1/ });
+  expect(phase1Btn.getAttribute("aria-expanded")).toBe("false");
+  expect(within(threadsSection).queryByText("Bootstrap core state")).toBeNull();
+  // 点开 phase-1 后展示其 group_summary 与子任务。
+  fireEvent.click(phase1Btn);
+  expect(within(threadsSection).getByText("Bootstrap core state")).toBeTruthy();
+  expect(within(threadsSection).getByText("Task d1")).toBeTruthy();
 });

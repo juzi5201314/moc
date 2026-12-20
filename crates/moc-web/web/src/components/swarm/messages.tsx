@@ -1,17 +1,8 @@
-import {
-  ArrowDownIcon,
-  ArrowRightIcon,
-  ImageIcon,
-  ListFilterIcon,
-  SearchIcon,
-  XIcon,
-} from "lucide-react";
+import { ArrowDownIcon, ArrowRightIcon, ListFilterIcon, SearchIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -33,6 +24,7 @@ import {
   shortClock,
   stripLeadingMentions,
 } from "./post-body";
+import { PostScreenshot } from "./screenshots";
 
 export { CitedText };
 
@@ -65,45 +57,6 @@ function FilterChoice({
         </SelectGroup>
       </SelectContent>
     </Select>
-  );
-}
-
-export function Screenshot({ post, summary }: { post: SwarmMessage; summary: SwarmSummary }) {
-  const t = useT();
-  const [src, setSrc] = useState<string>();
-  const [loading, setLoading] = useState(false);
-  const preview = async () => {
-    setLoading(true);
-    try {
-      const page = await queryBoard(summary, { seq: post.seq, screenshots: true });
-      if (!page.preview) throw new Error(t("sw.screenshot_error"));
-      setSrc(page.preview);
-    } catch (error) {
-      toast.error(errorText(error));
-    } finally {
-      setLoading(false);
-    }
-  };
-  return (
-    <>
-      <Button size="xs" variant="secondary" disabled={loading} onClick={preview}>
-        <ImageIcon data-icon="inline-start" />
-        {t("sw.preview")} #{post.seq}
-      </Button>
-      <Dialog
-        open={Boolean(src)}
-        onOpenChange={(open) => {
-          if (!open) setSrc(undefined);
-        }}
-      >
-        <DialogContent className="max-w-[95vw] sm:max-w-[90vw]">
-          <DialogTitle>
-            #{post.seq} · @{post.author}
-          </DialogTitle>
-          {src && <img src={src} alt={post.text} className="max-h-[80vh] w-full object-contain" />}
-        </DialogContent>
-      </Dialog>
-    </>
   );
 }
 
@@ -316,7 +269,7 @@ const PostRow = memo(function PostRow({
 
         {post.screenshot && (
           <div className="mt-1.5">
-            <Screenshot summary={summary} post={post} />
+            <PostScreenshot summary={summary} post={post} />
           </div>
         )}
       </div>

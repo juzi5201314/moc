@@ -105,6 +105,15 @@ export function rawFileUrl(path: string, download = false): string {
   return authedUrl("/fs/raw", download ? { path, download: "1" } : { path });
 }
 
+/** `/swarm/screenshot` 蜂群帖子截图只读流式地址。 */
+export function swarmScreenshotUrl(sessionId: string, swarmId: string, seq: number): string {
+  return authedUrl("/swarm/screenshot", {
+    session_id: sessionId,
+    swarm_id: swarmId,
+    seq: String(seq),
+  });
+}
+
 export type PtyInfo = {
   id: number;
   cwd: string;

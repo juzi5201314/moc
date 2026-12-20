@@ -25,22 +25,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { SwarmBoard, SwarmMember, SwarmMessage } from "@/protocol/types";
+import type { SwarmBoard, SwarmMember } from "@/protocol/types";
 import { usePanel } from "@/store/panel";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 import { clearSubagentFocus } from "@/store/ui";
 import { BeeSprite } from "./bees";
-import {
-  type BoardProps,
-  errorText,
-  isWorker,
-  memberState,
-  queryBoard,
-  useBoard,
-  useHistory,
-} from "./data";
-import { Messages, Screenshot } from "./messages";
+import { type BoardProps, errorText, isWorker, memberState, useBoard, useHistory } from "./data";
+import { Messages } from "./messages";
 import {
   buildThreads,
   GoalCard,
@@ -49,11 +41,11 @@ import {
   ProgressCard,
   RunningCard,
   TeamFilterBar,
-  ThreadCard,
+  ThreadsSection,
   taskVisualOf,
 } from "./overview-parts";
-import { CitedText } from "./post-body";
 import { Roster } from "./roster";
+import { ScreenshotTimeline } from "./screenshots";
 import { UsagePage } from "./usage";
 
 const Replay = lazy(() => import("./replay"));
@@ -131,142 +123,6 @@ function Raw({ board }: { board: SwarmBoard }) {
         {raw}
       </pre>
     </div>
-  );
-}
-
-function Timeline({ board, jump }: Pick<BoardProps, "board" | "jump">) {
-  const t = useT();
-  const { root_id, swarm_id, head } = board.summary;
-  const scope = `${root_id}:${swarm_id}`;
-  const [state, setState] = useState<{
-    scope: string;
-    shots: SwarmMessage[];
-    more: boolean;
-    error: string;
-  }>({ scope, shots: [], more: false, error: "" });
-  const isCurrent = state.scope === scope;
-  const shots = isCurrent ? state.shots : [];
-  const more = isCurrent ? state.more : false;
-  const error = isCurrent ? state.error : "";
-  const summary = useMemo(() => ({ root_id, swarm_id, head }), [root_id, swarm_id, head]);
-  const cursor = useRef(0);
-  const prevScope = useRef(scope);
-  useEffect(() => {
-    const scopeChanged = prevScope.current !== scope;
-    if (scopeChanged) {
-      prevScope.current = scope;
-      cursor.current = 0;
-      setState({ scope, shots: [], more: false, error: "" });
-    }
-    const since = cursor.current;
-    const latest = scopeChanged || !since || since > summary.head;
-    let live = true;
-    // 只在首次查看、切换群或回退时查最近一页，后续按板头补齐，保留用户翻出的旧图。
-    const load = async () => {
-      let after = latest ? undefined : since;
-      while (live) {
-        const page = await queryBoard(summary, {
-          screenshots: true,
-          limit: 20,
-          since: after,
-          before: summary.head + 1,
-        });
-        if (!live) return;
-        if (latest) {
-          setState({ scope, shots: page.messages, more: page.more, error: "" });
-        } else if (page.messages.length) {
-          setState((prev) => ({
-            scope,
-            shots: prev.scope === scope ? prev.shots.concat(page.messages) : page.messages,
-            more: prev.scope === scope ? prev.more : page.more,
-            error: "",
-          }));
-        } else {
-          setState((prev) => (prev.scope === scope && prev.error ? { ...prev, error: "" } : prev));
-        }
-        const last = page.messages.at(-1);
-        if (latest || !page.more || !last) {
-          cursor.current = summary.head;
-          return;
-        }
-        after = last.seq;
-        cursor.current = after;
-      }
-    };
-    void load().catch((e) => {
-      if (live) {
-        setState((prev) => ({
-          scope,
-          shots: prev.scope === scope ? prev.shots : [],
-          more: prev.scope === scope ? prev.more : false,
-          error: errorText(e),
-        }));
-      }
-    });
-    return () => {
-      live = false;
-    };
-  }, [scope, summary]);
-  if (error)
-    return (
-      <p role="alert" className="text-xs text-destructive">
-        {error}
-      </p>
-    );
-  if (!shots.length) return null;
-  return (
-    <section className="rounded-xl bg-code px-4 py-3">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <span className="text-2xs font-medium text-text-tertiary">{t("sw.screenshots")}</span>
-        {more && (
-          <Button
-            variant="ghost"
-            size="xs"
-            onClick={() => {
-              const oldest = shots[0];
-              if (!oldest) return;
-              const reqScope = scope;
-              void queryBoard(summary, { screenshots: true, before: oldest.seq, limit: 20 })
-                .then((page) => {
-                  if (prevScope.current !== reqScope) return;
-                  setState((prev) =>
-                    prev.scope === reqScope
-                      ? {
-                          scope: reqScope,
-                          shots: page.messages.concat(prev.shots),
-                          more: page.more,
-                          error: "",
-                        }
-                      : prev,
-                  );
-                })
-                .catch((e) => {
-                  if (prevScope.current !== reqScope) return;
-                  setState((prev) =>
-                    prev.scope === reqScope ? { ...prev, error: errorText(e) } : prev,
-                  );
-                });
-            }}
-          >
-            {t("sw.earlier")}
-          </Button>
-        )}
-      </div>
-      <div className="flex flex-col gap-1.5">
-        {shots.map((m) => (
-          <div key={m.seq} className="flex items-center gap-2">
-            <Screenshot post={m} summary={board.summary} />
-            <button
-              className="min-w-0 flex-1 truncate text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
-              type="button"
-              onClick={() => jump(m.seq)}
-            >
-              @{m.author} · <CitedText text={m.text} />
-            </button>
-          </div>
-        ))}
-      </div>
-    </section>
   );
 }
 
@@ -453,7 +309,10 @@ function Overview(props: BoardProps & { paused?: boolean; onRecover: () => void 
   ).length;
   const workingOnlyCount = runningMembers.length - blockedCount;
 
-  const threads = useMemo(() => buildThreads(workers, t("sw.group")), [workers, t]);
+  const threads = useMemo(
+    () => buildThreads(workers, t("sw.group"), board.group_summaries),
+    [workers, t, board.group_summaries],
+  );
   const openThreads = threads.filter((th) => th.state !== "done").length;
 
   const showLiveCards =
@@ -503,21 +362,9 @@ function Overview(props: BoardProps & { paused?: boolean; onRecover: () => void 
           />
         )}
 
-        {board.summary.head > 0 && <Timeline board={board} jump={jump} />}
+        {board.summary.head > 0 && <ScreenshotTimeline board={board} jump={jump} />}
 
-        {threads.length > 0 && (
-          <section aria-label={t("sw.threads")} className="flex flex-col gap-2 pt-1">
-            <h3 className="px-0.5 text-2xs font-medium text-text-tertiary">{t("sw.threads")}</h3>
-            {threads.map((thread) => (
-              <ThreadCard
-                key={thread.name}
-                thread={thread}
-                rootId={board.summary.root_id}
-                cwd={cwd}
-              />
-            ))}
-          </section>
-        )}
+        <ThreadsSection threads={threads} rootId={board.summary.root_id} cwd={cwd} />
 
         {board.summary.phase !== "pending" && (
           <TeamFilterBar
