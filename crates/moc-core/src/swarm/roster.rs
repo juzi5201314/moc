@@ -31,6 +31,8 @@ pub(super) struct Assignment {
     pub tasks: Option<Vec<String>>,
     pub summary: Option<String>,
     pub summaries: Option<Vec<String>>,
+    #[serde(default)]
+    pub group_summary: Option<String>,
     pub n: Option<usize>,
     pub channels: Option<Vec<String>>,
     pub fork: Option<String>,
@@ -93,6 +95,7 @@ impl State {
                 summary,
                 goal,
                 goal_summary: None,
+                group_summaries: BTreeMap::new(),
                 members: vec![lead],
                 channels: vec![SwarmChannel {
                     name: MAIN.into(),
@@ -243,6 +246,16 @@ impl State {
             m.channels = channels.clone();
             m.fork = a.fork.clone();
             self.view.members.push(m);
+        }
+        if let Some(line) = a
+            .group_summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.view
+                .group_summaries
+                .insert(group, line.chars().take(160).collect());
         }
         self.recompute_warnings();
         self.refresh_draft(config)

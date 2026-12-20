@@ -186,6 +186,7 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
         .route("/doctor.json", get(api::doctor))
         .route("/reports.json", get(api::reports))
         .route("/procstats.json", get(api::procstats))
+        .route("/swarm/screenshot", get(api::swarm_screenshot))
         .route(
             "/fs/raw",
             get(fsraw::read)

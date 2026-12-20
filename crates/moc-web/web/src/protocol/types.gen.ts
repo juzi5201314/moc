@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: f157f067a0115cc8
+// schema sha256: b0aaf8b241b72c70
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -8623,6 +8623,12 @@ export interface SwarmBoard {
    * 可选的一句话目标副标题，供总览 Goal 卡片简洁展示。
    */
   goal_summary?: string | null;
+  /**
+   * 可选的分组（Thread）一句话目标摘要（键为 `group` 名），供总览 Thread 卡片直接展示。
+   */
+  group_summaries?: {
+    [k: string]: string;
+  };
   max_members: number;
   members: SwarmMember[];
   models: {

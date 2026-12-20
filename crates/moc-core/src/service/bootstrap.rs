@@ -173,6 +173,15 @@ impl moc_shared::host::WebHost for Core {
         let report = crate::tools::report::read_report_month(&home, month)?;
         serde_json::to_value(report).map_err(std::io::Error::other)
     }
+
+    fn swarm_screenshot_path<'a>(
+        &'a self,
+        session_id: &'a str,
+        swarm_id: &'a str,
+        seq: u64,
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
+        Box::pin(Core::swarm_screenshot_path(self, session_id, swarm_id, seq))
+    }
 }
 
 impl Core {
@@ -263,6 +272,16 @@ impl Core {
     pub async fn session_browser_dir(&self, session_id: &str) -> Result<PathBuf, crate::CoreError> {
         let root_id = self.inner.root_session_id(session_id).await;
         Ok(self.inner.sessions.get(&root_id).await?.paths.browser())
+    }
+
+    /// 定位蜂群指定帖子的已验证截图路径（供 WebUI 只读 HTTP 图片路由流式下发）。
+    pub async fn swarm_screenshot_path(
+        &self,
+        session_id: &str,
+        swarm_id: &str,
+        seq: u64,
+    ) -> Result<PathBuf, crate::CoreError> {
+        crate::swarm::screenshot_path(&self.inner, session_id, swarm_id, seq).await
     }
 
     /// 停止指定会话下活跃的 `browser` 子代理并切换为人工接管。

@@ -59,6 +59,7 @@ pub(crate) async fn start(
         }
         tx.state.view.goal = goal;
         tx.state.view.goal_summary = None;
+        tx.state.view.group_summaries.clear();
         tx.state.view.summary.version += 1;
         tx.state.view.summary.phase = SwarmPhase::Running;
         tx.state.view.decisions.clear();
@@ -392,8 +393,7 @@ pub(crate) async fn messages(
             .ok_or_else(|| to_rpc(stale()))?;
         drop(tx);
         let uri = post.screenshot.as_deref().ok_or_else(|| to_rpc(stale()))?;
-        let author = inner.sessions.get(&id).await.map_err(to_rpc)?;
-        let path = super::tools::screenshot(&author.paths, uri)
+        let path = resolve_member_screenshot(inner, &id, uri)
             .await
             .map_err(to_rpc)?;
         let media = match path.extension().and_then(|ext| ext.to_str()) {
@@ -402,14 +402,6 @@ pub(crate) async fn messages(
             Some("gif") => "gif",
             _ => "png",
         };
-        if tokio::fs::metadata(&path)
-            .await
-            .map_err(|e| to_rpc(e.into()))?
-            .len()
-            > 8 * 1024 * 1024
-        {
-            return Err(invalid_params("Image exceeds the 8 MiB preview limit."));
-        }
         let bytes = tokio::fs::read(path).await.map_err(|e| to_rpc(e.into()))?;
         page.preview = Some(format!(
             "data:image/{media};base64,{}",
@@ -417,6 +409,61 @@ pub(crate) async fn messages(
         ));
     }
     Ok(page)
+}
+
+const MAX_SCREENSHOT_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+
+async fn resolve_member_screenshot(
+    inner: &Arc<CoreInner>,
+    author_session_id: &str,
+    uri: &str,
+) -> Result<std::path::PathBuf, CoreError> {
+    let author = inner.sessions.get(author_session_id).await?;
+    let path = super::tools::screenshot(&author.paths, uri).await?;
+    if tokio::fs::metadata(&path).await?.len() > MAX_SCREENSHOT_PREVIEW_BYTES {
+        return Err(invalid("Image exceeds the 8 MiB preview limit."));
+    }
+    Ok(path)
+}
+
+/// 校验并定位蜂群指定帖子的截图本地路径（只读，不推进已读游标）。
+pub(crate) async fn screenshot_path(
+    inner: &Arc<CoreInner>,
+    session_id: &str,
+    swarm_id: &str,
+    seq: u64,
+) -> Result<std::path::PathBuf, CoreError> {
+    let index = seq
+        .checked_sub(1)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(stale)?;
+    let summary = summary(inner, session_id).await.ok_or_else(stale)?;
+    let tx = Tx::open(inner, &summary.root_id).await?;
+    if swarm_id != summary.swarm_id || tx.state.view.summary.swarm_id != swarm_id {
+        return Err(stale());
+    }
+    let post = tx
+        .store
+        .posts
+        .get(index)
+        .filter(|p| p.message.seq == seq)
+        .ok_or_else(stale)?;
+    let uri = post
+        .message
+        .screenshot
+        .as_deref()
+        .ok_or_else(stale)?
+        .to_owned();
+    let author_session_id = tx
+        .state
+        .view
+        .members
+        .iter()
+        .find(|m| m.name == post.message.author)
+        .and_then(|m| m.session_id.clone())
+        .ok_or_else(stale)?;
+    drop(tx);
+    resolve_member_screenshot(inner, &author_session_id, &uri).await
 }
 
 pub(crate) async fn control(

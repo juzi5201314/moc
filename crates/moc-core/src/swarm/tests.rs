@@ -681,3 +681,124 @@ fn member_post_projection_and_task_summaries_stay_clean() {
         "You have just started. You are @parser. Brief from @coordinator:\n\nFix the three failing parser cases and hand off to @reviewer.\n\nWrite scope: src/parser.rs, src/lexer.rs"
     );
 }
+
+#[tokio::test]
+async fn group_summary_and_screenshot_path_resolution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let inner = &core.inner;
+    let cfg = inner.project_config(tmp.path()).unwrap();
+    let root = inner
+        .sessions
+        .create(
+            tmp.path(),
+            "demo/main:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let record = inner.sessions.get(&root).await.unwrap();
+    inner
+        .sessions
+        .ensure_write_lease(&root, &record, "webui")
+        .await
+        .unwrap();
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 6)),
+    )
+    .await
+    .unwrap();
+    let first: Assignment = serde_json::from_value(json!({
+        "name": "ui-1",
+        "kind": "execute",
+        "group": "ui-shell",
+        "group_summary": "Ship new filmstrip and compact threads",
+        "summary": "Build screenshot filmstrip",
+        "task": "Implement horizontal filmstrip."
+    }))
+    .unwrap();
+    tx.state.add(COORDINATOR, first, &cfg).unwrap();
+    // 同组后续成员不传 group_summary 时保留原有摘要。
+    let second: Assignment = serde_json::from_value(json!({
+        "name": "ui-2",
+        "kind": "verify",
+        "group": "ui-shell",
+        "summary": "Verify filmstrip",
+        "task": "Verify filmstrip rendering."
+    }))
+    .unwrap();
+    tx.state.add(COORDINATOR, second, &cfg).unwrap();
+    assert_eq!(
+        tx.state
+            .view
+            .group_summaries
+            .get("ui-shell")
+            .map(String::as_str),
+        Some("Ship new filmstrip and compact threads")
+    );
+
+    // 写入协调者自带的截图制品并发帖，校验 screenshot_path O(1) 定位与非法入参拒绝。
+    let artifacts = record.paths.artifacts();
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let img_path = artifacts.join("shot-1.png");
+    std::fs::write(&img_path, b"\x89PNG\r\n\x1a\n").unwrap();
+    let seq = tx
+        .post(
+            COORDINATOR,
+            None,
+            "[done] UI verified".into(),
+            Some("artifact://artifacts/shot-1.png".into()),
+            false,
+        )
+        .unwrap();
+    let plain_seq = tx
+        .post(COORDINATOR, None, "no image".into(), None, false)
+        .unwrap();
+    let swarm_id = tx.state.view.summary.swarm_id.clone();
+    tx.commit().await.unwrap();
+
+    let resolved = core
+        .swarm_screenshot_path(&root, &swarm_id, seq)
+        .await
+        .unwrap();
+    assert_eq!(resolved, img_path);
+    assert!(
+        core.swarm_screenshot_path(&root, &swarm_id, plain_seq)
+            .await
+            .is_err()
+    );
+    assert!(
+        core.swarm_screenshot_path(&root, &swarm_id, 0)
+            .await
+            .is_err()
+    );
+    assert!(
+        core.swarm_screenshot_path(&root, "wrong-swarm", seq)
+            .await
+            .is_err()
+    );
+}

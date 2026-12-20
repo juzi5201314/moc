@@ -217,6 +217,9 @@ pub struct SwarmBoard {
     /// 可选的一句话目标副标题，供总览 Goal 卡片简洁展示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_summary: Option<String>,
+    /// 可选的分组（Thread）一句话目标摘要（键为 `group` 名），供总览 Thread 卡片直接展示。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_summaries: BTreeMap<String, String>,
     pub members: Vec<SwarmMember>,
     pub channels: Vec<SwarmChannel>,
     pub models: BTreeMap<String, String>,

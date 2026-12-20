@@ -19,8 +19,8 @@ use crate::CoreError;
 use crate::session::state::SessionState;
 
 pub(crate) use api::{
-    activity_changed, attach, check_start, control, controller, inspect_role, messages, start,
-    summary, view,
+    activity_changed, attach, check_start, control, controller, inspect_role, messages,
+    screenshot_path, start, summary, view,
 };
 pub(crate) use journal::{Commit, Store};
 pub(crate) use recovery::resume;

@@ -41,6 +41,7 @@ impl Role {
                 "name" => actions.contains(&"add"),
                 "channel" | "op" => actions.contains(&"channel"),
                 "title" | "model" => actions.contains(&name.as_str()),
+                "group_summaries" => actions.contains(&"title"),
                 "summary" => actions.contains(&"title") || actions.contains(&"add"),
                 _ => actions.contains(&"add"),
             });
@@ -55,7 +56,7 @@ impl Tool for BoardTool {
     fn description(&self) -> &'static str {
         match self.0 {
             "swarm" => {
-                "Manage this swarm. add requires name, kind, group, and task (optional n) or tasks; optional summary/summaries, writes (omit or empty for read-only), dependencies, acceptance, channels, and fork (copy an existing member's conversation). submit ends planning; only the user or kernel can approve. Use status for the roster, models for available selectors, model to switch a member's model, kill to remove a member, resume (optional name or 'all') to resume suspended members, and channel for board channels."
+                "Manage this swarm. add requires name, kind, group, and task (optional n) or tasks; optional summary/summaries, group_summary (one-line thread goal), writes (omit or empty for read-only), dependencies, acceptance, channels, and fork (copy an existing member's conversation). title updates title, summary, and optional group_summaries map. submit ends planning; only the user or kernel can approve. Use status for the roster, models for available selectors, model to switch a member's model, kill to remove a member, resume (optional name or 'all') to resume suspended members, and channel for board channels."
             }
             "post_message" => {
                 "Post to the board. Address @name, @group, @#channel or @all; cite #seq. Optional screenshot must be your own image artifact URI."
@@ -82,6 +83,7 @@ impl Tool for BoardTool {
         let (properties, required) = match self.0 {
             "swarm" => (
                 json!({"action":string,"offset":number,"limit":number,"title":string,"summary":string,"summaries":strings,
+                "group_summary":string,"group_summaries":{"type":"object","additionalProperties":string},
                 "name":string,"kind":{"type":"string","enum":["explore","execute","review","verify","docs","browser"]},
                 "task":string,"tasks":strings,"n":number,"group":string,"writes":strings,"dependencies":string,
                 "acceptance":string,"channels":strings,"fork":string,"model":string,"channel":string,
@@ -294,7 +296,29 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                     tx.state.view.goal_summary = (!line.is_empty())
                         .then(|| line.chars().take(160).collect());
                 }
-                json!({"title":tx.state.view.summary.title, "summary":tx.state.view.goal_summary})
+                if let Some(map) = args["group_summaries"].as_object() {
+                    for (group, val) in map {
+                        let key = group.trim();
+                        if key.is_empty() {
+                            continue;
+                        }
+                        if let Some(line) = val.as_str().map(str::trim) {
+                            if line.is_empty() {
+                                tx.state.view.group_summaries.remove(key);
+                            } else {
+                                tx.state
+                                    .view
+                                    .group_summaries
+                                    .insert(key.to_owned(), line.chars().take(160).collect());
+                            }
+                        }
+                    }
+                }
+                json!({
+                    "title": tx.state.view.summary.title,
+                    "summary": tx.state.view.goal_summary,
+                    "group_summaries": tx.state.view.group_summaries,
+                })
             }
             "add" => {
                 let a = serde_json::from_value(args.clone()).map_err(|e| invalid(e.to_string()))?;

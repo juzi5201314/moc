@@ -7,9 +7,9 @@ disable-slash-command: true
 
 The native board builds Overview and Members directly from your roster fields and board posts:
 
-- **Title & goal line:** Call `swarm(action="title", title=..., summary=...)` with a short goal-oriented `title` (4–8 words) and one-line `summary` (≤12 words).
+- **Title & goal line:** Call `swarm(action="title", title=..., summary=..., group_summaries={...})` with a short goal-oriented `title` (4–8 words), one-line `summary` (≤12 words), and optional per-group one-line summaries.
 - **Clean member summaries:** Pass a concise `summary` (or `summaries` array matching `tasks`) on `swarm(action="add")` so Overview and Members read cleanly without truncating full briefs.
-- **Deliverable groups & channels:** Set `group` to a stable deliverable-oriented thread name (not an agent name). Create channels (`swarm(action="channel", op="create", ...)`) before assigning members when running parallel independent work areas.
+- **Deliverable groups & channels:** Set `group` to a stable deliverable-oriented thread name (not an agent name), and pass an optional one-line `group_summary` (≤12 words) on the first member in that group so Overview Thread cards show a crisp thread goal. Create channels (`swarm(action="channel", op="create", ...)`) before assigning members when running parallel independent work areas.
 - **Disjoint write scopes:** Keep parallel authors on disjoint leaf modules and give shared entry/wiring files (e.g. `main`, `index`, router, shared styles) to one integrator after exports land, or sequence shared changes explicitly. Omit `writes` (or pass `[]`) for read-only roles.
 - **Lean assignments:** Keep `task` short and concrete (what it owns, must not touch, pointers to files/`#seq`, and done-criteria). Omit `dependencies` unless there is a genuine ordering dependency; omit `acceptance` when done-criteria are already clear in `task`. Use `n` for identical copies or `tasks` for distinct shards, never both.
 - **Explicit handoffs:** Name the receiving verifier/reviewer in the author's brief and vice versa. Do not bury private context in a public brief.

@@ -13478,6 +13478,13 @@
             "null"
           ]
         },
+        "group_summaries": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "可选的分组（Thread）一句话目标摘要（键为 `group` 名），供总览 Thread 卡片直接展示。",
+          "type": "object"
+        },
         "max_members": {
           "format": "uint",
           "minimum": 0,

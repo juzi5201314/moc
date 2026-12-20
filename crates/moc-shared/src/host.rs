@@ -91,4 +91,10 @@ pub trait WebHost: Send + Sync + 'static {
     fn available_image_models(&self) -> Vec<WebImageModel>;
     fn resolve_image_model(&self, selector: &str) -> Result<WebImageModel, String>;
     fn read_report_month(&self, month: Option<&str>) -> std::io::Result<serde_json::Value>;
+    fn swarm_screenshot_path<'a>(
+        &'a self,
+        session_id: &'a str,
+        swarm_id: &'a str,
+        seq: u64,
+    ) -> BoxFuture<'a, Result<PathBuf, CoreError>>;
 }
