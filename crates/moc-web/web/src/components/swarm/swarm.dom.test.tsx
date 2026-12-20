@@ -553,6 +553,26 @@ it("Members 行尾菜单支持单成员 Pause/Resume 与详情弹窗（换模与
   expect(memberTaskTitle({ name: "renderer", brief: longBrief })).toBe(
     "只写 src/render/camera.js 与 src/render/renderer.js",
   );
+  // 括号内分号不再误切出残缺括号，中文句号无空格也能干净断句。
+  expect(
+    memberTaskTitle({
+      name: "verifier-sim",
+      brief:
+        "verifier-sim（只读实现文件；仅写 tests/headless.mjs）。独立复验 parity 阶段 6 核心逻辑并更新报告。",
+    }),
+  ).toBe("独立复验 parity 阶段 6 核心逻辑并更新报告");
+  expect(
+    memberTaskTitle({
+      name: "verifier-front",
+      brief: "verifier-front（只读实现文件；仅写 tests/front-check.mjs）",
+    }),
+  ).toBe("只读实现文件");
+  expect(
+    memberTaskTitle({
+      name: "sim-core",
+      brief: "只写 src/game/world.js。先读 src/game 下 constants/rng/ecs/...",
+    }),
+  ).toBe("只写 src/game/world.js");
 
   const runningBoard: SwarmBoard = {
     ...board,
@@ -567,6 +587,10 @@ it("Members 行尾菜单支持单成员 Pause/Resume 与详情弹窗（换模与
         status: "working",
         brief: longBrief,
         writes: ["src/render/camera.js", "src/render/renderer.js"],
+        last_post: {
+          seq: 9,
+          text: "@coordinator [done] 已集成 `realTex.js` 与 **Three** 双后端",
+        },
       },
     ],
   };
@@ -583,6 +607,9 @@ it("Members 行尾菜单支持单成员 Pause/Resume 与详情弹窗（换模与
   );
 
   fireEvent.click(await view.findByRole("button", { name: /^Members/ }));
+  // 名册行默认不重复展示 writes 路径胶囊，并净化 last_post 中的 Markdown 反引号/加粗符号。
+  expect(view.queryByText(/camera\.js \+1/)).toBeNull();
+  expect(view.getByText("已集成 realTex.js 与 Three 双后端")).toBeTruthy();
   openDropdown(await view.findByRole("button", { name: "Member actions · @renderer" }));
   fireEvent.click(await view.findByRole("menuitem", { name: "Pause" }));
   await waitFor(() =>

@@ -40,7 +40,7 @@ import { clearSubagentFocus } from "@/store/ui";
 import { BeeTile, memberBeePose } from "./bees";
 import { type BoardProps, errorText, isWorker, memberState } from "./data";
 import { MemberReasonBlock, OverlapWarningsAlert } from "./overview-parts";
-import { CollapsibleProse, memberTaskTitle } from "./post-body";
+import { CollapsibleProse, cleanPostSnippet, memberTaskTitle } from "./post-body";
 
 export { memberState };
 
@@ -96,14 +96,6 @@ function isPausable(m: SwarmMember, phase: BoardProps["board"]["summary"]["phase
     return false;
   }
   return phase === "running";
-}
-
-function shortScopeTag(writes: readonly string[]): string {
-  if (!writes.length) return "";
-  const first = writes[0].replace(/\\/g, "/");
-  const segs = first.split("/").filter(Boolean);
-  const head = segs.length > 2 ? `…/${segs.slice(-2).join("/")}` : first;
-  return writes.length > 1 ? `${head} +${writes.length - 1}` : head;
 }
 
 /** 成员详情与治理弹窗：将模型切换、写入范围、完整简报与底层统计收拢于按需弹窗，保持名册行绝对清爽。 */
@@ -436,7 +428,6 @@ function CleanMemberRow({
   const taskTitle = memberTaskTitle(m, 96);
 
   const extraChannels = Array.from(new Set(m.channels)).filter((c) => c && c !== "main");
-  const scopeTag = !isCoord && !isRetired ? shortScopeTag(m.writes) : "";
   const rightMeta = [
     modelName(m.model),
     m.last_post?.seq ? `#${m.last_post.seq}` : m.posts > 0 ? `${m.posts} ${t("sw.posts")}` : "",
@@ -499,17 +490,20 @@ function CleanMemberRow({
       );
     }
     if (m.last_post?.text) {
-      return (
-        <p
-          title={m.last_post.text}
-          className={cn(
-            "mt-1 text-xs leading-relaxed text-muted-foreground",
-            isCoord ? "line-clamp-2" : "truncate",
-          )}
-        >
-          {m.last_post.text}
-        </p>
-      );
+      const preview = cleanPostSnippet(m.last_post.text, isCoord ? 220 : 180);
+      if (preview) {
+        return (
+          <p
+            title={preview}
+            className={cn(
+              "mt-1 text-xs leading-relaxed text-muted-foreground",
+              isCoord ? "line-clamp-2" : "truncate",
+            )}
+          >
+            {preview}
+          </p>
+        );
+      }
     }
     if (!isCoord && !isRetired) {
       return <p className="mt-1 text-xs text-text-tertiary">{t("sw.no_posts")}</p>;
@@ -644,21 +638,11 @@ function CleanMemberRow({
           </p>
         )}
 
-        {(scopeTag || extraChannels.length > 0) && (
+        {extraChannels.length > 0 && (
           <div className="mt-1 flex flex-wrap items-center gap-1">
-            {scopeTag && (
-              <span
-                title={m.writes.join(", ")}
-                className="inline-flex h-[18px] max-w-full items-center truncate rounded-full bg-accent px-2 font-mono text-2xs text-muted-foreground"
-              >
-                {scopeTag}
-              </span>
-            )}
-            {extraChannels.length > 0 && (
-              <span className="inline-flex h-[18px] items-center rounded-full bg-accent px-2 font-mono text-2xs text-muted-foreground">
-                {extraChannels.map((c) => `#${c}`).join(" ")}
-              </span>
-            )}
+            <span className="inline-flex h-[18px] items-center rounded-full bg-accent px-2 font-mono text-2xs text-muted-foreground">
+              {extraChannels.map((c) => `#${c}`).join(" ")}
+            </span>
           </div>
         )}
 

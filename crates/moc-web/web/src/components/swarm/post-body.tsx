@@ -38,7 +38,57 @@ export function plainPreview(text: string, maxChars = 240): string {
   return `${flat.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
-/** 从成员短任务标题或长简报中提取清晰的一句话标题，去掉前缀样板与冗长路径。 */
+/** 剥离成员名后紧跟的括号内说明：若后方仍有正文则剥离整个括号段，否则仅解包外层括号避免丢空。 */
+function stripLeadingParenNote(text: string): string {
+  const open = text[0];
+  if (open !== "(" && open !== "（") return text;
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(" || ch === "（") {
+      depth++;
+    } else if (ch === ")" || ch === "）") {
+      depth--;
+      if (depth === 0) {
+        const after = text
+          .slice(i + 1)
+          .replace(/^[\s:：,，;；。.\-–—]+/, "")
+          .trim();
+        return after || text.slice(1, i).trim();
+      }
+    }
+  }
+  return text.slice(1).trim();
+}
+
+/** 仅在括号外按句末标点切取首句，支持无空格中文句号/分号且不误切路径或括号内分号。 */
+function firstSentence(text: string): string {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(" || ch === "（" || ch === "[" || ch === "【" || ch === "{") {
+      depth++;
+      continue;
+    }
+    if (ch === ")" || ch === "）" || ch === "]" || ch === "】" || ch === "}") {
+      if (depth > 0) depth--;
+      continue;
+    }
+    if (depth > 0) continue;
+    if (ch === "。" || ch === "！" || ch === "？" || ch === "；") {
+      return text.slice(0, i).trim();
+    }
+    if (ch === "." || ch === "!" || ch === "?" || ch === ";") {
+      const next = text[i + 1];
+      if (!next || /\s/.test(next)) {
+        return text.slice(0, i).trim();
+      }
+    }
+  }
+  return text.trim();
+}
+
+/** 从成员短任务标题或长简报中提取清晰的一句话标题，去掉前缀样板、括号内误切与冗长路径。 */
 export function memberTaskTitle(
   member: { name: string; task_title?: string | null; brief: string },
   maxChars = 76,
@@ -54,20 +104,28 @@ export function memberTaskTitle(
     .filter(Boolean);
   const picked =
     lines.find((line) => !/^(?:工作区|workspace)\s+[/~]/i.test(line)) ?? lines[0] ?? "";
-  let clean = plainPreview(picked, 240)
+  let clean = plainPreview(picked, 320)
     .replace(/^【[^】]{1,24}】\s*/, "")
     .replace(/^@\S+[\s,:：]+/, "")
     .replace(
       /^(?:you\s+(?:are|own|handle|drive|run|lead|manage)|your\s+(?:role|job|task|assignment|goal|focus)\s+is(?:\s+to)?|assignment|role|task|你负责|负责)\s*[:：]?\s*/i,
       "",
     );
-  // 若简报开头重复成员名（如 "renderer: ..."），去掉冗余前缀。
+  // 若简报开头重复成员名（如 "renderer: ..." 或 "verifier-sim（只读...）"），去掉冗余前缀。
   const escaped = member.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  clean = clean.replace(new RegExp(`^@?${escaped}(?![\\w-])\\s*[:：,，–—-]\\s*`, "i"), "");
-  // 只取第一句或分号前主干，避免把整段验收标准混进标题。
-  const firstClause = clean.split(/(?<=[.!?。！？])\s+|；|;\s+/)[0]?.trim() || clean;
+  clean = clean.replace(
+    new RegExp(`^@?${escaped}(?![\\w-])\\s*(?:[:：,，–—-]\\s*|(?=[（(]))`, "i"),
+    "",
+  );
+  clean = stripLeadingParenNote(clean);
+  const firstClause = firstSentence(clean) || clean;
   if (firstClause.length <= maxChars) return firstClause.replace(/[。.]$/, "");
-  return `${firstClause.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  const cut = firstClause
+    .slice(0, Math.max(1, maxChars - 1))
+    .trimEnd()
+    .replace(/[（([【\-/·]+$/, "")
+    .trimEnd();
+  return `${cut || firstClause.slice(0, Math.max(1, maxChars - 1))}…`;
 }
 
 const SHORT_TIME_FMT = new Intl.DateTimeFormat(undefined, {
