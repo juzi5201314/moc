@@ -291,6 +291,21 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
             role == Role::Coordinator(SwarmPhase::Running),
             "仅运行态/完成态协调者暴露 resume 动作：{role:?} -> {actions:?}"
         );
+        // 暴露出来的参数均带有非空 schema description，避免模型漏填 summary 或误解字段语义。
+        for (prop, schema) in def.parameters["properties"].as_object().unwrap() {
+            assert!(
+                schema["description"]
+                    .as_str()
+                    .is_some_and(|desc| !desc.trim().is_empty()),
+                "{role:?} 的参数 {prop} 缺少 schema description"
+            );
+        }
+        if matches!(role, Role::Coordinator(_)) {
+            assert!(
+                role.skills().contains(&"swarm-pane"),
+                "运行态协调者也应保有 swarm-pane 规范：{role:?}"
+            );
+        }
     }
     assert_eq!(all.len(), 3);
 }
@@ -618,6 +633,26 @@ fn member_post_projection_and_task_summaries_stay_clean() {
         ),
         "Rebuild overview cards."
     );
+    assert_eq!(
+        super::board::format_member_post(
+            "@coordinator [done] 已更新 `tests/core-report.md` 并通过 **阶段 6** 复验"
+        ),
+        "已更新 tests/core-report.md 并通过 阶段 6 复验"
+    );
+    assert_eq!(
+        super::api::format_swarm_activity("bash Run check-all and web build").as_deref(),
+        Some("Run check-all and web build")
+    );
+    assert_eq!(
+        super::api::format_swarm_activity("read crates/moc-web/web/src/components/swarm/roster.tsx")
+            .as_deref(),
+        Some("Read roster.tsx")
+    );
+    assert_eq!(
+        super::api::format_swarm_activity("read_board").as_deref(),
+        Some("Reading the board")
+    );
+    assert_eq!(super::api::format_swarm_activity("swarm_wait"), None);
 
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -801,4 +836,108 @@ async fn group_summary_and_screenshot_path_resolution() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn wake_summaries_track_latest_waking_post_without_flashing_stale_post() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let inner = &core.inner;
+    let cfg = inner.project_config(tmp.path()).unwrap();
+    let root = inner
+        .sessions
+        .create(
+            tmp.path(),
+            "demo/main:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let record = inner.sessions.get(&root).await.unwrap();
+    inner
+        .sessions
+        .ensure_write_lease(&root, &record, "webui")
+        .await
+        .unwrap();
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 6)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("verifier", None, "main"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("idle", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.store.disarm();
+    tx.state.mail.clear();
+
+    // 第 1 轮：verifier 完成阶段 6 后停泊等待。
+    let done_seq = tx
+        .post(
+            "verifier",
+            None,
+            "@coordinator [done] 已完成阶段 6 复验".into(),
+            None,
+            false,
+        )
+        .unwrap();
+    tx.state.member_mut("verifier").unwrap().waiting_since = done_seq;
+
+    // 第 2 轮：协调者发新帖唤醒 verifier 做阶段 7。
+    let wake_seq = tx
+        .post(
+            COORDINATOR,
+            None,
+            "@verifier 请复验阶段 7 `recipes-runtime`".into(),
+            None,
+            false,
+        )
+        .unwrap();
+    tx.state.member_mut("verifier").unwrap().status = SwarmStatus::Working;
+    tx.commit().await.unwrap();
+
+    let reopened = Tx::open(inner, &root).await.unwrap();
+    let mut last_by_author = std::collections::HashMap::new();
+    last_by_author.insert("verifier", (done_seq, "已完成阶段 6 复验".to_owned()));
+    let wakes =
+        super::board::wake_summaries(&reopened.store.posts, &reopened.state.view.members, &last_by_author);
+    assert_eq!(
+        wakes.get("verifier").map(String::as_str),
+        Some(format!("#{wake_seq} from @coordinator: 请复验阶段 7 recipes-runtime").as_str())
+    );
+    assert!(!wakes.contains_key("idle"));
+    drop(reopened);
+    core.shutdown().await;
 }

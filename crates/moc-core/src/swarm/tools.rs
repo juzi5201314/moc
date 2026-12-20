@@ -45,6 +45,12 @@ impl Role {
                 "summary" => actions.contains(&"title") || actions.contains(&"add"),
                 _ => actions.contains(&"add"),
             });
+            if !actions.contains(&"title")
+                && let Some(summary) = properties.get_mut("summary")
+            {
+                summary["description"] =
+                    json!("Concise task title (4-10 words) shown in Overview and Members.");
+            }
         }
     }
 }
@@ -56,13 +62,13 @@ impl Tool for BoardTool {
     fn description(&self) -> &'static str {
         match self.0 {
             "swarm" => {
-                "Manage this swarm. add requires name, kind, group, and task (optional n) or tasks; optional summary/summaries, group_summary (one-line thread goal), writes (omit or empty for read-only), dependencies, acceptance, channels, and fork (copy an existing member's conversation). title updates title, summary, and optional group_summaries map. submit ends planning; only the user or kernel can approve. Use status for the roster, models for available selectors, model to switch a member's model, kill to remove a member, resume (optional name or 'all') to resume suspended members, and channel for board channels."
+                "Manage this swarm. add requires name, kind, group, and task (or tasks); always pass a crisp summary/summaries for UI display, and put owned paths in writes instead of task preambles. title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval. status/models inspect the roster and selectors; model/kill/resume/channel manage members and board channels."
             }
             "post_message" => {
-                "Post to the board. Address @name, @group, @#channel or @all; cite #seq. Optional screenshot must be your own image artifact URI."
+                "Post to the board. Address @name, @group, @#channel or @all; cite #seq inline."
             }
             "read_board" => {
-                "Read visible posts since your processed cursor. Use seq for a reference, all or channel for explicit history, or members for roster pages. Follow more before waiting."
+                "Read visible posts since your processed cursor. Follow more before waiting."
             }
             _ => {
                 "End this round until mentioned (mentions_only=false: any visible post). Returns immediately if relevant unread posts exist. Never poll."
@@ -76,29 +82,78 @@ impl Tool for BoardTool {
         false
     }
     fn def(&self) -> ToolDef {
-        let string = json!({"type":"string"});
-        let strings = json!({"type":"array","items":string});
-        let number = json!({"type":"integer","minimum":0});
-        let boolean = json!({"type":"boolean"});
+        let str_prop = |desc: &str| json!({"type":"string","description":desc});
+        let strs_prop =
+            |desc: &str| json!({"type":"array","items":{"type":"string"},"description":desc});
+        let num_prop = |desc: &str| json!({"type":"integer","minimum":0,"description":desc});
+        let bool_prop = |desc: &str| json!({"type":"boolean","description":desc});
         let (properties, required) = match self.0 {
             "swarm" => (
-                json!({"action":string,"offset":number,"limit":number,"title":string,"summary":string,"summaries":strings,
-                "group_summary":string,"group_summaries":{"type":"object","additionalProperties":string},
-                "name":string,"kind":{"type":"string","enum":["explore","execute","review","verify","docs","browser"]},
-                "task":string,"tasks":strings,"n":number,"group":string,"writes":strings,"dependencies":string,
-                "acceptance":string,"channels":strings,"fork":string,"model":string,"channel":string,
-                "op":{"type":"string","enum":["list","create","subscribe","unsubscribe","archive"]}}),
+                json!({
+                    "action": str_prop("Swarm action to perform."),
+                    "offset": num_prop("Pagination offset for action=status."),
+                    "limit": num_prop("Page size for action=status."),
+                    "title": str_prop("Short goal-oriented swarm title (4-8 words) for action=title."),
+                    "summary": str_prop("For title: one-line goal summary (<=12 words). For add: concise task title (4-10 words) shown in Overview and Members."),
+                    "summaries": strs_prop("Per-shard concise task titles (4-10 words each) matching tasks on add."),
+                    "group_summary": str_prop("Optional one-line thread goal (<=12 words) for this member's group on add."),
+                    "group_summaries": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                        "description": "Optional map of group name to one-line thread goal (<=12 words) for action=title."
+                    },
+                    "name": str_prop("Lowercase job name for add (e.g. parser, verifier), or target member for model/kill/resume/channel."),
+                    "kind": {
+                        "type": "string",
+                        "enum": ["explore", "execute", "review", "verify", "docs", "browser"],
+                        "description": "Worker role preset for add (resolves default model and read-only policy)."
+                    },
+                    "task": str_prop("Self-contained natural-language brief: goal, needed pointers (paths/#seq), and done-criteria. Do not prefix with the member name or file-scope disclaimers."),
+                    "tasks": strs_prop("Per-worker shard briefs (<name>-1..k); mutually exclusive with task/n."),
+                    "n": num_prop("Homogeneous worker count (<name>-1..n) sharing task; mutually exclusive with tasks."),
+                    "group": str_prop("Deliverable-oriented thread name for Overview grouping (not an agent name)."),
+                    "writes": strs_prop("Optional workspace paths owned by this worker (omit or empty for read-only roles)."),
+                    "dependencies": str_prop("Optional ordering dependency on a member or #seq (omit when none)."),
+                    "acceptance": str_prop("Optional acceptance check when not already clear in task (omit when redundant)."),
+                    "channels": strs_prop("Optional non-main channels to subscribe on add (first is home channel)."),
+                    "fork": str_prop("Optional existing member name (or coordinator) whose conversation history to copy."),
+                    "model": str_prop("Model selector (from action=models) or 'inherit' for action=model."),
+                    "channel": str_prop("Non-main channel name for action=channel."),
+                    "op": {
+                        "type": "string",
+                        "enum": ["list", "create", "subscribe", "unsubscribe", "archive"],
+                        "description": "Channel operation for action=channel."
+                    }
+                }),
                 vec!["action"],
             ),
             "post_message" => (
-                json!({"text":string,"channel":string,"screenshot":string}),
+                json!({
+                    "text": str_prop("Concise natural-language post. Address @name, @group, @#channel or @all; lead with [done]/[review]/[risk]/[blocked]/[user] when applicable."),
+                    "channel": str_prop("Optional target channel (defaults to your home channel or main)."),
+                    "screenshot": str_prop("Optional image artifact URI from your own session (artifact://artifacts/... or artifact://browser/...).")
+                }),
                 vec!["text"],
             ),
             "read_board" => (
-                json!({"since":number,"limit":number,"seq":number,"channel":string,"all":boolean,"members":boolean,"offset":number}),
+                json!({
+                    "since": num_prop("Read posts strictly after this sequence number (defaults to your processed cursor)."),
+                    "limit": num_prop("Maximum posts or members to return."),
+                    "seq": num_prop("Fetch one specific post by sequence number."),
+                    "channel": str_prop("Read explicit history of one channel."),
+                    "all": bool_prop("Read explicit history across all visible channels from the start."),
+                    "members": bool_prop("Return paginated roster status instead of posts."),
+                    "offset": num_prop("Roster pagination offset when members=true.")
+                }),
                 vec![],
             ),
-            _ => (json!({"since":number,"mentions_only":boolean}), vec![]),
+            _ => (
+                json!({
+                    "since": num_prop("Highest sequence number you have actually read (never the board head if unread posts remain)."),
+                    "mentions_only": bool_prop("Wake only on @mentions (default true); set false to wake on any visible post.")
+                }),
+                vec![],
+            ),
         };
         ToolDef::new(
             self.0,

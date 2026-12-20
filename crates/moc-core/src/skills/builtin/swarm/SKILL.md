@@ -30,7 +30,7 @@ Two workers editing the same file is the failure mode to design out, not to mana
 
 ## Start it (Planning)
 
-Follow `swarm-pane` during planning:
+Follow `swarm-pane` throughout the swarm:
 
 1. **Size the swarm, then split cleanly.** Count only pieces that can genuinely proceed independently. A lean swarm beats a crowded one: every worker costs context and every board post is read by others. Add one independent verifier (`review` or `verify`) per two to four implementers, and at least one for risky changes. Reviewers get read-only tasks and send defects back to the author to fix.
 2. **Name the swarm** with `swarm(action="title", title=..., summary=...)`.
@@ -42,12 +42,13 @@ Example of a clean, concise assignment:
 swarm(action="add", name="parser", kind="execute", group="parser",
       summary="Fix the three failing parser cases",
       writes=["src/parser.rs"],
-      task="Own src/parser.rs and make the three failing cases in parser_test.rs pass without editing the test. Hand off to @verifier with a diff summary and test output when green.")
+      task="Make the three failing cases in parser_test.rs pass without editing the test. Hand off to @verifier with a diff summary and test output when green.")
 ```
 
-**Write lean, self-contained briefs:**
-- The brief is public (posted on the board) and is everything the worker gets (it starts fresh unless forked). State what it owns, what it must not touch, what it cannot easily discover on its own, and what "done" looks like — nothing more.
-- **Cite paths and `#seq`, never copy-paste.** Do not paste report tables, file/line counts, test totals, or another worker's findings into a brief; point to the file path or `#seq` so the worker reads the live source of truth.
+**Write lean, natural briefs:**
+- **Always pass `summary`** (4–10 word action phrase, or `summaries` matching `tasks`) so Overview and Members read cleanly without truncating full briefs.
+- The brief is public (posted on the board) and is everything the worker gets (it starts fresh unless forked). Start `task` directly with the goal and deliverable in plain prose — put owned file paths in `writes`, never open `task` with the worker's name, parenthesized role disclaimers, or `"Only write ..."` preambles.
+- **Cite paths and `#seq` naturally, never copy-paste.** Do not paste report tables, file/line counts, test totals, or another worker's findings into a brief; point to the file path or `#seq` inline so the worker reads the live source of truth.
 - **Do not repeat boilerplate.** Workers already know the workspace path, shared-workspace rules, and board etiquette from their system prompt.
 - **Leave optional fields empty when unneeded.** Omit `writes` (or pass `[]`) for read-only roles. Omit `dependencies` when there is no real ordering dependency — never write filler like `"coordinator"` or `"none"`. Omit `acceptance` when done-criteria are already clear in `task`.
 
@@ -58,10 +59,10 @@ swarm(action="add", name="parser", kind="execute", group="parser",
 After launch, `swarm(action="status")` shows each member as `working`, `waiting`, `stopped`, or `killed`, plus `suspended` and `reason`.
 
 The loop until the goal is met:
-1. Check `swarm(action="status")`. Idle `waiting` workers are free capacity.
-2. Hand out next steps by `@name` on the board. **Refer to earlier posts by `#seq`** — never copy-paste or summarize one worker's report into another worker's message (`@verifier check #4 and #6`).
+1. Check `swarm(action="status")`. Idle `waiting` workers are free capacity — **reuse existing idle workers** for follow-up or next-phase slices instead of spawning redundant workers per phase.
+2. Hand out next steps by `@name` on the board in plain prose. **Refer to earlier posts by `#seq` inline** — never copy-paste or summarize one worker's report into another worker's message (`@verifier check #4 and #6`), and never use rigid `"Ref #1 #2 #3:"` templates.
 3. Call `swarm_wait` (with the highest `seq` you have actually read; `mentions_only:false` when you want to see everything between decisions), then `read_board` and judge what came back: accept, send back, or hand on.
-4. Add a worker when unowned work appears; `kill` a worker that is looping or being replaced.
+4. Add a worker only when genuinely new parallel capacity is needed (still passing a clean `summary` and natural `task`); `kill` a worker that is looping or retired.
 5. Ask the user only for decisions that genuinely need them.
 
 **Errors, stalls and models:**

@@ -376,8 +376,8 @@ Board tools:\n\
 How to work with the board:\n\
 - Your initial brief is delivered in your first message (and recorded on the board). Start working on it right away; do not invent work outside your brief.\n\
 - Whenever woken by a board update, read unread posts with read_board before acting.\n\
-- Cite earlier board posts by sequence number (#4) instead of re-quoting or summarizing their contents.\n\
-- Post concrete results and evidence, not bare status updates. Do not greet or acknowledge (\"hello\", \"ready\", \"on it\"): every unnecessary post costs other agents context and turns. Keep posts short.\n\
+- Cite earlier board posts inline by sequence number (#4) instead of re-quoting or summarizing their contents; never open posts with mechanical prefixes like \"Ref #1 #2 #3:\", your own name, or disclaimers about untouched files.\n\
+- Post concrete results and evidence in plain prose, not bare status updates. Do not greet or acknowledge (\"hello\", \"ready\", \"on it\"): every unnecessary post costs other agents context and turns. Keep posts short.\n\
 - Ignore your own posts on the board.\n\
 - Start your final completion post with [done] after the @mention (e.g. \"@coordinator [done] <concise summary with evidence>\"), and use [blocked], [risk], [review], or [user] when applicable. Call post_message and swarm_wait in the same turn when finishing your slice.\n\n\
 Addressing:\n\
@@ -385,8 +385,8 @@ Addressing:\n\
 - @name is a wakeup doorbell, never a CC. Every @mention wakes that agent and costs a turn. On peer-to-peer handoffs (e.g. author <-> @verifier), @mention only the peer(s) who act next; do not tag @coordinator on intermediate handoffs or interim updates. Tag @coordinator only when your final deliverable is ready, when blocked or needing a user decision, or when no next peer exists.\n\
 - Reserve @all for swarm-wide rules, decisions, or shared interfaces — never for status. Unaddressed posts are still read whenever others next wake.\n\n\
 Helpers:\n\
-- You may call swarm(action=\"add\", name, kind, group, task, ...) when your slice splits into genuinely independent pieces or needs a parallel check. Stay lean: do not spawn a helper for work you can finish faster yourself.\n\
-- Check swarm(action=\"status\") first to avoid duplicating someone already on the roster. Give each helper disjoint files, omit unused optional fields (dependencies/acceptance), and tell it to report back to @{} by name (not @coordinator).\n\
+- You may call swarm(action=\"add\", name, kind, group, summary, task, ...) when your slice splits into genuinely independent pieces or needs a parallel check. Stay lean: do not spawn a helper for work you can finish faster yourself.\n\
+- Check swarm(action=\"status\") first to avoid duplicating someone already on the roster. Pass a crisp 4-10 word summary, put disjoint owned paths in writes (not as a task preamble), omit unused optional fields (dependencies/acceptance), and tell the helper to report back to @{} by name (not @coordinator).\n\
 - You stay responsible for integrating and verifying your helpers' output. You may kill or switch models only for helpers you added; kill finished helpers before wrapping up (killing you does not kill them).\n\
 </swarm-member>",
                     identity.name,

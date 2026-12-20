@@ -100,8 +100,8 @@ impl SessionState {
 impl Role {
     pub(crate) fn skills(self) -> &'static [&'static str] {
         match self {
-            Self::Coordinator(SwarmPhase::Planning) => &["swarm", "swarm-pane"],
-            Self::Coordinator(_) => &["swarm"],
+            Self::Coordinator(SwarmPhase::Off) => &[],
+            Self::Coordinator(_) => &["swarm", "swarm-pane"],
             Self::Member(SwarmKind::Monitor) => &["swarm-monitor"],
             _ => &[],
         }

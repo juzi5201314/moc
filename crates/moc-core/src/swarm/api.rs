@@ -11,6 +11,7 @@ use moc_protocol::{RequestContext, RpcError};
 
 use super::board::{
     active, format_evidence, format_member_post, format_recent, is_brief_post, leading_evidence_tag,
+    wake_summaries,
 };
 use super::journal::{Delivery, State, Tx};
 use super::{COORDINATOR, invalid, scheduler, stale, supported};
@@ -323,17 +324,32 @@ pub(crate) async fn view(
                 text: text.clone(),
             });
     }
+    let mut wake_by_member = wake_summaries(&tx.store.posts, &tx.state.view.members, &last_by_author);
     drop(tx.store);
     for m in &mut tx.state.view.members {
         if (m.status == SwarmStatus::Working || m.kind.is_none())
             && let Some(id) = &m.session_id
         {
-            if let Some(rt) = inner.agents.lock().await.items.get(id) {
-                m.activity = rt
-                    .active_tools
-                    .values()
-                    .max_by_key(|a| a.started_at)
-                    .map(|a| a.summary.clone());
+            if m.status == SwarmStatus::Working && !m.suspended && m.kind.is_some() {
+                let live = {
+                    let agents = inner.agents.lock().await;
+                    agents
+                        .items
+                        .get(id)
+                        .filter(|rt| crate::agents::live(rt.info.status))
+                        .and_then(|rt| {
+                            rt.active_tools
+                                .values()
+                                .max_by_key(|a| a.started_at)
+                                .and_then(|a| format_swarm_activity(&a.summary))
+                                .or_else(|| {
+                                    rt.last_progress
+                                        .as_ref()
+                                        .and_then(|p| format_swarm_activity(&p.summary))
+                                })
+                        })
+                };
+                m.activity = live.or_else(|| wake_by_member.remove(&m.name));
             }
             if let Ok(record) = inner.sessions.get(id).await {
                 let state = record.state.lock().await;
@@ -352,6 +368,51 @@ pub(crate) async fn view(
         read_only,
         board: Some(tx.state.view),
     })
+}
+
+/// 将子代理工具进度摘要整理为自然可读的蜂群实时活动短语，屏蔽已无意义的 `swarm_wait`。
+pub(super) fn format_swarm_activity(summary: &str) -> Option<String> {
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (tool, rest) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
+    let rest = rest.trim();
+    let label = match tool {
+        "swarm_wait" => return None,
+        "read_board" => "Reading the board".to_owned(),
+        "post_message" => "Posting to the board".to_owned(),
+        "bash" => {
+            if rest.is_empty() {
+                "Running command".to_owned()
+            } else {
+                rest.to_owned()
+            }
+        }
+        "execute" => {
+            if rest.is_empty() {
+                "Running script".to_owned()
+            } else {
+                rest.to_owned()
+            }
+        }
+        "read" | "edit" | "write" if !rest.is_empty() => {
+            let verb = match tool {
+                "read" => "Read",
+                "edit" => "Edit",
+                _ => "Write",
+            };
+            let target = rest
+                .rsplit(['/', '\\'])
+                .find(|seg| !seg.is_empty())
+                .unwrap_or(rest);
+            format!("{verb} {target}")
+        }
+        "find" if !rest.is_empty() => format!("Find {rest}"),
+        "grep" if !rest.is_empty() => format!("Search {rest}"),
+        _ => trimmed.to_owned(),
+    };
+    Some(label)
 }
 
 pub(crate) async fn messages(

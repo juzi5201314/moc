@@ -127,15 +127,43 @@ fn strip_brief_meta(text: &str) -> &str {
     &text[..cut]
 }
 
+/// 去掉常见行内 Markdown 装饰（反引号与加粗标记）并压平空白，避免列表预览残留原始符号。
+fn compact_plain_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut need_space = false;
+    while let Some(ch) = chars.next() {
+        if ch == '`' {
+            continue;
+        }
+        if ch == '*' && chars.peek() == Some(&'*') {
+            chars.next();
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                need_space = true;
+            }
+            continue;
+        }
+        if need_space {
+            out.push(' ');
+            need_space = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub(super) fn format_recent(actor: &str, text: &str) -> String {
     let clipped = strip_brief_meta(text);
     let body = strip_leading_mentions(clipped);
     let source = if body.is_empty() { clipped } else { body };
-    let compact = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact = compact_plain_text(source);
     format!("@{actor} · {}", truncate_clean(&compact, RECENT_MAX_CHARS))
 }
 
-/// 精炼单条成员发言为只读单行摘要：去掉启动简报尾段、前导点名与结构化标签。
+/// 精炼单条成员发言为只读单行摘要：去掉启动简报尾段、前导点名、结构化标签与行内 Markdown 符号。
 pub(super) fn format_member_post(text: &str) -> String {
     let clipped = strip_brief_meta(text);
     let mut body = strip_leading_mentions(clipped);
@@ -143,8 +171,69 @@ pub(super) fn format_member_post(text: &str) -> String {
         body = strip_leading_mentions(body[tag.len()..].trim_start_matches([':', '：', '-', '—', ' ']));
     }
     let source = if body.is_empty() { clipped } else { body };
-    let compact = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact = compact_plain_text(source);
     truncate_clean(&compact, MEMBER_POST_MAX_CHARS)
+}
+
+/// 为当前处于 Working 且尚未产生工具活动的成员提取最新唤醒帖摘要，避免前端闪回上一轮旧帖。
+pub(super) fn wake_summaries(
+    posts: &[Post],
+    members: &[SwarmMember],
+    last_by_author: &std::collections::HashMap<&str, (u64, String)>,
+) -> std::collections::HashMap<String, String> {
+    let mut pending: Vec<(&str, u64, bool)> = members
+        .iter()
+        .filter(|m| {
+            m.status == SwarmStatus::Working
+                && !m.suspended
+                && m.kind.is_some_and(|k| !k.auxiliary())
+        })
+        .map(|m| {
+            let last_seq = last_by_author
+                .get(m.name.as_str())
+                .map_or(0, |(seq, _)| *seq);
+            (
+                m.name.as_str(),
+                m.waiting_since.max(last_seq),
+                m.mentions_only,
+            )
+        })
+        .collect();
+    let mut out = std::collections::HashMap::new();
+    if pending.is_empty() {
+        return out;
+    }
+    let min_wake_from = pending.iter().map(|(_, seq, _)| *seq).min().unwrap_or(0);
+    for post in posts.iter().rev() {
+        let msg = &post.message;
+        if msg.seq <= min_wake_from {
+            break;
+        }
+        if msg.control {
+            continue;
+        }
+        let mut idx = 0;
+        let mut body: Option<String> = None;
+        while idx < pending.len() {
+            let (name, wake_from, mentions_only) = pending[idx];
+            if msg.seq > wake_from && post.addressed(name, mentions_only) {
+                let text = body.get_or_insert_with(|| format_member_post(&msg.text));
+                let line = if text.is_empty() {
+                    format!("#{} from @{}", msg.seq, msg.author)
+                } else {
+                    format!("#{} from @{}: {text}", msg.seq, msg.author)
+                };
+                out.insert(name.to_owned(), truncate_clean(&line, MEMBER_POST_MAX_CHARS));
+                pending.swap_remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
+        if pending.is_empty() {
+            break;
+        }
+    }
+    out
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
