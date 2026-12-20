@@ -3,16 +3,21 @@ use super::FrozenPageRefs;
 use super::preview::file_stats;
 use moc_llm::{ContentPart, ReasoningBlock, Role, ToolCall};
 use moc_protocol::methods::{
-    HistoryViewTarget, HistoryWork, HistoryWorkChange, ToolDiff, TranscriptEntry,
+    HistoryTurnOutline, HistoryViewTarget, HistoryWork, HistoryWorkChange, ToolDiff,
+    TranscriptEntry,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+
+const OUTLINE_PROMPT_CHARS: usize = 140;
+const OUTLINE_REPLY_CHARS: usize = 180;
 
 /// 起点严格递增，只有已封闭的轮次缓存摘要。仍在追加的末轮不复用旧投影。
 #[derive(Debug, Clone)]
 pub(in crate::session) struct TurnMark {
     pub(super) start: usize,
     fold: OnceLock<Option<Arc<Fold>>>,
+    outline: OnceLock<Option<Arc<TurnOutline>>>,
 }
 
 impl TurnMark {
@@ -20,6 +25,7 @@ impl TurnMark {
         (start == 0 || starts_turn(entry)).then(|| Self {
             start,
             fold: OnceLock::new(),
+            outline: OnceLock::new(),
         })
     }
 }
@@ -31,16 +37,28 @@ struct Fold {
     skipped_texts: usize,
 }
 
+#[derive(Debug)]
+struct TurnOutline {
+    entry_id: String,
+    at_ms: u64,
+    prompt: String,
+    reply: String,
+}
+
+fn is_user_entry(entry: &TranscriptEntry) -> bool {
+    entry.bash.is_none()
+        && entry.message.role == Role::User
+        && entry.agent.is_none()
+        && entry.agent_result.is_none()
+        && entry.compaction.is_none()
+        && entry.goal_round.is_none()
+        && entry.job_notice.is_none()
+        && entry.swarm_wake.is_none()
+        && entry.reminder.is_none()
+}
+
 fn starts_turn(entry: &TranscriptEntry) -> bool {
-    entry.bash.is_some()
-        || (entry.message.role == Role::User
-            && entry.agent.is_none()
-            && entry.agent_result.is_none()
-            && entry.compaction.is_none()
-            && entry.goal_round.is_none()
-            && entry.job_notice.is_none()
-            && entry.swarm_wake.is_none()
-            && entry.reminder.is_none())
+    entry.bash.is_some() || is_user_entry(entry)
 }
 
 fn visible_reasoning(reasoning: &ReasoningBlock) -> bool {
@@ -241,4 +259,269 @@ fn summarize(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<Fold> 
         reply_index,
         skipped_texts,
     })
+}
+
+/// 生成 `frozen.turns[0..count]` 中各用户消息轮的轻量导航索引；所有目标轮均已封闭，复用 `TurnMark` 缓存。
+pub(super) fn earlier_outline(frozen: &FrozenPageRefs, count: usize) -> Vec<HistoryTurnOutline> {
+    debug_assert!(count < frozen.turns.len());
+    let mut items = Vec::with_capacity(count);
+    for offset in 0..count {
+        let mark = &frozen.turns[offset];
+        let end = frozen.turns[offset + 1].start;
+        let cached = mark
+            .outline
+            .get_or_init(|| summarize_outline(frozen, mark.start, end).map(Arc::new));
+        if let Some(outline) = cached {
+            items.push(HistoryTurnOutline {
+                turn_offset: u32::try_from(offset).expect("轮次下标可编码为 u32"),
+                entry_id: outline.entry_id.clone(),
+                at_ms: outline.at_ms,
+                prompt: outline.prompt.clone(),
+                reply: outline.reply.clone(),
+            });
+        }
+    }
+    items
+}
+
+fn summarize_outline(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<TurnOutline> {
+    let head = &frozen.transcript[start];
+    if !is_user_entry(head) {
+        return None;
+    }
+    let prompt = extract_user_prompt(head);
+    let reply = extract_reply_preview(&frozen.transcript[start + 1..end]);
+    Some(TurnOutline {
+        entry_id: head.id.clone(),
+        at_ms: head.at_ms,
+        prompt,
+        reply,
+    })
+}
+
+fn extract_user_prompt(entry: &TranscriptEntry) -> String {
+    let mut acc = PreviewAccumulator::new(OUTLINE_PROMPT_CHARS);
+    let mut fallback_attachment: Option<String> = None;
+    let mut has_image = false;
+    entry.message.content.with_parts(|parts| {
+        for (index, part) in parts.iter().enumerate() {
+            match part {
+                ContentPart::Image { .. } => has_image = true,
+                ContentPart::Text(text) => {
+                    if moc_shared::attach::is_attachment(text) {
+                        if text.starts_with("<moc-attachment kind=\"image\" ") {
+                            has_image = true;
+                        } else if fallback_attachment.is_none()
+                            && let Some(att) = moc_shared::attach::parse_attachment(text)
+                            && let Some(label) = att.reference.or_else(|| {
+                                att.path.map(|path| {
+                                    path.rsplit('/')
+                                        .find(|seg| !seg.is_empty())
+                                        .unwrap_or(path)
+                                })
+                            })
+                        {
+                            fallback_attachment = Some(label.to_owned());
+                        }
+                        continue;
+                    }
+                    if text == "[image omitted]"
+                        && let Some(ContentPart::Text(prev)) =
+                            index.checked_sub(1).and_then(|i| parts.get(i))
+                        && moc_shared::attach::is_attachment(prev)
+                        && prev.starts_with("<moc-attachment kind=\"image\" ")
+                    {
+                        has_image = true;
+                        continue;
+                    }
+                    if acc.push_plain(text) {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    let text = acc.finish();
+    if !text.is_empty() {
+        return text;
+    }
+    if let Some(label) = fallback_attachment {
+        return compact_preview(&label, OUTLINE_PROMPT_CHARS, false);
+    }
+    if has_image {
+        return "[Image]".to_owned();
+    }
+    String::new()
+}
+
+fn extract_reply_preview(entries: &[Arc<TranscriptEntry>]) -> String {
+    for entry in entries.iter().rev() {
+        if entry.message.role != Role::Assistant {
+            continue;
+        }
+        let found = entry.message.content.with_parts(|parts| {
+            for part in parts.iter().rev() {
+                if let ContentPart::Text(text) = part
+                    && !text.trim().is_empty()
+                {
+                    return Some(compact_preview(text, OUTLINE_REPLY_CHARS, true));
+                }
+            }
+            None
+        });
+        if let Some(preview) = found
+            && !preview.is_empty()
+        {
+            return preview;
+        }
+    }
+    String::new()
+}
+
+fn compact_preview(raw: &str, max_chars: usize, strip_md: bool) -> String {
+    let mut acc = PreviewAccumulator::new(max_chars);
+    if !strip_md {
+        acc.push_plain(raw);
+        return acc.finish();
+    }
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("```")
+            || trimmed.starts_with("~~~")
+        {
+            continue;
+        }
+        let cleaned = strip_line_prefix(trimmed);
+        if acc.push_markdown_inline(cleaned) {
+            break;
+        }
+        acc.pending_space = !acc.out.is_empty();
+    }
+    acc.finish()
+}
+
+fn strip_line_prefix(mut line: &str) -> &str {
+    loop {
+        if let Some(rest) = line.strip_prefix('>') {
+            line = rest.trim_start();
+            continue;
+        }
+        let hashes = line.bytes().take_while(|&b| b == b'#').count();
+        if hashes > 0 && hashes <= 6 && line.as_bytes().get(hashes) == Some(&b' ') {
+            line = line[hashes + 1..].trim_start();
+            continue;
+        }
+        if let Some(rest) = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("+ "))
+        {
+            line = rest.trim_start();
+            continue;
+        }
+        return line;
+    }
+}
+
+struct PreviewAccumulator {
+    out: String,
+    chars: usize,
+    max_chars: usize,
+    pending_space: bool,
+    truncated: bool,
+}
+
+impl PreviewAccumulator {
+    fn new(max_chars: usize) -> Self {
+        Self {
+            out: String::with_capacity(max_chars.min(256)),
+            chars: 0,
+            max_chars,
+            pending_space: false,
+            truncated: false,
+        }
+    }
+
+    fn push_char(&mut self, ch: char) -> bool {
+        if ch.is_whitespace() {
+            if !self.out.is_empty() {
+                self.pending_space = true;
+            }
+            return false;
+        }
+        if self.chars >= self.max_chars {
+            self.truncated = true;
+            return true;
+        }
+        if self.pending_space {
+            self.out.push(' ');
+            self.chars += 1;
+            self.pending_space = false;
+            if self.chars >= self.max_chars {
+                self.truncated = true;
+                return true;
+            }
+        }
+        self.out.push(ch);
+        self.chars += 1;
+        false
+    }
+
+    fn push_plain(&mut self, text: &str) -> bool {
+        for ch in text.chars() {
+            if self.push_char(ch) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 剥离行内 Markdown 链接与常见强调标记，不破坏标识符内的单下划线。
+    fn push_markdown_inline(&mut self, line: &str) -> bool {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let rest = &line[i..];
+            if rest.starts_with("**") || rest.starts_with("__") || rest.starts_with("~~") {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'`' {
+                i += 1;
+                continue;
+            }
+            if (bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[')) || bytes[i] == b'[' {
+                let label_start = i + usize::from(bytes[i] == b'!') + 1;
+                if let Some(rel_close) = line[label_start..].find("](") {
+                    let url_start = label_start + rel_close + 2;
+                    if let Some(rel_end) = line[url_start..].find(')') {
+                        let label = &line[label_start..label_start + rel_close];
+                        if self.push_markdown_inline(label) {
+                            return true;
+                        }
+                        i = url_start + rel_end + 1;
+                        continue;
+                    }
+                }
+            }
+            let ch = rest.chars().next().unwrap();
+            if self.push_char(ch) {
+                return true;
+            }
+            i += ch.len_utf8();
+        }
+        false
+    }
+
+    fn finish(mut self) -> String {
+        if self.truncated {
+            while self.out.ends_with(' ') {
+                self.out.pop();
+            }
+            self.out.push('…');
+        }
+        self.out
+    }
 }

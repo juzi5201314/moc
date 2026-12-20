@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: b0aaf8b241b72c70
+// schema sha256: 7cfe50c64715339f
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -2944,6 +2944,10 @@ export interface ChatHistoryPreview {
     [k: string]: number[];
   };
   /**
+   * `earlier_turns` 内各用户消息轮的轻量导航索引（按时间正序），供侧边 Turn Rail 预览与跨页直达。
+   */
+  earlier_outline?: HistoryTurnOutline[];
+  /**
    * 页首恰好是轮次边界时，此前可随机读取的完整轮数。
    */
   earlier_turns?: number;
@@ -2998,6 +3002,34 @@ export interface HistoryFileStat {
   added: number;
   path: string;
   removed: number;
+}
+/**
+ * 历史轮次轻量导航条目：仅承载侧边刻度跳转与悬浮预览所需摘要，不含完整正文。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryTurnOutline".
+ */
+export interface HistoryTurnOutline {
+  /**
+   * 用户消息毫秒时间戳。
+   */
+  at_ms: number;
+  /**
+   * 该轮用户消息条目 ID，历史页挂载后用于精确对齐目标气泡。
+   */
+  entry_id: string;
+  /**
+   * 用户消息纯文本短摘要（剥离注入附件并截断）。
+   */
+  prompt: string;
+  /**
+   * 该轮最终助手回复纯文本短摘要；无正文回复时省略。
+   */
+  reply?: string;
+  /**
+   * 在 `earlier_turns` 中的 0-based 轮次下标，对应 `HistoryViewTarget::Turns { offset }`。
+   */
+  turn_offset: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

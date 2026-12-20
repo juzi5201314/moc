@@ -121,6 +121,7 @@
 
 - **消息与内嵌工件**：用户消息为右对齐 `bg-bubble` 无框气泡；助手正文直接落在主舞台。交互组件（`widget`）默认落在 `rounded-xl bg-widget-stage p-4 ring-1 ring-inset ring-border-subtle` 画布中，上方配极简眉标与悬停显露的操作钮；矢量画板（`sketch`）透明底融入主舞台（带底图时加轻发丝框），支持 `Hand-drawn` / `Clean` / `Blueprint` 三种风格。
 - **过程折叠（Working / Worked）**：完成后默认折为一行「Worked X +N −M」（无改动省略 `+N −M`），展开后左侧 `border-border-subtle` 发丝线收纳子行。中间正文将过程切为多段，活跃段标题带 `Shimmer` 与实时计时；外层与内层折叠标题在滚动时支持层级吸顶。宽屏（≥56rem）悬停顶层活动行时在正文左外槽展示时刻。回到底部按钮置于独立层叠上下文之上（`z-30`）。
+- **轮次刻度轨（`TurnRail`）**：主对话区左侧 `2px` 圆端微阶梯纯灰阶扁横线（≥2 条用户消息显示）；左留白充足时常驻，紧凑时隐去并由左缘 20px 热区悬停覆盖正文（不挤窄对话列）；悬停单条刻度弹出跟手 `--elevation-popover` 预览卡（用户消息、助手摘要、`N / Total` 与时刻），点击跨页直达并轻闪目标气泡。
 - **活动行与工具块**：活动行高 26px，整行 tertiary 灰（动词 + 目标 + 紧跟尾注），无卡片外框与行首图标。内置工具使用首字母大写的规范名，MCP/插件保留原名；会话工件（Widget / Sketch / Artifact）展示自然语言动作与标题，不暴露原始扩展名或 diff。失败时动词染 `destructive`，原始错误收进尾注后的静默失败徽标浮层；工具级警告同样收进尾注后的静默警告徽标浮层（常规分页落在尾注）。连续同类只读工具合并为 `Read (N)` / `Grep (N)`，合并组头汇总显示警告计数。
 - **工具全局档位**：`Hidden` / `Brief`（`Ctrl+O` 切换），完整输出由单条点击展开至 `rounded-xl bg-code` 等宽卡。流式参数预览按终态形态渲染（`execute` 展示子调用树、`write`/`edit` 展示 6 行 `DiffCard`、`todo` 展示任务树），不吐原始 JSON。
 - **告警与本地便签**：`NoticeRow` 为左缘对齐无框单行，多行详情默认折叠至 `Details`。`/debuginfo`、`/session`、`/compact-skills` 等本地命令输出渲染为 `NoteBlockCard`（同心圆角灰托盘 + 白卡），新便签默认展开，下一条消息后自动收为单行摘要。上下文压缩以居中发丝分隔条 `CompactionDivider` 随工作段一起折叠，悬停展示分阶段明细。

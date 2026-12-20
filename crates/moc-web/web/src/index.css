@@ -412,12 +412,27 @@
   animation: moc-fade-in var(--motion-fast) var(--ease-out-expo) both;
 }
 
+@keyframes moc-jump-flash {
+  0%,
+  55% {
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--foreground) 24%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 1.5px transparent;
+  }
+}
+
+.moc-jump-flash {
+  animation: moc-jump-flash 900ms var(--ease-standard) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-spin,
   .animate-pulse,
   .animate-in,
   .animate-out,
-  .moc-fade-in {
+  .moc-fade-in,
+  .moc-jump-flash {
     animation: none;
   }
   :is(

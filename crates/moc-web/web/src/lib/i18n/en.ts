@@ -137,6 +137,8 @@ export const en: Record<MsgKey, string> = {
   "th.history_failed": "Failed to load history: {error}",
   "th.copy": "Copy",
   "th.copied": "Copied",
+  "th.turn_rail": "User messages",
+  "th.jump_to_turn": "Jump to message {n} of {total}",
   "th.copy_reply": "Copy reply",
   "th.copied_reply": "Copied",
   "th.retry": "Retry",

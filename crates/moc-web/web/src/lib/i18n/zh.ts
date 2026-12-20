@@ -135,6 +135,8 @@ export const zh = {
   "th.history_failed": "加载历史记录失败：{error}",
   "th.copy": "Copy",
   "th.copied": "Copied",
+  "th.turn_rail": "用户消息导航",
+  "th.jump_to_turn": "跳转到第 {n} / {total} 条用户消息",
   "th.copy_reply": "Copy reply",
   "th.copied_reply": "Copied",
   "th.retry": "Retry",

@@ -1,0 +1,185 @@
+import { fireEvent, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clockTime } from "@/lib/format";
+import {
+  compactPreview,
+  findNearestHistoryRailIndex,
+  mergeTurnRailItems,
+  type TurnRailItem,
+} from "@/lib/turn-rail";
+import { TurnRail } from "./turn-rail";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("turn-rail projection helpers", () => {
+  it("剥离 Markdown 标记同时保留标识符下划线并正确截断", () => {
+    expect(
+      compactPreview(
+        "## 排查结论\n\n排查了 `ses_848d7a67.jsonl.zst` 的 [原始记录](file:///tmp/a)，对照 **HEAD**。",
+        180,
+        true,
+      ),
+    ).toBe("排查结论 排查了 ses_848d7a67.jsonl.zst 的 原始记录，对照 HEAD。");
+    expect(compactPreview("abcdef", 4, false)).toBe("abcd…");
+  });
+
+  it("合并历史索引与实时轮次时去重并支持按 turnOffset 二分反查", () => {
+    const merged = mergeTurnRailItems(
+      [
+        {
+          turn_offset: 0,
+          entry_id: "e0",
+          at_ms: 1000,
+          prompt: "第一轮",
+          reply: "回答一",
+        },
+        {
+          turn_offset: 2,
+          entry_id: "e2",
+          at_ms: 2000,
+          prompt: "第三轮",
+          reply: "回答三",
+        },
+      ],
+      [
+        {
+          kind: "live",
+          key: "entry:e2",
+          turnId: "t2",
+          entryId: "e2",
+          atMs: 2000,
+          prompt: "第三轮（实时）",
+          reply: "回答三",
+        },
+        {
+          kind: "live",
+          key: "entry:e3",
+          turnId: "t3",
+          entryId: "e3",
+          atMs: 3000,
+          prompt: "第四轮",
+          reply: "回答四",
+        },
+      ],
+    );
+    expect(merged.map((item) => item.key)).toEqual(["entry:e0", "entry:e2", "entry:e3"]);
+    expect(merged[1].kind).toBe("live");
+    expect(findNearestHistoryRailIndex(merged, 0)).toBe(0);
+    expect(findNearestHistoryRailIndex(merged, 1)).toBe(0);
+  });
+});
+
+describe("TurnRail component", () => {
+  const sampleItems: TurnRailItem[] = [
+    {
+      kind: "history",
+      key: "entry:u1",
+      turnOffset: 0,
+      entryId: "u1",
+      atMs: new Date(2026, 11, 20, 13, 24).getTime(),
+      prompt: "排查压缩摘要采纳逻辑",
+      reply: "已定位到 history.rs 的跨页对齐问题。",
+    },
+    {
+      kind: "live",
+      key: "entry:u2",
+      turnId: "t2",
+      entryId: "u2",
+      atMs: new Date(2026, 11, 20, 13, 35).getTime(),
+      prompt: "继续",
+      reply: "补充了离线回归测试并通过验证。",
+    },
+  ];
+
+  function setupDom(gutterPx: number) {
+    const scroller = document.createElement("div");
+    const content = document.createElement("div");
+    scroller.appendChild(content);
+    vi.spyOn(scroller, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(content, "clientWidth", "get").mockReturnValue(800 - gutterPx * 2);
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+    vi.spyOn(content, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(gutterPx, 0, 800 - gutterPx * 2, 600),
+    );
+    return { scroller, content };
+  }
+
+  it("仅一条用户消息时不渲染刻度轨", () => {
+    const { scroller, content } = setupDom(80);
+    const { container } = render(
+      <TurnRail
+        items={[sampleItems[0]]}
+        scrollElement={() => scroller}
+        contentElement={() => content}
+        historyPaddingStart={32}
+        historyMemory={() => undefined}
+        onJump={vi.fn()}
+      />,
+    );
+    expect(container.querySelector("[data-turn-rail]")).toBeNull();
+  });
+
+  it("左留白充足时常驻扁横线，悬停展示单条跟手预览卡并点击触发跳转", () => {
+    const { scroller, content } = setupDom(80);
+    const onJump = vi.fn();
+    const { container } = render(
+      <TurnRail
+        items={sampleItems}
+        scrollElement={() => scroller}
+        contentElement={() => content}
+        historyPaddingStart={32}
+        historyMemory={() => undefined}
+        onJump={onJump}
+      />,
+    );
+    const host = container.querySelector<HTMLElement>("[data-turn-rail]");
+    expect(host?.dataset.tight).toBe("false");
+    expect(container.querySelector("[data-turn-rail-hotzone]")).toBeNull();
+
+    const firstTick = container.querySelector<HTMLButtonElement>('[data-rail-index="0"]');
+    expect(firstTick).not.toBeNull();
+    if (!firstTick) return;
+
+    fireEvent.mouseEnter(firstTick);
+    const card = container.querySelector<HTMLButtonElement>("[data-turn-rail-card]");
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("排查压缩摘要采纳逻辑");
+    expect(card?.textContent).toContain("已定位到 history.rs 的跨页对齐问题。");
+    expect(card?.textContent).toContain("1 / 2");
+    expect(card?.textContent).toContain(clockTime(sampleItems[0].atMs));
+
+    fireEvent.click(firstTick);
+    expect(onJump).toHaveBeenCalledWith(sampleItems[0]);
+  });
+
+  it("左留白紧凑时默认隐藏并通过左侧热区悬停显现覆盖正文", () => {
+    const { scroller, content } = setupDom(24);
+    const { container } = render(
+      <TurnRail
+        items={sampleItems}
+        scrollElement={() => scroller}
+        contentElement={() => content}
+        historyPaddingStart={32}
+        historyMemory={() => undefined}
+        onJump={vi.fn()}
+      />,
+    );
+    const host = container.querySelector<HTMLElement>("[data-turn-rail]");
+    expect(host?.dataset.tight).toBe("true");
+    const hotzone = container.querySelector<HTMLElement>("[data-turn-rail-hotzone]");
+    expect(hotzone).not.toBeNull();
+    if (!hotzone) return;
+
+    fireEvent.mouseEnter(hotzone);
+    // 唤醒后热区交由刻度容器承接，刻度轨变为可见。
+    expect(container.querySelector("[data-turn-rail-hotzone]")).toBeNull();
+    const tick = container.querySelector<HTMLButtonElement>('[data-rail-index="1"]');
+    expect(tick).not.toBeNull();
+    if (tick) {
+      fireEvent.mouseEnter(tick);
+      expect(container.querySelector("[data-turn-rail-card]")?.textContent).toContain("2 / 2");
+    }
+  });
+});

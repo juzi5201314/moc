@@ -153,6 +153,9 @@ pub struct ChatHistoryPreview {
     /// 页首恰好是轮次边界时，此前可随机读取的完整轮数。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub earlier_turns: u32,
+    /// `earlier_turns` 内各用户消息轮的轻量导航索引（按时间正序），供侧边 Turn Rail 预览与跨页直达。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_outline: Vec<HistoryTurnOutline>,
     /// 回复 ID → 回复之前折叠的工作段，展开时才读取明细。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folded_work: BTreeMap<String, HistoryWork>,
@@ -167,6 +170,24 @@ pub struct ChatHistoryPreview {
     pub result_stats: BTreeMap<String, HistoryResultStat>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_groups: Vec<HistoryChildGroup>,
+}
+
+/// 历史轮次轻量导航条目：仅承载侧边刻度跳转与悬浮预览所需摘要，不含完整正文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HistoryTurnOutline {
+    /// 在 `earlier_turns` 中的 0-based 轮次下标，对应 `HistoryViewTarget::Turns { offset }`。
+    pub turn_offset: u32,
+    /// 该轮用户消息条目 ID，历史页挂载后用于精确对齐目标气泡。
+    pub entry_id: String,
+    /// 用户消息毫秒时间戳。
+    pub at_ms: u64,
+    /// 用户消息纯文本短摘要（剥离注入附件并截断）。
+    pub prompt: String,
+    /// 该轮最终助手回复纯文本短摘要；无正文回复时省略。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reply: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -94,8 +94,8 @@ pub use fs::{
 };
 pub use history::{
     ChatHistoryPreview, HistoryChildChange, HistoryChildGroup, HistoryChildPreview,
-    HistoryFileStat, HistoryResultStat, HistoryView, HistoryViewTarget, HistoryWork,
-    HistoryWorkChange, SessionHistory, SessionHistoryParams, SessionHistoryResult,
+    HistoryFileStat, HistoryResultStat, HistoryTurnOutline, HistoryView, HistoryViewTarget,
+    HistoryWork, HistoryWorkChange, SessionHistory, SessionHistoryParams, SessionHistoryResult,
 };
 pub use initialize::{
     ClientCapabilities, ClientInfo, EmptyParams, Initialize, InitializeParams, InitializeResult,

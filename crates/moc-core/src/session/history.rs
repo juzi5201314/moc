@@ -226,6 +226,7 @@ pub(crate) fn build_load_page_result(
                     page_bytes = history_budget - remaining;
                 }
                 chat.earlier_turns = count.try_into().expect("轮次可编码为游标");
+                chat.earlier_outline = work::earlier_outline(&frozen, count);
             }
         }
     } else {

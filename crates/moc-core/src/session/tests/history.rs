@@ -873,3 +873,131 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
         "重写和卸载不破坏仍被引用的快照"
     );
 }
+
+#[tokio::test]
+async fn earlier_outline_indexes_user_turns_and_skips_bash_preserving_offsets() {
+    use moc_protocol::methods::{HistoryView, HistoryViewTarget};
+
+    let directory = tempfile::tempdir().unwrap();
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let info = create_plugin_state_session(&table).await;
+
+    let first_user = table
+        .append_message(
+            &info.id,
+            Message {
+                role: Role::User,
+                content: moc_llm::message_content![
+                    ContentPart::Text(moc_shared::attach::wrap_attachment(
+                        "src/main.rs",
+                        "file",
+                        "fn main() {}"
+                    )),
+                    ContentPart::Text("排查一下  压缩摘要\n为什么未采纳".into()),
+                ],
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    table
+        .append_message(
+            &info.id,
+            Message::assistant_text(
+                "## 排查结论\n\n排查了 `ses_848d7a67.jsonl.zst` 的 [原始记录](file:///tmp/a)，对照 **HEAD** 确认阈值命中。",
+            ),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    // 独立的 `!bash` 占一个 TurnMark（offset = 1），但不属于用户消息轮，须跳过并保持后续轮次 offset 对齐。
+    table
+        .append(
+            &info.id,
+            EntryPayload::Bash {
+                command: moc_protocol::BashCommand {
+                    command: "git status".into(),
+                    exclude_from_context: false,
+                },
+                output: "clean".into(),
+                tool: ToolExecution {
+                    tool_call_id: "bash-1".into(),
+                    status: moc_protocol::ToolStatus::Completed,
+                    duration_ms: Some(12),
+                    display: Some("clean".into()),
+                    diff: None,
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let second_user = table
+        .append_message(&info.id, Message::user_text("继续"), None, None)
+        .await
+        .unwrap();
+    table
+        .append_message(
+            &info.id,
+            Message::assistant_text("已修复跨页游标对齐。"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let tail = table
+        .append_message(&info.id, Message::user_text("尾部"), None, None)
+        .await
+        .unwrap();
+
+    let page = table
+        .load_pages_with_options(
+            &info.id,
+            LoadPageOptions {
+                before_entry_id: None,
+                max_entries: 1,
+                max_message_bytes: None,
+                redo_page: None,
+                plan_page: None,
+                full_messages: false,
+                chat_preview: true,
+            },
+        )
+        .await
+        .unwrap();
+    let chat = page.chat.as_ref().expect("应返回聊天轻量预览");
+    assert_eq!(chat.earlier_turns, 3);
+    assert_eq!(chat.earlier_outline.len(), 2);
+
+    assert_eq!(chat.earlier_outline[0].turn_offset, 0);
+    assert_eq!(chat.earlier_outline[0].entry_id, first_user.id());
+    assert_eq!(chat.earlier_outline[0].prompt, "排查一下 压缩摘要 为什么未采纳");
+    assert_eq!(
+        chat.earlier_outline[0].reply,
+        "排查结论 排查了 ses_848d7a67.jsonl.zst 的 原始记录，对照 HEAD 确认阈值命中。"
+    );
+
+    assert_eq!(chat.earlier_outline[1].turn_offset, 2);
+    assert_eq!(chat.earlier_outline[1].entry_id, second_user.id());
+    assert_eq!(chat.earlier_outline[1].prompt, "继续");
+    assert_eq!(chat.earlier_outline[1].reply, "已修复跨页游标对齐。");
+
+    // 用 outline 的 turn_offset 直接随机读取历史窗口，应精确命中对应用户消息。
+    let HistoryView::Turns { entries, .. } = table
+        .history_view(
+            &info.id,
+            HistoryViewTarget::Turns {
+                before_id: tail.id().to_owned(),
+                offset: chat.earlier_outline[1].turn_offset,
+                count: 1,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("预期返回历史轮次页");
+    };
+    assert_eq!(entries[0].id, second_user.id());
+}

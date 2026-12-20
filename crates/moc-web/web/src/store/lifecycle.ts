@@ -315,7 +315,9 @@ function historyCursor(page: SessionLoadPageResult): string | undefined {
 function historyWindow(page: SessionLoadPageResult) {
   const count = page.chat?.earlier_turns;
   const beforeId = historyCursor(page);
-  return count && beforeId ? { beforeId, count } : undefined;
+  if (!count || !beforeId) return undefined;
+  const outline = page.chat?.earlier_outline;
+  return outline?.length ? { beforeId, count, outline } : { beforeId, count };
 }
 
 function applySnapshotToStores(

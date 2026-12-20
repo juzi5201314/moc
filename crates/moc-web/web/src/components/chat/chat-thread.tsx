@@ -69,6 +69,7 @@ import { RefText } from "@/components/chat/ref-text";
 import { PermissionCard } from "@/components/chat/requests";
 import { ThreadViewport, ThreadWindow, useThreadRowState } from "@/components/chat/thread-window";
 import { CopyButton } from "@/components/chat/tool-views";
+import { TurnRail } from "@/components/chat/turn-rail";
 import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
 import { useDelayedFlag } from "@/components/common/motion";
@@ -87,6 +88,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
+import { TURNS_PER_PAGE } from "@/lib/history-window";
 import { t, useT } from "@/lib/i18n";
 import { imageSrc, messageImageTarget } from "@/lib/image-attachments";
 import { resolveLiveFocus } from "@/lib/live-focus";
@@ -111,6 +113,7 @@ import {
   workDurationMs,
   workParts,
 } from "@/lib/turn";
+import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/turn-rail";
 import { cn } from "@/lib/utils";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
 import { approvePlan, retrySession } from "@/store/actions";
@@ -132,7 +135,13 @@ import {
   threadWindowMemory,
 } from "@/store/thread-scroll";
 import { useTranscript } from "@/store/transcript";
-import { getTurn, useLastDialogueTurnId, useTurn, useTurnIds } from "@/store/turns";
+import {
+  getTurn,
+  useLastDialogueTurnId,
+  useLiveUserTurns,
+  useTurn,
+  useTurnIds,
+} from "@/store/turns";
 
 const EMPTY_PERMISSIONS: PermissionRequestParams[] = [];
 /** 用户消息超过这么多字符或行数时默认折叠。 */
@@ -162,6 +171,20 @@ type TurnContext = {
   sketches: boolean;
   onRewind: (target: RewindTarget) => void;
 };
+
+function findRailAnchor(scroller: HTMLElement, key: string): HTMLElement | null {
+  for (const node of scroller.querySelectorAll<HTMLElement>("[data-turn-rail-key]")) {
+    if (node.dataset.turnRailKey === key) return node;
+  }
+  return null;
+}
+
+function flashRailTarget(section: HTMLElement): void {
+  const target = section.querySelector<HTMLElement>("[data-turn-rail-bubble]") ?? section;
+  target.classList.remove("moc-jump-flash");
+  void target.offsetWidth;
+  target.classList.add("moc-jump-flash");
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -604,6 +627,7 @@ function SessionConversation({
         startAtBottom={startAtBottom}
         settled={settled}
         smoothResize={smoothResize}
+        reducedMotion={Boolean(reducedMotion)}
       />
       <ConversationScrollButton className="size-8 border-0 bg-popover text-muted-foreground shadow-[var(--elevation-popover)] hover:bg-popover hover:text-foreground dark:bg-popover" />
     </Conversation>
@@ -628,6 +652,7 @@ function TranscriptRows({
   startAtBottom,
   settled,
   smoothResize,
+  reducedMotion,
 }: {
   sessionId: string;
   view: RowsView;
@@ -640,6 +665,7 @@ function TranscriptRows({
   startAtBottom: boolean;
   settled: boolean;
   smoothResize: boolean;
+  reducedMotion: boolean;
 }) {
   const stick = useStickToBottomContext();
   const { contentRef, scrollRef, stopScroll, state: stickState, isAtBottom } = stick;
@@ -864,7 +890,7 @@ function TranscriptRows({
             history={row.history}
             gap={gap}
             origin={paddingStart}
-            initialTop={virtualizer.scrollOffset ?? initialOffset}
+            initialTop={scrollRef.current?.scrollTop ?? virtualizer.scrollOffset ?? initialOffset}
             render={(turn, first) => (
               <TurnContent key={turn.id} turn={turn} first={first} last={false} context={context} />
             )}
@@ -925,45 +951,170 @@ function TranscriptRows({
     return () => el.removeEventListener(WIDGET_INTERACTIVE_GROW_EVENT, holdViewOnGrow);
   }, [scrollRef, holdViewOnGrow]);
 
+  const liveRailTurns = useLiveUserTurns(compact ? "" : sessionId);
+  const railItems = useMemo(
+    () => (compact ? [] : mergeTurnRailItems(view.historyWindow?.outline, liveRailTurns)),
+    [compact, view.historyWindow?.outline, liveRailTurns],
+  );
+  const cancelJumpRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => cancelJumpRef.current?.(), []);
+  const jumpToRailItem = useCallback(
+    (item: TurnRailItem) => {
+      cancelJumpRef.current?.();
+      cancelJumpRef.current = null;
+      stopScroll();
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+
+      const alignTo = (anchor: HTMLElement, smooth: boolean) => {
+        const delta = anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        const targetTop = Math.max(0, scroller.scrollTop + delta - 20);
+        if (smooth && !reducedMotion && typeof scroller.scrollTo === "function") {
+          scroller.scrollTo({ top: targetTop, behavior: "smooth" });
+        } else {
+          stickState.scrollTop = targetTop;
+          scroller.scrollTop = targetTop;
+        }
+      };
+
+      const mounted = findRailAnchor(scroller, item.key);
+      if (mounted) {
+        alignTo(mounted, true);
+        flashRailTarget(mounted);
+        return;
+      }
+
+      if (item.kind === "live") {
+        const rowIndex = rows.findIndex((row) => row.kind === "turn" && row.turnId === item.turnId);
+        if (rowIndex >= 0) {
+          virtualizer.scrollToIndex(rowIndex, { align: "start", behavior: "auto" });
+        }
+      } else {
+        const page = Math.floor(item.turnOffset / TURNS_PER_PAGE);
+        const slot = item.turnOffset % TURNS_PER_PAGE;
+        const saved = viewport.memory.history;
+        const heights =
+          saved && saved.beforeId === view.historyWindow?.beforeId ? saved.heights : undefined;
+        const approxTop = heights
+          ? paddingStart + heights.top(page) + (slot / TURNS_PER_PAGE) * heights.size(page) - 20
+          : paddingStart + item.turnOffset * (240 + gap) - 20;
+        const clamped = Math.max(0, approxTop);
+        stickState.scrollTop = clamped;
+        scroller.scrollTop = clamped;
+      }
+
+      let active = true;
+      let settleFrame: number | null = null;
+      let observer: MutationObserver | null = null;
+      const cleanup = () => {
+        if (!active) return;
+        active = false;
+        window.clearTimeout(timeout);
+        if (settleFrame !== null) cancelAnimationFrame(settleFrame);
+        observer?.disconnect();
+        scroller.removeEventListener("wheel", cleanup);
+        scroller.removeEventListener("touchstart", cleanup);
+        scroller.removeEventListener("pointerdown", cleanup);
+        window.removeEventListener("keydown", cleanup);
+        if (cancelJumpRef.current === cleanup) cancelJumpRef.current = null;
+      };
+      const tryLand = () => {
+        if (!active) return;
+        const anchor = findRailAnchor(scroller, item.key);
+        if (!anchor) return;
+        alignTo(anchor, false);
+        if (settleFrame !== null) cancelAnimationFrame(settleFrame);
+        settleFrame = requestAnimationFrame(() => {
+          settleFrame = null;
+          if (!active) return;
+          const settledAnchor = findRailAnchor(scroller, item.key);
+          if (settledAnchor) {
+            alignTo(settledAnchor, false);
+            flashRailTarget(settledAnchor);
+          }
+          cleanup();
+        });
+      };
+      const timeout = window.setTimeout(cleanup, 3000);
+      cancelJumpRef.current = cleanup;
+      scroller.addEventListener("wheel", cleanup, { passive: true });
+      scroller.addEventListener("touchstart", cleanup, { passive: true });
+      scroller.addEventListener("pointerdown", cleanup, { passive: true });
+      window.addEventListener("keydown", cleanup, { passive: true });
+      const content = contentRef.current;
+      if (content && typeof MutationObserver !== "undefined") {
+        observer = new MutationObserver(tryLand);
+        observer.observe(content, { childList: true, subtree: true });
+      }
+      settleFrame = requestAnimationFrame(tryLand);
+    },
+    [
+      stopScroll,
+      scrollRef,
+      contentRef,
+      reducedMotion,
+      stickState,
+      rows,
+      virtualizer,
+      viewport.memory,
+      view.historyWindow?.beforeId,
+      paddingStart,
+      gap,
+    ],
+  );
+  const readHistoryMemory = useCallback(() => viewport.memory.history, [viewport.memory]);
+
   const virtualItems = virtualizer.getVirtualItems();
   const prefetch = Math.max(1600, 2 * (virtualizer.scrollRect?.height ?? FALLBACK_VIEWPORT_HEIGHT));
   const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch;
 
   return (
-    <ConversationContent
-      className="moc-chat-column gap-0 p-0"
-      scrollClassName="[overflow-anchor:none]"
-      onClickCapture={keepViewOnExpand}
-    >
-      <ThreadViewport.Provider value={viewport}>
-        <div style={{ height: totalSize, position: "relative" }}>
-          {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
-          {view.hasMore && nearHistory && (
-            <div
-              className="absolute left-0 w-full"
-              style={{ top: paddingStart - historyHeaderHeight }}
-            >
-              <HistoryLoader
-                sessionId={sessionId}
-                loading={view.loadingOlder}
-                prefetch={prefetch}
-              />
-            </div>
-          )}
-          {virtualItems.map((item) => (
-            <div
-              key={item.key}
-              data-index={item.index}
-              ref={virtualizer.measureElement}
-              className="absolute left-0 w-full"
-              style={{ top: item.start }}
-            >
-              {renderRow(rows[item.index])}
-            </div>
-          ))}
-        </div>
-      </ThreadViewport.Provider>
-    </ConversationContent>
+    <>
+      <ConversationContent
+        className="moc-chat-column gap-0 p-0"
+        scrollClassName="[overflow-anchor:none]"
+        onClickCapture={keepViewOnExpand}
+      >
+        <ThreadViewport.Provider value={viewport}>
+          <div style={{ height: totalSize, position: "relative" }}>
+            {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
+            {view.hasMore && nearHistory && (
+              <div
+                className="absolute left-0 w-full"
+                style={{ top: paddingStart - historyHeaderHeight }}
+              >
+                <HistoryLoader
+                  sessionId={sessionId}
+                  loading={view.loadingOlder}
+                  prefetch={prefetch}
+                />
+              </div>
+            )}
+            {virtualItems.map((item) => (
+              <div
+                key={item.key}
+                data-index={item.index}
+                ref={virtualizer.measureElement}
+                className="absolute left-0 w-full"
+                style={{ top: item.start }}
+              >
+                {renderRow(rows[item.index])}
+              </div>
+            ))}
+          </div>
+        </ThreadViewport.Provider>
+      </ConversationContent>
+      {!compact && (
+        <TurnRail
+          items={railItems}
+          scrollElement={viewport.scroller}
+          contentElement={viewport.content}
+          historyPaddingStart={paddingStart}
+          historyMemory={readHistoryMemory}
+          onJump={jumpToRailItem}
+        />
+      )}
+    </>
   );
 }
 
@@ -1003,7 +1154,10 @@ const TurnContent = memo(function TurnContent({
   const isInitialParentTask = Boolean(context.parentSessionId) && first;
   // 虚拟化后不在视口附近的行根本不挂载，contentVisibility 的占位尺寸反而干扰测量。
   return (
-    <section className="flex flex-col gap-3">
+    <section
+      data-turn-rail-key={turn.user ? turnRailAnchorKey(turn) : undefined}
+      className="flex flex-col gap-3"
+    >
       {turn.user &&
         (isInitialParentTask ? (
           <InitialParentTask block={turn.user} context={context} />
@@ -1331,7 +1485,10 @@ function UserMessage({
         </Attachments>
       )}
       {body.text && (
-        <div className="relative max-w-[92%] rounded-2xl bg-bubble px-3.5 py-2 text-chat text-foreground sm:max-w-[80%]">
+        <div
+          data-turn-rail-bubble=""
+          className="relative max-w-[92%] rounded-2xl bg-bubble px-3.5 py-2 text-chat text-foreground sm:max-w-[80%]"
+        >
           <RefText
             className={cn(
               long &&

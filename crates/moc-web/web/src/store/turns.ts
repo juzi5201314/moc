@@ -3,11 +3,14 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { Block } from "@/lib/transcript-model";
 import { createTurnGrouper, type Turn, type TurnGrouper } from "@/lib/turn";
+import { type LiveTurnRailItem, sameLiveRailItem, summarizeLiveUserTurn } from "@/lib/turn-rail";
 import { useTranscript } from "./transcript";
 
 const IDS = Symbol("turn-ids");
 const LAST_DIALOGUE = Symbol("last-dialogue-turn");
+const RAIL = Symbol("turn-rail");
 const EMPTY_IDS: readonly string[] = [];
+const EMPTY_RAIL: readonly LiveTurnRailItem[] = [];
 type Listener = () => void;
 type Index = {
   blocks: Block[];
@@ -15,9 +18,31 @@ type Index = {
   turns: Turn[];
   byId: Map<string, Turn>;
   lastDialogueId?: string;
+  rail: readonly LiveTurnRailItem[];
 };
 const indexes = new Map<string, Index>();
-const listeners = new Map<string, Map<string | typeof IDS | typeof LAST_DIALOGUE, Set<Listener>>>();
+const listeners = new Map<
+  string,
+  Map<string | typeof IDS | typeof LAST_DIALOGUE | typeof RAIL, Set<Listener>>
+>();
+
+function buildLiveRail(
+  turns: readonly Turn[],
+  previous: readonly LiveTurnRailItem[],
+): readonly LiveTurnRailItem[] {
+  const next: LiveTurnRailItem[] = [];
+  for (const turn of turns) {
+    const item = summarizeLiveUserTurn(turn);
+    if (item) next.push(item);
+  }
+  if (
+    next.length === previous.length &&
+    next.every((item, i) => sameLiveRailItem(item, previous[i]))
+  ) {
+    return previous;
+  }
+  return next;
+}
 
 function findLastDialogueId(turns: readonly Turn[]): string | undefined {
   for (let i = turns.length - 1; i >= 0; i--) {
@@ -55,11 +80,18 @@ function update(index: Index, blocks: Block[]): Set<string> {
   }
   index.turns = next;
   index.lastDialogueId = findLastDialogueId(next);
+  index.rail = buildLiveRail(next, index.rail);
   return changed;
 }
 
 function createIndex(): Index {
-  return { blocks: [], group: createTurnGrouper(), turns: [], byId: new Map() };
+  return {
+    blocks: [],
+    group: createTurnGrouper(),
+    turns: [],
+    byId: new Map(),
+    rail: EMPTY_RAIL,
+  };
 }
 
 function getIndex(sessionId: string): Index | undefined {
@@ -76,7 +108,7 @@ function getIndex(sessionId: string): Index | undefined {
 
 function subscribe(
   sessionId: string,
-  key: string | typeof IDS | typeof LAST_DIALOGUE,
+  key: string | typeof IDS | typeof LAST_DIALOGUE | typeof RAIL,
   listener: Listener,
 ): () => void {
   let channels = listeners.get(sessionId);
@@ -117,6 +149,7 @@ useTranscript.subscribe((state, previous) => {
     const index = indexes.get(sessionId) ?? createIndex();
     const beforeIds = index.group.ids;
     const beforeLastDialogue = index.lastDialogueId;
+    const beforeRail = index.rail;
     const changed = update(index, blocks);
     indexes.set(sessionId, index);
     if (beforeIds !== index.group.ids) {
@@ -124,6 +157,9 @@ useTranscript.subscribe((state, previous) => {
     }
     if (beforeLastDialogue !== index.lastDialogueId) {
       for (const notify of channels.get(LAST_DIALOGUE) ?? []) notify();
+    }
+    if (beforeRail !== index.rail) {
+      for (const notify of channels.get(RAIL) ?? []) notify();
     }
     for (const turnId of changed) {
       for (const notify of channels.get(turnId) ?? []) notify();
@@ -155,4 +191,12 @@ export function useTurn(sessionId: string, turnId: string): Turn | undefined {
 
 export function getTurn(sessionId: string, turnId: string): Turn | undefined {
   return getIndex(sessionId)?.byId.get(turnId);
+}
+
+/** 当前实时窗口内用户消息轮的摘要列表；流式输出超出预览长度后保持引用稳定，避免无谓重绘。 */
+export function useLiveUserTurns(sessionId: string): readonly LiveTurnRailItem[] {
+  return useSyncExternalStore(
+    useCallback((notify) => subscribe(sessionId, RAIL, notify), [sessionId]),
+    useCallback(() => getIndex(sessionId)?.rail ?? EMPTY_RAIL, [sessionId]),
+  );
 }
