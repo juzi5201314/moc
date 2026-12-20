@@ -13,7 +13,7 @@ use crate::shell::ShellKind;
 use super::paths::{self, TargetRisk};
 use super::{
     DangerFinding, GuardOutcome, MAX_NEST_DEPTH, byte_span_to_char_span, decode_utf16le_base64,
-    finding_for_target_risk, finding_from_inline_script, is_inline_script_runner, verb_name,
+    finding_for_target_risk, inspect_inline_script, is_inline_script_runner, verb_name,
 };
 
 /// PowerShell / Cmd 词法解析出的单个参数词。
@@ -810,22 +810,25 @@ fn inspect_nested_from_win(
 
     // 5. 内联脚本解释器（python -c / node -e / perl -e / ruby -e）
     if is_inline_script_runner(head) {
+        let mut all_findings = Vec::new();
         for i in 1..words.len() {
             if matches!(words[i].text.as_str(), "-c" | "-e" | "--eval")
                 && let Some(code) = words.get(i + 1)
             {
                 let (expanded, _) = resolve_word_for_kind(code, outer, vars);
-                if let Some(finding) = finding_from_inline_script(
+                all_findings.extend(inspect_inline_script(
                     head,
                     &expanded,
                     snippet,
                     snippet_span,
+                    None,
                     workspace,
                     cwd,
-                ) {
-                    return Some(GuardOutcome::Confirm(vec![finding]));
-                }
+                ));
             }
+        }
+        if !all_findings.is_empty() {
+            return Some(GuardOutcome::Confirm(all_findings));
         }
     }
 

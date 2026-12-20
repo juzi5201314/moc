@@ -805,6 +805,392 @@ fn posix_control_flow_joins_branch_variables_soundly() {
     );
 }
 
+#[test]
+fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
+    let patterns = defaults();
+    // 复现图 1 完整命令：PROFILE=$(mktemp -d /tmp/chrome-test-XXXX); ...; rm -rf $PROFILE
+    let fig1 = r#"PROFILE=$(mktemp -d /tmp/chrome-test-XXXX); /home/soeur/.cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell --headless --user-data-dir=$PROFILE about:blank > /tmp/chrome-test.out 2>/tmp/chrome-test.err & CPID=$!; sleep 2; kill $CPID 2>/dev/null; rm -rf $PROFILE"#;
+    let verdict = eval_in(
+        fig1,
+        Some(ShellKind::Bash),
+        "/home/soeur/project/moc",
+        "/home/soeur/project/moc",
+        &patterns,
+    );
+    let GuardVerdict::Confirm(finding) = verdict else {
+        panic!("未放行 /tmp 时应识别为工作区外删除确认: {verdict:?}");
+    };
+    assert_eq!(finding.summary, t!("core.err.guard_summary_outside"));
+    assert_eq!(finding.snippet, "rm -rf $PROFILE");
+    assert!(finding.allow_session);
+    assert!(
+        finding.reason.contains("/tmp/chrome-test-<tmp>"),
+        "应明确指出位于 /tmp 下的临时目录: {}",
+        finding.reason
+    );
+    match &finding.kind {
+        DangerKind::DeleteWithinDir { risk, parent } => {
+            assert_eq!(*risk, TargetRisk::OutsideWorkspace);
+            assert_eq!(parent.display_string(), "/tmp");
+        }
+        other => panic!("期望 DeleteWithinDir(/tmp)，实际: {other:?}"),
+    }
+
+    // 放行 `/tmp`（会话授权或持久化目录白名单）后直接免确认
+    let tmp_norm = paths::normalize_target("/tmp", false, Path::new("/work"), Path::new("/work"))
+        .expect("归一化 /tmp");
+    let grants = vec![DangerousGrant::DeleteWithin(tmp_norm)];
+    let ctx_grant = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: Path::new("/home/soeur/project/moc"),
+        cwd: Path::new("/home/soeur/project/moc"),
+        safety_guard: true,
+        deny_patterns: &patterns,
+        grants: &grants,
+        allowed_dirs: &[],
+        allowed_commands: &[],
+    };
+    assert_eq!(evaluate(fig1, &ctx_grant).unwrap(), GuardVerdict::Allow);
+
+    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
+    let ctx_allowed = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: Path::new("/home/soeur/project/moc"),
+        cwd: Path::new("/home/soeur/project/moc"),
+        safety_guard: true,
+        deny_patterns: &patterns,
+        grants: &[],
+        allowed_dirs: &allowed_tmp,
+        allowed_commands: &[],
+    };
+    assert_eq!(evaluate(fig1, &ctx_allowed).unwrap(), GuardVerdict::Allow);
+
+    // 正则目录规则绝不静默放行随机名未确定的 mktemp 子目录
+    let allowed_regex =
+        crate::sandbox::rules::parse_allowed_dirs(&["re:^/tmp/chrome-.*$".into()]).unwrap();
+    let ctx_regex = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: Path::new("/home/soeur/project/moc"),
+        cwd: Path::new("/home/soeur/project/moc"),
+        safety_guard: true,
+        deny_patterns: &patterns,
+        grants: &[],
+        allowed_dirs: &allowed_regex,
+        allowed_commands: &[],
+    };
+    assert!(matches!(
+        evaluate(fig1, &ctx_regex).unwrap(),
+        GuardVerdict::Confirm(_)
+    ));
+
+    // 其他常见 mktemp 写法均应归属正确父目录
+    for cmd in [
+        r#"d=$(mktemp -d -p /tmp foo-XXXX); rm -rf "$d""#,
+        r#"d=$(mktemp -d --tmpdir=/tmp foo-XXXX); rm -rf "$d/sub""#,
+        r#"export d=$(mktemp -d /tmp/a-XXXX); rm -rf "${d:?}""#,
+        r#"TMPDIR=/tmp; d=$(mktemp -d); rm -rf "$d""#,
+        r#"d=$(TMPDIR=/tmp mktemp -d); rm -rf "$d""#,
+    ] {
+        assert_eq!(
+            evaluate(cmd, &ctx_allowed).unwrap(),
+            GuardVerdict::Allow,
+            "授权 /tmp 后应放行: {cmd}"
+        );
+    }
+
+    // 工作区内创建的 mktemp 目录直接安全放行
+    assert_eq!(
+        eval_in(
+            r#"d=$(mktemp -d ./tmp-XXXXXX); rm -rf "$d""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Allow
+    );
+
+    // 安全不变量 1：无 set -e / && 保护时，尾部 `/` 仍触发 R2 空变量删根硬拒；
+    // 经中间变量 `SUB="$PROFILE/"` 间接传递时也必须被 Critical 拦截
+    assert!(matches!(
+        eval_in(
+            r#"PROFILE=$(mktemp -d /tmp/x-XXXX); rm -rf "$PROFILE/""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Reject {
+            code: "E_BASH_GUARD",
+            ..
+        }
+    ));
+    assert!(matches!(
+        eval_in(
+            r#"PROFILE=$(mktemp -d /tmp/x-XXXX); SUB="$PROFILE/"; rm -rf "$SUB""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Confirm(ref f) if !f.allow_session
+    ));
+    // 受 `&&` 或 `set -e` 保护时，mktemp 失败不会执行 rm，正常落到 `/tmp` 子项
+    assert_eq!(
+        evaluate(
+            r#"PROFILE=$(mktemp -d /tmp/x-XXXX) && rm -rf "$PROFILE/""#,
+            &ctx_allowed,
+        )
+        .unwrap(),
+        GuardVerdict::Allow
+    );
+    assert_eq!(
+        evaluate(
+            "set -e\nPROFILE=$(mktemp -d /tmp/x-XXXX)\nrm -rf \"$PROFILE/\"",
+            &ctx_allowed,
+        )
+        .unwrap(),
+        GuardVerdict::Allow
+    );
+
+    // 安全不变量 2：`..` 逃逸回 `/tmp` 或系统目录必须升级为不可会话放行的 Critical
+    // （未用 `&&` 保护且带 `/..` 时，空串折叠为 `/..` 会先被 R2 硬拒，更加严格）
+    assert!(matches!(
+        eval_in(
+            r#"PROFILE=$(mktemp -d /tmp/x-XXXX); rm -rf "$PROFILE/..""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Reject {
+            code: "E_BASH_GUARD",
+            ..
+        }
+    ));
+    for crit in [
+        r#"PROFILE=$(mktemp -d /tmp/x-XXXX) && rm -rf "$PROFILE/..""#,
+        r#"PROFILE=$(mktemp -d /tmp/x-XXXX) && rm -rf "$PROFILE/../..""#,
+        r#"PROFILE=$(mktemp -d /etc/x-XXXX); rm -rf "$PROFILE""#,
+    ] {
+        assert!(
+            matches!(
+                eval_in(crit, Some(ShellKind::Bash), "/work/proj", "/work/proj", &patterns),
+                GuardVerdict::Confirm(ref f) if !f.allow_session
+            ),
+            "mktemp 逃逸或系统目录必须按 Critical 拦截: {crit}"
+        );
+    }
+
+    // 安全不变量 3：同命令内动态污染 TMPDIR 后，裸 mktemp 必须保守退化为 Dynamic
+    let tainted = eval_in(
+        r#"TMPDIR=$UNKNOWN; d=$(mktemp -d); rm -rf "$d""#,
+        Some(ShellKind::Bash),
+        "/work/proj",
+        "/work/proj",
+        &patterns,
+    );
+    assert!(matches!(
+        tainted,
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteDynamic,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn inline_script_resolves_mkdtemp_variables_and_enforces_soundness() {
+    let patterns = defaults();
+    let host_tmp = paths::host_temp_dir().expect("宿主机应存在默认临时目录");
+
+    // 复现图 2 完整结构：cd + timeout + node --input-type=module -e '...'
+    let fig2 = r#"cd /home/soeur/project/webmc && timeout 15 node --input-type=module -e '
+import {spawn} from "node:child_process"; import fs from "node:fs"; import os from "node:os"; import path from "node:path";
+const profile=fs.mkdtempSync(path.join(os.tmpdir(),"chrome-test-"));
+const chrome="/home/soeur/.cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell";
+const args=["--headless","--user-data-dir="+profile];
+try {
+  console.log(chrome, args);
+} finally {
+  fs.rmSync(profile, { recursive: true, force: true });
+}
+'"#;
+    let verdict = eval_in(
+        fig2,
+        Some(ShellKind::Bash),
+        "/home/soeur/project/webmc",
+        "/home/soeur/project/webmc",
+        &patterns,
+    );
+    let GuardVerdict::Confirm(finding) = verdict else {
+        panic!("未放行临时目录时应识别为内联脚本删除临时目录: {verdict:?}");
+    };
+    assert!(finding.allow_session);
+    assert_eq!(
+        finding.snippet,
+        "fs.rmSync(profile, { recursive: true, force: true })",
+        "高亮片段应收敛到具体删除调用而非整段 node -e 脚本"
+    );
+    let (s, e) = finding.snippet_span.expect("单引号内联脚本应具备精准高亮区间");
+    let sliced: String = fig2.chars().skip(s).take(e - s).collect();
+    assert_eq!(sliced, finding.snippet);
+    assert!(
+        finding.reason.contains("chrome-test-<tmp>"),
+        "风险说明应包含解析后的临时目录路径: {}",
+        finding.reason
+    );
+    match &finding.kind {
+        DangerKind::DeleteWithinDir { risk, parent } => {
+            assert_eq!(*risk, TargetRisk::OutsideWorkspace);
+            assert_eq!(parent, &host_tmp);
+        }
+        other => panic!("期望 DeleteWithinDir(host_tmp)，实际: {other:?}"),
+    }
+
+    // 放行宿主机临时目录后，图 2 整条命令直接免确认
+    let grants = vec![DangerousGrant::DeleteWithin(host_tmp.clone())];
+    let ctx_tmp = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: Path::new("/home/soeur/project/webmc"),
+        cwd: Path::new("/home/soeur/project/webmc"),
+        safety_guard: true,
+        deny_patterns: &patterns,
+        grants: &grants,
+        allowed_dirs: &[],
+        allowed_commands: &[],
+    };
+    assert_eq!(evaluate(fig2, &ctx_tmp).unwrap(), GuardVerdict::Allow);
+
+    // CommonJS 解构、模板串、Python tempfile.mkdtemp 与 TemporaryDirectory
+    let tmp_str = host_tmp.display_string();
+    let allowed_tmp_and_slash_tmp = crate::sandbox::rules::parse_allowed_dirs(&[
+        tmp_str,
+        "/tmp".into(),
+    ])
+    .unwrap();
+    let ctx_allowed = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: Path::new("/work/proj"),
+        cwd: Path::new("/work/proj"),
+        safety_guard: true,
+        deny_patterns: &patterns,
+        grants: &[],
+        allowed_dirs: &allowed_tmp_and_slash_tmp,
+        allowed_commands: &[],
+    };
+    for allowed_script in [
+        r#"node -e 'const { rmSync, mkdtempSync } = require("node:fs"); const { join } = require("node:path"); const d = mkdtempSync(join("/tmp", "app-")); rmSync(`${d}/cache`, { recursive: true, force: true });'"#,
+        r#"node -e 'import fs from "node:fs"; const d = fs.mkdtempSync("/tmp/sub/"); fs.rmSync(d, { recursive: true });'"#,
+        r#"python3 -c 'import tempfile, shutil; d = tempfile.mkdtemp(dir="/tmp", prefix="chrome-"); shutil.rmtree(d)'"#,
+        r#"python3 -c 'import tempfile, shutil;
+with tempfile.TemporaryDirectory(dir="/tmp") as d:
+    shutil.rmtree(d)'"#,
+        // 注释与字符串字面量里的 `rmSync(` 不应误报
+        r#"node -e 'console.log("fs.rmSync(\"/\")"); // fs.rmSync("/")'"#,
+    ] {
+        assert_eq!(
+            evaluate(allowed_script, &ctx_allowed).unwrap(),
+            GuardVerdict::Allow,
+            "受界临时目录或纯注释字符串应放行: {allowed_script}"
+        );
+    }
+
+    // 关键语义与防绕过：
+    // 1. Node `mkdtempSync("/tmp")` 无尾斜杠会在 `/` 下建 `/tmpXXXXXX` -> Critical
+    // 2. `path.join(profile, "..")` 逃逸回 `/tmp` -> Critical
+    // 3. Python `os.path.join("/tmp", "/etc")` 遇绝对路径重置 -> Critical
+    // 4. 同一脚本前面有安全 rmSync 时，后面的危险 rmSync 不可漏检
+    for crit_script in [
+        r#"node -e 'import fs from "node:fs"; const d = fs.mkdtempSync("/tmp"); fs.rmSync(d, { recursive: true });'"#,
+        r#"node -e 'import fs from "node:fs"; import path from "node:path"; const d = fs.mkdtempSync("/tmp/test-"); fs.rmSync(path.join(d, ".."), { recursive: true });'"#,
+        r#"python3 -c 'import os, shutil; p = os.path.join("/tmp", "/etc"); shutil.rmtree(p)'"#,
+        r#"node -e 'import fs from "node:fs"; fs.rmSync("./dist", { recursive: true }); fs.rmSync("/", { recursive: true });'"#,
+    ] {
+        assert!(
+            matches!(
+                eval_in(crit_script, Some(ShellKind::Bash), "/work/proj", "/work/proj", &patterns),
+                GuardVerdict::Confirm(ref f) if !f.allow_session
+            ),
+            "内联脚本高危路径必须按 Critical 拦截: {crit_script}"
+        );
+    }
+
+    // 变量二次赋值、函数/箭头参数与 eval 必须保守退化为 Dynamic，绝不可被 `/tmp` 豁免
+    for dynamic_script in [
+        r#"node -e 'import fs from "node:fs"; let d = "/tmp/a"; d = "/"; fs.rmSync(d, { recursive: true });'"#,
+        r#"node -e 'import fs from "node:fs"; const d = "/tmp/a"; const f = (d) => fs.rmSync(d, { recursive: true }); f("/");'"#,
+        r#"node -e 'import fs from "node:fs"; const d = "/tmp/a"; eval("d = 1"); fs.rmSync(d, { recursive: true });'"#,
+        r#"python3 -c 'import shutil; d = "/tmp/a"; d = "/"; shutil.rmtree(d)'"#,
+    ] {
+        assert!(
+            matches!(
+                evaluate(dynamic_script, &ctx_allowed).unwrap(),
+                GuardVerdict::Confirm(DangerFinding {
+                    kind: DangerKind::DeleteDynamic,
+                    ..
+                })
+            ),
+            "可变/参数/eval 变量必须退化为 DeleteDynamic: {dynamic_script}"
+        );
+    }
+}
+
+#[test]
+fn posix_cd_tracking_updates_cwd_soundly() {
+    let patterns = defaults();
+    // `&&` 保护下的安全子目录切换：放行
+    assert_eq!(
+        eval_in(
+            "cd /work/proj/sub && rm -rf .",
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Allow
+    );
+    // 无 `&&` / `set -e` 保护时，`cd` 失败会停在工作区根 -> 仍拦截 WorkspaceRoot
+    assert!(matches!(
+        eval_in(
+            "cd /work/proj/sub; rm -rf .",
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeletePath {
+                risk: TargetRisk::WorkspaceRoot,
+                ..
+            },
+            ..
+        })
+    ));
+    // 切换到系统目录删 `.` -> Critical
+    assert!(matches!(
+        eval_in(
+            "cd /etc && rm -rf .",
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Confirm(ref f) if !f.allow_session
+    ));
+    // `cd` 到工作区后内联脚本删工作区内相对路径 -> 放行
+    assert_eq!(
+        eval_in(
+            r#"cd /work/proj && node -e 'import fs from "node:fs"; fs.rmSync("./dist", { recursive: true });'"#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/tmp",
+            &patterns,
+        ),
+        GuardVerdict::Allow
+    );
+}
+
 fn encode_base64_for_test(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();

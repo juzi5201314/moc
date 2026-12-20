@@ -93,6 +93,29 @@ impl AllowedDirRule {
         }
     }
 
+    /// 安全护栏检查「已知父目录下的动态子项」（如 `mktemp -d`、`fs.mkdtempSync`）是否命中本允许规则。
+    ///
+    /// - 静态目录规则：当 `parent` 等于或严格位于允许目录之下时，其任意严格子项必定落在允许目录子树内；
+    /// - 正则目录规则：由于运行时子项名未知，保守返回 `false` 避免绕过正则约束。
+    pub(crate) fn matches_delete_within(&self, parent: &NormalizedPath) -> bool {
+        if parent.is_root_or_escaped() || guard::paths::is_within_dir_critical(parent) {
+            return false;
+        }
+        match &self.0 {
+            AllowedDirRuleKind::Literal {
+                normalized,
+                lexical_normalized,
+                ..
+            } => {
+                parent.is_same_or_descendant(normalized)
+                    || lexical_normalized
+                        .as_ref()
+                        .is_some_and(|lex| parent.is_same_or_descendant(lex))
+            }
+            AllowedDirRuleKind::Regex { .. } => false,
+        }
+    }
+
     /// 若为静态目录且当前宿主机已存在，返回可供 OS 沙盒读写挂载的路径。
     pub(crate) fn existing_mount_path(&self) -> Option<&Path> {
         match &self.0 {

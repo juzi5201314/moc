@@ -14,6 +14,7 @@ use crate::tools::ToolError;
 pub(crate) mod paths;
 mod patterns;
 mod posix;
+mod script;
 mod windows;
 
 #[cfg(test)]
@@ -129,6 +130,12 @@ pub(crate) enum DangerKind {
     DeletePaths {
         risk: TargetRisk,
         normalized: Vec<NormalizedPath>,
+    },
+    /// 删除类操作作用于已知父目录下的动态子项（如 `mktemp -d`、`fs.mkdtempSync`、`tempfile.mkdtemp`）。
+    /// 运行时具体目录名未知，绝不生成虚假精确 `DeleteTarget`，仅按 `parent` 及其安全祖先参与 `DeleteWithin` 豁免与授权。
+    DeleteWithinDir {
+        risk: TargetRisk,
+        parent: NormalizedPath,
     },
     /// 删除类操作但目标为动态/未知路径（绝不开放 `rm *`）。
     DeleteDynamic,
@@ -333,6 +340,16 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
         {
             return true;
         }
+        DangerKind::DeleteWithinDir {
+            risk: TargetRisk::OutsideWorkspace,
+            parent,
+        } if ctx
+            .allowed_dirs
+            .iter()
+            .any(|rule| rule.matches_delete_within(parent)) =>
+        {
+            return true;
+        }
         _ => {}
     }
     // 2. 持久化允许命令：前缀仅用于非删除规则；单段正则可放行非 Critical/非 WorkspaceRoot 项。
@@ -378,6 +395,10 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
                 risk: TargetRisk::OutsideWorkspace,
                 normalized,
             } => !normalized.is_empty() && normalized.iter().all(|p| p.is_same_or_descendant(allowed)),
+            DangerKind::DeleteWithinDir {
+                risk: TargetRisk::OutsideWorkspace,
+                parent,
+            } => parent.is_same_or_descendant(allowed),
             _ => false,
         },
         DangerousGrant::DeleteWithin(dir) => match &finding.kind {
@@ -390,6 +411,10 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
                 risk: TargetRisk::OutsideWorkspace,
                 normalized,
             } => !normalized.is_empty() && normalized.iter().all(|p| p.is_strict_descendant(dir)),
+            DangerKind::DeleteWithinDir {
+                risk: TargetRisk::OutsideWorkspace,
+                parent,
+            } => parent.is_same_or_descendant(dir),
             _ => false,
         },
         DangerousGrant::CommandPrefix(prefix) => {
@@ -595,6 +620,65 @@ pub(super) fn finding_for_target_risk(
     }
 }
 
+/// 为「已知父目录下的受界动态子路径」（如 `mktemp -d`）构造一致的 `DangerFinding`。
+pub(super) fn finding_for_within_dir(
+    risk: TargetRisk,
+    bounded: &paths::BoundedTempPath,
+    snippet: &str,
+    snippet_span: Option<(usize, usize)>,
+    source: &'static str,
+    is_delete: bool,
+) -> DangerFinding {
+    let target = bounded.display_string();
+    let kind = if is_delete {
+        DangerKind::DeleteWithinDir {
+            risk,
+            parent: bounded.parent.clone(),
+        }
+    } else {
+        DangerKind::Other
+    };
+    match risk {
+        TargetRisk::Critical => DangerFinding {
+            summary: t!("core.err.guard_summary_root").into_owned(),
+            snippet: snippet.to_owned(),
+            snippet_span,
+            reason: t!("core.err.guard_reason_root", target = target).into_owned(),
+            source: source.to_owned(),
+            allow_session: false,
+            kind,
+        },
+        TargetRisk::OutsideWorkspace => DangerFinding {
+            summary: t!("core.err.guard_summary_outside").into_owned(),
+            snippet: snippet.to_owned(),
+            snippet_span,
+            reason: t!("core.err.guard_reason_outside", target = target).into_owned(),
+            source: source.to_owned(),
+            allow_session: true,
+            kind,
+        },
+        TargetRisk::WorkspaceRoot => DangerFinding {
+            summary: t!("core.err.guard_summary_workspace_root").into_owned(),
+            snippet: snippet.to_owned(),
+            snippet_span,
+            reason: t!("core.err.guard_reason_workspace_root", target = target).into_owned(),
+            source: source.to_owned(),
+            allow_session: true,
+            kind,
+        },
+        TargetRisk::Dynamic => DangerFinding {
+            summary: t!("core.err.guard_summary_dynamic").into_owned(),
+            snippet: snippet.to_owned(),
+            snippet_span,
+            reason: t!("core.err.guard_reason_dynamic", target = target).into_owned(),
+            source: source.to_owned(),
+            allow_session: true,
+            kind: DangerKind::DeleteDynamic,
+        },
+        TargetRisk::SafeInWorkspace => unreachable!("SafeInWorkspace 不构造 DangerFinding"),
+    }
+}
+
 /// 提取命令 basename 并小写化；兼容 POSIX `/`、Windows `\`、PowerShell 模块前缀与常见扩展名。
 pub(crate) fn verb_name(word: &str) -> String {
     let base = word
@@ -617,110 +701,7 @@ pub(super) fn is_inline_script_runner(head: &str) -> bool {
         || matches!(head, "node" | "deno" | "bun" | "perl" | "ruby")
 }
 
-/// 轻量检查单行内联脚本中的显式递归删除 API 调用（`shutil.rmtree`、`fs.rmSync`、`FileUtils.rm_rf` 等）。
-pub(super) fn finding_from_inline_script(
-    runner: &str,
-    code: &str,
-    snippet: &str,
-    snippet_span: Option<(usize, usize)>,
-    workspace: &Path,
-    cwd: &Path,
-) -> Option<DangerFinding> {
-    const CALL_MARKERS: &[&str] = &[
-        "shutil.rmtree(",
-        "rmtree(",
-        "rmSync(",
-        "rm(",
-        "rmdirSync(",
-        "FileUtils.rm_rf(",
-        "FileUtils.rm_r(",
-        "rm_rf(",
-    ];
-    for marker in CALL_MARKERS {
-        let Some(pos) = code.find(marker) else {
-            continue;
-        };
-        // 对通用名 `rm(` / `rmtree(` 要求前面不是普通标识符字符（避免误伤 `form(`、`confirm(`）
-        if pos > 0 {
-            let prev = code.as_bytes()[pos - 1];
-            if prev.is_ascii_alphanumeric() || prev == b'_' {
-                continue;
-            }
-        }
-        // `fs.rm(` 在 Node 中只在带 recursive 时是递归，但内联脚本传 `fs.rm` 仍提取首个路径判断
-        let after = &code[pos + marker.len()..];
-        let first_arg = extract_script_first_arg(after);
-        let (target, dynamic) = match first_arg {
-            Some(lit) => (lit, false),
-            None => ("<dynamic>".to_owned(), true),
-        };
-        let risk = paths::classify_target(&target, dynamic, workspace, cwd);
-        if risk == TargetRisk::SafeInWorkspace {
-            continue;
-        }
-        let normalized = paths::normalize_target(&target, dynamic, workspace, cwd);
-        let kind = match normalized {
-            Some(normalized) => DangerKind::DeletePath {
-                risk,
-                normalized,
-                path_span: None,
-                prefix_highlightable: false,
-            },
-            None => DangerKind::DeleteDynamic,
-        };
-        let allow_session = risk != TargetRisk::Critical;
-        return Some(DangerFinding {
-            summary: if risk == TargetRisk::Critical {
-                t!("core.err.guard_summary_root").into_owned()
-            } else {
-                t!("core.err.guard_summary_script_delete").into_owned()
-            },
-            snippet: snippet.to_owned(),
-            snippet_span,
-            reason: if risk == TargetRisk::Critical {
-                t!("core.err.guard_reason_root", target = target).into_owned()
-            } else {
-                t!(
-                    "core.err.guard_reason_script_delete",
-                    detail = format!("{runner}: {marker}{target})")
-                )
-                .into_owned()
-            },
-            source: "safety_guard:inline_script".to_owned(),
-            allow_session,
-            kind,
-        });
-    }
-    None
-}
-
-/// 从脚本函数调用参数区提取第一个字面字符串参数（支持 Python `r'...'` / `'...'` / `"..."` 及 `\\` 转义）。
-fn extract_script_first_arg(after_paren: &str) -> Option<String> {
-    let trimmed = after_paren.trim_start();
-    let trimmed = trimmed
-        .strip_prefix("r'")
-        .map(|s| ('\'', true, s))
-        .or_else(|| trimmed.strip_prefix("r\"").map(|s| ('"', true, s)))
-        .or_else(|| trimmed.strip_prefix('\'').map(|s| ('\'', false, s)))
-        .or_else(|| trimmed.strip_prefix('"').map(|s| ('"', false, s)))
-        .or_else(|| trimmed.strip_prefix('`').map(|s| ('`', false, s)))?;
-    let (quote, raw_mode, rest) = trimmed;
-    let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
-        if c == quote {
-            return Some(out);
-        }
-        if !raw_mode && c == '\\' {
-            if let Some(next) = chars.next() {
-                out.push(next);
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    None
-}
+use script::{ScriptSourceSpan, inspect_inline_script};
 
 /// 压缩空白并截断单行展示片段（用于确认弹窗标题）。
 fn compact_snippet(text: &str) -> String {

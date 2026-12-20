@@ -157,8 +157,19 @@ pub(super) fn plan_dangerous_scopes(
         DangerKind::DeletePaths {
             risk: TargetRisk::OutsideWorkspace,
             normalized,
-        } => plan_delete_paths_scopes(command, finding.snippet_span, normalized),
-        DangerKind::DeletePath { .. } | DangerKind::DeletePaths { .. } | DangerKind::DeleteDynamic => {
+        } => plan_delete_dir_scopes(command, finding.snippet_span, common_safe_grant_dirs(normalized)),
+        DangerKind::DeleteWithinDir {
+            risk: TargetRisk::OutsideWorkspace,
+            parent,
+        } => plan_delete_dir_scopes(
+            command,
+            finding.snippet_span,
+            parent.self_and_ancestor_grant_dirs(),
+        ),
+        DangerKind::DeletePath { .. }
+        | DangerKind::DeletePaths { .. }
+        | DangerKind::DeleteWithinDir { .. }
+        | DangerKind::DeleteDynamic => {
             // 工作区根删除与动态路径删除绝不放宽到父目录、不提供持久化、不放宽为 `rm *`，只给整条精确命令。
             vec![PlannedScope {
                 scope: session_scope(
@@ -265,17 +276,17 @@ fn plan_delete_path_scopes(
     out
 }
 
-fn plan_delete_paths_scopes(
+fn plan_delete_dir_scopes(
     command: &str,
     snippet_span: Option<(usize, usize)>,
-    normalized: &[guard::NormalizedPath],
+    grant_dirs: Vec<guard::NormalizedPath>,
 ) -> Vec<PlannedScope<DangerousGrant>> {
     let snippet_highlight = snippet_span.map(to_span);
     let snippet_target = snippet_highlight.map(|_| PermissionSpanTarget::Command);
     let mut out = Vec::new();
     let mut persist_entries: Vec<(String, String, DangerousGrant)> = Vec::new();
 
-    for dir in common_safe_grant_dirs(normalized) {
+    for dir in grant_dirs {
         let depth = dir.segments().len();
         let scope_id = format!("allow_session_dir:{depth}");
         let dir_display = dir.display_string();
@@ -890,6 +901,42 @@ mod tests {
         assert_eq!(session[2].scope.id, "allow_session");
         assert!(matches!(session[2].grant, DangerousGrant::ExactCommand(_)));
         assert_eq!(persisted.len(), 4, "两级安全目录各有项目/全局两项永久允许");
+    }
+
+    #[test]
+    fn mktemp_delete_within_dir_plans_parent_directory_without_fake_exact_target() {
+        let command = "PROFILE=$(mktemp -d /tmp/chrome-test-XXXX); rm -rf $PROFILE";
+        let ctx = GuardContext {
+            shell_kind: Some(ShellKind::Bash),
+            workspace: Path::new("/home/alice/project"),
+            cwd: Path::new("/home/alice/project"),
+            safety_guard: true,
+            deny_patterns: &[],
+            grants: &[],
+            allowed_dirs: &[],
+            allowed_commands: &[],
+        };
+        let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
+            panic!("应命中 mktemp 工作区外删除确认");
+        };
+        let planned = plan_dangerous_scopes(command, &finding);
+        let session: Vec<_> = planned.iter().filter(|p| p.persist.is_none()).collect();
+        let persisted: Vec<_> = planned.iter().filter(|p| p.persist.is_some()).collect();
+
+        assert_eq!(session.len(), 2, "仅提供 /tmp 子树授权与整条命令授权");
+        assert_eq!(session[0].scope.id, "allow_session_dir:1");
+        assert!(matches!(session[0].grant, DangerousGrant::DeleteWithin(_)));
+        assert_eq!(session[0].scope.summary.as_deref(), Some("/tmp/*"));
+        assert_eq!(session[1].scope.id, "allow_session");
+        assert!(matches!(session[1].grant, DangerousGrant::ExactCommand(_)));
+        assert!(
+            !planned
+                .iter()
+                .any(|p| matches!(p.grant, DangerousGrant::DeleteTarget(_))),
+            "动态随机命名的临时目录绝不能生成虚假精确 DeleteTarget"
+        );
+        assert_eq!(persisted.len(), 2, "应为 /tmp 提供项目/全局两项永久允许");
+        assert_eq!(persisted[0].scope.persist_rule.as_deref(), Some("/tmp"));
     }
 
     #[test]
