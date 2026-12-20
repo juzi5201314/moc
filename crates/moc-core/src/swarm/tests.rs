@@ -291,6 +291,12 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
             role == Role::Coordinator(SwarmPhase::Running),
             "仅运行态/完成态协调者暴露 resume 动作：{role:?} -> {actions:?}"
         );
+        if role == Role::Coordinator(SwarmPhase::Planning) {
+            assert!(
+                actions.contains(&"kill"),
+                "规划阶段协调者应允许 kill 撤回草稿：{actions:?}"
+            );
+        }
         // 暴露出来的参数均带有非空 schema description，避免模型漏填 summary 或误解字段语义。
         for (prop, schema) in def.parameters["properties"].as_object().unwrap() {
             assert!(
@@ -940,4 +946,118 @@ async fn wake_summaries_track_latest_waking_post_without_flashing_stale_post() {
     assert!(!wakes.contains_key("idle"));
     drop(reopened);
     core.shutdown().await;
+}
+
+#[test]
+fn planning_draft_kill_singular_channel_guard_and_brief_byte_limit() {
+    let err = super::tools::parse_assignment(&json!({
+        "action": "add",
+        "name": "data-defs",
+        "kind": "execute",
+        "group": "core",
+        "channel": "core",
+        "task": "Write defs.js"
+    }))
+    .err()
+    .expect("误传单数 channel 应显式拒绝")
+    .to_string();
+    assert!(err.contains("channels"), "错误信息应引导改用 channels: {err}");
+
+    let parsed = super::tools::parse_assignment(&json!({
+        "action": "add",
+        "name": "data-defs",
+        "kind": "execute",
+        "group": "core",
+        "channel": null,
+        "channels": ["CORE"],
+        "task": "Write defs.js"
+    }))
+    .unwrap();
+    assert_eq!(parsed.name, "data-defs");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n[swarm]\nmax_members=2\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let cfg = core.inner.project_config(tmp.path()).unwrap();
+    let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 2);
+    state.view.channels.push(moc_protocol::methods::SwarmChannel {
+        name: "core".into(),
+        archived: false,
+    });
+
+    // 超长简报报错需返回实际字节数，边界 16384 字节（允许首尾空白）可通过。
+    let too_long = "a".repeat(super::roster::MAX_BRIEF_BYTES + 1);
+    let oversized: Assignment = serde_json::from_value(json!({
+        "name": "sim-core",
+        "kind": "execute",
+        "group": "sim",
+        "task": too_long
+    }))
+    .unwrap();
+    let len_err = state.add(COORDINATOR, oversized, &cfg).unwrap_err().to_string();
+    assert!(
+        len_err.contains("16385 bytes") && len_err.contains("16384"),
+        "超长简报报错应指明上限与实际字节数: {len_err}"
+    );
+
+    let exact_limit: Assignment = serde_json::from_value(json!({
+        "name": "data-defs",
+        "kind": "execute",
+        "group": "core",
+        "channels": ["CORE"],
+        "writes": ["src/game/defs.js"],
+        "task": format!("\n{}\n", "a".repeat(super::roster::MAX_BRIEF_BYTES))
+    }))
+    .unwrap();
+    state.add(COORDINATOR, exact_limit, &cfg).unwrap();
+    assert_eq!(state.member("data-defs").unwrap().channels, ["core"]);
+    state
+        .overrides
+        .insert("data-defs".into(), "demo/main:off".into());
+
+    let sibling: Assignment = serde_json::from_value(json!({
+        "name": "defs-dup",
+        "kind": "execute",
+        "group": "core",
+        "writes": ["src/game/defs.js"],
+        "task": "Overlap check"
+    }))
+    .unwrap();
+    state.add(COORDINATOR, sibling, &cfg).unwrap();
+    assert_eq!(state.view.warnings.len(), 1);
+
+    // 规划期撤回未启动草稿：不留 Killed 尸体、清 override/告警、释放名额并允许同名重写。
+    let stop = state.kill(COORDINATOR, "data-defs").unwrap();
+    assert!(stop.is_empty());
+    assert_eq!(state.view.members.len(), 2);
+    assert!(!state.overrides.contains_key("data-defs"));
+    assert!(state.view.warnings.is_empty());
+
+    let replacement: Assignment = serde_json::from_value(json!({
+        "name": "data-defs",
+        "kind": "execute",
+        "group": "core",
+        "channels": ["core"],
+        "writes": ["src/game/other.js"],
+        "task": "Updated full brief"
+    }))
+    .unwrap();
+    state.add(COORDINATOR, replacement, &cfg).unwrap();
+    assert_eq!(state.member("data-defs").unwrap().brief, "Updated full brief");
+    assert_eq!(state.view.members.len(), 3);
 }

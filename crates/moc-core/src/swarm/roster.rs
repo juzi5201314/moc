@@ -16,6 +16,8 @@ use crate::agents::{ToolPolicy, preset};
 use crate::session::entries::{AgentSessionMeta, SessionOrigin};
 use crate::{CoreError, ResolvedConfig};
 
+pub(super) const MAX_BRIEF_BYTES: usize = 16_384;
+
 #[derive(Deserialize)]
 pub(super) struct Assignment {
     pub name: String,
@@ -189,7 +191,10 @@ impl State {
             return Err(invalid("Batch exceeds swarm.max_members or is empty."));
         }
         let channels = match a.channels {
-            Some(channels) => channels,
+            Some(channels) => channels
+                .into_iter()
+                .map(|c| c.trim().to_lowercase())
+                .collect(),
             None => self.member(actor)?.channels.clone(),
         };
         if channels.iter().any(|c| !self.channel_active(c)) {
@@ -224,9 +229,13 @@ impl State {
                 .task
                 .as_ref()
                 .or_else(|| a.tasks.as_ref()?.get(i))
-                .ok_or_else(stale)?;
-            if brief.trim().is_empty() || brief.len() > 16_384 {
-                return Err(invalid("Brief must be 1–16384 bytes."));
+                .ok_or_else(stale)?
+                .trim();
+            if brief.is_empty() || brief.len() > MAX_BRIEF_BYTES {
+                return Err(invalid(format!(
+                    "Brief must be 1–{MAX_BRIEF_BYTES} UTF-8 bytes (got {} bytes).",
+                    brief.len()
+                )));
             }
             let mut m = member(id, Some(a.kind), String::new());
             m.task_title = a
@@ -237,7 +246,7 @@ impl State {
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
                 .map(|s| s.chars().take(120).collect());
-            m.brief = brief.trim().to_owned();
+            m.brief = brief.to_owned();
             m.recruiter = actor.into();
             m.group = group.clone();
             m.dependencies = dependencies.clone();
@@ -382,15 +391,30 @@ impl State {
         if targets.is_empty() {
             return Err(invalid("No matching active member."));
         }
+        for target in &targets {
+            self.allowed(actor, target, false)?;
+        }
         let mut ids = Vec::new();
+        let mut removed_drafts = Vec::new();
         for target in targets {
-            self.allowed(actor, &target, false)?;
             let m = self.member_mut(&target)?;
-            m.status = SwarmStatus::Killed;
-            m.suspended = false;
-            ids.extend(m.session_id.clone());
+            if m.session_id.is_none() {
+                // 未启动草稿尚未产生子会话与板子历史，直接移出名册以释放名称与名额。
+                removed_drafts.push(target.clone());
+                self.overrides.remove(&target);
+                self.ahead.remove(&target);
+            } else {
+                m.status = SwarmStatus::Killed;
+                m.suspended = false;
+                ids.extend(m.session_id.clone());
+            }
             self.mail.remove(&target);
             self.delivering.remove(&target);
+        }
+        if !removed_drafts.is_empty() {
+            self.view
+                .members
+                .retain(|m| !removed_drafts.iter().any(|name| name == &m.name));
         }
         self.recompute_warnings();
         Ok(ids)

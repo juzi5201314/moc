@@ -34,7 +34,7 @@ Follow `swarm-pane` throughout the swarm:
 
 1. **Size the swarm, then split cleanly.** Count only pieces that can genuinely proceed independently. A lean swarm beats a crowded one: every worker costs context and every board post is read by others. Add one independent verifier (`review` or `verify`) per two to four implementers, and at least one for risky changes. Reviewers get read-only tasks and send defects back to the author to fix.
 2. **Name the swarm** with `swarm(action="title", title=..., summary=...)`.
-3. **Draft assignments with `swarm(action="add")`.** Name workers for their job (`parser`, `verifier`, `docs`), never `agent-1`. Pick the right `kind` (`explore`, `execute`, `review`, `verify`, `docs`, `browser`); the kernel resolves models from user preferences — never guess a model or provider from a name. Only pass `fork` when a worker genuinely needs an existing member's conversation history instead of starting fresh.
+3. **Draft assignments with `swarm(action="add")`.** Name workers for their job (`parser`, `verifier`, `docs`), never `agent-1`. Pick the right `kind` (`explore`, `execute`, `review`, `verify`, `docs`, `browser`); the kernel resolves models from user preferences — never guess a model or provider from a name. Only pass `fork` when a worker genuinely needs an existing member's conversation history instead of starting fresh. Use `swarm(action="kill", name=...)` during planning to retract a mistaken draft and reuse its name.
 
 Example of a clean, concise assignment:
 

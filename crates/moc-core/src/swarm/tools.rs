@@ -17,7 +17,7 @@ impl Role {
     fn actions(self) -> &'static [&'static str] {
         match self {
             Self::Coordinator(SwarmPhase::Planning) => {
-                &["status", "models", "title", "add", "submit", "channel"]
+                &["status", "models", "title", "add", "kill", "submit", "channel"]
             }
             Self::Coordinator(SwarmPhase::Pending) | Self::Member(SwarmKind::Monitor) => {
                 &["status", "models"]
@@ -108,14 +108,14 @@ impl Tool for BoardTool {
                         "enum": ["explore", "execute", "review", "verify", "docs", "browser"],
                         "description": "Worker role preset for add (resolves default model and read-only policy)."
                     },
-                    "task": str_prop("Self-contained natural-language brief: goal, needed pointers (paths/#seq), and done-criteria. Do not prefix with the member name or file-scope disclaimers."),
-                    "tasks": strs_prop("Per-worker shard briefs (<name>-1..k); mutually exclusive with task/n."),
+                    "task": str_prop("Self-contained natural-language brief (<=16384 UTF-8 bytes): goal, needed pointers (paths/#seq), and done-criteria. Do not prefix with the member name or file-scope disclaimers."),
+                    "tasks": strs_prop("Per-worker shard briefs (<name>-1..k, each <=16384 UTF-8 bytes); mutually exclusive with task/n."),
                     "n": num_prop("Homogeneous worker count (<name>-1..n) sharing task; mutually exclusive with tasks."),
                     "group": str_prop("Deliverable-oriented thread name for Overview grouping (not an agent name)."),
                     "writes": strs_prop("Optional workspace paths owned by this worker (omit or empty for read-only roles)."),
                     "dependencies": str_prop("Optional ordering dependency on a member or #seq (omit when none)."),
                     "acceptance": str_prop("Optional acceptance check when not already clear in task (omit when redundant)."),
-                    "channels": strs_prop("Optional non-main channels to subscribe on add (first is home channel)."),
+                    "channels": strs_prop("Optional non-main channels to subscribe on add (array of names; first is home channel; do not use `channel`)."),
                     "fork": str_prop("Optional existing member name (or coordinator) whose conversation history to copy."),
                     "model": str_prop("Model selector (from action=models) or 'inherit' for action=model."),
                     "channel": str_prop("Non-main channel name for action=channel."),
@@ -188,6 +188,15 @@ fn output(value: Value, end: bool) -> ToolOutcome {
     };
     result.structured_content = Some(value);
     result
+}
+
+pub(super) fn parse_assignment(args: &Value) -> Result<super::roster::Assignment, CoreError> {
+    if args.get("channel").is_some_and(|v| !v.is_null()) {
+        return Err(invalid(
+            "Use `channels` (array of channel names) on add, not `channel`.",
+        ));
+    }
+    serde_json::from_value(args.clone()).map_err(|e| invalid(e.to_string()))
 }
 
 pub(super) async fn screenshot(
@@ -376,7 +385,7 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                 })
             }
             "add" => {
-                let a = serde_json::from_value(args.clone()).map_err(|e| invalid(e.to_string()))?;
+                let a = parse_assignment(&args)?;
                 tx.state.add(&actor, a, &ctx.config)?;
                 if phase != SwarmPhase::Planning {
                     tx.launch(None).await?;
