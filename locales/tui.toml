@@ -106,7 +106,6 @@ confirm_cancel = { zh = "取消本版分工并退出？", en = "Cancel this draf
 confirm_kill = { zh = "移除选中成员？工作区改动会保留。", en = "Remove the selected member? Workspace edits remain." }
 readonly = { zh = "Read-only", en = "Read-only" }
 none = { zh = "暂无记录", en = "No entries yet" }
-pending_owner = { zh = "等待协调者", en = "Waiting for coordinator" }
 shared = { zh = "成员共享当前工作区，请核对分工与验收条件。", en = "Members share this workspace; review assignments and acceptance criteria." }
 progress = { zh = "Workers", en = "Workers" }
 filters_clear = { zh = "Clear filters", en = "Clear filters" }

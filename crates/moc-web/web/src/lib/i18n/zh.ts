@@ -824,7 +824,6 @@ export const zh = {
   "sw.confirm_kill": "移除选中成员？工作区修改会保留。",
   "sw.readonly": "Read-only",
   "sw.none": "暂无记录",
-  "sw.pending_owner": "Waiting for coordinator",
   "sw.shared": "所有成员共享当前工作区，请先核对写入范围、依赖与验收条件。",
   "sw.progress": "Workers",
   "sw.filters_clear": "Clear filters",

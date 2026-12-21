@@ -202,12 +202,6 @@ fn overview(s: &Board, b: &SwarmBoard, r: &mut Rows, t: &Theme) {
             r.line(format!("@{}  {reason}", m.name), t.accent_error);
         }
     }
-    if b.members.first().is_some_and(|m| m.unread > 0) {
-        r.line(
-            format!("{}  {}", tr("pending_owner"), b.members[0].unread),
-            t.accent_running,
-        );
-    }
     if !b.decisions.is_empty() {
         r.line(tr("evidence"), t.accent_assistant);
     }

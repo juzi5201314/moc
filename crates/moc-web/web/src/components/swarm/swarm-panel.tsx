@@ -143,12 +143,11 @@ function AttentionSection({
   const [confirmKill, setConfirmKill] = useState<string | null>(null);
   const rootId = board.summary.root_id;
   const canMutate = !readOnly && !paused;
-  const coordinator = board.members[0];
   const waiting = board.members.filter(
     (m) => m.status !== "killed" && (m.reason || m.proposed_model || m.suspended),
   );
 
-  if (!waiting.length && !(coordinator && coordinator.unread > 0)) return null;
+  if (!waiting.length) return null;
 
   const openMember = (m: SwarmMember) => {
     if (!m.session_id) return;
@@ -158,21 +157,6 @@ function AttentionSection({
 
   return (
     <section aria-label={t("sw.todo")} className="flex flex-col gap-2">
-      {coordinator && coordinator.unread > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn/[0.08] px-4 py-2.5 text-xs">
-          <span className="inline-flex items-center gap-2 font-medium text-foreground">
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
-            {t("sw.pending_owner")} · {coordinator.unread} {t("sw.unread")}
-          </span>
-          {coordinator.session_id && (
-            <Button size="xs" variant="secondary" onClick={() => openMember(coordinator)}>
-              <span>{t("sw.back")}</span>
-              <ArrowUpRightIcon data-icon="inline-end" />
-            </Button>
-          )}
-        </div>
-      )}
-
       {waiting.map((m) => {
         const st = memberState(m);
         const canKill = canMutate && Boolean(m.kind) && board.summary.phase !== "pending";

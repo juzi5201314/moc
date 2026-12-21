@@ -850,7 +850,6 @@ export const en: Record<MsgKey, string> = {
   "sw.confirm_kill": "Remove selected member? Workspace edits remain.",
   "sw.readonly": "Read-only",
   "sw.none": "No entries yet",
-  "sw.pending_owner": "Waiting for coordinator",
   "sw.shared":
     "Members share this workspace. Check write scopes, dependencies, and acceptance criteria.",
   "sw.progress": "Workers",

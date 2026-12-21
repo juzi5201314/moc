@@ -281,7 +281,7 @@ it("Overview 呈现 Goal、Running、已完成折叠卡、单列 Threads 与结�
     summary: { ...summary, title: "修复蜂群核心与界面", phase: "running", paused: false, head: 10 },
     warnings: ["ui-hud ↔ ui-hud-fix: src/ui/hud.js", "ui-hud ↔ ui-hud-fix: src/ui/hud.css"],
     members: [
-      board.members[0],
+      { ...board.members[0], unread: 2 },
       {
         ...author,
         name: "core",
@@ -344,8 +344,9 @@ it("Overview 呈现 Goal、Running、已完成折叠卡、单列 Threads 与结�
   expect(within(teamSection).getByRole("button", { name: "@core · Done" })).toBeTruthy();
   expect(within(teamSection).queryByRole("button", { name: /@monitor/ })).toBeNull();
 
-  // Attention 可展开查看结构化诊断与相对路径变更
+  // Attention 可展开查看结构化诊断与相对路径变更，不因协调者未读游标渲染告警条
   const attention = view.getByRole("region", { name: "Attention" });
+  expect(within(attention).queryByText(/Unread/)).toBeNull();
   fireEvent.click(within(attention).getByRole("button", { name: "Details" }));
   expect(within(attention).getByText("src/ui/hud.js")).toBeTruthy();
 
