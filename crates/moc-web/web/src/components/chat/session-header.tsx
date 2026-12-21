@@ -18,7 +18,7 @@ import {
   Trash2Icon,
   UnlockIcon,
 } from "lucide-react";
-import { Fragment, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactElement, type ReactNode, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { BeeSprite } from "@/components/swarm/bees";
@@ -32,11 +32,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  useHasTooltipProvider,
+} from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
 import { modelName } from "@/lib/models";
 import {
   AGENT_STATUS_STYLE,
+  formatAgentStatusLabel,
   isSubagentRetryable,
   isSubagentStoppable,
   sortSubagents,
@@ -66,6 +72,33 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 带 TooltipProvider 安全降级的轻量悬停提示：自动折行防超长模型 ID 撑破视口。 */
+export function HeaderTooltip({
+  content,
+  side = "bottom",
+  disabled = false,
+  className,
+  children,
+}: {
+  content: ReactNode;
+  side?: "top" | "bottom" | "left" | "right";
+  disabled?: boolean;
+  className?: string;
+  children: ReactElement;
+}) {
+  const hasProvider = useHasTooltipProvider();
+  const [open, setOpen] = useState(false);
+  if (!hasProvider || !content) return children;
+  return (
+    <Tooltip open={disabled ? false : open} onOpenChange={(next) => setOpen(!disabled && next)}>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side={side} className={cn("max-w-[min(28rem,90vw)] break-words", className)}>
+        {content}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 /** 侧栏收起时，顶栏左侧补上展开与新建入口。 */
 export function SidebarReveal() {
   const t = useT();
@@ -82,7 +115,14 @@ export function SidebarReveal() {
   );
 }
 
-function SwarmButton({ sessionId }: { sessionId: string }) {
+function SwarmButton({
+  sessionId,
+  detailBreakpoint = "default",
+}: {
+  sessionId: string;
+  /** 子代理聚焦顶栏面包屑更长，较宽容器再展开计数明细，避免挤压当前子代理标题。 */
+  detailBreakpoint?: "default" | "subagent";
+}) {
   const t = useT();
   const swarm = useTranscript((state) => state.bySession[sessionId]?.swarm);
   if (!swarm) return null;
@@ -96,7 +136,13 @@ function SwarmButton({ sessionId }: { sessionId: string }) {
   else if (phase === "running" && pulse?.members) {
     detail = t("sw.working_count", { working: pulse.working, members: pulse.members });
   }
-  const title = `${t("sw.open")} · ${label} · ${detail} · #${swarm.head}`;
+  const summary = `${t("sw.open")} · ${label} · ${detail} · #${swarm.head}`;
+  const showDetailClass =
+    detailBreakpoint === "subagent"
+      ? "hidden @min-[36rem]/session:inline"
+      : "hidden @min-[26rem]/session:inline";
+  const hideDetailClass =
+    detailBreakpoint === "subagent" ? "@min-[36rem]/session:hidden" : "@min-[26rem]/session:hidden";
   const variant = {
     off: "secondary",
     complete: "success",
@@ -105,30 +151,31 @@ function SwarmButton({ sessionId }: { sessionId: string }) {
     planning: "brand",
   } as const;
   return (
-    <Badge asChild variant={attention ? "warn" : variant[phase]}>
-      <button
-        type="button"
-        title={title}
-        aria-label={title}
-        className="mr-1 h-6 cursor-pointer tabular-nums hover:underline focus-visible:underline"
-        onClick={() =>
-          usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false })
-        }
-      >
-        {!history && (
-          <BeeSprite
-            name="coordinator"
-            pose={pulse?.working && !paused ? "working" : "landed"}
-            size="xs"
-          />
-        )}
-        {label}
-        {!history && <span className="hidden @min-[26rem]/session:inline">· {detail}</span>}
-        {!history && !!pulse?.interrupted && (
-          <span className="@min-[26rem]/session:hidden">!{pulse.interrupted}</span>
-        )}
-      </button>
-    </Badge>
+    <HeaderTooltip content={summary}>
+      <Badge asChild variant={attention ? "warn" : variant[phase]}>
+        <button
+          type="button"
+          aria-label={summary}
+          className="mr-1 h-6 cursor-pointer tabular-nums hover:underline focus-visible:underline"
+          onClick={() =>
+            usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false })
+          }
+        >
+          {!history && (
+            <BeeSprite
+              name="coordinator"
+              pose={pulse?.working && !paused ? "working" : "landed"}
+              size="xs"
+            />
+          )}
+          {label}
+          {!history && <span className={showDetailClass}>· {detail}</span>}
+          {!history && !!pulse?.interrupted && (
+            <span className={hideDetailClass}>!{pulse.interrupted}</span>
+          )}
+        </button>
+      </Badge>
+    </HeaderTooltip>
   );
 }
 export function InspectorToggle({ sessionId }: { sessionId: string }) {
@@ -240,7 +287,9 @@ export function SubagentFocusHeader({
 
   const rootTitle = rootInfo?.title || t("hd.untitled");
   const cwd = rootInfo?.cwd || currentView?.info.cwd;
+  const hasSwarm = Boolean(bySession[rootSessionId]?.swarm);
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
+  const statusLabel = agentInfo ? formatAgentStatusLabel(agentInfo, t) : null;
   const swarm = Boolean(currentView?.swarm || agentInfo?.preset?.startsWith("swarm-"));
   const canStop = !swarm && isSubagentStoppable(agentInfo?.status, currentView?.running);
   const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, currentView?.running);
@@ -250,6 +299,35 @@ export function SubagentFocusHeader({
     const owner = idx > 0 ? stack[idx - 1] : rootSessionId;
     return bySession[owner]?.agents[id]?.title || bySession[id]?.info.title || id;
   };
+
+  const currentLabel = titleOf(currentId, stack.length - 1);
+  const metaSummary = [statusLabel, agentInfo?.preset].filter(Boolean).join(" · ");
+  const currentTooltip = (
+    <div className="flex flex-col gap-0.5 text-left">
+      <span className="font-medium [overflow-wrap:anywhere]">{currentLabel}</span>
+      {metaSummary && (
+        <span className="text-2xs font-normal text-background/75 [overflow-wrap:anywhere]">
+          {metaSummary}
+        </span>
+      )}
+      {model && (
+        <span className="font-mono text-2xs font-normal text-background/75 break-all">{model}</span>
+      )}
+      {siblings.length > 1 && (
+        <span className="text-2xs font-normal text-background/60">
+          {t("ag.switch_sibling")} · Alt [ / ]
+        </span>
+      )}
+    </div>
+  );
+  const rootTooltip = (
+    <div className="flex flex-col gap-0.5 text-left">
+      <span className="[overflow-wrap:anywhere]">{rootTitle}</span>
+      {cwd && (
+        <span className="font-mono text-2xs font-normal text-background/70 break-all">{cwd}</span>
+      )}
+    </div>
+  );
 
   const stop = async () => {
     setStopping(true);
@@ -283,23 +361,35 @@ export function SubagentFocusHeader({
       >
         {cwd && (
           <>
-            <span
-              className="hidden max-w-[120px] shrink-0 truncate text-muted-foreground sm:inline"
-              title={cwd}
-            >
-              {workspaceName(cwd)}
-            </span>
-            <ChevronRightIcon className="hidden size-3.5 shrink-0 text-text-tertiary sm:block" />
+            <HeaderTooltip content={<span className="font-mono break-all">{cwd}</span>}>
+              <span
+                className={cn(
+                  "hidden max-w-[7.5rem] min-w-0 shrink-[3] truncate text-muted-foreground",
+                  hasSwarm
+                    ? "@min-[62rem]/session:inline-block"
+                    : "@min-[52rem]/session:inline-block",
+                )}
+              >
+                {workspaceName(cwd)}
+              </span>
+            </HeaderTooltip>
+            <ChevronRightIcon
+              className={cn(
+                "hidden size-3.5 shrink-0 text-text-tertiary",
+                hasSwarm ? "@min-[62rem]/session:block" : "@min-[52rem]/session:block",
+              )}
+            />
           </>
         )}
-        <button
-          type="button"
-          onClick={() => popSubagentFocus(rootSessionId, -1)}
-          title={rootTitle}
-          className="max-w-[200px] min-w-0 truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-        >
-          {rootTitle}
-        </button>
+        <HeaderTooltip content={rootTooltip}>
+          <button
+            type="button"
+            onClick={() => popSubagentFocus(rootSessionId, -1)}
+            className="max-w-[6.5rem] min-w-0 shrink-[2] truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground @min-[36rem]/session:max-w-[10.5rem]"
+          >
+            {rootTitle}
+          </button>
+        </HeaderTooltip>
         {stack.map((id, idx) => {
           const isLast = idx === stack.length - 1;
           const label = titleOf(id, idx);
@@ -309,29 +399,44 @@ export function SubagentFocusHeader({
               {isLast ? (
                 siblings.length > 1 ? (
                   <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        title={t("ag.switch_sibling")}
-                        className="group/sibling flex max-w-[260px] min-w-0 items-center gap-1.5 rounded-md bg-accent/70 px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent data-[state=open]:bg-accent"
-                      >
-                        {status && (
-                          <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />
-                        )}
-                        <span className="min-w-0 truncate">{label}</span>
-                        {siblingIndex >= 0 && (
-                          <span className="shrink-0 font-mono text-2xs tabular-nums text-text-tertiary">
-                            {siblingIndex + 1}/{siblings.length}
-                          </span>
-                        )}
-                        <ChevronDownIcon className="size-3 shrink-0 text-text-tertiary transition-transform duration-150 group-data-[state=open]/sibling:rotate-180" />
-                      </button>
-                    </PopoverTrigger>
+                    <HeaderTooltip content={currentTooltip} disabled={switcherOpen}>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={`${label} (${t("ag.switch_sibling")})`}
+                          className={cn(
+                            "flex max-w-[16rem] min-w-0 shrink items-center gap-1.5 rounded-md bg-accent/70 px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent",
+                            switcherOpen && "bg-accent",
+                          )}
+                        >
+                          {status && (
+                            <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />
+                          )}
+                          <span className="min-w-0 truncate">{label}</span>
+                          {siblingIndex >= 0 && (
+                            <span className="shrink-0 font-mono text-2xs tabular-nums text-text-tertiary">
+                              {siblingIndex + 1}/{siblings.length}
+                            </span>
+                          )}
+                          <ChevronDownIcon
+                            className={cn(
+                              "size-3 shrink-0 text-text-tertiary transition-transform duration-150",
+                              switcherOpen && "rotate-180",
+                            )}
+                          />
+                        </button>
+                      </PopoverTrigger>
+                    </HeaderTooltip>
                     <PopoverContent
                       side="bottom"
                       align="start"
                       sideOffset={6}
-                      className="w-72 max-h-80 overflow-y-auto p-1"
+                      tabIndex={-1}
+                      onOpenAutoFocus={(event) => {
+                        event.preventDefault();
+                        (event.currentTarget as HTMLElement).focus();
+                      }}
+                      className="w-72 max-h-80 overflow-y-auto p-1 outline-none"
                     >
                       <div className="flex items-center justify-between px-2 py-1 text-2xs text-text-tertiary">
                         <span>{t("ov.subagents")}</span>
@@ -340,74 +445,117 @@ export function SubagentFocusHeader({
                       {siblings.map((item) => {
                         const itemStatus = AGENT_STATUS_STYLE[item.status];
                         const selected = item.id === currentId;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              setSwitcherOpen(false);
-                              switchFocusedSubagent(rootSessionId, item.id);
-                            }}
-                            className={cn(
-                              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors",
-                              selected
-                                ? "bg-accent font-medium text-foreground"
-                                : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                            )}
-                          >
-                            <span
-                              className={cn("size-1.5 shrink-0 rounded-full", itemStatus.dot)}
-                            />
-                            <span className="min-w-0 flex-1 truncate">{item.title || item.id}</span>
+                        const itemTitle = item.title || item.id;
+                        const itemTip = (
+                          <div className="flex flex-col gap-0.5 text-left">
+                            <span className="font-medium [overflow-wrap:anywhere]">
+                              {itemTitle}
+                            </span>
                             {item.preset && (
-                              <span className="shrink-0 rounded-md bg-code px-1.5 py-0.5 text-2xs text-text-tertiary">
+                              <span className="text-2xs font-normal text-background/75 [overflow-wrap:anywhere]">
                                 {item.preset}
                               </span>
                             )}
-                            {selected && (
-                              <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            {item.model && (
+                              <span className="font-mono text-2xs font-normal text-background/75 break-all">
+                                {item.model}
+                              </span>
                             )}
-                          </button>
+                          </div>
+                        );
+                        return (
+                          <HeaderTooltip key={item.id} content={itemTip} side="right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSwitcherOpen(false);
+                                switchFocusedSubagent(rootSessionId, item.id);
+                              }}
+                              className={cn(
+                                "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui transition-colors",
+                                selected
+                                  ? "bg-accent font-medium text-foreground"
+                                  : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                              )}
+                            >
+                              <span
+                                className={cn("size-1.5 shrink-0 rounded-full", itemStatus.dot)}
+                              />
+                              <span className="min-w-0 flex-1 truncate">{itemTitle}</span>
+                              {item.preset && (
+                                <span className="max-w-[6.5rem] shrink-0 truncate rounded-md bg-code px-1.5 py-0.5 text-2xs text-text-tertiary">
+                                  {item.preset}
+                                </span>
+                              )}
+                              {selected && (
+                                <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                              )}
+                            </button>
+                          </HeaderTooltip>
                         );
                       })}
                     </PopoverContent>
                   </Popover>
                 ) : (
-                  <span className="flex min-w-0 items-center gap-1.5 px-1 font-medium text-foreground">
-                    {status && (
-                      <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />
-                    )}
-                    <span className="min-w-0 truncate" title={label}>
-                      {label}
+                  <HeaderTooltip content={currentTooltip}>
+                    <span className="flex max-w-[16rem] min-w-0 shrink items-center gap-1.5 px-1 font-medium text-foreground">
+                      {status && (
+                        <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} />
+                      )}
+                      <span className="min-w-0 truncate">{label}</span>
                     </span>
-                  </span>
+                  </HeaderTooltip>
                 )
               ) : (
-                <button
-                  type="button"
-                  onClick={() => popSubagentFocus(rootSessionId, idx)}
-                  title={label}
-                  className="max-w-[180px] min-w-0 truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-                >
-                  {label}
-                </button>
+                <HeaderTooltip content={<span className="[overflow-wrap:anywhere]">{label}</span>}>
+                  <button
+                    type="button"
+                    onClick={() => popSubagentFocus(rootSessionId, idx)}
+                    className="max-w-[6rem] min-w-0 shrink-[2] truncate rounded-md px-1 py-0.5 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground @min-[42rem]/session:max-w-[9rem]"
+                  >
+                    {label}
+                  </button>
+                </HeaderTooltip>
               )}
             </Fragment>
           );
         })}
         {agentInfo?.preset && (
-          <span className="ml-1 hidden shrink-0 rounded-md bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground md:inline">
-            {agentInfo.preset}
-          </span>
+          <HeaderTooltip content={<span className="font-mono break-all">{agentInfo.preset}</span>}>
+            <span
+              className={cn(
+                "ml-1 hidden max-w-[7rem] min-w-0 shrink-[2] truncate rounded-md bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground",
+                hasSwarm
+                  ? "@min-[44rem]/session:inline-block"
+                  : "@min-[38rem]/session:inline-block",
+              )}
+            >
+              {agentInfo.preset}
+            </span>
+          </HeaderTooltip>
         )}
         {model && (
-          <span className="ml-1 hidden shrink-0 text-xs text-text-tertiary xl:inline">
-            {modelName(model)}
-          </span>
+          <HeaderTooltip content={<span className="font-mono break-all">{model}</span>}>
+            <span
+              className={cn(
+                "ml-1 hidden max-w-[9rem] min-w-0 shrink-[3] truncate text-xs text-text-tertiary @min-[64rem]/session:max-w-[12rem]",
+                hasSwarm
+                  ? "@min-[50rem]/session:inline-block"
+                  : "@min-[44rem]/session:inline-block",
+              )}
+            >
+              {modelName(model)}
+            </span>
+          </HeaderTooltip>
         )}
-        {status && (
-          <span className="ml-1 hidden shrink-0 text-xs text-text-tertiary lg:inline">
-            {t(status.label)}
+        {statusLabel && (
+          <span
+            className={cn(
+              "ml-1 hidden shrink-0 text-xs text-text-tertiary",
+              hasSwarm ? "@min-[40rem]/session:inline" : "@min-[34rem]/session:inline",
+            )}
+          >
+            {statusLabel}
           </span>
         )}
         <SessionSyncBadge sessionId={currentId} className="ml-1" />
@@ -449,7 +597,7 @@ export function SubagentFocusHeader({
         >
           <Minimize2Icon />
         </IconButton>
-        <SwarmButton sessionId={rootSessionId} />
+        <SwarmButton sessionId={rootSessionId} detailBreakpoint="subagent" />
         <OverviewPanel sessionId={rootSessionId} />
         <InspectorToggle sessionId={rootSessionId} />
       </div>

@@ -6,7 +6,7 @@ import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChatThread } from "@/components/chat/chat-thread";
-import { SessionSyncBadge } from "@/components/chat/session-header";
+import { HeaderTooltip, SessionSyncBadge } from "@/components/chat/session-header";
 import { IconButton } from "@/components/common/icon-button";
 import {
   EASE_OUT_EXPO,
@@ -149,6 +149,19 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
   const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, view?.running);
   const title = agentInfo?.title || view?.info.title || agentId;
   const model = agentInfo?.model || view?.info.model;
+  const statusLabel = agentInfo ? formatAgentStatusLabel(agentInfo, t, nowMs) : null;
+  const titleTooltip = (
+    <div className="flex flex-col gap-0.5 text-left">
+      <span className="font-medium [overflow-wrap:anywhere]">{title}</span>
+      {statusLabel && (
+        <span className="text-2xs font-normal text-background/75">{statusLabel}</span>
+      )}
+      {model && (
+        <span className="font-mono text-2xs font-normal text-background/75 break-all">{model}</span>
+      )}
+      <span className="text-2xs font-normal text-background/60">{t("ag.open_full_tip")}</span>
+    </div>
+  );
   const rosterCovering = rosterOpen && !wide;
 
   const roster = (
@@ -225,31 +238,36 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
 
   return (
     <div ref={hostRef} className="flex h-full min-h-0 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-4">
-        <button
-          type="button"
-          onClick={() => focusSubagentInMain(sessionId, agentId)}
-          title={`${title} · ${t("ag.open_full_tip")}`}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left text-ui font-medium text-foreground transition-colors hover:text-brand"
-        >
-          {agentInfo && (
-            <span className={cn("size-1.5 shrink-0 rounded-full", subagentStatusDot(agentInfo))} />
-          )}
-          <span className="min-w-0 truncate">{title}</span>
-        </button>
+      <div className="@container/agent-header flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-4">
+        <HeaderTooltip content={titleTooltip}>
+          <button
+            type="button"
+            onClick={() => focusSubagentInMain(sessionId, agentId)}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left text-ui font-medium text-foreground transition-colors hover:text-brand"
+          >
+            {agentInfo && (
+              <span
+                className={cn("size-1.5 shrink-0 rounded-full", subagentStatusDot(agentInfo))}
+              />
+            )}
+            <span className="min-w-0 truncate">{title}</span>
+          </button>
+        </HeaderTooltip>
         {model && (
-          <span className="hidden shrink-0 text-2xs text-text-tertiary sm:inline">
-            {modelName(model)}
-          </span>
+          <HeaderTooltip content={<span className="font-mono break-all">{model}</span>}>
+            <span className="hidden max-w-[9rem] min-w-0 shrink truncate text-2xs text-text-tertiary @min-[28rem]/agent-header:inline-block">
+              {modelName(model)}
+            </span>
+          </HeaderTooltip>
         )}
-        {agentInfo && status && (
+        {agentInfo && status && statusLabel && (
           <span
             className={cn(
               "shrink-0 tabular-nums text-2xs",
               agentInfo.status === "suspended" ? "text-warn" : "text-text-tertiary",
             )}
           >
-            {formatAgentStatusLabel(agentInfo, t, nowMs)}
+            {statusLabel}
           </span>
         )}
         <SessionSyncBadge sessionId={agentId} />

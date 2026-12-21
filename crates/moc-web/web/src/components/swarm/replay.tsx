@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { HeaderTooltip } from "@/components/chat/session-header";
 import { IconButton } from "@/components/common/icon-button";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -533,11 +534,13 @@ function HiveMap({
               >
                 <BeeSprite name={m.name} pose={memberBeePose(m)} size="xs" />
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-foreground">@{m.name}</span>
-                    <span className="truncate font-mono text-2xs text-text-tertiary">
-                      {modelName(m.model)}
-                    </span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0 font-semibold text-foreground">@{m.name}</span>
+                    <HeaderTooltip content={<span className="font-mono break-all">{m.model}</span>}>
+                      <span className="min-w-0 truncate font-mono text-2xs text-text-tertiary">
+                        {modelName(m.model)}
+                      </span>
+                    </HeaderTooltip>
                   </div>
                   {(m.activity || m.brief || m.reason) && (
                     <p className="truncate text-2xs text-muted-foreground">

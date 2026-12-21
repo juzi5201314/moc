@@ -259,10 +259,10 @@ function MemberDetailDialog({
                 onChange={(model) => void commit({ type: "model", name: m.name, model })}
               />
             ) : (
-              <span className="font-mono text-xs text-foreground">{m.model}</span>
+              <span className="font-mono text-xs text-foreground break-all">{m.model}</span>
             )}
             {m.next_model && (
-              <p className="text-xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground break-all">
                 {m.model} → {t("sw.next")} {m.next_model}
               </p>
             )}
@@ -428,12 +428,12 @@ function CleanMemberRow({
   const taskTitle = memberTaskTitle(m, 96);
 
   const extraChannels = Array.from(new Set(m.channels)).filter((c) => c && c !== "main");
-  const rightMeta = [
-    modelName(m.model),
-    m.last_post?.seq ? `#${m.last_post.seq}` : m.posts > 0 ? `${m.posts} ${t("sw.posts")}` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const shortModel = modelName(m.model);
+  const seqLabel = m.last_post?.seq
+    ? `#${m.last_post.seq}`
+    : m.posts > 0
+      ? `${m.posts} ${t("sw.posts")}`
+      : "";
 
   const openSession = () => {
     if (!m.session_id) return;
@@ -556,13 +556,15 @@ function CleanMemberRow({
             {inlineStatus}
           </div>
 
-          <div className="relative flex shrink-0 items-center justify-end">
-            {rightMeta && (
+          <div className="relative flex max-w-[45%] min-w-0 shrink items-center justify-end">
+            {(shortModel || seqLabel) && (
               <span
                 title={m.model}
-                className="font-mono text-2xs tabular-nums text-text-tertiary transition-opacity group-hover/mrow:opacity-0 group-focus-within/mrow:opacity-0 pointer-coarse:pr-7"
+                className="flex min-w-0 items-center gap-1 font-mono text-2xs tabular-nums text-text-tertiary transition-opacity group-hover/mrow:opacity-0 group-focus-within/mrow:opacity-0 pointer-coarse:pr-7"
               >
-                {rightMeta}
+                {shortModel && <span className="max-w-[9rem] min-w-0 truncate">{shortModel}</span>}
+                {shortModel && seqLabel && <span className="shrink-0">·</span>}
+                {seqLabel && <span className="shrink-0">{seqLabel}</span>}
               </span>
             )}
             <DropdownMenu>
@@ -650,7 +652,7 @@ function CleanMemberRow({
 
         {m.proposed_model && editable && (
           <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-warn/[0.08] px-2.5 py-1.5 text-xs">
-            <span className="font-mono text-xs text-foreground">
+            <span className="font-mono text-xs text-foreground break-all">
               {t("sw.proposal")}: {m.proposed_model}
             </span>
             <div className="ml-auto flex items-center gap-1">
@@ -718,7 +720,7 @@ function PendingDraftCard({
             onChange={(model) => void commit({ type: "model", name: m.name, model })}
           />
         ) : (
-          <span className="font-mono text-xs text-foreground">{m.model}</span>
+          <span className="font-mono text-xs text-foreground break-all">{m.model}</span>
         )}
       </div>
 

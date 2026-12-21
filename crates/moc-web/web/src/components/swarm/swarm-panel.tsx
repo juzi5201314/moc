@@ -235,7 +235,7 @@ function AttentionSection({
             </div>
 
             {m.proposed_model && (
-              <p className="font-mono text-xs text-muted-foreground">
+              <p className="font-mono text-xs text-muted-foreground break-all">
                 {t("sw.proposal")}: {m.proposed_model}
               </p>
             )}

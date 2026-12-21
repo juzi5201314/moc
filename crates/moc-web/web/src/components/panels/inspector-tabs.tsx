@@ -15,6 +15,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { Shimmer } from "@/components/ai-elements/shimmer";
+import { HeaderTooltip } from "@/components/chat/session-header";
 import { IconButton } from "@/components/common/icon-button";
 import { PlainLines } from "@/components/common/plain-lines";
 import {
@@ -315,8 +316,13 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
                       {agent.last_message}
                     </span>
                   )}
-                  <span className="pl-3.5 text-2xs text-text-tertiary">
-                    {modelName(agent.model)} · {relativeTime(agent.updated_at_ms)}
+                  <span className="flex w-full min-w-0 items-center gap-1 pl-3.5 text-2xs text-text-tertiary">
+                    <HeaderTooltip
+                      content={<span className="font-mono break-all">{agent.model}</span>}
+                    >
+                      <span className="min-w-0 truncate">{modelName(agent.model)}</span>
+                    </HeaderTooltip>
+                    <span className="shrink-0">· {relativeTime(agent.updated_at_ms)}</span>
                   </span>
                 </button>
                 {!readOnly && (canRetry || canStop) && (
