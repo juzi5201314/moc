@@ -113,7 +113,7 @@
 ### 6.3 浮层、补全与模型选择器
 
 - **统一样式**：菜单、右键菜单与补全浮层采用 `rounded-[10px] bg-popover/95 backdrop-blur-md p-1 shadow-[var(--elevation-popover)]`，无边框，选中标记用 `muted-foreground` 对勾。模态框为 `rounded-2xl p-6`，标题 `text-heading`，描述 `text-ui text-muted-foreground`。
-- **斜杠命令补全（`CommandMenu`，宽 22rem）**：无行首图标；空查询按分组展示，输入后拍平高亮命中字符，不可用命令置灰。行尾仅留轻信号（`›`、`Required`、`Optional`），右侧独立面板（320px，窄屏降为内嵌区）展示二级子命令、参数说明或当前值。
+- **斜杠命令补全（`CommandMenu`，宽 22rem）**：无行首图标；空查询按分组展示，输入后拍平高亮命中字符，不可用命令置灰。行尾仅对子命令项保留 `›`（状态类附可读当前值），不贴 `Required` / `Optional` 徽标；右侧独立面板（320px，窄屏降为内嵌区）展示二级子命令、参数说明或当前值。
 - **`@` 路径与资源补全（`SuggestionMenu`，宽 28rem）**：标题栏按前缀语境动态显示 `Files` / `Skills` / `Plans` / `Artifacts` / `Session history` / `Tools` / `Resources`。工作区 `@` 路径拆分为文件名（命中高亮 `text-brand`）与目录（`dir=rtl` 左侧省略）；内部资源 URI 保持完整可读标题、语义图标与紧凑行尾标记，完整路径/URI 与说明置于侧边详情卡（288px）。
 - **模型选择器**：触发器显示「模型 · 思考强度」且无下箭头。可搜索列表按 `Pinned` → `Recent` → 组合与供应商分组排列；侧边独立详情卡（锚定高亮行，右上角置无框图钉按钮）仅展示真实配置的字段（上下文、输出上限、多模态、思考强度、Fast Mode、价格），缺失项整段隐藏。
 

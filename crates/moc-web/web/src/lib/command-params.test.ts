@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { t } from "@/lib/i18n";
 import type { SlashCommand } from "@/lib/slash";
 import {
   applyCommandChipEdit,
@@ -253,17 +254,17 @@ describe("command-params 结构化参数引擎", () => {
     expect(searched[0].titleMatches).toEqual([1, 2]);
   });
 
-  it("一级行尾指示不暴露原始语法，状态类附当前生效值", () => {
+  it("一级行尾仅对子命令展示箭头，状态类附可读当前值，不展示 Required/Optional", () => {
     expect(commandTrailing(COMMANDS[1], BASE_CTX)).toBeNull();
-    expect(commandTrailing(COMMANDS[0], BASE_CTX)).toEqual({ kind: "param", required: false });
-    expect(commandTrailing(COMMANDS[5], BASE_CTX)).toEqual({ kind: "param", required: true });
+    expect(commandTrailing(COMMANDS[0], BASE_CTX)).toBeNull();
+    expect(commandTrailing(COMMANDS[5], BASE_CTX)).toBeNull();
     expect(commandTrailing(COMMANDS[3], BASE_CTX)).toEqual({
       kind: "submenu",
-      currentValue: "dont_ask",
+      currentValue: "Don't ask",
     });
-    expect(commandTrailing(COMMANDS[4], BASE_CTX)).toEqual({
+    expect(commandTrailing(COMMANDS[4], { ...BASE_CTX, permission: "workspace_only" })).toEqual({
       kind: "submenu",
-      currentValue: "workspace",
+      currentValue: "Workspace only",
     });
   });
 
@@ -276,6 +277,10 @@ describe("command-params 结构化参数引擎", () => {
       ["choice:pause", "/goal pause", true],
       ["choice:clear", "/goal clear", true],
     ]);
+    // 自由文本入口自身即参数占位，不再重复挂 nextParam 导致 `<objective> objective Required`。
+    const goalText = goalSub.flat.find((a) => a.key === "__text__");
+    expect(goalText?.label).toBe("<objective>");
+    expect(goalText?.nextParam).toBeUndefined();
 
     const mcpSub = buildSubmenuItems(COMMANDS[6], BASE_CTX);
     expect(mcpSub.flat.map((a) => [a.label, a.fillText, a.statusTone ?? null])).toEqual([
@@ -605,6 +610,21 @@ describe("command-params 结构化参数引擎", () => {
     expect(sub.flat.find((a) => a.key === "choice:off")?.disabledReason).toBeTruthy();
     expect(sub.flat.find((a) => a.key === "__text__")?.disabledReason).toBeNull();
     expect(parseCommandChip("/swarm off", cmds, draftNormalCtx)?.invalidReason).toBeTruthy();
+
+    // /grill 自由文本入口标为 <prompt> 且不重复挂 nextParam；行尾状态值使用可读文案。
+    const grillSub = buildSubmenuItems(grillCmd, draftNormalCtx);
+    const grillText = grillSub.flat.find((a) => a.key === "__text__");
+    expect(grillText?.label).toBe("<prompt>");
+    expect(grillText?.nextParam).toBeUndefined();
+    const grillHint = resolveStage2("/grill ", 7, cmds, undefined, draftNormalCtx, true);
+    expect(grillHint?.kind).toBe("hint");
+    if (grillHint?.kind === "hint") {
+      expect(grillHint.param?.name).toBe("prompt");
+    }
+    expect(commandTrailing(grillCmd, { ...BASE_CTX, planActive: true, grill: "deep" })).toEqual({
+      kind: "submenu",
+      currentValue: t("grill.level.deep"),
+    });
 
     // 3. 叶子子命令带多余尾参统一拦截，不落入自由文本分支。
     const activeCtx: CommandContext = {

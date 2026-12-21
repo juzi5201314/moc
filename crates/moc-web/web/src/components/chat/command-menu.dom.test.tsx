@@ -167,13 +167,17 @@ it("一级列表分组且不显示原始 BNF 语法，二级菜单支持点击�
   const listbox = view.getByRole("listbox", { name: "Commands" });
   expect(listbox.textContent).toContain("Session");
   expect(listbox.textContent).toContain("Modes & Engine");
-  // 一级菜单彻底移除原始 BNF 串。
+  // 一级菜单彻底移除原始 BNF 串与行尾 Required/Optional 徽标。
   expect(listbox.textContent).not.toContain("pause|resume|clear");
   expect(listbox.textContent).not.toContain("[path]");
+  expect(listbox.textContent).not.toContain("Required");
+  expect(listbox.textContent).not.toContain("Optional");
 
-  // 高亮 /goal 时右侧二级面板渲染可点击的子命令项，点击只回调填词载荷。
+  // 高亮 /goal 时右侧二级面板渲染可点击的子命令项，自由文本入口不重复展示参数名与 Required。
   const detail = await view.findByRole("region", { name: "/goal" });
   expect(detail.dataset.placement).toBe("side");
+  const textEntry = view.getByRole("menuitem", { name: /<objective>/ });
+  expect(textEntry.textContent).not.toContain("Required");
   fireEvent.click(view.getByRole("menuitem", { name: /pause/ }));
   expect(onPickSubAction).toHaveBeenCalledWith(
     expect.objectContaining({ fillText: "/goal pause", closeMenu: true }),

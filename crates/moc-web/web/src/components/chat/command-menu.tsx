@@ -432,23 +432,12 @@ export function CommandMenu({
                 <span data-slot="command-title" className="min-w-0 truncate">
                   <Highlighted text={`/${entry.command.name}`} matches={entry.titleMatches} />
                 </span>
-                {trailing?.kind === "submenu" && (
+                {trailing && (
                   <span className="ml-auto flex shrink-0 items-center gap-1 text-text-tertiary">
                     {trailing.currentValue && (
-                      <span className="font-mono text-2xs">{trailing.currentValue}</span>
+                      <span className="text-2xs">{trailing.currentValue}</span>
                     )}
                     <ChevronRightIcon className="size-3.5" />
-                  </span>
-                )}
-                {trailing?.kind === "param" && (
-                  <span className="ml-auto shrink-0">
-                    {trailing.required ? (
-                      <Badge variant="brand" className="font-normal">
-                        {t("cmd.required")}
-                      </Badge>
-                    ) : (
-                      <span className="text-2xs text-text-tertiary">{t("cmd.optional")}</span>
-                    )}
                   </span>
                 )}
               </button>

@@ -71,6 +71,25 @@ const SANDBOX_CHOICES: { id: SessionPermission; desc: MsgKey }[] = [
   { id: "workspace_only", desc: "perm.workspace_only_desc" },
 ];
 
+const AUTONOMY_LABEL: Record<SessionAutonomy, MsgKey> = {
+  default: "autonomy.default",
+  dont_ask: "autonomy.dont_ask",
+  unattended: "autonomy.unattended",
+};
+
+const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
+  full: "perm.full",
+  workspace: "perm.workspace",
+  workspace_only: "perm.workspace_only",
+};
+
+const GRILL_LABEL: Record<GrillIntensity, MsgKey> = {
+  off: "grill.level.off",
+  quick: "grill.level.quick",
+  balanced: "grill.level.balanced",
+  deep: "grill.level.deep",
+};
+
 const CONFLICT_PRIORITY: readonly SessionConflictTag[] = [
   "swarm_member",
   "swarm_active",
@@ -171,9 +190,7 @@ export type CommandEntry = {
   titleMatches?: number[];
 };
 
-export type CommandTrailing =
-  | { kind: "submenu"; currentValue?: string }
-  | { kind: "param"; required: boolean };
+export type CommandTrailing = { kind: "submenu"; currentValue?: string };
 
 export type ResolvedChoice = {
   value: string;
@@ -669,30 +686,37 @@ export function hasInteractiveSubmenu(command: SlashCommand): boolean {
   return root.kind === "choice" || root.kind === "dynamic";
 }
 
-/** 一级菜单行尾极简指示：无参留空、子命令给 `›`（状态类附当前值）、自由文本给 Required/Optional。 */
+/** 一级菜单行尾指示：仅子命令型命令展示 `›`（状态类附可读当前值），参数说明留给二级面板与选中后提示。 */
 export function commandTrailing(
   command: SlashCommand,
   ctx: CommandContext,
 ): CommandTrailing | null {
   const root = command.params?.[0];
-  if (root) {
-    if (root.kind === "choice" || root.kind === "dynamic") {
-      const currentValue =
-        !command.plugin && command.name === "autonomy"
-          ? (ctx.autonomy ?? "default")
-          : !command.plugin && command.name === "permission"
-            ? (ctx.permission ?? "full")
-            : !command.plugin && command.name === "grill" && ctx.planActive
-              ? (ctx.grill ?? "off")
-              : undefined;
-      return { kind: "submenu", currentValue };
-    }
-    return { kind: "param", required: root.required };
+  if (!root || (root.kind !== "choice" && root.kind !== "dynamic")) {
+    return null;
   }
-  if (command.usage) {
-    return { kind: "param", required: command.usage.startsWith("<") };
+  const currentValue =
+    !command.plugin && command.name === "autonomy"
+      ? t(AUTONOMY_LABEL[ctx.autonomy ?? "default"])
+      : !command.plugin && command.name === "permission"
+        ? t(PERMISSION_LABEL[ctx.permission ?? "full"])
+        : !command.plugin && command.name === "grill" && ctx.planActive
+          ? t(GRILL_LABEL[ctx.grill ?? "off"])
+          : undefined;
+  return { kind: "submenu", currentValue };
+}
+
+/** 混合命令走自由文本分支时展示的参数名（`/grill` 根参数名为 `level`，自由文本实为 `prompt`）。 */
+function textBranchParamName(command: SlashCommand, param: CommandParamMeta): string {
+  if (!command.plugin && command.name === "grill" && param.name === "level") {
+    return "prompt";
   }
-  return null;
+  return param.name;
+}
+
+function textBranchParam(command: SlashCommand, param: CommandParamMeta): CommandParamMeta {
+  const name = textBranchParamName(command, param);
+  return name === param.name ? param : { ...param, name };
 }
 
 /** 为一级命令列表生成展示条目：空查询 `/` 时按组聚类，输入过滤词后拍平排序并高亮命中字符。 */
@@ -917,13 +941,12 @@ export function buildSubmenuItems(
     });
     primary.push({
       key: "__text__",
-      label: `<${root.name}>`,
+      label: `<${textBranchParamName(command, root)}>`,
       mono: true,
       description: root.description,
       fillText: `/${command.name} `,
       closeMenu: false,
       preferHint: true,
-      nextParam: { name: root.name, required: true },
       disabledReason: textFail?.reason ?? null,
     });
   }
@@ -1152,7 +1175,7 @@ export function resolveStage2(
           kind: "hint",
           command,
           commandPath,
-          param: currentParam,
+          param: textBranchParam(command, currentParam),
           required: false,
           empty: false,
           missingRequired: false,
@@ -1182,7 +1205,7 @@ export function resolveStage2(
         kind: "hint",
         command,
         commandPath,
-        param: currentParam,
+        param: textBranchParam(command, currentParam),
         required: false,
         empty,
         missingRequired: false,
@@ -1259,7 +1282,7 @@ export function resolveStage2(
           kind: "hint",
           command,
           commandPath,
-          param: currentParam,
+          param: textBranchParam(command, currentParam),
           required: false,
           empty: false,
           missingRequired: false,
