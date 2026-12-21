@@ -14,6 +14,7 @@ import type {
   ParamChoiceMeta,
   ParamKind,
   SessionConflictTag,
+  SessionRequirementTag,
   SessionUpdate,
   ToolDef,
 } from "./types.gen";
@@ -45,6 +46,8 @@ export type CommandMeta = {
   flag?: string;
   /** 会话级模式冲突标签。 */
   conflicts?: SessionConflictTag[];
+  /** 会话级正向状态前提标签。 */
+  requires?: SessionRequirementTag[];
   /** 是否拒绝参数首 token 为其他已注册斜杠命令（如 `/plan /goal ...`）。 */
   rejectNestedCommand?: boolean;
   /** 结构化参数定义；无参数命令省略。 */

@@ -80,6 +80,9 @@ fn project_command_param(param: moc_plugin::CommandParamDecl) -> CommandParamMet
         description: Cow::Owned(param.description),
         placeholder: param.placeholder.map(Cow::Owned),
         default_behavior: param.default_behavior.map(Cow::Owned),
+        default_conflicts: Vec::new(),
+        default_requires: Vec::new(),
+        default_available_during_task: None,
         choices: param
             .choices
             .into_iter()
@@ -93,11 +96,13 @@ fn project_command_param(param: moc_plugin::CommandParamDecl) -> CommandParamMet
                     .map(project_command_param)
                     .collect(),
                 conflicts: Vec::new(),
+                requires: Vec::new(),
                 available_during_task: None,
             })
             .collect(),
         dynamic: None,
         text_conflicts: Vec::new(),
+        text_requires: Vec::new(),
         text_available_during_task: None,
     }
 }
@@ -136,6 +141,7 @@ pub(super) fn plugin_infos(host: &moc_plugin::PluginHost) -> Vec<PluginInfo> {
                     execution: None,
                     available_during_task: None,
                     conflicts: Vec::new(),
+                    requires: Vec::new(),
                 })
                 .collect(),
             error: info.error,

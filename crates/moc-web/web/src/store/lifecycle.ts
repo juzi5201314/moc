@@ -970,8 +970,12 @@ export async function togglePlanMode(sessionId: string, active: boolean): Promis
   applyInfo(await rpc.call<SessionInfo>("session/plan_mode", { session_id: sessionId, active }));
 }
 
-/** 切换 Plan 模式下的 Grill 访谈强度（运行中与待答提问期间均可无锁热切）。 */
-export async function setSessionGrill(sessionId: string, intensity: GrillIntensity): Promise<void> {
+/** 切换 Plan 模式下的 Grill 访谈强度（运行中与待答提问期间均可无锁热切；`enterPlan=true` 时由内核单次原子切入 Plan 并设强度）。 */
+export async function setSessionGrill(
+  sessionId: string,
+  intensity: GrillIntensity,
+  enterPlan = false,
+): Promise<void> {
   if (sessionId === "draft-session") {
     const draft = useSessions.getState().draftSession;
     const planActive = intensity !== "off" ? true : Boolean(draft?.plan);
@@ -985,6 +989,7 @@ export async function setSessionGrill(sessionId: string, intensity: GrillIntensi
     await rpc.call<SessionInfo>("session/set_grill", {
       session_id: sessionId,
       intensity,
+      ...(enterPlan ? { enter_plan: true } : {}),
     }),
   );
 }

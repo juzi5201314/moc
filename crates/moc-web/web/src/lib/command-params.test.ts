@@ -9,6 +9,7 @@ import {
   commandTrailing,
   firstEnabledIndex,
   parseCommandChip,
+  resolveCommandInvocation,
   resolveStage2,
   stepEnabledIndex,
 } from "./command-params";
@@ -517,5 +518,108 @@ describe("command-params 结构化参数引擎", () => {
 
     const swarmRunning = buildSubmenuItems(swarmCmd, { ...BASE_CTX, promptRunning: true });
     expect(swarmRunning.flat.find((a) => a.key === "__text__")?.disabledReason).toBeTruthy();
+  });
+
+  it("正向前提与分支派生禁用、非法胶囊标注及多段多余尾参拦截口径一致", () => {
+    const swarmCmd: SlashCommand = {
+      name: "swarm",
+      description: "管理蜂群",
+      group: "agents",
+      needsSession: false,
+      availableDuringTask: true,
+      params: [
+        {
+          name: "task",
+          kind: "choice",
+          required: false,
+          acceptsText: true,
+          description: "输入任务或选择子命令",
+          defaultBehavior: "打开蜂群看板",
+          defaultRequires: ["swarm_present"],
+          textConflicts: ["swarm_member", "plan_active", "goal_active", "fusion_pending"],
+          textAvailableDuringTask: false,
+          choices: [{ value: "off", description: "退出蜂群", requires: ["swarm_active"] }],
+        },
+      ],
+    };
+    const goalCmd: SlashCommand = {
+      name: "goal",
+      description: "管理目标",
+      group: "session",
+      needsSession: true,
+      availableDuringTask: true,
+      conflicts: ["swarm_member"],
+      params: [
+        {
+          name: "objective",
+          kind: "choice",
+          required: false,
+          acceptsText: true,
+          description: "输入新目标或选择子命令",
+          defaultBehavior: "查看当前目标",
+          defaultRequires: ["goal_exists"],
+          textConflicts: ["swarm_member", "swarm_active", "plan_active", "goal_unfinished"],
+          choices: [
+            { value: "pause", description: "暂停目标", requires: ["goal_active"] },
+            { value: "resume", description: "恢复目标", requires: ["goal_resumable"] },
+          ],
+        },
+      ],
+    };
+    const grillCmd: SlashCommand = {
+      name: "grill",
+      description: "深度追问",
+      group: "mode",
+      needsSession: false,
+      availableDuringTask: true,
+      params: [
+        {
+          name: "level",
+          kind: "choice",
+          required: false,
+          acceptsText: true,
+          description: "追问强度或问题",
+          choices: [
+            { value: "off", description: "关闭追问", requires: ["grill_active"] },
+            { value: "deep", description: "深度追问" },
+          ],
+        },
+      ],
+    };
+    const cmds = [swarmCmd, goalCmd, grillCmd];
+
+    // 1. 新草稿 + Plan 模式：/swarm 所有分支均不可用（默认缺 swarm_present、off 缺 swarm_active、自由文本撞 plan_active），
+    //    顶层派生禁用且优先展示 Plan 冲突原因；草稿内的 `/swarm off` 胶囊标为无效。
+    const draftPlanCtx: CommandContext = { ...BASE_CTX, isDraft: true, planActive: true };
+    const planReason = commandDisabledReason(swarmCmd, draftPlanCtx);
+    expect(planReason).toContain("Plan");
+    const invalidOffChip = parseCommandChip("/swarm off", cmds, draftPlanCtx);
+    expect(invalidOffChip?.invalidReason).toBeTruthy();
+
+    // 2. 新草稿 + 普通模式：/swarm 顶层可用（<task> 分支可用），但 __default__ 与 off 置灰并带前提原因；
+    //    手写 `/swarm off` 的胶囊也标为无效（无活跃蜂群）。
+    const draftNormalCtx: CommandContext = { ...BASE_CTX, isDraft: true, planActive: false };
+    expect(commandDisabledReason(swarmCmd, draftNormalCtx)).toBeNull();
+    const sub = buildSubmenuItems(swarmCmd, draftNormalCtx);
+    expect(sub.flat.find((a) => a.key === "__default__")?.disabledReason).toBeTruthy();
+    expect(sub.flat.find((a) => a.key === "choice:off")?.disabledReason).toBeTruthy();
+    expect(sub.flat.find((a) => a.key === "__text__")?.disabledReason).toBeNull();
+    expect(parseCommandChip("/swarm off", cmds, draftNormalCtx)?.invalidReason).toBeTruthy();
+
+    // 3. 叶子子命令带多余尾参统一拦截，不落入自由文本分支。
+    const activeCtx: CommandContext = {
+      ...BASE_CTX,
+      swarmPresent: true,
+      swarmActive: true,
+      goalExists: true,
+      goalActive: true,
+      planActive: true,
+      grill: "deep",
+    };
+    for (const bad of ["/swarm off hello", "/goal pause hello", "/grill off hello"]) {
+      const inv = resolveCommandInvocation(bad, cmds, activeCtx);
+      expect(inv?.invalidArgsMessage).toBeTruthy();
+      expect(inv?.errorToast).toBeTruthy();
+    }
   });
 });

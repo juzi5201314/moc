@@ -406,9 +406,26 @@ busy_fmt = { zh = "任务运行中，暂时无法执行 /%{cmd}。", en = "Canno
 nested_command_fmt = { zh = "不能在 /%{cmd} 中嵌套执行 /%{nested}；请分步执行。", en = "Cannot nest /%{nested} inside /%{cmd}; run them separately." }
 conflict_swarm_member_fmt = { zh = "蜂群成员会话由协调者管理，无法直接执行 /%{cmd}。", en = "Swarm member sessions are managed by the coordinator; cannot run /%{cmd} directly." }
 conflict_swarm_active_fmt = { zh = "活跃蜂群中无法执行 /%{cmd}，请先使用 /swarm off 退出蜂群。", en = "Cannot run /%{cmd} during an active swarm; run /swarm off first." }
+conflict_swarm_stale_fmt = { zh = "当前蜂群尚未就绪（规划、待审或已暂停），无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while the current swarm is planning, pending approval, or paused." }
 conflict_plan_active_fmt = { zh = "计划模式下无法执行 /%{cmd}，请先退出或批准计划。", en = "Cannot run /%{cmd} while Plan mode is active; exit or approve the plan first." }
 conflict_goal_active_fmt = { zh = "存在活跃目标时无法执行 /%{cmd}，请先使用 /goal pause 或 /goal clear。", en = "Cannot run /%{cmd} while a goal is active; run /goal pause or /goal clear first." }
+conflict_goal_unfinished_fmt = { zh = "当前已有未完成目标，无法新建；请使用 /goal edit 或 /goal clear。", en = "An unfinished goal already exists; use /goal edit or /goal clear." }
 conflict_fusion_pending_fmt = { zh = "请先等待当前 Fusion 搭档交接完成，再执行 /%{cmd}。", en = "Wait for the pending Fusion handoff to finish before running /%{cmd}." }
+conflict_engine_locked_fmt = { zh = "当前会话引擎已锁定，切换引擎请新建会话。", en = "Session engine is locked; start a new session to switch." }
+requires_session_fmt = { zh = "当前没有活动的会话，无法执行 /%{cmd}。", en = "No active session; cannot run /%{cmd}." }
+requires_swarm_active_fmt = { zh = "当前没有活跃蜂群，无法执行 /%{cmd}。", en = "No active swarm; cannot run /%{cmd}." }
+requires_swarm_present_fmt = { zh = "当前会话尚无蜂群记录；使用 /swarm <任务> 启动蜂群。", en = "No swarm in this session yet; run /swarm <task> to start one." }
+requires_goal_exists_fmt = { zh = "当前未设定目标；使用 /goal <objective> 创建。", en = "No goal set; create one with /goal <objective>." }
+requires_goal_editable_fmt = { zh = "当前没有可编辑的未完成目标。", en = "No unfinished goal to edit." }
+requires_goal_active_fmt = { zh = "当前没有活跃目标可暂停。", en = "No active goal to pause." }
+requires_goal_resumable_fmt = { zh = "当前没有已暂停或阻塞的目标可恢复。", en = "No paused or blocked goal to resume." }
+requires_plan_active_fmt = { zh = "仅在 plan 模式下可执行 /%{cmd}。", en = "Cannot run /%{cmd} outside Plan mode." }
+requires_plan_present_fmt = { zh = "当前会话还没有生成的计划。", en = "No plan has been created in this session yet." }
+requires_grill_active_fmt = { zh = "当前未开启 Grill 访谈，无法关闭。", en = "Grill interview is already off." }
+requires_active_work_fmt = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
+swarm_off_usage = { zh = "用法：/swarm off（不接受额外参数）。", en = "Usage: /swarm off (takes no extra arguments)." }
+grill_off_usage = { zh = "用法：/grill off（不接受额外参数）。", en = "Usage: /grill off (takes no extra arguments)." }
+goal_subcommand_usage_fmt = { zh = "用法：/goal %{sub}（不接受额外参数）。", en = "Usage: /goal %{sub} (takes no extra arguments)." }
 plugin_failed_fmt = { zh = "插件命令执行失败：%{err}", en = "Plugin command failed: %{err}" }
 unknown_fmt = { zh = "未知命令：%{name}", en = "Unknown command: %{name}" }
 unload_failed_fmt = { zh = "关闭会话失败：%{err}", en = "Failed to close session: %{err}" }

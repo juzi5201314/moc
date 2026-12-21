@@ -33,6 +33,8 @@ export type RefChipData = {
   interactive?: boolean;
   /** 正在打开参数编辑浮层时保持高亮态并抑制悬浮 Tooltip。 */
   active?: boolean;
+  /** 语义色阶：`invalid` 用于草稿内当前状态下不可执行的命令胶囊。 */
+  tone?: "default" | "invalid";
 };
 
 /** 包装可选 Tooltip；独立单测未挂载 TooltipProvider 时自动退回原生 title，不抛异常。 */
@@ -73,15 +75,19 @@ export function RefChip({
   const hasArgs = Boolean(chip.args && chip.args.length > 0);
   const clickable = Boolean(chip.interactive && onClick);
   const isCommand = chip.kind === "command";
+  const isInvalid = chip.tone === "invalid";
   const iconPath = chip.iconPath ?? chip.detail ?? chip.label;
   const fallbackTitle = !hasProvider && chip.detail && !chip.active ? chip.detail : undefined;
 
   // shadcn/AI Elements 无行内语义引用胶囊原语，使用最少量的令牌 Tailwind 组合保持克制外观。
   const className = cn(
-    "moc-ref-chip mx-px inline-flex h-5 items-center gap-1 rounded-md bg-accent px-1.5 align-middle font-sans text-[0.92em] leading-5 font-normal text-foreground select-none",
+    "moc-ref-chip mx-px inline-flex h-5 items-center gap-1 rounded-md px-1.5 align-middle font-sans text-[0.92em] leading-5 font-normal select-none",
+    isInvalid ? "bg-destructive/10 text-destructive" : "bg-accent text-foreground",
     hasArgs ? "max-w-80" : "max-w-64",
     clickable &&
-      "cursor-pointer transition-colors hover:bg-foreground/[0.09] focus-visible:outline-none data-[active=true]:bg-foreground/[0.11]",
+      (isInvalid
+        ? "cursor-pointer transition-colors hover:bg-destructive/15 focus-visible:outline-none data-[active=true]:bg-destructive/15"
+        : "cursor-pointer transition-colors hover:bg-foreground/[0.09] focus-visible:outline-none data-[active=true]:bg-foreground/[0.11]"),
   );
 
   const inner = (
@@ -93,7 +99,10 @@ export function RefChip({
       )}
       <span className={cn(hasArgs ? "shrink-0" : "truncate")}>{chip.label}</span>
       {hasArgs && (
-        <span data-slot="ref-chip-args" className="truncate text-muted-foreground">
+        <span
+          data-slot="ref-chip-args"
+          className={cn("truncate", isInvalid ? "text-destructive/75" : "text-muted-foreground")}
+        >
           {chip.args?.join(" ")}
         </span>
       )}
@@ -105,6 +114,7 @@ export function RefChip({
       type="button"
       data-slot="ref-chip"
       data-active={chip.active || undefined}
+      data-tone={isInvalid ? "invalid" : undefined}
       aria-haspopup={isCommand ? "dialog" : undefined}
       aria-expanded={isCommand ? Boolean(chip.active) : undefined}
       title={fallbackTitle}
@@ -122,6 +132,7 @@ export function RefChip({
       // 输入框里由 CodeMirror 承担光标与删除，控件本身不可选中、不抢焦点
       contentEditable={false}
       data-slot="ref-chip"
+      data-tone={isInvalid ? "invalid" : undefined}
       title={fallbackTitle}
       className={className}
     >

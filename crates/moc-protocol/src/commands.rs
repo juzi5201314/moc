@@ -145,22 +145,77 @@ pub enum SessionConflictTag {
     SwarmActive,
     /// 当前为蜂群成员子会话时禁止。
     SwarmMember,
+    /// 蜂群处于规划、待审或暂停态时禁止发起新蜂群任务。
+    SwarmStale,
     /// 当前处于持久 Plan 模式（`plan_active == true`）时禁止。
     PlanActive,
     /// 当前存在活跃 Goal（`goal.phase == active`）时禁止。
     GoalActive,
+    /// 当前已存在未完成 Goal（`goal.phase != complete`）时禁止创建新目标。
+    GoalUnfinished,
     /// 当前存在未收回的 Fusion 搭档（`pending_sidekick`）时禁止。
     FusionPending,
+    /// 首条用户消息发出后会话引擎已锁定，禁止切换引擎。
+    EngineLocked,
 }
 
-/// 前端或内核用来判定冲突标签的会话状态快照。
+/// 会话级正向状态前提标签：声明命令或子动作必须在何种会话条件成立时才可触发。
+///
+/// 与 [`SessionConflictTag`] 成对表达完整的状态门控矩阵：
+/// 冲突表达「什么状态挡住了它」，前提表达「缺少什么状态使它没有操作对象」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRequirementTag {
+    /// 需要已打开的真实会话（非草稿态）。
+    Session,
+    /// 需要当前会话存在活跃蜂群（`phase != off`）。
+    SwarmActive,
+    /// 需要当前会话存在蜂群记录（活跃或历史）。
+    SwarmPresent,
+    /// 需要当前会话存在目标（任意阶段）。
+    GoalExists,
+    /// 需要当前会话存在未完成目标（可编辑原文）。
+    GoalEditable,
+    /// 需要当前会话存在活跃目标（可暂停）。
+    GoalActive,
+    /// 需要当前会话存在已暂停或阻塞的目标（可恢复）。
+    GoalResumable,
+    /// 需要当前会话处于持久 Plan 模式。
+    PlanActive,
+    /// 需要当前会话存在可审阅计划。
+    PlanPresent,
+    /// 需要当前会话已开启 Grill 访谈（`plan_active && grill != off`）。
+    GrillActive,
+    /// 需要当前会话存在运行中提示或活跃子代理（可暂停）。
+    ActiveWork,
+}
+
+/// 统一状态门控失败原因（冲突优先于前提缺失）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionGateFailure {
+    Conflict(SessionConflictTag),
+    MissingRequirement(SessionRequirementTag),
+}
+
+/// 前端或内核用来判定冲突与前提标签的会话状态快照。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionConflictState {
+    pub has_session: bool,
     pub swarm_active: bool,
+    pub swarm_present: bool,
     pub swarm_member: bool,
+    pub swarm_stale: bool,
     pub plan_active: bool,
+    pub plan_present: bool,
+    pub grill_active: bool,
+    pub goal_exists: bool,
     pub goal_active: bool,
+    pub goal_unfinished: bool,
+    pub goal_resumable: bool,
     pub fusion_pending: bool,
+    pub engine_locked: bool,
+    pub active_work: bool,
 }
 
 impl SessionConflictState {
@@ -169,24 +224,89 @@ impl SessionConflictState {
         match tag {
             SessionConflictTag::SwarmActive => self.swarm_active,
             SessionConflictTag::SwarmMember => self.swarm_member,
+            SessionConflictTag::SwarmStale => self.swarm_stale,
             SessionConflictTag::PlanActive => self.plan_active,
             SessionConflictTag::GoalActive => self.goal_active,
+            SessionConflictTag::GoalUnfinished => self.goal_unfinished,
             SessionConflictTag::FusionPending => self.fusion_pending,
+            SessionConflictTag::EngineLocked => self.engine_locked,
         }
     }
 
-    /// 返回冲突声明列表中第一个命中的标签（按固定优先级：成员锁 > 活跃蜂群 > Plan > Goal > Fusion）。
+    /// 判断单个前提标签在当前快照下是否满足。
+    pub fn matches_requirement(self, tag: SessionRequirementTag) -> bool {
+        match tag {
+            SessionRequirementTag::Session => self.has_session,
+            SessionRequirementTag::SwarmActive => self.swarm_active,
+            SessionRequirementTag::SwarmPresent => self.swarm_present || self.swarm_active,
+            SessionRequirementTag::GoalExists => {
+                self.goal_exists || self.goal_active || self.goal_unfinished || self.goal_resumable
+            }
+            SessionRequirementTag::GoalEditable => {
+                self.goal_unfinished || self.goal_active || self.goal_resumable
+            }
+            SessionRequirementTag::GoalActive => self.goal_active,
+            SessionRequirementTag::GoalResumable => self.goal_resumable,
+            SessionRequirementTag::PlanActive => self.plan_active,
+            SessionRequirementTag::PlanPresent => self.plan_present,
+            SessionRequirementTag::GrillActive => self.grill_active,
+            SessionRequirementTag::ActiveWork => self.active_work,
+        }
+    }
+
+    /// 返回冲突声明列表中第一个命中的标签（按固定优先级）。
     pub fn first_conflict(self, tags: &[SessionConflictTag]) -> Option<SessionConflictTag> {
-        const ORDER: [SessionConflictTag; 5] = [
+        const ORDER: [SessionConflictTag; 8] = [
             SessionConflictTag::SwarmMember,
             SessionConflictTag::SwarmActive,
+            SessionConflictTag::SwarmStale,
             SessionConflictTag::PlanActive,
             SessionConflictTag::GoalActive,
+            SessionConflictTag::GoalUnfinished,
             SessionConflictTag::FusionPending,
+            SessionConflictTag::EngineLocked,
         ];
         ORDER
             .into_iter()
             .find(|tag| tags.contains(tag) && self.matches(*tag))
+    }
+
+    /// 返回前提声明列表中第一个未满足的标签（按固定优先级）。
+    pub fn first_missing_requirement(
+        self,
+        tags: &[SessionRequirementTag],
+    ) -> Option<SessionRequirementTag> {
+        const ORDER: [SessionRequirementTag; 11] = [
+            SessionRequirementTag::Session,
+            SessionRequirementTag::SwarmActive,
+            SessionRequirementTag::SwarmPresent,
+            SessionRequirementTag::PlanActive,
+            SessionRequirementTag::PlanPresent,
+            SessionRequirementTag::GrillActive,
+            SessionRequirementTag::GoalExists,
+            SessionRequirementTag::GoalEditable,
+            SessionRequirementTag::GoalActive,
+            SessionRequirementTag::GoalResumable,
+            SessionRequirementTag::ActiveWork,
+        ];
+        ORDER
+            .into_iter()
+            .find(|tag| tags.contains(tag) && !self.matches_requirement(*tag))
+    }
+
+    /// 统一评估冲突与前提门控：先判冲突，再判前提。
+    pub fn check_gate(
+        self,
+        conflicts: &[SessionConflictTag],
+        requires: &[SessionRequirementTag],
+    ) -> Option<SessionGateFailure> {
+        if let Some(tag) = self.first_conflict(conflicts) {
+            return Some(SessionGateFailure::Conflict(tag));
+        }
+        if let Some(tag) = self.first_missing_requirement(requires) {
+            return Some(SessionGateFailure::MissingRequirement(tag));
+        }
+        None
     }
 }
 
@@ -202,6 +322,8 @@ pub struct ParamChoiceSpec {
     pub params: &'static [CommandParamSpec],
     /// 该子命令专属的会话模式冲突声明。
     pub conflicts: &'static [SessionConflictTag],
+    /// 该子命令专属的会话正向前提声明。
+    pub requires: &'static [SessionRequirementTag],
     /// 该子命令专属的运行中可用性覆写；`None` 表示继承主命令声明。
     pub available_during_task: Option<bool>,
 }
@@ -220,12 +342,20 @@ pub struct CommandParamSpec {
     pub placeholder: &'static str,
     /// 可选参数留空时的默认行为说明（locale key；空串省略）。
     pub default_behavior: &'static str,
+    /// 留空执行默认分支时的会话模式冲突声明。
+    pub default_conflicts: &'static [SessionConflictTag],
+    /// 留空执行默认分支时的会话正向前提声明。
+    pub default_requires: &'static [SessionRequirementTag],
+    /// 留空执行默认分支时的运行中可用性覆写；`None` 表示继承主命令声明。
+    pub default_available_during_task: Option<bool>,
     /// 固定子命令或枚举候选。
     pub choices: &'static [ParamChoiceSpec],
     /// 动态候选来源。
     pub dynamic: Option<DynamicSource>,
     /// 当参数按自由文本路径执行（`ParamKind::Text` 或 `accepts_text = true`）时的会话模式冲突声明。
     pub text_conflicts: &'static [SessionConflictTag],
+    /// 当参数按自由文本路径执行时的会话正向前提声明。
+    pub text_requires: &'static [SessionRequirementTag],
     /// 当参数按自由文本路径执行时的运行中可用性覆写；`None` 表示继承主命令声明。
     pub text_available_during_task: Option<bool>,
 }
@@ -243,6 +373,8 @@ pub struct ParamChoiceMeta {
     pub params: Vec<CommandParamMeta>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<SessionConflictTag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<SessionRequirementTag>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_during_task: Option<bool>,
 }
@@ -263,11 +395,19 @@ pub struct CommandParamMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_behavior: Option<Cow<'static, str>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_conflicts: Vec<SessionConflictTag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_requires: Vec<SessionRequirementTag>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_available_during_task: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<ParamChoiceMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<DynamicSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text_conflicts: Vec<SessionConflictTag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_requires: Vec<SessionRequirementTag>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_available_during_task: Option<bool>,
 }
@@ -280,6 +420,7 @@ impl ParamChoiceSpec {
             description: description_text(self.description),
             params: self.params.iter().map(CommandParamSpec::meta).collect(),
             conflicts: self.conflicts.to_vec(),
+            requires: self.requires.to_vec(),
             available_during_task: self.available_during_task,
         }
     }
@@ -295,9 +436,13 @@ impl CommandParamSpec {
             description: description_text(self.description),
             placeholder: optional_text(self.placeholder),
             default_behavior: optional_text(self.default_behavior),
+            default_conflicts: self.default_conflicts.to_vec(),
+            default_requires: self.default_requires.to_vec(),
+            default_available_during_task: self.default_available_during_task,
             choices: self.choices.iter().map(ParamChoiceSpec::meta).collect(),
             dynamic: self.dynamic,
             text_conflicts: self.text_conflicts.to_vec(),
+            text_requires: self.text_requires.to_vec(),
             text_available_during_task: self.text_available_during_task,
         }
     }
@@ -323,6 +468,9 @@ pub struct CommandMeta {
     /// 命令级会话模式冲突标签；命中任一标签时不可执行。
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub conflicts: &'static [SessionConflictTag],
+    /// 命令级会话正向前提标签；任一标签未满足时不可执行。
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub requires: &'static [SessionRequirementTag],
     /// 参数开头出现已知斜杠命令时拒绝执行（防止 `/plan /goal ...` 被静默吞成文本参数）。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reject_nested_command: bool,
@@ -360,6 +508,8 @@ pub struct CommandSpec<I> {
     pub available_in_side: bool,
     /// 命令级会话模式冲突声明（更细的子命令/文本参数冲突见 `ParamChoiceSpec` 与 `CommandParamSpec`）。
     pub conflicts: &'static [SessionConflictTag],
+    /// 命令级会话正向前提声明（更细的子命令/默认/文本分支前提见 `ParamChoiceSpec` 与 `CommandParamSpec`）。
+    pub requires: &'static [SessionRequirementTag],
     /// 拒绝在参数首 token 嵌套已知 `/command`（防误把组合命令吞成文本）。
     pub reject_nested_command: bool,
     /// 补全与帮助中隐藏，仍可输入执行。
@@ -413,6 +563,7 @@ impl<I> CommandSpec<I> {
             available_during_task: self.available_during_task,
             available_in_side: self.available_in_side,
             conflicts: self.conflicts,
+            requires: self.requires,
             reject_nested_command: self.reject_nested_command,
             flag: self.flag.map(|flag| flag.spec().key),
             params: params.iter().map(CommandParamSpec::meta).collect(),
@@ -430,6 +581,7 @@ pub struct PluginCommand {
     pub execution: CommandExecutionKind,
     pub available_during_task: bool,
     pub conflicts: Vec<SessionConflictTag>,
+    pub requires: Vec<SessionRequirementTag>,
     pub plugin: String,
     pub origin: String,
 }
@@ -631,6 +783,7 @@ impl From<(&PluginInfo, &PluginCommandInfo)> for PluginCommand {
                 .unwrap_or(CommandExecutionKind::MainOperation),
             available_during_task: command.available_during_task.unwrap_or(false),
             conflicts,
+            requires: command.requires.clone(),
             plugin: plugin.name.clone(),
             origin: plugin.source.clone(),
         }
@@ -661,6 +814,7 @@ mod tests {
             available_during_task: true,
             available_in_side: true,
             conflicts: &[],
+            requires: &[],
             reject_nested_command: false,
             hidden: false,
             args: ArgCompletion::None,
@@ -678,6 +832,7 @@ mod tests {
             available_during_task: true,
             available_in_side: true,
             conflicts: &[],
+            requires: &[],
             reject_nested_command: false,
             hidden: false,
             args: ArgCompletion::None,
@@ -695,6 +850,7 @@ mod tests {
             available_during_task: true,
             available_in_side: true,
             conflicts: &[SessionConflictTag::SwarmMember],
+            requires: &[],
             reject_nested_command: true,
             hidden: true,
             args: ArgCompletion::None,
@@ -720,6 +876,7 @@ mod tests {
                     execution: None,
                     available_during_task: None,
                     conflicts: Vec::new(),
+                    requires: Vec::new(),
                 })
                 .collect(),
             error: None,
@@ -745,6 +902,7 @@ mod tests {
                 assert_eq!(command.execution, CommandExecutionKind::MainOperation);
                 assert!(!command.available_during_task);
                 assert_eq!(command.conflicts, vec![SessionConflictTag::SwarmMember]);
+                assert!(command.requires.is_empty());
             }
             _ => panic!("deploy 应解析到插件命令"),
         }
@@ -769,13 +927,13 @@ mod tests {
     }
 
     #[test]
-    fn conflict_state_uses_deterministic_priority() {
+    fn conflict_and_requirement_gates_use_deterministic_priority() {
         let state = SessionConflictState {
             swarm_active: true,
-            swarm_member: false,
             plan_active: true,
             goal_active: true,
             fusion_pending: true,
+            ..SessionConflictState::default()
         };
         assert_eq!(
             state.first_conflict(&[
@@ -788,6 +946,24 @@ mod tests {
         assert_eq!(
             state.first_conflict(&[SessionConflictTag::SwarmMember]),
             None
+        );
+
+        let draft_plan = SessionConflictState {
+            plan_active: true,
+            ..SessionConflictState::default()
+        };
+        assert_eq!(
+            draft_plan.check_gate(
+                &[SessionConflictTag::PlanActive],
+                &[SessionRequirementTag::SwarmActive]
+            ),
+            Some(SessionGateFailure::Conflict(SessionConflictTag::PlanActive))
+        );
+        assert_eq!(
+            draft_plan.check_gate(&[], &[SessionRequirementTag::SwarmActive]),
+            Some(SessionGateFailure::MissingRequirement(
+                SessionRequirementTag::SwarmActive
+            ))
         );
     }
 

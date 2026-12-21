@@ -773,42 +773,93 @@ impl App {
         }
     }
 
-    /// 将当前会话的编排与模式投影为协议层共享的冲突快照。
+    /// 将当前会话的编排与模式投影为协议层共享的冲突与前提快照。
     pub fn conflict_state(&self) -> moc_protocol::commands::SessionConflictState {
+        use moc_protocol::methods::{GoalPhase, SwarmPhase};
+        let has_session = self.session.is_some();
         let swarm_member = self
             .session
             .as_ref()
             .and_then(|session| session.agent_preset.as_deref())
             .is_some_and(|preset| preset.starts_with("swarm-"));
-        let swarm_active = self.swarm.active_summary().is_some();
+        let swarm_summary = self.swarm.summary();
+        let swarm_present = swarm_summary.is_some();
+        let swarm_active = swarm_summary.is_some_and(|summary| summary.phase != SwarmPhase::Off);
+        let swarm_stale = swarm_summary.is_some_and(|summary| {
+            matches!(summary.phase, SwarmPhase::Pending | SwarmPhase::Planning)
+                || (summary.phase != SwarmPhase::Off && summary.paused)
+        });
         let plan_active = self
             .session
             .as_ref()
             .is_some_and(|session| session.plan_active);
+        let grill_active = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.plan_active && session.grill.is_active());
+        let goal_exists = self.goal.is_some();
         let goal_active = self
             .goal
             .as_ref()
-            .is_some_and(|goal| goal.phase == moc_protocol::methods::GoalPhase::Active);
+            .is_some_and(|goal| goal.phase == GoalPhase::Active);
+        let goal_unfinished = self
+            .goal
+            .as_ref()
+            .is_some_and(|goal| goal.phase != GoalPhase::Complete);
+        let goal_resumable = self
+            .goal
+            .as_ref()
+            .is_some_and(|goal| matches!(goal.phase, GoalPhase::Paused | GoalPhase::Blocked));
+        let engine_locked = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.engine_locked);
+        let active_work = self.prompt_running
+            || !self.inflight_prompts.is_empty()
+            || self.subagents.values().any(|view| view.running);
         moc_protocol::commands::SessionConflictState {
+            has_session,
             swarm_active,
+            swarm_present,
             swarm_member,
+            swarm_stale,
             plan_active,
+            plan_present: false,
+            grill_active,
+            goal_exists,
             goal_active,
+            goal_unfinished,
+            goal_resumable,
             fusion_pending: false,
+            engine_locked,
+            active_work,
         }
     }
 
-    /// 裁决命令冲突声明；当 `allow_exit_plan` 为真且会话已处于 Plan 态时，放行退出计划模式以避免锁死。
+    /// 裁决命令冲突与前提声明；当 `allow_exit_plan` 为真且会话已处于 Plan 态时，放行退出计划模式以避免锁死。
+    pub fn command_gate(
+        &self,
+        conflicts: &[moc_protocol::commands::SessionConflictTag],
+        requires: &[moc_protocol::commands::SessionRequirementTag],
+        allow_exit_plan: bool,
+    ) -> Option<moc_protocol::commands::SessionGateFailure> {
+        let mut state = self.conflict_state();
+        if allow_exit_plan && state.plan_active {
+            state.goal_active = false;
+        }
+        state.check_gate(conflicts, requires)
+    }
+
+    /// 裁决命令冲突声明（向后兼容便捷入口）。
     pub fn command_conflict(
         &self,
         conflicts: &[moc_protocol::commands::SessionConflictTag],
         allow_exit_plan: bool,
     ) -> Option<moc_protocol::commands::SessionConflictTag> {
-        let mut state = self.conflict_state();
-        if allow_exit_plan && state.plan_active {
-            state.goal_active = false;
+        match self.command_gate(conflicts, &[], allow_exit_plan) {
+            Some(moc_protocol::commands::SessionGateFailure::Conflict(tag)) => Some(tag),
+            _ => None,
         }
-        state.first_conflict(conflicts)
     }
 
     /// 写入配置：有写入在途时先排队，等回执落地后带着新版本接着写。

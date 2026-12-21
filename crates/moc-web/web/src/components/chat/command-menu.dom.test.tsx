@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { MotionConfig } from "motion/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RefChip } from "@/components/common/ref-chip";
@@ -186,7 +187,13 @@ it("一级列表分组且不显示原始 BNF 语法，二级菜单支持点击�
   expect(exportDetail.textContent).toContain("Requires an active session");
 });
 
-function Stage2Harness({ onPick }: { onPick: (index: number) => void }) {
+function Stage2Harness({
+  onPick,
+  onDismiss = vi.fn(),
+}: {
+  onPick: (index: number) => void;
+  onDismiss?: () => void;
+}) {
   const inputRef = useRef<HTMLDivElement>(null);
   const choicesState = resolveStage2("/goal ", 6, SAMPLE_COMMANDS, undefined, CTX);
   const hintState = resolveStage2("/ask ", 5, SAMPLE_COMMANDS, undefined, CTX);
@@ -208,29 +215,105 @@ function Stage2Harness({ onPick }: { onPick: (index: number) => void }) {
           />
         )}
       </Popover>
-      <Popover open>
-        <PopoverAnchor asChild>
-          <div>input2</div>
-        </PopoverAnchor>
-        {hintState?.kind === "hint" && (
-          <CommandParamHint side="top" state={hintState} missingError inputRef={inputRef} />
-        )}
-      </Popover>
+      {hintState?.kind === "hint" && (
+        <CommandParamHint state={hintState} missingError onDismiss={onDismiss} />
+      )}
     </>
   );
 }
 
-it("阶段二参数浮层与自由文本必填报错提示渲染清晰", () => {
+it("阶段二参数浮层与内联必填报错提示渲染清晰且支持关闭", () => {
   stubBrowserEnv(1280);
   const onPick = vi.fn();
+  const onDismiss = vi.fn();
 
-  const view = render(<Stage2Harness onPick={onPick} />);
+  const view = render(<Stage2Harness onPick={onPick} onDismiss={onDismiss} />);
   fireEvent.click(view.getByRole("option", { name: /edit/ }));
   expect(onPick).toHaveBeenCalledWith(0);
 
   const hint = view.getByRole("status");
   expect(hint.textContent).toContain("Required");
   expect(hint.textContent).toContain("Enter required parameter question");
+  fireEvent.click(view.getByRole("button", { name: /Dismiss parameter hint/ }));
+  expect(onDismiss).toHaveBeenCalledTimes(1);
+});
+
+function SwarmArgHarness({
+  command,
+  onPick,
+}: {
+  command: SlashCommand;
+  onPick: (index: number) => void;
+}) {
+  const inputRef = useRef<HTMLDivElement>(null);
+  const state = resolveStage2("/swarm ", 7, [command], undefined, CTX);
+  return (
+    <Popover open>
+      <PopoverAnchor asChild>
+        <div ref={inputRef}>input</div>
+      </PopoverAnchor>
+      {state?.kind === "choices" && (
+        <CommandArgMenu
+          id="swarm-arg-test"
+          side="bottom"
+          state={state}
+          active={-1}
+          onPick={onPick}
+          onHover={vi.fn()}
+          inputRef={inputRef}
+        />
+      )}
+    </Popover>
+  );
+}
+
+it("阶段二置灰不可用子命令展示原因且拒绝点击，非法命令胶囊带 invalid 语义态", () => {
+  stubBrowserEnv(1280);
+  const swarmCmd: SlashCommand = {
+    name: "swarm",
+    description: "Manage swarm",
+    group: "agents",
+    needsSession: false,
+    availableDuringTask: true,
+    params: [
+      {
+        name: "task",
+        kind: "choice",
+        required: false,
+        acceptsText: true,
+        description: "Start a swarm or control the active one",
+        defaultBehavior: "Open swarm board",
+        defaultRequires: ["swarm_present"],
+        textConflicts: ["plan_active"],
+        choices: [{ value: "off", description: "Exit swarm", requires: ["swarm_active"] }],
+      },
+    ],
+  };
+  const onPick = vi.fn();
+  const argView = render(<SwarmArgHarness command={swarmCmd} onPick={onPick} />);
+  const offOption = argView.getByRole("option", { name: /off/ }) as HTMLButtonElement;
+  expect(offOption.disabled).toBe(true);
+  expect(offOption.textContent).toContain("No active swarm");
+  fireEvent.click(offOption);
+  expect(onPick).not.toHaveBeenCalled();
+  argView.unmount();
+
+  const invalidChipView = render(
+    <TooltipProvider>
+      <RefChip
+        chip={{
+          kind: "command",
+          label: "swarm",
+          args: ["off"],
+          detail: "No active swarm",
+          tone: "invalid",
+        }}
+      />
+    </TooltipProvider>,
+  );
+  const invalidEl = invalidChipView.container.querySelector('[data-tone="invalid"]');
+  expect(invalidEl).not.toBeNull();
+  expect(invalidEl?.className).toContain("text-destructive");
 });
 
 it("命令胶囊同块渲染非自然语言参数，点开浮层可切换子命令并编辑数值参数", () => {
@@ -367,6 +450,130 @@ it("在 ComposerBar 中输入 / 打开命令补全不会触发无限重渲染", 
     act(() => useComposer.getState().setText(sessionId, "/h"));
     expect(view.getByRole("listbox", { name: "Commands" }).textContent).toContain("/help");
     act(() => useComposer.getState().setText(sessionId, ""));
+  } finally {
+    useComposer.setState({ drafts: {}, pending: {} });
+    useTranscript.setState((state) => {
+      const bySession = { ...state.bySession };
+      const asks = { ...state.asks };
+      delete bySession[sessionId];
+      delete asks[sessionId];
+      return { ...state, bySession, asks };
+    });
+  }
+});
+
+it("ComposerBar 内联参数提示在输入自由正文时自动收起，点击关闭后同命令路径不再复活", () => {
+  stubBrowserEnv(1280);
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+  const sessionId = "inline-hint-session";
+  useTranscript.setState((state) => ({
+    ...state,
+    bySession: {
+      ...state.bySession,
+      [sessionId]: createView({
+        id: sessionId,
+        title: "Hint test",
+        cwd: "/tmp/demo",
+        model: "gpt-test",
+        engine: "standard",
+        engine_locked: false,
+        permission: "workspace",
+        autonomy: "default",
+        plan_active: false,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      }),
+    },
+    asks: { ...state.asks, [sessionId]: [] },
+  }));
+  useConnection.setState((state) => ({
+    ...state,
+    commands: [
+      {
+        name: "ask",
+        description: "Read-only question",
+        aliases: [],
+        usage: "<question>",
+        group: "mode",
+        needsSession: false,
+        availableDuringTask: true,
+        availableInSide: true,
+        params: [
+          {
+            name: "question",
+            kind: "text",
+            required: true,
+            description: "Read-only question text",
+          },
+        ],
+      },
+      {
+        name: "swarm",
+        description: "Manage swarm",
+        aliases: [],
+        usage: "[<task>|off]",
+        group: "agents",
+        needsSession: false,
+        availableDuringTask: true,
+        availableInSide: false,
+        params: [
+          {
+            name: "task",
+            kind: "choice",
+            required: false,
+            acceptsText: true,
+            description: "Task for swarm",
+            defaultBehavior: "Open swarm board",
+            defaultRequires: ["swarm_present"],
+            textConflicts: ["plan_active"],
+            choices: [{ value: "off", description: "Exit swarm", requires: ["swarm_active"] }],
+          },
+        ],
+      },
+    ],
+  }));
+
+  const hasHint = (container: HTMLElement) =>
+    container.querySelector('[data-slot="command-param-hint"]') !== null;
+
+  try {
+    useComposer.getState().setText(sessionId, "/ask ");
+    const view = render(
+      <MotionConfig reducedMotion="always">
+        <TooltipProvider>
+          <ComposerBar sessionId={sessionId} inline />
+        </TooltipProvider>
+      </MotionConfig>,
+    );
+    // 空参数时内联提示条展开，且位于输入框卡片内部（不悬浮遮挡底部工具栏）。
+    expect(hasHint(view.container)).toBe(true);
+
+    // 输入自由文本后自动收起。
+    act(() => useComposer.getState().setText(sessionId, "/ask hello world"));
+    expect(hasHint(view.container)).toBe(false);
+
+    // 回到 `/ask ` 点 × 关闭后，同命令路径继续编辑不再复活。
+    act(() => useComposer.getState().setText(sessionId, "/ask "));
+    expect(hasHint(view.container)).toBe(true);
+    fireEvent.click(view.getByRole("button", { name: /Dismiss parameter hint/ }));
+    expect(hasHint(view.container)).toBe(false);
+    act(() => useComposer.getState().setText(sessionId, "/ask  "));
+    expect(hasHint(view.container)).toBe(false);
+    view.unmount();
+
+    // 重新挂载 `/swarm dwfwdw`（光标在末尾）：混合命令输入自由文本时不弹提示条。
+    useComposer.getState().setText(sessionId, "/swarm dwfwdw");
+    const swarmView = render(
+      <MotionConfig reducedMotion="always">
+        <TooltipProvider>
+          <ComposerBar sessionId={sessionId} inline />
+        </TooltipProvider>
+      </MotionConfig>,
+    );
+    expect(hasHint(swarmView.container)).toBe(false);
   } finally {
     useComposer.setState({ drafts: {}, pending: {} });
     useTranscript.setState((state) => {

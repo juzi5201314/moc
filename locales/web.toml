@@ -13,7 +13,7 @@ pause.desc = { zh = "暂停当前会话及子代理，保留进度供恢复", en
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the current session and release the edit lock" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
 plan.desc = { zh = "进入或退出 plan 模式，可附带任务描述", en = "Enter or exit plan mode, optionally with a task description" }
-plan.param.prompt.desc = { zh = "可选任务描述；切换 plan 模式后保留为草稿", en = "Optional task description kept as draft after toggling plan mode" }
+plan.param.prompt.desc = { zh = "可选任务描述；回车后原子进入 plan 模式并提交本轮提示", en = "Optional task description; atomically enters plan mode and submits on Enter" }
 plan.param.prompt.placeholder = { zh = "输入计划任务描述…", en = "Describe what to plan..." }
 plan.param.prompt.default = { zh = "切换进入或退出 plan 模式", en = "Toggle plan mode on or off" }
 grill.usage = { zh = "[quick|balanced|deep|off] [prompt]", en = "[quick|balanced|deep|off] [prompt]" }

@@ -1,6 +1,8 @@
 //! 插件系统的方法：列出已加载插件、执行插件斜杠命令。
 
-use crate::commands::{CommandExecutionKind, CommandParamMeta, SessionConflictTag};
+use crate::commands::{
+    CommandExecutionKind, CommandParamMeta, SessionConflictTag, SessionRequirementTag,
+};
 use crate::method::{ClientRequest, Method};
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +79,9 @@ pub struct PluginCommandInfo {
     /// 会话模式冲突标签；省略时默认包含 [`SessionConflictTag::SwarmMember`]。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<SessionConflictTag>,
+    /// 会话正向状态前提标签；任一标签未满足时不可执行。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<SessionRequirementTag>,
 }
 
 /// `plugin/reload`：丢弃该工作区的插件宿主并重新发现、加载。

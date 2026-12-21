@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 7cfe50c64715339f
+// schema sha256: 68e6158ad0ac834e
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -452,9 +452,33 @@ export type CommandExecutionKind =
 export type SessionConflictTag =
   | "swarm_active"
   | "swarm_member"
+  | "swarm_stale"
   | "plan_active"
   | "goal_active"
-  | "fusion_pending";
+  | "goal_unfinished"
+  | "fusion_pending"
+  | "engine_locked";
+/**
+ * 会话级正向状态前提标签：声明命令或子动作必须在何种会话条件成立时才可触发。
+ *
+ * 与 [`SessionConflictTag`] 成对表达完整的状态门控矩阵：
+ * 冲突表达「什么状态挡住了它」，前提表达「缺少什么状态使它没有操作对象」。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionRequirementTag".
+ */
+export type SessionRequirementTag =
+  | "session"
+  | "swarm_active"
+  | "swarm_present"
+  | "goal_exists"
+  | "goal_editable"
+  | "goal_active"
+  | "goal_resumable"
+  | "plan_active"
+  | "plan_present"
+  | "grill_active"
+  | "active_work";
 /**
  * 运行时动态参数来源：前端从已有状态实时供给候选与状态标记。
  *
@@ -3149,7 +3173,10 @@ export interface ClientUpdateCapabilitiesParams {
 export interface CommandParamMeta {
   acceptsText?: boolean;
   choices?: ParamChoiceMeta[];
+  defaultAvailableDuringTask?: boolean | null;
   defaultBehavior?: string | null;
+  defaultConflicts?: SessionConflictTag[];
+  defaultRequires?: SessionRequirementTag[];
   description: string;
   dynamic?: DynamicSource | null;
   kind: ParamKind;
@@ -3158,6 +3185,7 @@ export interface CommandParamMeta {
   required: boolean;
   textAvailableDuringTask?: boolean | null;
   textConflicts?: SessionConflictTag[];
+  textRequires?: SessionRequirementTag[];
 }
 /**
  * 可序列化的静态枚举 / 子命令候选元数据（内置命令零拷贝借用，插件命令持有所有权）。
@@ -3171,6 +3199,7 @@ export interface ParamChoiceMeta {
   description: string;
   label?: string | null;
   params?: CommandParamMeta[];
+  requires?: SessionRequirementTag[];
   value: string;
 }
 /**
@@ -5524,6 +5553,10 @@ export interface PluginCommandInfo {
    * 可选结构化参数声明；与内置命令共用 [`CommandParamMeta`]，省略时前端按 `usage` 降级处理。
    */
   params?: CommandParamMeta[];
+  /**
+   * 会话正向状态前提标签；任一标签未满足时不可执行。
+   */
+  requires?: SessionRequirementTag[];
   usage?: string;
 }
 /**
@@ -7468,6 +7501,11 @@ export interface SessionSetFastModeParams {
  * via the `definition` "SessionSetGrillParams".
  */
 export interface SessionSetGrillParams {
+  /**
+   * 当会话尚未进入持久 Plan 模式且 `intensity != Off` 时，在单次 RPC 内原子切入 Plan 再设置强度；
+   * 任一校验失败时零副作用（不残留 `plan_active = true`）。
+   */
+  enter_plan?: boolean;
   intensity: GrillIntensity;
   session_id: string;
 }

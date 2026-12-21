@@ -28,6 +28,76 @@ pub struct CompletionCandidate {
     pub source: CompletionSource,
 }
 
+/// 分支型命令是否至少有一条在当前状态下可执行的子分支。
+fn has_available_branch(app: &App, id: CommandId) -> bool {
+    let state = app.conflict_state();
+    match id {
+        CommandId::Swarm => {
+            let can_open = state.swarm_present;
+            let can_off = state.swarm_active && !state.swarm_member;
+            let can_start = !app.busy()
+                && !app.read_only
+                && !app.focused_agent()
+                && !state.swarm_member
+                && !state.swarm_stale
+                && !state.plan_active
+                && !state.goal_active
+                && !state.fusion_pending;
+            can_open || can_off || can_start
+        }
+        CommandId::Goal => {
+            if state.swarm_member {
+                return false;
+            }
+            let can_show = state.goal_exists;
+            let can_mutate = !state.swarm_active;
+            let can_create = can_mutate && !state.plan_active && !state.goal_unfinished;
+            let can_edit = can_mutate && state.goal_unfinished;
+            let can_pause = can_mutate && state.goal_active;
+            let can_resume = can_mutate && !state.plan_active && state.goal_resumable;
+            let can_clear = can_mutate && state.goal_exists;
+            can_show || can_create || can_edit || can_pause || can_resume || can_clear
+        }
+        CommandId::Grill => {
+            // 非 Plan 态且任务运行中时无法进入 Plan 或发送新提示，且此时 Grill 必定未开启。
+            state.plan_active || !app.busy()
+        }
+        _ => true,
+    }
+}
+
+/// 单个子命令候选在当前会话状态下是否可用。
+fn arg_choice_available(app: &App, id: CommandId, choice: &str) -> bool {
+    let state = app.conflict_state();
+    match (id, choice) {
+        (CommandId::Swarm, "off") => state.swarm_active && !state.swarm_member,
+        (CommandId::Goal, "edit") => {
+            !state.swarm_member && !state.swarm_active && state.goal_unfinished
+        }
+        (CommandId::Goal, "pause") => {
+            !state.swarm_member && !state.swarm_active && state.goal_active
+        }
+        (CommandId::Goal, "resume") => {
+            !state.swarm_member
+                && !state.swarm_active
+                && !state.plan_active
+                && state.goal_resumable
+        }
+        (CommandId::Goal, "clear") => {
+            !state.swarm_member && !state.swarm_active && state.goal_exists
+        }
+        (CommandId::Grill, "off") => !state.swarm_member && state.grill_active,
+        (CommandId::Grill, "quick" | "balanced" | "deep") => {
+            (state.plan_active || !app.busy())
+                && !state.swarm_member
+                && !state.swarm_active
+                && !state.goal_active
+        }
+        (CommandId::Permission, "clear") => state.has_session && !state.swarm_member,
+        _ => true,
+    }
+}
+
 /// 当前上下文下这条内置命令是否可提示（与 `execute_command` 的门控一致）。
 fn command_visible(app: &App, spec: &CommandSpec<CommandId>) -> bool {
     spec.flag.is_none_or(|flag| app.features.enabled(flag))
@@ -35,8 +105,9 @@ fn command_visible(app: &App, spec: &CommandSpec<CommandId>) -> bool {
         && (spec.available_during_task || !app.busy())
         && (!spec.needs_session || app.session.is_some())
         && app
-            .command_conflict(spec.conflicts, spec.id == CommandId::Plan)
+            .command_gate(spec.conflicts, spec.requires, spec.id == CommandId::Plan)
             .is_none()
+        && has_available_branch(app, spec.id)
 }
 
 /// 注册表候选 → 菜单条目。
@@ -57,12 +128,20 @@ fn arg_candidates(app: &App, name: &str, args: &str) -> Option<Vec<CompletionCan
         return None;
     }
     let spec = app.commands.builtin(name)?;
+    if !command_visible(app, spec) {
+        return None;
+    }
     let values: Vec<String> = match &spec.args {
         ArgCompletion::None => return None,
-        ArgCompletion::Choices(choices) => {
-            choices.iter().map(|choice| (*choice).to_owned()).collect()
-        }
-        ArgCompletion::Dynamic(kind) => dynamic_args(app, *kind),
+        ArgCompletion::Choices(choices) => choices
+            .iter()
+            .filter(|choice| arg_choice_available(app, spec.id, choice))
+            .map(|choice| (*choice).to_owned())
+            .collect(),
+        ArgCompletion::Dynamic(kind) => dynamic_args(app, *kind)
+            .into_iter()
+            .filter(|choice| arg_choice_available(app, spec.id, choice))
+            .collect(),
     };
     Some(
         values
@@ -270,10 +349,36 @@ mod tests {
         assert!(CompletionState::derive(&app("/zzz")).is_none());
     }
 
+    fn app_with_session(text: &str) -> App {
+        let mut instance = app(text);
+        instance.session = Some(moc_protocol::SessionInfo {
+            id: "ses_test".into(),
+            title: "t".into(),
+            model: "m".into(),
+            permission: moc_protocol::SessionPermission::Full,
+            engine: moc_protocol::SessionEngine::Standard,
+            autonomy: moc_protocol::SessionAutonomy::Default,
+            plan_active: false,
+            grill: Default::default(),
+            pending_plans: 0,
+            fast_mode: false,
+            engine_locked: false,
+            parent_session_id: None,
+            forked_from: None,
+            agent_preset: None,
+            delegation_depth: 0,
+            cwd: "/tmp".into(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            lock: None,
+        });
+        instance
+    }
+
     #[test]
     fn argument_candidates_follow_spec() {
         // `/autonomy` 的固定取值进候选，命中前缀才出现。
-        let state = CompletionState::derive(&app("/autonomy un")).expect("参数候选");
+        let state = CompletionState::derive(&app_with_session("/autonomy un")).expect("参数候选");
         assert_eq!(state.candidates.len(), 1);
         assert_eq!(state.candidates[0].value, "unattended");
         assert!(!state.candidates[0].append_space);
@@ -283,8 +388,27 @@ mod tests {
         );
 
         // 完整参数（再跟空格）与无参数命令都没有候选。
-        assert!(CompletionState::derive(&app("/autonomy default x")).is_none());
-        assert!(CompletionState::derive(&app("/new ")).is_none());
+        assert!(CompletionState::derive(&app_with_session("/autonomy default x")).is_none());
+        assert!(CompletionState::derive(&app_with_session("/new ")).is_none());
+    }
+
+    #[test]
+    fn completion_filters_preconditions_and_plan_conflicts() {
+        // 空会话无蜂群时：`/swarm ` 不补全 `off`，Plan 模式下 `/swarm` 整体隐藏。
+        assert!(CompletionState::derive(&app_with_session("/swarm ")).is_none());
+        let mut plan_app = app_with_session("/sw");
+        plan_app.session.as_mut().unwrap().plan_active = true;
+        assert!(CompletionState::derive(&plan_app).is_none());
+
+        // Plan 模式且无目标时：`/goal` 全部子分支不可用，整体隐藏。
+        let mut plan_goal = app_with_session("/go");
+        plan_goal.session.as_mut().unwrap().plan_active = true;
+        assert!(CompletionState::derive(&plan_goal).is_none());
+
+        // 未开启 Grill 时：`/grill ` 不补全 `off`，但保留档位候选。
+        let grill = CompletionState::derive(&app_with_session("/grill ")).expect("档位候选");
+        let values: Vec<&str> = grill.candidates.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["quick", "balanced", "deep"]);
     }
 
     #[test]

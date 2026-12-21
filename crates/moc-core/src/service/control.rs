@@ -165,15 +165,37 @@ impl SessionControlSnapshot {
         }
     }
 
-    /// 投影为与协议层共享的冲突标签状态。
+    /// 投影为与协议层共享的冲突与前提状态。
     #[allow(dead_code)]
     pub(crate) fn conflict_state(&self) -> SessionConflictState {
+        let swarm_stale = matches!(
+            self.swarm_phase,
+            Some(SwarmPhase::Pending | SwarmPhase::Planning)
+        ) || self.swarm_paused;
+        let goal_exists = self.goal_phase.is_some();
+        let goal_unfinished = self
+            .goal_phase
+            .is_some_and(|phase| phase != GoalPhase::Complete);
+        let goal_resumable = matches!(
+            self.goal_phase,
+            Some(GoalPhase::Paused | GoalPhase::Blocked)
+        );
         SessionConflictState {
+            has_session: true,
             swarm_active: self.swarm_active(),
+            swarm_present: self.swarm_active(),
             swarm_member: self.swarm_member,
+            swarm_stale,
             plan_active: self.plan_active,
+            plan_present: self.has_submitted_plan,
+            grill_active: false,
+            goal_exists,
             goal_active: self.goal_active(),
+            goal_unfinished,
+            goal_resumable,
             fusion_pending: self.pending_sidekick,
+            engine_locked: false,
+            active_work: false,
         }
     }
 

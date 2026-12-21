@@ -150,6 +150,10 @@ impl Board {
         self.members().nth(self.members_index)
     }
 
+    pub(crate) fn summary(&self) -> Option<&SwarmSummary> {
+        self.summary.as_ref()
+    }
+
     pub(crate) fn active_summary(&self) -> Option<&SwarmSummary> {
         self.summary.as_ref().filter(|s| s.phase != SwarmPhase::Off)
     }
@@ -256,35 +260,81 @@ impl Board {
     }
 }
 
+/// 校验启动新蜂群任务的前置与互斥条件；返回拒绝提示（`None` 表示允许启动）。
+fn validate_start(app: &App) -> Option<String> {
+    use moc_protocol::commands::SessionConflictTag;
+    if app.read_only {
+        return Some(t!("tui.queue.read_only").into_owned());
+    }
+    if let Some(failure) = app.conflict_state().check_gate(
+        &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::SwarmStale,
+            SessionConflictTag::PlanActive,
+            SessionConflictTag::GoalActive,
+            SessionConflictTag::FusionPending,
+        ],
+        &[],
+    ) {
+        return Some(super::commands::gate_notice("swarm", failure));
+    }
+    if app.busy() || app.focused_agent() {
+        return Some(t!("tui.swarm.idle").into_owned());
+    }
+    None
+}
+
+/// 判断参数是否为带多余尾参的 `/swarm off ...`（防止绕过冲突校验被误当作任务文本启动）。
+fn is_off_with_extra_args(rest: &str) -> bool {
+    rest.split_once(char::is_whitespace)
+        .is_some_and(|(first, tail)| first.eq_ignore_ascii_case("off") && !tail.trim().is_empty())
+}
+
 pub(super) fn submit(app: &mut App, connection: &EmbeddedConnection) {
+    use moc_protocol::commands::{SessionConflictTag, SessionRequirementTag};
     let text = app.prompt_text();
     let Some(args) = text.trim_start().strip_prefix("/swarm") else {
         return;
     };
     let n = text.len() - args.trim_start().len();
     let rest = args.trim();
-    let control = (rest.is_empty() || rest == "off") && !app.prompt.has_attached_images();
-    if rest == "off" && !control {
+    if is_off_with_extra_args(rest) {
+        app.set_notice(t!("tui.cmd.swarm_off_usage"));
+        return;
+    }
+    let is_off = rest.eq_ignore_ascii_case("off");
+    let control = (rest.is_empty() || is_off) && !app.prompt.has_attached_images();
+    if is_off && !control {
         app.set_notice(t!("tui.event.slash_no_images"));
         return;
     }
-    if !control && (app.busy() || app.read_only || app.focused_agent()) {
-        app.set_notice(if app.read_only {
-            t!("tui.queue.read_only")
+    if control {
+        let gate = if is_off {
+            app.conflict_state().check_gate(
+                &[SessionConflictTag::SwarmMember],
+                &[SessionRequirementTag::SwarmActive],
+            )
         } else {
-            t!("tui.swarm.idle")
-        });
-        return;
-    }
-    if !control
-        && let Some(nested) = app.commands.find_nested_command(rest)
-    {
-        app.set_notice(t!(
-            "tui.cmd.nested_command_fmt",
-            cmd = "swarm",
-            nested = nested
-        ));
-        return;
+            app.conflict_state()
+                .check_gate(&[], &[SessionRequirementTag::SwarmPresent])
+        };
+        if let Some(failure) = gate {
+            app.set_notice(super::commands::gate_notice("swarm", failure));
+            return;
+        }
+    } else {
+        if let Some(reason) = validate_start(app) {
+            app.set_notice(reason);
+            return;
+        }
+        if let Some(nested) = app.commands.find_nested_command(rest) {
+            app.set_notice(t!(
+                "tui.cmd.nested_command_fmt",
+                cmd = "swarm",
+                nested = nested
+            ));
+            return;
+        }
     }
     let (mut draft, history) = app.prompt.take_submitted_draft();
     if let Some(history) = history {
@@ -300,21 +350,45 @@ pub(super) fn submit(app: &mut App, connection: &EmbeddedConnection) {
 }
 
 pub(super) fn command(app: &mut App, connection: &EmbeddedConnection, rest: &str) {
-    match rest.trim() {
-        "" => open(app, connection, Fetch::Recent),
-        "off" => open(app, connection, Fetch::Off),
-        text => start(
+    use moc_protocol::commands::{SessionConflictTag, SessionRequirementTag};
+    let trimmed = rest.trim();
+    if is_off_with_extra_args(trimmed) {
+        app.set_notice(t!("tui.cmd.swarm_off_usage"));
+        return;
+    }
+    if trimmed.is_empty() {
+        if let Some(failure) = app
+            .conflict_state()
+            .check_gate(&[], &[SessionRequirementTag::SwarmPresent])
+        {
+            app.set_notice(super::commands::gate_notice("swarm", failure));
+            return;
+        }
+        open(app, connection, Fetch::Recent);
+    } else if trimmed.eq_ignore_ascii_case("off") {
+        if let Some(failure) = app.conflict_state().check_gate(
+            &[SessionConflictTag::SwarmMember],
+            &[SessionRequirementTag::SwarmActive],
+        ) {
+            app.set_notice(super::commands::gate_notice("swarm", failure));
+            return;
+        }
+        open(app, connection, Fetch::Off);
+    } else {
+        start(
             app,
             connection,
-            text.into(),
-            vec![InputPart::Text { text: text.into() }],
-        ),
+            trimmed.into(),
+            vec![InputPart::Text {
+                text: trimmed.into(),
+            }],
+        );
     }
 }
 
 fn start(app: &mut App, connection: &EmbeddedConnection, display: String, input: Vec<InputPart>) {
-    if app.read_only || app.busy() || app.focused_agent() {
-        app.set_notice(t!("tui.swarm.idle"));
+    if let Some(reason) = validate_start(app) {
+        app.set_notice(reason);
         return;
     }
     let events = app.events.clone();

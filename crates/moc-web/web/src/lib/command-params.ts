@@ -1,15 +1,18 @@
-// 斜杠命令结构化参数引擎：分组排序、上下文门控、动态候选供给、二级菜单条目构建与阶段二参数解析。
+// 斜杠命令结构化参数引擎：分组排序、状态前提与冲突门控、动态候选供给、二级菜单条目构建、
+// 阶段二参数解析与统一命令调用解析器（菜单、胶囊、提交共用同一套事实来源）。
 
 import { type MsgKey, t } from "@/lib/i18n";
 import type { SlashCommand } from "@/lib/slash";
 import type {
   CommandParamKind,
   CommandParamMeta,
+  GrillIntensity,
   McpServerInfo,
   McpServerPhase,
   SessionAutonomy,
   SessionConflictTag,
   SessionPermission,
+  SessionRequirementTag,
 } from "@/protocol/types";
 
 /** flag 关闭的命令（`features` 未加载时视为开启）。 */
@@ -40,6 +43,16 @@ export function slashMatches(
     );
 }
 
+/** 检测自由文本参数首 token 是否为另一条已注册斜杠命令（忽略路径 `/a/b` 与技能 `/skill:foo`）。 */
+export function findNestedCommand(args: string, commands: SlashCommand[]): string | null {
+  const first = args.trimStart().split(/\s+/, 1)[0];
+  if (!first?.startsWith("/")) return null;
+  const name = first.slice(1);
+  if (!name || name.includes("/") || name.includes(":")) return null;
+  const hit = commands.find((item) => item.name === name || item.aliases?.includes(name));
+  return hit ? hit.name : null;
+}
+
 /** 规范命令分组顺序（与后端 `CommandGroup` 顺序一致）。 */
 const GROUP_ORDER = ["session", "mode", "context", "agents", "plugins", "ui"] as const;
 
@@ -61,9 +74,26 @@ const SANDBOX_CHOICES: { id: SessionPermission; desc: MsgKey }[] = [
 const CONFLICT_PRIORITY: readonly SessionConflictTag[] = [
   "swarm_member",
   "swarm_active",
+  "swarm_stale",
   "plan_active",
   "goal_active",
+  "goal_unfinished",
   "fusion_pending",
+  "engine_locked",
+];
+
+const REQUIREMENT_PRIORITY: readonly SessionRequirementTag[] = [
+  "session",
+  "swarm_active",
+  "swarm_present",
+  "plan_active",
+  "plan_present",
+  "grill_active",
+  "goal_exists",
+  "goal_editable",
+  "goal_active",
+  "goal_resumable",
+  "active_work",
 ];
 
 export type ChoiceStatusTone = "success" | "warn" | "destructive" | "muted";
@@ -72,15 +102,63 @@ export type CommandContext = {
   isDraft: boolean;
   promptRunning: boolean;
   skillsWorking: boolean;
+  readOnly?: boolean;
   swarmActive?: boolean;
+  swarmPresent?: boolean;
   swarmMember?: boolean;
+  swarmStale?: boolean;
   planActive?: boolean;
+  planPresent?: boolean;
+  grill?: GrillIntensity;
+  grillActive?: boolean;
+  goalExists?: boolean;
   goalActive?: boolean;
+  goalUnfinished?: boolean;
+  goalResumable?: boolean;
   fusionPending?: boolean;
+  engineLocked?: boolean;
+  activeWork?: boolean;
   autonomy?: SessionAutonomy;
   permission?: SessionPermission;
   mcpServers?: McpServerInfo[];
 };
+
+export type GateFailure =
+  | { kind: "skills"; reason: string; toast: string }
+  | { kind: "flag"; reason: string; toast: string }
+  | { kind: "session"; reason: string; toast: string }
+  | { kind: "conflict"; tag: SessionConflictTag; reason: string; toast: string }
+  | { kind: "running"; reason: string; toast: string }
+  | { kind: "requirement"; tag: SessionRequirementTag; reason: string; toast: string };
+
+const GATE_PRIORITY: Record<GateFailure["kind"], number> = {
+  skills: 0,
+  flag: 1,
+  session: 2,
+  conflict: 3,
+  running: 4,
+  requirement: 5,
+};
+
+function pickHighestPriorityFailure(failures: GateFailure[]): GateFailure {
+  let best = failures[0];
+  for (let i = 1; i < failures.length; i += 1) {
+    const candidate = failures[i];
+    const diff = GATE_PRIORITY[candidate.kind] - GATE_PRIORITY[best.kind];
+    if (diff < 0) {
+      best = candidate;
+    } else if (diff === 0 && candidate.kind === "conflict" && best.kind === "conflict") {
+      if (CONFLICT_PRIORITY.indexOf(candidate.tag) < CONFLICT_PRIORITY.indexOf(best.tag)) {
+        best = candidate;
+      }
+    } else if (diff === 0 && candidate.kind === "requirement" && best.kind === "requirement") {
+      if (REQUIREMENT_PRIORITY.indexOf(candidate.tag) < REQUIREMENT_PRIORITY.indexOf(best.tag)) {
+        best = candidate;
+      }
+    }
+  }
+  return best;
+}
 
 export type CommandEntry = {
   command: SlashCommand;
@@ -105,7 +183,9 @@ export type ResolvedChoice = {
   statusTone?: ChoiceStatusTone;
   params?: CommandParamMeta[];
   conflicts?: SessionConflictTag[];
+  requires?: SessionRequirementTag[];
   availableDuringTask?: boolean | null;
+  disabledReason?: string | null;
 };
 
 export type SubmenuAction = {
@@ -145,6 +225,8 @@ export type Stage2ChoiceItem = {
   current?: boolean;
   statusTone?: ChoiceStatusTone;
   nextParam?: { name: string; required: boolean };
+  /** 不可用时保留展示并置灰，展示具体原因。 */
+  disabledReason?: string | null;
 };
 
 export type Stage2State =
@@ -168,7 +250,32 @@ export type Stage2State =
       missingRequired: boolean;
       ghostPlaceholder?: string;
       emptyDynamicNotice?: string;
+      disabledReason?: string | null;
     };
+
+export type CommandBranchKind = "default" | "choice" | "text" | "scalar" | "legacy";
+
+/** 单一事实来源的命令调用解析与门控裁决结果（提交执行与胶囊态共用）。 */
+export type CommandInvocation = {
+  command: SlashCommand;
+  typedName: string;
+  rawArgs: string;
+  branchKind: CommandBranchKind;
+  choicePath: string[];
+  trailingText: string;
+  nestedCommand: string | null;
+  missingRequiredParam: string | null;
+  invalidArgsMessage: string | null;
+  gateFailure: GateFailure | null;
+  /** 胶囊警示态用的简短不可用原因（不含「必填尚未输入」这一正常输入中态）。 */
+  invalidReason: string | null;
+  /** 提交拦截时的完整 toast 提示（null 表示校验通过、允许执行）。 */
+  errorToast: string | null;
+  /** 本次调用是否接受图片/文件附件（仅发提示分支为 true）。 */
+  acceptsAttachments: boolean;
+  /** 提示发送分支提取出的正文内容。 */
+  promptText: string;
+};
 
 /** 按固定优先级返回冲突声明列表中第一个命中的会话模式标签。 */
 export function firstSessionConflict(
@@ -183,12 +290,18 @@ export function firstSessionConflict(
         return Boolean(ctx.swarmMember);
       case "swarm_active":
         return Boolean(ctx.swarmActive);
+      case "swarm_stale":
+        return Boolean(ctx.swarmStale);
       case "plan_active":
         return Boolean(ctx.planActive);
       case "goal_active":
         return Boolean(ctx.goalActive && !(options?.allowExitPlan && ctx.planActive));
+      case "goal_unfinished":
+        return Boolean(ctx.goalUnfinished || ctx.goalActive || ctx.goalResumable);
       case "fusion_pending":
         return Boolean(ctx.fusionPending);
+      case "engine_locked":
+        return Boolean(ctx.engineLocked);
     }
   };
   for (const tag of CONFLICT_PRIORITY) {
@@ -197,47 +310,355 @@ export function firstSessionConflict(
   return null;
 }
 
-/** 菜单行禁用原因（面向 CommandMenu / Submenu）。 */
+/** 按固定优先级返回正向前提声明列表中第一个未满足的标签。 */
+export function firstSessionRequirement(
+  tags: readonly SessionRequirementTag[] | undefined,
+  ctx: CommandContext,
+): SessionRequirementTag | null {
+  if (!tags?.length) return null;
+  const satisfied = (tag: SessionRequirementTag): boolean => {
+    switch (tag) {
+      case "session":
+        return !ctx.isDraft;
+      case "swarm_active":
+        return Boolean(ctx.swarmActive);
+      case "swarm_present":
+        return Boolean(ctx.swarmPresent || ctx.swarmActive);
+      case "plan_active":
+        return Boolean(ctx.planActive);
+      case "plan_present":
+        return Boolean(ctx.planPresent);
+      case "grill_active":
+        return Boolean(ctx.grillActive || (ctx.planActive && ctx.grill && ctx.grill !== "off"));
+      case "goal_exists":
+        return Boolean(ctx.goalExists || ctx.goalActive || ctx.goalUnfinished || ctx.goalResumable);
+      case "goal_editable":
+        return Boolean(ctx.goalUnfinished || ctx.goalActive || ctx.goalResumable);
+      case "goal_active":
+        return Boolean(ctx.goalActive);
+      case "goal_resumable":
+        return Boolean(ctx.goalResumable);
+      case "active_work":
+        return Boolean(ctx.activeWork || ctx.promptRunning);
+    }
+  };
+  for (const tag of REQUIREMENT_PRIORITY) {
+    if (tags.includes(tag) && !satisfied(tag)) return tag;
+  }
+  return null;
+}
+
+/** 菜单行禁用原因（冲突类，面向 CommandMenu / Submenu / ArgMenu / ChipEditor）。 */
 export function conflictDisabledReason(tag: SessionConflictTag): string {
   switch (tag) {
     case "swarm_member":
       return t("cmd.disabled_swarm_member");
     case "swarm_active":
       return t("cmd.disabled_swarm_active");
+    case "swarm_stale":
+      return t("cmd.disabled_swarm_stale");
     case "plan_active":
       return t("cmd.disabled_plan_active");
     case "goal_active":
       return t("cmd.disabled_goal_active");
+    case "goal_unfinished":
+      return t("cmd.disabled_goal_unfinished");
     case "fusion_pending":
       return t("cmd.disabled_fusion_pending");
+    case "engine_locked":
+      return t("cmd.disabled_engine_locked");
   }
 }
 
-/** 提交拦截提示（面向 toast）。 */
+/** 菜单行禁用原因（正向前提缺失类）。 */
+export function requirementDisabledReason(tag: SessionRequirementTag): string {
+  switch (tag) {
+    case "session":
+      return t("cmd.disabled_req_session");
+    case "swarm_active":
+      return t("cmd.disabled_req_swarm_active");
+    case "swarm_present":
+      return t("cmd.disabled_req_swarm_present");
+    case "goal_exists":
+      return t("cmd.disabled_req_goal_exists");
+    case "goal_editable":
+      return t("cmd.disabled_req_goal_editable");
+    case "goal_active":
+      return t("cmd.disabled_req_goal_active");
+    case "goal_resumable":
+      return t("cmd.disabled_req_goal_resumable");
+    case "plan_active":
+      return t("cmd.disabled_req_plan_active");
+    case "plan_present":
+      return t("cmd.disabled_req_plan_present");
+    case "grill_active":
+      return t("cmd.disabled_req_grill_active");
+    case "active_work":
+      return t("cmd.disabled_req_active_work");
+  }
+}
+
+/** 提交拦截提示（冲突类，面向 toast）。 */
 export function conflictToastMessage(name: string, tag: SessionConflictTag): string {
   switch (tag) {
     case "swarm_member":
       return t("slash.conflict_swarm_member", { name });
     case "swarm_active":
       return t("slash.conflict_swarm_active", { name });
+    case "swarm_stale":
+      return t("slash.conflict_swarm_stale", { name });
     case "plan_active":
       return t("slash.conflict_plan_active", { name });
     case "goal_active":
       return t("slash.conflict_goal_active", { name });
+    case "goal_unfinished":
+      return t("slash.conflict_goal_unfinished", { name });
     case "fusion_pending":
       return t("slash.conflict_fusion_pending", { name });
+    case "engine_locked":
+      return t("slash.conflict_engine_locked", { name });
   }
 }
 
-/** 当前上下文下该命令不可用的原因；返回 null 表示可用。 */
-export function commandDisabledReason(command: SlashCommand, ctx: CommandContext): string | null {
-  if (ctx.skillsWorking) return t("cmd.disabled_skills");
-  if (command.needsSession && ctx.isDraft) return t("cmd.disabled_session");
-  if (command.availableDuringTask === false && ctx.promptRunning) return t("cmd.disabled_running");
+/** 提交拦截提示（正向前提缺失类，面向 toast）。 */
+export function requirementToastMessage(name: string, tag: SessionRequirementTag): string {
+  switch (tag) {
+    case "session":
+      return t("slash.requires_session", { name });
+    case "swarm_active":
+      return t("slash.requires_swarm_active", { name });
+    case "swarm_present":
+      return t("slash.requires_swarm_present", { name });
+    case "goal_exists":
+      return t("slash.requires_goal_exists", { name });
+    case "goal_editable":
+      return t("slash.requires_goal_editable", { name });
+    case "goal_active":
+      return t("slash.requires_goal_active", { name });
+    case "goal_resumable":
+      return t("slash.requires_goal_resumable", { name });
+    case "plan_active":
+      return t("slash.requires_plan_active", { name });
+    case "plan_present":
+      return t("slash.requires_plan_present", { name });
+    case "grill_active":
+      return t("slash.requires_grill_active", { name });
+    case "active_work":
+      return t("slash.requires_active_work", { name });
+  }
+}
+
+/** 评估单条分支（默认、子命令或自由文本）的门控失败原因（冲突 > 运行态 > 前提缺失）。 */
+function evaluateBranchGate(params: {
+  command: SlashCommand;
+  targetName: string;
+  conflicts?: readonly SessionConflictTag[];
+  requires?: readonly SessionRequirementTag[];
+  availableDuringTask?: boolean | null;
+  grillChoice?: string;
+  isTextBranch?: boolean;
+  ctx: CommandContext;
+  allowExitPlan?: boolean;
+}): GateFailure | null {
+  const {
+    command,
+    targetName,
+    conflicts,
+    requires,
+    availableDuringTask,
+    grillChoice,
+    isTextBranch,
+    ctx,
+    allowExitPlan,
+  } = params;
+  const conflict = firstSessionConflict(conflicts, ctx, { allowExitPlan });
+  if (conflict) {
+    return {
+      kind: "conflict",
+      tag: conflict,
+      reason: conflictDisabledReason(conflict),
+      toast: conflictToastMessage(targetName, conflict),
+    };
+  }
+  const grillNeedsEnterPlanWhileBusy =
+    !command.plugin &&
+    command.name === "grill" &&
+    !ctx.planActive &&
+    ctx.promptRunning &&
+    grillChoice !== "off";
+  if ((availableDuringTask === false && ctx.promptRunning) || grillNeedsEnterPlanWhileBusy) {
+    return {
+      kind: "running",
+      reason: t("cmd.disabled_running"),
+      toast:
+        !command.plugin && command.name === "swarm" && isTextBranch
+          ? t("sw.idle")
+          : t("slash.running", { name: targetName }),
+    };
+  }
+  if (!command.plugin && command.name === "swarm" && isTextBranch && ctx.readOnly) {
+    return {
+      kind: "running",
+      reason: t("sw.readonly"),
+      toast: t("sw.idle"),
+    };
+  }
+  const missing = firstSessionRequirement(requires, ctx);
+  if (missing) {
+    return {
+      kind: "requirement",
+      tag: missing,
+      reason: requirementDisabledReason(missing),
+      toast: requirementToastMessage(targetName, missing),
+    };
+  }
+  return null;
+}
+
+/** 评估命令顶层静态门控（不含分支聚合）。 */
+function evaluateCommandTopGate(
+  command: SlashCommand,
+  ctx: CommandContext,
+  features?: Record<string, boolean>,
+  options?: { allowExitPlan?: boolean },
+): GateFailure | null {
+  if (ctx.skillsWorking) {
+    return {
+      kind: "skills",
+      reason: t("cmd.disabled_skills"),
+      toast: t("slash.skills_busy"),
+    };
+  }
+  if (isCommandFlagDisabled(command, features)) {
+    const message = t("slash.flag_disabled", { name: command.name, flag: command.flag ?? "" });
+    return { kind: "flag", reason: message, toast: message };
+  }
+  if (command.needsSession && ctx.isDraft) {
+    return {
+      kind: "session",
+      reason: t("cmd.disabled_session"),
+      toast:
+        !command.plugin && command.name === "compact"
+          ? t("slash.compact_empty")
+          : t("slash.needs_session", { name: command.name }),
+    };
+  }
+  if (command.availableDuringTask === false && ctx.promptRunning) {
+    return {
+      kind: "running",
+      reason: t("cmd.disabled_running"),
+      toast: t("slash.running", { name: command.name }),
+    };
+  }
   const conflict = firstSessionConflict(command.conflicts, ctx, {
-    allowExitPlan: !command.plugin && command.name === "plan",
+    allowExitPlan: options?.allowExitPlan ?? (!command.plugin && command.name === "plan"),
   });
-  if (conflict) return conflictDisabledReason(conflict);
+  if (conflict) {
+    return {
+      kind: "conflict",
+      tag: conflict,
+      reason: conflictDisabledReason(conflict),
+      toast: conflictToastMessage(command.name, conflict),
+    };
+  }
+  const missing = firstSessionRequirement(command.requires, ctx);
+  if (missing) {
+    return {
+      kind: "requirement",
+      tag: missing,
+      reason: requirementDisabledReason(missing),
+      toast: requirementToastMessage(command.name, missing),
+    };
+  }
+  return null;
+}
+
+/** 留空执行默认分支在当前上下文下不可用的原因（子菜单与胶囊编辑器共用）。 */
+export function defaultActionDisabledReason(
+  command: SlashCommand,
+  param: CommandParamMeta,
+  ctx: CommandContext,
+): string | null {
+  return (
+    evaluateBranchGate({
+      command,
+      targetName: command.name,
+      conflicts: param.defaultConflicts,
+      requires: param.defaultRequires,
+      availableDuringTask: param.defaultAvailableDuringTask,
+      ctx,
+      allowExitPlan: !command.plugin && command.name === "plan",
+    })?.reason ?? null
+  );
+}
+
+/**
+ * 当前上下文下该命令不可用的原因；返回 null 表示可用。
+ *
+ * 对分支型命令（根参数为 `choice` / `dynamic`），若其全部可执行分支（默认、文本、全部候选）
+ * 在当前状态下均不可用，则聚合最高优先级的失败原因（冲突 > 运行中 > 前提缺失）向上置灰主命令。
+ */
+export function commandDisabledReason(command: SlashCommand, ctx: CommandContext): string | null {
+  const top = evaluateCommandTopGate(command, ctx);
+  if (top) return top.reason;
+
+  const root = command.params?.[0];
+  if (root && (root.kind === "choice" || root.kind === "dynamic")) {
+    const failures: GateFailure[] = [];
+    let branchCount = 0;
+
+    if (!root.required) {
+      branchCount += 1;
+      const fail = evaluateBranchGate({
+        command,
+        targetName: command.name,
+        conflicts: root.defaultConflicts,
+        requires: root.defaultRequires,
+        availableDuringTask: root.defaultAvailableDuringTask,
+        ctx,
+        allowExitPlan: !command.plugin && command.name === "plan",
+      });
+      if (!fail) return null;
+      failures.push(fail);
+    }
+
+    if (root.acceptsText) {
+      branchCount += 1;
+      const fail = evaluateBranchGate({
+        command,
+        targetName: command.name,
+        conflicts: root.textConflicts,
+        requires: root.textRequires,
+        availableDuringTask: root.textAvailableDuringTask,
+        isTextBranch: true,
+        ctx,
+      });
+      if (!fail) return null;
+      failures.push(fail);
+    }
+
+    const choices = resolveParamChoices(command, root, ctx);
+    for (const choice of choices) {
+      branchCount += 1;
+      const fail = evaluateBranchGate({
+        command,
+        targetName: `${command.name} ${choice.value}`,
+        conflicts: choice.conflicts,
+        requires: choice.requires,
+        availableDuringTask: choice.availableDuringTask,
+        grillChoice: !command.plugin && command.name === "grill" ? choice.value : undefined,
+        ctx,
+        allowExitPlan: !command.plugin && command.name === "grill" && choice.value === "off",
+      });
+      if (!fail) return null;
+      failures.push(fail);
+    }
+
+    if (branchCount > 0 && failures.length === branchCount) {
+      return pickHighestPriorityFailure(failures).reason;
+    }
+  }
+
   return null;
 }
 
@@ -261,7 +682,9 @@ export function commandTrailing(
           ? (ctx.autonomy ?? "default")
           : !command.plugin && command.name === "permission"
             ? (ctx.permission ?? "full")
-            : undefined;
+            : !command.plugin && command.name === "grill" && ctx.planActive
+              ? (ctx.grill ?? "off")
+              : undefined;
       return { kind: "submenu", currentValue };
     }
     return { kind: "param", required: root.required };
@@ -351,6 +774,30 @@ export function stepEnabledIndex(entries: CommandEntry[], current: number, step:
   return current;
 }
 
+/** 子菜单 / 阶段二候选首个可用项下标；全项均不可用时返回 -1（避免回车误选中置灰项）。 */
+export function firstEnabledOptionIndex(
+  items: readonly { disabledReason?: string | null }[],
+): number {
+  return items.findIndex((item) => !item.disabledReason);
+}
+
+/** 子菜单 / 阶段二候选按方向步进下一个可用项下标；全项不可用时返回 -1。 */
+export function stepEnabledOptionIndex(
+  items: readonly { disabledReason?: string | null }[],
+  current: number,
+  step: 1 | -1,
+): number {
+  const total = items.length;
+  if (total === 0) return -1;
+  if (!items.some((item) => !item.disabledReason)) return -1;
+  let next = current < 0 ? (step === 1 ? -1 : 0) : current;
+  for (let i = 0; i < total; i += 1) {
+    next = (next + step + total) % total;
+    if (!items[next].disabledReason) return next;
+  }
+  return current;
+}
+
 function mcpPhaseTone(phase: McpServerPhase): ChoiceStatusTone {
   if (phase === "connected") return "success";
   if (phase === "connecting" || phase === "reconnecting") return "warn";
@@ -373,7 +820,7 @@ function mcpServerDescription(server: McpServerInfo): string {
   return server.target ? `${base} · ${server.target}` : base;
 }
 
-/** 展开参数的所有静态 + 动态候选，并附加当前生效状态与运行态色阶。 */
+/** 展开参数的所有静态 + 动态候选，并附加当前生效状态、运行态色阶与当前上下文禁用原因。 */
 export function resolveParamChoices(
   command: SlashCommand,
   param: CommandParamMeta,
@@ -388,6 +835,7 @@ export function resolveParamChoices(
         label: item.id,
         description: t(item.desc),
         current: item.id === activePerm,
+        disabledReason: null,
       });
     }
   } else if (param.dynamic === "mcp_server") {
@@ -397,35 +845,41 @@ export function resolveParamChoices(
         label: server.name,
         description: mcpServerDescription(server),
         statusTone: mcpPhaseTone(server.phase),
+        disabledReason: null,
       });
     }
   }
 
   for (const choice of param.choices ?? []) {
+    const fail = evaluateBranchGate({
+      command,
+      targetName: `${command.name} ${choice.value}`,
+      conflicts: choice.conflicts,
+      requires: choice.requires,
+      availableDuringTask: choice.availableDuringTask,
+      grillChoice: !command.plugin && command.name === "grill" ? choice.value : undefined,
+      ctx,
+      allowExitPlan: !command.plugin && command.name === "grill" && choice.value === "off",
+    });
+    const isCurrent =
+      !command.plugin && command.name === "autonomy"
+        ? choice.value === (ctx.autonomy ?? "default")
+        : !command.plugin && command.name === "grill" && ctx.planActive
+          ? choice.value === (ctx.grill ?? "off")
+          : undefined;
     result.push({
       value: choice.value,
       label: choice.label ?? choice.value,
       description: choice.description,
-      current:
-        !command.plugin && command.name === "autonomy"
-          ? choice.value === (ctx.autonomy ?? "default")
-          : undefined,
+      current: isCurrent,
       params: choice.params,
       conflicts: choice.conflicts,
+      requires: choice.requires,
       availableDuringTask: choice.availableDuringTask,
+      disabledReason: fail?.reason ?? null,
     });
   }
   return result;
-}
-
-function subActionDisabledReason(
-  conflicts: readonly SessionConflictTag[] | undefined,
-  availableDuringTask: boolean | null | undefined,
-  ctx: CommandContext,
-): string | null {
-  if (availableDuringTask === false && ctx.promptRunning) return t("cmd.disabled_running");
-  const conflict = firstSessionConflict(conflicts, ctx);
-  return conflict ? conflictDisabledReason(conflict) : null;
 }
 
 /** 构建二级交互菜单分组与扁平项列表；所有条目均仅填入输入框，由用户回车确认执行。 */
@@ -448,9 +902,19 @@ export function buildSubmenuItems(
       description: root.defaultBehavior,
       fillText: `/${command.name}`,
       closeMenu: true,
+      disabledReason: defaultActionDisabledReason(command, root, ctx),
     });
   }
   if (root.acceptsText) {
+    const textFail = evaluateBranchGate({
+      command,
+      targetName: command.name,
+      conflicts: root.textConflicts,
+      requires: root.textRequires,
+      availableDuringTask: root.textAvailableDuringTask,
+      isTextBranch: true,
+      ctx,
+    });
     primary.push({
       key: "__text__",
       label: `<${root.name}>`,
@@ -460,11 +924,7 @@ export function buildSubmenuItems(
       closeMenu: false,
       preferHint: true,
       nextParam: { name: root.name, required: true },
-      disabledReason: subActionDisabledReason(
-        root.textConflicts,
-        root.textAvailableDuringTask,
-        ctx,
-      ),
+      disabledReason: textFail?.reason ?? null,
     });
   }
   if (primary.length > 0) {
@@ -478,11 +938,7 @@ export function buildSubmenuItems(
     const expectsInputNext = Boolean(
       subParam && subParam.kind !== "choice" && subParam.kind !== "dynamic",
     );
-    const choiceDisabled = subActionDisabledReason(
-      choice.conflicts,
-      choice.availableDuringTask,
-      ctx,
-    );
+    const choiceDisabled = choice.disabledReason ?? null;
     choiceItems.push({
       key: `choice:${choice.value}`,
       label: choice.label,
@@ -512,9 +968,7 @@ export function buildSubmenuItems(
           current: nested.current,
           statusTone: nested.statusTone,
           nested: true,
-          disabledReason:
-            choiceDisabled ??
-            subActionDisabledReason(nested.conflicts, nested.availableDuringTask, ctx),
+          disabledReason: choiceDisabled ?? nested.disabledReason ?? null,
         });
       }
     }
@@ -540,7 +994,7 @@ function matchChoiceIndices(value: string, query: string): number[] | null {
 
 /**
  * 阶段二参数解析：当用户输入 `/命令 <args>` 且光标位于参数段时，沿结构化参数树递归或顺序钻取，
- * 产出可选参数列表（`choices`）或轻量自由文本参数引导（`hint`）。
+ * 产出可选参数列表（`choices`，保留置灰的不可用项并附原因）或轻量内联参数引导（`hint`）。
  */
 export function resolveStage2(
   text: string,
@@ -593,6 +1047,15 @@ export function resolveStage2(
 
     if (currentParam.kind === "text") {
       const empty = argText.trim() === "";
+      const textFail = evaluateBranchGate({
+        command,
+        targetName: command.name,
+        conflicts: currentParam.textConflicts,
+        requires: currentParam.textRequires,
+        availableDuringTask: currentParam.textAvailableDuringTask,
+        isTextBranch: true,
+        ctx,
+      });
       return {
         kind: "hint",
         command,
@@ -602,7 +1065,10 @@ export function resolveStage2(
         empty,
         missingRequired: currentParam.required && empty,
         ghostPlaceholder:
-          argText === "" && caretAtEnd ? (currentParam.placeholder ?? undefined) : undefined,
+          argText === "" && caretAtEnd && !textFail
+            ? (currentParam.placeholder ?? undefined)
+            : undefined,
+        disabledReason: textFail?.reason ?? null,
       };
     }
 
@@ -663,6 +1129,7 @@ export function resolveStage2(
       const token = split[1];
       const matched = matchResolvedChoice(currentParam, choices, token);
       if (matched) {
+        if (matched.disabledReason) return null;
         commandPath = `${commandPath} ${matched.value}`;
         argText = split[3];
         if (matched.params?.length) {
@@ -672,6 +1139,15 @@ export function resolveStage2(
         continue;
       }
       if (currentParam.acceptsText) {
+        const textFail = evaluateBranchGate({
+          command,
+          targetName: command.name,
+          conflicts: currentParam.textConflicts,
+          requires: currentParam.textRequires,
+          availableDuringTask: currentParam.textAvailableDuringTask,
+          isTextBranch: true,
+          ctx,
+        });
         return {
           kind: "hint",
           command,
@@ -680,6 +1156,7 @@ export function resolveStage2(
           required: false,
           empty: false,
           missingRequired: false,
+          disabledReason: textFail?.reason ?? null,
         };
       }
       if (!currentParam.required && queue.length > 0) {
@@ -692,6 +1169,15 @@ export function resolveStage2(
     // 混合命令由二级菜单点选 `<objective>` 进来时，首层直接进入文本提示，避免子命令列表挡路。
     if (preferHint && depth === 0 && currentParam.acceptsText) {
       const empty = argText.trim() === "";
+      const textFail = evaluateBranchGate({
+        command,
+        targetName: command.name,
+        conflicts: currentParam.textConflicts,
+        requires: currentParam.textRequires,
+        availableDuringTask: currentParam.textAvailableDuringTask,
+        isTextBranch: true,
+        ctx,
+      });
       return {
         kind: "hint",
         command,
@@ -701,7 +1187,10 @@ export function resolveStage2(
         empty,
         missingRequired: false,
         ghostPlaceholder:
-          argText === "" && caretAtEnd ? (currentParam.placeholder ?? undefined) : undefined,
+          argText === "" && caretAtEnd && !textFail
+            ? (currentParam.placeholder ?? undefined)
+            : undefined,
+        disabledReason: textFail?.reason ?? null,
       };
     }
 
@@ -737,6 +1226,7 @@ export function resolveStage2(
     // 用户已键入唯一完整子命令时不再弹出阻塞选择菜单，让 Enter 可直接执行；
     // 若该子命令带有必填后续参数（如 `/goal edit`），则给出非阻塞提示提醒补充。
     if (query !== "" && scored.length === 1 && scored[0].choice.value.toLowerCase() === query) {
+      if (scored[0].choice.disabledReason) return null;
       const nextRequired =
         scored[0].choice.params?.find((param) => param.required) ??
         queue.find((param) => param.required);
@@ -756,6 +1246,15 @@ export function resolveStage2(
 
     if (scored.length === 0) {
       if (currentParam.acceptsText) {
+        const textFail = evaluateBranchGate({
+          command,
+          targetName: command.name,
+          conflicts: currentParam.textConflicts,
+          requires: currentParam.textRequires,
+          availableDuringTask: currentParam.textAvailableDuringTask,
+          isTextBranch: true,
+          ctx,
+        });
         return {
           kind: "hint",
           command,
@@ -764,6 +1263,7 @@ export function resolveStage2(
           required: false,
           empty: false,
           missingRequired: false,
+          disabledReason: textFail?.reason ?? null,
         };
       }
       return null;
@@ -787,8 +1287,21 @@ export function resolveStage2(
         current: choice.current,
         statusTone: choice.statusTone,
         nextParam: subParam ? { name: subParam.name, required: subParam.required } : undefined,
+        disabledReason: choice.disabledReason ?? null,
       };
     });
+
+    const textFail = currentParam.acceptsText
+      ? evaluateBranchGate({
+          command,
+          targetName: command.name,
+          conflicts: currentParam.textConflicts,
+          requires: currentParam.textRequires,
+          availableDuringTask: currentParam.textAvailableDuringTask,
+          isTextBranch: true,
+          ctx,
+        })
+      : null;
 
     return {
       kind: "choices",
@@ -798,11 +1311,392 @@ export function resolveStage2(
       items,
       acceptsText: Boolean(currentParam.acceptsText),
       ghostPlaceholder:
-        argText === "" && caretAtEnd ? (currentParam.placeholder ?? undefined) : undefined,
+        argText === "" && caretAtEnd && !textFail
+          ? (currentParam.placeholder ?? undefined)
+          : undefined,
     };
   }
 
   return null;
+}
+
+const GRILL_LEVELS = new Set(["off", "quick", "balanced", "deep"]);
+const STRICT_NO_ARG_BUILTINS = new Set(["debuginfo", "session"]);
+const GOAL_LEAF_SUBS = new Set(["pause", "resume", "clear"]);
+
+/**
+ * 统一斜杠命令解析与门控裁决器：
+ * 菜单、草稿胶囊校验与 `runSlash` 执行共用同一套参数树解析、冲突/前提门控、尾参合法性、
+ * 嵌套命令拦截与附件兼容性判断，彻底消除多解析器漂移与半提交副作用。
+ */
+export function resolveCommandInvocation(
+  text: string,
+  commands: SlashCommand[],
+  ctx: CommandContext,
+  features?: Record<string, boolean>,
+  options?: { hasAttachments?: boolean },
+): CommandInvocation | null {
+  const trimmedInput = text.trim();
+  const match = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(trimmedInput);
+  if (!match) return null;
+  const typedName = match[1];
+  const rawArgs = (match[2] ?? "").trim();
+  const command = commands.find(
+    (item) => item.name === typedName || item.aliases?.includes(typedName),
+  );
+  if (!command) return null;
+
+  const hasAttachments = Boolean(options?.hasAttachments);
+  const firstTokenMatch = /^(\S+)(?:\s+([\s\S]*))?$/.exec(rawArgs);
+  const rawFirst = firstTokenMatch ? firstTokenMatch[1] : "";
+  const rawTail = firstTokenMatch ? (firstTokenMatch[2] ?? "").trim() : "";
+
+  const allowExitPlan =
+    (!command.plugin && command.name === "plan" && rawArgs === "" && !hasAttachments) ||
+    (!command.plugin && command.name === "grill" && rawFirst.toLowerCase() === "off");
+
+  let gateFailure = evaluateCommandTopGate(command, ctx, features, { allowExitPlan });
+  let branchKind: CommandBranchKind = rawArgs === "" ? "default" : "legacy";
+  const choicePath: string[] = [];
+  let trailingText = rawArgs;
+  let missingRequiredParam: string | null = null;
+  let invalidArgsMessage: string | null = null;
+
+  if (command.params?.length) {
+    const queue: CommandParamMeta[] = [...command.params];
+    let remaining = rawArgs;
+    let depth = 0;
+
+    while (queue.length > 0) {
+      const param = queue.shift();
+      if (!param) break;
+
+      if (remaining === "") {
+        // 附带图片/文件直接发送 `/swarm` 或 `/plan` 时，走提示文本分支而非留空默认分支。
+        if (
+          hasAttachments &&
+          depth === 0 &&
+          !command.plugin &&
+          (command.name === "swarm" ||
+            command.name === "plan" ||
+            command.name === "ask" ||
+            command.name === "grill")
+        ) {
+          branchKind = "text";
+          trailingText = "";
+          if (!gateFailure) {
+            gateFailure = evaluateBranchGate({
+              command,
+              targetName: command.name,
+              conflicts: param.textConflicts,
+              requires: param.textRequires,
+              availableDuringTask: param.textAvailableDuringTask,
+              isTextBranch: true,
+              ctx,
+            });
+          }
+          break;
+        }
+        if (param.required) {
+          missingRequiredParam = param.name;
+        } else if (depth === 0) {
+          branchKind = "default";
+          trailingText = "";
+          if (!gateFailure) {
+            gateFailure = evaluateBranchGate({
+              command,
+              targetName: command.name,
+              conflicts: param.defaultConflicts,
+              requires: param.defaultRequires,
+              availableDuringTask: param.defaultAvailableDuringTask,
+              ctx,
+              allowExitPlan: !command.plugin && command.name === "plan",
+            });
+          }
+        } else {
+          trailingText = "";
+        }
+        break;
+      }
+
+      if (param.kind === "text") {
+        branchKind = "text";
+        trailingText = remaining;
+        if (!gateFailure) {
+          gateFailure = evaluateBranchGate({
+            command,
+            targetName:
+              choicePath.length > 0 ? `${command.name} ${choicePath.join(" ")}` : command.name,
+            conflicts: param.textConflicts,
+            requires: param.textRequires,
+            availableDuringTask: param.textAvailableDuringTask,
+            isTextBranch: true,
+            ctx,
+          });
+        }
+        break;
+      }
+
+      const split = /^(\S+)(?:\s+([\s\S]*))?$/.exec(remaining);
+      const token = split ? split[1] : remaining;
+      const afterToken = split ? (split[2] ?? "").trim() : "";
+
+      if (param.kind === "choice" || param.kind === "dynamic") {
+        const choices = resolveParamChoices(command, param, ctx);
+        const matched = matchResolvedChoice(param, choices, token);
+        if (matched) {
+          choicePath.push(matched.value);
+          branchKind = "choice";
+          const targetName = `${command.name} ${choicePath.join(" ")}`;
+          if (!gateFailure) {
+            gateFailure = evaluateBranchGate({
+              command,
+              targetName,
+              conflicts: matched.conflicts,
+              requires: matched.requires,
+              availableDuringTask: matched.availableDuringTask,
+              grillChoice:
+                !command.plugin && command.name === "grill" && depth === 0
+                  ? matched.value
+                  : undefined,
+              ctx,
+              allowExitPlan: !command.plugin && command.name === "grill" && matched.value === "off",
+            });
+          }
+          remaining = afterToken;
+          if (matched.params?.length) {
+            queue.unshift(...matched.params);
+            depth += 1;
+            continue;
+          }
+          if (queue.length > 0) {
+            depth += 1;
+            continue;
+          }
+          trailingText = "";
+          if (remaining !== "") {
+            invalidArgsMessage = t("slash.extra_args", { name: targetName });
+          }
+          break;
+        }
+        if (param.dynamic === "mcp_server" && !param.acceptsText) {
+          branchKind = "scalar";
+          trailingText = token;
+          if (afterToken !== "") {
+            invalidArgsMessage = command.usage
+              ? t("slash.usage", { usage: `/${command.name} ${command.usage}` })
+              : t("cmd.invalid_args");
+          }
+          break;
+        }
+        if (param.acceptsText) {
+          branchKind = "text";
+          trailingText = remaining;
+          if (!gateFailure) {
+            gateFailure = evaluateBranchGate({
+              command,
+              targetName: command.name,
+              conflicts: param.textConflicts,
+              requires: param.textRequires,
+              availableDuringTask: param.textAvailableDuringTask,
+              isTextBranch: true,
+              ctx,
+            });
+          }
+          break;
+        }
+        invalidArgsMessage = command.usage
+          ? t("slash.usage", { usage: `/${command.name} ${command.usage}` })
+          : t("cmd.invalid_args");
+        break;
+      }
+
+      if (param.kind === "number" && !isValidNumberToken(token)) {
+        invalidArgsMessage = t("cmd.invalid_number");
+        break;
+      }
+
+      if (queue.length > 0) {
+        remaining = afterToken;
+        depth += 1;
+        continue;
+      }
+      branchKind = "scalar";
+      trailingText = remaining;
+      break;
+    }
+  } else {
+    // 兼容仅有旧 `usage` 或单测精简 CommandMeta（无 `params`）的命令。
+    if (!command.plugin && STRICT_NO_ARG_BUILTINS.has(command.name) && rawArgs !== "") {
+      invalidArgsMessage = t("slash.usage", { usage: `/${command.name}` });
+    } else if (
+      !command.plugin &&
+      command.usage?.startsWith("<") &&
+      rawArgs === "" &&
+      !hasAttachments
+    ) {
+      missingRequiredParam = command.usage.slice(1, -1);
+    } else if (!command.plugin && command.name === "swarm") {
+      if (rawFirst.toLowerCase() === "off") {
+        choicePath.push("off");
+        branchKind = "choice";
+        trailingText = "";
+        if (rawTail !== "") {
+          invalidArgsMessage = t("slash.extra_args", { name: "swarm off" });
+        }
+      } else if (rawArgs !== "" || hasAttachments) {
+        branchKind = "text";
+        trailingText = rawArgs;
+        if (!gateFailure && (ctx.promptRunning || ctx.readOnly)) {
+          gateFailure = {
+            kind: "running",
+            reason: ctx.readOnly ? t("sw.readonly") : t("cmd.disabled_running"),
+            toast: t("sw.idle"),
+          };
+        }
+      }
+    } else if (!command.plugin && command.name === "goal") {
+      if (rawFirst === "edit") {
+        choicePath.push("edit");
+        if (rawTail === "") {
+          missingRequiredParam = "objective";
+          invalidArgsMessage = t("slash.usage", { usage: "/goal edit <objective>" });
+        } else {
+          branchKind = "text";
+          trailingText = rawTail;
+        }
+      } else if (GOAL_LEAF_SUBS.has(rawFirst)) {
+        choicePath.push(rawFirst);
+        branchKind = "choice";
+        trailingText = "";
+        if (rawTail !== "") {
+          invalidArgsMessage = t("slash.extra_args", { name: `goal ${rawFirst}` });
+        }
+      } else if (rawArgs !== "") {
+        branchKind = "text";
+        trailingText = rawArgs;
+      }
+    } else if (!command.plugin && command.name === "grill") {
+      const lowered = rawFirst.toLowerCase();
+      if (GRILL_LEVELS.has(lowered)) {
+        choicePath.push(lowered);
+        if (lowered === "off") {
+          branchKind = "choice";
+          trailingText = "";
+          if (rawTail !== "") {
+            invalidArgsMessage = t("slash.extra_args", { name: "grill off" });
+          }
+        } else if (rawTail !== "" || hasAttachments) {
+          branchKind = "text";
+          trailingText = rawTail;
+          if (!gateFailure && ctx.promptRunning) {
+            gateFailure = {
+              kind: "running",
+              reason: t("cmd.disabled_running"),
+              toast: t("slash.running", { name: command.name }),
+            };
+          }
+        } else {
+          branchKind = "choice";
+          trailingText = "";
+          if (!gateFailure && !ctx.planActive && ctx.promptRunning) {
+            gateFailure = {
+              kind: "running",
+              reason: t("cmd.disabled_running"),
+              toast: t("slash.running", { name: command.name }),
+            };
+          }
+        }
+      } else if (rawArgs !== "" || hasAttachments) {
+        branchKind = "text";
+        trailingText = rawArgs;
+        if (!gateFailure && ctx.promptRunning) {
+          gateFailure = {
+            kind: "running",
+            reason: t("cmd.disabled_running"),
+            toast: t("slash.running", { name: command.name }),
+          };
+        }
+      } else if (!gateFailure && !ctx.planActive && ctx.promptRunning) {
+        gateFailure = {
+          kind: "running",
+          reason: t("cmd.disabled_running"),
+          toast: t("slash.running", { name: command.name }),
+        };
+      }
+    }
+  }
+
+  // 检查自由文本段首 token 是否嵌套其他已注册斜杠命令。
+  let nestedCommand: string | null = null;
+  if (command.rejectNestedCommand && trailingText !== "") {
+    nestedCommand = findNestedCommand(trailingText, commands);
+  }
+
+  // 判定附件兼容性：仅发提示分支（/ask、/plan、/grill [非off]、/swarm [非off]）支持图片/文件。
+  const acceptsAttachments =
+    !command.plugin &&
+    (command.name === "ask" ||
+      command.name === "plan" ||
+      (command.name === "grill" && choicePath[0] !== "off") ||
+      (command.name === "swarm" && choicePath[0] !== "off"));
+
+  const promptText =
+    !command.plugin &&
+    (command.name === "ask" ||
+      command.name === "plan" ||
+      command.name === "grill" ||
+      command.name === "swarm")
+      ? trailingText
+      : "";
+
+  const nestedToast = nestedCommand
+    ? t("slash.nested_command", { name: command.name, nested: nestedCommand })
+    : null;
+  const attachmentToast =
+    hasAttachments && !acceptsAttachments
+      ? command.name === "swarm" && choicePath[0] === "off"
+        ? t("sw.no_off_files")
+        : t("slash.no_attachments", { name: command.name })
+      : null;
+
+  const missingToast = missingRequiredParam
+    ? !command.plugin && command.name === "goal" && choicePath[0] === "edit"
+      ? t("slash.usage", { usage: "/goal edit <objective>" })
+      : command.usage
+        ? t("slash.usage", { usage: `/${command.name} ${command.usage}` })
+        : t("cmd.missing_required", { name: missingRequiredParam })
+    : null;
+
+  // 胶囊警示态：语法错误 / 冲突 / 前提缺失 / 嵌套命令，不含正常的「必填参数尚未输入」。
+  const invalidReason =
+    invalidArgsMessage ?? gateFailure?.reason ?? nestedToast ?? attachmentToast ?? null;
+
+  // 提交拦截 toast 优先级：非法尾参 > 附件不兼容 > 门控失败 > 嵌套命令 > 缺失必填参数。
+  const errorToast =
+    invalidArgsMessage ??
+    attachmentToast ??
+    gateFailure?.toast ??
+    nestedToast ??
+    missingToast ??
+    null;
+
+  return {
+    command,
+    typedName,
+    rawArgs,
+    branchKind,
+    choicePath,
+    trailingText,
+    nestedCommand,
+    missingRequiredParam,
+    invalidArgsMessage,
+    gateFailure,
+    invalidReason,
+    errorToast,
+    acceptsAttachments,
+    promptText,
+  };
 }
 
 // ---------- 命令胶囊（Command Chip）：非自然语言参数收拢与编辑 ----------
@@ -1011,6 +1905,8 @@ export type ParsedCommandChip = {
   editable: boolean;
   /** 胶囊内按序展示的文本片段：命令名 + 已纳入的非自然语言参数值。 */
   tokens: string[];
+  /** 当前草稿命令在会话状态下不可用/冲突/语法错误的原因；null 表示有效。 */
+  invalidReason: string | null;
 };
 
 /**
@@ -1024,6 +1920,8 @@ export function parseCommandChip(
   commands: SlashCommand[],
   ctx: CommandContext,
   typingAt: number | null = null,
+  features?: Record<string, boolean>,
+  hasAttachments = false,
 ): ParsedCommandChip | null {
   const head = /^([ \t]*)\/([\w-]+)(?=$|\s)/.exec(text);
   if (!head) return null;
@@ -1131,6 +2029,23 @@ export function parseCommandChip(
     pos = tokenEnd;
   }
 
+  // 命令本身在当前上下文整体禁用时立即标红；正在逐字输入未落定子参数时不误报语法错。
+  const topDisabled = commandDisabledReason(command, ctx);
+  let invalidReason: string | null = topDisabled;
+  if (!invalidReason) {
+    const typingParam = typingAt !== null && typingAt > nameEnd;
+    if (!typingParam || chipArgs.length > 0) {
+      const invocation = resolveCommandInvocation(text, commands, ctx, features, {
+        hasAttachments,
+      });
+      if (invocation) {
+        invalidReason = typingParam
+          ? (invocation.gateFailure?.reason ?? null)
+          : invocation.invalidReason;
+      }
+    }
+  }
+
   return {
     command,
     typedName,
@@ -1142,6 +2057,7 @@ export function parseCommandChip(
     trailingText: text.slice(pos),
     editable: editableSlots.length > 0,
     tokens: [typedName, ...chipArgs.map((arg) => arg.value)],
+    invalidReason,
   };
 }
 

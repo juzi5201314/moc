@@ -339,4 +339,135 @@ describe("slash 注册表语义", () => {
       useComposer.getState().clearDraft(sid);
     }
   });
+
+  it("提交前门控失败保留草稿、/grill 原子切入 Plan、发提示斜杠命令透传附件", async () => {
+    const sid = "s-atomic";
+    const baseInfo: SessionInfo = {
+      id: sid,
+      title: "atomic",
+      cwd: "/tmp",
+      model: "test/gpt",
+      created_at_ms: 1,
+      updated_at_ms: 1,
+      plan_active: false,
+      grill: "off",
+    };
+    const commands = [
+      fromMeta(meta({ name: "debuginfo", needsSession: true })),
+      fromMeta(meta({ name: "pause", needsSession: true })),
+      fromMeta(
+        meta({
+          name: "swarm",
+          params: [
+            {
+              name: "task",
+              kind: "choice",
+              required: false,
+              acceptsText: true,
+              description: "task",
+              defaultRequires: ["swarm_present"],
+              textConflicts: ["plan_active"],
+              choices: [{ value: "off", description: "off", requires: ["swarm_active"] }],
+            },
+          ],
+        }),
+      ),
+      fromMeta(
+        meta({
+          name: "grill",
+          params: [
+            {
+              name: "level",
+              kind: "choice",
+              required: false,
+              acceptsText: true,
+              description: "grill",
+              choices: [
+                { value: "off", description: "off", requires: ["grill_active"] },
+                { value: "deep", description: "deep" },
+              ],
+            },
+          ],
+        }),
+      ),
+      fromMeta(
+        meta({
+          name: "ask",
+          usage: "<question>",
+          params: [{ name: "question", kind: "text", required: true, description: "q" }],
+        }),
+      ),
+    ];
+
+    const call = vi.spyOn(rpc, "call").mockResolvedValue({});
+    try {
+      useTranscript.getState().ensureView(baseInfo);
+
+      // 1. 多余参数与缺失前提在清空草稿前拒绝，零 RPC 且保留草稿。
+      for (const bad of ["/debuginfo extra", "/swarm off", "/swarm off extra"]) {
+        useComposer.getState().setText(sid, bad);
+        vi.mocked(toast).mockClear();
+        call.mockClear();
+        expect(runSlash(sid, bad, commands)).toBe(true);
+        expect(toast).toHaveBeenCalledTimes(1);
+        expect(call).not.toHaveBeenCalled();
+        expect(useComposer.getState().drafts[sid]?.text).toBe(bad);
+      }
+
+      // 2. 非发提示命令带附件时拒绝并保留草稿。
+      const fakeAttachments = {
+        images: [],
+        files: [{ id: "f1", name: "a.txt", size: 10, path: "/tmp/a.txt" }],
+        keepDraft: { text: "", images: [], files: [], pastes: [] },
+        sentDraft: {
+          text: "/pause",
+          images: [],
+          files: [{ id: "f1", name: "a.txt", size: 10, path: "/tmp/a.txt" }],
+          pastes: [],
+        },
+      };
+      useComposer.getState().setText(sid, "/pause");
+      call.mockClear();
+      expect(runSlash(sid, "/pause", commands, undefined, fakeAttachments)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(useComposer.getState().drafts[sid]?.text).toBe("/pause");
+
+      // 3. `/grill deep` 在非 Plan 模式下通过单次 `session/set_grill`（enter_plan: true）原子切换，不再先调 `session/plan_mode`。
+      call.mockClear();
+      useComposer.getState().setText(sid, "/grill deep");
+      expect(runSlash(sid, "/grill deep", commands)).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("session/set_grill", {
+          session_id: sid,
+          intensity: "deep",
+          enter_plan: true,
+        }),
+      );
+      expect(call.mock.calls.some(([method]) => method === "session/plan_mode")).toBe(false);
+
+      // 4. `/ask` 与 `/swarm <task>` 透传附件至 `session/prompt`。
+      call.mockClear();
+      expect(
+        runSlash(sid, "/ask 看看文件 #a.txt", commands, undefined, {
+          ...fakeAttachments,
+          sentDraft: { ...fakeAttachments.sentDraft, text: "/ask 看看文件 #a.txt" },
+        }),
+      ).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith(
+          "session/prompt",
+          expect.objectContaining({
+            session_id: sid,
+            mode: "ask",
+            input: expect.arrayContaining([
+              expect.objectContaining({ type: "file", path: "/tmp/a.txt" }),
+            ]),
+          }),
+        ),
+      );
+    } finally {
+      useTranscript.getState().drop(sid);
+      useComposer.getState().clearDraft(sid);
+    }
+  });
 });

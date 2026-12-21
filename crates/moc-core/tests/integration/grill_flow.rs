@@ -126,6 +126,7 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
                     .call::<SessionSetGrill>(SessionSetGrillParams {
                         session_id: responder_sid.clone(),
                         intensity: GrillIntensity::Deep,
+                        enter_plan: false,
                     })
                     .await
                     .expect("ask 挂起期间应允许无锁热切换 Grill 强度");
@@ -170,6 +171,7 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
                     .call::<SessionSetGrill>(SessionSetGrillParams {
                         session_id: responder_sid.clone(),
                         intensity: GrillIntensity::Off,
+                        enter_plan: false,
                     })
                     .await
                     .expect("ask 挂起期间应允许切回 Off");
@@ -282,6 +284,7 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
         .call::<SessionSetGrill>(SessionSetGrillParams {
             session_id: sid.clone(),
             intensity: GrillIntensity::Quick,
+            enter_plan: false,
         })
         .await
         .expect("重新开启 Quick");
@@ -307,7 +310,8 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
 
 /// 2. 门禁校验：
 /// - 非 Plan 会话拒绝通过 `session/new`、`session/set_grill` 或未带 `enter_plan` 的 `session/prompt` 激活 Grill；
-/// - 缺少 `ask_requests` 客户端能力时拒绝激活 Grill，但允许显式设置 `Off`。
+/// - `session/set_grill` 显式携带 `enter_plan = true` 时在单次 RPC 内原子切入 Plan 并设定强度；
+/// - 缺少 `ask_requests` 客户端能力时即使 `enter_plan = true` 也零副作用拒绝（不残留 `plan_active = true`），但允许显式设置 `Off`。
 #[tokio::test]
 async fn grill_rejects_outside_plan_and_without_ask_capability() {
     let upstream = MockServer::builder().start().await;
@@ -338,6 +342,7 @@ async fn grill_rejects_outside_plan_and_without_ask_capability() {
         .call::<SessionSetGrill>(SessionSetGrillParams {
             session_id: normal_sid.clone(),
             intensity: GrillIntensity::Quick,
+            enter_plan: false,
         })
         .await
         .expect_err("非 Plan 会话不得开启 Grill");
@@ -366,16 +371,49 @@ async fn grill_rejects_outside_plan_and_without_ask_capability() {
         matches!(err_prompt, RpcCallError::Rpc(ref e) if e.code == RpcErrorCode::InvalidParams.code()),
         "期望 InvalidParams，实际：{err_prompt:?}"
     );
+
+    // 显式携带 enter_plan=true 时单次 RPC 原子切入 Plan 并设定 Grill。
+    let atomic_on = h_ask
+        .client
+        .call::<SessionSetGrill>(SessionSetGrillParams {
+            session_id: normal_sid.clone(),
+            intensity: GrillIntensity::Quick,
+            enter_plan: true,
+        })
+        .await
+        .expect("带 enter_plan=true 应原子切入 Plan 并开启 Grill");
+    assert!(atomic_on.plan_active);
+    assert_eq!(atomic_on.grill, GrillIntensity::Quick);
     h_ask.close().await;
 
-    // 缺少 ask_requests 能力的客户端：即使在 Plan 会话中也拒绝激活 Grill，但允许 Off。
+    // 缺少 ask_requests 能力的客户端：即使带 enter_plan=true 也拒绝，且绝不残留 plan_active=true。
     let h_no_ask = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let normal_no_ask_sid = h_no_ask.session(SessionEngine::Standard).await;
+    let err_atomic_cap = h_no_ask
+        .client
+        .call::<SessionSetGrill>(SessionSetGrillParams {
+            session_id: normal_no_ask_sid.clone(),
+            intensity: GrillIntensity::Quick,
+            enter_plan: true,
+        })
+        .await
+        .expect_err("无 ask_requests 能力不得原子开启 Plan + Grill");
+    assert!(
+        matches!(err_atomic_cap, RpcCallError::Rpc(ref e) if e.code == RpcErrorCode::InvalidParams.code()),
+        "期望 InvalidParams，实际：{err_atomic_cap:?}"
+    );
+    assert!(
+        !h_no_ask.load(&normal_no_ask_sid).await.session.plan_active,
+        "校验失败必须零副作用，不得残留 plan_active=true"
+    );
+
     let plan_sid = h_no_ask.session_plan(SessionEngine::Standard).await;
     let err_cap = h_no_ask
         .client
         .call::<SessionSetGrill>(SessionSetGrillParams {
             session_id: plan_sid.clone(),
             intensity: GrillIntensity::Quick,
+            enter_plan: false,
         })
         .await
         .expect_err("无 ask_requests 能力不得开启 Grill");
@@ -389,6 +427,7 @@ async fn grill_rejects_outside_plan_and_without_ask_capability() {
         .call::<SessionSetGrill>(SessionSetGrillParams {
             session_id: plan_sid,
             intensity: GrillIntensity::Off,
+            enter_plan: false,
         })
         .await
         .expect("关闭 Grill 不依赖 ask 能力");

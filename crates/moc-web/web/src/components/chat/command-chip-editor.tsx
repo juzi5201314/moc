@@ -12,6 +12,7 @@ import {
   type CommandChipArg,
   type CommandContext,
   choiceHasChipSubparams,
+  defaultActionDisabledReason,
   isValidNumberToken,
   type ParsedCommandChip,
   type ResolvedChoice,
@@ -76,6 +77,7 @@ export function CommandChipEditor({
         slot,
         choices,
         asChoices: isChoiceSlot(slot, choices),
+        defaultDisabledReason: defaultActionDisabledReason(parsed.command, slot.param, ctx),
       };
     });
   }, [parsed.command, parsed.editableSlots, ctx]);
@@ -126,6 +128,10 @@ export function CommandChipEditor({
   const pickChoice = (slotIndex: number, value: string, selectedChoice?: ResolvedChoice) => {
     const descriptor = slotDescriptors[slotIndex];
     if (!descriptor) return;
+    if (value === "" && descriptor.defaultDisabledReason && !descriptor.slot.param.acceptsText) {
+      return;
+    }
+    if (selectedChoice?.disabledReason) return;
     const isBranching = Boolean(
       descriptor.slot.matchedChoice?.params?.length || selectedChoice?.params?.length,
     );
@@ -234,198 +240,217 @@ export function CommandChipEditor({
               {parsed.command.description}
             </p>
           )}
+          {parsed.invalidReason && (
+            <p className="mt-1.5 rounded-md bg-destructive/10 px-2 py-1 text-2xs text-destructive">
+              {parsed.invalidReason}
+            </p>
+          )}
         </div>
 
         <div className="max-h-72 space-y-1.5 overflow-y-auto">
-          {slotDescriptors.map(({ key, slot, choices, asChoices }, slotIndex) => {
-            if (asChoices) {
-              const showDefaultOption = !slot.param.required;
-              const isDefaultActive = slot.value === "";
-              return (
-                <div key={key} className="border-t border-border-subtle pt-1">
-                  <div className="flex items-center justify-between gap-2 px-2 py-1">
-                    <span className="font-mono text-2xs font-medium text-text-tertiary">
-                      {slot.param.name}
-                    </span>
-                    <RequirementBadge required={slot.param.required} />
-                  </div>
-                  <div className="space-y-0.5" role="menu" aria-label={slot.param.name}>
-                    {showDefaultOption && (
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={isDefaultActive}
-                        onClick={() => pickChoice(slotIndex, "")}
-                        className={cn(
-                          "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
-                          isDefaultActive ? "bg-accent text-foreground" : "hover:bg-accent/70",
-                        )}
-                      >
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-xs font-medium text-foreground">
-                            {slot.param.defaultBehavior
-                              ? t("cmd.default_action")
-                              : t("cmd.keep_default")}
-                          </span>
-                          {slot.param.defaultBehavior && (
-                            <span className="mt-0.5 block text-2xs leading-4 text-text-tertiary">
-                              {slot.param.defaultBehavior}
-                            </span>
-                          )}
-                        </span>
-                        {isDefaultActive && (
-                          <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                      </button>
-                    )}
-
-                    {choices.map((choice) => {
-                      const selected = isChoiceSelected(slot, choice.value);
-                      const subParam = choice.params?.[0];
-                      return (
+          {slotDescriptors.map(
+            ({ key, slot, choices, asChoices, defaultDisabledReason }, slotIndex) => {
+              if (asChoices) {
+                const showDefaultOption = !slot.param.required;
+                const isDefaultActive = slot.value === "";
+                const defaultDisabled = Boolean(defaultDisabledReason && !slot.param.acceptsText);
+                return (
+                  <div key={key} className="border-t border-border-subtle pt-1">
+                    <div className="flex items-center justify-between gap-2 px-2 py-1">
+                      <span className="font-mono text-2xs font-medium text-text-tertiary">
+                        {slot.param.name}
+                      </span>
+                      <RequirementBadge required={slot.param.required} />
+                    </div>
+                    <div className="space-y-0.5" role="menu" aria-label={slot.param.name}>
+                      {showDefaultOption && (
                         <button
-                          key={choice.value}
                           type="button"
                           role="menuitemradio"
-                          aria-checked={selected}
-                          onClick={() => pickChoice(slotIndex, choice.value, choice)}
+                          aria-checked={isDefaultActive}
+                          aria-disabled={defaultDisabled || undefined}
+                          disabled={defaultDisabled}
+                          onClick={() => pickChoice(slotIndex, "")}
                           className={cn(
                             "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
-                            selected ? "bg-accent text-foreground" : "hover:bg-accent/70",
+                            isDefaultActive ? "bg-accent text-foreground" : "hover:bg-accent/70",
+                            defaultDisabled && "pointer-events-none opacity-50",
                           )}
                         >
                           <span className="min-w-0 flex-1">
-                            <span className="flex items-center gap-1.5">
-                              {choice.statusTone && <StatusDot tone={choice.statusTone} />}
-                              <span className="truncate font-mono text-xs font-medium text-foreground">
-                                {choice.label}
-                              </span>
-                              {subParam && (
-                                <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-text-tertiary">
-                                  <span className="font-mono">{subParam.name}</span>
-                                  {subParam.required && (
-                                    <Badge variant="brand" className="px-1 py-0 font-normal">
-                                      {t("cmd.required")}
-                                    </Badge>
-                                  )}
-                                </span>
-                              )}
+                            <span className="block text-xs font-medium text-foreground">
+                              {slot.param.defaultBehavior
+                                ? t("cmd.default_action")
+                                : t("cmd.keep_default")}
                             </span>
-                            {choice.description && (
+                            {(defaultDisabledReason || slot.param.defaultBehavior) && (
                               <span className="mt-0.5 block text-2xs leading-4 text-text-tertiary">
-                                {choice.description}
+                                {defaultDisabled
+                                  ? defaultDisabledReason
+                                  : slot.param.defaultBehavior}
                               </span>
                             )}
                           </span>
-                          {selected && (
+                          {isDefaultActive && (
                             <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                           )}
                         </button>
-                      );
-                    })}
+                      )}
+
+                      {choices.map((choice) => {
+                        const selected = isChoiceSelected(slot, choice.value);
+                        const disabled = Boolean(choice.disabledReason);
+                        const subParam = choice.params?.[0];
+                        return (
+                          <button
+                            key={choice.value}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={selected}
+                            aria-disabled={disabled || undefined}
+                            disabled={disabled}
+                            onClick={() => pickChoice(slotIndex, choice.value, choice)}
+                            className={cn(
+                              "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
+                              selected ? "bg-accent text-foreground" : "hover:bg-accent/70",
+                              disabled && "pointer-events-none opacity-50",
+                            )}
+                          >
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-1.5">
+                                {choice.statusTone && <StatusDot tone={choice.statusTone} />}
+                                <span className="truncate font-mono text-xs font-medium text-foreground">
+                                  {choice.label}
+                                </span>
+                                {subParam && (
+                                  <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-text-tertiary">
+                                    <span className="font-mono">{subParam.name}</span>
+                                    {subParam.required && (
+                                      <Badge variant="brand" className="px-1 py-0 font-normal">
+                                        {t("cmd.required")}
+                                      </Badge>
+                                    )}
+                                  </span>
+                                )}
+                              </span>
+                              {(choice.disabledReason || choice.description) && (
+                                <span className="mt-0.5 block text-2xs leading-4 text-text-tertiary">
+                                  {choice.disabledReason ?? choice.description}
+                                </span>
+                              )}
+                            </span>
+                            {selected && (
+                              <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              );
-            }
+                );
+              }
 
-            const isFirstScalar = scalarCursor === 0;
-            scalarCursor += 1;
-            const value = drafts[slotIndex] ?? "";
-            const error = errors[slotIndex];
-            const emptyMcp = slot.param.dynamic === "mcp_server" && choices.length === 0;
+              const isFirstScalar = scalarCursor === 0;
+              scalarCursor += 1;
+              const value = drafts[slotIndex] ?? "";
+              const error = errors[slotIndex];
+              const emptyMcp = slot.param.dynamic === "mcp_server" && choices.length === 0;
 
-            return (
-              <div key={key} className="space-y-1.5 border-t border-border-subtle px-2 pt-2 pb-1">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor={`chip-param-${slotIndex}`}
-                    className="font-mono text-xs font-medium text-foreground"
-                  >
-                    {slot.param.name}
-                  </label>
-                  <RequirementBadge required={slot.param.required} error={Boolean(error)} />
-                </div>
-                <div className="relative flex items-center">
-                  <Input
-                    ref={isFirstScalar ? firstInputRef : undefined}
-                    id={`chip-param-${slotIndex}`}
-                    type="text"
-                    inputMode={slot.param.kind === "number" ? "decimal" : undefined}
-                    value={value}
-                    placeholder={slot.param.placeholder ?? slot.param.name}
-                    aria-invalid={Boolean(error) || undefined}
-                    onChange={(event) => {
-                      const next = event.target.value;
-                      setDrafts((current) => {
-                        const copy = [...current];
-                        copy[slotIndex] = next;
-                        return copy;
-                      });
-                      if (errors[slotIndex]) {
-                        setErrors((current) => {
-                          const copy = { ...current };
-                          delete copy[slotIndex];
-                          return copy;
-                        });
-                      }
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                        event.preventDefault();
-                        commitScalarEdits(true);
-                      }
-                    }}
-                    className={cn(
-                      "h-8 px-2.5 font-mono text-xs",
-                      !slot.param.required && value.length > 0 && "pr-7",
-                    )}
-                  />
-                  {!slot.param.required && value.length > 0 && (
-                    <button
-                      type="button"
-                      aria-label={t("common.clear")}
-                      onClick={() => {
+              return (
+                <div key={key} className="space-y-1.5 border-t border-border-subtle px-2 pt-2 pb-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`chip-param-${slotIndex}`}
+                      className="font-mono text-xs font-medium text-foreground"
+                    >
+                      {slot.param.name}
+                    </label>
+                    <RequirementBadge required={slot.param.required} error={Boolean(error)} />
+                  </div>
+                  <div className="relative flex items-center">
+                    <Input
+                      ref={isFirstScalar ? firstInputRef : undefined}
+                      id={`chip-param-${slotIndex}`}
+                      type="text"
+                      inputMode={slot.param.kind === "number" ? "decimal" : undefined}
+                      value={value}
+                      placeholder={slot.param.placeholder ?? slot.param.name}
+                      aria-invalid={Boolean(error) || undefined}
+                      onChange={(event) => {
+                        const next = event.target.value;
                         setDrafts((current) => {
                           const copy = [...current];
-                          copy[slotIndex] = "";
+                          copy[slotIndex] = next;
                           return copy;
                         });
-                        setErrors((current) => {
-                          const copy = { ...current };
-                          delete copy[slotIndex];
-                          return copy;
-                        });
+                        if (errors[slotIndex]) {
+                          setErrors((current) => {
+                            const copy = { ...current };
+                            delete copy[slotIndex];
+                            return copy;
+                          });
+                        }
                       }}
-                      className="absolute right-1.5 flex size-5 items-center justify-center rounded text-text-tertiary transition-colors hover:text-foreground"
-                    >
-                      <XIcon className="size-3.5" />
-                    </button>
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                          event.preventDefault();
+                          commitScalarEdits(true);
+                        }
+                      }}
+                      className={cn(
+                        "h-8 px-2.5 font-mono text-xs",
+                        !slot.param.required && value.length > 0 && "pr-7",
+                      )}
+                    />
+                    {!slot.param.required && value.length > 0 && (
+                      <button
+                        type="button"
+                        aria-label={t("common.clear")}
+                        onClick={() => {
+                          setDrafts((current) => {
+                            const copy = [...current];
+                            copy[slotIndex] = "";
+                            return copy;
+                          });
+                          setErrors((current) => {
+                            const copy = { ...current };
+                            delete copy[slotIndex];
+                            return copy;
+                          });
+                        }}
+                        className="absolute right-1.5 flex size-5 items-center justify-center rounded text-text-tertiary transition-colors hover:text-foreground"
+                      >
+                        <XIcon className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {error ? (
+                    <p className="text-2xs font-medium text-destructive">{error}</p>
+                  ) : emptyMcp ? (
+                    <p className="text-2xs leading-4 text-text-tertiary">
+                      {t("cmd.mcp_no_servers")}
+                    </p>
+                  ) : (
+                    <>
+                      {slot.param.description && (
+                        <p className="text-2xs leading-4 text-text-tertiary">
+                          {slot.param.description}
+                        </p>
+                      )}
+                      {slot.param.defaultBehavior && (
+                        <p className="text-2xs leading-4 text-text-tertiary">
+                          <span className="font-medium text-muted-foreground">
+                            {t("cmd.default")}:{" "}
+                          </span>
+                          {slot.param.defaultBehavior}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
-                {error ? (
-                  <p className="text-2xs font-medium text-destructive">{error}</p>
-                ) : emptyMcp ? (
-                  <p className="text-2xs leading-4 text-text-tertiary">{t("cmd.mcp_no_servers")}</p>
-                ) : (
-                  <>
-                    {slot.param.description && (
-                      <p className="text-2xs leading-4 text-text-tertiary">
-                        {slot.param.description}
-                      </p>
-                    )}
-                    {slot.param.defaultBehavior && (
-                      <p className="text-2xs leading-4 text-text-tertiary">
-                        <span className="font-medium text-muted-foreground">
-                          {t("cmd.default")}:{" "}
-                        </span>
-                        {slot.param.defaultBehavior}
-                      </p>
-                    )}
-                  </>
-                )}
-              </div>
-            );
-          })}
+              );
+            },
+          )}
         </div>
 
         {hasScalarInputs && (

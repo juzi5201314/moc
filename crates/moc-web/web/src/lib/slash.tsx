@@ -6,9 +6,8 @@ import { toast } from "sonner";
 import { AUTONOMY } from "@/lib/autonomy";
 import {
   type CommandContext,
-  conflictToastMessage,
-  firstSessionConflict,
-  isCommandFlagDisabled,
+  findNestedCommand,
+  resolveCommandInvocation,
   slashMatches,
 } from "@/lib/command-params";
 import { type MsgKey, t } from "@/lib/i18n";
@@ -28,12 +27,20 @@ import type {
   SessionGoalResult,
   SessionInspectResult,
   SessionPermission,
+  SessionRequirementTag,
   SkillsCompactAction,
   SwarmViewResult,
 } from "@/protocol/types";
 import { pauseSession, retrySession, sendPrompt } from "@/store/actions";
 import { useBtw } from "@/store/btw";
-import { toInput, useComposer } from "@/store/composer";
+import {
+  type Attachment,
+  type ComposerFile,
+  type Draft,
+  stashSubmittedDraft,
+  toInput,
+  useComposer,
+} from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { openFile } from "@/store/files";
 import {
@@ -61,25 +68,19 @@ const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
 const PERMISSION_MODES: SessionPermission[] = ["full", "workspace", "workspace_only"];
 const GRILL_ORDER: GrillIntensity[] = ["off", "quick", "balanced", "deep"];
 
-function parseGrillIntensity(raw: string): GrillIntensity | null {
-  const lowered = raw.trim().toLowerCase();
-  return GRILL_ORDER.includes(lowered as GrillIntensity) ? (lowered as GrillIntensity) : null;
-}
-
 function nextGrillIntensity(current: GrillIntensity | undefined): GrillIntensity {
   const idx = GRILL_ORDER.indexOf(current ?? "off");
   return GRILL_ORDER[(idx + 1) % GRILL_ORDER.length];
 }
 
-function parseGrillArgs(args: string): { level: GrillIntensity | null; prompt: string } {
-  const trimmed = args.trim();
-  if (!trimmed) return { level: null, prompt: "" };
-  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-  if (!match) return { level: null, prompt: trimmed };
-  const level = parseGrillIntensity(match[1]);
-  if (!level) return { level: null, prompt: trimmed };
-  return { level, prompt: (match[2] ?? "").trim() };
-}
+export type SlashAttachments = {
+  images: Attachment[];
+  files: ComposerFile[];
+  /** 提交后仍留在草稿框的未引用附件。 */
+  keepDraft: Draft;
+  /** 发送失败时用于恢复的完整原草稿。 */
+  sentDraft: Draft;
+};
 
 export type SlashCommand = {
   name: string;
@@ -100,6 +101,8 @@ export type SlashCommand = {
   availableDuringTask?: boolean;
   /** 会话级模式冲突标签。 */
   conflicts?: SessionConflictTag[];
+  /** 会话级正向状态前提标签。 */
+  requires?: SessionRequirementTag[];
   /** 是否拒绝参数首 token 为其他已注册斜杠命令。 */
   rejectNestedCommand?: boolean;
   /** 结构化参数定义；插件命令无此字段时退回 `usage`。 */
@@ -120,6 +123,7 @@ export function fromMeta(meta: CommandMeta): SlashCommand {
     needsSession: meta.needsSession,
     availableDuringTask: meta.availableDuringTask,
     conflicts: meta.conflicts?.length ? meta.conflicts : undefined,
+    requires: meta.requires?.length ? meta.requires : undefined,
     rejectNestedCommand: meta.rejectNestedCommand || undefined,
     params: meta.params?.length ? meta.params : undefined,
   };
@@ -131,31 +135,57 @@ export function parseSlash(text: string): { name: string; args: string } | null 
   return match ? { name: match[1], args: (match[2] ?? "").trim() } : null;
 }
 
-/** 检测自由文本参数首 token 是否为另一条已注册斜杠命令（忽略路径 `/a/b` 与技能 `/skill:foo`）。 */
-export function findNestedCommand(args: string, commands: SlashCommand[]): string | null {
-  const first = args.trimStart().split(/\s+/, 1)[0];
-  if (!first?.startsWith("/")) return null;
-  const name = first.slice(1);
-  if (!name || name.includes("/") || name.includes(":")) return null;
-  const hit = commands.find((item) => item.name === name || item.aliases?.includes(name));
-  return hit ? hit.name : null;
-}
-
 /** 提取当前会话的命令门控上下文（与 ComposerBar 共享同一口径）。 */
 export function sessionCommandContext(sessionId: string): CommandContext {
+  const isDraft = sessionId === "draft-session";
   const view = useTranscript.getState().bySession[sessionId];
   const info = view?.info;
+  const draft = isDraft ? useSessions.getState().draftSession : undefined;
+  const swarm = view?.swarm;
+  const swarmPresent = Boolean(swarm);
+  const swarmActive = Boolean(swarm && swarm.phase !== "off");
+  const swarmStale = Boolean(
+    swarm &&
+      (swarm.phase === "pending" ||
+        swarm.phase === "planning" ||
+        (swarm.phase !== "off" && swarm.paused)),
+  );
+  const planActive = Boolean(isDraft ? (draft?.plan ?? info?.plan_active) : info?.plan_active);
+  const grill = (isDraft ? (draft?.grill ?? info?.grill) : info?.grill) ?? "off";
+  const grillActive = planActive && grill !== "off";
+  const goal = view?.goal;
+  const goalExists = Boolean(goal);
+  const goalActive = goal?.phase === "active";
+  const goalUnfinished = Boolean(goal && goal.phase !== "complete");
+  const goalResumable = goal?.phase === "paused" || goal?.phase === "blocked";
+  const activeAgents = Boolean(
+    view?.agents &&
+      Object.values(view.agents).some(
+        (agent) => agent.status === "running" || agent.status === "queued",
+      ),
+  );
   return {
-    isDraft: sessionId === "draft-session",
+    isDraft,
     promptRunning: Boolean(view?.running),
     skillsWorking: Boolean(useUi.getState().skillsWorking),
-    swarmActive: Boolean(view?.swarm && view.swarm.phase !== "off"),
+    readOnly: Boolean(view?.readOnly),
+    swarmActive,
+    swarmPresent,
     swarmMember: Boolean(info?.agent_preset?.startsWith("swarm-")),
-    planActive: Boolean(info?.plan_active),
-    goalActive: view?.goal?.phase === "active",
+    swarmStale,
+    planActive,
+    planPresent: Boolean(pickConfirmPlan(view?.plans)),
+    grill,
+    grillActive,
+    goalExists,
+    goalActive,
+    goalUnfinished,
+    goalResumable,
     fusionPending: false,
-    autonomy: info?.autonomy,
-    permission: info?.permission,
+    engineLocked: Boolean(info?.engine_locked),
+    activeWork: Boolean(view?.running || activeAgents),
+    autonomy: isDraft ? (draft?.autonomy ?? info?.autonomy) : info?.autonomy,
+    permission: isDraft ? (draft?.permission ?? info?.permission) : info?.permission,
   };
 }
 
@@ -174,7 +204,7 @@ export function commandToken(
   return { start, end: start + parsed.name.length + 1 };
 }
 
-export { slashMatches };
+export { findNestedCommand, slashMatches };
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -238,136 +268,189 @@ export async function runInspectionNote(
 
 /**
  * 执行一条斜杠命令；返回 false 表示不是已知命令（调用方按普通提示发送）。
- * 草稿会话里需要真实会话的命令给出提示而不是静默失败。
+ *
+ * 所有门控、前提、冲突、尾参合法性与附件兼容性校验均在清空草稿前完成，
+ * 任一校验失败都原地提示并保留用户输入，不产生任何半提交副作用。
  */
 export function runSlash(
   sessionId: string,
   text: string,
   commands: SlashCommand[],
   features?: Record<string, boolean>,
+  attachments?: SlashAttachments,
 ): boolean {
-  const parsed = parseSlash(text);
-  if (!parsed) return false;
-  const command = commands.find(
-    (item) => item.name === parsed.name || item.aliases?.includes(parsed.name),
-  );
-  if (!command) return false;
-  const { args } = parsed;
   const view = useTranscript.getState().bySession[sessionId];
   const composer = useComposer.getState();
   const ctx = sessionCommandContext(sessionId);
+  const sendingImages = attachments?.images ?? [];
+  const sendingFiles = attachments?.files ?? [];
+  const hasAttachments = sendingImages.length > 0 || sendingFiles.length > 0;
 
-  if (ctx.skillsWorking) {
-    toast(t("slash.skills_busy"));
+  const invocation = resolveCommandInvocation(text, commands, ctx, features, { hasAttachments });
+  if (!invocation) return false;
+  if (invocation.errorToast) {
+    toast(invocation.errorToast);
     return true;
   }
-  if (isCommandFlagDisabled(command, features)) {
-    toast(t("slash.flag_disabled", { name: command.name, flag: command.flag ?? "" }));
-    return true;
-  }
-  if (command.needsSession && sessionId === "draft-session") {
-    toast(
-      !command.plugin && command.name === "compact"
-        ? t("slash.compact_empty")
-        : t("slash.needs_session", { name: command.name }),
-    );
-    return true;
-  }
-  if (command.availableDuringTask === false && view?.running) {
-    toast(t("slash.running", { name: command.name }));
-    return true;
-  }
-  const commandConflict = firstSessionConflict(command.conflicts, ctx, {
-    allowExitPlan:
-      (!command.plugin && command.name === "plan" && !args) ||
-      (!command.plugin && command.name === "grill" && args.trim().toLowerCase() === "off"),
-  });
-  if (commandConflict) {
-    toast(conflictToastMessage(command.name, commandConflict));
-    return true;
-  }
-  if (!command.plugin && command.usage?.startsWith("<") && !args) {
-    toast(t("slash.usage", { usage: `/${command.name} ${command.usage}` }));
-    return true;
-  }
-  // `/goal edit` 缺少新目标原文时保留草稿，避免用户输入被清空。
-  if (!command.plugin && command.name === "goal" && args.trim() === "edit") {
-    toast(t("slash.usage", { usage: "/goal edit <objective>" }));
-    return true;
-  }
-  // 校验子命令 / 自由文本分支的冲突与运行态门控（如 `/goal <obj>`、`/goal resume`、`/swarm <task>`）。
-  const rootParam = command.params?.[0];
-  if (args && rootParam) {
-    const firstToken = args.trim().split(/\s+/, 1)[0];
-    const matchedChoice = rootParam.choices?.find((choice) => choice.value === firstToken);
-    if (matchedChoice) {
-      if (matchedChoice.availableDuringTask === false && view?.running) {
-        toast(t("slash.running", { name: `${command.name} ${matchedChoice.value}` }));
-        return true;
+
+  const { command, rawArgs: args } = invocation;
+
+  // 兜底校验无 `params` 元数据时的内置子命令参数（确保在清空草稿之前拦截错误输入）。
+  let skillsAction: SkillsCompactAction | undefined;
+  let autonomyNext: (typeof AUTONOMY)[number] | undefined;
+  let permissionAction:
+    | { kind: "show" }
+    | { kind: "clear" }
+    | { kind: "set"; mode: SessionPermission }
+    | undefined;
+  let goalAction: GoalAction | undefined;
+  let usageAction:
+    | { kind: "show" }
+    | { kind: "pricing" }
+    | { kind: "refresh"; source?: string }
+    | undefined;
+  let mcpAction: { kind: "show" } | { kind: "reconnect"; server?: string } | undefined;
+  let pluginsAction: "open" | "reload" | undefined;
+
+  if (!command.plugin) {
+    switch (command.name) {
+      case "compact-skills": {
+        const normalized = args.split(/\s+/).filter(Boolean).join(" ");
+        skillsAction = (
+          {
+            "": "missing",
+            compact: "missing",
+            force: "force",
+            cleanup: "cleanup",
+            "cleanup all": "clear",
+          } as Record<string, SkillsCompactAction>
+        )[normalized];
+        if (!skillsAction) {
+          toast.error(
+            t("slash.usage", { usage: "/compact-skills [compact | force | cleanup [all]]" }),
+          );
+          return true;
+        }
+        break;
       }
-      const subConflict = firstSessionConflict(matchedChoice.conflicts, ctx);
-      if (subConflict) {
-        toast(conflictToastMessage(`${command.name} ${matchedChoice.value}`, subConflict));
-        return true;
+      case "confirm-plan": {
+        if (!pickConfirmPlan(view?.plans)) {
+          toast(t("slash.no_plan"));
+          return true;
+        }
+        break;
       }
-    } else if (rootParam.acceptsText || rootParam.kind === "text") {
-      if (rootParam.textAvailableDuringTask === false && view?.running) {
-        toast(
-          !command.plugin && command.name === "swarm"
-            ? t("sw.idle")
-            : t("slash.running", { name: command.name }),
-        );
-        return true;
+      case "autonomy": {
+        const index = AUTONOMY.findIndex((item) => item.id === ctx.autonomy);
+        autonomyNext = args
+          ? AUTONOMY.find((item) => item.id === args)
+          : AUTONOMY[(index + 1) % AUTONOMY.length];
+        if (!autonomyNext) {
+          toast(t("slash.usage", { usage: `/autonomy ${command.usage ?? ""}`.trim() }));
+          return true;
+        }
+        break;
       }
-      const textConflict = firstSessionConflict(rootParam.textConflicts, ctx);
-      if (textConflict) {
-        toast(conflictToastMessage(command.name, textConflict));
-        return true;
+      case "permission": {
+        const rest = args.toLowerCase();
+        if (rest === "") {
+          permissionAction = { kind: "show" };
+        } else if (rest === "clear") {
+          if (sessionId === "draft-session" || !view?.info.permission) {
+            toast(t("slash.perm_none"));
+            return true;
+          }
+          permissionAction = { kind: "clear" };
+        } else {
+          const mode = rest === "workspace-only" ? "workspace_only" : rest;
+          if (!PERMISSION_MODES.includes(mode as SessionPermission)) {
+            toast(t("slash.usage", { usage: `/permission ${command.usage ?? ""}`.trim() }));
+            return true;
+          }
+          permissionAction = { kind: "set", mode: mode as SessionPermission };
+        }
+        break;
+      }
+      case "goal": {
+        const sub = invocation.choicePath[0];
+        if (invocation.branchKind === "default") {
+          goalAction = { action: "show" };
+        } else if (sub === "clear") {
+          goalAction = { action: "clear" };
+        } else if (sub === "pause") {
+          goalAction = { action: "pause" };
+        } else if (sub === "resume") {
+          goalAction = { action: "resume" };
+        } else if (sub === "edit") {
+          if (!invocation.trailingText) {
+            toast(t("slash.usage", { usage: "/goal edit <objective>" }));
+            return true;
+          }
+          goalAction = { action: "edit", objective: invocation.trailingText };
+        } else {
+          goalAction = { action: "create", objective: invocation.trailingText || args };
+        }
+        break;
+      }
+      case "usage": {
+        const rest = args.trim();
+        if (rest === "") {
+          usageAction = { kind: "show" };
+        } else if (rest === "pricing") {
+          usageAction = { kind: "pricing" };
+        } else if (rest === "refresh" || rest.startsWith("refresh ")) {
+          usageAction = {
+            kind: "refresh",
+            source: rest.slice("refresh".length).trim() || undefined,
+          };
+        } else {
+          toast(t("slash.usage", { usage: `/usage ${command.usage ?? ""}`.trim() }));
+          return true;
+        }
+        break;
+      }
+      case "mcp": {
+        const rest = args.trim();
+        if (rest === "") {
+          mcpAction = { kind: "show" };
+        } else if (rest === "reconnect" || rest.startsWith("reconnect ")) {
+          mcpAction = {
+            kind: "reconnect",
+            server: rest.slice("reconnect".length).trim() || undefined,
+          };
+        } else {
+          toast(t("slash.usage", { usage: `/mcp ${command.usage ?? ""}`.trim() }));
+          return true;
+        }
+        break;
+      }
+      case "plugins": {
+        const rest = args.trim();
+        if (rest === "") {
+          pluginsAction = "open";
+        } else if (rest === "reload") {
+          pluginsAction = "reload";
+        } else {
+          toast(t("slash.usage", { usage: `/plugins ${command.usage ?? ""}`.trim() }));
+          return true;
+        }
+        break;
       }
     }
   }
-  if (command.rejectNestedCommand && args) {
-    const trimmedArgs = args.trim();
-    const editMatch =
-      !command.plugin && command.name === "goal" ? /^edit\s+([\s\S]+)$/.exec(trimmedArgs) : null;
-    const grillTarget =
-      !command.plugin && command.name === "grill" ? parseGrillArgs(trimmedArgs).prompt : null;
-    const nested = findNestedCommand(
-      editMatch ? editMatch[1] : (grillTarget ?? trimmedArgs),
-      commands,
-    );
-    if (nested) {
-      toast(t("slash.nested_command", { name: command.name, nested }));
-      return true;
-    }
+
+  // 所有前置校验通过后再清理草稿，避免任何错误清空用户输入。
+  if (attachments) {
+    composer.restore(sessionId, attachments.keepDraft);
+  } else {
+    composer.clearDraft(sessionId);
   }
-  if (!command.plugin && command.name === "grill") {
-    const parsedGrill = parseGrillArgs(args);
-    const planActive = Boolean(view?.info.plan_active);
-    if (parsedGrill.prompt && view?.running) {
-      toast(t("slash.running", { name: command.name }));
-      return true;
-    }
-    if (!parsedGrill.prompt && view?.running) {
-      const target =
-        parsedGrill.level ?? (planActive ? nextGrillIntensity(view?.info.grill) : "balanced");
-      if (target !== "off" && !planActive) {
-        toast(t("slash.running", { name: command.name }));
-        return true;
-      }
-    }
-  }
-  if (
-    !command.plugin &&
-    command.name === "swarm" &&
-    args &&
-    args !== "off" &&
-    (view?.running || view?.readOnly)
-  ) {
-    toast(t("sw.idle"));
-    return true;
-  }
-  composer.clearDraft(sessionId);
+
+  const uploads = sendingFiles.filter((file) => !file.path);
+  const uploadOpts =
+    attachments && uploads.length > 0
+      ? { uploads: { files: uploads, draft: attachments.sentDraft } }
+      : {};
 
   if (command.plugin) {
     void rpc
@@ -437,35 +520,15 @@ export function runSlash(
       break;
     }
     case "debuginfo":
-    case "session": {
-      if (args) {
-        toast(t("slash.usage", { usage: `/${command.name}` }));
-        break;
-      }
+    case "session":
       void runInspectionNote(sessionId, command.name);
       break;
-    }
-    case "compact-skills": {
-      const normalized = args.split(/\s+/).filter(Boolean).join(" ");
-      const action: SkillsCompactAction | undefined = (
-        {
-          "": "missing",
-          compact: "missing",
-          force: "force",
-          cleanup: "cleanup",
-          "cleanup all": "clear",
-        } as Record<string, SkillsCompactAction>
-      )[normalized];
-      if (!action) {
-        toast.error(
-          t("slash.usage", { usage: "/compact-skills [compact | force | cleanup [all]]" }),
-        );
-        break;
-      }
+    case "compact-skills":
       // 请求中的结果/错误由行内状态显示；这里只提示启动前被拒绝的情况。
-      void compactSkills(sessionId, action).catch((error) => toast.error(errorText(error)));
+      if (skillsAction) {
+        void compactSkills(sessionId, skillsAction).catch((error) => toast.error(errorText(error)));
+      }
       break;
-    }
     case "new":
       createQuickSession(view?.info.cwd);
       break;
@@ -479,11 +542,15 @@ export function runSlash(
       );
       break;
     case "plan": {
-      if (args) {
-        void sendPrompt(sessionId, toInput(args, [], []), { enterPlan: true });
+      if (invocation.promptText || hasAttachments) {
+        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+          enterPlan: true,
+          ...uploadOpts,
+        });
         break;
       }
-      const active = !view?.info.plan_active;
+      const active = !ctx.planActive;
       void togglePlanMode(sessionId, active)
         .then(() => {
           toast(active ? t("slash.plan_on") : t("slash.plan_off"));
@@ -492,95 +559,72 @@ export function runSlash(
       break;
     }
     case "grill": {
-      const { level, prompt } = parseGrillArgs(args);
-      if (prompt) {
-        const intensity = level ?? "balanced";
-        void sendPrompt(sessionId, toInput(prompt, [], []), {
+      const explicitLevel = (invocation.choicePath[0] as GrillIntensity | undefined) ?? null;
+      if (invocation.promptText || hasAttachments) {
+        const intensity = explicitLevel ?? "balanced";
+        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
           enterPlan: intensity !== "off",
           grill: intensity,
+          ...uploadOpts,
         });
         break;
       }
-      const planActive = Boolean(view?.info.plan_active);
-      const target = level ?? (planActive ? nextGrillIntensity(view?.info.grill) : "balanced");
+      const planActive = Boolean(ctx.planActive);
+      const target = explicitLevel ?? (planActive ? nextGrillIntensity(ctx.grill) : "balanced");
       const needEnterPlan = target !== "off" && !planActive && sessionId !== "draft-session";
-      void (async () => {
-        if (needEnterPlan) {
-          await togglePlanMode(sessionId, true);
-        }
-        await setSessionGrill(sessionId, target);
-        toast(
-          t("slash.grill_set", {
-            level: t(`grill.level.${target}` as MsgKey),
-          }),
-        );
-      })().catch((error) => toast.error(t("slash.grill_failed", { error: errorText(error) })));
+      void setSessionGrill(sessionId, target, needEnterPlan)
+        .then(() =>
+          toast(
+            t("slash.grill_set", {
+              level: t(`grill.level.${target}` as MsgKey),
+            }),
+          ),
+        )
+        .catch((error) => toast.error(t("slash.grill_failed", { error: errorText(error) })));
       break;
     }
     case "confirm-plan": {
       const plan = pickConfirmPlan(view?.plans);
-      if (!plan) {
-        toast(t("slash.no_plan"));
-        break;
+      if (plan) {
+        openFile(sessionId, { kind: "resource", uri: plan.path }, { pin: true });
       }
-      openFile(sessionId, { kind: "resource", uri: plan.path }, { pin: true });
       break;
     }
     case "autonomy": {
-      const index = AUTONOMY.findIndex((item) => item.id === view?.info.autonomy);
-      const next = args
-        ? AUTONOMY.find((item) => item.id === args)
-        : AUTONOMY[(index + 1) % AUTONOMY.length];
-      if (!next) {
-        toast(t("slash.usage", { usage: `/autonomy ${command.usage}` }));
-        break;
-      }
-      void setSessionAutonomy(sessionId, next.id)
+      if (!autonomyNext) break;
+      const chosen = autonomyNext;
+      void setSessionAutonomy(sessionId, chosen.id)
         .then(() =>
-          toast(t("slash.autonomy_set", { label: t(next.label) }), {
-            description: t(next.description),
+          toast(t("slash.autonomy_set", { label: t(chosen.label) }), {
+            description: t(chosen.description),
           }),
         )
         .catch((error) => toast.error(t("slash.autonomy_failed", { error: errorText(error) })));
       break;
     }
     case "permission": {
-      const rest = args.trim().toLowerCase();
-      if (rest === "") {
-        const current =
-          (sessionId === "draft-session"
-            ? useSessions.getState().draftSession?.permission
-            : view?.info.permission) ?? "full";
+      if (!permissionAction) break;
+      if (permissionAction.kind === "show") {
+        const current = ctx.permission ?? "full";
         toast(
           t("slash.perm_current", {
             label: t(PERMISSION_LABEL[current]),
           }),
           {
-            description: t("slash.usage", { usage: `/permission ${command.usage}` }),
+            description: t("slash.usage", { usage: `/permission ${command.usage ?? ""}`.trim() }),
           },
         );
-        break;
-      }
-      if (rest === "clear") {
-        if (sessionId === "draft-session" || !view?.info.permission) {
-          toast(t("slash.perm_none"));
-          break;
-        }
+      } else if (permissionAction.kind === "clear" && view?.info.permission) {
         void setSessionPermission(sessionId, view.info.permission, true)
           .then(() => toast(t("slash.perm_cleared")))
           .catch((error) => toast.error(t("slash.perm_clear_failed", { error: errorText(error) })));
-        break;
+      } else if (permissionAction.kind === "set") {
+        const mode = permissionAction.mode;
+        void setSessionPermission(sessionId, mode)
+          .then(() => toast(t("slash.perm_set", { label: t(PERMISSION_LABEL[mode]) })))
+          .catch((error) => toast.error(t("slash.perm_failed", { error: errorText(error) })));
       }
-      const mode = rest === "workspace-only" ? "workspace_only" : rest;
-      if (!PERMISSION_MODES.includes(mode as SessionPermission)) {
-        toast(t("slash.usage", { usage: `/permission ${command.usage}` }));
-        break;
-      }
-      void setSessionPermission(sessionId, mode as SessionPermission)
-        .then(() =>
-          toast(t("slash.perm_set", { label: t(PERMISSION_LABEL[mode as SessionPermission]) })),
-        )
-        .catch((error) => toast.error(t("slash.perm_failed", { error: errorText(error) })));
       break;
     }
     case "ask":
@@ -588,13 +632,17 @@ export function runSlash(
         composer.pushPending(sessionId, {
           key: crypto.randomUUID(),
           kind: "queue",
-          text: args,
-          images: [],
-          files: [],
+          text: invocation.promptText,
+          images: sendingImages,
+          files: sendingFiles,
           mode: "ask",
         });
       } else {
-        void sendPrompt(sessionId, toInput(args, [], []), { mode: "ask" });
+        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+          mode: "ask",
+          ...uploadOpts,
+        });
       }
       break;
     case "pause":
@@ -637,52 +685,48 @@ export function runSlash(
       applySessionEngine(sessionId, "clm_experimental");
       break;
     case "swarm": {
-      if (args && args !== "off") {
-        void sendPrompt(sessionId, toInput(args, [], []), { swarm: true });
+      if (invocation.branchKind === "text") {
+        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+          swarm: true,
+          ...uploadOpts,
+        });
+        break;
+      }
+      if (invocation.choicePath[0] === "off") {
+        if (sessionId !== "draft-session") {
+          void rpc
+            .call<SwarmViewResult>("swarm/view", { session_id: sessionId })
+            .then(({ board, read_only }) => {
+              if (!board || board.summary.phase === "off") {
+                toast(t("slash.requires_swarm_active", { name: "swarm off" }));
+                return;
+              }
+              if (read_only) {
+                toast(t("sw.readonly"));
+                return;
+              }
+              usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false });
+              return rpc.call("swarm/control", {
+                session_id: sessionId,
+                swarm_id: board.summary.swarm_id,
+                version: board.summary.version,
+                action: { type: "off" },
+              });
+            })
+            .catch((error) => toast.error(errorText(error)));
+        }
         break;
       }
       usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false });
-      if (args === "off" && sessionId !== "draft-session") {
-        void rpc
-          .call<SwarmViewResult>("swarm/view", { session_id: sessionId })
-          .then(({ board, read_only }) => {
-            if (!board || board.summary.phase === "off") return;
-            if (read_only) {
-              toast(t("sw.readonly"));
-              return;
-            }
-            return rpc.call("swarm/control", {
-              session_id: sessionId,
-              swarm_id: board.summary.swarm_id,
-              version: board.summary.version,
-              action: { type: "off" },
-            });
-          })
-          .catch((error) => toast.error(errorText(error)));
-      }
       break;
     }
     case "goal": {
-      // 与 cli/tui 同一套解析：空=查看，edit <objective> 改原文，其余整段当新目标建。
-      const rest = args.trim();
-      const action = ((): GoalAction | null => {
-        if (rest === "") return { action: "show" };
-        if (rest === "clear") return { action: "clear" };
-        if (rest === "pause") return { action: "pause" };
-        if (rest === "resume") return { action: "resume" };
-        if (rest === "edit") return null;
-        const edit = rest.match(/^edit\s+(.+)$/s);
-        if (edit) return { action: "edit", objective: edit[1].trim() };
-        return { action: "create", objective: rest };
-      })();
-      if (!action) {
-        toast(t("slash.usage", { usage: "/goal edit <objective>" }));
-        break;
-      }
+      if (!goalAction) break;
       void rpc
         .call<SessionGoalResult>("session/goal", {
           session_id: sessionId,
-          action,
+          action: goalAction,
         })
         .then((result) => {
           const goal = result.goal;
@@ -705,8 +749,8 @@ export function runSlash(
               armed: t(goal.armed ? "goal.armed" : "goal.halted"),
             }),
           });
-          useTranscript.getState().mutate(sessionId, (view) => {
-            view.goal = goal;
+          useTranscript.getState().mutate(sessionId, (current) => {
+            current.goal = goal;
           });
         })
         .catch((error) => toast.error(t("slash.goal_failed", { error: errorText(error) })));
@@ -723,16 +767,15 @@ export function runSlash(
       useUi.getState().set({ contextDialog: sessionId });
       break;
     case "usage": {
-      const rest = args.trim();
-      if (rest === "") {
+      if (!usageAction) break;
+      if (usageAction.kind === "show") {
         useUi.getState().set({ statusPopover: { sessionId, kind: "usage" } });
-      } else if (rest === "pricing") {
+      } else if (usageAction.kind === "pricing") {
         openSettings("pricing");
-      } else if (rest === "refresh" || rest.startsWith("refresh ")) {
-        const source = rest.slice("refresh".length).trim() || undefined;
+      } else {
         void useConnection
           .getState()
-          .refreshPricing(source)
+          .refreshPricing(usageAction.source)
           .then((status) => {
             toast.success(
               t("slash.pricing_refreshed", {
@@ -745,8 +788,6 @@ export function runSlash(
           .catch((error) =>
             toast.error(t("slash.pricing_refresh_failed", { error: errorText(error) })),
           );
-      } else {
-        toast(t("slash.usage", { usage: `/usage ${command.usage}` }));
       }
       break;
     }
@@ -757,16 +798,16 @@ export function runSlash(
       usePanel.getState().openTab(sessionId, { kind: "jobs" }, { preview: false });
       break;
     case "mcp": {
-      const rest = args.trim();
+      if (!mcpAction) break;
       const cwd = view?.info.cwd;
-      if (rest === "") {
+      if (mcpAction.kind === "show") {
         void useMcp
           .getState()
           .refresh(sessionId !== "draft-session" ? { sessionId, cwd } : { cwd })
           .catch(() => undefined);
         useUi.getState().set({ statusPopover: { sessionId, kind: "mcp" } });
-      } else if (rest === "reconnect" || rest.startsWith("reconnect ")) {
-        const server = rest.slice("reconnect".length).trim() || undefined;
+      } else {
+        const server = mcpAction.server;
         useUi.getState().set({ statusPopover: { sessionId, kind: "mcp" } });
         void useMcp
           .getState()
@@ -781,14 +822,11 @@ export function runSlash(
           .catch((error) =>
             toast.error(t("slash.mcp_reconnect_failed", { error: errorText(error) })),
           );
-      } else {
-        toast(t("slash.usage", { usage: `/mcp ${command.usage}` }));
       }
       break;
     }
     case "plugins": {
-      const rest = args.trim();
-      if (rest === "reload") {
+      if (pluginsAction === "reload") {
         // 草稿会话在 core 里不存在：传空 id，core 按自身工作目录发现插件。
         void rpc
           .call("plugin/reload", {
@@ -799,10 +837,8 @@ export function runSlash(
             toast.success(t("slash.plugins_reloaded"));
           })
           .catch((error) => toast.error(t("slash.plugins_failed", { error: errorText(error) })));
-      } else if (rest === "") {
+      } else if (pluginsAction === "open") {
         openSettings("plugins");
-      } else {
-        toast(t("slash.usage", { usage: `/plugins ${command.usage}` }));
       }
       break;
     }

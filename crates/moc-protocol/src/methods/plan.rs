@@ -104,6 +104,10 @@ impl ClientRequest for SessionSetGrill {}
 pub struct SessionSetGrillParams {
     pub session_id: String,
     pub intensity: GrillIntensity,
+    /// 当会话尚未进入持久 Plan 模式且 `intensity != Off` 时，在单次 RPC 内原子切入 Plan 再设置强度；
+    /// 任一校验失败时零副作用（不残留 `plan_active = true`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enter_plan: bool,
 }
 
 /// `session/plan_mode`：进入或退出 plan 模式。

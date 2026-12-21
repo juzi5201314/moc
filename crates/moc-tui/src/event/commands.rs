@@ -53,14 +53,78 @@ fn conflict_notice(cmd: &str, tag: moc_protocol::commands::SessionConflictTag) -
         SessionConflictTag::SwarmActive => {
             t!("tui.cmd.conflict_swarm_active_fmt", cmd = cmd).into_owned()
         }
+        SessionConflictTag::SwarmStale => {
+            t!("tui.cmd.conflict_swarm_stale_fmt", cmd = cmd).into_owned()
+        }
         SessionConflictTag::PlanActive => {
             t!("tui.cmd.conflict_plan_active_fmt", cmd = cmd).into_owned()
         }
         SessionConflictTag::GoalActive => {
             t!("tui.cmd.conflict_goal_active_fmt", cmd = cmd).into_owned()
         }
+        SessionConflictTag::GoalUnfinished => {
+            t!("tui.cmd.conflict_goal_unfinished_fmt", cmd = cmd).into_owned()
+        }
         SessionConflictTag::FusionPending => {
             t!("tui.cmd.conflict_fusion_pending_fmt", cmd = cmd).into_owned()
+        }
+        SessionConflictTag::EngineLocked => {
+            t!("tui.cmd.conflict_engine_locked_fmt", cmd = cmd).into_owned()
+        }
+    }
+}
+
+fn requirement_notice(cmd: &str, tag: moc_protocol::commands::SessionRequirementTag) -> String {
+    use moc_protocol::commands::SessionRequirementTag;
+    match tag {
+        SessionRequirementTag::Session => {
+            t!("tui.cmd.requires_session_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::SwarmActive => {
+            t!("tui.cmd.requires_swarm_active_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::SwarmPresent => {
+            t!("tui.cmd.requires_swarm_present_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::GoalExists => {
+            t!("tui.cmd.requires_goal_exists_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::GoalEditable => {
+            t!("tui.cmd.requires_goal_editable_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::GoalActive => {
+            t!("tui.cmd.requires_goal_active_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::GoalResumable => {
+            t!("tui.cmd.requires_goal_resumable_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::PlanActive => {
+            if cmd == "confirm-plan" {
+                t!("tui.plan.not_plan_mode").into_owned()
+            } else {
+                t!("tui.cmd.requires_plan_active_fmt", cmd = cmd).into_owned()
+            }
+        }
+        SessionRequirementTag::PlanPresent => {
+            t!("tui.cmd.requires_plan_present_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::GrillActive => {
+            t!("tui.cmd.requires_grill_active_fmt", cmd = cmd).into_owned()
+        }
+        SessionRequirementTag::ActiveWork => {
+            t!("tui.cmd.requires_active_work_fmt", cmd = cmd).into_owned()
+        }
+    }
+}
+
+pub(super) fn gate_notice(
+    cmd: &str,
+    failure: moc_protocol::commands::SessionGateFailure,
+) -> String {
+    match failure {
+        moc_protocol::commands::SessionGateFailure::Conflict(tag) => conflict_notice(cmd, tag),
+        moc_protocol::commands::SessionGateFailure::MissingRequirement(tag) => {
+            requirement_notice(cmd, tag)
         }
     }
 }
@@ -80,7 +144,7 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
     };
     match resolved {
         ResolvedCommand::Builtin(spec) => {
-            // 注册表静态门控：flag、会话、旁支聚焦、运行中、模式冲突与嵌套命令拦截。
+            // 注册表静态门控：flag、会话、旁支聚焦、运行中、状态冲突/前提与嵌套命令拦截。
             if let Some(flag) = spec.flag
                 && !app.features.enabled(flag)
             {
@@ -105,8 +169,9 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
             }
             let allow_exit_plan = (spec.id == CommandId::Plan && rest.trim().is_empty())
                 || (spec.id == CommandId::Grill && rest.trim().eq_ignore_ascii_case("off"));
-            if let Some(tag) = app.command_conflict(spec.conflicts, allow_exit_plan) {
-                app.set_notice(conflict_notice(spec.name, tag));
+            if let Some(failure) = app.command_gate(spec.conflicts, spec.requires, allow_exit_plan)
+            {
+                app.set_notice(gate_notice(spec.name, failure));
                 return;
             }
             if spec.reject_nested_command {
@@ -148,8 +213,11 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
                 app.set_notice(t!("tui.cmd.busy_fmt", cmd = command.name.as_str()));
                 return;
             }
-            if let Some(tag) = app.conflict_state().first_conflict(&command.conflicts) {
-                app.set_notice(conflict_notice(&command.name, tag));
+            if let Some(failure) = app
+                .conflict_state()
+                .check_gate(&command.conflicts, &command.requires)
+            {
+                app.set_notice(gate_notice(&command.name, failure));
                 return;
             }
             let client = connection.client.clone();
@@ -572,10 +640,11 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
 }
 
 /// `/grill [quick|balanced|deep|off] [提示词]`：
-/// - 空参数：不在 Plan 时切入 Plan 并启用 `balanced`；已在 Plan 时循环强度（支持运行中热切）。
-/// - 仅强度档位：实时调用 `session/set_grill`（空闲且未在 Plan 时若切至激活档位会先进入 Plan）。
+/// - 空参数：不在 Plan 时原子切入 Plan 并启用 `balanced`；已在 Plan 时循环强度（支持运行中热切）。
+/// - 仅强度档位：通过单次原子 `session/set_grill`（按需 `enter_plan: true`）生效。
 /// - 携带提示词：空闲时通过原子 `enter_plan` + `grill` 一次发送（未显式指定档位默认 `balanced`）。
 pub(super) fn grill_command(app: &mut App, connection: &EmbeddedConnection, rest: &str) {
+    use moc_protocol::commands::{SessionConflictTag, SessionRequirementTag};
     let Some(session) = app.session.as_ref() else {
         app.set_notice(t!("tui.common.no_session"));
         return;
@@ -592,6 +661,20 @@ pub(super) fn grill_command(app: &mut App, connection: &EmbeddedConnection, rest
             None => (None, trimmed),
         }
     };
+
+    if explicit_level == Some(GrillIntensity::Off) {
+        if !prompt_text.is_empty() {
+            app.set_notice(t!("tui.cmd.grill_off_usage"));
+            return;
+        }
+        if let Some(failure) = app.conflict_state().check_gate(
+            &[SessionConflictTag::SwarmMember],
+            &[SessionRequirementTag::GrillActive],
+        ) {
+            app.set_notice(gate_notice("grill", failure));
+            return;
+        }
+    }
 
     if !prompt_text.is_empty() {
         if app.busy() {
@@ -631,23 +714,11 @@ pub(super) fn grill_command(app: &mut App, connection: &EmbeddedConnection, rest
     let session_id = session.id.clone();
     let events = app.events.clone();
     tokio::spawn(async move {
-        if need_enter_plan
-            && let Err(error) = client
-                .call::<SessionPlanMode>(SessionPlanModeParams {
-                    session_id: session_id.clone(),
-                    active: true,
-                })
-                .await
-        {
-            let _ = events.send(AppEvent::Notice(
-                t!("tui.cmd.plan_failed_fmt", err = error.to_string()).into_owned(),
-            ));
-            return;
-        }
         match client
             .call::<SessionSetGrill>(SessionSetGrillParams {
                 session_id,
                 intensity: target,
+                enter_plan: need_enter_plan,
             })
             .await
         {
@@ -685,6 +756,7 @@ pub(super) fn cycle_grill_live(app: &mut App, connection: &EmbeddedConnection) {
             .call::<SessionSetGrill>(SessionSetGrillParams {
                 session_id,
                 intensity: next,
+                enter_plan: false,
             })
             .await
         {
@@ -703,24 +775,50 @@ pub(super) fn cycle_grill_live(app: &mut App, connection: &EmbeddedConnection) {
 }
 
 /// `/goal […]` 的参数 → `session/goal` 动作：空为查看，`edit <objective>` 改原文，
-/// 其余整段当新目标建。
+/// 无参子命令（`pause`/`resume`/`clear`）拒绝多余尾参，其余整段当新目标建。
 pub(super) fn parse_goal_action(rest: &str) -> Result<moc_protocol::methods::GoalAction, String> {
     use moc_protocol::methods::GoalAction;
     let rest = rest.trim();
-    match rest {
-        "" => Ok(GoalAction::Show),
-        "clear" => Ok(GoalAction::Unset),
-        "pause" => Ok(GoalAction::Pause),
-        "resume" => Ok(GoalAction::Resume),
-        "edit" => Err(t!("tui.cmd.goal_edit_usage").into_owned()),
-        _ => match rest.strip_prefix("edit") {
-            Some(after) if after.starts_with(char::is_whitespace) => Ok(GoalAction::Edit {
-                objective: after.trim().to_owned(),
-            }),
-            _ => Ok(GoalAction::Create {
-                objective: rest.to_owned(),
-            }),
-        },
+    if rest.is_empty() {
+        return Ok(GoalAction::Show);
+    }
+    let (first, tail) = rest
+        .split_once(char::is_whitespace)
+        .map_or((rest, ""), |(first, tail)| (first, tail.trim()));
+    match first {
+        "clear" => {
+            if tail.is_empty() {
+                Ok(GoalAction::Unset)
+            } else {
+                Err(t!("tui.cmd.goal_subcommand_usage_fmt", sub = "clear").into_owned())
+            }
+        }
+        "pause" => {
+            if tail.is_empty() {
+                Ok(GoalAction::Pause)
+            } else {
+                Err(t!("tui.cmd.goal_subcommand_usage_fmt", sub = "pause").into_owned())
+            }
+        }
+        "resume" => {
+            if tail.is_empty() {
+                Ok(GoalAction::Resume)
+            } else {
+                Err(t!("tui.cmd.goal_subcommand_usage_fmt", sub = "resume").into_owned())
+            }
+        }
+        "edit" => {
+            if tail.is_empty() {
+                Err(t!("tui.cmd.goal_edit_usage").into_owned())
+            } else {
+                Ok(GoalAction::Edit {
+                    objective: tail.to_owned(),
+                })
+            }
+        }
+        _ => Ok(GoalAction::Create {
+            objective: rest.to_owned(),
+        }),
     }
 }
 
@@ -766,6 +864,8 @@ pub(super) fn render_goal_note(goal: Option<&moc_protocol::methods::GoalView>) -
 
 /// `/goal`：查看或变更会话目标；`GoalChanged` 更新随后会把 `app.goal` 同步到权威值。
 pub(super) fn goal_command(app: &mut App, connection: &EmbeddedConnection, rest: &str) {
+    use moc_protocol::commands::{SessionConflictTag, SessionRequirementTag};
+    use moc_protocol::methods::GoalAction;
     let Some(session) = app.session.as_ref() else {
         app.set_notice(t!("tui.common.no_session"));
         return;
@@ -777,6 +877,54 @@ pub(super) fn goal_command(app: &mut App, connection: &EmbeddedConnection, rest:
             return;
         }
     };
+    let (conflicts, requires): (&[SessionConflictTag], &[SessionRequirementTag]) = match &action {
+        GoalAction::Show => (
+            &[SessionConflictTag::SwarmMember],
+            &[SessionRequirementTag::GoalExists],
+        ),
+        GoalAction::Create { .. } => (
+            &[
+                SessionConflictTag::SwarmMember,
+                SessionConflictTag::SwarmActive,
+                SessionConflictTag::PlanActive,
+                SessionConflictTag::GoalUnfinished,
+            ],
+            &[],
+        ),
+        GoalAction::Edit { .. } => (
+            &[
+                SessionConflictTag::SwarmMember,
+                SessionConflictTag::SwarmActive,
+            ],
+            &[SessionRequirementTag::GoalEditable],
+        ),
+        GoalAction::Pause => (
+            &[
+                SessionConflictTag::SwarmMember,
+                SessionConflictTag::SwarmActive,
+            ],
+            &[SessionRequirementTag::GoalActive],
+        ),
+        GoalAction::Resume => (
+            &[
+                SessionConflictTag::SwarmMember,
+                SessionConflictTag::SwarmActive,
+                SessionConflictTag::PlanActive,
+            ],
+            &[SessionRequirementTag::GoalResumable],
+        ),
+        GoalAction::Unset => (
+            &[
+                SessionConflictTag::SwarmMember,
+                SessionConflictTag::SwarmActive,
+            ],
+            &[SessionRequirementTag::GoalExists],
+        ),
+    };
+    if let Some(failure) = app.conflict_state().check_gate(conflicts, requires) {
+        app.set_notice(gate_notice("goal", failure));
+        return;
+    }
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();

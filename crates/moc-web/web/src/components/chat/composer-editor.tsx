@@ -94,6 +94,7 @@ class ChipWidget extends WidgetType {
       other.entry.chip.thumb === this.entry.chip.thumb &&
       other.entry.chip.interactive === this.entry.chip.interactive &&
       other.entry.chip.active === this.entry.chip.active &&
+      other.entry.chip.tone === this.entry.chip.tone &&
       sameArgs(other.entry.chip.args, this.entry.chip.args)
     );
   }

@@ -658,17 +658,36 @@ async fn every_slash_command_has_an_execution_branch() {
 #[tokio::test]
 async fn swarm_guide_and_busy_attachment_preserve_the_current_session() {
     let (core, connection, mut app, _root) = setup_test_app_keeping_root().await;
+    // 无蜂群记录时，裸 `/swarm` 与 `/swarm off` 均原地拦截且保留草稿。
     app.prompt.insert_str_raw("/swarm");
     commit_prompt(&mut app, &connection);
-    assert!(matches!(app.modal, Some(Modal::Swarm)));
-    assert!(!app.prompt_running);
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(32, 10)).unwrap();
-    terminal
-        .draw(|frame| crate::render::modal::draw_modal(frame, &mut app))
-        .unwrap();
-    assert!(app.modal_drawn);
-    crate::event::swarm::key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
     assert!(app.modal.is_none());
+    assert!(!app.prompt_running);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("当前会话尚无蜂群记录；使用 /swarm <任务> 启动蜂群。")
+    );
+    app.prompt.clear();
+    app.prompt.insert_str_raw("/swarm off");
+    commit_prompt(&mut app, &connection);
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("当前没有活跃蜂群，无法执行 /swarm。")
+    );
+    app.prompt.clear();
+
+    // Plan 模式下发起蜂群任务同样被拦截并保留草稿。
+    app.session.as_mut().unwrap().plan_active = true;
+    app.prompt.insert_str_raw("/swarm 实现功能");
+    commit_prompt(&mut app, &connection);
+    assert_eq!(app.prompt_text(), "/swarm 实现功能");
+    assert_eq!(
+        app.notice.as_deref(),
+        Some("计划模式下无法执行 /swarm，请先退出或批准计划。")
+    );
+    app.session.as_mut().unwrap().plan_active = false;
+    app.prompt.clear();
+
     let id = app.session.as_ref().unwrap().id.clone();
     let draft = moc_protocol::methods::SwarmSummary {
         root_id: id.clone(),
@@ -686,6 +705,17 @@ async fn swarm_guide_and_busy_attachment_preserve_the_current_session() {
     // Loaded 会先关旧模态；不得吞掉同一会话先到的待审快照。
     app.set_modal(None);
     crate::event::swarm::loaded(&mut app, &connection, &id);
+    assert!(matches!(app.modal, Some(Modal::Swarm)));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(32, 10)).unwrap();
+    terminal
+        .draw(|frame| crate::render::modal::draw_modal(frame, &mut app))
+        .unwrap();
+    assert!(app.modal_drawn);
+    crate::event::swarm::key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    // 有蜂群记录时，裸 `/swarm` 可重新打开看板。
+    app.prompt.insert_str_raw("/swarm");
+    commit_prompt(&mut app, &connection);
     assert!(matches!(app.modal, Some(Modal::Swarm)));
     app.set_modal(None);
     // 收起看板后徽标仍然可点；切到没有群的快照时不能留下过期的点击区域。

@@ -51,14 +51,14 @@ import {
   buildCommandEntries,
   buildSubmenuItems,
   type CommandContext,
-  commandDisabledReason,
-  conflictToastMessage,
   firstEnabledIndex,
-  firstSessionConflict,
+  firstEnabledOptionIndex,
   parseCommandChip,
+  resolveCommandInvocation,
   resolveStage2,
   type SubmenuAction,
   stepEnabledIndex,
+  stepEnabledOptionIndex,
 } from "@/lib/command-params";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
@@ -72,11 +72,12 @@ import {
   pasteToken,
   type TextPaste,
 } from "@/lib/pastes";
+import { pickConfirmPlan } from "@/lib/plan-annotation";
 import { useRefInfo } from "@/lib/ref-inspect";
 import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
 import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
-import { findNestedCommand, fromMeta, parseSlash, runSlash, type SlashCommand } from "@/lib/slash";
+import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -113,7 +114,7 @@ import {
 } from "@/store/composer";
 import { selectCommands, selectFeatures, selectModels, useConnection } from "@/store/connection";
 import { useFiles } from "@/store/files";
-import { reacquire, togglePlanMode } from "@/store/lifecycle";
+import { reacquire } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
 import { useSessions } from "@/store/sessions";
@@ -174,8 +175,6 @@ type RefsPayload = {
   files: ComposerFile[];
   pastes?: TextPaste[];
 };
-/** 输入以 `/plan` 加空白开头即视为确认命令；其后的文本留作 plan 模式下的草稿。 */
-const PLAN_PREFIX = /^\/plan\s+/;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -367,6 +366,7 @@ function pluginSlashCommands(plugins: PluginInfo[] | null | undefined): SlashCom
           execution: command.execution ?? "main_operation",
           availableDuringTask: command.available_during_task ?? false,
           conflicts: command.conflicts?.length ? command.conflicts : ["swarm_member"],
+          requires: command.requires?.length ? command.requires : undefined,
         })),
   );
 }
@@ -380,6 +380,7 @@ type ComposerBarProps = {
 export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const t = useT();
   const editorRef = useRef<ComposerEditorHandle>(null);
+  const composerCardRef = useRef<HTMLDivElement>(null);
   const editorBoxRef = useRef<HTMLDivElement>(null);
   const suggestionsId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -404,6 +405,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const [missingParamError, setMissingParamError] = useState(false);
   /** Esc 关闭补全或叶子填充后记下当时的输入，内容变化前不再弹出。 */
   const [dismissedAt, setDismissedAt] = useState<string | null>(null);
+  /** 内联参数提示按命令路径维度持久隐藏（Esc / × 触发，逐字键入同命令参数不复活）。 */
+  const [dismissedHintKey, setDismissedHintKey] = useState<string | null>(null);
   /** 点开命令胶囊编辑非自然语言参数的浮层开关。 */
   const [chipEditorOpen, setChipEditorOpen] = useState(false);
   const chipAnchorRef = useRef<HTMLElement | null>(null);
@@ -415,7 +418,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const plugins = useTranscript((state) => state.bySession[sessionId]?.plugins);
 
   const info = useTranscript((state) => state.bySession[sessionId]?.info);
-  const draftPermission = useSessions((state) => state.draftSession?.permission);
+  const draftSession = useSessions((state) => state.draftSession);
+  const draftPermission = draftSession?.permission;
   const promptRunning = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
   const activeOperationId = useTranscript(
     (state) => state.bySession[sessionId]?.activeOperationId ?? null,
@@ -460,6 +464,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const images = draft?.images ?? EMPTY_IMAGES;
   const files = draft?.files ?? EMPTY_FILES;
   const pastes = draft?.pastes ?? EMPTY_PASTES;
+  const hasAttachments = images.length > 0 || files.length > 0;
   const textPastes = useMemo(() => pasteSpans(text, pastes), [text, pastes]);
   const visiblePastes = useMemo(
     () => [...new Map(textPastes.map(({ paste }) => [paste.id, paste])).values()],
@@ -496,7 +501,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const todos = useMemo(() => (phases ?? []).flatMap((phase) => phase.items), [phases]);
   const cwd = useTranscript((state) => state.bySession[sessionId]?.info.cwd);
-  const draftCwd = useSessions((state) => state.draftSession?.cwd);
+  const draftCwd = draftSession?.cwd;
   const defaultCwd = useConnection((state) => state.config?.cwd);
   const effectiveCwd = (isDraft ? draftCwd : cwd) ?? defaultCwd;
   const mcpSnapshot = useMcp((state) => (effectiveCwd ? state.byCwd[effectiveCwd] : undefined));
@@ -513,24 +518,59 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const builtin = new Set(builtinCommands.map((command) => command.name));
     return [...builtinCommands, ...pluginCommands.filter((command) => !builtin.has(command.name))];
   }, [builtinMetas, pluginCommands]);
-  const swarmActive = useTranscript((state) => {
-    const summary = state.bySession[sessionId]?.swarm;
-    return Boolean(summary && summary.phase !== "off");
-  });
+  const swarmSummary = useTranscript((state) => state.bySession[sessionId]?.swarm);
+  const swarmPresent = Boolean(swarmSummary);
+  const swarmActive = Boolean(swarmSummary && swarmSummary.phase !== "off");
+  const swarmStale = Boolean(
+    swarmSummary &&
+      (swarmSummary.phase === "pending" ||
+        swarmSummary.phase === "planning" ||
+        (swarmSummary.phase !== "off" && swarmSummary.paused)),
+  );
   const swarmMember = Boolean(info?.agent_preset?.startsWith("swarm-"));
-  const planActive = Boolean(info?.plan_active);
-  const goalActive = useTranscript((state) => state.bySession[sessionId]?.goal?.phase === "active");
+  const planActive = Boolean(
+    isDraft ? (draftSession?.plan ?? info?.plan_active) : info?.plan_active,
+  );
+  const grill = (isDraft ? (draftSession?.grill ?? info?.grill) : info?.grill) ?? "off";
+  const grillActive = planActive && grill !== "off";
+  const goalView = useTranscript((state) => state.bySession[sessionId]?.goal);
+  const goalExists = Boolean(goalView);
+  const goalActive = goalView?.phase === "active";
+  const goalUnfinished = Boolean(goalView && goalView.phase !== "complete");
+  const goalResumable = goalView?.phase === "paused" || goalView?.phase === "blocked";
+  const activeAgents = useTranscript((state) => {
+    const agents = state.bySession[sessionId]?.agents;
+    if (!agents) return false;
+    return Object.values(agents).some(
+      (agent) => agent.status === "running" || agent.status === "queued",
+    );
+  });
+  const sessionPlans = useTranscript((state) =>
+    isDraft ? undefined : state.bySession[sessionId]?.plans,
+  );
+  const planPresent = useMemo(() => Boolean(pickConfirmPlan(sessionPlans)), [sessionPlans]);
   const commandCtx = useMemo<CommandContext>(
     () => ({
       isDraft,
       promptRunning,
       skillsWorking,
+      readOnly,
       swarmActive,
+      swarmPresent,
       swarmMember,
+      swarmStale,
       planActive,
+      planPresent,
+      grill,
+      grillActive,
+      goalExists,
       goalActive,
+      goalUnfinished,
+      goalResumable,
       fusionPending: false,
-      autonomy: info?.autonomy,
+      engineLocked: Boolean(info?.engine_locked),
+      activeWork: promptRunning || activeAgents,
+      autonomy: isDraft ? (draftSession?.autonomy ?? info?.autonomy) : info?.autonomy,
       permission: isDraft ? draftPermission : info?.permission,
       mcpServers: mcpSnapshot?.servers,
     }),
@@ -538,10 +578,22 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       isDraft,
       promptRunning,
       skillsWorking,
+      readOnly,
       swarmActive,
+      swarmPresent,
       swarmMember,
+      swarmStale,
       planActive,
+      planPresent,
+      grill,
+      grillActive,
+      goalExists,
       goalActive,
+      goalUnfinished,
+      goalResumable,
+      info?.engine_locked,
+      activeAgents,
+      draftSession?.autonomy,
       info?.autonomy,
       info?.permission,
       draftPermission,
@@ -559,8 +611,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   // ---------- 引用控件 ----------
 
   const parsedCommand = useMemo(
-    () => (askExpanded || bashMode ? null : parseCommandChip(text, commands, commandCtx, typingAt)),
-    [askExpanded, bashMode, text, commands, commandCtx, typingAt],
+    () =>
+      askExpanded || bashMode
+        ? null
+        : parseCommandChip(text, commands, commandCtx, typingAt, features, hasAttachments),
+    [askExpanded, bashMode, text, commands, commandCtx, typingAt, features, hasAttachments],
   );
   const command = parsedCommand ? { start: parsedCommand.start, end: parsedCommand.end } : null;
   const fileNames = useMemo(() => files.map((file) => file.name), [files]);
@@ -582,9 +637,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     resourceTokens,
     isDraft ? effectiveCwd : undefined,
   );
-  const sessionPlans = useTranscript((state) =>
-    isDraft ? undefined : state.bySession[sessionId]?.plans,
-  );
   const resourceTitles = useFiles((state) =>
     isDraft ? undefined : state.bySession[sessionId]?.resourceTitles,
   );
@@ -597,11 +649,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         const lastDesc =
           parsedCommand.chipArgs.at(-1)?.matchedChoice?.description ||
           parsedCommand.command.description;
+        const baseDetail = parsedCommand.invalidReason ?? lastDesc;
         const detail = parsedCommand.editable
-          ? lastDesc
-            ? `${lastDesc} · ${t("cmd.click_to_edit")}`
+          ? baseDetail
+            ? `${baseDetail} · ${t("cmd.click_to_edit")}`
             : t("cmd.click_to_edit")
-          : parsedCommand.command.description;
+          : (parsedCommand.invalidReason ?? parsedCommand.command.description);
         return [
           {
             ...at,
@@ -612,6 +665,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               detail,
               interactive: parsedCommand.editable,
               active: chipEditorOpen,
+              tone: parsedCommand.invalidReason ? "invalid" : undefined,
             },
           },
         ];
@@ -692,7 +746,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const chipsKey = `${chips
     .map(
       ({ from, to, chip }) =>
-        `${from}:${to}:${chip.kind}:${chip.label}:${chip.args?.join("\0") ?? ""}:${chip.detail ?? ""}:${chip.interactive ? 1 : 0}:${chip.active ? 1 : 0}`,
+        `${from}:${to}:${chip.kind}:${chip.label}:${chip.args?.join("\0") ?? ""}:${chip.detail ?? ""}:${chip.interactive ? 1 : 0}:${chip.active ? 1 : 0}:${chip.tone ?? ""}`,
     )
     .join("\n")}|${images.map((image) => image.id).join(",")}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: chipsKey 是 chips 的内容指纹，避免每次渲染都重建装饰
@@ -706,6 +760,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   useEffect(() => {
     setChipEditorOpen(false);
     setDismissedAt(null);
+    setDismissedHintKey(null);
     setMissingParamError(false);
     setTypingAt(null);
     setCursor(useComposer.getState().drafts[draftKey]?.text.length ?? 0);
@@ -769,7 +824,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (
       askExpanded ||
       chipEditorOpen ||
-      dismissedAt === text ||
       commandEntries.length > 0 ||
       activeResourceSuggestions.length > 0 ||
       token !== null
@@ -798,7 +852,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   }, [
     askExpanded,
     chipEditorOpen,
-    dismissedAt,
     text,
     commandEntries.length,
     activeResourceSuggestions.length,
@@ -818,17 +871,13 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       ? "commands"
       : activeResourceSuggestions.length > 0
         ? "resources"
-        : stage2?.kind === "choices"
+        : dismissedAt !== text && stage2?.kind === "choices"
           ? "args"
-          : stage2?.kind === "hint"
-            ? "hint"
-            : null;
+          : null;
   const liveOverlayPayload = useMemo(() => {
     if (activeOverlay === "commands") return { kind: "commands" as const, entries: commandEntries };
     if (activeOverlay === "args" && stage2?.kind === "choices")
       return { kind: "args" as const, state: stage2 };
-    if (activeOverlay === "hint" && stage2?.kind === "hint")
-      return { kind: "hint" as const, state: stage2 };
     if (activeOverlay === "resources")
       return {
         kind: "resources" as const,
@@ -838,6 +887,30 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     return null;
   }, [activeOverlay, commandEntries, stage2, tokenPrefix, activeResourceSuggestions]);
   const overlayPayload = useFrozenValue(liveOverlayPayload);
+
+  // 内联参数提示条（不悬浮、不遮挡工具栏）：仅参数为空、缺必填报错或空动态列表时显示，
+  // 一旦开始输入自由文本自动收起；Esc / × 按命令路径持久隐藏，同命令继续键入不复活。
+  const hintKey = stage2?.kind === "hint" ? `${stage2.command.name}:${stage2.commandPath}` : null;
+  useEffect(() => {
+    if (dismissedHintKey !== null && dismissedHintKey !== hintKey) {
+      setDismissedHintKey(null);
+    }
+  }, [dismissedHintKey, hintKey]);
+  const showInlineHint = Boolean(
+    stage2?.kind === "hint" &&
+      !chipEditorOpen &&
+      !stage2.disabledReason &&
+      dismissedHintKey !== hintKey &&
+      (stage2.empty || missingParamError || Boolean(stage2.emptyDynamicNotice)),
+  );
+  const displayInlineHint = useFrozenValue(
+    showInlineHint && stage2?.kind === "hint" ? stage2 : null,
+  );
+  const dismissInlineHint = () => {
+    if (hintKey) setDismissedHintKey(hintKey);
+    setMissingParamError(false);
+  };
+
   const displayParsedCommand = useFrozenValue(parsedCommand?.editable ? parsedCommand : null);
   const displayPending = useFrozenValue(pending.length > 0 ? pending : null);
   const activeCommandEntry =
@@ -877,7 +950,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           .map((entry) => `${entry.command.name}:${entry.disabledReason ?? ""}`)
           .join("|")
       : activeOverlay === "args" && stage2?.kind === "choices"
-        ? stage2.items.map((item) => item.key).join("|")
+        ? stage2.items.map((item) => `${item.key}:${item.disabledReason ?? ""}`).join("|")
         : activeOverlay === "resources"
           ? String(activeResourceSuggestions.length)
           : "";
@@ -886,7 +959,13 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   useEffect(() => {
     setFocusPane("list");
     setSubActiveIndex(-1);
-    setActiveIndex(activeOverlay === "commands" ? firstEnabledIndex(commandEntries) : 0);
+    setActiveIndex(
+      activeOverlay === "commands"
+        ? firstEnabledIndex(commandEntries)
+        : activeOverlay === "args" && stage2?.kind === "choices"
+          ? firstEnabledOptionIndex(stage2.items)
+          : 0,
+    );
   }, [activeOverlay, commandListKey]);
 
   // ---------- 输入框 ----------
@@ -931,6 +1010,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const fillCommandText = (value: string, closeMenu: boolean, preferHint = false) => {
     useComposer.getState().setText(draftKey, value);
     setDismissedAt(closeMenu ? value : null);
+    setDismissedHintKey(null);
     setPreferHintFor(preferHint ? value : null);
     setFocusPane("list");
     setSubActiveIndex(-1);
@@ -938,34 +1018,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     setCursor(value.length);
     setTypingAt(null);
     requestAnimationFrame(() => editorRef.current?.setCaret(value.length));
-  };
-
-  /** `/plan` 一经确认（补全选中或其后键入空白）即切换 plan 叠加态，命令本身不留在输入框。 */
-  const consumePlan = (rest: string): boolean => {
-    if (running) {
-      toast(skillsWorking ? t("slash.skills_busy") : t("slash.running", { name: "plan" }));
-      return false;
-    }
-    const planCommand = commands.find((item) => !item.plugin && item.name === "plan");
-    if (planCommand) {
-      const disabled = commandDisabledReason(planCommand, commandCtx);
-      if (disabled) {
-        toast(disabled);
-        return false;
-      }
-    }
-    if (rest.trim()) {
-      const nested = findNestedCommand(rest, commands);
-      if (nested) {
-        toast(t("slash.nested_command", { name: "plan", nested }));
-        return false;
-      }
-    }
-    setText(rest, rest.length);
-    void togglePlanMode(sessionId, !info?.plan_active).catch((error) =>
-      toast.error(t("slash.plan_failed", { error: errorText(error) })),
-    );
-    return true;
   };
 
   const pickCommand = (index: number) => {
@@ -976,10 +1028,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       return;
     }
     const command = entry.command;
-    if (!command.plugin && command.name === "plan") {
-      consumePlan("");
-      return;
-    }
     if (command.params?.length || command.usage) {
       fillCommandText(`/${command.name} `, false);
       return;
@@ -1000,6 +1048,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (stage2?.kind !== "choices") return;
     const item = stage2.items[index];
     if (!item) return;
+    if (item.disabledReason) {
+      toast(item.disabledReason);
+      return;
+    }
     fillCommandText(item.fillText, item.closeMenu);
   };
 
@@ -1346,52 +1398,53 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       void runBash(sessionId, command, exclude);
       return;
     }
-    // 必填命令参数留空直接回车：保留草稿，点亮参数引导条上的必填提示。
-    if (!attached) {
-      const pendingHint = resolveStage2(text, text.length, commands, features, commandCtx);
-      if (pendingHint?.kind === "hint" && pendingHint.missingRequired) {
-        setDismissedAt(null);
-        setMissingParamError(true);
-        return;
-      }
-    }
     // `.` 独占整条输入时是 /retry 的快捷写法：转写成命令，走同一套门控。
     const dispatch = trimmed === "." ? "/retry" : trimmed;
-    if (!attached && runSlash(sessionId, dispatch, commands, features)) return;
-
-    const slash = attached ? parseSlash(trimmed) : null;
-    const swarmCommand =
-      slash?.name === "swarm"
-        ? commands.find((cmd) => !cmd.plugin && cmd.name === "swarm")
-        : undefined;
-    const swarm = Boolean(swarmCommand);
-    if (swarm && slash) {
-      if (running || slash.args === "off") {
-        toast(t(running ? "sw.idle" : "sw.no_off_files"));
-        return;
+    const invocation = resolveCommandInvocation(dispatch, commands, commandCtx, features, {
+      hasAttachments: attached,
+    });
+    if (invocation) {
+      // 必填命令参数留空直接回车（且无其他门控/语法错误）：保留草稿，点亮内联参数提示条上的必填提示。
+      if (
+        !attached &&
+        invocation.missingRequiredParam &&
+        !invocation.gateFailure &&
+        !invocation.invalidArgsMessage
+      ) {
+        const pendingHint = resolveStage2(text, text.length, commands, features, commandCtx);
+        if (pendingHint?.kind === "hint" && pendingHint.missingRequired) {
+          setDismissedHintKey(null);
+          setMissingParamError(true);
+          return;
+        }
       }
-      const textConflict = firstSessionConflict(
-        swarmCommand?.params?.[0]?.textConflicts,
-        commandCtx,
-      );
-      if (textConflict) {
-        toast(conflictToastMessage("swarm", textConflict));
-        return;
-      }
-      const nested = findNestedCommand(slash.args, commands);
-      if (nested) {
-        toast(t("slash.nested_command", { name: "swarm", nested }));
+      if (
+        runSlash(
+          sessionId,
+          dispatch,
+          commands,
+          features,
+          attached
+            ? {
+                images: sendingImages,
+                files,
+                keepDraft: outgoing.keep,
+                sentDraft: { text, images, files, pastes },
+              }
+            : undefined,
+        )
+      ) {
         return;
       }
     }
-    const input = toInput(swarm && slash ? slash.args : trimmed, sendingImages, files);
+
+    const input = toInput(trimmed, sendingImages, files);
     useComposer.getState().restore(sessionId, outgoing.keep);
     if (!running) {
       const uploads = files.filter((file) => !file.path);
       const sentDraft = { text, images, files, pastes };
       stashSubmittedDraft(sessionId, sentDraft);
       void sendPrompt(sessionId, input, {
-        ...(swarm ? { swarm } : {}),
         ...(uploads.length > 0 ? { uploads: { files: uploads, draft: sentDraft } } : {}),
       });
       return;
@@ -1726,7 +1779,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       if (focusPane === "sub" && subCount > 0) {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           const step = event.key === "ArrowDown" ? 1 : -1;
-          setSubActiveIndex((index) => (index < 0 ? 0 : (index + step + subCount) % subCount));
+          setSubActiveIndex((index) => stepEnabledOptionIndex(activeSubmenu.flat, index, step));
           return handled();
         }
         if (event.key === "ArrowLeft" || event.key === "Escape") {
@@ -1735,7 +1788,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           return handled();
         }
         if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
-          const chosen = activeSubmenu.flat[Math.max(subActiveIndex, 0)];
+          const chosen = subActiveIndex >= 0 ? activeSubmenu.flat[subActiveIndex] : undefined;
           if (chosen) pickSubAction(chosen);
           return handled();
         }
@@ -1751,9 +1804,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           !activeCommandEntry.disabledReason &&
           subCount > 0
         ) {
-          setFocusPane("sub");
-          setSubActiveIndex(0);
-          return handled();
+          const firstSub = firstEnabledOptionIndex(activeSubmenu.flat);
+          if (firstSub >= 0) {
+            setFocusPane("sub");
+            setSubActiveIndex(firstSub);
+            return handled();
+          }
         }
         if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
           pickCommand(activeIndex);
@@ -1765,15 +1821,24 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         }
       }
     } else if (activeOverlay === "args" && stage2?.kind === "choices" && stage2.items.length > 0) {
-      const count = stage2.items.length;
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         const step = event.key === "ArrowDown" ? 1 : -1;
-        setActiveIndex((index) => (index + step + count) % count);
+        const next = stepEnabledOptionIndex(stage2.items, activeIndex, step);
+        if (next >= 0) setActiveIndex(next);
         return handled();
       }
-      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
-        pickArgChoice(activeIndex);
+      if (event.key === "Tab") {
+        if (activeIndex >= 0 && !stage2.items[activeIndex]?.disabledReason) {
+          pickArgChoice(activeIndex);
+        }
         return handled();
+      }
+      if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+        if (activeIndex >= 0 && !stage2.items[activeIndex]?.disabledReason) {
+          pickArgChoice(activeIndex);
+          return handled();
+        }
+        // 当所有子选项均不可用时（如新会话下 `/swarm ` 的 `off` 置灰），回车不误选置灰项，交由正常提交流程裁决。
       }
       if (event.key === "Escape") {
         setDismissedAt(text);
@@ -1794,8 +1859,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         setDismissedAt(text);
         return handled();
       }
-    } else if (activeOverlay === "hint" && event.key === "Escape") {
-      setDismissedAt(text);
+    } else if (showInlineHint && event.key === "Escape") {
+      dismissInlineHint();
       return handled();
     }
     if (askExpanded) {
@@ -1837,10 +1902,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   };
 
   const onEditorChange = (value: string, caret: number, typed: boolean, deleted = false) => {
-    if (!askExpanded) {
-      const plan = PLAN_PREFIX.exec(value);
-      if (plan && consumePlan(value.slice(plan[0].length))) return;
-    }
     setText(value);
     setCursor(caret);
     setTypingAt((prev) => (typed || (deleted && prev !== null) ? caret : null));
@@ -2065,101 +2126,106 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             />
           )}
 
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: 点击空白处聚焦输入框只是鼠标便利 */}
-          {/* biome-ignore lint/a11y/useKeyWithClickEvents: 键盘本就在输入框内 */}
-          <div
-            inert={askExpanded && askState.submitting}
-            onClick={(event) => {
-              if (event.target === event.currentTarget) editorRef.current?.focus();
+          <Popover
+            open={activeOverlay !== null}
+            onOpenChange={(open) => {
+              if (!open) setDismissedAt(text);
             }}
-            className={cn(
-              "relative rounded-[16px] bg-card transition-shadow",
-              bashMode && "ring-1 ring-inset ring-warn/50",
-            )}
           >
-            {!askExpanded && (
-              <ShellModeNotice
-                text={text}
-                permission={isDraft ? draftPermission : info?.permission}
-              />
-            )}
-            <PastePreviews
-              pastes={visiblePastes}
-              imageCount={images.length}
-              onChange={(id, content) => useComposer.getState().updatePaste(draftKey, id, content)}
-              onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
-            />
-
-            <FoldPanel open={images.length > 0 && !acceptsImages}>
-              <div className="px-3 pt-3">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Alert variant="warning" className="px-3 py-2" tabIndex={0}>
-                      <TriangleAlertIcon />
-                      <AlertDescription>{t("cb.images_disabled")}</AlertDescription>
-                    </Alert>
-                  </TooltipTrigger>
-                  <TooltipContent>{t("cb.model_no_images")}</TooltipContent>
-                </Tooltip>
-              </div>
-            </FoldPanel>
-            {images.length > 0 && (
-              <Attachments variant="grid" className="px-3 pt-3">
-                {images.map((image, index) => (
-                  <DraftImage
-                    key={image.id}
-                    draftKey={draftKey}
-                    image={image}
-                    index={index}
-                    acceptsImages={acceptsImages}
-                    onAnnotate={() => editDraftImage(image)}
+            <PopoverAnchor asChild>
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: 点击空白处聚焦输入框只是鼠标便利 */}
+              {/* biome-ignore lint/a11y/useKeyWithClickEvents: 键盘本就在输入框内 */}
+              <div
+                ref={composerCardRef}
+                inert={askExpanded && askState.submitting}
+                onClick={(event) => {
+                  if (event.target === event.currentTarget) editorRef.current?.focus();
+                }}
+                className={cn(
+                  "relative rounded-[16px] bg-card transition-shadow",
+                  bashMode && "ring-1 ring-inset ring-warn/50",
+                )}
+              >
+                {!askExpanded && (
+                  <ShellModeNotice
+                    text={text}
+                    permission={isDraft ? draftPermission : info?.permission}
                   />
-                ))}
-              </Attachments>
-            )}
+                )}
+                <PastePreviews
+                  pastes={visiblePastes}
+                  imageCount={images.length}
+                  onChange={(id, content) =>
+                    useComposer.getState().updatePaste(draftKey, id, content)
+                  }
+                  onRemove={(id) => useComposer.getState().removePaste(draftKey, id)}
+                />
 
-            {files.length > 0 && (
-              <Attachments variant="inline" className="px-3 pt-3">
-                {files.map((file) => (
-                  <Attachment
-                    key={file.id}
-                    data={{
-                      id: file.id,
-                      type: "file",
-                      url: "",
-                      filename: `#${file.name}`,
-                      mediaType: "application/octet-stream",
-                    }}
-                    onRemove={() => useComposer.getState().removeFile(draftKey, file.id)}
-                    title={file.path ?? (file.uploading ? t("cb.uploading") : t("cb.file_pending"))}
-                  >
-                    <AttachmentPreview
-                      fallbackIcon={
-                        file.uploading ? (
-                          <Loader2Icon className="size-3 animate-spin text-muted-foreground" />
-                        ) : (
-                          <FileTypeIcon name={file.name} className="size-3" />
-                        )
-                      }
-                    />
-                    <MediaPreview file={file} inputs={askExpanded ? [] : model?.inputs} />
-                    <AttachmentInfo />
-                    <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                      {formatBytes(file.size)}
-                    </span>
-                    <AttachmentRemove label={t("cb.remove_file", { name: file.name })} />
-                  </Attachment>
-                ))}
-              </Attachments>
-            )}
+                <FoldPanel open={images.length > 0 && !acceptsImages}>
+                  <div className="px-3 pt-3">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Alert variant="warning" className="px-3 py-2" tabIndex={0}>
+                          <TriangleAlertIcon />
+                          <AlertDescription>{t("cb.images_disabled")}</AlertDescription>
+                        </Alert>
+                      </TooltipTrigger>
+                      <TooltipContent>{t("cb.model_no_images")}</TooltipContent>
+                    </Tooltip>
+                  </div>
+                </FoldPanel>
+                {images.length > 0 && (
+                  <Attachments variant="grid" className="px-3 pt-3">
+                    {images.map((image, index) => (
+                      <DraftImage
+                        key={image.id}
+                        draftKey={draftKey}
+                        image={image}
+                        index={index}
+                        acceptsImages={acceptsImages}
+                        onAnnotate={() => editDraftImage(image)}
+                      />
+                    ))}
+                  </Attachments>
+                )}
 
-            <Popover
-              open={activeOverlay !== null}
-              onOpenChange={(open) => {
-                if (!open) setDismissedAt(text);
-              }}
-            >
-              <PopoverAnchor asChild>
+                {files.length > 0 && (
+                  <Attachments variant="inline" className="px-3 pt-3">
+                    {files.map((file) => (
+                      <Attachment
+                        key={file.id}
+                        data={{
+                          id: file.id,
+                          type: "file",
+                          url: "",
+                          filename: `#${file.name}`,
+                          mediaType: "application/octet-stream",
+                        }}
+                        onRemove={() => useComposer.getState().removeFile(draftKey, file.id)}
+                        title={
+                          file.path ?? (file.uploading ? t("cb.uploading") : t("cb.file_pending"))
+                        }
+                      >
+                        <AttachmentPreview
+                          fallbackIcon={
+                            file.uploading ? (
+                              <Loader2Icon className="size-3 animate-spin text-muted-foreground" />
+                            ) : (
+                              <FileTypeIcon name={file.name} className="size-3" />
+                            )
+                          }
+                        />
+                        <MediaPreview file={file} inputs={askExpanded ? [] : model?.inputs} />
+                        <AttachmentInfo />
+                        <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                          {formatBytes(file.size)}
+                        </span>
+                        <AttachmentRemove label={t("cb.remove_file", { name: file.name })} />
+                      </Attachment>
+                    ))}
+                  </Attachments>
+                )}
+
                 <div ref={editorBoxRef}>
                   {/* 草稿切换时重建 CodeMirror，撤销和重做不能跨会话或题目。 */}
                   <ComposerEditor
@@ -2182,7 +2248,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                       activeOverlay === "resources"
                         ? {
                             "aria-controls": suggestionsId,
-                            "aria-activedescendant": `${suggestionsId}-${activeIndex}`,
+                            ...(activeIndex >= 0
+                              ? { "aria-activedescendant": `${suggestionsId}-${activeIndex}` }
+                              : {}),
                           }
                         : {}),
                     }}
@@ -2195,295 +2263,299 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     onCopy={onCopy}
                   />
                 </div>
-              </PopoverAnchor>
-              {overlayPayload?.kind === "commands" && (
-                <CommandMenu
-                  id={suggestionsId}
-                  side={inline ? "bottom" : "top"}
-                  entries={overlayPayload.entries}
-                  active={activeIndex}
-                  focusPane={focusPane}
-                  subActive={subActiveIndex}
-                  ctx={commandCtx}
-                  onPickCommand={pickCommand}
-                  onHoverCommand={(index) => {
-                    setActiveIndex(index);
-                    setFocusPane("list");
-                    setSubActiveIndex(-1);
-                  }}
-                  onPickSubAction={pickSubAction}
-                  onHoverSubAction={(index) => {
-                    setFocusPane("sub");
-                    setSubActiveIndex(index);
-                  }}
-                  inputRef={editorBoxRef}
-                />
-              )}
-              {overlayPayload?.kind === "args" && (
-                <CommandArgMenu
-                  id={suggestionsId}
-                  side={inline ? "bottom" : "top"}
-                  state={overlayPayload.state}
-                  active={activeIndex}
-                  onPick={pickArgChoice}
-                  onHover={setActiveIndex}
-                  inputRef={editorBoxRef}
-                />
-              )}
-              {overlayPayload?.kind === "hint" && (
-                <CommandParamHint
-                  side={inline ? "bottom" : "top"}
-                  state={overlayPayload.state}
-                  missingError={missingParamError}
-                  inputRef={editorBoxRef}
-                />
-              )}
-              {overlayPayload?.kind === "resources" && (
-                <SuggestionMenu
-                  id={suggestionsId}
-                  side={inline ? "bottom" : "top"}
-                  wide
-                  heading={t(overlayPayload.heading)}
-                  items={overlayPayload.items}
-                  active={activeIndex}
-                  onPick={pickResource}
-                  onHover={setActiveIndex}
-                  inputRef={editorBoxRef}
-                />
-              )}
-            </Popover>
 
-            {displayParsedCommand && (
-              <CommandChipEditor
-                open={chipEditorOpen && Boolean(parsedCommand?.editable)}
+                <FoldPanel open={showInlineHint}>
+                  {displayInlineHint && (
+                    <CommandParamHint
+                      state={displayInlineHint}
+                      missingError={missingParamError}
+                      onDismiss={dismissInlineHint}
+                    />
+                  )}
+                </FoldPanel>
+
+                {displayParsedCommand && (
+                  <CommandChipEditor
+                    open={chipEditorOpen && Boolean(parsedCommand?.editable)}
+                    side={inline ? "bottom" : "top"}
+                    parsed={displayParsedCommand}
+                    text={text}
+                    ctx={commandCtx}
+                    getAnchorElement={getChipAnchor}
+                    onApply={applyChipEdit}
+                    onClose={closeChipEditor}
+                  />
+                )}
+
+                <div
+                  className={cn(
+                    "flex flex-wrap items-center gap-1 px-2.5 sm:px-3",
+                    askExpanded ? "min-h-11 pb-1.5" : "min-h-12 pb-2",
+                  )}
+                >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(event) => {
+                      const files = [...(event.target.files ?? [])];
+                      event.target.value = "";
+                      void addFiles(files);
+                    }}
+                  />
+                  <AddContextMenu
+                    key={sessionId}
+                    sessionId={isDraft ? undefined : sessionId}
+                    disabled={reading}
+                    canCommand={!askExpanded && !text.trim() && !attached}
+                    hideCommands={askExpanded}
+                    canSkill={!bashMode && (!isDraft || Boolean(effectiveCwd))}
+                    onUpload={() => fileInputRef.current?.click()}
+                    onBrowseServer={browseServer}
+                    onDrawSketch={openDrawSketch}
+                    onInsert={insertTrigger}
+                    onInsertRef={(uri) => insertRef(uri)}
+                    onClose={() => editorRef.current?.focus()}
+                  />
+                  {!askExpanded && (
+                    <>
+                      <SessionOptions sessionId={sessionId} />
+                      <PlanToggle sessionId={sessionId} disabled={running} />
+                    </>
+                  )}
+
+                  <div className="ml-auto flex min-w-0 items-center gap-1">
+                    {askExpanded && activeAsk ? (
+                      <>
+                        {activeAsk.questions.length > 1 && (
+                          <div className="mr-1 flex items-center gap-0.5">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  disabled={askIndex <= 0}
+                                  aria-label={t("req.prev")}
+                                  onClick={() =>
+                                    useAsk
+                                      .getState()
+                                      .setIndex(activeAsk.request_id, Math.max(0, askIndex - 1))
+                                  }
+                                  className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                                >
+                                  <ChevronLeftIcon className="size-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent side="top">{t("req.prev")}</TooltipContent>
+                            </Tooltip>
+                            <span className="px-1 text-xs tabular-nums text-text-tertiary">
+                              {askIndex + 1}/{activeAsk.questions.length}
+                            </span>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  disabled={askIsLast}
+                                  aria-label={t("req.next")}
+                                  onClick={() =>
+                                    useAsk
+                                      .getState()
+                                      .setIndex(
+                                        activeAsk.request_id,
+                                        Math.min(activeAsk.questions.length - 1, askIndex + 1),
+                                      )
+                                  }
+                                  className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                                >
+                                  <ChevronRightIcon className="size-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent side="top">{t("req.next")}</TooltipContent>
+                            </Tooltip>
+                          </div>
+                        )}
+                        {askShowSubmit ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                onClick={submitAsk}
+                                disabled={!askCanSubmit}
+                                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
+                              >
+                                <span>{t("req.submit")}</span>
+                                <ArrowUpIcon className="size-3.5" strokeWidth={2.2} />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">
+                              {askUploading
+                                ? t("cb.uploading")
+                                : askAllAnswered
+                                  ? t("req.submit_hint")
+                                  : t("req.complete_all")}
+                            </TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              useAsk
+                                .getState()
+                                .setIndex(
+                                  activeAsk.request_id,
+                                  Math.min(activeAsk.questions.length - 1, askIndex + 1),
+                                )
+                            }
+                            className={cn(
+                              "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors motion-safe:active:scale-95",
+                              askCurrentAnswered
+                                ? "bg-primary text-primary-foreground hover:bg-primary/85"
+                                : "bg-secondary text-foreground hover:bg-accent",
+                            )}
+                          >
+                            <span>{t("req.next")}</span>
+                            <ArrowRightIcon className="size-3.5" strokeWidth={2} />
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {context && context.context_window > 0 && (
+                          <ContextRing sessionId={sessionId} context={context} />
+                        )}
+                        <ModelPicker sessionId={sessionId} />
+                        {running && !canSend ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                key="btn-stop"
+                                type="button"
+                                onClick={stop}
+                                className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95"
+                                aria-label={t("cb.stop_gen")}
+                              >
+                                <SquareIcon className="size-3 fill-current" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">{t("cb.stop_esc")}</TooltipContent>
+                          </Tooltip>
+                        ) : running && !bashMode ? (
+                          // 运行中有草稿：左半排队（Ctrl+Enter），右半按偏好补充或中断（Enter）
+                          <ButtonGroup key="btn-split" className="moc-fade-in ml-1">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  variant="secondary"
+                                  size="icon-sm"
+                                  onClick={() => send(false, "queue")}
+                                  className="w-9 rounded-full pl-1 motion-safe:active:scale-95"
+                                  aria-label={t("cb.queue_send")}
+                                >
+                                  <ListPlusIcon className="size-4" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent side="top">
+                                {t("cb.queue_hint", { key: queueKey })}
+                              </TooltipContent>
+                            </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  size="icon-sm"
+                                  onClick={() => send(false, "active")}
+                                  className="w-9 rounded-full pr-1 hover:bg-primary/85 motion-safe:active:scale-95"
+                                  aria-label={
+                                    runningEnter === "interrupt"
+                                      ? t("cb.interrupt_send")
+                                      : t("cb.steer_send")
+                                  }
+                                >
+                                  <ArrowUpIcon className="size-4" strokeWidth={2.4} />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent side="top">
+                                {t(
+                                  runningEnter === "interrupt"
+                                    ? "cb.interrupt_hint"
+                                    : "cb.steer_hint",
+                                  {
+                                    key: activeKey,
+                                  },
+                                )}
+                              </TooltipContent>
+                            </Tooltip>
+                          </ButtonGroup>
+                        ) : (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                key="btn-send"
+                                type="button"
+                                onClick={() => send()}
+                                disabled={!canSend}
+                                className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
+                                aria-label={t("cb.send")}
+                              >
+                                <ArrowUpIcon className="size-4" strokeWidth={2.4} />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">{t("cb.send_hint")}</TooltipContent>
+                          </Tooltip>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </PopoverAnchor>
+            {overlayPayload?.kind === "commands" && (
+              <CommandMenu
+                id={suggestionsId}
                 side={inline ? "bottom" : "top"}
-                parsed={displayParsedCommand}
-                text={text}
+                entries={overlayPayload.entries}
+                active={activeIndex}
+                focusPane={focusPane}
+                subActive={subActiveIndex}
                 ctx={commandCtx}
-                getAnchorElement={getChipAnchor}
-                onApply={applyChipEdit}
-                onClose={closeChipEditor}
+                onPickCommand={pickCommand}
+                onHoverCommand={(index) => {
+                  setActiveIndex(index);
+                  setFocusPane("list");
+                  setSubActiveIndex(-1);
+                }}
+                onPickSubAction={pickSubAction}
+                onHoverSubAction={(index) => {
+                  setFocusPane("sub");
+                  setSubActiveIndex(index);
+                }}
+                inputRef={editorBoxRef}
               />
             )}
-
-            <div
-              className={cn(
-                "flex flex-wrap items-center gap-1 px-2.5 sm:px-3",
-                askExpanded ? "min-h-11 pb-1.5" : "min-h-12 pb-2",
-              )}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                hidden
-                onChange={(event) => {
-                  const files = [...(event.target.files ?? [])];
-                  event.target.value = "";
-                  void addFiles(files);
-                }}
+            {overlayPayload?.kind === "args" && (
+              <CommandArgMenu
+                id={suggestionsId}
+                side={inline ? "bottom" : "top"}
+                state={overlayPayload.state}
+                active={activeIndex}
+                onPick={pickArgChoice}
+                onHover={setActiveIndex}
+                inputRef={editorBoxRef}
               />
-              <AddContextMenu
-                key={sessionId}
-                sessionId={isDraft ? undefined : sessionId}
-                disabled={reading}
-                canCommand={!askExpanded && !text.trim() && !attached}
-                hideCommands={askExpanded}
-                canSkill={!bashMode && (!isDraft || Boolean(effectiveCwd))}
-                onUpload={() => fileInputRef.current?.click()}
-                onBrowseServer={browseServer}
-                onDrawSketch={openDrawSketch}
-                onInsert={insertTrigger}
-                onInsertRef={(uri) => insertRef(uri)}
-                onClose={() => editorRef.current?.focus()}
+            )}
+            {overlayPayload?.kind === "resources" && (
+              <SuggestionMenu
+                id={suggestionsId}
+                side={inline ? "bottom" : "top"}
+                wide
+                heading={t(overlayPayload.heading)}
+                items={overlayPayload.items}
+                active={activeIndex}
+                onPick={pickResource}
+                onHover={setActiveIndex}
+                inputRef={editorBoxRef}
               />
-              {!askExpanded && (
-                <>
-                  <SessionOptions sessionId={sessionId} />
-                  <PlanToggle sessionId={sessionId} disabled={running} />
-                </>
-              )}
-
-              <div className="ml-auto flex min-w-0 items-center gap-1">
-                {askExpanded && activeAsk ? (
-                  <>
-                    {activeAsk.questions.length > 1 && (
-                      <div className="mr-1 flex items-center gap-0.5">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button
-                              type="button"
-                              disabled={askIndex <= 0}
-                              aria-label={t("req.prev")}
-                              onClick={() =>
-                                useAsk
-                                  .getState()
-                                  .setIndex(activeAsk.request_id, Math.max(0, askIndex - 1))
-                              }
-                              className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
-                            >
-                              <ChevronLeftIcon className="size-3.5" />
-                            </button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top">{t("req.prev")}</TooltipContent>
-                        </Tooltip>
-                        <span className="px-1 text-xs tabular-nums text-text-tertiary">
-                          {askIndex + 1}/{activeAsk.questions.length}
-                        </span>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button
-                              type="button"
-                              disabled={askIsLast}
-                              aria-label={t("req.next")}
-                              onClick={() =>
-                                useAsk
-                                  .getState()
-                                  .setIndex(
-                                    activeAsk.request_id,
-                                    Math.min(activeAsk.questions.length - 1, askIndex + 1),
-                                  )
-                              }
-                              className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
-                            >
-                              <ChevronRightIcon className="size-3.5" />
-                            </button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top">{t("req.next")}</TooltipContent>
-                        </Tooltip>
-                      </div>
-                    )}
-                    {askShowSubmit ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            onClick={submitAsk}
-                            disabled={!askCanSubmit}
-                            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
-                          >
-                            <span>{t("req.submit")}</span>
-                            <ArrowUpIcon className="size-3.5" strokeWidth={2.2} />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          {askUploading
-                            ? t("cb.uploading")
-                            : askAllAnswered
-                              ? t("req.submit_hint")
-                              : t("req.complete_all")}
-                        </TooltipContent>
-                      </Tooltip>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          useAsk
-                            .getState()
-                            .setIndex(
-                              activeAsk.request_id,
-                              Math.min(activeAsk.questions.length - 1, askIndex + 1),
-                            )
-                        }
-                        className={cn(
-                          "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors motion-safe:active:scale-95",
-                          askCurrentAnswered
-                            ? "bg-primary text-primary-foreground hover:bg-primary/85"
-                            : "bg-secondary text-foreground hover:bg-accent",
-                        )}
-                      >
-                        <span>{t("req.next")}</span>
-                        <ArrowRightIcon className="size-3.5" strokeWidth={2} />
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {context && context.context_window > 0 && (
-                      <ContextRing sessionId={sessionId} context={context} />
-                    )}
-                    <ModelPicker sessionId={sessionId} />
-                    {running && !canSend ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            key="btn-stop"
-                            type="button"
-                            onClick={stop}
-                            className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95"
-                            aria-label={t("cb.stop_gen")}
-                          >
-                            <SquareIcon className="size-3 fill-current" />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">{t("cb.stop_esc")}</TooltipContent>
-                      </Tooltip>
-                    ) : running && !bashMode ? (
-                      // 运行中有草稿：左半排队（Ctrl+Enter），右半按偏好补充或中断（Enter）
-                      <ButtonGroup key="btn-split" className="moc-fade-in ml-1">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="secondary"
-                              size="icon-sm"
-                              onClick={() => send(false, "queue")}
-                              className="w-9 rounded-full pl-1 motion-safe:active:scale-95"
-                              aria-label={t("cb.queue_send")}
-                            >
-                              <ListPlusIcon className="size-4" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top">
-                            {t("cb.queue_hint", { key: queueKey })}
-                          </TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              size="icon-sm"
-                              onClick={() => send(false, "active")}
-                              className="w-9 rounded-full pr-1 hover:bg-primary/85 motion-safe:active:scale-95"
-                              aria-label={
-                                runningEnter === "interrupt"
-                                  ? t("cb.interrupt_send")
-                                  : t("cb.steer_send")
-                              }
-                            >
-                              <ArrowUpIcon className="size-4" strokeWidth={2.4} />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent side="top">
-                            {t(
-                              runningEnter === "interrupt" ? "cb.interrupt_hint" : "cb.steer_hint",
-                              {
-                                key: activeKey,
-                              },
-                            )}
-                          </TooltipContent>
-                        </Tooltip>
-                      </ButtonGroup>
-                    ) : (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            key="btn-send"
-                            type="button"
-                            onClick={() => send()}
-                            disabled={!canSend}
-                            className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95 disabled:bg-text-tertiary disabled:text-card"
-                            aria-label={t("cb.send")}
-                          >
-                            <ArrowUpIcon className="size-4" strokeWidth={2.4} />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">{t("cb.send_hint")}</TooltipContent>
-                      </Tooltip>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
+            )}
+          </Popover>
         </div>
       </div>
     </ComposerDock>

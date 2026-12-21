@@ -517,9 +517,11 @@ export function CommandArgMenu({
 }) {
   const t = useT();
   const listRef = useRef<HTMLDivElement>(null);
-  const safeActive = Math.min(Math.max(active, 0), Math.max(state.items.length - 1, 0));
+  const safeActive =
+    active >= 0 && active < state.items.length && !state.items[active].disabledReason ? active : -1;
 
   useEffect(() => {
+    if (safeActive < 0) return;
     listRef.current
       ?.querySelector(`[data-index="${safeActive}"]`)
       ?.scrollIntoView({ block: "nearest" });
@@ -529,7 +531,7 @@ export function CommandArgMenu({
     <PopoverContent
       side={side}
       align="start"
-      sideOffset={4}
+      sideOffset={6}
       alignOffset={8}
       collisionPadding={12}
       role="presentation"
@@ -562,7 +564,8 @@ export function CommandArgMenu({
         className="min-h-0 max-h-64 space-y-0.5 overflow-y-auto"
       >
         {state.items.map((item, index) => {
-          const isActive = index === safeActive;
+          const disabled = Boolean(item.disabledReason);
+          const isActive = !disabled && index === safeActive;
           return (
             <button
               key={item.key}
@@ -570,14 +573,21 @@ export function CommandArgMenu({
               role="option"
               id={`${id}-${index}`}
               aria-selected={isActive}
+              aria-disabled={disabled || undefined}
+              disabled={disabled}
               data-index={index}
               tabIndex={-1}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => onPick(index)}
-              onMouseMove={() => onHover(index)}
+              onClick={() => {
+                if (!disabled) onPick(index);
+              }}
+              onMouseMove={() => {
+                if (!disabled) onHover(index);
+              }}
               className={cn(
                 "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors",
                 isActive ? "bg-accent text-foreground" : "text-popover-foreground",
+                disabled && "pointer-events-none opacity-50",
               )}
             >
               <span className="min-w-0 flex-1">
@@ -598,7 +608,7 @@ export function CommandArgMenu({
                   )}
                 </span>
                 <span className="mt-0.5 block text-xs leading-4 text-text-tertiary">
-                  {item.description}
+                  {item.disabledReason ?? item.description}
                 </span>
               </span>
               {item.current && (
@@ -619,17 +629,17 @@ export function CommandArgMenu({
   );
 }
 
-/** 阶段二：自由文本 / 路径参数的轻量非阻塞 Signature Hint 浮层。 */
+/** 阶段二：嵌入输入框卡片内部的内联参数提示条（不悬浮、零遮挡底部工具栏、支持 Esc / × 持久关闭）。 */
 export function CommandParamHint({
-  side,
   state,
   missingError,
-  inputRef,
+  onDismiss,
+  className,
 }: {
-  side: "bottom" | "top";
   state: Extract<Stage2State, { kind: "hint" }>;
   missingError: boolean;
-  inputRef: RefObject<HTMLElement | null>;
+  onDismiss?: () => void;
+  className?: string;
 }) {
   const t = useT();
   const paramName = state.param?.name ?? state.legacyUsage ?? "";
@@ -637,47 +647,49 @@ export function CommandParamHint({
     state.emptyDynamicNotice ?? state.param?.description ?? state.command.description;
 
   return (
-    <PopoverContent
-      side={side}
-      align="start"
-      sideOffset={4}
-      alignOffset={8}
-      collisionPadding={12}
+    <div
       role="status"
       data-slot="command-param-hint"
-      onOpenAutoFocus={(event) => event.preventDefault()}
-      onCloseAutoFocus={(event) => event.preventDefault()}
-      onInteractOutside={(event) => {
-        if (inputRef.current?.contains(event.target as Node | null)) event.preventDefault();
-      }}
-      className="w-[24rem] max-w-[var(--radix-popover-content-available-width)] space-y-1.5 p-2.5 text-xs"
+      className={cn(
+        "mx-3 mb-1.5 flex items-start gap-2 rounded-lg bg-muted/55 px-2.5 py-1.5 text-2xs leading-4",
+        missingError && "bg-destructive/10",
+        className,
+      )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-baseline gap-1.5 truncate">
-          <span className="font-mono text-xs font-medium text-foreground">{state.commandPath}</span>
-          {paramName && (
-            <span className="truncate font-mono text-xs text-muted-foreground">{paramName}</span>
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span className="font-mono font-medium text-foreground">{state.commandPath}</span>
+          {paramName && <span className="font-mono text-muted-foreground">{paramName}</span>}
+          <RequirementBadge required={state.required} error={missingError} />
+          {missingError && state.param ? (
+            <span className="font-medium text-destructive">
+              {t("cmd.missing_required", { name: state.param.name })}
+            </span>
+          ) : (
+            description && <span className="text-text-tertiary">{description}</span>
           )}
-        </span>
-        <RequirementBadge required={state.required} error={missingError} />
+        </div>
+        {!missingError && state.param?.defaultBehavior && !state.emptyDynamicNotice && (
+          <p className="text-2xs text-text-tertiary">
+            <span className="font-medium text-muted-foreground">{t("cmd.default")}: </span>
+            {state.param.defaultBehavior}
+          </p>
+        )}
       </div>
-
-      {description && (
-        <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+      {onDismiss && (
+        <button
+          type="button"
+          aria-label={t("cmd.dismiss_hint")}
+          title={t("cmd.dismiss_hint")}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onDismiss}
+          className="-mr-1 flex size-5 shrink-0 items-center justify-center rounded text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground"
+        >
+          <span aria-hidden="true" className="text-xs leading-none">
+            ×
+          </span>
+        </button>
       )}
-
-      {state.param?.defaultBehavior && !state.emptyDynamicNotice && (
-        <p className="text-2xs leading-relaxed text-text-tertiary">
-          <span className="font-medium text-muted-foreground">{t("cmd.default")}: </span>
-          {state.param.defaultBehavior}
-        </p>
-      )}
-
-      {missingError && state.param && (
-        <p className="text-2xs font-medium text-destructive">
-          {t("cmd.missing_required", { name: state.param.name })}
-        </p>
-      )}
-    </PopoverContent>
+    </div>
   );
 }

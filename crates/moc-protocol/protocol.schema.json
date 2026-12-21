@@ -2124,11 +2124,29 @@
           },
           "type": "array"
         },
+        "defaultAvailableDuringTask": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "defaultBehavior": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "defaultConflicts": {
+          "items": {
+            "$ref": "#/$defs/SessionConflictTag"
+          },
+          "type": "array"
+        },
+        "defaultRequires": {
+          "items": {
+            "$ref": "#/$defs/SessionRequirementTag"
+          },
+          "type": "array"
         },
         "description": {
           "type": "string"
@@ -2167,6 +2185,12 @@
         "textConflicts": {
           "items": {
             "$ref": "#/$defs/SessionConflictTag"
+          },
+          "type": "array"
+        },
+        "textRequires": {
+          "items": {
+            "$ref": "#/$defs/SessionRequirementTag"
           },
           "type": "array"
         }
@@ -6625,6 +6649,12 @@
           },
           "type": "array"
         },
+        "requires": {
+          "items": {
+            "$ref": "#/$defs/SessionRequirementTag"
+          },
+          "type": "array"
+        },
         "value": {
           "type": "string"
         }
@@ -7253,6 +7283,13 @@
           "description": "可选结构化参数声明；与内置命令共用 [`CommandParamMeta`]，省略时前端按 `usage` 降级处理。",
           "items": {
             "$ref": "#/$defs/CommandParamMeta"
+          },
+          "type": "array"
+        },
+        "requires": {
+          "description": "会话正向状态前提标签；任一标签未满足时不可执行。",
+          "items": {
+            "$ref": "#/$defs/SessionRequirementTag"
           },
           "type": "array"
         },
@@ -8853,6 +8890,11 @@
           "type": "string"
         },
         {
+          "const": "swarm_stale",
+          "description": "蜂群处于规划、待审或暂停态时禁止发起新蜂群任务。",
+          "type": "string"
+        },
+        {
           "const": "plan_active",
           "description": "当前处于持久 Plan 模式（`plan_active == true`）时禁止。",
           "type": "string"
@@ -8863,8 +8905,18 @@
           "type": "string"
         },
         {
+          "const": "goal_unfinished",
+          "description": "当前已存在未完成 Goal（`goal.phase != complete`）时禁止创建新目标。",
+          "type": "string"
+        },
+        {
           "const": "fusion_pending",
           "description": "当前存在未收回的 Fusion 搭档（`pending_sidekick`）时禁止。",
+          "type": "string"
+        },
+        {
+          "const": "engine_locked",
+          "description": "首条用户消息发出后会话引擎已锁定，禁止切换引擎。",
           "type": "string"
         }
       ]
@@ -10454,6 +10506,66 @@
       ],
       "type": "object"
     },
+    "SessionRequirementTag": {
+      "description": "会话级正向状态前提标签：声明命令或子动作必须在何种会话条件成立时才可触发。\n\n与 [`SessionConflictTag`] 成对表达完整的状态门控矩阵：\n冲突表达「什么状态挡住了它」，前提表达「缺少什么状态使它没有操作对象」。",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "需要已打开的真实会话（非草稿态）。",
+          "type": "string"
+        },
+        {
+          "const": "swarm_active",
+          "description": "需要当前会话存在活跃蜂群（`phase != off`）。",
+          "type": "string"
+        },
+        {
+          "const": "swarm_present",
+          "description": "需要当前会话存在蜂群记录（活跃或历史）。",
+          "type": "string"
+        },
+        {
+          "const": "goal_exists",
+          "description": "需要当前会话存在目标（任意阶段）。",
+          "type": "string"
+        },
+        {
+          "const": "goal_editable",
+          "description": "需要当前会话存在未完成目标（可编辑原文）。",
+          "type": "string"
+        },
+        {
+          "const": "goal_active",
+          "description": "需要当前会话存在活跃目标（可暂停）。",
+          "type": "string"
+        },
+        {
+          "const": "goal_resumable",
+          "description": "需要当前会话存在已暂停或阻塞的目标（可恢复）。",
+          "type": "string"
+        },
+        {
+          "const": "plan_active",
+          "description": "需要当前会话处于持久 Plan 模式。",
+          "type": "string"
+        },
+        {
+          "const": "plan_present",
+          "description": "需要当前会话存在可审阅计划。",
+          "type": "string"
+        },
+        {
+          "const": "grill_active",
+          "description": "需要当前会话已开启 Grill 访谈（`plan_active && grill != off`）。",
+          "type": "string"
+        },
+        {
+          "const": "active_work",
+          "description": "需要当前会话存在运行中提示或活跃子代理（可暂停）。",
+          "type": "string"
+        }
+      ]
+    },
     "SessionRetryParams": {
       "additionalProperties": false,
       "description": "`session/retry` 的参数。",
@@ -10670,6 +10782,10 @@
       "additionalProperties": false,
       "description": "`session/set_grill` 的参数。",
       "properties": {
+        "enter_plan": {
+          "description": "当会话尚未进入持久 Plan 模式且 `intensity != Off` 时，在单次 RPC 内原子切入 Plan 再设置强度；\n任一校验失败时零副作用（不残留 `plan_active = true`）。",
+          "type": "boolean"
+        },
         "intensity": {
           "$ref": "#/$defs/GrillIntensity"
         },

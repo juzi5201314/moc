@@ -253,12 +253,41 @@ pub(super) async fn session_set_grill(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+
+    let initial_plan_active = {
+        let state = record.state.lock().await;
+        state.plan_active
+    };
+    let need_prompt_lock = params.enter_plan && params.intensity.is_active() && !initial_plan_active;
+    let _prompt_guard = if need_prompt_lock {
+        Some(record.try_prompt_lock().map_err(to_rpc)?)
+    } else {
+        None
+    };
+
     let (plan_active, from) = {
         let state = record.state.lock().await;
+        let snapshot = super::control::SessionControlSnapshot::from_state(&state);
+        if params.enter_plan && params.intensity.is_active() && !state.plan_active {
+            super::control::check_action(
+                &snapshot,
+                super::control::SessionAction::PlanMode { active: true },
+            )
+            .map_err(super::control::ControlConflict::into_rpc)?;
+        }
+        super::control::check_action(
+            &snapshot,
+            super::control::SessionAction::Grill {
+                intensity: params.intensity,
+            },
+        )
+        .map_err(super::control::ControlConflict::into_rpc)?;
         (state.plan_active, state.grill)
     };
+
+    let enter_plan = params.enter_plan && params.intensity.is_active() && !plan_active;
     if params.intensity.is_active() {
-        if !plan_active {
+        if !plan_active && !enter_plan {
             return Err(invalid_params(
                 t!("core.mode.grill_requires_plan").into_owned(),
             ));
@@ -276,6 +305,18 @@ pub(super) async fn session_set_grill(
             ));
         }
     }
+
+    if enter_plan {
+        core.inner
+            .sessions
+            .set_plan_active(&params.session_id, true)
+            .await
+            .map_err(to_rpc)?;
+        mode::emit_plan_change(&core.inner, &params.session_id, true);
+        let plan_state = record.state.lock().await.metadata();
+        emit_session_config_changed(&core.inner, &plan_state, "plan_mode", "off", "on").await;
+    }
+
     let mut info = core
         .inner
         .sessions
