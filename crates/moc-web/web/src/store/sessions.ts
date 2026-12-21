@@ -13,6 +13,7 @@ import type {
   SessionPermission,
   SessionStatusSummary,
 } from "@/protocol/types";
+import { pruneComposerDrafts } from "./composer-persist";
 import { applyStoredOrder, useSessionMeta } from "./session-meta";
 import { isViewingSession } from "./tabs";
 
@@ -151,6 +152,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     // 服务端列表和本地尚未持久化的 extra 共同决定哪些会话需要保留侧栏记录。
     meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])));
     meta.trackSessions(sessions);
+    pruneComposerDrafts(new Set(sessions.map((session) => session.id)));
     set({ list: result.sessions, extra, statuses });
     // 重连时，列表响应也能补上已经观察到开始的工作终态。
     for (const summary of incomingStatuses) {

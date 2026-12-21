@@ -239,6 +239,12 @@ export const en: Record<MsgKey, string> = {
   "cb.images_disabled": "Images will stay in the composer and won't be sent",
   "cb.images_retained":
     "The current model does not support image input. Images were not sent and remain in the composer.",
+  "cb.draft_degraded_files":
+    "Large unuploaded files were not cached locally; text and remaining draft content were saved.",
+  "cb.draft_degraded_attachments":
+    "Local draft storage is tight; text was saved, but some large attachments were not cached.",
+  "cb.draft_save_failed":
+    "Browser local storage is full; the current draft could not be saved locally.",
   "cb.pasted_image": "pasted image",
   "cb.pasted_text": "Pasted text",
   "cb.paste_stats": "{lines} lines · {characters} chars",
