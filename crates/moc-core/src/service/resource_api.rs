@@ -67,6 +67,42 @@ pub(super) async fn resource_complete(
                     params.kind.as_deref(),
                 ));
             }
+            if params.prefix == "//" || params.prefix == "model:/" {
+                let mut candidates = Vec::new();
+                if params.prefix == "//" && params.kind.as_deref() != Some("session") {
+                    candidates.push(crate::resources::ResourceCandidate {
+                        uri: "model://".into(),
+                        label: "model://".into(),
+                        description: "Configured model selector (autocomplete only)".into(),
+                        kind: "model".into(),
+                        append_space: false,
+                        matches: Vec::new(),
+                    });
+                } else if params.prefix == "model:/" {
+                    return Ok(vec![crate::resources::ResourceCandidate {
+                        uri: "model://".into(),
+                        label: "model://".into(),
+                        description: "Configured model selector (autocomplete only)".into(),
+                        kind: "namespace".into(),
+                        append_space: false,
+                        matches: Vec::new(),
+                    }]);
+                }
+                let skills = core
+                    .inner
+                    .session_skills(&cwd, flags)
+                    .map_err(super::to_rpc)?;
+                candidates.extend(crate::resources::skill_candidates(&skills, &params.prefix));
+                candidates.sort_by(|left, right| {
+                    left.uri
+                        .as_bytes()
+                        .cmp(right.uri.as_bytes())
+                        .then_with(|| left.label.as_bytes().cmp(right.label.as_bytes()))
+                });
+                candidates.dedup_by(|left, right| left.uri == right.uri);
+                candidates.truncate(20);
+                return Ok(candidates);
+            }
             let skills = core
                 .inner
                 .session_skills(&cwd, flags)

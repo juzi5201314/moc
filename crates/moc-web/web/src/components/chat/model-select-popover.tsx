@@ -236,7 +236,8 @@ function ModelCard({
   onFast?: (next: boolean) => void;
   pinned: boolean;
   pinPending: boolean;
-  onPin: () => void;
+  /** 缺省时隐藏图钉按钮（只读选择器如 `model://` 补全）。 */
+  onPin?: () => void;
 }) {
   const t = useT();
   const baseLevels = model.thinking_levels ?? [];
@@ -252,19 +253,21 @@ function ModelCard({
           <div className="min-w-0 truncate text-sm font-medium text-foreground">
             {modelName(model.id)}
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t(pinned ? "mp.unpin" : "mp.pin")}
-            title={t(pinned ? "mp.unpin" : "mp.pin")}
-            aria-pressed={pinned}
-            aria-disabled={pinPending}
-            onClick={onPin}
-            className={cn("-mr-1", pinned && "text-foreground")}
-          >
-            <PinIcon className={cn(pinned && "fill-current")} />
-          </Button>
+          {onPin && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t(pinned ? "mp.unpin" : "mp.pin")}
+              title={t(pinned ? "mp.unpin" : "mp.pin")}
+              aria-pressed={pinned}
+              aria-disabled={pinPending}
+              onClick={onPin}
+              className={cn("-mr-1", pinned && "text-foreground")}
+            >
+              <PinIcon className={cn(pinned && "fill-current")} />
+            </Button>
+          )}
         </div>
         <div className="mt-1 text-xs text-text-tertiary">{meta.join(" · ")}</div>
       </div>
@@ -464,13 +467,15 @@ function FusionCard({
  *  受控组件：`selector` 是当前值，`onPick` 收到新 selector；`sessionId` 仅
  *  会话目标需要（Fast Mode 行）。
  *  详情卡是锚在高亮项上的子浮层：优先出现在列表右侧，放不下时翻到左侧。 */
-function PickerPanel({
+export function PickerPanel({
   selector,
   sessionId,
   specials,
   allowFusion = true,
   showManage = true,
   preferOff = false,
+  readOnly = false,
+  initialSearch,
   onPick,
   onClose,
 }: {
@@ -484,6 +489,10 @@ function PickerPanel({
   showManage?: boolean;
   /** 未显式带 `:level` 的模型默认落到 `off`（标题生成角色）。 */
   preferOff?: boolean;
+  /** 只读继承排序/记忆等级/置顶，不修改置顶、最近使用、思考等级记忆或会话模型。 */
+  readOnly?: boolean;
+  /** 初始搜索过滤词（如 `model://gpt` 触发时带入 `gpt`）。 */
+  initialSearch?: string;
   onPick: (next: string) => void;
   onClose: () => void;
 }) {
@@ -515,12 +524,26 @@ function PickerPanel({
   const fusion = allowFusion ? parseFusion(effectiveSelector) : null;
   const parsed = parseSelector(effectiveSelector, models);
   const isSpecialSelected = Boolean(specials?.some((option) => option.value === effectiveSelector));
+  const [draftLevels, setDraftLevels] = useState<Record<string, string>>({});
   const [activeValue, setActive] = useState(() => {
     if (isSpecialSelected) return `${SPECIAL_PREFIX}${effectiveSelector}`;
     if (fusion) return FUSION_VALUE;
-    return pinnedIds.has(parsed.id) ? `${PINNED_PREFIX}${parsed.id}` : parsed.id;
+    if (parsed.id) return pinnedIds.has(parsed.id) ? `${PINNED_PREFIX}${parsed.id}` : parsed.id;
+    if (initialSearch) {
+      const query = initialSearch.toLowerCase();
+      const match = models.find((model) => model.id.toLowerCase().includes(query));
+      if (match) return match.id;
+    }
+    if (pinnedModels.length > 0) return `${PINNED_PREFIX}${pinnedModels[0].id}`;
+    const firstRecent = recents.find((item) => {
+      if (parseFusion(item)) return false;
+      const id = parseSelector(item, models).id;
+      return models.some((model) => model.id === id);
+    });
+    if (firstRecent) return `${RECENT_PREFIX}${parseSelector(firstRecent, models).id}`;
+    return models[0]?.id ?? "";
   });
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => initialSearch ?? "");
   // 固定项与 Recent 重排时保持详情身份；搜索只显示供应商分组。
   const pinnedActiveId = activeValue.startsWith(PINNED_PREFIX)
     ? activeValue.slice(PINNED_PREFIX.length)
@@ -607,6 +630,7 @@ function PickerPanel({
   /** 该模型被选中时实际生效的思考等级：当前模型保持其等级；`preferOff` 默认 `off`；
    * 其余优先恢复该模型上次记忆等级，再回落到当前会话兼容等级。 */
   const levelFor = (model: ModelInfo): string | undefined => {
+    if (readOnly && draftLevels[model.id]) return draftLevels[model.id];
     const hasReasoning = reasoningLevels(model).length > 0;
     if (!fusion && model.id === parsed.id) {
       if (parsed.level) return parsed.level;
@@ -640,7 +664,10 @@ function PickerPanel({
     entry: ReturnType<typeof parseSelector>,
     useCurrentLevel: boolean,
   ) => {
-    if (entry.model && (preferOff || useCurrentLevel)) {
+    if (
+      entry.model &&
+      (preferOff || useCurrentLevel || (readOnly && Boolean(draftLevels[entry.model.id])))
+    ) {
       pickModel(entry.model);
       return;
     }
@@ -648,6 +675,10 @@ function PickerPanel({
   };
 
   const pickLevel = (model: ModelInfo, level: string) => {
+    if (readOnly) {
+      setDraftLevels((previous) => ({ ...previous, [model.id]: level }));
+      return;
+    }
     const next = preferOff && level === "off" ? model.id : `${model.id}:${level}`;
     if (next !== effectiveSelector) {
       setPicked({ base: selector, next });
@@ -700,11 +731,16 @@ function PickerPanel({
               (active.startsWith(PINNED_PREFIX) ? active.slice(PINNED_PREFIX.length) : active)),
         );
   const activeLevel = activeModel
-    ? recentParsed
-      ? !fusion && !isSpecialSelected && activeModel.id === parsed.id && parsed.level !== undefined
-        ? levelFor(activeModel)
-        : (recentParsed.level ?? levelFor(activeModel))
-      : levelFor(activeModel)
+    ? readOnly && draftLevels[activeModel.id]
+      ? draftLevels[activeModel.id]
+      : recentParsed
+        ? !fusion &&
+          !isSpecialSelected &&
+          activeModel.id === parsed.id &&
+          parsed.level !== undefined
+          ? levelFor(activeModel)
+          : (recentParsed.level ?? levelFor(activeModel))
+        : levelFor(activeModel)
     : undefined;
 
   const togglePin = async () => {
@@ -820,13 +856,16 @@ function PickerPanel({
                 const isCurrentModel =
                   !pair && !fusion && !isSpecialSelected && entry.id === parsed.id;
                 const useCurrentLevel = isCurrentModel && parsed.level !== undefined;
-                const levelLabel = preferOff
-                  ? isCurrentModel
-                    ? parsed.level
-                    : undefined
-                  : useCurrentLevel
-                    ? parsed.level
-                    : entry.level;
+                const levelLabel =
+                  readOnly && draftLevels[entry.id]
+                    ? draftLevels[entry.id]
+                    : preferOff
+                      ? isCurrentModel
+                        ? parsed.level
+                        : undefined
+                      : useCurrentLevel
+                        ? parsed.level
+                        : entry.level;
                 const selected = pair
                   ? item === effectiveSelector
                   : preferOff
@@ -927,10 +966,10 @@ function PickerPanel({
             preferOff={preferOff}
             fast={fast}
             onLevel={(level) => pickLevel(activeModel, level)}
-            onFast={sessionId ? toggleFast : undefined}
+            onFast={sessionId && !readOnly ? toggleFast : undefined}
             pinned={pinnedIds.has(activeModel.id)}
             pinPending={pinPending}
-            onPin={() => void togglePin()}
+            onPin={readOnly ? undefined : () => void togglePin()}
           />
         ) : (
           <FusionCard

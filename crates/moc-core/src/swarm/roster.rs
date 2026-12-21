@@ -38,6 +38,8 @@ pub(super) struct Assignment {
     pub n: Option<usize>,
     pub channels: Option<Vec<String>>,
     pub fork: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 fn member(name: String, kind: Option<SwarmKind>, model: String) -> SwarmMember {
@@ -124,8 +126,18 @@ impl State {
         name: &str,
         kind: SwarmKind,
     ) -> Result<(String, String), CoreError> {
+        if let Some(sel) = self.overrides.get(name) {
+            if sel == COORDINATOR {
+                return Ok((
+                    self.member(COORDINATOR)?.model.clone(),
+                    "coordinator".into(),
+                ));
+            }
+            if sel != "inherit" {
+                return Ok((resolve(config, sel)?, "member".into()));
+            }
+        }
         let (selector, source) = [
-            (self.overrides.get(name), "member"),
             (self.view.models.get(kind.key()), "group"),
             (config.swarm.models.get(&kind), "settings"),
         ]
@@ -205,6 +217,20 @@ impl State {
         {
             return Err(invalid("Fork an existing member or coordinator only."));
         }
+        let model_override = match a.model.as_deref() {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(invalid("Model selector must not be empty."));
+                }
+                if trimmed == "inherit" || trimmed == COORDINATOR {
+                    Some(COORDINATOR.to_owned())
+                } else {
+                    Some(resolve(config, trimmed)?)
+                }
+            }
+        };
         let group = a.group.trim().to_owned();
         let dependencies = a.dependencies.trim().to_owned();
         let acceptance = a.acceptance.trim().to_owned();
@@ -216,6 +242,7 @@ impl State {
             .map(str::to_owned)
             .collect();
         let numbered = a.tasks.is_some() || a.n.is_some();
+        let mut ids = Vec::with_capacity(count);
         for i in 0..count {
             let id = if numbered {
                 format!("{name}-{}", i + 1)
@@ -237,7 +264,10 @@ impl State {
                     brief.len()
                 )));
             }
-            let mut m = member(id, Some(a.kind), String::new());
+            ids.push((id, brief));
+        }
+        for (i, (id, brief)) in ids.into_iter().enumerate() {
+            let mut m = member(id.clone(), Some(a.kind), String::new());
             m.task_title = a
                 .summaries
                 .as_ref()
@@ -254,6 +284,9 @@ impl State {
             m.acceptance = acceptance.clone();
             m.channels = channels.clone();
             m.fork = a.fork.clone();
+            if let Some(sel) = &model_override {
+                self.overrides.insert(id, sel.clone());
+            }
             self.view.members.push(m);
         }
         if let Some(line) = a
@@ -358,7 +391,12 @@ impl State {
             self.overrides.remove(name);
             self.selected(config, name, kind)?
         } else {
-            let selector = resolve(config, model)?;
+            let raw = if model == COORDINATOR {
+                self.member(COORDINATOR)?.model.clone()
+            } else {
+                model.to_owned()
+            };
+            let selector = resolve(config, &raw)?;
             if !user
                 && selector != self.selected(config, name, kind)?.0
                 && selector.split_once('/').map(|p| p.0) != previous.split_once('/').map(|p| p.0)
@@ -366,8 +404,18 @@ impl State {
                 self.member_mut(name)?.proposed_model = Some(selector);
                 return Ok(());
             }
-            self.overrides.insert(name.into(), selector.clone());
-            (selector, "member".into())
+            let override_value = if model == COORDINATOR {
+                COORDINATOR.to_owned()
+            } else {
+                selector.clone()
+            };
+            let source = if model == COORDINATOR {
+                "coordinator"
+            } else {
+                "member"
+            };
+            self.overrides.insert(name.into(), override_value);
+            (selector, source.into())
         };
         let m = self.member_mut(name)?;
         m.proposed_model = None;

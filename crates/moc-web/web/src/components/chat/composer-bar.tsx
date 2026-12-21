@@ -44,7 +44,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { Popover, PopoverAnchor } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { artifactKindOf, basenameOfUri, resolveArtifactTitle } from "@/lib/artifacts";
 import {
@@ -145,7 +145,7 @@ import {
 } from "./composer-parts";
 import { GrillBar } from "./grill-bar";
 import { MediaPreview } from "./media-preview";
-import { ModelPicker } from "./model-select-popover";
+import { ModelPicker, PickerPanel } from "./model-select-popover";
 
 import { PastePreviews } from "./paste-previews";
 
@@ -285,6 +285,11 @@ function resourceToken(
   const isAttachment = prefix.startsWith("@") && !prefix.startsWith("@@") && !text.startsWith("!");
   const isSkill = prefix.startsWith("$") && !prefix.startsWith("$$") && !text.startsWith("!");
   return isAttachment || isSkill ? { prefix, start, end } : null;
+}
+
+/** `model://` 仅用于触发只读模型选择器补全，不作为会话资源解析。 */
+function isModelUriPrefix(prefix: string): boolean {
+  return prefix.startsWith("model://");
 }
 
 /** 按当前补全前缀挑选浮层标题，避免 @ 文件或 $ 技能统一显示为宽泛的 Resources。 */
@@ -798,12 +803,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   }, [sessionId, draftKey]);
 
   useEffect(() => {
-    if (!tokenPrefix) return;
+    if (!tokenPrefix || isModelUriPrefix(tokenPrefix)) return;
     if (isDraft) {
       const workspaceQuery =
         tokenPrefix.startsWith("@") ||
         tokenPrefix.startsWith("$") ||
-        tokenPrefix.startsWith("skill://");
+        tokenPrefix.startsWith("skill://") ||
+        tokenPrefix === "//" ||
+        tokenPrefix === "model:/";
       if (!effectiveCwd || !workspaceQuery) return;
     }
     let alive = true;
@@ -896,17 +903,27 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     parsedCommand,
   ]);
 
+  const modelUriOpen =
+    !askExpanded &&
+    !chipEditorOpen &&
+    commandEntries.length === 0 &&
+    dismissedAt !== text &&
+    isModelUriPrefix(tokenPrefix);
   const activeOverlay = chipEditorOpen
     ? null
     : commandEntries.length > 0
       ? "commands"
-      : activeResourceSuggestions.length > 0
-        ? "resources"
-        : dismissedAt !== text && stage2?.kind === "choices"
-          ? "args"
-          : null;
+      : modelUriOpen
+        ? "models"
+        : activeResourceSuggestions.length > 0
+          ? "resources"
+          : dismissedAt !== text && stage2?.kind === "choices"
+            ? "args"
+            : null;
   const liveOverlayPayload = useMemo(() => {
     if (activeOverlay === "commands") return { kind: "commands" as const, entries: commandEntries };
+    if (activeOverlay === "models")
+      return { kind: "models" as const, query: tokenPrefix.slice("model://".length) };
     if (activeOverlay === "args" && stage2?.kind === "choices")
       return { kind: "args" as const, state: stage2 };
     if (activeOverlay === "resources")
@@ -1172,6 +1189,15 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const suffix = candidate.append_space ? " " : "";
     const next = `${text.slice(0, token.start)}${candidate.uri}${suffix}${text.slice(token.end)}`;
     setText(next, token.start + candidate.uri.length + suffix.length);
+  };
+
+  const pickModelUri = (selector: string) => {
+    if (!token) return;
+    const inserted = `model://${selector} `;
+    const next = `${text.slice(0, token.start)}${inserted}${text.slice(token.end)}`;
+    setDismissedAt(null);
+    setText(next, token.start + inserted.length);
+    window.requestAnimationFrame(() => editorRef.current?.focus());
   };
 
   /** 「+」菜单：在光标处插入补全前缀，前后补空白使其成为独立 token；`/` 也支持在已有草稿里直接插入触发。 */
@@ -2661,6 +2687,32 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 onHover={setActiveIndex}
                 inputRef={editorBoxRef}
               />
+            )}
+            {overlayPayload?.kind === "models" && (
+              <PopoverContent
+                align="start"
+                side={inline ? "bottom" : "top"}
+                sideOffset={8}
+                collisionPadding={12}
+                onCloseAutoFocus={(event) => {
+                  event.preventDefault();
+                  editorRef.current?.focus();
+                }}
+                className="flex max-h-(--radix-popover-content-available-height) w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0"
+              >
+                <PickerPanel
+                  selector=""
+                  initialSearch={overlayPayload.query}
+                  readOnly
+                  allowFusion={false}
+                  showManage={false}
+                  onPick={pickModelUri}
+                  onClose={() => {
+                    setDismissedAt(text);
+                    window.requestAnimationFrame(() => editorRef.current?.focus());
+                  }}
+                />
+              </PopoverContent>
             )}
           </Popover>
         </div>

@@ -35,6 +35,11 @@ pub(super) fn scheme_candidates(
         values.push(namespace("local://", "Session plans", "local"));
     }
     if !session_only {
+        values.push(namespace(
+            "model://",
+            "Configured model selector (autocomplete only)",
+            "model",
+        ));
         values.push(namespace("skill://", "Discovered agent skills", "skill"));
         values.push(namespace("tool://", "On-demand tool documentation", "tool"));
     }
@@ -62,6 +67,13 @@ pub(super) fn normalized_scheme_candidates(
     context: &ResourceContext<'_>,
     scheme: &str,
 ) -> Vec<ResourceCandidate> {
+    if scheme == "model" {
+        return vec![namespace(
+            "model://",
+            "Configured model selector (autocomplete only)",
+            "namespace",
+        )];
+    }
     if !matches!(scheme, "artifact" | "history" | "local" | "skill" | "tool") {
         return Vec::new();
     }

@@ -44,6 +44,41 @@ impl App {
         );
     }
 
+    /// 打开 `model://` 只读模型选择器：继承当前排序与记忆等级，不修改任何记忆或会话模型。
+    pub(crate) fn open_model_uri_picker(
+        &mut self,
+        replace_range: std::ops::Range<usize>,
+        initial_query: String,
+    ) {
+        self.open_model_picker_for(
+            String::new(),
+            &[],
+            crate::modal::ModelTarget::ModelUri { replace_range },
+        );
+        if let Some(Modal::Model {
+            entries,
+            picker,
+            level,
+            ..
+        }) = self.modal.as_mut()
+            && !initial_query.is_empty()
+        {
+            picker.query = initial_query;
+            picker.selected = 0;
+            picker.offset = 0;
+            let first = crate::modal::filtered_entries(entries, &picker.query)
+                .first()
+                .map(|(_, entry)| *entry);
+            level.manual = first.and_then(|entry| {
+                level
+                    .remembered
+                    .get(&entry.selector)
+                    .cloned()
+                    .or_else(|| crate::modal::default_level(&entry.levels))
+            });
+        }
+    }
+
     pub(crate) fn open_model_picker_for(
         &mut self,
         current: String,

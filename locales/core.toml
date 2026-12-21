@@ -128,6 +128,10 @@ desc = { zh = "Explore 子代理使用的模型。", en = "Model used by the Exp
 label = { zh = "Task Member Limit", en = "Task Member Limit" }
 desc = { zh = "任务成员人数上限（监控员单独计数）。", en = "Max active task members (monitor is counted separately)." }
 
+[core.config.fields.swarm_require_approval]
+label = { zh = "Require Launch Approval", en = "Require Launch Approval" }
+desc = { zh = "新开蜂群前需要确认名单；关闭后 add 立即开工，模型跨供应商切换成员模型也直接生效。", en = "Require roster approval before launching a new swarm; when off, add launches immediately and cross-provider model switches apply directly." }
+
 [core.config.fields.swarm_models_explore]
 label = { zh = "Explore", en = "Explore" }
 desc = { zh = "探索成员的模型与思考等级（inherit 跟随协调者）。", en = "Model and effort for Explore (inherit follows coordinator)." }

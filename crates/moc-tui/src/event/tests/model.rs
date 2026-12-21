@@ -525,3 +525,77 @@ async fn model_picker_overlay_detail_blocks_mouse_passthrough() {
     connection.shutdown().await;
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn model_uri_picker_inserts_selector_without_mutating_memory() {
+    let (core, connection, mut app) = setup_test_app().await;
+    app.models = vec![
+        moc_protocol::ModelInfo {
+            id: "test/a".into(),
+            display_name: "A".into(),
+            thinking_levels: Some(vec!["off".into(), "low".into(), "high".into()]),
+            context_window: None,
+            max_output_tokens: None,
+            pricing: None,
+            pricing_origin: None,
+            auto_pricing: None,
+            auto_pricing_origin: None,
+            inputs: Vec::new(),
+            fast_mode: false,
+        },
+        moc_protocol::ModelInfo {
+            id: "test/b".into(),
+            display_name: "B".into(),
+            thinking_levels: Some(vec!["off".into(), "medium".into(), "high".into()]),
+            context_window: None,
+            max_output_tokens: None,
+            pricing: None,
+            pricing_origin: None,
+            auto_pricing: None,
+            auto_pricing_origin: None,
+            inputs: Vec::new(),
+            fast_mode: false,
+        },
+    ];
+    app.recent_models = crate::model_history::RecentModels::from_selectors(&["test/a:high".into()]);
+    app.model_levels.insert("test/b".into(), "medium".into());
+    let before_rank_a = app.recent_models.rank("test/a");
+    let before_rank_b = app.recent_models.rank("test/b");
+    let before_levels = app.model_levels.clone();
+    let before_session_model = app.session.as_ref().map(|s| s.model.clone());
+
+    app.prompt.text = "/swarm 校验用 model:/".into();
+    app.prompt.cursor = app.prompt.text.len();
+    handle_event(
+        &mut app,
+        &connection,
+        Event::Key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)),
+    );
+    assert!(matches!(
+        app.modal,
+        Some(Modal::Model {
+            target: crate::modal::ModelTarget::ModelUri { .. },
+            ..
+        })
+    ));
+
+    // 输入过滤关键词选中 test/b，展开思考等级下拉切到 off 后回车插回输入框。
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Char('b'));
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Tab);
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Up);
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
+
+    assert!(app.modal.is_none());
+    assert_eq!(app.prompt.text, "/swarm 校验用 model://test/b:off ");
+    assert_eq!(app.recent_models.rank("test/a"), before_rank_a);
+    assert_eq!(app.recent_models.rank("test/b"), before_rank_b);
+    assert_eq!(app.model_levels, before_levels);
+    assert_eq!(
+        app.session.as_ref().map(|s| s.model.clone()),
+        before_session_model
+    );
+
+    connection.shutdown().await;
+    core.shutdown().await;
+}

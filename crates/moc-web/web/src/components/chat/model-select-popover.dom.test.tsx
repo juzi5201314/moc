@@ -43,7 +43,7 @@ vi.mock("@/store/lifecycle", () => ({
 }));
 
 import { setModelPinned } from "@/store/connection";
-import { ModelPicker, RoleModelPicker } from "./model-select-popover";
+import { ModelPicker, PickerPanel, RoleModelPicker } from "./model-select-popover";
 
 const initialUi = useUi.getState();
 const initialLocale = useI18n.getState().locale;
@@ -311,4 +311,57 @@ it("固定保存失败保持原分组，进行中的重复操作只提交一次"
   expect(pin.getAttribute("aria-pressed")).toBe("false");
   expect(pin.getAttribute("aria-disabled")).toBe("false");
   expect(view.queryByText("Pinned")).toBeNull();
+});
+
+it("只读 PickerPanel 继承记忆等级但不暴露 Pin/管理入口，选等级仅影响本次回传", async () => {
+  const { setSessionModel } = await import("@/store/lifecycle");
+  state.models = [
+    { id: "provider/first", display_name: "First", thinking_levels: ["off", "low", "high"] },
+    { id: "provider/second", display_name: "Second", thinking_levels: ["off", "low", "high"] },
+  ];
+  state.pinned = ["provider/first"];
+  state.recent = ["provider/first:high"];
+  state.levels = { "provider/first": "high", "provider/second": "low" };
+  const onPick = vi.fn();
+  const onClose = vi.fn();
+  const view = render(
+    <PickerPanel
+      selector=""
+      initialSearch="second"
+      readOnly
+      allowFusion={false}
+      showManage={false}
+      onPick={onPick}
+      onClose={onClose}
+    />,
+  );
+  // 只读模式隐藏 Pin 与 Manage providers，且初始过滤词立即生效。
+  expect(view.queryByRole("button", { name: "Pin" })).toBeNull();
+  expect(view.queryByRole("button", { name: "Unpin" })).toBeNull();
+  expect(view.queryByText(/Manage providers/i)).toBeNull();
+  const option = await waitFor(() => view.getByRole("option", { name: /second/i }));
+  // 在侧卡改思考等级不会立即触发 onPick 或写回记忆（jsdom 下 hideWhenDetached 置 visibility: hidden）。
+  const levelBtn = document.body.querySelector<HTMLButtonElement>('button[aria-label="Effort"]');
+  if (!levelBtn) throw new Error("未找到 Effort 选择器");
+  expect(levelBtn.textContent).toBe("low");
+  levelBtn.hasPointerCapture = () => false;
+  levelBtn.setPointerCapture = () => {};
+  levelBtn.releasePointerCapture = () => {};
+  fireEvent.keyDown(levelBtn, { key: "Enter" });
+  const highItem = await waitFor(() => {
+    const items = [...document.body.querySelectorAll<HTMLElement>('[data-slot="select-item"]')];
+    const match = items.find((item) => item.textContent?.trim() === "high");
+    if (!match) throw new Error("未找到 high 选项");
+    return match;
+  });
+  fireEvent.click(highItem);
+  expect(onPick).not.toHaveBeenCalled();
+  expect(levelBtn.textContent).toBe("high");
+  // 确认选中模型时带出本次选择的思考等级，且不修改置顶/记忆/会话。
+  fireEvent.click(option);
+  expect(onPick).toHaveBeenCalledWith("provider/second:high");
+  expect(onClose).toHaveBeenCalled();
+  expect(setModelPinned).not.toHaveBeenCalled();
+  expect(setSessionModel).not.toHaveBeenCalled();
+  expect(state.levels["provider/second"]).toBe("low");
 });

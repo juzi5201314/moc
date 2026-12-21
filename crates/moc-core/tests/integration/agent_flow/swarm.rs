@@ -1514,3 +1514,57 @@ async fn swarm_wakeups_persist_as_custom_entries_without_impersonating_user() {
 
     h.close().await;
 }
+
+#[tokio::test]
+async fn require_approval_false_starts_running_and_launches_on_add_immediately() {
+    let upstream = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    mount_router(&upstream, move |_| {
+        match count.fetch_add(1, Ordering::SeqCst) {
+            0 => call(
+                "add-alt",
+                "swarm",
+                json!({
+                    "action": "add",
+                    "name": "worker",
+                    "kind": "execute",
+                    "group": "g",
+                    "model": "other/alt:off",
+                    "summary": "Run directly on alt model",
+                    "task": "Report done to coordinator",
+                }),
+            ),
+            1 => text_response("launched"),
+            2 => call(
+                "done",
+                "post_message",
+                json!({"text": "@coordinator [done] finished"}),
+            ),
+            _ => call("wait", "swarm_wait", json!({})),
+        }
+    })
+    .await;
+
+    let extra = format!(
+        "[providers.other]\napi='openai_chat'\nbase_url='{}/v1'\n\
+         [providers.other.models.alt]\n\
+         [swarm]\nrequire_approval=false\n",
+        upstream.uri()
+    );
+    let h = Harness::for_frontend("webui", &upstream.uri(), &extra).await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.client.call::<SwarmStart>(task(&id)).await.unwrap();
+
+    let live = wait_for(&h, &id, |b| {
+        b.summary.phase == SwarmPhase::Running
+            && b.members.len() == 2
+            && b.members[1].session_id.is_some()
+            && b.summary.head >= 2
+    })
+    .await;
+    assert_eq!(live.summary.phase, SwarmPhase::Running);
+    assert_eq!(live.members[1].model, "other/alt:off");
+    assert_eq!(live.members[1].source, "member");
+    h.close().await;
+}

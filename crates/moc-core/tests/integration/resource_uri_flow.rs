@@ -45,9 +45,40 @@ async fn resource_complete_is_session_scoped_and_exposes_canonical_schemes() {
     assert!(uris.contains(&"artifact://"));
     assert!(uris.contains(&"history://"));
     assert!(uris.contains(&"local://"));
+    assert!(uris.contains(&"model://"));
     assert!(uris.contains(&"skill://"));
     assert!(!uris.iter().any(|uri| uri.starts_with("proc://")));
     assert!(schemes.len() <= 20);
+
+    let model_norm = harness
+        .client
+        .call::<ResourceComplete>(ResourceCompleteParams {
+            session_id: Some(session_id.clone()),
+            cwd: None,
+            prefix: "model:/".into(),
+            kind: None,
+        })
+        .await
+        .expect("model scheme normalization")
+        .candidates;
+    assert!(
+        model_norm
+            .iter()
+            .any(|candidate| candidate.uri == "model://" && !candidate.append_space)
+    );
+
+    let draft_models = harness
+        .client
+        .call::<ResourceComplete>(ResourceCompleteParams {
+            session_id: None,
+            cwd: Some(harness.root.path().join("work").display().to_string()),
+            prefix: "//".into(),
+            kind: None,
+        })
+        .await
+        .expect("draft scheme completion")
+        .candidates;
+    assert!(draft_models.iter().any(|candidate| candidate.uri == "model://"));
 
     let local = harness
         .client

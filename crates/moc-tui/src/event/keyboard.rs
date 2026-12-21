@@ -81,7 +81,11 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
             crate::refs::sync_prompt_atomic(app);
             handle_key(app, connection, key.modifiers, key.code);
             if app.focus == Focus::Prompt && app.prompt_revision != previous_revision {
-                request_resource_completion(app, connection);
+                if !matches!(key.code, KeyCode::Char('/'))
+                    || !super::completion::try_open_model_uri_picker(app, false)
+                {
+                    request_resource_completion(app, connection);
+                }
                 crate::refs::request_inspection(app, connection);
             } else if app.focus == Focus::Prompt && app.prompt.history_cursor() != previous_history
             {
@@ -146,7 +150,9 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
                 crate::refs::sync_prompt_atomic(app);
                 app.prompt.insert_text(&text);
                 app.prompt_changed();
-                request_resource_completion(app, connection);
+                if !super::completion::try_open_model_uri_picker(app, true) {
+                    request_resource_completion(app, connection);
+                }
                 crate::refs::request_inspection(app, connection);
             }
         }

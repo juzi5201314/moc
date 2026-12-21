@@ -46,12 +46,11 @@ pub(crate) async fn start(
         )
     };
     let mut tx = if fresh {
-        Tx::lock(
-            inner,
-            root,
-            Some(State::new(root, goal, model, config.swarm.max_members)),
-        )
-        .await?
+        let mut initial = State::new(root, goal, model, config.swarm.max_members);
+        if !config.swarm.require_approval {
+            initial.view.summary.phase = SwarmPhase::Running;
+        }
+        Tx::lock(inner, root, Some(initial)).await?
     } else {
         let mut tx = Tx::open(inner, root).await?;
         tx.project_recovery();

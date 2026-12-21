@@ -38,7 +38,33 @@ pub(super) fn resource_prefix(
     ((is_attachment || is_skill) && !prompt.text.starts_with('!')).then_some((prefix, range))
 }
 
+pub(super) fn try_open_model_uri_picker(app: &mut App, any_suffix: bool) -> bool {
+    if app.modal.is_some() {
+        return false;
+    }
+    let Some((prefix, range)) = resource_prefix(&app.prompt) else {
+        return false;
+    };
+    let Some(query) = prefix.strip_prefix("model://") else {
+        return false;
+    };
+    if !any_suffix && !query.is_empty() {
+        return false;
+    }
+    app.completion = None;
+    app.completion_prefix = None;
+    app.open_model_uri_picker(range, query.to_owned());
+    true
+}
+
 pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedConnection) {
+    if let Some((prefix, _range)) = resource_prefix(&app.prompt)
+        && prefix.starts_with("model://")
+    {
+        app.completion = None;
+        app.completion_prefix = None;
+        return;
+    }
     let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
         app.completion_prefix = None;
         return;
@@ -260,7 +286,13 @@ pub(super) fn accept_completion(
         return false;
     }
     app.prompt
-        .replace_range(completion.replace_range, &chosen.value, chosen.append_space);
+        .replace_range(completion.replace_range.clone(), &chosen.value, chosen.append_space);
     app.prompt_changed();
+    if chosen.value == "model://" {
+        let end = completion.replace_range.start + chosen.value.len();
+        app.completion = None;
+        app.completion_prefix = None;
+        app.open_model_uri_picker(completion.replace_range.start..end, String::new());
+    }
     true
 }

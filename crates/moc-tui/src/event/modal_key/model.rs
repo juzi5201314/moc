@@ -334,6 +334,10 @@ pub(super) fn handle(
                                     actions.swarm_pick = Some(selector);
                                     actions.close = true;
                                 }
+                                crate::modal::ModelTarget::ModelUri { replace_range } => {
+                                    actions.model_uri_pick = Some((replace_range.clone(), selector));
+                                    actions.close = true;
+                                }
                                 crate::modal::ModelTarget::Config { path, label } => {
                                     actions.config_pick =
                                         Some((path.clone(), label.clone(), selector));

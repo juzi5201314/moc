@@ -34,7 +34,9 @@ Follow `swarm-pane` throughout the swarm:
 
 1. **Size the swarm, then split cleanly.** Count only pieces that can genuinely proceed independently. A lean swarm beats a crowded one: every worker costs context and every board post is read by others. Add one independent verifier (`review` or `verify`) per two to four implementers, and at least one for risky changes. Reviewers get read-only tasks and send defects back to the author to fix.
 2. **Name the swarm** with `swarm(action="title", title=..., summary=...)`.
-3. **Draft assignments with `swarm(action="add")`.** Name workers for their job (`parser`, `verifier`, `docs`), never `agent-1`. Pick the right `kind` (`explore`, `execute`, `review`, `verify`, `docs`, `browser`); the kernel resolves models from user preferences — never guess a model or provider from a name. Only pass `fork` when a worker genuinely needs an existing member's conversation history instead of starting fresh. Use `swarm(action="kill", name=...)` during planning to retract a mistaken draft and reuse its name.
+3. **Draft or launch assignments with `swarm(action="add")`.** Name workers for their job (`parser`, `verifier`, `docs`), never `agent-1`. Pick the right `kind` (`explore`, `execute`, `review`, `verify`, `docs`, `browser`).
+   - **Model choice:** Omit `model` by default so workers follow `[swarm.models]` preferences (falling back to your model). Never choose a different model on your own initiative. Only when the user explicitly names a model (including `model://<provider>/<model>[:<level>]` — strip `model://`, it is autocomplete syntax only): call `swarm(action="models")` and strictly match the requested selector; if missing, disabled, or ambiguous, ask the user instead of guessing or substituting. Apply it only to the requested worker(s) (or all workers if asked for all), leaving unspecified workers without `model` so they follow config. If the user explicitly asks you (the coordinator) to handle a role/kind, pass `model="inherit"` (or `"coordinator"`) on `add` so it pins your model even if `[swarm.models]` configures another model.
+   - Only pass `fork` when a worker genuinely needs an existing member's conversation history instead of starting fresh. Use `swarm(action="kill", name=...)` during planning to retract a mistaken draft and reuse its name.
 
 Example of a clean, concise assignment:
 
@@ -52,7 +54,7 @@ swarm(action="add", name="parser", kind="execute", group="parser",
 - **Do not repeat boilerplate.** Workers already know the workspace path, shared-workspace rules, and board etiquette from their system prompt.
 - **Leave optional fields empty when unneeded.** Omit `writes` (or pass `[]`) for read-only roles. Omit `dependencies` when there is no real ordering dependency — never write filler like `"coordinator"` or `"none"`. Omit `acceptance` when done-criteria are already clear in `task`.
 
-4. **Submit once** with `swarm(action="submit")` as your final planning call. The kernel handles user approval (or auto-launch in unattended mode). A draft is not an assignment: do not create side agents, ask for a second confirmation, or report that unapproved work has started.
+4. **Submit when in planning.** If `submit` is available in your `swarm` tool actions, call `swarm(action="submit")` once as your final planning call — the kernel handles user approval (or auto-launch in unattended mode), and you must not create side agents, ask for a second confirmation, or report that unapproved work has started. If `submit` is absent, approval is disabled (`require_approval = false`): each `swarm(action="add")` launches immediately, so add all workers and end your turn (or call `swarm_wait`).
 
 ## Keep it going
 
@@ -67,7 +69,7 @@ The loop until the goal is met:
 
 **Errors, stalls and models:**
 - Check suspended members via `swarm(action="status")`. Use `swarm(action="resume", name=...)` (or omit `name` for all) when resuming is appropriate, but never blindly retry quota, auth, or config failures without user action.
-- Do not silently switch models after an upstream error. Use `swarm(action="model", name, model)` only when the user asks or a model is out of quota/capacity, and report observed failure details clearly.
+- Do not silently switch models after an upstream error. Use `swarm(action="model", name, model)` only when the user asks or a model is out of quota/capacity (strip any `model://` prefix; pass exact selector from `action="models"`, `"coordinator"` to pin your model, or `"inherit"` to reset to preferences), and report observed failure details clearly.
 - The kernel runs a stall monitor automatically — never add a `monitor` manually. When you receive `@coordinator [stall]`, read the cited `#seq`s and unblock the swarm that turn; do not reply to the monitor.
 
 **Finishing and follow-ups:**

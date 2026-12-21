@@ -1061,3 +1061,110 @@ fn planning_draft_kill_singular_channel_guard_and_brief_byte_limit() {
     assert_eq!(state.member("data-defs").unwrap().brief, "Updated full brief");
     assert_eq!(state.view.members.len(), 3);
 }
+
+#[test]
+fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n\
+         [providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n\
+         [providers.demo.models.main]\n\
+         [providers.other]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n\
+         [providers.other.models.test]\n\
+         [swarm]\nmax_members=6\n\
+         [swarm.models]\nverify='other/test:off'\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let cfg = core.inner.project_config(tmp.path()).unwrap();
+    assert!(cfg.swarm.require_approval, "审批默认应保持开启");
+
+    let mut def = crate::tools::Tool::def(&BoardTool("swarm"));
+    Role::Coordinator(SwarmPhase::Planning).define(&mut def);
+    assert!(
+        def.parameters["properties"]["model"].is_object(),
+        "规划阶段 add 也必须暴露 model 参数"
+    );
+
+    let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 6);
+    let add = |state: &mut State, name: &str, kind: &str, model: Option<&str>| {
+        let mut payload = json!({
+            "name": name,
+            "kind": kind,
+            "group": "g",
+            "task": "work",
+        });
+        if let Some(m) = model {
+            payload["model"] = json!(m);
+        }
+        let a: Assignment = serde_json::from_value(payload).unwrap();
+        state.add(COORDINATOR, a, &cfg)
+    };
+
+    // 省略 model 时遵循 [swarm.models] 配置。
+    add(&mut state, "cfg-verify", "verify", None).unwrap();
+    assert_eq!(state.member("cfg-verify").unwrap().model, "other/test:off");
+    assert_eq!(state.member("cfg-verify").unwrap().source, "settings");
+
+    // 显式传 inherit 锁定协调者模型并覆盖 [swarm.models] 配置。
+    add(&mut state, "lead-verify", "verify", Some("inherit")).unwrap();
+    assert_eq!(state.member("lead-verify").unwrap().model, "demo/main:off");
+    assert_eq!(state.member("lead-verify").unwrap().source, "coordinator");
+
+    // 严格匹配合法选择器（不含 model:// 前缀）。
+    add(&mut state, "alt-exec", "execute", Some("other/test")).unwrap();
+    assert_eq!(state.member("alt-exec").unwrap().model, "other/test:off");
+    assert_eq!(state.member("alt-exec").unwrap().source, "member");
+
+    // 严格拒绝带 model:// 前缀、未知模型和空字符串，不留部分草稿。
+    let before = state.view.members.len();
+    assert!(add(&mut state, "bad-uri", "execute", Some("model://other/test")).is_err());
+    assert!(add(&mut state, "bad-miss", "execute", Some("demo/missing")).is_err());
+    assert!(add(&mut state, "bad-empty", "execute", Some("   ")).is_err());
+    assert_eq!(state.view.members.len(), before);
+
+    // 运行态跨供应商切换：require_approval=true 传 false 进 proposed_model；关闭时传 true 直接生效。
+    state.member_mut("lead-verify").unwrap().session_id = Some("s-lead".into());
+    state
+        .select(&cfg, "lead-verify", "other/test", false)
+        .unwrap();
+    assert_eq!(
+        state
+            .member("lead-verify")
+            .unwrap()
+            .proposed_model
+            .as_deref(),
+        Some("other/test:off")
+    );
+    state
+        .select(&cfg, "lead-verify", "other/test", true)
+        .unwrap();
+    assert_eq!(state.member("lead-verify").unwrap().proposed_model, None);
+    assert_eq!(
+        state.member("lead-verify").unwrap().next_model.as_deref(),
+        Some("other/test:off")
+    );
+
+    // action="model" 传 "coordinator" 锁定协调者模型（覆盖 settings）。
+    state.member_mut("lead-verify").unwrap().model = "other/test:off".into();
+    state
+        .select(&cfg, "lead-verify", "coordinator", true)
+        .unwrap();
+    assert_eq!(
+        state.member("lead-verify").unwrap().next_model.as_deref(),
+        Some("demo/main:off")
+    );
+    assert_eq!(state.member("lead-verify").unwrap().source, "coordinator");
+}

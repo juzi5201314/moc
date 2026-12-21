@@ -40,7 +40,8 @@ impl Role {
                 "action" | "offset" | "limit" => true,
                 "name" => actions.contains(&"add"),
                 "channel" | "op" => actions.contains(&"channel"),
-                "title" | "model" => actions.contains(&name.as_str()),
+                "title" => actions.contains(&"title"),
+                "model" => actions.contains(&"add") || actions.contains(&"model"),
                 "group_summaries" => actions.contains(&"title"),
                 "summary" => actions.contains(&"title") || actions.contains(&"add"),
                 _ => actions.contains(&"add"),
@@ -62,7 +63,7 @@ impl Tool for BoardTool {
     fn description(&self) -> &'static str {
         match self.0 {
             "swarm" => {
-                "Manage this swarm. add requires name, kind, group, and task (or tasks); always pass a crisp summary/summaries for UI display, and put owned paths in writes instead of task preambles. title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval. status/models inspect the roster and selectors; model/kill/resume/channel manage members and board channels."
+                "Manage this swarm. add requires name, kind, group, and task (or tasks); always pass a crisp summary/summaries for UI display, put owned paths in writes instead of task preambles, and pass optional model only when the user explicitly requests one. title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval when available. status/models inspect the roster and selectors; model/kill/resume/channel manage members and board channels."
             }
             "post_message" => {
                 "Post to the board. Address @name, @group, @#channel or @all; cite #seq inline."
@@ -117,7 +118,7 @@ impl Tool for BoardTool {
                     "acceptance": str_prop("Optional acceptance check when not already clear in task (omit when redundant)."),
                     "channels": strs_prop("Optional non-main channels to subscribe on add (array of names; first is home channel; do not use `channel`)."),
                     "fork": str_prop("Optional existing member name (or coordinator) whose conversation history to copy."),
-                    "model": str_prop("Model selector (from action=models) or 'inherit' for action=model."),
+                    "model": str_prop("Exact model selector from action=models (strip any model:// prefix), or 'inherit'/'coordinator'. On add: omit to follow preferences, pass 'inherit'/'coordinator' to force the coordinator's model over preferences. On model: 'inherit' resets to preferences, 'coordinator' pins the coordinator's model."),
                     "channel": str_prop("Non-main channel name for action=channel."),
                     "op": {
                         "type": "string",
@@ -427,8 +428,12 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             }
             "model" => {
                 tx.state.allowed(&actor, &name, true)?;
-                tx.state
-                    .select(&ctx.config, &name, string("model")?, false)?;
+                tx.state.select(
+                    &ctx.config,
+                    &name,
+                    string("model")?,
+                    !ctx.config.swarm.require_approval,
+                )?;
                 tx.switch_idle(&name).await?;
                 tx.state.view.summary.version += 1;
                 json!(tx.state.member(&name)?)

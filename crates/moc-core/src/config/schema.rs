@@ -38,6 +38,7 @@ pub(super) struct ConfigDocument {
 #[serde(default, deny_unknown_fields)]
 pub struct SwarmConfig {
     pub max_members: usize,
+    pub require_approval: bool,
     pub models: BTreeMap<moc_protocol::methods::SwarmKind, String>,
 }
 
@@ -45,6 +46,7 @@ impl Default for SwarmConfig {
     fn default() -> Self {
         Self {
             max_members: 16,
+            require_approval: true,
             models: BTreeMap::new(),
         }
     }

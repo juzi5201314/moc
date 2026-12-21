@@ -310,6 +310,8 @@ pub enum ModelTarget {
     Session,
     /// 仅写入本群名单，不改变主会话或最近模型。
     Swarm,
+    /// `model://` 输入补全：只读继承记忆与排序，选中后把 `model://<selector> ` 插回输入框。
+    ModelUri { replace_range: Range<usize> },
     /// 计划审阅「新会话模型」芯片：选中写回停放的审阅状态，不切换会话模型。
     PlanExecution,
     /// `/config` 的模型角色字段：选中后写回该路径的配置值。
