@@ -1977,8 +1977,8 @@ export const en: Record<MsgKey, string> = {
   "sp.price_cache_write": "Cache write",
   "sp.price_input": "Input",
   "sp.price_output": "Output",
-  "sp.pricing_auto_hint": "Auto-matched from {source} ({id}). Enter custom values to override.",
-  "sp.pricing_required": "Both Input and Output prices are required when configuring pricing.",
+  "sp.pricing_auto_hint":
+    "Auto-matched from {source} ({id}). Edit any field to override; clear to restore.",
   "sp.provider_cloned": "Cloned provider {id}.",
   "sp.provider_renamed": "Renamed provider {from} to {to}.",
   "sp.provider_renamed_refs": "Renamed provider {from} to {to} and updated {n} references.",

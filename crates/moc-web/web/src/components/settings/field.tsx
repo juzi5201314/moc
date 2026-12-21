@@ -29,6 +29,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { type MsgKey, useT } from "@/lib/i18n";
+import { autoPricingOf, autoPricingOriginOf } from "@/lib/models";
 import { navigate } from "@/lib/route";
 import {
   choiceLabel,
@@ -825,14 +826,14 @@ export function FieldRow({
     const matchedModel = providerModelId
       ? models.find((item) => item.id === providerModelId)
       : undefined;
-    const autoOrigin =
-      matchedModel?.pricing_origin?.kind === "auto" ? matchedModel.pricing_origin : null;
+    const autoPricing = autoPricingOf(matchedModel);
+    const autoOrigin = autoPricingOriginOf(matchedModel);
     editor = (
       <PricingEditor
         path={field.path}
         explicit={explicit}
         fallback={fallback}
-        autoPricing={autoOrigin ? matchedModel?.pricing : null}
+        autoPricing={autoPricing}
         autoOrigin={autoOrigin}
         onError={setError}
       />

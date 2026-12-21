@@ -26,6 +26,7 @@ use tokio::sync::{Mutex, Notify};
 
 use crate::CoreError;
 use crate::config::ResolvedConfig;
+use crate::config::model::ModelPricingOverride;
 use matcher::{PricingMatch, SourceIndex, resolve_across_sources, suggest_across_sources};
 use parse::{CatalogPriceEntry, SourceFormat, parse_payload};
 
@@ -296,6 +297,14 @@ pub struct PricingService {
     wake: Notify,
 }
 
+/// 模型定价解析结果；手动覆写且同时命中在线目录时额外保留在线基准价。
+pub struct ResolvedPricing {
+    pub pricing: Option<ModelPricing>,
+    pub origin: Option<PricingOrigin>,
+    pub auto_pricing: Option<ModelPricing>,
+    pub auto_origin: Option<PricingOrigin>,
+}
+
 impl PricingService {
     /// 启动时从 `$MOC_HOME/pricing-cache.json` 同步加载本地缓存；文件缺失或损坏时回退为空缓存。
     pub fn load(home: &Path) -> Arc<Self> {
@@ -320,32 +329,78 @@ impl PricingService {
         self.wake.notified().await;
     }
 
-    /// 按「手动配置 → 显式价格别名 → 在线自动匹配」解析指定模型的有效定价与来源。
+    /// 按「手动逐字段覆写 → 显式价格别名 → 在线自动匹配」解析指定模型的有效定价与在线基准。
+    pub fn resolve_with_auto(
+        &self,
+        config: &PricingConfig,
+        manual: Option<ModelPricingOverride>,
+        provider_id: &str,
+        model_id: &str,
+        base_url: Option<&str>,
+    ) -> ResolvedPricing {
+        let manual = manual.filter(|entry| !entry.is_empty());
+        let auto_allowed =
+            config.auto || lookup_alias(&config.aliases, provider_id, model_id).is_some();
+        let matched = if auto_allowed {
+            self.match_online(config, provider_id, model_id, base_url)
+        } else {
+            None
+        };
+        match (manual, matched) {
+            (None, None) => ResolvedPricing {
+                pricing: None,
+                origin: None,
+                auto_pricing: None,
+                auto_origin: None,
+            },
+            (None, Some(matched)) => ResolvedPricing {
+                pricing: Some(matched.pricing),
+                origin: Some(PricingOrigin::Auto {
+                    source: matched.source,
+                    matched_id: matched.matched_id,
+                }),
+                auto_pricing: None,
+                auto_origin: None,
+            },
+            (Some(override_p), None) => ResolvedPricing {
+                pricing: Some(ModelPricing {
+                    input: override_p.input.unwrap_or(0.0),
+                    output: override_p.output.unwrap_or(0.0),
+                    cache_read: override_p.cache_read,
+                    cache_write: override_p.cache_write,
+                }),
+                origin: Some(PricingOrigin::Manual),
+                auto_pricing: None,
+                auto_origin: None,
+            },
+            (Some(override_p), Some(matched)) => ResolvedPricing {
+                pricing: Some(ModelPricing {
+                    input: override_p.input.unwrap_or(matched.pricing.input),
+                    output: override_p.output.unwrap_or(matched.pricing.output),
+                    cache_read: override_p.cache_read.or(matched.pricing.cache_read),
+                    cache_write: override_p.cache_write.or(matched.pricing.cache_write),
+                }),
+                origin: Some(PricingOrigin::Manual),
+                auto_pricing: Some(matched.pricing),
+                auto_origin: Some(PricingOrigin::Auto {
+                    source: matched.source,
+                    matched_id: matched.matched_id,
+                }),
+            },
+        }
+    }
+
+    /// 按「手动逐字段覆写 → 显式价格别名 → 在线自动匹配」解析指定模型的有效定价与来源。
     pub fn resolve_effective(
         &self,
         config: &PricingConfig,
-        manual: Option<ModelPricing>,
+        manual: Option<ModelPricingOverride>,
         provider_id: &str,
         model_id: &str,
         base_url: Option<&str>,
     ) -> (Option<ModelPricing>, Option<PricingOrigin>) {
-        if let Some(pricing) = manual {
-            return (Some(pricing), Some(PricingOrigin::Manual));
-        }
-        let has_alias = lookup_alias(&config.aliases, provider_id, model_id).is_some();
-        if !has_alias && !config.auto {
-            return (None, None);
-        }
-        let Some(matched) = self.match_online(config, provider_id, model_id, base_url) else {
-            return (None, None);
-        };
-        (
-            Some(matched.pricing),
-            Some(PricingOrigin::Auto {
-                source: matched.source,
-                matched_id: matched.matched_id,
-            }),
-        )
+        let resolved = self.resolve_with_auto(config, manual, provider_id, model_id, base_url);
+        (resolved.pricing, resolved.origin)
     }
 
     /// 仅从在线缓存目录中匹配模型价格（不看手动配置；优先检查 `aliases` 显式绑定）。

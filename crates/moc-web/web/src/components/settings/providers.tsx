@@ -38,7 +38,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { t, useT } from "@/lib/i18n";
-import { compactTokens } from "@/lib/models";
+import { autoPricingOf, compactTokens } from "@/lib/models";
 import {
   inferModelEntry,
   isValidBaseUrl,
@@ -61,9 +61,11 @@ import type {
   ChoiceOption,
   ConfigAction,
   ConfigReply,
+  ModelPricing,
   ProviderTestResult,
   SettingsDocument,
 } from "@/protocol/types";
+import { selectModels, useConnection } from "@/store/connection";
 import { FieldList, FieldRow, fieldValues, isFieldOverridden } from "./field";
 import { ModelDefaultsView, ModelEditor } from "./model-editor";
 import { ProviderIcon } from "./provider-icon";
@@ -122,10 +124,20 @@ async function testProviderConnection(id: string, provider: unknown): Promise<Pr
   return reply.data;
 }
 
-function formatPriceBadge(pricing: unknown): string | null {
-  if (!isObject(pricing)) return null;
-  if (typeof pricing.input !== "number" || typeof pricing.output !== "number") return null;
-  return `$${pricing.input}/$${pricing.output}`;
+function formatPriceBadge(pricing: unknown, autoPricing?: ModelPricing | null): string | null {
+  const manual = isObject(pricing) ? pricing : null;
+  const hasManual =
+    manual !== null &&
+    (typeof manual.input === "number" ||
+      typeof manual.output === "number" ||
+      typeof manual.cache_read === "number" ||
+      typeof manual.cache_write === "number");
+  if (!hasManual && !autoPricing) return null;
+  const input =
+    manual && typeof manual.input === "number" ? manual.input : (autoPricing?.input ?? 0);
+  const output =
+    manual && typeof manual.output === "number" ? manual.output : (autoPricing?.output ?? 0);
+  return `$${input}/$${output}`;
 }
 
 function ConnectionTestFeedback({ result }: { result: ProviderTestResult | null }) {
@@ -1402,6 +1414,7 @@ function ModelRow({
 }) {
   const t = useT();
   const scope = useSettings((state) => state.scope);
+  const catalogModels = useConnection(selectModels);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(modelId);
@@ -1423,7 +1436,8 @@ function ModelRow({
   const noThinking = !imageGen && info.reasoning === false;
   const image = !imageGen && Array.isArray(info.input) && info.input.includes("image");
   const fast = !imageGen && info.fast_mode === true;
-  const priceText = !imageGen ? formatPriceBadge(info.pricing) : null;
+  const matchedModel = catalogModels.find((item) => item.id === `${providerId}/${modelId}`);
+  const priceText = !imageGen ? formatPriceBadge(info.pricing, autoPricingOf(matchedModel)) : null;
 
   const remove = async () => {
     const previous = explicitObj;

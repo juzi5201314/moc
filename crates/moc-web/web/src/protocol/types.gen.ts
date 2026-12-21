@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 68e6158ad0ac834e
+// schema sha256: caee941428891d66
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -618,13 +618,6 @@ export type FieldKind =
       type: "choice";
     };
 /**
- * 模型接受的输入模态。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ModelInput".
- */
-export type ModelInput = "text" | "image" | "audio" | "video";
-/**
  * 模型定价来源。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -645,6 +638,13 @@ export type PricingOrigin =
        */
       source: string;
     };
+/**
+ * 模型接受的输入模态。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ModelInput".
+ */
+export type ModelInput = "text" | "image" | "audio" | "video";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ConfigReply".
@@ -3380,6 +3380,14 @@ export interface FusionPair {
  * via the `definition` "ModelInfo".
  */
 export interface ModelInfo {
+  /**
+   * 在线价格源匹配到的基准单价（仅在存在手动覆写且同时命中在线目录时下发，供设置页回显与单项覆写）。
+   */
+  auto_pricing?: ModelPricing | null;
+  /**
+   * `auto_pricing` 对应的在线来源信息。
+   */
+  auto_pricing_origin?: PricingOrigin | null;
   /**
    * 上下文窗口 token 数；`None` 表示未配置。
    */

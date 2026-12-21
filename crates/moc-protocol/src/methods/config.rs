@@ -127,6 +127,12 @@ pub struct ModelInfo {
     /// 模型定价来源（手动配置或在线自动匹配）；未定价时为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing_origin: Option<PricingOrigin>,
+    /// 在线价格源匹配到的基准单价（仅在存在手动覆写且同时命中在线目录时下发，供设置页回显与单项覆写）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_pricing: Option<ModelPricing>,
+    /// `auto_pricing` 对应的在线来源信息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_pricing_origin: Option<PricingOrigin>,
     /// 模型接受的输入模态；空表示未声明（按纯文本处理）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<ModelInput>,
@@ -208,6 +214,8 @@ mod tests {
                     cache_write: None,
                 }),
                 pricing_origin: Some(PricingOrigin::Manual),
+                auto_pricing: None,
+                auto_pricing_origin: None,
                 inputs: vec![ModelInput::Text, ModelInput::Image],
                 fast_mode: true,
             }],

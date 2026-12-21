@@ -6260,6 +6260,28 @@
       "additionalProperties": false,
       "description": "一个可用模型。",
       "properties": {
+        "auto_pricing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelPricing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "在线价格源匹配到的基准单价（仅在存在手动覆写且同时命中在线目录时下发，供设置页回显与单项覆写）。"
+        },
+        "auto_pricing_origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PricingOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`auto_pricing` 对应的在线来源信息。"
+        },
         "context_window": {
           "description": "上下文窗口 token 数；`None` 表示未配置。",
           "format": "uint64",

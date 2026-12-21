@@ -21,7 +21,7 @@ pub(super) async fn config_get(
         .available_models()
         .into_iter()
         .map(|model| {
-            let (pricing, pricing_origin) = core.inner.pricing.resolve_effective(
+            let resolved_pricing = core.inner.pricing.resolve_with_auto(
                 &config.pricing,
                 model.pricing,
                 &model.provider_id,
@@ -45,8 +45,10 @@ pub(super) async fn config_get(
                 ),
                 context_window: Some(model.context_window),
                 max_output_tokens: Some(model.max_output_tokens),
-                pricing,
-                pricing_origin,
+                pricing: resolved_pricing.pricing,
+                pricing_origin: resolved_pricing.origin,
+                auto_pricing: resolved_pricing.auto_pricing,
+                auto_pricing_origin: resolved_pricing.auto_origin,
                 inputs: [
                     (model.capabilities.text, ModelInput::Text),
                     (model.capabilities.image, ModelInput::Image),

@@ -297,9 +297,9 @@ fn input_modalities_reject_an_empty_selection() {
     assert_eq!(value, Some(json!(["image"])));
 }
 
-/// 价格表：数值解析，填了任何一项时输入与输出价格必填。
+/// 价格表：数值解析，允许仅填写单项（其余项继承在线匹配价或按 0 处理）。
 #[test]
-fn pricing_record_requires_input_and_output() {
+fn pricing_record_allows_single_field() {
     let field = model_field("pricing", FieldKind::Object);
     let Control::Record(spec) = controls::control(&field) else {
         panic!("价格应是键值表");
@@ -310,7 +310,10 @@ fn pricing_record_requires_input_and_output() {
     keys.push(KeyCode::Enter);
     press(&mut editor, &keys);
     let save = |editor: &mut Editor| editor.key(KeyModifiers::CONTROL, KeyCode::Char('s'));
-    assert!(matches!(save(&mut editor), Outcome::Error(message) if message.contains("output")));
+    let Outcome::Value(value) = save(&mut editor) else {
+        panic!("仅填写单项 input 时也应允许保存");
+    };
+    assert_eq!(value, Some(json!({"input": 2.5})));
 
     let mut keys = vec![KeyCode::Down, KeyCode::Enter];
     keys.extend(typed("10"));

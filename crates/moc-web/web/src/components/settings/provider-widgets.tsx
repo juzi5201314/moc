@@ -249,22 +249,28 @@ export function TokenCountEditor({
 
 // ---------- Pricing 结构化 4 格输入 ----------
 
-type PricingDraft = {
-  input: string;
-  output: string;
-  cache_read: string;
-  cache_write: string;
-};
+type PricingKey = "input" | "output" | "cache_read" | "cache_write";
+type PricingDraft = Record<PricingKey, string>;
+
+const PRICING_KEYS: readonly PricingKey[] = ["input", "output", "cache_read", "cache_write"];
 
 function pricingToDraft(value: unknown): PricingDraft {
   if (!isObject(value)) return { input: "", output: "", cache_read: "", cache_write: "" };
-  const fmt = (k: string) => (typeof value[k] === "number" ? String(value[k]) : "");
+  const fmt = (k: PricingKey) => (typeof value[k] === "number" ? String(value[k]) : "");
   return {
     input: fmt("input"),
     output: fmt("output"),
     cache_read: fmt("cache_read"),
     cache_write: fmt("cache_write"),
   };
+}
+
+function parsePriceText(raw: string): number | null | "invalid" {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0) return "invalid";
+  return num;
 }
 
 export function PricingEditor({
@@ -293,77 +299,102 @@ export function PricingEditor({
   const autoDraft = useMemo(() => pricingToDraft(autoPricing), [autoPricing]);
   const [draft, setDraft] = useState<Partial<PricingDraft>>({});
 
-  const commit = (next: PricingDraft) => {
-    const entries = Object.entries(next).filter(([, v]) => v.trim() !== "");
-    if (entries.length === 0) {
-      onError(null);
-      if (explicit !== undefined) void writeField(path, undefined);
+  const commitField = (key: PricingKey) => {
+    const raw = draft[key];
+    if (raw === undefined) return;
+    const parsedVal = parsePriceText(raw);
+    if (parsedVal === "invalid") {
+      onError(t("set.err_nonneg"));
       return;
     }
-    const parsed: Record<string, number> = {};
-    for (const [k, raw] of entries) {
-      const num = Number(raw.trim());
-      if (!Number.isFinite(num) || num < 0) {
-        onError(t("set.err_nonneg"));
-        return;
+    // 仅提交有效字段并保留其余非法草稿，避免失焦时误清空用户尚未改完的内容。
+    const nextExplicit: Record<string, number> = {};
+    let hasOtherInvalid = false;
+    for (const k of PRICING_KEYS) {
+      if (k === key) {
+        if (parsedVal !== null) nextExplicit[k] = parsedVal;
+        continue;
       }
-      parsed[k] = num;
+      const otherRaw = draft[k];
+      if (otherRaw !== undefined) {
+        const otherParsed = parsePriceText(otherRaw);
+        if (otherParsed === "invalid") {
+          hasOtherInvalid = true;
+          if (isObject(explicit) && typeof explicit[k] === "number") {
+            nextExplicit[k] = explicit[k];
+          }
+        } else if (otherParsed !== null) {
+          nextExplicit[k] = otherParsed;
+        }
+      } else if (isObject(explicit) && typeof explicit[k] === "number") {
+        nextExplicit[k] = explicit[k];
+      }
     }
-    if (parsed.input === undefined || parsed.output === undefined) {
-      onError(t("sp.pricing_required"));
-      return;
-    }
-    onError(null);
-    if (!sameFlatRecord(explicit, parsed)) void writeField(path, parsed);
+    const nextDraft = { ...draft };
+    delete nextDraft[key];
+    setDraft(nextDraft);
+    onError(hasOtherInvalid ? t("set.err_nonneg") : null);
+    const nextValue = Object.keys(nextExplicit).length > 0 ? nextExplicit : undefined;
+    if (!sameFlatRecord(explicit, nextValue)) void writeField(path, nextValue);
   };
 
-  const fields: { key: keyof PricingDraft; label: string }[] = [
+  const cancelField = (key: PricingKey) => {
+    const nextDraft = { ...draft };
+    delete nextDraft[key];
+    setDraft(nextDraft);
+    const stillInvalid = PRICING_KEYS.some(
+      (k) => nextDraft[k] !== undefined && parsePriceText(nextDraft[k]) === "invalid",
+    );
+    onError(stillInvalid ? t("set.err_nonneg") : null);
+  };
+
+  const fields: { key: PricingKey; label: string }[] = [
     { key: "input", label: t("sp.price_input") },
     { key: "output", label: t("sp.price_output") },
     { key: "cache_read", label: t("sp.price_cache_read") },
     { key: "cache_write", label: t("sp.price_cache_write") },
   ];
 
-  const showAutoHint = explicit === undefined && fallback === undefined && Boolean(autoOrigin);
-
   return (
     <div className="space-y-1.5">
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        {fields.map((item) => (
-          <div key={item.key} className="space-y-1">
-            <span className="block text-2xs text-text-tertiary">{item.label}</span>
-            <div className="relative flex items-center">
-              <Input
-                aria-label={`pricing ${item.key}`}
-                value={draft[item.key] ?? baseDraft[item.key]}
-                placeholder={fallbackDraft[item.key] || autoDraft[item.key] || "—"}
-                inputMode="decimal"
-                spellCheck={false}
-                onBlur={() => {
-                  if (draft[item.key] === undefined) return;
-                  setDraft({});
-                  commit({ ...baseDraft, ...draft });
-                }}
-                onChange={(event) =>
-                  setDraft((prev) => ({ ...prev, [item.key]: event.target.value }))
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") event.currentTarget.blur();
-                  if (event.key === "Escape") {
-                    setDraft({});
-                    onError(null);
+        {fields.map((item) => {
+          const hasExplicit = draft[item.key] !== undefined || baseDraft[item.key] !== "";
+          const inheritedValue = fallbackDraft[item.key] || autoDraft[item.key];
+          const value = draft[item.key] ?? (baseDraft[item.key] || inheritedValue);
+          const placeholder = item.key === "input" || item.key === "output" ? "0" : "—";
+          return (
+            <div key={item.key} className="space-y-1">
+              <span className="block text-2xs text-text-tertiary">{item.label}</span>
+              <div className="relative flex items-center">
+                <Input
+                  aria-label={`pricing ${item.key}`}
+                  value={value}
+                  placeholder={placeholder}
+                  inputMode="decimal"
+                  spellCheck={false}
+                  onBlur={() => commitField(item.key)}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, [item.key]: event.target.value }))
                   }
-                }}
-                className="h-8 rounded-lg pr-11 font-mono text-xs tabular-nums shadow-none"
-              />
-              <span className="pointer-events-none absolute right-2 text-2xs text-text-tertiary">
-                $/M
-              </span>
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                    if (event.key === "Escape") cancelField(item.key);
+                  }}
+                  className={cn(
+                    "h-8 rounded-lg pr-11 font-mono text-xs tabular-nums shadow-none",
+                    !hasExplicit && inheritedValue && "text-muted-foreground",
+                  )}
+                />
+                <span className="pointer-events-none absolute right-2 text-2xs text-text-tertiary">
+                  $/M
+                </span>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
-      {showAutoHint && autoOrigin && (
+      {autoOrigin && (
         <p className="text-2xs text-text-tertiary">
           {t("sp.pricing_auto_hint", { source: autoOrigin.source, id: autoOrigin.matched_id })}
         </p>

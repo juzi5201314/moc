@@ -644,3 +644,123 @@ context_window = 128000
     core.shutdown().await;
 }
 
+#[tokio::test]
+async fn partial_manual_pricing_merges_with_online_and_defaults_missing_to_zero() {
+    use crate::{Core, CoreConfig};
+    use moc_protocol::methods::{ClientInfo, ConfigGet, ConfigGetParams};
+    use moc_protocol::{ClientBuilder, Server, transport};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models-dev.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "openai": {
+                "models": {
+                    "gpt-5.4": { "cost": { "input": 2.5, "output": 15.0, "cache_read": 0.25 } }
+                }
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let url = format!("{}/models-dev.json", server.uri());
+    let config_toml = format!(
+        r#"
+[models.pricing]
+auto = true
+refresh_interval_hours = 24
+sources = ["{url}"]
+
+[providers.openai]
+api = "openai_responses"
+base_url = "https://api.openai.com/v1"
+api_key = "test"
+
+[providers.openai.models."gpt-5.4"]
+pricing = {{ input = 1.8 }}
+
+[providers.custom]
+api = "openai_chat"
+base_url = "https://custom.example/v1"
+api_key = "test"
+
+[providers.custom.models."local-model"]
+pricing = {{ input = 0.5 }}
+"#
+    );
+    std::fs::write(dir.path().join("config.toml"), config_toml).unwrap();
+
+    let boot = CoreConfig {
+        home: dir.path().to_path_buf(),
+        cwd: cwd.clone(),
+        user_home: Some(dir.path().to_path_buf()),
+        session_dir: Some(dir.path().join("sessions")),
+        ..CoreConfig::default()
+    };
+    let core =
+        Core::new_with_sandbox_support(boot, crate::sandbox::SandboxSupport::full_only()).unwrap();
+    let resolved = core.inner.config();
+    core.inner
+        .pricing
+        .refresh_manual(&resolved, None)
+        .await
+        .unwrap();
+
+    let rpc_server = Server::new((*core).clone());
+    let (server_side, client_side) = transport::duplex(65536);
+    let _conn = rpc_server.spawn(server_side);
+    let (client, _) = ClientBuilder::new(ClientInfo {
+        name: "pricing-partial".into(),
+        version: "1".into(),
+        frontend: "test".into(),
+    })
+    .connect(client_side)
+    .await
+    .unwrap();
+
+    let cfg = client
+        .call::<ConfigGet>(ConfigGetParams::default())
+        .await
+        .unwrap();
+
+    // 命中在线目录时：仅覆写 input，其余字段继承在线价，并透传 auto_pricing 供设置页联动回显。
+    let gpt = cfg
+        .models
+        .iter()
+        .find(|m| m.id == "openai/gpt-5.4")
+        .expect("openai/gpt-5.4");
+    let gpt_price = gpt.pricing.expect("merged pricing");
+    assert_eq!(gpt_price.input, 1.8);
+    assert_eq!(gpt_price.output, 15.0);
+    assert_eq!(gpt_price.cache_read, Some(0.25));
+    assert_eq!(gpt.pricing_origin, Some(PricingOrigin::Manual));
+    let gpt_auto = gpt.auto_pricing.expect("auto_pricing retained");
+    assert_eq!(gpt_auto.input, 2.5);
+    assert_eq!(gpt_auto.output, 15.0);
+    assert!(matches!(
+        gpt.auto_pricing_origin,
+        Some(PricingOrigin::Auto { .. })
+    ));
+
+    // 未命中在线目录时：允许只写 input，未填的 output 默认为 0，缓存项保持 None。
+    let local = cfg
+        .models
+        .iter()
+        .find(|m| m.id == "custom/local-model")
+        .expect("custom/local-model");
+    let local_price = local.pricing.expect("single-field manual pricing");
+    assert_eq!(local_price.input, 0.5);
+    assert_eq!(local_price.output, 0.0);
+    assert_eq!(local_price.cache_read, None);
+    assert_eq!(local_price.cache_write, None);
+    assert_eq!(local.pricing_origin, Some(PricingOrigin::Manual));
+    assert!(local.auto_pricing.is_none());
+
+    core.shutdown().await;
+}
+
+

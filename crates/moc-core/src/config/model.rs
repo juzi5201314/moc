@@ -202,6 +202,25 @@ where
     serde_json::from_value(defaults).map_err(serde::de::Error::custom)
 }
 
+/// 配置文件中的逐字段定价覆写；未填项继承在线自动匹配价，`input`/`output` 无匹配时按 `0` 处理。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelPricingOverride {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+}
+
+impl ModelPricingOverride {
+    pub fn is_empty(&self) -> bool {
+        self.input.is_none()
+            && self.output.is_none()
+            && self.cache_read.is_none()
+            && self.cache_write.is_none()
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct ModelDocument {
@@ -216,8 +235,8 @@ pub(super) struct ModelDocument {
     pub thinking_levels: Option<Vec<ThinkingLevel>>,
     pub input: Vec<ModelInput>,
     pub compat: ModelCompat,
-    /// 每百万 token 定价（美元）；未配置时前端隐藏费用段。
-    pub pricing: Option<moc_protocol::ModelPricing>,
+    /// 每百万 token 定价覆写（美元）；未填项继承在线自动匹配价，无匹配时 input/output 按 0 处理。
+    pub pricing: Option<ModelPricingOverride>,
     /// 是否支持 Fast Mode；开启后前端显示开关，会话打开开关时请求带 `service_tier = "fast"`。
     pub fast_mode: bool,
     /// 图片生成模型：仅在 Image Playground 可见，Agent 主界面隐藏。
@@ -334,8 +353,8 @@ pub struct ResolvedModel {
     pub thinking_level: ThinkingLevel,
     /// 模型允许选择的 thinking level；`off` 始终可用于显式关闭推理。
     pub thinking_levels: Vec<ThinkingLevel>,
-    /// 每百万 token 定价（美元）；`None` 表示未配置。
-    pub pricing: Option<moc_protocol::ModelPricing>,
+    /// 每百万 token 定价覆写（美元）；`None` 表示未手动覆盖。
+    pub pricing: Option<ModelPricingOverride>,
     /// 模型配置了 `fast_mode = true`，即上游接受 `service_tier = "fast"`。
     pub fast_mode: bool,
     /// 是否为图片生成模型（仅 Image Playground 可见）。

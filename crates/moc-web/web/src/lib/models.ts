@@ -1,7 +1,12 @@
 // 模型 selector 的纯函数：`provider/model[:level]` ↔ 模型条目与思考等级。
 
 import { t } from "@/lib/i18n";
-import type { ModelInfo, ModelUsageSummary, SessionUsageResult } from "@/protocol/types";
+import type {
+  ModelInfo,
+  ModelPricing,
+  ModelUsageSummary,
+  SessionUsageResult,
+} from "@/protocol/types";
 
 export type ParsedSelector = { model?: ModelInfo; id: string; level?: string };
 
@@ -81,6 +86,22 @@ export function compactTokens(value: number | undefined): string {
   if (value < 1_000) return `${value}`;
   if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(1))}M`;
   return `${Math.round(value / 1000)}K`;
+}
+
+/** 模型命中在线价格目录时的基准单价（含存在手动覆写时透传的在线价）。 */
+export function autoPricingOf(model: ModelInfo | undefined): ModelPricing | null {
+  if (!model) return null;
+  if (model.pricing_origin?.kind === "auto") return model.pricing ?? null;
+  return model.auto_pricing ?? null;
+}
+
+/** 模型命中在线价格目录时的来源信息（含存在手动覆写时透传的来源）。 */
+export function autoPricingOriginOf(
+  model: ModelInfo | undefined,
+): Extract<NonNullable<ModelInfo["pricing_origin"]>, { kind: "auto" }> | null {
+  if (!model) return null;
+  if (model.pricing_origin?.kind === "auto") return model.pricing_origin;
+  return model.auto_pricing_origin?.kind === "auto" ? model.auto_pricing_origin : null;
 }
 
 /** 单行模型调用估算费用（美元）；未配置或未匹配到价格时返回 null。 */

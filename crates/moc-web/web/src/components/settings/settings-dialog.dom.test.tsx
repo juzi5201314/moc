@@ -439,6 +439,80 @@ it("未改动定价、键值表或重复点击当前语言时不触发配置保�
   }
 });
 
+it("定价编辑支持失焦保存单项、保留非法草稿并联动回显在线匹配价", () => {
+  const path = ["providers", "acme", "models", "gpt-5", "pricing"];
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const onError = vi.fn();
+  const autoPricing = { input: 2.5, output: 15, cache_read: 0.25 };
+  const autoOrigin = { source: "models.dev", matched_id: "openai/gpt-5" };
+  try {
+    // 1. 无在线匹配：从 input 失焦切到 output 不清空、不报成对必填错，且立即保存单项。
+    const unmatched = (explicit?: Record<string, number>) => (
+      <PricingEditor path={path} explicit={explicit} fallback={undefined} onError={onError} />
+    );
+    const view = render(unmatched());
+    const input = () => view.getByLabelText("pricing input") as HTMLInputElement;
+    const output = () => view.getByLabelText("pricing output") as HTMLInputElement;
+    expect(input().placeholder).toBe("0");
+    expect(output().placeholder).toBe("0");
+
+    fireEvent.focus(input());
+    fireEvent.change(input(), { target: { value: "1.5" } });
+    fireEvent.blur(input());
+    expect(save).toHaveBeenLastCalledWith(path, { input: 1.5 });
+    expect(onError).toHaveBeenLastCalledWith(null);
+    view.rerender(unmatched({ input: 1.5 }));
+    expect(input().value).toBe("1.5");
+
+    // 2. 非法输入失焦时保留用户输入的文本并提示错误。
+    fireEvent.focus(output());
+    fireEvent.change(output(), { target: { value: "-1" } });
+    fireEvent.blur(output());
+    expect(output().value).toBe("-1");
+    expect(onError).toHaveBeenLastCalledWith("请输入非负数。");
+    expect(save).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(output(), { key: "Escape" });
+    expect(output().value).toBe("");
+    expect(onError).toHaveBeenLastCalledWith(null);
+
+    // 3. 在线匹配价默认直接显示，仅改 input 只覆写 input，清空可恢复自动值。
+    save.mockClear();
+    const matched = (explicit?: Record<string, number>) => (
+      <PricingEditor
+        path={path}
+        explicit={explicit}
+        fallback={undefined}
+        autoPricing={autoPricing}
+        autoOrigin={autoOrigin}
+        onError={onError}
+      />
+    );
+    view.rerender(matched());
+    expect(input().value).toBe("2.5");
+    expect(output().value).toBe("15");
+    expect((view.getByLabelText("pricing cache_read") as HTMLInputElement).value).toBe("0.25");
+    expect(view.getByText(/models\.dev.*openai\/gpt-5/)).toBeTruthy();
+
+    fireEvent.focus(input());
+    fireEvent.change(input(), { target: { value: "1.8" } });
+    fireEvent.blur(input());
+    expect(save).toHaveBeenLastCalledWith(path, { input: 1.8 });
+
+    view.rerender(matched({ input: 1.8 }));
+    expect(input().value).toBe("1.8");
+    expect(output().value).toBe("15");
+    expect(view.getByText(/models\.dev.*openai\/gpt-5/)).toBeTruthy();
+
+    fireEvent.focus(input());
+    fireEvent.change(input(), { target: { value: "" } });
+    fireEvent.blur(input());
+    expect(save).toHaveBeenLastCalledWith(path, undefined);
+  } finally {
+    save.mockRestore();
+  }
+});
+
 it("通配默认规则支持在列表与详情中重命名并保留原配置，未改动不保存、重名禁用保存", async () => {
   const initialModels = {
     "claude-*": { context_window: 200_000 },

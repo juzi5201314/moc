@@ -222,7 +222,7 @@ pub fn control(field: &ConfigField) -> Control {
             ]),
             custom: false,
             number: true,
-            required: &["input", "output"],
+            required: &[],
         }),
         "effort_map" if compat => Control::Record(RecordSpec {
             keys: pairs(&[
