@@ -25,6 +25,57 @@ pub fn completion_menu_height(candidates_len: usize, prompt_y: u16) -> u16 {
     (rows + 3).min(prompt_y)
 }
 
+/// 将带命中下标的文本截断并右补空格到恰好 `width` 列，命中字符套用 `hit_style`。
+fn highlighted_fit_spans(
+    text: &str,
+    matches: &[usize],
+    width: usize,
+    base_style: Style,
+    hit_style: Style,
+) -> Vec<Span<'static>> {
+    if matches.is_empty() {
+        return vec![Span::styled(fit(text, width), base_style)];
+    }
+    let truncated = str_width(text) > width;
+    let shown = truncate(text, width);
+    let shown_chars = shown.chars().count();
+    let kept_chars = if truncated {
+        shown_chars.saturating_sub(1)
+    } else {
+        shown_chars
+    };
+    let mut spans = Vec::with_capacity(matches.len() * 2 + 2);
+    let mut segment = String::new();
+    let mut segment_hit = false;
+    let mut match_pos = 0usize;
+
+    for (idx, ch) in shown.chars().enumerate() {
+        while match_pos < matches.len() && matches[match_pos] < idx {
+            match_pos += 1;
+        }
+        let is_hit = idx < kept_chars && matches.get(match_pos) == Some(&idx);
+        if !segment.is_empty() && is_hit != segment_hit {
+            spans.push(Span::styled(
+                std::mem::take(&mut segment),
+                if segment_hit { hit_style } else { base_style },
+            ));
+        }
+        segment_hit = is_hit;
+        segment.push(ch);
+    }
+    if !segment.is_empty() {
+        spans.push(Span::styled(
+            segment,
+            if segment_hit { hit_style } else { base_style },
+        ));
+    }
+    let pad = width.saturating_sub(str_width(&shown));
+    if pad > 0 {
+        spans.push(Span::styled(" ".repeat(pad), base_style));
+    }
+    spans
+}
+
 /// 斜杠补全菜单：贴着输入框上沿，选中行反色；返回 footer 上可点击键位的命中区。
 pub fn draw_completion_menu(
     frame: &mut Frame,
@@ -98,12 +149,30 @@ pub fn draw_completion_menu(
         };
         let label_width = col_width.min(content_width.saturating_sub(2));
         let desc_width = content_width.saturating_sub(2 + label_width);
+        let label_hit_style = label_style
+            .fg(theme.accent_user)
+            .add_modifier(Modifier::BOLD);
+        let desc_hit_style = desc_style
+            .fg(theme.accent_user)
+            .add_modifier(Modifier::BOLD);
         // 选中高亮补满整行：右缘固定，不随描述长短参差
-        lines.push(Line::from(vec![
-            Span::styled(prefix, prefix_style),
-            Span::styled(fit(&candidate.label, label_width), label_style),
-            Span::styled(fit(&candidate.description, desc_width), desc_style),
-        ]));
+        let mut row_spans = Vec::with_capacity(6);
+        row_spans.push(Span::styled(prefix, prefix_style));
+        row_spans.extend(highlighted_fit_spans(
+            &candidate.label,
+            &candidate.label_matches,
+            label_width,
+            label_style,
+            label_hit_style,
+        ));
+        row_spans.extend(highlighted_fit_spans(
+            &candidate.description,
+            &candidate.description_matches,
+            desc_width,
+            desc_style,
+            desc_hit_style,
+        ));
+        lines.push(Line::from(row_spans));
     }
     if total > visible {
         lines.push(Line::from(Span::styled(

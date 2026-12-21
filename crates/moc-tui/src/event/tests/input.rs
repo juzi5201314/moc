@@ -10,17 +10,22 @@ fn exact_command_completion_wins_without_reordering_other_candidates() {
     app.prompt.cursor = app.prompt.text.len();
     let completion = crate::widgets::completion::CompletionState::derive(&app).unwrap();
     assert_eq!(completion.chosen().value, "/compact");
-    let expected: Vec<_> = prefix
+    let expected_prefixes: Vec<_> = prefix
         .candidates
         .iter()
         .filter(|candidate| {
             candidate.value.starts_with("/compact") && candidate.value != "/compact"
         })
+        .map(|candidate| candidate.value.as_str())
         .collect();
-    assert_eq!(
-        completion.candidates.iter().skip(1).collect::<Vec<_>>(),
-        expected
-    );
+    let actual_prefixes: Vec<_> = completion
+        .candidates
+        .iter()
+        .skip(1)
+        .take(expected_prefixes.len())
+        .map(|candidate| candidate.value.as_str())
+        .collect();
+    assert_eq!(actual_prefixes, expected_prefixes);
     app.completion = Some(completion);
     assert!(!handle_completion_key(
         &mut app,
@@ -81,6 +86,15 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
     let mut app = app_with_completion();
     assert_eq!(app.completion.as_ref().map(|c| c.selected), Some(0));
 
+    let last = app
+        .completion
+        .as_ref()
+        .expect("补全已打开")
+        .candidates
+        .len()
+        - 1;
+    assert!(last >= 1);
+
     // 向上循环到最后一项
     assert!(handle_completion_key(
         &mut app,
@@ -88,7 +102,7 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
         KeyModifiers::NONE,
         KeyCode::Up
     ));
-    assert_eq!(app.completion.as_ref().map(|c| c.selected), Some(1));
+    assert_eq!(app.completion.as_ref().map(|c| c.selected), Some(last));
 
     // 向下循环回到第一项
     assert!(handle_completion_key(

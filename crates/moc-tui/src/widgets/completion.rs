@@ -7,7 +7,9 @@ use std::ops::Range;
 
 use moc_i18n::t;
 use moc_protocol::ResourceCandidate;
-use moc_protocol::commands::{ArgCompletion, CommandCandidate, CommandSpec, DynamicArg};
+use moc_protocol::commands::{
+    ArgCompletion, CommandCandidate, CommandSpec, DynamicArg, match_command_text,
+};
 use ratatui::layout::Rect;
 
 use crate::app::App;
@@ -26,6 +28,10 @@ pub struct CompletionCandidate {
     pub description: String,
     pub append_space: bool,
     pub source: CompletionSource,
+    /// `label` 中命中搜索词的码点下标（升序）。
+    pub label_matches: Vec<usize>,
+    /// `description` 中命中搜索词的码点下标（升序）。
+    pub description_matches: Vec<usize>,
 }
 
 /// 分支型命令是否至少有一条在当前状态下可执行的子分支。
@@ -204,6 +210,8 @@ fn command_candidate(candidate: CommandCandidate) -> CompletionCandidate {
         description: candidate.description,
         append_space: candidate.append_space,
         source: CompletionSource::Slash,
+        label_matches: candidate.label_matches,
+        description_matches: candidate.description_matches,
     }
 }
 
@@ -234,19 +242,28 @@ fn arg_candidates(
             .filter(|choice| arg_choice_available(app, spec.id, choice, has_trailing_body))
             .collect(),
     };
-    Some(
-        values
-            .into_iter()
-            .filter(|value| value.starts_with(args))
-            .map(|value| CompletionCandidate {
-                label: value.clone(),
-                value,
-                description: t!("tui.complete.args_fmt", name = spec.name).into_owned(),
-                append_space: has_trailing_body,
-                source: CompletionSource::Slash,
-            })
-            .collect(),
-    )
+    let description = t!("tui.complete.args_fmt", name = spec.name).into_owned();
+    let mut ranked: Vec<((u8, u32, usize), CompletionCandidate)> = values
+        .into_iter()
+        .enumerate()
+        .filter_map(|(order, value)| {
+            let matched = match_command_text(&value, args)?;
+            Some((
+                (matched.tier, matched.secondary, order),
+                CompletionCandidate {
+                    label: value.clone(),
+                    value,
+                    description: description.clone(),
+                    append_space: has_trailing_body,
+                    source: CompletionSource::Slash,
+                    label_matches: matched.indices,
+                    description_matches: Vec::new(),
+                },
+            ))
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    Some(ranked.into_iter().map(|(_, candidate)| candidate).collect())
 }
 
 /// 动态参数候选的实际数据；每种来源从 app 状态取当前可用集合。
@@ -270,6 +287,8 @@ impl CompletionCandidate {
             description: candidate.description,
             append_space: candidate.append_space,
             source: CompletionSource::Uri,
+            label_matches: Vec::new(),
+            description_matches: Vec::new(),
         }
     }
 }
@@ -306,9 +325,9 @@ pub struct CompletionState {
     pub visible_count: usize,
 }
 
-/// 判断字符是否可出现在斜杠命令名中（ASCII 字母、数字、下划线、连字符）。
-fn is_slash_name_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
+/// 判断字符是否可出现在斜杠命令搜索词中（支持命令名与 Unicode 描述检索，排除路径与标点）。
+fn is_slash_query_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '-'
 }
 
 /// 识别光标处的斜杠命令触发区间：
@@ -330,7 +349,7 @@ fn find_slash_trigger(app: &App, cursor: usize) -> Option<(Range<usize>, &str, S
         .map_or(0, |idx| idx + before[idx..].chars().next().map_or(1, char::len_utf8));
     let token = &before[token_start..];
     let query = token.strip_prefix('/')?;
-    if !query.chars().all(is_slash_name_char) {
+    if !query.chars().all(is_slash_query_char) {
         return None;
     }
 
@@ -380,14 +399,12 @@ impl CompletionState {
         // 1. 优先尝试光标处的斜杠命令名触发（行首或正文内空白边界）。
         if let Some((range, query, placement)) = find_slash_trigger(app, cursor) {
             let has_body = matches!(placement, SlashPlacement::WithBody { .. });
-            let mut candidates: Vec<CompletionCandidate> = app
+            let candidates: Vec<CompletionCandidate> = app
                 .commands
                 .complete(query, |spec| command_visible(app, spec, has_body))
                 .into_iter()
                 .map(command_candidate)
                 .collect();
-            let exact = format!("/{query}");
-            candidates.sort_by_key(|candidate| candidate.value != exact);
             if !candidates.is_empty() {
                 return Some(Self {
                     candidates,
@@ -534,17 +551,29 @@ mod tests {
     #[test]
     fn derive_table_filters_closes_and_keeps_order() {
         let state = CompletionState::derive(&app("/r")).expect("有候选");
-        // `/resume` 不需会话而 `/retry` 需要：无会话时只剩前者。
-        assert_eq!(
-            state
-                .candidates
-                .iter()
-                .map(|candidate| candidate.value.as_str())
-                .collect::<Vec<_>>(),
-            ["/resume"]
-        );
+        // `/resume` 不需会话而 `/retry` 需要：无会话时前缀命中 `/resume` 排首位，`/retry` 隐藏，同时支持子串联想。
+        let values: Vec<&str> = state
+            .candidates
+            .iter()
+            .map(|candidate| candidate.value.as_str())
+            .collect();
+        assert_eq!(values[0], "/resume");
+        assert!(!values.contains(&"/retry"));
+        assert!(values.contains(&"/swarm"));
 
-        // 非命令文本或无匹配前缀都不提供候选。
+        // `/an` 联想 `/plan`，大小写不敏感，且支持中文描述搜索。
+        let an = CompletionState::derive(&app_with_session("/an")).expect("/an 应命中 /plan");
+        assert_eq!(an.candidates[0].value, "/plan");
+        assert_eq!(an.candidates[0].label_matches, vec![3, 4]);
+
+        let upper = CompletionState::derive(&app_with_session("/AN")).expect("大小写不敏感");
+        assert_eq!(upper.candidates[0].value, "/plan");
+
+        moc_i18n::set_locale("zh");
+        let zh_desc = CompletionState::derive(&app_with_session("/压缩")).expect("中文描述可搜索");
+        assert!(zh_desc.candidates.iter().any(|c| c.value == "/compact"));
+
+        // 非命令文本或无匹配关键词都不提供候选。
         assert!(CompletionState::derive(&app("聊天文本")).is_none());
         assert!(CompletionState::derive(&app("/zzz")).is_none());
     }
@@ -590,6 +619,15 @@ mod tests {
         // 完整参数（再跟空格）与无参数命令都没有候选。
         assert!(CompletionState::derive(&app_with_session("/autonomy default x")).is_none());
         assert!(CompletionState::derive(&app_with_session("/new ")).is_none());
+
+        // 参数同样支持词边界子串、词首子序列与大小写不敏感。
+        let sub = CompletionState::derive(&app_with_session("/autonomy ask")).expect("子串命中");
+        assert_eq!(sub.candidates[0].value, "dont_ask");
+        assert_eq!(sub.candidates[0].label_matches, vec![5, 6, 7]);
+
+        let fuzzy = CompletionState::derive(&app_with_session("/autonomy DA")).expect("缩写命中");
+        assert_eq!(fuzzy.candidates[0].value, "dont_ask");
+        assert_eq!(fuzzy.candidates[0].label_matches, vec![0, 5]);
     }
 
     #[test]

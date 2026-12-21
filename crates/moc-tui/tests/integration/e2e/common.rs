@@ -353,6 +353,8 @@ pub fn sample_slash_candidate(
         description: description.into(),
         append_space: true,
         source: moc_tui::widgets::completion::CompletionSource::Slash,
+        label_matches: Vec::new(),
+        description_matches: Vec::new(),
     }
 }
 

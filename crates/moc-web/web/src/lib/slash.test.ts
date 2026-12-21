@@ -136,6 +136,29 @@ describe("slash 注册表语义", () => {
     expect(slashMatches("/a", commands).map((c) => c.name)).toEqual(["ask"]);
   });
 
+  it("补全支持连续子串、词首子序列、大小写不敏感与描述搜索，并按层级排序", () => {
+    const commands = [
+      fromMeta(meta({ name: "confirm-plan", description: "重新打开待审计划" })),
+      fromMeta(meta({ name: "plan", description: "进入或退出 plan 模式" })),
+      fromMeta(meta({ name: "compact", description: "压缩当前上下文" })),
+      fromMeta(meta({ name: "settings", aliases: ["config"], description: "Open Settings: UI" })),
+      fromMeta(meta({ name: "debuginfo", description: "Show stats and compaction count" })),
+    ];
+
+    // `/an` 连续子串联想 `/plan`（位置更靠前）与 `/confirm-plan`，不误撞描述中的 `and`。
+    expect(slashMatches("/an", commands).map((c) => c.name)).toEqual(["plan", "confirm-plan"]);
+    // 大小写不敏感：`/PL` 命中 `/plan`（前缀）优先于 `/confirm-plan`（词边界子串）。
+    expect(slashMatches("/PL", commands).map((c) => c.name)).toEqual(["plan", "confirm-plan"]);
+    // 词首子序列缩写：`/cp` 命中 `/confirm-plan`（双词首优先）与 `/compact`。
+    expect(slashMatches("/cp", commands).map((c) => c.name)).toEqual(["confirm-plan", "compact"]);
+    // 非词首散落字母不误撞：`debu[g]inf[o]` 不被 `/go` 命中。
+    expect(slashMatches("/go", commands)).toEqual([]);
+    // 描述搜索：中文 `/压缩` 与 2 字符独立词 `/ui` 均命中；名称命中优先于描述命中。
+    expect(slashMatches("/压缩", commands).map((c) => c.name)).toEqual(["compact"]);
+    expect(slashMatches("/ui", commands).map((c) => c.name)).toEqual(["settings"]);
+    expect(slashMatches("/compact", commands).map((c) => c.name)).toEqual(["compact", "debuginfo"]);
+  });
+
   it("flag 关闭的命令不进补全", () => {
     const commands = [
       fromMeta(meta({ name: "browser", flag: "browser", group: "agents" })),

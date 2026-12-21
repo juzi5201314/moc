@@ -4,7 +4,7 @@
 // 3. CommandParamHint：阶段二自由文本参数引导条（非阻塞，必填缺省回车时轻强调）。
 
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import {
@@ -124,7 +124,12 @@ function CommandDetailBody({
           <span className="font-mono text-xs font-medium text-foreground">/{command.name}</span>
           {command.aliases && command.aliases.length > 0 && (
             <span className="font-mono text-2xs text-text-tertiary">
-              {command.aliases.map((alias) => `/${alias}`).join(" · ")}
+              {command.aliases.map((alias, idx) => (
+                <Fragment key={alias}>
+                  {idx > 0 && " · "}
+                  <Highlighted text={`/${alias}`} matches={entry.aliasMatches?.[alias]} />
+                </Fragment>
+              ))}
             </span>
           )}
           {command.plugin && (
@@ -135,7 +140,7 @@ function CommandDetailBody({
         </div>
         {command.description && (
           <p className="mt-1 text-xs leading-relaxed break-words text-muted-foreground">
-            {command.description}
+            <Highlighted text={command.description} matches={entry.descriptionMatches} />
           </p>
         )}
         {disabledReason && (
@@ -597,7 +602,11 @@ export function CommandArgMenu({
                   )}
                 </span>
                 <span className="mt-0.5 block text-xs leading-4 text-text-tertiary">
-                  {item.disabledReason ?? item.description}
+                  {item.disabledReason ? (
+                    item.disabledReason
+                  ) : (
+                    <Highlighted text={item.description} matches={item.descriptionMatches} />
+                  )}
                 </span>
               </span>
               {item.current && (

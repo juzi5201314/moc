@@ -778,5 +778,82 @@ describe("command-params 结构化参数引擎", () => {
       body: "重构 模块",
       caret: "重构".length,
     });
+
+    // 7. 一级命令与阶段二参数均支持子串、词首子序列、描述搜索与真实命中下标高亮。
+    const anEntries = buildCommandEntries("/an", all, undefined, BASE_CTX);
+    expect(anEntries[0].command.name).toBe("plan");
+    expect(anEntries[0].titleMatches).toEqual([3, 4]);
+
+    const zhBodyEntries = buildCommandEntries(
+      "优化代码 /压缩",
+      all,
+      undefined,
+      BASE_CTX,
+      "优化代码 /压缩".length,
+    );
+    expect(zhBodyEntries.map((e) => e.command.name)).toEqual(["compact-skills"]);
+    expect(zhBodyEntries[0].titleMatches).toBeUndefined();
+    expect(zhBodyEntries[0].descriptionMatches).toEqual([0, 1]);
+
+    const aliasCmd: SlashCommand = {
+      name: "settings",
+      aliases: ["config"],
+      description: "打开设置面板",
+      group: "ui",
+      needsSession: false,
+      availableDuringTask: true,
+    };
+    const aliasEntries = buildCommandEntries("/fig", [aliasCmd], undefined, BASE_CTX);
+    expect(aliasEntries).toHaveLength(1);
+    expect(aliasEntries[0].titleMatches).toBeUndefined();
+    expect(aliasEntries[0].aliasMatches).toEqual({ config: [4, 5, 6] });
+
+    const stage2Subseq = resolveStage2(
+      "/autonomy da",
+      "/autonomy da".length,
+      all,
+      undefined,
+      BASE_CTX,
+    );
+    expect(stage2Subseq?.kind).toBe("choices");
+    if (stage2Subseq?.kind === "choices") {
+      // `dont_ask` 双词首命中 `[0, 5]` 优先于 `default` 的 `[0, 3]`。
+      expect(stage2Subseq.items.map((item) => item.value)).toEqual(["dont_ask", "default"]);
+      expect(stage2Subseq.items[0].matches).toEqual([0, 5]);
+      expect(stage2Subseq.items[1].matches).toEqual([0, 3]);
+    }
+
+    const stage2Desc = resolveStage2(
+      "/autonomy 无人",
+      "/autonomy 无人".length,
+      all,
+      undefined,
+      BASE_CTX,
+    );
+    expect(stage2Desc?.kind).toBe("choices");
+    if (stage2Desc?.kind === "choices") {
+      expect(stage2Desc.items.map((item) => item.value)).toEqual(["unattended"]);
+      expect(stage2Desc.items[0].matches).toEqual([]);
+      expect(stage2Desc.items[0].descriptionMatches).toEqual([0, 1]);
+    }
+
+    const stage2Boundary = resolveStage2(
+      "/permission only",
+      "/permission only".length,
+      all,
+      undefined,
+      BASE_CTX,
+    );
+    expect(stage2Boundary?.kind).toBe("choices");
+    if (stage2Boundary?.kind === "choices") {
+      // 名称词边界子串命中的 `workspace_only` 排首位，描述含 `only` 的 `workspace` 排其后。
+      expect(stage2Boundary.items[0].value).toBe("workspace_only");
+      expect(stage2Boundary.items[0].matches).toEqual([10, 11, 12, 13]);
+      const descHit = stage2Boundary.items.find((item) => item.value === "workspace");
+      if (descHit) {
+        expect(descHit.matches).toEqual([]);
+        expect(descHit.descriptionMatches?.length).toBe(4);
+      }
+    }
   });
 });

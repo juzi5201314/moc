@@ -612,6 +612,211 @@ impl<I> std::fmt::Debug for CommandRef<'_, I> {
     }
 }
 
+/// 文本匹配结果：包含排序优先级（越小越优）与命中字符的码点下标（用于高亮）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextMatch {
+    /// 匹配层级：
+    /// - 0：精确匹配
+    /// - 1：前缀匹配
+    /// - 2：词边界连续子串匹配
+    /// - 3：普通连续子串匹配
+    /// - 4：词边界锚定子序列匹配
+    pub tier: u8,
+    /// 同层级次级排位（越小越优；tier 0/1 恒为 0 以保留原定义顺序）。
+    pub secondary: u32,
+    /// 命中字符在目标字符串中的 Unicode 码点下标（升序）。
+    pub indices: Vec<usize>,
+}
+
+/// 将字符串按码点做一一对应的小写折叠，避免多码点展开导致高亮下标偏移。
+fn lower_chars(text: &str) -> Vec<char> {
+    text.chars()
+        .map(|ch| ch.to_lowercase().next().unwrap_or(ch))
+        .collect()
+}
+
+/// 判定码点位置是否位于词首边界（串首或前一个字符为非字母数字分隔符）。
+#[inline]
+fn is_word_boundary(chars: &[char], pos: usize) -> bool {
+    pos == 0 || !chars[pos - 1].is_alphanumeric()
+}
+
+/// 判定码点区间右端是否位于词尾边界（串尾或后一个字符为非字母数字分隔符）。
+#[inline]
+fn is_word_end(chars: &[char], end: usize) -> bool {
+    end >= chars.len() || !chars[end].is_alphanumeric()
+}
+
+/// 匹配命令名、别名或参数候选值（大小写不敏感）。
+///
+/// 层级顺序：精确 (0) > 前缀 (1) > 词边界子串 (2) > 普通子串 (3) > 词边界锚定子序列 (4)。
+/// 空查询返回 tier 0 且无高亮下标；子序列要求首字符落在词边界，避免长词中随机字母误撞。
+pub fn match_command_text(target: &str, query: &str) -> Option<TextMatch> {
+    let q = lower_chars(query);
+    if q.is_empty() {
+        return Some(TextMatch {
+            tier: 0,
+            secondary: 0,
+            indices: Vec::new(),
+        });
+    }
+    let t = lower_chars(target);
+    let m = q.len();
+    let n = t.len();
+    if m > n {
+        return None;
+    }
+
+    // 0. 精确匹配 / 1. 前缀匹配（同级 secondary 恒为 0，保持原表顺序）。
+    if t[..m] == q[..] {
+        return Some(TextMatch {
+            tier: u8::from(n != m),
+            secondary: 0,
+            indices: (0..m).collect(),
+        });
+    }
+
+    // 2. 词边界连续子串 / 3. 普通连续子串。
+    let mut first_substring: Option<usize> = None;
+    for pos in 1..=n - m {
+        if t[pos..pos + m] == q[..] {
+            if is_word_boundary(&t, pos) {
+                return Some(TextMatch {
+                    tier: 2,
+                    secondary: u32::try_from(pos).unwrap_or(u32::MAX),
+                    indices: (pos..pos + m).collect(),
+                });
+            }
+            if first_substring.is_none() {
+                first_substring = Some(pos);
+            }
+        }
+    }
+    if let Some(pos) = first_substring {
+        return Some(TextMatch {
+            tier: 3,
+            secondary: u32::try_from(pos).unwrap_or(u32::MAX),
+            indices: (pos..pos + m).collect(),
+        });
+    }
+
+    // 4. 词边界锚定子序列（仅 m >= 2；m == 1 若存在必然已在前面命中）。
+    if m < 2 {
+        return None;
+    }
+    let mut best: Option<(u32, Vec<usize>)> = None;
+    for start in 0..=n - m {
+        if t[start] != q[0] || !is_word_boundary(&t, start) {
+            continue;
+        }
+        let mut indices = Vec::with_capacity(m);
+        indices.push(start);
+        let mut cursor = start + 1;
+        for &ch in &q[1..] {
+            // 优先匹配后续词边界上的相同字符（如 `cp` → `confirm-plan`），否则取首个匹配。
+            let mut first_hit = None;
+            let mut boundary_hit = None;
+            for (offset, &candidate) in t[cursor..].iter().enumerate() {
+                let idx = cursor + offset;
+                if candidate == ch {
+                    if is_word_boundary(&t, idx) {
+                        boundary_hit = Some(idx);
+                        break;
+                    }
+                    if first_hit.is_none() {
+                        first_hit = Some(idx);
+                    }
+                }
+            }
+            let Some(picked) = boundary_hit.or(first_hit) else {
+                indices.clear();
+                break;
+            };
+            indices.push(picked);
+            cursor = picked + 1;
+        }
+        if indices.len() != m {
+            continue;
+        }
+        let non_boundary = indices
+            .iter()
+            .filter(|&&idx| !is_word_boundary(&t, idx))
+            .count()
+            .min(0xFF) as u32;
+        let span = (indices[m - 1] - indices[0]).min(0xFF) as u32;
+        let start_u = start.min(0xFF) as u32;
+        let secondary = (non_boundary << 16) | (span << 8) | start_u;
+        if best.as_ref().is_none_or(|(score, _)| secondary < *score) {
+            best = Some((secondary, indices));
+        }
+    }
+    best.map(|(secondary, indices)| TextMatch {
+        tier: 4,
+        secondary,
+        indices,
+    })
+}
+
+/// 匹配命令或参数描述文本（大小写不敏感，仅做连续子串匹配以防长句误撞）。
+///
+/// 防噪规则：
+/// - 1 字符纯 ASCII 查询不匹配描述（单字母在英文描述中无区分度）；
+/// - 2 字符纯 ASCII 查询仅匹配独立完整词（如 `/ui` 命中 `"UI"`，`/an` 不误撞 `"and"`）；
+/// - ≥3 字符纯 ASCII 或含非 ASCII（如中文 `/计`、`/计划`）支持词边界优先的连续子串匹配。
+pub fn match_description_text(description: &str, query: &str) -> Option<TextMatch> {
+    let q = lower_chars(query);
+    let m = q.len();
+    if m == 0 {
+        return None;
+    }
+    let all_ascii = q.iter().all(char::is_ascii);
+    if all_ascii && m == 1 {
+        return None;
+    }
+    let d = lower_chars(description);
+    let n = d.len();
+    if m > n {
+        return None;
+    }
+
+    if all_ascii && m == 2 {
+        for pos in 0..=n - m {
+            if d[pos..pos + m] == q[..]
+                && is_word_boundary(&d, pos)
+                && is_word_end(&d, pos + m)
+            {
+                return Some(TextMatch {
+                    tier: 2,
+                    secondary: u32::try_from(pos).unwrap_or(u32::MAX),
+                    indices: (pos..pos + m).collect(),
+                });
+            }
+        }
+        return None;
+    }
+
+    let mut first_substring: Option<usize> = None;
+    for pos in 0..=n - m {
+        if d[pos..pos + m] == q[..] {
+            if is_word_boundary(&d, pos) {
+                return Some(TextMatch {
+                    tier: 2,
+                    secondary: u32::try_from(pos).unwrap_or(u32::MAX),
+                    indices: (pos..pos + m).collect(),
+                });
+            }
+            if first_substring.is_none() {
+                first_substring = Some(pos);
+            }
+        }
+    }
+    first_substring.map(|pos| TextMatch {
+        tier: 3,
+        secondary: u32::try_from(pos).unwrap_or(u32::MAX),
+        indices: (pos..pos + m).collect(),
+    })
+}
+
 /// 补全候选：命令名或参数值。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandCandidate {
@@ -624,6 +829,10 @@ pub struct CommandCandidate {
     pub append_space: bool,
     /// 候选来源。
     pub source: CommandSource,
+    /// `label` 中命中查询词的字符码点下标（含前导 `/` 偏移，升序）。
+    pub label_matches: Vec<usize>,
+    /// `description` 中命中查询词的字符码点下标（升序）。
+    pub description_matches: Vec<usize>,
 }
 
 /// 命令注册表：静态内置表 + 运行时并入的插件命令。
@@ -711,57 +920,157 @@ impl<I: 'static> CommandRegistry<I> {
     ///
     /// `visible` 过滤当前上下文不可用的内置命令（`hidden`、flag 关闭、聚焦时不
     /// 可用于旁支、运行中不可用的命令一律不提示——它们执行也只会得到拒绝文案）。
-    /// 插件命令没有 spec 元数据可判定，始终可见。主名命中时只产出主名；主名
-    /// 不命中而别名命中时只产出该别名候选，命中别名时写入别名原文。
+    /// 插件命令没有 spec 元数据可判定，始终可见。
+    ///
+    /// 匹配与排序规则（大小写不敏感）：
+    /// - 空查询保持注册表原序产出全部可见主名与插件命令；
+    /// - 非空查询综合匹配主名、别名与命令描述，名称/别名命中严格优先于纯描述命中；
+    /// - 同命令主名与别名不重复成行，取命中层级更优者展示（同级时主名优先于别名）；
+    /// - 同层级内精确/前缀保持原序，子串/子序列按位置与紧密度排序。
     pub fn complete(
         &self,
         query: &str,
         mut visible: impl FnMut(&CommandSpec<I>) -> bool,
     ) -> Vec<CommandCandidate> {
-        let mut candidates: Vec<CommandCandidate> = self
-            .builtins
-            .iter()
-            .filter(|spec| !spec.hidden && visible(spec))
-            .flat_map(|spec| {
-                // 别名与主名不重复成行：`/quit` `/exit` 同描述各占一行纯属噪音。
-                let names: Vec<&'static str> = if spec.name.starts_with(query) {
-                    vec![spec.name]
-                } else {
-                    spec.aliases
-                        .iter()
-                        .copied()
-                        .filter(|alias| alias.starts_with(query))
-                        .collect()
-                };
-                names.into_iter().map(move |name| CommandCandidate {
-                    value: format!("/{name}"),
-                    label: format!("/{name}"),
+        if query.is_empty() {
+            let mut candidates: Vec<CommandCandidate> = self
+                .builtins
+                .iter()
+                .filter(|spec| !spec.hidden && visible(spec))
+                .map(|spec| CommandCandidate {
+                    value: format!("/{}", spec.name),
+                    label: format!("/{}", spec.name),
                     description: description_text(spec.description).into_owned(),
                     append_space: true,
                     source: CommandSource::Builtin,
+                    label_matches: Vec::new(),
+                    description_matches: Vec::new(),
                 })
-            })
-            .collect();
-        candidates.extend(
-            self.plugins
-                .iter()
-                .filter(|command| command.name.starts_with(query))
-                .map(|command| CommandCandidate {
-                    value: format!("/{}", command.name),
-                    label: format!("/{}", command.name),
-                    description: if command.description.is_empty() {
-                        moc_i18n::t!("commands.plugin_fallback").into_owned()
-                    } else {
-                        command.description.clone()
+                .collect();
+            candidates.extend(self.plugins.iter().map(|command| CommandCandidate {
+                value: format!("/{}", command.name),
+                label: format!("/{}", command.name),
+                description: if command.description.is_empty() {
+                    moc_i18n::t!("commands.plugin_fallback").into_owned()
+                } else {
+                    command.description.clone()
+                },
+                append_space: true,
+                source: CommandSource::Plugin {
+                    plugin: command.plugin.clone(),
+                    origin: command.origin.clone(),
+                },
+                label_matches: Vec::new(),
+                description_matches: Vec::new(),
+            }));
+            return candidates;
+        }
+
+        // 排序键：(来源域 0=名称/别名 1=描述, 匹配层级, 是否别名, 次级分, 原表序号)
+        let mut ranked: Vec<((u8, u8, u8, u32, usize), CommandCandidate)> = Vec::new();
+        let mut order = 0usize;
+
+        for spec in self.builtins.iter().filter(|spec| !spec.hidden && visible(spec)) {
+            let description = description_text(spec.description).into_owned();
+            let desc_match = match_description_text(&description, query);
+
+            let mut best_name: Option<((u8, u8, u32), &'static str, Vec<usize>)> =
+                match_command_text(spec.name, query).map(|m| {
+                    (
+                        (m.tier, 0u8, m.secondary),
+                        spec.name,
+                        m.indices.into_iter().map(|i| i + 1).collect(),
+                    )
+                });
+            for &alias in spec.aliases {
+                if let Some(m) = match_command_text(alias, query) {
+                    let key = (m.tier, 1u8, m.secondary);
+                    if best_name.as_ref().is_none_or(|(best_key, _, _)| key < *best_key) {
+                        best_name = Some((
+                            key,
+                            alias,
+                            m.indices.into_iter().map(|i| i + 1).collect(),
+                        ));
+                    }
+                }
+            }
+
+            if let Some(((tier, is_alias, secondary), display_name, label_matches)) = best_name {
+                let description_matches = desc_match.map(|m| m.indices).unwrap_or_default();
+                ranked.push((
+                    (0, tier, is_alias, secondary, order),
+                    CommandCandidate {
+                        value: format!("/{display_name}"),
+                        label: format!("/{display_name}"),
+                        description,
+                        append_space: true,
+                        source: CommandSource::Builtin,
+                        label_matches,
+                        description_matches,
                     },
-                    append_space: true,
-                    source: CommandSource::Plugin {
-                        plugin: command.plugin.clone(),
-                        origin: command.origin.clone(),
+                ));
+            } else if let Some(dm) = desc_match {
+                ranked.push((
+                    (1, dm.tier, 0, dm.secondary, order),
+                    CommandCandidate {
+                        value: format!("/{}", spec.name),
+                        label: format!("/{}", spec.name),
+                        description,
+                        append_space: true,
+                        source: CommandSource::Builtin,
+                        label_matches: Vec::new(),
+                        description_matches: dm.indices,
                     },
-                }),
-        );
-        candidates
+                ));
+            }
+            order += 1;
+        }
+
+        for command in &self.plugins {
+            let description = if command.description.is_empty() {
+                moc_i18n::t!("commands.plugin_fallback").into_owned()
+            } else {
+                command.description.clone()
+            };
+            let desc_match = match_description_text(&description, query);
+            if let Some(m) = match_command_text(&command.name, query) {
+                ranked.push((
+                    (0, m.tier, 0, m.secondary, order),
+                    CommandCandidate {
+                        value: format!("/{}", command.name),
+                        label: format!("/{}", command.name),
+                        description,
+                        append_space: true,
+                        source: CommandSource::Plugin {
+                            plugin: command.plugin.clone(),
+                            origin: command.origin.clone(),
+                        },
+                        label_matches: m.indices.into_iter().map(|i| i + 1).collect(),
+                        description_matches: desc_match.map(|dm| dm.indices).unwrap_or_default(),
+                    },
+                ));
+            } else if let Some(dm) = desc_match {
+                ranked.push((
+                    (1, dm.tier, 0, dm.secondary, order),
+                    CommandCandidate {
+                        value: format!("/{}", command.name),
+                        label: format!("/{}", command.name),
+                        description,
+                        append_space: true,
+                        source: CommandSource::Plugin {
+                            plugin: command.plugin.clone(),
+                            origin: command.origin.clone(),
+                        },
+                        label_matches: Vec::new(),
+                        description_matches: dm.indices,
+                    },
+                ));
+            }
+            order += 1;
+        }
+
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked.into_iter().map(|(_, candidate)| candidate).collect()
     }
 }
 
@@ -991,6 +1300,163 @@ mod tests {
         assert!(registry.complete("se", |_| true)[0].value == "/settings");
         assert!(registry.complete("ex", |_| true)[0].value == "/exit");
         assert!(registry.complete("zzz", |_| true).is_empty());
+    }
+
+    #[test]
+    fn complete_supports_fuzzy_case_insensitive_and_description_matching() {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum RichId {
+            ConfirmPlan,
+            Plan,
+            Compact,
+            Config,
+            DebugInfo,
+        }
+
+        const RICH_SPECS: &[CommandSpec<RichId>] = &[
+            CommandSpec {
+                id: RichId::ConfirmPlan,
+                name: "confirm-plan",
+                aliases: &[],
+                usage: "",
+                description: "重新打开当前待审计划",
+                group: CommandGroup::Mode,
+                execution: CommandExecutionKind::ReadOnly,
+                needs_session: false,
+                available_during_task: true,
+                available_in_side: true,
+                conflicts: &[],
+                requires: &[],
+                reject_nested_command: false,
+                hidden: false,
+                args: ArgCompletion::None,
+                flag: None,
+            },
+            CommandSpec {
+                id: RichId::Plan,
+                name: "plan",
+                aliases: &[],
+                usage: "",
+                description: "进入或退出 plan 模式",
+                group: CommandGroup::Mode,
+                execution: CommandExecutionKind::ConfigMutation,
+                needs_session: false,
+                available_during_task: true,
+                available_in_side: true,
+                conflicts: &[],
+                requires: &[],
+                reject_nested_command: false,
+                hidden: false,
+                args: ArgCompletion::None,
+                flag: None,
+            },
+            CommandSpec {
+                id: RichId::Compact,
+                name: "compact",
+                aliases: &[],
+                usage: "",
+                description: "压缩当前上下文",
+                group: CommandGroup::Context,
+                execution: CommandExecutionKind::MainOperation,
+                needs_session: false,
+                available_during_task: true,
+                available_in_side: true,
+                conflicts: &[],
+                requires: &[],
+                reject_nested_command: false,
+                hidden: false,
+                args: ArgCompletion::None,
+                flag: None,
+            },
+            CommandSpec {
+                id: RichId::Config,
+                name: "config",
+                aliases: &["settings"],
+                usage: "",
+                description: "Open Settings: UI and models",
+                group: CommandGroup::Ui,
+                execution: CommandExecutionKind::ReadOnly,
+                needs_session: false,
+                available_during_task: true,
+                available_in_side: true,
+                conflicts: &[],
+                requires: &[],
+                reject_nested_command: false,
+                hidden: false,
+                args: ArgCompletion::None,
+                flag: None,
+            },
+            CommandSpec {
+                id: RichId::DebugInfo,
+                name: "debuginfo",
+                aliases: &[],
+                usage: "",
+                description: "Show stats and compaction count",
+                group: CommandGroup::Ui,
+                execution: CommandExecutionKind::ReadOnly,
+                needs_session: false,
+                available_during_task: true,
+                available_in_side: true,
+                conflicts: &[],
+                requires: &[],
+                reject_nested_command: false,
+                hidden: false,
+                args: ArgCompletion::None,
+                flag: None,
+            },
+        ];
+
+        let registry = CommandRegistry::new(RICH_SPECS);
+
+        // 1. `/an` 连续子串联想 `/plan` 与 `/confirm-plan`，位置更靠前的 `/plan` 排在前面，且不误撞英文描述里的 `and`。
+        let an = registry.complete("an", |_| true);
+        let an_values: Vec<&str> = an.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(an_values, ["/plan", "/confirm-plan"]);
+        assert_eq!(an[0].label_matches, vec![3, 4]);
+        assert_eq!(an[1].label_matches, vec![11, 12]);
+
+        // 2. 大小写不敏感：`/PL` 命中 `/plan`（前缀）优先于 `/confirm-plan`（词边界子串）。
+        let pl = registry.complete("PL", |_| true);
+        assert_eq!(
+            pl.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+            ["/plan", "/confirm-plan"]
+        );
+        assert_eq!(pl[0].label_matches, vec![1, 2]);
+        assert_eq!(pl[1].label_matches, vec![9, 10]);
+
+        // 3. 词边界子序列缩写：`/cp` 同时命中 `/confirm-plan`（双词首优先）与 `/compact`。
+        let cp = registry.complete("cp", |_| true);
+        assert_eq!(
+            cp.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+            ["/confirm-plan", "/compact"]
+        );
+        assert_eq!(cp[0].label_matches, vec![1, 9]);
+        assert_eq!(cp[1].label_matches, vec![1, 4]);
+
+        // 4. 非词边界起点的散落子序列不误撞（如 `/go` 不撞 `debu[g]inf[o]`）。
+        assert!(registry.complete("go", |_| true).is_empty());
+
+        // 5. 描述搜索：中文子串 `/压缩`、英文关键词 `/models` 与 2 字符独立词 `/ui` 均命中并给出高亮下标。
+        let zh = registry.complete("压缩", |_| true);
+        assert_eq!(
+            zh.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+            ["/compact"]
+        );
+        assert_eq!(zh[0].description_matches, vec![0, 1]);
+
+        let ui = registry.complete("ui", |_| true);
+        assert_eq!(
+            ui.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+            ["/config"]
+        );
+        assert_eq!(ui[0].description_matches, vec![15, 16]);
+
+        // 6. 名称命中严格优先于描述命中：`/compact` 时 `/compact` 在前、描述含 `compaction` 的 `/debuginfo` 在后。
+        let compact = registry.complete("compact", |_| true);
+        assert_eq!(
+            compact.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+            ["/compact", "/debuginfo"]
+        );
     }
 
     #[test]

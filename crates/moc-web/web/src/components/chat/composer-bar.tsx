@@ -626,7 +626,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (askExpanded) return null;
     // 外部直接改 store（测试、粘贴恢复）时 cursor 可能还没收到选区回调，
     // 若整串仍是纯头部 `/token` 则按 text.length 对齐，否则严格以实际光标位置为准。
-    const effectiveCursor = /^\/[\w-]*$/.test(text) && cursor === 0 ? text.length : cursor;
+    const effectiveCursor =
+      /^\/[\p{L}\p{N}_-]*$/u.test(text) && cursor === 0 ? text.length : cursor;
     return findSlashTrigger(text, effectiveCursor, commands);
   }, [askExpanded, text, cursor, commands]);
   const commandMenuCtx = useMemo<CommandContext>(

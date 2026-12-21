@@ -39,11 +39,265 @@ export type SlashTrigger = {
   precededByNewline: boolean;
 };
 
+const SLASH_QUERY_CHAR_RE = /^\/([\p{L}\p{N}_-]*)$/u;
+const SLASH_TRIGGER_RE = /(?:^|([ \t\r\n]))(\/([\p{L}\p{N}_-]*))$/u;
+const ALNUM_CHAR_RE = /[\p{L}\p{N}]/u;
+
+/** 文本匹配结果：包含排序层级（越小越优）与目标码点下标（用于高亮）。 */
+export type TextMatch = {
+  /** 0 精确、1 前缀、2 词边界连续子串、3 普通连续子串、4 词边界锚定子序列。 */
+  tier: number;
+  /** 同层级次级排位（越小越优；tier 0/1 恒为 0 以保留原顺序）。 */
+  secondary: number;
+  /** 命中字符在目标文本中的码点下标（升序，与 `Array.from(text)` 一一对应）。 */
+  indices: number[];
+};
+
+function lowerCodePoints(text: string): string[] {
+  return Array.from(text, (ch) => ch.toLowerCase());
+}
+
+function isAsciiCodePoint(ch: string): boolean {
+  return (ch.codePointAt(0) ?? 0) <= 0x7f;
+}
+
+function isWordBoundary(chars: readonly string[], pos: number): boolean {
+  return pos === 0 || !ALNUM_CHAR_RE.test(chars[pos - 1]);
+}
+
+function isWordEnd(chars: readonly string[], end: number): boolean {
+  return end >= chars.length || !ALNUM_CHAR_RE.test(chars[end]);
+}
+
+function sliceEquals(
+  haystack: readonly string[],
+  start: number,
+  needle: readonly string[],
+): boolean {
+  for (let i = 0; i < needle.length; i += 1) {
+    if (haystack[start + i] !== needle[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * 匹配命令名、别名或参数候选值（大小写不敏感，与 Rust `moc_protocol::commands::match_command_text` 对齐）。
+ *
+ * 层级：精确 (0) > 前缀 (1) > 词边界连续子串 (2) > 普通连续子串 (3) > 词边界锚定子序列 (4)。
+ */
+export function matchCommandText(target: string, query: string): TextMatch | null {
+  const q = lowerCodePoints(query);
+  if (q.length === 0) return { tier: 0, secondary: 0, indices: [] };
+  const t = lowerCodePoints(target);
+  const m = q.length;
+  const n = t.length;
+  if (m > n) return null;
+
+  if (sliceEquals(t, 0, q)) {
+    return {
+      tier: n === m ? 0 : 1,
+      secondary: 0,
+      indices: Array.from({ length: m }, (_, i) => i),
+    };
+  }
+
+  let firstSubstring = -1;
+  for (let pos = 1; pos <= n - m; pos += 1) {
+    if (sliceEquals(t, pos, q)) {
+      if (isWordBoundary(t, pos)) {
+        return {
+          tier: 2,
+          secondary: pos,
+          indices: Array.from({ length: m }, (_, i) => pos + i),
+        };
+      }
+      if (firstSubstring < 0) firstSubstring = pos;
+    }
+  }
+  if (firstSubstring >= 0) {
+    return {
+      tier: 3,
+      secondary: firstSubstring,
+      indices: Array.from({ length: m }, (_, i) => firstSubstring + i),
+    };
+  }
+
+  if (m < 2) return null;
+
+  let bestSecondary = Number.POSITIVE_INFINITY;
+  let bestIndices: number[] | null = null;
+  for (let start = 0; start <= n - m; start += 1) {
+    if (t[start] !== q[0] || !isWordBoundary(t, start)) continue;
+    const indices: number[] = [start];
+    let cursor = start + 1;
+    let ok = true;
+    for (let qi = 1; qi < m; qi += 1) {
+      const targetChar = q[qi];
+      let firstHit = -1;
+      let boundaryHit = -1;
+      for (let idx = cursor; idx < n; idx += 1) {
+        if (t[idx] === targetChar) {
+          if (isWordBoundary(t, idx)) {
+            boundaryHit = idx;
+            break;
+          }
+          if (firstHit < 0) firstHit = idx;
+        }
+      }
+      const picked = boundaryHit >= 0 ? boundaryHit : firstHit;
+      if (picked < 0) {
+        ok = false;
+        break;
+      }
+      indices.push(picked);
+      cursor = picked + 1;
+    }
+    if (!ok) continue;
+    let nonBoundary = 0;
+    for (const idx of indices) {
+      if (!isWordBoundary(t, idx)) nonBoundary += 1;
+    }
+    const span = Math.min(indices[m - 1] - indices[0], 0xff);
+    const secondary = (Math.min(nonBoundary, 0xff) << 16) | (span << 8) | Math.min(start, 0xff);
+    if (secondary < bestSecondary) {
+      bestSecondary = secondary;
+      bestIndices = indices;
+    }
+  }
+  return bestIndices ? { tier: 4, secondary: bestSecondary, indices: bestIndices } : null;
+}
+
+/**
+ * 匹配命令或参数描述文本（大小写不敏感，仅连续子串匹配，与 Rust `match_description_text` 对齐）。
+ *
+ * - 1 字符纯 ASCII 不匹配描述；
+ * - 2 字符纯 ASCII 仅匹配独立完整词（如 `/ui` 命中 `"UI"`，`/an` 不误撞 `"and"`）；
+ * - ≥3 字符纯 ASCII 或含非 ASCII（如中文 `/压缩`）支持词边界优先的连续子串匹配。
+ */
+export function matchDescriptionText(description: string, query: string): TextMatch | null {
+  const q = lowerCodePoints(query);
+  const m = q.length;
+  if (m === 0) return null;
+  const allAscii = q.every(isAsciiCodePoint);
+  if (allAscii && m === 1) return null;
+  const d = lowerCodePoints(description);
+  const n = d.length;
+  if (m > n) return null;
+
+  if (allAscii && m === 2) {
+    for (let pos = 0; pos <= n - m; pos += 1) {
+      if (sliceEquals(d, pos, q) && isWordBoundary(d, pos) && isWordEnd(d, pos + m)) {
+        return {
+          tier: 2,
+          secondary: pos,
+          indices: Array.from({ length: m }, (_, i) => pos + i),
+        };
+      }
+    }
+    return null;
+  }
+
+  let firstSubstring = -1;
+  for (let pos = 0; pos <= n - m; pos += 1) {
+    if (sliceEquals(d, pos, q)) {
+      if (isWordBoundary(d, pos)) {
+        return {
+          tier: 2,
+          secondary: pos,
+          indices: Array.from({ length: m }, (_, i) => pos + i),
+        };
+      }
+      if (firstSubstring < 0) firstSubstring = pos;
+    }
+  }
+  return firstSubstring >= 0
+    ? {
+        tier: 3,
+        secondary: firstSubstring,
+        indices: Array.from({ length: m }, (_, i) => firstSubstring + i),
+      }
+    : null;
+}
+
+type MatchRank = readonly [
+  domain: number,
+  tier: number,
+  isAlias: number,
+  secondary: number,
+  order: number,
+];
+
+function compareTuple(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+type ScoredSlashCommand = {
+  command: SlashCommand;
+  rank: MatchRank;
+  titleMatches?: number[];
+  aliasMatches?: Record<string, number[]>;
+  descriptionMatches?: number[];
+};
+
+function scoreSlashCommands(
+  commands: readonly SlashCommand[],
+  query: string,
+  features?: Record<string, boolean>,
+): ScoredSlashCommand[] {
+  const visible = commands.filter((command) => !isCommandFlagDisabled(command, features));
+  if (query.length === 0) {
+    return visible.map((command, order) => ({
+      command,
+      rank: [0, 0, 0, 0, order],
+    }));
+  }
+
+  const scored: ScoredSlashCommand[] = [];
+  for (let order = 0; order < visible.length; order += 1) {
+    const command = visible[order];
+    const nameMatch = matchCommandText(command.name, query);
+    const descMatch = command.description ? matchDescriptionText(command.description, query) : null;
+
+    let bestRank: MatchRank | null = nameMatch
+      ? [0, nameMatch.tier, 0, nameMatch.secondary, order]
+      : null;
+    let aliasMatches: Record<string, number[]> | undefined;
+    for (const alias of command.aliases ?? []) {
+      const am = matchCommandText(alias, query);
+      if (!am) continue;
+      aliasMatches ??= {};
+      aliasMatches[alias] = am.indices.map((i) => i + 1);
+      const aliasRank: MatchRank = [0, am.tier, 1, am.secondary, order];
+      if (!bestRank || compareTuple(aliasRank, bestRank) < 0) {
+        bestRank = aliasRank;
+      }
+    }
+
+    if (!bestRank && descMatch) {
+      bestRank = [1, descMatch.tier, 0, descMatch.secondary, order];
+    }
+    if (!bestRank) continue;
+
+    scored.push({
+      command,
+      rank: bestRank,
+      titleMatches: nameMatch ? nameMatch.indices.map((i) => i + 1) : undefined,
+      aliasMatches,
+      descriptionMatches: descMatch?.indices,
+    });
+  }
+  scored.sort((a, b) => compareTuple(a.rank, b.rank));
+  return scored;
+}
+
 /**
  * 识别光标处的斜杠命令触发区间：
  * - Bash 模式（`!` 开头）不触发；
  * - 允许在整条输入开头（如 `/sw| 已有正文`）直接触发；
- * - 也允许在已有正文的空白之后（如 `重构 auth /sw|` 或换行后 `/pl|`）直接输入 `/命令` 触发，
+ * - 也允许在已有正文的空白之后（如 `重构 auth /sw|` 或换行后 `/pl|`、`/计划|`）直接输入 `/搜索词` 触发，
  *   但排除路径/URL/内联比值（前一个字符非空白，或紧跟 `/`、`:`）；
  * - 已有开头命令（如 `/plan 重构 /sw|`）时，正文内不再弹出斜杠命令补全，避免误造嵌套命令。
  */
@@ -55,7 +309,7 @@ export function findSlashTrigger(
   if (text.startsWith("!")) return null;
   const pos = Math.min(Math.max(cursor, 0), text.length);
   const before = text.slice(0, pos);
-  const match = /(?:^|([ \t\r\n]))(\/([\w-]*))$/.exec(before);
+  const match = SLASH_TRIGGER_RE.exec(before);
   if (!match) return null;
 
   const sep = match[1];
@@ -92,7 +346,7 @@ export function findSlashTrigger(
   };
 }
 
-/** 补全候选：按光标处触发区间匹配命令名与别名；flag 关闭的不提示。 */
+/** 补全候选：按光标处触发区间匹配命令名、别名与描述（分级模糊匹配）；flag 关闭的不提示。 */
 export function slashMatches(
   text: string,
   commands: SlashCommand[],
@@ -101,22 +355,12 @@ export function slashMatches(
 ): SlashCommand[] {
   const trigger =
     cursor === undefined
-      ? /^\/[\w-]*$/.test(text)
+      ? SLASH_QUERY_CHAR_RE.test(text)
         ? { query: text.slice(1) }
         : null
       : findSlashTrigger(text, cursor, commands);
   if (!trigger) return [];
-  const query = trigger.query.toLowerCase();
-  return commands
-    .filter(
-      (command) =>
-        !isCommandFlagDisabled(command, features) &&
-        (command.name.toLowerCase().startsWith(query) ||
-          command.aliases?.some((alias) => alias.toLowerCase().startsWith(query))),
-    )
-    .sort(
-      (a, b) => Number(b.name.toLowerCase() === query) - Number(a.name.toLowerCase() === query),
-    );
+  return scoreSlashCommands(commands, trigger.query, features).map((item) => item.command);
 }
 
 /** 从草稿中剥离触发片段，并清理因此多出的多余空格，同时返回剥离后的正文与原位置映射。 */
@@ -399,8 +643,12 @@ export type CommandEntry = {
   /** 仅当本项是所属分组首项且处于未搜索态时为 true。 */
   showGroupHeading: boolean;
   disabledReason: string | null;
-  /** `/name` 中命中前缀查询的字符下标（含前导 `/` 偏移）。 */
+  /** `/name` 中命中查询词的字符下标（含前导 `/` 偏移）。 */
   titleMatches?: number[];
+  /** 命中的别名各自的高亮下标映射（键为裸别名，值为含前导 `/` 偏移的码点下标）。 */
+  aliasMatches?: Record<string, number[]>;
+  /** 命令描述中命中查询词的字符下标。 */
+  descriptionMatches?: number[];
 };
 
 export type CommandTrailing = { kind: "submenu"; currentValue?: string };
@@ -452,6 +700,8 @@ export type Stage2ChoiceItem = {
   label: string;
   description: string;
   matches: number[];
+  /** 参数描述中命中查询词的码点下标。 */
+  descriptionMatches?: number[];
   fillText: string;
   closeMenu: boolean;
   current?: boolean;
@@ -998,7 +1248,7 @@ export function buildCommandEntries(
 ): CommandEntry[] {
   const trigger =
     cursor === undefined
-      ? /^\/[\w-]*$/.test(text)
+      ? SLASH_QUERY_CHAR_RE.test(text)
         ? {
             start: 0,
             end: text.length,
@@ -1012,13 +1262,12 @@ export function buildCommandEntries(
   if (!trigger) return [];
   const effectiveCtx: CommandContext =
     trigger.hasBody && !ctx.hasDraftBody ? { ...ctx, hasDraftBody: true } : ctx;
-  const matched = slashMatches(text, commands, features, cursor);
-  if (matched.length === 0) return [];
-  const query = trigger.query.toLowerCase();
+  const scored = scoreSlashCommands(commands, trigger.query, features);
+  if (scored.length === 0) return [];
 
-  if (query.length === 0) {
+  if (trigger.query.length === 0) {
     const byGroup = new Map<string, SlashCommand[]>();
-    for (const command of matched) {
+    for (const { command } of scored) {
       const key = command.group ?? (command.plugin ? "plugins" : "ui");
       const bucket = byGroup.get(key);
       if (bucket) bucket.push(command);
@@ -1046,11 +1295,7 @@ export function buildCommandEntries(
     return entries;
   }
 
-  return matched.map((command) => {
-    const lower = command.name.toLowerCase();
-    const titleMatches = lower.startsWith(query)
-      ? Array.from({ length: query.length }, (_, index) => index + 1)
-      : undefined;
+  return scored.map(({ command, titleMatches, aliasMatches, descriptionMatches }) => {
     const groupKey = command.group ?? (command.plugin ? "plugins" : "ui");
     const labelKey = GROUP_LABEL[groupKey];
     return {
@@ -1060,6 +1305,8 @@ export function buildCommandEntries(
       showGroupHeading: false,
       disabledReason: commandDisabledReason(command, effectiveCtx),
       titleMatches,
+      aliasMatches,
+      descriptionMatches,
     };
   });
 }
@@ -1305,12 +1552,52 @@ export function buildSubmenuItems(
   return { sections, flat: sections.flatMap((section) => section.items) };
 }
 
-function matchChoiceIndices(value: string, query: string): number[] | null {
-  if (!query) return [];
-  const lower = value.toLowerCase();
-  const idx = lower.indexOf(query);
-  if (idx < 0) return null;
-  return Array.from({ length: query.length }, (_, offset) => idx + offset);
+type ChoiceMatchResult = {
+  choice: ResolvedChoice;
+  rank: readonly [domain: number, tier: number, secondary: number, order: number];
+  matches: number[];
+  descriptionMatches?: number[];
+};
+
+function matchResolvedChoiceCandidate(
+  choice: ResolvedChoice,
+  query: string,
+  order: number,
+): ChoiceMatchResult | null {
+  if (query.length === 0) {
+    return { choice, rank: [0, 0, 0, order], matches: [] };
+  }
+  const valueMatch = matchCommandText(choice.value, query);
+  const labelMatch =
+    choice.label !== choice.value ? matchCommandText(choice.label, query) : valueMatch;
+  const bestName =
+    valueMatch && labelMatch
+      ? compareTuple(
+          [valueMatch.tier, valueMatch.secondary],
+          [labelMatch.tier, labelMatch.secondary],
+        ) <= 0
+        ? valueMatch
+        : labelMatch
+      : (valueMatch ?? labelMatch);
+  const descMatch = choice.description ? matchDescriptionText(choice.description, query) : null;
+
+  if (bestName) {
+    return {
+      choice,
+      rank: [0, bestName.tier, bestName.secondary, order],
+      matches: labelMatch?.indices ?? [],
+      descriptionMatches: descMatch?.indices,
+    };
+  }
+  if (descMatch) {
+    return {
+      choice,
+      rank: [1, descMatch.tier, descMatch.secondary, order],
+      matches: [],
+      descriptionMatches: descMatch.indices,
+    };
+  }
+  return null;
 }
 
 /**
@@ -1537,18 +1824,12 @@ export function resolveStage2(
       };
     }
 
-    const scored: { choice: ResolvedChoice; matches: number[]; prefix: boolean }[] = [];
-    for (const choice of choices) {
-      const matches = matchChoiceIndices(choice.value, query);
-      if (matches !== null) {
-        scored.push({
-          choice,
-          matches,
-          prefix: query === "" || choice.value.toLowerCase().startsWith(query),
-        });
-      }
+    const scored: ChoiceMatchResult[] = [];
+    for (let order = 0; order < choices.length; order += 1) {
+      const hit = matchResolvedChoiceCandidate(choices[order], argText, order);
+      if (hit) scored.push(hit);
     }
-    scored.sort((a, b) => Number(b.prefix) - Number(a.prefix));
+    scored.sort((a, b) => compareTuple(a.rank, b.rank));
 
     // 用户已键入唯一完整子命令时不再弹出阻塞选择菜单，让 Enter 可直接执行；
     // 若该子命令带有必填后续参数（如 `/goal edit`）且光标后并无正文，则给出非阻塞提示提醒补充。
@@ -1596,7 +1877,7 @@ export function resolveStage2(
       return null;
     }
 
-    const items: Stage2ChoiceItem[] = scored.map(({ choice, matches }) => {
+    const items: Stage2ChoiceItem[] = scored.map(({ choice, matches, descriptionMatches }) => {
       const subParam = choice.params?.[0] ?? queue[0];
       const choiceAcceptsBody = paramsAcceptBody(choice.params);
       const expectsInputNext = Boolean(
@@ -1609,6 +1890,7 @@ export function resolveStage2(
         label: choice.label,
         description: choice.description,
         matches,
+        descriptionMatches,
         fillText: expectsInputNext
           ? `${commandPath} ${choice.value} `
           : `${commandPath} ${choice.value}`,
