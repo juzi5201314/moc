@@ -589,3 +589,115 @@ it("ComposerBar 内联参数提示在输入自由正文时自动收起，点击�
     });
   }
 });
+
+it("ComposerBar 已有正文时可直接输入 /swarm 前置命令，输入 /help 就地执行并保留正文", () => {
+  stubBrowserEnv(1280);
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+  const sessionId = "hoist-command-session";
+  useTranscript.setState((state) => ({
+    ...state,
+    bySession: {
+      ...state.bySession,
+      [sessionId]: createView({
+        id: sessionId,
+        title: "Hoist test",
+        cwd: "/tmp/demo",
+        model: "gpt-test",
+        engine: "standard",
+        engine_locked: false,
+        permission: "workspace",
+        autonomy: "default",
+        plan_active: false,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      }),
+    },
+    asks: { ...state.asks, [sessionId]: [] },
+  }));
+  useConnection.setState((state) => ({
+    ...state,
+    commands: [
+      {
+        name: "swarm",
+        description: "Manage swarm",
+        aliases: [],
+        usage: "[<task>|off]",
+        group: "session",
+        needsSession: false,
+        availableDuringTask: true,
+        availableInSide: false,
+        params: [
+          {
+            name: "task",
+            kind: "choice",
+            required: false,
+            acceptsText: true,
+            description: "Start swarm",
+            defaultBehavior: "Open swarm board",
+            defaultRequires: ["swarm_present"],
+            choices: [{ value: "off", description: "Exit swarm", requires: ["swarm_active"] }],
+          },
+        ],
+      },
+      {
+        name: "help",
+        description: "Show help",
+        aliases: [],
+        usage: "",
+        group: "ui",
+        needsSession: false,
+        availableDuringTask: true,
+        availableInSide: true,
+        params: [],
+      },
+      {
+        name: "new",
+        description: "New session",
+        aliases: [],
+        usage: "",
+        group: "session",
+        needsSession: false,
+        availableDuringTask: true,
+        availableInSide: false,
+        params: [],
+      },
+    ],
+  }));
+
+  try {
+    useComposer.getState().setText(sessionId, "帮我重构 auth 模块 /sw");
+    const view = render(
+      <MotionConfig reducedMotion="always">
+        <TooltipProvider>
+          <ComposerBar sessionId={sessionId} inline />
+        </TooltipProvider>
+      </MotionConfig>,
+    );
+    const swarmOption = view.getByRole("option", { name: /\/swarm/ });
+    fireEvent.click(swarmOption);
+    expect(useComposer.getState().drafts[sessionId]?.text).toBe("/swarm 帮我重构 auth 模块");
+
+    // 无参只读命令 `/help` 在有正文时就地执行，剥离 `/he` 且保留原正文。
+    act(() => useComposer.getState().setText(sessionId, "检查这段代码 /he"));
+    const helpOption = view.getByRole("option", { name: /\/help/ });
+    fireEvent.click(helpOption);
+    expect(useComposer.getState().drafts[sessionId]?.text).toBe("检查这段代码");
+
+    // 会破坏草稿的 `/new` 在有正文时置灰，点击不清空草稿。
+    act(() => useComposer.getState().setText(sessionId, "检查这段代码 /ne"));
+    const newOption = view.getByRole("option", { name: /\/new/ });
+    expect(newOption.getAttribute("aria-disabled")).toBe("true");
+  } finally {
+    useComposer.setState({ drafts: {}, pending: {} });
+    useTranscript.setState((state) => {
+      const bySession = { ...state.bySession };
+      const asks = { ...state.asks };
+      delete bySession[sessionId];
+      delete asks[sessionId];
+      return { ...state, bySession, asks };
+    });
+  }
+});

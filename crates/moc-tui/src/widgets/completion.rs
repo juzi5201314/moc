@@ -67,7 +67,19 @@ fn has_available_branch(app: &App, id: CommandId) -> bool {
 }
 
 /// 单个子命令候选在当前会话状态下是否可用。
-fn arg_choice_available(app: &App, id: CommandId, choice: &str) -> bool {
+///
+/// `has_trailing_body` 为真时仅放行可继续携带自由正文的分支（例如 `/goal edit`、`/grill quick|balanced|deep`），
+/// 屏蔽会丢弃正文或报多余尾参的无正文子命令（例如 `/swarm off`、`/goal pause`、`/grill off`）。
+fn arg_choice_available(app: &App, id: CommandId, choice: &str, has_trailing_body: bool) -> bool {
+    if has_trailing_body {
+        let accepts_body = matches!(
+            (id, choice),
+            (CommandId::Goal, "edit") | (CommandId::Grill, "quick" | "balanced" | "deep")
+        );
+        if !accepts_body {
+            return false;
+        }
+    }
     let state = app.conflict_state();
     match (id, choice) {
         (CommandId::Swarm, "off") => state.swarm_active && !state.swarm_member,
@@ -98,16 +110,90 @@ fn arg_choice_available(app: &App, id: CommandId, choice: &str) -> bool {
     }
 }
 
+/// 命令是否接受自由文本正文（已有草稿正文时可前置包裹该正文）。
+pub fn command_accepts_body(id: CommandId) -> bool {
+    matches!(
+        id,
+        CommandId::Plan
+            | CommandId::Grill
+            | CommandId::Goal
+            | CommandId::Swarm
+            | CommandId::Ask
+            | CommandId::Btw
+            | CommandId::Compact
+    )
+}
+
+/// 方案 A：输入框已有正文时，无参只读/弹窗/就地配置类命令允许直接执行并保留原草稿。
+pub fn is_draft_preserving_instant_command(id: CommandId) -> bool {
+    matches!(
+        id,
+        CommandId::Model
+            | CommandId::Engine
+            | CommandId::ClmExperimental
+            | CommandId::ConfirmPlan
+            | CommandId::Context
+            | CommandId::Tools
+            | CommandId::Usage
+            | CommandId::Agents
+            | CommandId::Jobs
+            | CommandId::Mcp
+            | CommandId::Plugins
+            | CommandId::Config
+            | CommandId::Features
+            | CommandId::Help
+            | CommandId::Doctor
+            | CommandId::Monitor
+            | CommandId::DebugInfo
+            | CommandId::Session
+            | CommandId::Export
+            | CommandId::Pause
+            | CommandId::Autonomy
+            | CommandId::Permission
+    )
+}
+
+/// 已有正文时，分支型命令是否至少有一条可包裹正文的可用分支。
+fn has_body_branch(app: &App, id: CommandId) -> bool {
+    let state = app.conflict_state();
+    match id {
+        CommandId::Swarm => {
+            !app.busy()
+                && !app.read_only
+                && !app.focused_agent()
+                && !state.swarm_member
+                && !state.swarm_stale
+                && !state.plan_active
+                && !state.goal_active
+                && !state.fusion_pending
+        }
+        CommandId::Goal => {
+            if state.swarm_member || state.swarm_active {
+                return false;
+            }
+            let can_create = !state.plan_active && !state.goal_unfinished;
+            let can_edit = state.goal_unfinished;
+            can_create || can_edit
+        }
+        CommandId::Grill => !app.busy() && !state.swarm_member && !state.swarm_active && !state.goal_active,
+        _ => command_accepts_body(id),
+    }
+}
+
 /// 当前上下文下这条内置命令是否可提示（与 `execute_command` 的门控一致）。
-fn command_visible(app: &App, spec: &CommandSpec<CommandId>) -> bool {
-    spec.flag.is_none_or(|flag| app.features.enabled(flag))
+fn command_visible(app: &App, spec: &CommandSpec<CommandId>, has_body: bool) -> bool {
+    let base = spec.flag.is_none_or(|flag| app.features.enabled(flag))
         && (spec.available_in_side || !app.focused_agent())
         && (spec.available_during_task || !app.busy())
         && (!spec.needs_session || app.session.is_some())
         && app
             .command_gate(spec.conflicts, spec.requires, spec.id == CommandId::Plan)
             .is_none()
-        && has_available_branch(app, spec.id)
+        && has_available_branch(app, spec.id);
+    if !base || !has_body {
+        return base;
+    }
+    has_body_branch(app, spec.id) || is_draft_preserving_instant_command(spec.id)
 }
 
 /// 注册表候选 → 菜单条目。
@@ -122,25 +208,30 @@ fn command_candidate(candidate: CommandCandidate) -> CompletionCandidate {
 }
 
 /// 参数段候选：按命令 spec 的 args 声明供给；插件命令与自由文本参数不出候选。
-fn arg_candidates(app: &App, name: &str, args: &str) -> Option<Vec<CompletionCandidate>> {
+fn arg_candidates(
+    app: &App,
+    name: &str,
+    args: &str,
+    has_trailing_body: bool,
+) -> Option<Vec<CompletionCandidate>> {
     // 只补全第一个参数；`args` 里再出现空白说明参数已完整。
     if args.contains(char::is_whitespace) {
         return None;
     }
     let spec = app.commands.builtin(name)?;
-    if !command_visible(app, spec) {
+    if !command_visible(app, spec, false) {
         return None;
     }
     let values: Vec<String> = match &spec.args {
         ArgCompletion::None => return None,
         ArgCompletion::Choices(choices) => choices
             .iter()
-            .filter(|choice| arg_choice_available(app, spec.id, choice))
+            .filter(|choice| arg_choice_available(app, spec.id, choice, has_trailing_body))
             .map(|choice| (*choice).to_owned())
             .collect(),
         ArgCompletion::Dynamic(kind) => dynamic_args(app, *kind)
             .into_iter()
-            .filter(|choice| arg_choice_available(app, spec.id, choice))
+            .filter(|choice| arg_choice_available(app, spec.id, choice, has_trailing_body))
             .collect(),
     };
     Some(
@@ -151,7 +242,7 @@ fn arg_candidates(app: &App, name: &str, args: &str) -> Option<Vec<CompletionCan
                 label: value.clone(),
                 value,
                 description: t!("tui.complete.args_fmt", name = spec.name).into_owned(),
-                append_space: false,
+                append_space: has_trailing_body,
                 source: CompletionSource::Slash,
             })
             .collect(),
@@ -183,12 +274,30 @@ impl CompletionCandidate {
     }
 }
 
+/// 斜杠命令补全的触发形态：区分「纯空框/头部替换」与「正文内/带正文触发后需前置或保留草稿」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlashPlacement {
+    /// 常规替换（空框命令、参数补全或资源补全）。
+    Replace,
+    /// 输入框除本次 `/xxx` 触发段外已有正文：
+    /// - 可包裹正文的命令剥离触发段并前置到草稿开头；
+    /// - 无参只读/弹窗类命令剥离触发段并就地执行，原草稿不变。
+    WithBody {
+        /// 触发段是否位于整条输入最开头（仅前导水平空白）。
+        at_start: bool,
+        /// 触发段前方是否紧邻换行。
+        preceded_by_newline: bool,
+    },
+}
+
 /// 补全菜单状态：`None` = 未打开。
 #[derive(Debug, Clone)]
 pub struct CompletionState {
     pub candidates: Vec<CompletionCandidate>,
     pub selected: usize,
     pub replace_range: Range<usize>,
+    /// 斜杠命令补全确认时的写入策略。
+    pub placement: SlashPlacement,
     /// 上一帧绘制的菜单区域；鼠标命中使用。
     pub area: Rect,
     /// 视口滚动偏移量（跳过的前部候选数）。
@@ -197,35 +306,124 @@ pub struct CompletionState {
     pub visible_count: usize,
 }
 
-impl CompletionState {
-    /// 依据首行 `/` 前缀计算候选；无候选时返回 `None`。
-    ///
-    /// 命令名候选经注册表过滤：hidden、flag 关闭、聚焦旁支不可用、运行中不可用、
-    /// 无会话的命令都不提示。空格之后进入参数段，按命令 spec 的 args 声明补全。
-    pub fn derive(app: &App) -> Option<Self> {
-        let first_line = app.prompt.text.lines().next().unwrap_or_default();
-        let query = first_line.strip_prefix('/')?;
-        let (mut candidates, replace_start) = match query.split_once(char::is_whitespace) {
-            None => (
-                app.commands
-                    .complete(query, |spec| command_visible(app, spec))
-                    .into_iter()
-                    .map(command_candidate)
-                    .collect::<Vec<_>>(),
-                0,
-            ),
-            Some((name, args)) => (arg_candidates(app, name, args)?, name.len() + 2),
-        };
-        if replace_start == 0 {
-            candidates.sort_by_key(|candidate| candidate.value != first_line);
+/// 判断字符是否可出现在斜杠命令名中（ASCII 字母、数字、下划线、连字符）。
+fn is_slash_name_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
+}
+
+/// 识别光标处的斜杠命令触发区间：
+/// - 支持行首（含紧贴已有正文，如 `/sw|重构`）；
+/// - 支持正文任意空白边界或新行处直接输入 `/sw|`（不触发于路径 `/etc/hosts`、比值 `A/B` 或已有头部命令的正文内）。
+fn find_slash_trigger(app: &App, cursor: usize) -> Option<(Range<usize>, &str, SlashPlacement)> {
+    let text = app.prompt.text.as_str();
+    if text.starts_with('!') {
+        return None;
+    }
+    let before = &text[..cursor];
+    // 光标紧邻 `/` 或 `:` 时属于路径/URI，不触发命令补全。
+    if matches!(text[cursor..].chars().next(), Some('/' | ':')) {
+        return None;
+    }
+    // 反向找当前 token 起点（最近一个空白字符后，或字符串起点）。
+    let token_start = before
+        .rfind(char::is_whitespace)
+        .map_or(0, |idx| idx + before[idx..].chars().next().map_or(1, char::len_utf8));
+    let token = &before[token_start..];
+    let query = token.strip_prefix('/')?;
+    if !query.chars().all(is_slash_name_char) {
+        return None;
+    }
+
+    let leading = &text[..token_start];
+    let at_start = leading.chars().all(|ch| ch == ' ' || ch == '\t');
+    if !at_start {
+        // 开头已是注册命令时，正文内不再触发嵌套命令补全。
+        let first_token = text.split_whitespace().next().unwrap_or_default();
+        if first_token.starts_with('/') && app.commands.resolve(first_token).is_some() {
+            return None;
         }
+    }
+
+    let preceded_by_newline = leading.ends_with('\n') || leading.ends_with('\r');
+    let has_body = !leading.trim().is_empty() || !text[cursor..].trim().is_empty();
+    let placement = if has_body {
+        SlashPlacement::WithBody {
+            at_start,
+            preceded_by_newline,
+        }
+    } else {
+        SlashPlacement::Replace
+    };
+    Some((token_start..cursor, query, placement))
+}
+
+impl CompletionState {
+    /// 依据当前光标位置的 `/` 命令名或头部命令参数段计算候选；无候选时返回 `None`。
+    ///
+    /// - 既支持空框/行首输入 `/cmd` 与参数补全；
+    /// - 也支持输入框已有正文时在行首或任意空白边界直接输入 `/swarm`、`/plan`、`/goal` 等触发补全；
+    /// - 参数补全以光标为右边界，仅替换当前参数槽并完整保留光标后的正文。
+    pub fn derive(app: &App) -> Option<Self> {
+        let text = app.prompt.text.as_str();
+        // 当调用方直接赋 `prompt.text = "/..."` 而未同步 cursor（如快照/测试夹具）且光标仍为 0，
+        // 若全文以 `/` 开头且为单行前缀，按 `text.len()` 对齐；否则严格以实际光标位置为准。
+        let cursor = if app.prompt.cursor == 0
+            && text.starts_with('/')
+            && !text.contains('\n')
+            && app.prompt.typed_at.is_none()
+        {
+            text.len()
+        } else {
+            crate::widgets::prompt::clamp_cursor(text, app.prompt.cursor)
+        };
+
+        // 1. 优先尝试光标处的斜杠命令名触发（行首或正文内空白边界）。
+        if let Some((range, query, placement)) = find_slash_trigger(app, cursor) {
+            let has_body = matches!(placement, SlashPlacement::WithBody { .. });
+            let mut candidates: Vec<CompletionCandidate> = app
+                .commands
+                .complete(query, |spec| command_visible(app, spec, has_body))
+                .into_iter()
+                .map(command_candidate)
+                .collect();
+            let exact = format!("/{query}");
+            candidates.sort_by_key(|candidate| candidate.value != exact);
+            if !candidates.is_empty() {
+                return Some(Self {
+                    candidates,
+                    selected: 0,
+                    replace_range: range,
+                    placement,
+                    area: Rect::default(),
+                    offset: 0,
+                    visible_count: 0,
+                });
+            }
+            return None;
+        }
+
+        // 2. 头部已有命令且光标位于第一参数槽：按光标前片段补全参数，不吞掉光标后已有正文。
+        let before = &text[..cursor];
+        if before.contains('\n') {
+            return None;
+        }
+        let leading_ws = before.len() - before.trim_start_matches([' ', '\t']).len();
+        let after_leading = &before[leading_ws..];
+        let query = after_leading.strip_prefix('/')?;
+        let (name, args_with_sep) = query.split_once(|ch: char| ch == ' ' || ch == '\t')?;
+        let sep_len = args_with_sep.len() - args_with_sep.trim_start_matches([' ', '\t']).len();
+        let args = &args_with_sep[sep_len..];
+        let replace_start = leading_ws + 1 + name.len() + 1 + sep_len;
+        let has_trailing_body = !text[cursor..].trim().is_empty();
+        let candidates = arg_candidates(app, name, args, has_trailing_body)?;
         if candidates.is_empty() {
             return None;
         }
         Some(Self {
             candidates,
             selected: 0,
-            replace_range: replace_start..first_line.len(),
+            replace_range: replace_start..cursor,
+            placement: SlashPlacement::Replace,
             area: Rect::default(),
             offset: 0,
             visible_count: 0,
@@ -244,6 +442,7 @@ impl CompletionState {
             candidates,
             selected: 0,
             replace_range,
+            placement: SlashPlacement::Replace,
             area: Rect::default(),
             offset: 0,
             visible_count: 0,
@@ -328,6 +527,7 @@ mod tests {
         let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(crate::theme::Theme::global(), events);
         app.prompt.text = text.to_owned();
+        app.prompt.cursor = text.len();
         app
     }
 
@@ -446,5 +646,42 @@ mod tests {
             "超出候选行（说明文字/下边框）忽略"
         );
         assert_eq!(state.entry_at(5, 6), None, "区域外忽略");
+    }
+
+    #[test]
+    fn derives_slash_completion_mid_body_and_filters_by_body_compatibility() {
+        // 正文末尾按空格直接敲 `/sw` 应触发 `/swarm` 并标记 WithBody。
+        let state = CompletionState::derive(&app_with_session("重构 auth 模块 /sw"))
+            .expect("正文末尾应触发命令补全");
+        assert_eq!(state.candidates[0].value, "/swarm");
+        assert_eq!(
+            state.placement,
+            SlashPlacement::WithBody {
+                at_start: false,
+                preceded_by_newline: false
+            }
+        );
+
+        // 路径与内联比值不误触发，已有开头命令时正文内不嵌套触发。
+        assert!(CompletionState::derive(&app_with_session("读取 /etc/hosts")).is_none());
+        assert!(CompletionState::derive(&app_with_session("对比 A/B")).is_none());
+        assert!(CompletionState::derive(&app_with_session("/plan 重构 /sw")).is_none());
+
+        // 已有正文时 `/new`、`/close`、`/quit` 等破坏草稿的命令隐藏；`/model`、`/plan` 保留。
+        let all = CompletionState::derive(&app_with_session("重构模块 /")).expect("应弹出菜单");
+        let names: Vec<&str> = all.candidates.iter().map(|c| c.value.as_str()).collect();
+        assert!(names.contains(&"/swarm"));
+        assert!(names.contains(&"/plan"));
+        assert!(names.contains(&"/model"));
+        assert!(!names.contains(&"/new"));
+        assert!(!names.contains(&"/close"));
+
+        // 光标位于已有正文前的参数槽 `/grill |重构模块`：仅补全可带正文的档位，不含 `off`，且不吞正文。
+        let mut grill_app = app_with_session("/grill 重构模块");
+        grill_app.prompt.cursor = "/grill ".len();
+        let grill = CompletionState::derive(&grill_app).expect("应弹出 grill 档位");
+        let grill_vals: Vec<&str> = grill.candidates.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(grill_vals, ["quick", "balanced", "deep"]);
+        assert_eq!(grill.replace_range, "/grill ".len().."/grill ".len());
     }
 }

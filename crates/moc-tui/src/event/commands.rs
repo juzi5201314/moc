@@ -601,6 +601,144 @@ pub(super) fn cycle_engine(app: &mut App, connection: &EmbeddedConnection) {
     set_engine(app, connection, engines[(index + 1) % engines.len()]);
 }
 
+/// 带图片附件的发提示类斜杠命令（`/plan`、`/grill`、`/ask`）提交入口：
+/// 先完成与 `execute_command` 等价的全部门控校验（失败保留草稿），再剥离命令前缀与档位并透传图片。
+pub(super) fn submit_prompt_command_with_images(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    name: &str,
+) {
+    let Some(CommandRef::Builtin(spec)) = app.commands.resolve(name) else {
+        return;
+    };
+    if let Some(flag) = spec.flag
+        && !app.features.enabled(flag)
+    {
+        app.set_notice(t!(
+            "tui.cmd.flag_disabled_fmt",
+            cmd = spec.name,
+            flag = flag.spec().key
+        ));
+        return;
+    }
+    if spec.needs_session && app.session.is_none() {
+        app.set_notice(t!("tui.common.no_session"));
+        return;
+    }
+    if !spec.available_in_side && app.focused.is_some() {
+        app.set_notice(t!("tui.cmd.focused_fmt", cmd = spec.name));
+        return;
+    }
+    if !spec.available_during_task && app.busy() {
+        app.set_notice(t!("tui.cmd.busy_fmt", cmd = spec.name));
+        return;
+    }
+    if let Some(failure) = app.command_gate(spec.conflicts, spec.requires, false) {
+        app.set_notice(gate_notice(spec.name, failure));
+        return;
+    }
+
+    let text = app.prompt_text();
+    let trimmed = text.trim_start();
+    let Some(after_cmd) = trimmed.strip_prefix(name) else {
+        return;
+    };
+    let mut strip_end = text.len() - after_cmd.trim_start().len();
+    let rest = after_cmd.trim();
+
+    let mut grill_intensity: Option<GrillIntensity> = None;
+    if spec.id == CommandId::Grill {
+        let (first, tail) = rest
+            .split_once(char::is_whitespace)
+            .map_or((rest, ""), |(first, tail)| (first, tail.trim()));
+        if let Some(level) = GrillIntensity::parse(first) {
+            if level == GrillIntensity::Off {
+                app.set_notice(t!("tui.event.slash_no_images").into_owned());
+                return;
+            }
+            if app.busy() {
+                app.set_notice(t!("tui.cmd.busy_fmt", cmd = "grill"));
+                return;
+            }
+            grill_intensity = Some(level);
+            strip_end = text.len() - tail.len();
+        } else {
+            if app.busy() {
+                app.set_notice(t!("tui.cmd.busy_fmt", cmd = "grill"));
+                return;
+            }
+            grill_intensity = Some(GrillIntensity::Balanced);
+        }
+    }
+
+    let body_for_nested = text[strip_end..].trim();
+    if spec.reject_nested_command
+        && let Some(nested) = app.commands.find_nested_command(body_for_nested)
+    {
+        app.set_notice(t!(
+            "tui.cmd.nested_command_fmt",
+            cmd = spec.name,
+            nested = nested
+        ));
+        return;
+    }
+
+    let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
+        app.set_notice(t!("tui.common.no_session"));
+        return;
+    };
+
+    let (mut draft, history) = app.prompt.take_submitted_draft();
+    if let Some(history) = history {
+        app.record_input_history(&history);
+    }
+    draft.replace_range(0..strip_end, "", false);
+
+    match spec.id {
+        CommandId::Ask => {
+            crate::queue::submit_with_mode(
+                app,
+                connection,
+                draft,
+                moc_protocol::methods::PromptMode::Ask,
+            );
+        }
+        CommandId::Plan => {
+            let display = draft.expanded_text();
+            let parts = draft.build_input_parts();
+            app.push_user(display);
+            app.inflight_prompts.insert(session_id.clone());
+            app.prompt_running = true;
+            crate::queue::send_prompt_with_plan(
+                &connection.client,
+                session_id,
+                parts,
+                None,
+                true,
+                app.events.clone(),
+            );
+        }
+        CommandId::Grill => {
+            let intensity = grill_intensity.unwrap_or(GrillIntensity::Balanced);
+            let display = draft.expanded_text();
+            let parts = draft.build_input_parts();
+            app.push_user(display);
+            app.inflight_prompts.insert(session_id.clone());
+            app.prompt_running = true;
+            crate::queue::send_prompt_with_plan_and_grill(
+                &connection.client,
+                session_id,
+                parts,
+                None,
+                intensity.is_active(),
+                Some(intensity),
+                app.events.clone(),
+            );
+        }
+        _ => {}
+    }
+}
+
 /// `/plan [提示词]`：无参数切换模式；带参数时通过单次原子 `enter_plan` 提示切入计划模式并发送。
 pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest: &str) {
     let Some(session) = app.session.as_ref() else {

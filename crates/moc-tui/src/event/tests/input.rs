@@ -4,8 +4,10 @@ use super::*;
 fn exact_command_completion_wins_without_reordering_other_candidates() {
     let mut app = app_with_completion();
     app.prompt.text = "/co".into();
+    app.prompt.cursor = app.prompt.text.len();
     let prefix = crate::widgets::completion::CompletionState::derive(&app).unwrap();
     app.prompt.text = "/compact".into();
+    app.prompt.cursor = app.prompt.text.len();
     let completion = crate::widgets::completion::CompletionState::derive(&app).unwrap();
     assert_eq!(completion.chosen().value, "/compact");
     let expected: Vec<_> = prefix
@@ -22,11 +24,13 @@ fn exact_command_completion_wins_without_reordering_other_candidates() {
     app.completion = Some(completion);
     assert!(!handle_completion_key(
         &mut app,
+        None,
         KeyModifiers::NONE,
         KeyCode::Enter
     ));
     assert_eq!(app.prompt.text.trim_end(), "/compact");
     app.prompt.text = "/missing-command".into();
+    app.prompt.cursor = app.prompt.text.len();
     assert!(crate::widgets::completion::CompletionState::derive(&app).is_none());
 }
 
@@ -35,10 +39,12 @@ fn exact_argument_and_command_enter_submit_while_tab_still_completes() {
     let mut app = app_with_completion();
     for text in ["/plugins reload", "/usage"] {
         app.prompt.text = text.into();
+        app.prompt.cursor = app.prompt.text.len();
         app.completion = crate::widgets::completion::CompletionState::derive(&app);
         assert!(app.completion.is_some());
         assert!(!handle_completion_key(
             &mut app,
+            None,
             KeyModifiers::NONE,
             KeyCode::Enter
         ));
@@ -47,20 +53,24 @@ fn exact_argument_and_command_enter_submit_while_tab_still_completes() {
         app.completion = crate::widgets::completion::CompletionState::derive(&app);
         assert!(handle_completion_key(
             &mut app,
+            None,
             KeyModifiers::NONE,
             KeyCode::Tab
         ));
     }
     app.prompt.text = "/plugins rel".into();
+    app.prompt.cursor = app.prompt.text.len();
     app.completion = crate::widgets::completion::CompletionState::derive(&app);
     assert!(handle_completion_key(
         &mut app,
+        None,
         KeyModifiers::NONE,
         KeyCode::Enter
     ));
     assert_eq!(app.prompt.text, "/plugins reload");
     assert!(!handle_completion_key(
         &mut app,
+        None,
         KeyModifiers::NONE,
         KeyCode::Enter
     ));
@@ -74,6 +84,7 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
     // 向上循环到最后一项
     assert!(handle_completion_key(
         &mut app,
+        None,
         KeyModifiers::NONE,
         KeyCode::Up
     ));
@@ -82,6 +93,7 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
     // 向下循环回到第一项
     assert!(handle_completion_key(
         &mut app,
+        None,
         KeyModifiers::NONE,
         KeyCode::Down
     ));
@@ -90,6 +102,7 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
     // Enter 键确认当前选中的补全
     assert!(handle_completion_key(
         &mut app,
+        None,
         KeyModifiers::NONE,
         KeyCode::Enter
     ));
@@ -100,6 +113,7 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
     let mut app = app_with_completion();
     assert!(handle_completion_key(
         &mut app,
+        None,
         KeyModifiers::NONE,
         KeyCode::Down
     ));
@@ -111,12 +125,48 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
     );
     assert!(handle_completion_key(
         &mut app,
+        None,
         KeyModifiers::NONE,
         KeyCode::Tab
     ));
     assert_eq!(app.prompt.text, "/retry ");
     assert!(app.completion.is_none());
     assert_eq!(app.focus, Focus::Prompt);
+}
+
+#[tokio::test]
+async fn mid_body_slash_completion_hoists_wrapper_and_runs_instant_command_preserving_draft() {
+    let (core, connection, mut app) = setup_test_app().await;
+
+    // 1. 已有正文末尾直接敲 `/sw`，回车/Tab 自动前置为 `/swarm <正文>`，光标留在正文末尾。
+    app.prompt.insert_str_raw("帮我重构 auth 模块 /sw");
+    app.prompt_changed();
+    assert!(app.completion.is_some());
+    assert!(handle_completion_key(
+        &mut app,
+        Some(&connection),
+        KeyModifiers::NONE,
+        KeyCode::Enter
+    ));
+    assert_eq!(app.prompt_text(), "/swarm 帮我重构 auth 模块");
+    assert_eq!(app.prompt.cursor, app.prompt_text().len());
+
+    // 2. 已有正文末尾直接敲 `/he` 选中 `/help`，立即打开帮助模态并剥离 `/he`，原正文不动。
+    app.prompt.clear();
+    app.prompt.insert_str_raw("分析这段日志 /he");
+    app.prompt_changed();
+    assert!(app.completion.is_some());
+    assert!(handle_completion_key(
+        &mut app,
+        Some(&connection),
+        KeyModifiers::NONE,
+        KeyCode::Enter
+    ));
+    assert_eq!(app.prompt_text(), "分析这段日志");
+    assert!(matches!(app.modal, Some(Modal::Help { .. })));
+
+    connection.shutdown().await;
+    core.shutdown().await;
 }
 
 #[tokio::test]

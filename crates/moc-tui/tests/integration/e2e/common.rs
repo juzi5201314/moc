@@ -363,6 +363,7 @@ pub fn sample_custom_completion(
         candidates,
         selected: 0,
         replace_range: 0..1,
+        placement: moc_tui::widgets::completion::SlashPlacement::Replace,
         area: Rect::default(),
         offset: 0,
         visible_count: 0,

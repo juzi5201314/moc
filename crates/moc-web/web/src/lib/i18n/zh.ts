@@ -363,6 +363,8 @@ export const zh = {
   "cmd.disabled_req_plan_present": "当前会话还没有可审阅的计划",
   "cmd.disabled_req_grill_active": "当前未开启 Grill 访谈",
   "cmd.disabled_req_active_work": "当前没有可暂停的运行中任务",
+  "cmd.disabled_with_body": "输入框含正文时不可用",
+  "cmd.disabled_clear_draft_first": "输入框含正文，请先清空草稿后再执行",
   "cmd.dismiss_hint": "隐藏参数提示 (Esc)",
   "cmd.invalid_args": "参数格式无效",
   "cmd.default_action": "留空直接执行",

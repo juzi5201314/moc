@@ -48,17 +48,23 @@ import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { artifactKindOf, basenameOfUri, resolveArtifactTitle } from "@/lib/artifacts";
 import {
+  applySlashCommandPrefix,
   buildCommandEntries,
   buildSubmenuItems,
   type CommandContext,
+  commandAcceptsBody,
+  findSlashTrigger,
   firstEnabledIndex,
   firstEnabledOptionIndex,
+  isDraftPreservingInstantCommand,
+  isDraftPreservingSubAction,
   parseCommandChip,
   resolveCommandInvocation,
   resolveStage2,
   type SubmenuAction,
   stepEnabledIndex,
   stepEnabledOptionIndex,
+  stripTriggerFromDraft,
 } from "@/lib/command-params";
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
@@ -384,9 +390,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const editorBoxRef = useRef<HTMLDivElement>(null);
   const suggestionsId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [cursor, setCursorState] = useState(0);
+  const [cursor, setCursorState] = useState(
+    () => useComposer.getState().drafts[sessionId]?.text.length ?? 0,
+  );
   /** 同步镜像：连续插入多个引用时不必等重渲染拿最新光标。 */
-  const cursorRef = useRef(0);
+  const cursorRef = useRef(cursor);
   const setCursor = (value: number) => {
     cursorRef.current = value;
     setCursorState(value);
@@ -506,6 +514,20 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const effectiveCwd = (isDraft ? draftCwd : cwd) ?? defaultCwd;
   const mcpSnapshot = useMcp((state) => (effectiveCwd ? state.byCwd[effectiveCwd] : undefined));
 
+  // 外部（非编辑器 onChange）直接改写草稿（如测试 setText、切回历史草稿）时，
+  // 保持 cursor 不越界；若之前在旧文本末尾且新文本更长，则随之推进到新末尾。
+  const prevTextLenRef = useRef(text.length);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: setCursor 是稳定内联 setter
+  useEffect(() => {
+    const prevLen = prevTextLenRef.current;
+    prevTextLenRef.current = text.length;
+    if (cursorRef.current > text.length) {
+      setCursor(text.length);
+    } else if (cursorRef.current === prevLen && text.length > prevLen && typingAt === null) {
+      setCursor(text.length);
+    }
+  }, [text, typingAt]);
+
   // ---------- 补全 ----------
 
   const token = useMemo(() => resourceToken(text, cursor), [text, cursor]);
@@ -600,13 +622,21 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       mcpSnapshot?.servers,
     ],
   );
-  const commandEntries = useMemo(
-    () =>
-      askExpanded || dismissedAt === text
-        ? []
-        : buildCommandEntries(text, commands, features, commandCtx),
-    [askExpanded, dismissedAt, text, commands, features, commandCtx],
+  const slashTrigger = useMemo(() => {
+    if (askExpanded) return null;
+    // 外部直接改 store（测试、粘贴恢复）时 cursor 可能还没收到选区回调，
+    // 若整串仍是纯头部 `/token` 则按 text.length 对齐，否则严格以实际光标位置为准。
+    const effectiveCursor = /^\/[\w-]*$/.test(text) && cursor === 0 ? text.length : cursor;
+    return findSlashTrigger(text, effectiveCursor, commands);
+  }, [askExpanded, text, cursor, commands]);
+  const commandMenuCtx = useMemo<CommandContext>(
+    () => (slashTrigger?.hasBody ? { ...commandCtx, hasDraftBody: true } : commandCtx),
+    [commandCtx, slashTrigger?.hasBody],
   );
+  const commandEntries = useMemo(() => {
+    if (askExpanded || dismissedAt === text || !slashTrigger) return [];
+    return buildCommandEntries(text, commands, features, commandMenuCtx, slashTrigger.end);
+  }, [askExpanded, dismissedAt, text, commands, features, commandMenuCtx, slashTrigger]);
 
   // ---------- 引用控件 ----------
 
@@ -920,9 +950,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const activeSubmenu = useMemo(
     () =>
       activeCommandEntry
-        ? buildSubmenuItems(activeCommandEntry.command, commandCtx)
+        ? buildSubmenuItems(activeCommandEntry.command, commandMenuCtx)
         : { sections: [], flat: [] },
-    [activeCommandEntry, commandCtx],
+    [activeCommandEntry, commandMenuCtx],
   );
   const ghostHint =
     !bashMode && !chipEditorOpen && activeResourceSuggestions.length === 0 && token === null
@@ -1006,8 +1036,13 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     }
   };
 
-  /** 填入命令或参数文本到输入框（不自动执行），光标落至末尾并按需关闭或续展补全。 */
-  const fillCommandText = (value: string, closeMenu: boolean, preferHint = false) => {
+  /** 填入命令或参数文本到输入框（不自动执行），光标落至指定位置并按需关闭或续展补全。 */
+  const fillCommandText = (
+    value: string,
+    closeMenu: boolean,
+    preferHint = false,
+    caret = value.length,
+  ) => {
     useComposer.getState().setText(draftKey, value);
     setDismissedAt(closeMenu ? value : null);
     setDismissedHintKey(null);
@@ -1015,9 +1050,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     setFocusPane("list");
     setSubActiveIndex(-1);
     setMissingParamError(false);
-    setCursor(value.length);
+    setCursor(caret);
     setTypingAt(null);
-    requestAnimationFrame(() => editorRef.current?.setCaret(value.length));
+    requestAnimationFrame(() => editorRef.current?.setCaret(caret));
+  };
+
+  /** 就地执行不影响正文的命令（如 `/model`、`/context`、`/autonomy dont_ask`），先剥离刚键入的 `/xxx` 再运行。 */
+  const runPreservingDraft = (commandText: string, trigger: NonNullable<typeof slashTrigger>) => {
+    const stripped = stripTriggerFromDraft(text, trigger);
+    useComposer.getState().setText(draftKey, stripped.body);
+    setDismissedAt(null);
+    setFocusPane("list");
+    setSubActiveIndex(-1);
+    setMissingParamError(false);
+    setCursor(stripped.caret);
+    setTypingAt(null);
+    requestAnimationFrame(() => editorRef.current?.setCaret(stripped.caret));
+    runSlash(sessionId, commandText, commands, features, undefined, { preserveDraft: true });
   };
 
   const pickCommand = (index: number) => {
@@ -1028,6 +1077,46 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       return;
     }
     const command = entry.command;
+    const trigger = slashTrigger;
+
+    // 输入框已有正文时的方案 A 分流：
+    // 1. 只读/弹窗/无参配置类（如 `/model`、`/context`、`/tools`）：剥离 `/xxx` 并直接执行，原草稿不动；
+    // 2. 可包裹正文的命令（如 `/swarm`、`/plan`、`/goal`、`/grill`、`/ask`）：剥离当前位置的 `/xxx`
+    //    并把命令前置到草稿开头，完整保留已有正文与附件；
+    // 3. 含子菜单的就地配置命令（如 `/autonomy`、`/permission`、`/mcp`）：切到二级子菜单供直接选择。
+    if (trigger?.hasBody) {
+      if (isDraftPreservingInstantCommand(command)) {
+        runPreservingDraft(`/${command.name}`, trigger);
+        return;
+      }
+      if (commandAcceptsBody(command)) {
+        const prefix = `/${command.name} `;
+        const root = command.params?.[0];
+        const hasBodySubChoices = Boolean(
+          root &&
+            (root.kind === "choice" || root.kind === "dynamic") &&
+            buildSubmenuItems(command, commandMenuCtx).flat.some(
+              (item) => item.key.startsWith("choice:") && item.acceptsBody && !item.disabledReason,
+            ),
+        );
+        const applied = applySlashCommandPrefix(text, trigger, prefix, {
+          keepCaretInBody: !hasBodySubChoices,
+        });
+        fillCommandText(applied.text, !hasBodySubChoices, false, applied.caret);
+        return;
+      }
+      const sub = buildSubmenuItems(command, commandMenuCtx);
+      const firstSub = firstEnabledOptionIndex(sub.flat);
+      if (firstSub >= 0) {
+        setActiveIndex(index);
+        setFocusPane("sub");
+        setSubActiveIndex(firstSub);
+        return;
+      }
+      runPreservingDraft(`/${command.name}`, trigger);
+      return;
+    }
+
     if (command.params?.length || command.usage) {
       fillCommandText(`/${command.name} `, false);
       return;
@@ -1041,6 +1130,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       toast(disabled);
       return;
     }
+    const trigger = slashTrigger;
+    if (trigger?.hasBody && activeCommandEntry) {
+      if (isDraftPreservingSubAction(activeCommandEntry.command, action)) {
+        runPreservingDraft(action.fillText.trim(), trigger);
+        return;
+      }
+      const applied = applySlashCommandPrefix(text, trigger, action.fillText, {
+        keepCaretInBody: true,
+      });
+      fillCommandText(applied.text, true, Boolean(action.preferHint), applied.caret);
+      return;
+    }
     fillCommandText(action.fillText, action.closeMenu, Boolean(action.preferHint));
   };
 
@@ -1050,6 +1151,15 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     if (!item) return;
     if (item.disabledReason) {
       toast(item.disabledReason);
+      return;
+    }
+    const trailing = text.slice(stage2.replaceEnd);
+    if (trailing.trim().length > 0) {
+      const header = item.fillText.trimEnd();
+      const body = trailing.replace(/^[ \t]+/, "");
+      const sep = body.startsWith("\n") ? "" : " ";
+      const nextText = `${header}${sep}${body}`;
+      fillCommandText(nextText, true, false, header.length + sep.length);
       return;
     }
     fillCommandText(item.fillText, item.closeMenu);
@@ -1063,12 +1173,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     setText(next, token.start + candidate.uri.length + suffix.length);
   };
 
-  /** 「+」菜单：在光标处插入补全前缀，前后补空白使其成为独立 token；`/` 只在空输入框里插入。 */
+  /** 「+」菜单：在光标处插入补全前缀，前后补空白使其成为独立 token；`/` 也支持在已有草稿里直接插入触发。 */
   const insertTrigger = (prefix: string) => {
-    if (prefix === "/") {
-      setText("/", 1);
-      return;
-    }
     const at = Math.min(cursor, text.length);
     const before = at > 0 && !/\s/.test(text[at - 1]) ? " " : "";
     const after = at < text.length && !/\s/.test(text[at]) ? " " : "";
@@ -2308,7 +2414,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     key={sessionId}
                     sessionId={isDraft ? undefined : sessionId}
                     disabled={reading}
-                    canCommand={!askExpanded && !text.trim() && !attached}
+                    canCommand={!askExpanded && !bashMode && !parsedCommand}
                     hideCommands={askExpanded}
                     canSkill={!bashMode && (!isDraft || Boolean(effectiveCwd))}
                     onUpload={() => fileInputRef.current?.click()}
@@ -2516,7 +2622,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 active={activeIndex}
                 focusPane={focusPane}
                 subActive={subActiveIndex}
-                ctx={commandCtx}
+                ctx={commandMenuCtx}
                 onPickCommand={pickCommand}
                 onHoverCommand={(index) => {
                   setActiveIndex(index);

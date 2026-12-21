@@ -77,7 +77,7 @@ export function AddContextMenu({
   onClose,
 }: {
   disabled: boolean;
-  /** 斜杠命令只在空输入框里生效。 */
+  /** 非 Ask、非 Bash 且草稿开头尚未挂载命令时即可触发命令补全。 */
   canCommand: boolean;
   /** Ask 补充输入模式下屏蔽斜杠命令，直接隐藏 Commands 项。 */
   hideCommands?: boolean;

@@ -184,7 +184,7 @@ pub(super) fn handle_mouse_with_connection(
         handle_key(app, connection, hit.modifiers, hit.code);
         return;
     }
-    if handle_completion_mouse(app, &mouse) {
+    if handle_completion_mouse(app, connection, &mouse) {
         return;
     }
     if app.queue_area.contains((mouse.column, mouse.row).into()) {

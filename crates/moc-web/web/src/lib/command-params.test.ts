@@ -3,16 +3,19 @@ import { t } from "@/lib/i18n";
 import type { SlashCommand } from "@/lib/slash";
 import {
   applyCommandChipEdit,
+  applySlashCommandPrefix,
   buildCommandEntries,
   buildSubmenuItems,
   type CommandContext,
   commandDisabledReason,
   commandTrailing,
+  findSlashTrigger,
   firstEnabledIndex,
   parseCommandChip,
   resolveCommandInvocation,
   resolveStage2,
   stepEnabledIndex,
+  stripTriggerFromDraft,
 } from "./command-params";
 
 const BASE_CTX: CommandContext = {
@@ -641,5 +644,139 @@ describe("command-params 结构化参数引擎", () => {
       expect(inv?.invalidArgsMessage).toBeTruthy();
       expect(inv?.errorToast).toBeTruthy();
     }
+  });
+
+  it("已有正文时支持在任意空白边界或行首直接输入斜杠命令，自动前置并保留正文与方案 A 分流", () => {
+    const planCmd: SlashCommand = {
+      name: "plan",
+      description: "切换 Plan 模式",
+      group: "mode",
+      needsSession: false,
+      availableDuringTask: false,
+      params: [
+        {
+          name: "prompt",
+          kind: "text",
+          required: false,
+          description: "直接以 Plan 模式发送任务",
+        },
+      ],
+    };
+    const swarmCmd: SlashCommand = {
+      name: "swarm",
+      description: "管理蜂群",
+      group: "session",
+      needsSession: false,
+      availableDuringTask: true,
+      params: [
+        {
+          name: "task",
+          kind: "choice",
+          required: false,
+          acceptsText: true,
+          description: "启动蜂群或控制当前蜂群",
+          defaultBehavior: "打开蜂群看板",
+          defaultRequires: ["swarm_present"],
+          choices: [{ value: "off", description: "退出蜂群", requires: ["swarm_active"] }],
+        },
+      ],
+    };
+    const modelCmd: SlashCommand = {
+      name: "model",
+      description: "切换模型",
+      group: "mode",
+      needsSession: false,
+      availableDuringTask: false,
+    };
+    const all = [...COMMANDS, planCmd, swarmCmd, modelCmd];
+
+    // 1. 正文末尾按空格直接敲 `/sw` 触发，不误伤路径 `/etc/hosts` 与内联比值 `A/B`。
+    const tailText = "帮我重构 auth 模块 /sw";
+    const tailTrigger = findSlashTrigger(tailText, tailText.length, all);
+    expect(tailTrigger).toMatchObject({
+      query: "sw",
+      atStart: false,
+      hasBody: true,
+    });
+    expect(findSlashTrigger("读取 /etc/hosts", 10, all)).toBeNull();
+    expect(findSlashTrigger("对比 A/B 方案", 7, all)).toBeNull();
+    // 已有开头命令后正文内不再二次触发嵌套命令。
+    expect(findSlashTrigger("/plan 重构 /sw", "/plan 重构 /sw".length, all)).toBeNull();
+
+    // 2. 选中 `/swarm` 后自动剥离文末 `/sw` 并将 `/swarm ` 前置到开头，光标留在正文末尾。
+    if (!tailTrigger) throw new Error("expected trigger");
+    const hoisted = applySlashCommandPrefix(tailText, tailTrigger, "/swarm ", {
+      keepCaretInBody: true,
+    });
+    expect(hoisted).toEqual({
+      text: "/swarm 帮我重构 auth 模块",
+      caret: "/swarm 帮我重构 auth 模块".length,
+    });
+
+    // 3. 在行首紧贴已有正文输入 `/pl`（不打空格）也精准触发且不吞正文。
+    const headText = "/pl帮我设计架构";
+    const headTrigger = findSlashTrigger(headText, 3, all);
+    expect(headTrigger).toMatchObject({
+      start: 0,
+      end: 3,
+      query: "pl",
+      atStart: true,
+      hasBody: true,
+    });
+    if (!headTrigger) throw new Error("expected head trigger");
+    expect(applySlashCommandPrefix(headText, headTrigger, "/plan ")).toEqual({
+      text: "/plan 帮我设计架构",
+      caret: "/plan ".length,
+    });
+
+    // 4. 方案 A 分流：已有正文时 `/swarm`、`/plan`、`/goal`、`/model`、`/autonomy` 可用，`/new` 置灰；
+    //    `/swarm` 的无正文子分支（默认/off）在二级菜单置灰。
+    const bodyEntries = buildCommandEntries(
+      "重构代码 /",
+      all,
+      undefined,
+      BASE_CTX,
+      "重构代码 /".length,
+    );
+    const byName = Object.fromEntries(bodyEntries.map((e) => [e.command.name, e.disabledReason]));
+    expect(byName.swarm).toBeNull();
+    expect(byName.plan).toBeNull();
+    expect(byName.goal).toBeNull();
+    expect(byName.model).toBeNull();
+    expect(byName.autonomy).toBeNull();
+    expect(byName.new).toBeTruthy();
+
+    const swarmSubWithBody = buildSubmenuItems(swarmCmd, {
+      ...BASE_CTX,
+      swarmPresent: true,
+      swarmActive: true,
+      hasDraftBody: true,
+    });
+    expect(swarmSubWithBody.flat.find((a) => a.key === "__text__")?.disabledReason).toBeNull();
+    expect(swarmSubWithBody.flat.find((a) => a.key === "choice:off")?.disabledReason).toBeTruthy();
+
+    // 5. 阶段二按光标边界解析：`/goal |修复单测` 时仅启用可包裹正文的 `edit`，`pause`/`clear` 置灰。
+    const stage2BeforeBody = resolveStage2(
+      "/goal 修复单测",
+      "/goal ".length,
+      all,
+      undefined,
+      BASE_CTX,
+    );
+    expect(stage2BeforeBody?.kind).toBe("choices");
+    if (stage2BeforeBody?.kind === "choices") {
+      expect(stage2BeforeBody.replaceEnd).toBe("/goal ".length);
+      expect(stage2BeforeBody.items.find((i) => i.value === "edit")?.disabledReason).toBeNull();
+      expect(stage2BeforeBody.items.find((i) => i.value === "pause")?.disabledReason).toBeTruthy();
+    }
+
+    // 6. 从正文中间剥离只读命令 `/model` 时自动收敛多余空格，保持原正文连贯。
+    const midText = "重构 /mo 模块";
+    const midTrigger = findSlashTrigger(midText, "重构 /mo".length, all);
+    if (!midTrigger) throw new Error("expected mid trigger");
+    expect(stripTriggerFromDraft(midText, midTrigger)).toEqual({
+      body: "重构 模块",
+      caret: "重构".length,
+    });
   });
 });

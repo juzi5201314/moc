@@ -373,6 +373,8 @@ export const en: Record<MsgKey, string> = {
   "cmd.disabled_req_plan_present": "No plan available to review yet",
   "cmd.disabled_req_grill_active": "Grill interview is already off",
   "cmd.disabled_req_active_work": "Nothing active to pause",
+  "cmd.disabled_with_body": "Unavailable while draft has text",
+  "cmd.disabled_clear_draft_first": "Clear draft text before running this command",
   "cmd.dismiss_hint": "Dismiss parameter hint (Esc)",
   "cmd.invalid_args": "Invalid arguments",
   "cmd.default_action": "Run with default",

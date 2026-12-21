@@ -23,14 +23,90 @@ export function isCommandFlagDisabled(
   return command.flag !== undefined && features?.[command.flag] === false;
 }
 
-/** 补全候选：只在输入还是单个 `/token`（未输入空格）时出现；flag 关闭的不提示。 */
+/** 光标处的斜杠命令触发窗口：支持行首（含已有尾随正文）以及正文中间/末尾按空白切分后就地输入 `/xxx`。 */
+export type SlashTrigger = {
+  /** 待替换或剥离的原始片段起始下标（`/` 所在位置）。 */
+  start: number;
+  /** 待替换的结束下标（等于当前光标位置）。 */
+  end: number;
+  /** 去掉前导 `/` 后的查询串（仅含 `[\w-]*`）。 */
+  query: string;
+  /** 是否位于整条草稿开头（仅前导水平空白）；false 表示位于正文中间或末尾，确认后需提升到草稿开头。 */
+  atStart: boolean;
+  /** 除去本次触发片段后，输入框是否仍包含其他正文内容。 */
+  hasBody: boolean;
+  /** 触发片段所在位置之前是否紧邻换行（用于剥离中间片段时保留换行结构）。 */
+  precededByNewline: boolean;
+};
+
+/**
+ * 识别光标处的斜杠命令触发区间：
+ * - Bash 模式（`!` 开头）不触发；
+ * - 允许在整条输入开头（如 `/sw| 已有正文`）直接触发；
+ * - 也允许在已有正文的空白之后（如 `重构 auth /sw|` 或换行后 `/pl|`）直接输入 `/命令` 触发，
+ *   但排除路径/URL/内联比值（前一个字符非空白，或紧跟 `/`、`:`）；
+ * - 已有开头命令（如 `/plan 重构 /sw|`）时，正文内不再弹出斜杠命令补全，避免误造嵌套命令。
+ */
+export function findSlashTrigger(
+  text: string,
+  cursor: number,
+  commands: readonly SlashCommand[],
+): SlashTrigger | null {
+  if (text.startsWith("!")) return null;
+  const pos = Math.min(Math.max(cursor, 0), text.length);
+  const before = text.slice(0, pos);
+  const match = /(?:^|([ \t\r\n]))(\/([\w-]*))$/.exec(before);
+  if (!match) return null;
+
+  const sep = match[1];
+  const token = match[2];
+  const query = match[3];
+  const start = pos - token.length;
+  // 若紧跟光标后的仍是路径/技能分隔符（`/`、`:`），属于路径或 URI 而非斜杠命令。
+  const nextChar = text[pos];
+  if (nextChar === "/" || nextChar === ":") return null;
+
+  const leading = text.slice(0, start);
+  const atStart = /^[ \t]*$/.test(leading);
+
+  if (!atStart) {
+    // 若草稿开头已是注册斜杠命令，禁止在正文里再触发第二条命令（避免嵌套命令）。
+    const headMatch = /^[ \t]*\/([\w-]+)(?=$|\s)/.exec(text);
+    if (
+      headMatch &&
+      commands.some((item) => item.name === headMatch[1] || item.aliases?.includes(headMatch[1]))
+    ) {
+      return null;
+    }
+  }
+
+  const remaining = `${leading}${text.slice(pos)}`.trim();
+  const hasBody = remaining.length > 0;
+  return {
+    start,
+    end: pos,
+    query,
+    atStart,
+    hasBody,
+    precededByNewline: sep === "\n" || sep === "\r",
+  };
+}
+
+/** 补全候选：按光标处触发区间匹配命令名与别名；flag 关闭的不提示。 */
 export function slashMatches(
   text: string,
   commands: SlashCommand[],
   features?: Record<string, boolean>,
+  cursor?: number,
 ): SlashCommand[] {
-  if (!/^\/[\w-]*$/.test(text)) return [];
-  const query = text.slice(1).toLowerCase();
+  const trigger =
+    cursor === undefined
+      ? /^\/[\w-]*$/.test(text)
+        ? { query: text.slice(1) }
+        : null
+      : findSlashTrigger(text, cursor, commands);
+  if (!trigger) return [];
+  const query = trigger.query.toLowerCase();
   return commands
     .filter(
       (command) =>
@@ -41,6 +117,141 @@ export function slashMatches(
     .sort(
       (a, b) => Number(b.name.toLowerCase() === query) - Number(a.name.toLowerCase() === query),
     );
+}
+
+/** 从草稿中剥离触发片段，并清理因此多出的多余空格，同时返回剥离后的正文与原位置映射。 */
+export function stripTriggerFromDraft(
+  text: string,
+  trigger: SlashTrigger,
+): { body: string; caret: number } {
+  let before = text.slice(0, trigger.start);
+  let after = text.slice(trigger.end);
+
+  if (trigger.atStart) {
+    // 开头位置剥离 `/xxx` 时连带清理紧贴其后的多余水平空格（保留换行）。
+    after = after.replace(/^[ \t]+/, "");
+    return { body: `${before}${after}`, caret: before.length };
+  }
+
+  // 非开头位置：若触发片段前后均为水平空格，或位于行尾/文末，吞掉触发前一个多余空格；
+  // 位于独立行首（前为换行）且在文末时一并回收该换行。
+  if (!trigger.precededByNewline && /[ \t]$/.test(before)) {
+    if (after.length === 0 || /^[ \t\r\n]/.test(after)) {
+      before = before.slice(0, -1);
+    }
+  } else if (trigger.precededByNewline && before.endsWith("\n") && after.length === 0) {
+    before = before.slice(0, -1);
+  }
+  const body = `${before}${after}`;
+  return { body, caret: before.length };
+}
+
+/**
+ * 在已有草稿的上下文中插入/前置命令头部（如 `/swarm `、`/plan `、`/grill deep `）：
+ * - 先剥离光标处的 `/xxx` 触发片段；
+ * - 若有正文，把命令头前置到草稿开头，确保命令头与正文之间有且仅有一个空格（正文以换行开头则保留换行）；
+ * - 若原本在正文中间或末尾触发，且命令不再需要紧接着选后续子参数，光标按原相对偏移留在正文原位置（用户可继续打字或直接回车）。
+ */
+export function applySlashCommandPrefix(
+  text: string,
+  trigger: SlashTrigger,
+  commandPrefix: string,
+  options?: { keepCaretInBody?: boolean },
+): { text: string; caret: number } {
+  const trimmedHeader = commandPrefix.trimEnd();
+  if (!trigger.hasBody) {
+    return { text: commandPrefix, caret: commandPrefix.length };
+  }
+
+  const stripped = stripTriggerFromDraft(text, trigger);
+  const leadingWsMatch = /^[ \t]*/.exec(stripped.body);
+  const leadingWsLen = leadingWsMatch ? leadingWsMatch[0].length : 0;
+  const bodyWithoutLeadingSpaces = stripped.body.slice(leadingWsLen);
+
+  if (bodyWithoutLeadingSpaces.length === 0) {
+    return { text: commandPrefix, caret: commandPrefix.length };
+  }
+
+  const sep = bodyWithoutLeadingSpaces.startsWith("\n") ? "" : " ";
+  const nextText = `${trimmedHeader}${sep}${bodyWithoutLeadingSpaces}`;
+  const headerLen = trimmedHeader.length + sep.length;
+
+  if (options?.keepCaretInBody && !trigger.atStart) {
+    const bodyCaret = Math.max(0, stripped.caret - leadingWsLen);
+    return { text: nextText, caret: headerLen + bodyCaret };
+  }
+  return { text: nextText, caret: headerLen };
+}
+
+/** 参数列表/分支是否接受自由正文（用于判断已有正文或附件时命令能否包裹草稿）。 */
+function paramsAcceptBody(params: readonly CommandParamMeta[] | undefined): boolean {
+  if (!params?.length) return false;
+  for (const param of params) {
+    if (param.kind === "text" || param.acceptsText) return true;
+    if (param.choices?.some((choice) => paramsAcceptBody(choice.params))) return true;
+  }
+  return false;
+}
+
+/** 命令是否可包裹当前输入框正文发送/执行（如 `/swarm`、`/plan`、`/grill`、`/goal`、`/ask`、`/btw`、`/compact`）。 */
+export function commandAcceptsBody(command: SlashCommand): boolean {
+  const params = effectiveCommandParams(command);
+  if (params.length > 0) return paramsAcceptBody(params);
+  // 插件命令仅有 usage 且非空时视为接受正文参数。
+  return Boolean(command.plugin && command.usage);
+}
+
+/**
+ * 选项 A：当输入框已有正文时，无参只读/弹窗/就地配置类命令（不切换会话、不覆盖草稿）
+ * 可在选中时直接执行并剥离刚键入的 `/xxx`，保留原有草稿和附件。
+ */
+const DRAFT_PRESERVING_INSTANT_BUILTINS = new Set([
+  "model",
+  "engine",
+  "clm-experimental",
+  "confirm-plan",
+  "context",
+  "tools",
+  "usage",
+  "agents",
+  "jobs",
+  "mcp",
+  "plugins",
+  "settings",
+  "features",
+  "help",
+  "doctor",
+  "monitor",
+  "debuginfo",
+  "session",
+  "export",
+  "pause",
+]);
+
+/** 已有正文时，该命令是否属于「无参就地执行且保留草稿」类别（例如 `/model`、`/context`、`/tools`）。 */
+export function isDraftPreservingInstantCommand(command: SlashCommand): boolean {
+  if (command.plugin) return false;
+  if (commandAcceptsBody(command)) return false;
+  return DRAFT_PRESERVING_INSTANT_BUILTINS.has(command.name);
+}
+
+/** 已有正文时，带子菜单的非正文配置/只读命令（选中叶子即就地执行并保留草稿）。 */
+export function isDraftPreservingSubmenuCommand(command: SlashCommand): boolean {
+  if (command.plugin) return false;
+  return (
+    command.name === "autonomy" ||
+    command.name === "permission" ||
+    command.name === "usage" ||
+    command.name === "mcp" ||
+    command.name === "plugins"
+  );
+}
+
+/** 已有正文时，某条子菜单项（如 `/autonomy dont_ask`、`/mcp reconnect`）是否属于「直接执行且保留草稿」。 */
+export function isDraftPreservingSubAction(command: SlashCommand, action: SubmenuAction): boolean {
+  if (command.plugin) return false;
+  if (action.acceptsBody) return false;
+  return isDraftPreservingSubmenuCommand(command);
 }
 
 /** 检测自由文本参数首 token 是否为另一条已注册斜杠命令（忽略路径 `/a/b` 与技能 `/skill:foo`）。 */
@@ -140,6 +351,8 @@ export type CommandContext = {
   autonomy?: SessionAutonomy;
   permission?: SessionPermission;
   mcpServers?: McpServerInfo[];
+  /** 输入框中除去当前斜杠触发片段外是否已有正文内容。 */
+  hasDraftBody?: boolean;
 };
 
 export type GateFailure =
@@ -221,6 +434,8 @@ export type SubmenuAction = {
   statusTone?: ChoiceStatusTone;
   nextParam?: { name: string; required: boolean };
   nested?: boolean;
+  /** 该子动作是否包裹已有正文（而非无正文叶子命令）。 */
+  acceptsBody?: boolean;
   /** 该子动作或自由文本分支在当前上下文下不可用的原因。 */
   disabledReason?: string | null;
 };
@@ -242,6 +457,8 @@ export type Stage2ChoiceItem = {
   current?: boolean;
   statusTone?: ChoiceStatusTone;
   nextParam?: { name: string; required: boolean };
+  /** 该参数分支是否允许后面继续携带已有正文。 */
+  acceptsBody?: boolean;
   /** 不可用时保留展示并置灰，展示具体原因。 */
   disabledReason?: string | null;
 };
@@ -252,6 +469,8 @@ export type Stage2State =
       command: SlashCommand;
       param: CommandParamMeta;
       commandPath: string;
+      /** 选中阶段二参数时替换的文本前缀结束位置（等于当前光标位置），其后正文保持原样。 */
+      replaceEnd: number;
       items: Stage2ChoiceItem[];
       acceptsText: boolean;
       ghostPlaceholder?: string;
@@ -676,7 +895,57 @@ export function commandDisabledReason(command: SlashCommand, ctx: CommandContext
     }
   }
 
+  // 输入框含正文时（方案 A）：允许包裹正文的命令、以及只读/弹窗/就地配置类命令（执行并保留草稿）；
+  // 会破坏草稿或仅面向空框的生命周期/主操作命令（如 `/new`、`/close`、`/retry`、`/compact-skills`）置灰提示。
+  if (ctx.hasDraftBody) {
+    const hasBodySub = hasBodyCompatibleBranch(command, ctx);
+    if (
+      !hasBodySub &&
+      !isDraftPreservingInstantCommand(command) &&
+      !isDraftPreservingSubmenuCommand(command)
+    ) {
+      return t("cmd.disabled_clear_draft_first");
+    }
+  }
+
   return null;
+}
+
+/** 已有正文时，命令是否存在至少一条当前可用且接受正文的分支。 */
+function hasBodyCompatibleBranch(command: SlashCommand, ctx: CommandContext): boolean {
+  if (!commandAcceptsBody(command)) return false;
+  const root = command.params?.[0];
+  if (!root || (root.kind !== "choice" && root.kind !== "dynamic")) {
+    return true;
+  }
+  if (root.acceptsText) {
+    const textFail = evaluateBranchGate({
+      command,
+      targetName: command.name,
+      conflicts: root.textConflicts,
+      requires: root.textRequires,
+      availableDuringTask: root.textAvailableDuringTask,
+      isTextBranch: true,
+      ctx,
+    });
+    if (!textFail) return true;
+  }
+  const choices = resolveParamChoices(command, root, ctx);
+  for (const choice of choices) {
+    if (!paramsAcceptBody(choice.params)) continue;
+    const fail = evaluateBranchGate({
+      command,
+      targetName: `${command.name} ${choice.value}`,
+      conflicts: choice.conflicts,
+      requires: choice.requires,
+      availableDuringTask: choice.availableDuringTask,
+      grillChoice: !command.plugin && command.name === "grill" ? choice.value : undefined,
+      ctx,
+      allowExitPlan: !command.plugin && command.name === "grill" && choice.value === "off",
+    });
+    if (!fail) return true;
+  }
+  return false;
 }
 
 /** 命令的根参数是否具备可交互的子命令 / 枚举二级菜单。 */
@@ -725,10 +994,27 @@ export function buildCommandEntries(
   commands: SlashCommand[],
   features: Record<string, boolean> | undefined,
   ctx: CommandContext,
+  cursor?: number,
 ): CommandEntry[] {
-  const matched = slashMatches(text, commands, features);
+  const trigger =
+    cursor === undefined
+      ? /^\/[\w-]*$/.test(text)
+        ? {
+            start: 0,
+            end: text.length,
+            query: text.slice(1),
+            atStart: true,
+            hasBody: false,
+            precededByNewline: false,
+          }
+        : null
+      : findSlashTrigger(text, cursor, commands);
+  if (!trigger) return [];
+  const effectiveCtx: CommandContext =
+    trigger.hasBody && !ctx.hasDraftBody ? { ...ctx, hasDraftBody: true } : ctx;
+  const matched = slashMatches(text, commands, features, cursor);
   if (matched.length === 0) return [];
-  const query = text.slice(1).toLowerCase();
+  const query = trigger.query.toLowerCase();
 
   if (query.length === 0) {
     const byGroup = new Map<string, SlashCommand[]>();
@@ -753,7 +1039,7 @@ export function buildCommandEntries(
           groupKey,
           groupLabel,
           showGroupHeading: idx === 0,
-          disabledReason: commandDisabledReason(command, ctx),
+          disabledReason: commandDisabledReason(command, effectiveCtx),
         });
       });
     }
@@ -772,7 +1058,7 @@ export function buildCommandEntries(
       groupKey,
       groupLabel: labelKey ? t(labelKey) : groupKey,
       showGroupHeading: false,
-      disabledReason: commandDisabledReason(command, ctx),
+      disabledReason: commandDisabledReason(command, effectiveCtx),
       titleMatches,
     };
   });
@@ -918,7 +1204,12 @@ export function buildSubmenuItems(
   const sections: SubmenuSection[] = [];
   const primary: SubmenuAction[] = [];
 
+  const hasBody = Boolean(ctx.hasDraftBody);
+  const preserveSubmenu = isDraftPreservingSubmenuCommand(command);
+
   if (root.defaultBehavior) {
+    const baseReason = defaultActionDisabledReason(command, root, ctx);
+    const bodyReason = hasBody && !preserveSubmenu ? t("cmd.disabled_with_body") : null;
     primary.push({
       key: "__default__",
       label: t("cmd.default_action"),
@@ -926,7 +1217,8 @@ export function buildSubmenuItems(
       description: root.defaultBehavior,
       fillText: `/${command.name}`,
       closeMenu: true,
-      disabledReason: defaultActionDisabledReason(command, root, ctx),
+      acceptsBody: false,
+      disabledReason: baseReason ?? bodyReason,
     });
   }
   if (root.acceptsText) {
@@ -947,6 +1239,7 @@ export function buildSubmenuItems(
       fillText: `/${command.name} `,
       closeMenu: false,
       preferHint: true,
+      acceptsBody: true,
       disabledReason: textFail?.reason ?? null,
     });
   }
@@ -958,10 +1251,13 @@ export function buildSubmenuItems(
   const resolved = resolveParamChoices(command, root, ctx);
   for (const choice of resolved) {
     const subParam = choice.params?.[0];
+    const choiceAcceptsBody = paramsAcceptBody(choice.params);
     const expectsInputNext = Boolean(
       subParam && subParam.kind !== "choice" && subParam.kind !== "dynamic",
     );
-    const choiceDisabled = choice.disabledReason ?? null;
+    const choiceBodyReason =
+      hasBody && !choiceAcceptsBody && !preserveSubmenu ? t("cmd.disabled_with_body") : null;
+    const choiceDisabled = choice.disabledReason ?? choiceBodyReason;
     choiceItems.push({
       key: `choice:${choice.value}`,
       label: choice.label,
@@ -971,6 +1267,7 @@ export function buildSubmenuItems(
         ? `/${command.name} ${choice.value} `
         : `/${command.name} ${choice.value}`,
       closeMenu: !expectsInputNext,
+      acceptsBody: choiceAcceptsBody,
       current: choice.current,
       statusTone: choice.statusTone,
       nextParam: subParam ? { name: subParam.name, required: subParam.required } : undefined,
@@ -988,6 +1285,7 @@ export function buildSubmenuItems(
           description: nested.description,
           fillText: `/${command.name} ${choice.value} ${nested.value}`,
           closeMenu: true,
+          acceptsBody: false,
           current: nested.current,
           statusTone: nested.statusTone,
           nested: true,
@@ -1027,11 +1325,13 @@ export function resolveStage2(
   ctx: CommandContext,
   preferHint = false,
 ): Stage2State | null {
-  const head = /^\/([\w-]+)([ \t]+)([\s\S]*)$/.exec(text);
+  // 仅取第一个分隔空格之后的文本作为参数段起点，避免多敲空格（如 `/ask  `）把光标挡在 `prefixLen` 之前。
+  const head = /^([ \t]*)\/([\w-]+)([ \t])([\s\S]*)$/.exec(text);
   if (!head) return null;
-  const typedName = head[1];
-  const sep = head[2];
-  const prefixLen = typedName.length + 1 + sep.length;
+  const leading = head[1];
+  const typedName = head[2];
+  const sep = head[3];
+  const prefixLen = leading.length + typedName.length + 1 + sep.length;
   if (cursor < prefixLen) return null;
 
   const command = commands.find(
@@ -1039,10 +1339,14 @@ export function resolveStage2(
   );
   if (!command) return null;
   if (command.flag !== undefined && features?.[command.flag] === false) return null;
-  if (commandDisabledReason(command, ctx) !== null) return null;
+  if (commandDisabledReason(command, { ...ctx, hasDraftBody: false }) !== null) return null;
 
   let commandPath = `/${typedName}`;
-  let argText = head[3];
+  const fullArgText = head[4];
+  const argCursor = Math.min(Math.max(cursor - prefixLen, 0), fullArgText.length);
+  let argText = fullArgText.slice(0, argCursor);
+  const trailingAfterCursor = fullArgText.slice(argCursor);
+  const hasTrailingBody = trailingAfterCursor.trim().length > 0;
   const caretAtEnd = cursor === text.length;
 
   // 插件命令只有旧 `usage` 串时退回轻量参数提示。
@@ -1069,7 +1373,7 @@ export function resolveStage2(
     if (!currentParam) break;
 
     if (currentParam.kind === "text") {
-      const empty = argText.trim() === "";
+      const empty = argText.trim() === "" && !hasTrailingBody;
       const textFail = evaluateBranchGate({
         command,
         targetName: command.name,
@@ -1191,7 +1495,7 @@ export function resolveStage2(
 
     // 混合命令由二级菜单点选 `<objective>` 进来时，首层直接进入文本提示，避免子命令列表挡路。
     if (preferHint && depth === 0 && currentParam.acceptsText) {
-      const empty = argText.trim() === "";
+      const empty = argText.trim() === "" && !hasTrailingBody;
       const textFail = evaluateBranchGate({
         command,
         targetName: command.name,
@@ -1247,13 +1551,13 @@ export function resolveStage2(
     scored.sort((a, b) => Number(b.prefix) - Number(a.prefix));
 
     // 用户已键入唯一完整子命令时不再弹出阻塞选择菜单，让 Enter 可直接执行；
-    // 若该子命令带有必填后续参数（如 `/goal edit`），则给出非阻塞提示提醒补充。
+    // 若该子命令带有必填后续参数（如 `/goal edit`）且光标后并无正文，则给出非阻塞提示提醒补充。
     if (query !== "" && scored.length === 1 && scored[0].choice.value.toLowerCase() === query) {
       if (scored[0].choice.disabledReason) return null;
       const nextRequired =
         scored[0].choice.params?.find((param) => param.required) ??
         queue.find((param) => param.required);
-      if (nextRequired) {
+      if (nextRequired && !hasTrailingBody) {
         return {
           kind: "hint",
           command,
@@ -1294,9 +1598,11 @@ export function resolveStage2(
 
     const items: Stage2ChoiceItem[] = scored.map(({ choice, matches }) => {
       const subParam = choice.params?.[0] ?? queue[0];
+      const choiceAcceptsBody = paramsAcceptBody(choice.params);
       const expectsInputNext = Boolean(
         subParam && subParam.kind !== "choice" && subParam.kind !== "dynamic",
       );
+      const bodyReason = hasTrailingBody && !choiceAcceptsBody ? t("cmd.disabled_with_body") : null;
       return {
         key: `${commandPath}:${choice.value}`,
         value: choice.value,
@@ -1307,12 +1613,41 @@ export function resolveStage2(
           ? `${commandPath} ${choice.value} `
           : `${commandPath} ${choice.value}`,
         closeMenu: !expectsInputNext,
+        acceptsBody: choiceAcceptsBody,
         current: choice.current,
         statusTone: choice.statusTone,
         nextParam: subParam ? { name: subParam.name, required: subParam.required } : undefined,
-        disabledReason: choice.disabledReason ?? null,
+        disabledReason: choice.disabledReason ?? bodyReason,
       };
     });
+
+    // 若光标后已有正文（如 `/swarm |帮我重构`），且所有枚举子项均已被置灰（如仅剩 `off`），
+    // 不弹全灰的阻塞菜单，直接退回非阻塞文本态，让用户能正常继续编辑或回车发送。
+    if (
+      hasTrailingBody &&
+      currentParam.acceptsText &&
+      items.every((item) => Boolean(item.disabledReason))
+    ) {
+      const textFail = evaluateBranchGate({
+        command,
+        targetName: command.name,
+        conflicts: currentParam.textConflicts,
+        requires: currentParam.textRequires,
+        availableDuringTask: currentParam.textAvailableDuringTask,
+        isTextBranch: true,
+        ctx,
+      });
+      return {
+        kind: "hint",
+        command,
+        commandPath,
+        param: textBranchParam(command, currentParam),
+        required: false,
+        empty: false,
+        missingRequired: false,
+        disabledReason: textFail?.reason ?? null,
+      };
+    }
 
     const textFail = currentParam.acceptsText
       ? evaluateBranchGate({
@@ -1331,6 +1666,7 @@ export function resolveStage2(
       command,
       param: currentParam,
       commandPath,
+      replaceEnd: prefixLen + argCursor,
       items,
       acceptsText: Boolean(currentParam.acceptsText),
       ghostPlaceholder:

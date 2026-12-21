@@ -88,16 +88,20 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
                 crate::refs::request_inspection(app, connection);
             } else if app.focus == Focus::Prompt
                 && app.modal.is_none()
-                && was_typing
                 && app.prompt.cursor != previous_cursor
             {
-                // 光标离开逐字输入位置后，原 token 立刻成形：沿移动方向推出控件内部。
-                let ranges = crate::refs::prompt_refs(app)
-                    .into_iter()
-                    .map(|chip| chip.range)
-                    .collect();
-                app.prompt
-                    .set_atomic_directed(ranges, app.prompt.cursor > previous_cursor);
+                if was_typing {
+                    // 光标离开逐字输入位置后，原 token 立刻成形：沿移动方向推出控件内部。
+                    let ranges = crate::refs::prompt_refs(app)
+                        .into_iter()
+                        .map(|chip| chip.range)
+                        .collect();
+                    app.prompt
+                        .set_atomic_directed(ranges, app.prompt.cursor > previous_cursor);
+                }
+                // 光标移动后同步刷新斜杠/参数补全状态，避免停留在旧光标对应的过期菜单。
+                app.completion = crate::widgets::completion::CompletionState::derive(app);
+                app.completion_prefix = None;
             }
         }
         Event::Mouse(mouse) => {
@@ -246,7 +250,7 @@ pub(super) fn handle_key(
         app.completion = None;
         return;
     }
-    if handle_completion_key(app, modifiers, code) {
+    if handle_completion_key(app, Some(connection), modifiers, code) {
         return;
     }
     let translated = app.keymap.action(modifiers, code);
@@ -569,21 +573,25 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
         app.set_notice(t!("tui.event.skills_compacting").into_owned());
         return;
     }
-    if accept_completion(app, true) {
+    if accept_completion(app, Some(connection), true) {
         return;
     }
     if crate::btw::submit(app, connection) {
         return;
     }
-    let name = app
-        .prompt_text()
-        .split_whitespace()
-        .next()
-        .unwrap_or_default();
+    let trimmed_text = app.prompt_text().trim_start();
+    let name = trimmed_text.split_whitespace().next().unwrap_or_default();
     // 只有已注册的命令才分流；绝对路径和其他斜杠文本按普通消息发送。
-    if app.prompt_text().starts_with('/') && app.commands.resolve(name).is_some() {
+    if trimmed_text.starts_with('/') && app.commands.resolve(name).is_some() {
         if name == "/swarm" {
             super::swarm::submit(app, connection);
+            return;
+        }
+        if matches!(name, "/plan" | "/grill" | "/grill-me" | "/ask")
+            && app.prompt.has_attached_images()
+        {
+            let cmd = name.to_owned();
+            super::commands::submit_prompt_command_with_images(app, connection, &cmd);
             return;
         }
         if app.prompt.has_attached_images() {

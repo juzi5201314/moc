@@ -72,7 +72,11 @@ pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedCo
 }
 
 /// 斜杠与资源补全菜单的鼠标处理：命中条目即选中并确认，点到外部关闭菜单。
-pub(super) fn handle_completion_mouse(app: &mut App, mouse: &crossterm::event::MouseEvent) -> bool {
+pub(super) fn handle_completion_mouse(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    mouse: &crossterm::event::MouseEvent,
+) -> bool {
     use crossterm::event::{MouseButton, MouseEventKind};
     if app.completion.is_none() || app.modal.is_some() {
         return false;
@@ -88,7 +92,7 @@ pub(super) fn handle_completion_mouse(app: &mut App, mouse: &crossterm::event::M
                     && let Some(comp) = app.completion.as_mut()
                 {
                     comp.selected = index;
-                    accept_completion(app, false);
+                    accept_completion(app, Some(connection), false);
                 }
                 true
             } else {
@@ -124,14 +128,19 @@ pub(super) fn handle_completion_mouse(app: &mut App, mouse: &crossterm::event::M
     }
 }
 
-pub(super) fn handle_completion_key(app: &mut App, modifiers: KeyModifiers, code: KeyCode) -> bool {
+pub(super) fn handle_completion_key(
+    app: &mut App,
+    connection: Option<&EmbeddedConnection>,
+    modifiers: KeyModifiers,
+    code: KeyCode,
+) -> bool {
     if app.focus != Focus::Prompt || app.completion.is_none() {
         return false;
     }
     match (code, modifiers) {
         (KeyCode::Tab, KeyModifiers::SHIFT) => false,
         (KeyCode::Tab, KeyModifiers::NONE) | (KeyCode::Enter, KeyModifiers::NONE) => {
-            accept_completion(app, code == KeyCode::Enter)
+            accept_completion(app, connection, code == KeyCode::Enter)
         }
         (KeyCode::Up, _) => {
             if let Some(completion) = app.completion.as_mut() {
@@ -149,13 +158,103 @@ pub(super) fn handle_completion_key(app: &mut App, modifiers: KeyModifiers, code
     }
 }
 
-pub(super) fn accept_completion(app: &mut App, submit_exact: bool) -> bool {
+/// 从草稿中剥离斜杠触发区间并清理多余分隔空格，返回剥离后正文与对应光标位置。
+fn strip_trigger_from_text(
+    text: &str,
+    range: Range<usize>,
+    at_start: bool,
+    preceded_by_newline: bool,
+) -> (String, usize) {
+    let mut before = &text[..range.start];
+    let mut after = &text[range.end..];
+
+    if at_start {
+        after = after.trim_start_matches([' ', '\t']);
+        let caret = before.len();
+        return (format!("{before}{after}"), caret);
+    }
+
+    if !preceded_by_newline
+        && before.ends_with([' ', '\t'])
+        && (after.is_empty() || after.starts_with([' ', '\t', '\r', '\n']))
+    {
+        before = &before[..before.len() - 1];
+    } else if preceded_by_newline && before.ends_with('\n') && after.is_empty() {
+        before = &before[..before.len() - 1];
+    }
+    let caret = before.len();
+    (format!("{before}{after}"), caret)
+}
+
+pub(super) fn accept_completion(
+    app: &mut App,
+    connection: Option<&EmbeddedConnection>,
+    submit_exact: bool,
+) -> bool {
+    use crate::widgets::completion::{
+        CompletionSource, SlashPlacement, is_draft_preserving_instant_command,
+    };
     let Some(completion) = app.completion.take() else {
         return false;
     };
     let chosen = completion.chosen().clone();
+    if let SlashPlacement::WithBody {
+        at_start,
+        preceded_by_newline,
+    } = completion.placement
+    {
+        let (body, stripped_caret) = strip_trigger_from_text(
+            &app.prompt.text,
+            completion.replace_range.clone(),
+            at_start,
+            preceded_by_newline,
+        );
+        // 方案 A：无参只读/弹窗/配置类命令就地执行并保留原草稿与光标。
+        let is_instant = app
+            .commands
+            .builtin(&chosen.value)
+            .is_some_and(|spec| is_draft_preserving_instant_command(spec.id));
+        if is_instant {
+            app.prompt.text = body;
+            app.prompt.cursor = stripped_caret;
+            app.prompt_changed();
+            if let Some(conn) = connection {
+                super::commands::execute_command(app, conn, chosen.value);
+            }
+            return true;
+        }
+        // 可包裹正文的命令（/swarm、/plan、/goal、/grill、/ask 等）：自动前置到草稿开头并保留正文。
+        let leading_ws = body.len() - body.trim_start_matches([' ', '\t']).len();
+        let trimmed_body = &body[leading_ws..];
+        let sep = if trimmed_body.is_empty() || trimmed_body.starts_with('\n') {
+            ""
+        } else {
+            " "
+        };
+        let header_len = chosen.value.len() + sep.len();
+        let next_text = if trimmed_body.is_empty() {
+            format!("{} ", chosen.value)
+        } else {
+            format!("{}{sep}{trimmed_body}", chosen.value)
+        };
+        // 若用户在正文中间/末尾触发，前置后光标回到正文原位（可继续输入或直接回车）；
+        // 若在行首触发，光标落在命令头后以便继续补参数（如 `/grill deep`）。
+        let next_cursor = if !at_start && !trimmed_body.is_empty() {
+            header_len + stripped_caret.saturating_sub(leading_ws)
+        } else if trimmed_body.is_empty() {
+            chosen.value.len() + 1
+        } else {
+            header_len
+        };
+        app.prompt.text = next_text;
+        app.prompt.cursor = next_cursor.min(app.prompt.text.len());
+        app.prompt.typed_at = None;
+        app.prompt_changed();
+        return true;
+    }
+
     if submit_exact
-        && chosen.source == crate::widgets::completion::CompletionSource::Slash
+        && chosen.source == CompletionSource::Slash
         && app.prompt.text.get(completion.replace_range.clone()) == Some(chosen.value.as_str())
     {
         return false;
