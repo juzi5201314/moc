@@ -264,17 +264,26 @@ impl ListingCacheWriter {
     }
 
     async fn run_loop(self: Arc<Self>) {
-        struct ResetRunning<'a>(&'a ListingCacheWriter);
+        struct ResetRunning<'a> {
+            writer: &'a ListingCacheWriter,
+            disarmed: bool,
+        }
         impl Drop for ResetRunning<'_> {
             fn drop(&mut self) {
-                let mut state = self.0.state.lock();
+                if self.disarmed {
+                    return;
+                }
+                let mut state = self.writer.state.lock();
                 state.running = false;
                 let done = state.completed_generation;
-                let _ = self.0.done_tx.send_replace(done);
+                let _ = self.writer.done_tx.send_replace(done);
             }
         }
 
-        let guard = ResetRunning(&self);
+        let mut guard = ResetRunning {
+            writer: &self,
+            disarmed: false,
+        };
         loop {
             let next = { self.state.lock().pending.take() };
             let Some(PendingCacheWrite {
@@ -289,7 +298,7 @@ impl ListingCacheWriter {
                 state.running = false;
                 let done = state.completed_generation;
                 let _ = self.done_tx.send_replace(done);
-                std::mem::forget(guard);
+                guard.disarmed = true;
                 break;
             };
 

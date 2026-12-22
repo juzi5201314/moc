@@ -247,20 +247,8 @@ impl SessionTable {
         &self,
     ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
         let mut sessions = self.list_unlocked_with_finish_reasons().await?;
-        let held_ids = self.locally_held_lease_ids();
-        let to_probe: Vec<String> = sessions
-            .iter()
-            .filter(|(info, _)| !held_ids.contains(&info.id))
-            .map(|(info, _)| info.id.clone())
-            .collect();
-        let mut locks = self.store.probe_locks(to_probe).await?;
-        for (info, _) in &mut sessions {
-            info.lock = if held_ids.contains(&info.id) {
-                None
-            } else {
-                locks.remove(&info.id)
-            };
-        }
+        self.populate_external_locks(&mut sessions, |(info, _)| info)
+            .await?;
         Ok(sessions)
     }
 
@@ -309,13 +297,38 @@ impl SessionTable {
             .collect())
     }
 
-    /// 本实例当前持有写租约的会话 ID 集合；用于跳过自身 `.lock` 文件探测并避免误报只读锁。
-    pub(super) fn locally_held_lease_ids(&self) -> std::collections::HashSet<String> {
-        let records = self.records.read();
-        records
-            .iter()
-            .filter_map(|(id, record)| record.lease.lock().is_some().then(|| id.clone()))
-            .collect()
+    /// 跳过本实例持有的写租约，批量探测其余会话的 `.lock` 并回填 `SessionInfo.lock`。
+    pub(super) async fn populate_external_locks<T>(
+        &self,
+        items: &mut [T],
+        mut info_of: impl FnMut(&mut T) -> &mut SessionInfo,
+    ) -> Result<(), CoreError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let held_ids: std::collections::HashSet<String> = {
+            let records = self.records.read();
+            records
+                .iter()
+                .filter_map(|(id, record)| record.lease.lock().is_some().then(|| id.clone()))
+                .collect()
+        };
+        let to_probe: Vec<String> = items
+            .iter_mut()
+            .map(|item| &info_of(item).id)
+            .filter(|id| !held_ids.contains(*id))
+            .cloned()
+            .collect();
+        let mut locks = self.store.probe_locks(to_probe).await?;
+        for item in items {
+            let info = info_of(item);
+            info.lock = if held_ids.contains(&info.id) {
+                None
+            } else {
+                locks.remove(&info.id)
+            };
+        }
+        Ok(())
     }
 
     /// 已知会话（附带最近终态）：合并磁盘上的会话和内存里已加载的会话，内存记录优先。

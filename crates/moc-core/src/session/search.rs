@@ -78,22 +78,8 @@ impl SessionTable {
                 matches,
             });
         }
-        if !hits.is_empty() {
-            let held_ids = self.locally_held_lease_ids();
-            let to_probe: Vec<String> = hits
-                .iter()
-                .filter(|hit| !held_ids.contains(&hit.session.id))
-                .map(|hit| hit.session.id.clone())
-                .collect();
-            let mut locks = self.store.probe_locks(to_probe).await?;
-            for hit in &mut hits {
-                hit.session.lock = if held_ids.contains(&hit.session.id) {
-                    None
-                } else {
-                    locks.remove(&hit.session.id)
-                };
-            }
-        }
+        self.populate_external_locks(&mut hits, |hit| &mut hit.session)
+            .await?;
         Ok((hits, truncated))
     }
 }
