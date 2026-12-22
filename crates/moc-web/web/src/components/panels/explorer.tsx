@@ -7,8 +7,12 @@ import { IconButton } from "@/components/common/icon-button";
 import { useFrozenValue } from "@/components/common/motion";
 import { FileTree } from "@/components/files/file-tree";
 import { FilesExplorerActions, FilesRootPicker } from "@/components/files/files-toolbar";
-import { DiffStat, diffStats, relativeToCwd } from "@/components/panels/diff-file";
-import { aggregateSessionDiffs } from "@/components/panels/diff-panel";
+import {
+  aggregateSessionDiffs,
+  DiffStat,
+  diffStats,
+  relativeToCwd,
+} from "@/components/panels/diff-file";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
 import { FileTypeIcon } from "@/lib/file-icon";
 import { useT } from "@/lib/i18n";

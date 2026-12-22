@@ -3,8 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Kbd } from "@/components/common/icon-button";
-import { relativeToCwd } from "@/components/panels/diff-file";
-import { aggregateSessionDiffs } from "@/components/panels/diff-panel";
+import { aggregateSessionDiffs, relativeToCwd } from "@/components/panels/diff-file";
 import {
   CommandDialog,
   CommandEmpty,

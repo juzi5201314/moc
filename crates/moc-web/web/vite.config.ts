@@ -100,6 +100,7 @@ export default defineConfig({
   test: {
     // 仅对带 DOM/窗口依赖的测试启用 jsdom，避免纯逻辑测试重复创建 jsdom。
     globals: true,
+    setupFiles: ["src/test/setup-i18n.ts"],
     projects: [
       {
         extends: true,

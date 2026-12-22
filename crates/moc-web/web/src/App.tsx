@@ -10,7 +10,6 @@ import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
 import { AppFrame } from "@/components/layout/AppFrame";
-import { InspectorPanel } from "@/components/panels/inspector-panel";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { settingsDialog } from "@/components/settings/settings-entry";
 import { SettingsContent, SettingsFrame } from "@/components/settings/settings-loading";
@@ -33,6 +32,9 @@ import "@/store/composer-persist";
 import "@/store/connection";
 import "@/store/dispatch";
 
+const InspectorPanel = lazy(() =>
+  import("@/components/panels/inspector-panel").then((m) => ({ default: m.InspectorPanel })),
+);
 const ImagePlaygroundApp = lazy(() => import("@/components/image-playground/playground-app"));
 const ReportsPage = lazy(() => import("@/components/reports/reports-page"));
 const PluginsPage = lazy(() =>
@@ -65,9 +67,9 @@ const MonitorDialog = lazy(() =>
 
 const EMPTY_FOCUS_STACK: readonly string[] = [];
 
-/** 懒加载模态框宿主：未打开前不拉取分包；关闭后延迟 250ms 卸载以保留退场动效与关闭副作用。 */
-function LazyModal({ active, children }: { active: boolean; children: ReactNode }) {
-  const [keepMounted, setKeepMounted] = useState(false);
+/** 延后卸载开关：未激活前不挂载（避免拉取分包）；关闭后延迟 250ms 卸载以保留退场动效与关闭副作用。 */
+function useKeepMounted(active: boolean, delayMs = 250): boolean {
+  const [keepMounted, setKeepMounted] = useState(active);
 
   useEffect(() => {
     if (active) {
@@ -75,12 +77,30 @@ function LazyModal({ active, children }: { active: boolean; children: ReactNode 
       return;
     }
     if (!keepMounted) return;
-    const timer = window.setTimeout(() => setKeepMounted(false), 250);
+    const timer = window.setTimeout(() => setKeepMounted(false), delayMs);
     return () => window.clearTimeout(timer);
-  }, [active, keepMounted]);
+  }, [active, keepMounted, delayMs]);
 
-  if (!active && !keepMounted) return null;
+  return active || keepMounted;
+}
+
+/** 懒加载模态框宿主：未打开前不拉取分包；关闭后延迟 250ms 卸载以保留退场动效与关闭副作用。 */
+function LazyModal({ active, children }: { active: boolean; children: ReactNode }) {
+  const mounted = useKeepMounted(active);
+  if (!mounted) return null;
   return <Suspense fallback={null}>{children}</Suspense>;
+}
+
+/** 检查面板分包加载占位：150ms 内不闪旋转图标，避免本地命中缓存时出现抖动。 */
+function InspectorLoadingFallback() {
+  const showSpinner = useDelayedFlag(true, 150);
+  return (
+    <div className="flex h-full w-full flex-1 items-center justify-center bg-background">
+      {showSpinner && (
+        <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
+      )}
+    </div>
+  );
 }
 
 /** 独立挂载全局会话提醒同步，避免状态汇总变更触发根 App 全树重渲染。 */
@@ -118,6 +138,7 @@ export function App() {
   );
   const panelOpen = usePanel((state) => selectSessionPanel(state, sessionId).open);
   const panelMaximized = usePanel((state) => selectSessionPanel(state, sessionId).maximized);
+  const inspectorMounted = useKeepMounted(panelOpen);
   // 草稿与还没有任何消息的会话走欢迎页；真实会话还在加载时显示占位。
   const stage = useTranscript((state) => {
     const view = state.bySession[sessionId];
@@ -268,7 +289,13 @@ export function App() {
                     </div>
                   )
                 }
-                rightbar={<InspectorPanel sessionId={sessionId} />}
+                rightbar={
+                  inspectorMounted ? (
+                    <Suspense fallback={<InspectorLoadingFallback />}>
+                      <InspectorPanel sessionId={sessionId} />
+                    </Suspense>
+                  ) : null
+                }
                 rightbarOpen={panelOpen}
                 rightbarMaximized={panelMaximized}
                 onCloseRightbar={() => usePanel.getState().setOpen(sessionId, false)}

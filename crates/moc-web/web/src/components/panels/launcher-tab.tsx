@@ -17,8 +17,12 @@ import {
   TerminalIcon,
 } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
-import { DiffStat, diffStats, relativeToCwd } from "@/components/panels/diff-file";
-import { aggregateSessionDiffs } from "@/components/panels/diff-panel";
+import {
+  aggregateSessionDiffs,
+  DiffStat,
+  diffStats,
+  relativeToCwd,
+} from "@/components/panels/diff-file";
 import { FileTypeIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { jobStatusClass } from "@/lib/job-view";

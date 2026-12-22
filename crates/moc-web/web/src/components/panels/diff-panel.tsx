@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { HistoryReadStatus } from "@/components/chat/history-content";
 import { IconButton } from "@/components/common/icon-button";
 import {
+  aggregateSessionDiffs,
   DiffBody,
   DiffFile,
   DiffStat,
@@ -14,7 +15,6 @@ import {
   relativeToCwd,
 } from "@/components/panels/diff-file";
 import { PanelEmpty } from "@/components/panels/inspector-tabs";
-import { isSessionArtifactPath } from "@/lib/artifacts";
 import { t, useT } from "@/lib/i18n";
 import type { SessionView, TranscriptFileDiff } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
@@ -24,34 +24,6 @@ import { readHistoryView } from "@/store/history-view";
 import { usePanel } from "@/store/panel";
 import { useTranscript } from "@/store/transcript";
 import { viewReadSignal } from "@/store/view-reads";
-
-/** 将会话内同一路径的多次编辑按先后顺序合并为单文件 diff（排除会话私有资源 URI）。 */
-export function aggregateSessionDiffs(
-  diffs: SessionView["diffs"] | undefined,
-): TranscriptFileDiff[] {
-  const byPath = new Map<string, TranscriptFileDiff>();
-  for (const record of diffs ?? []) {
-    for (const file of record.diff.files) {
-      if (isSessionArtifactPath(file.path)) continue;
-      const existing = byPath.get(file.path);
-      if (!existing) {
-        byPath.set(file.path, { ...file, hunks: [...file.hunks] });
-        continue;
-      }
-      if (existing.historyStat || file.historyStat) {
-        const left = diffStats(existing);
-        const right = diffStats(file);
-        existing.historyStat = {
-          path: file.path,
-          added: left.added + right.added,
-          removed: left.removed + right.removed,
-        };
-      }
-      existing.hunks.push(...file.hunks);
-    }
-  }
-  return [...byPath.values()];
-}
 
 function DeferredDiffBody({
   sessionId,
