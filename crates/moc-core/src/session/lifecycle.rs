@@ -6,6 +6,7 @@ use super::entries::SessionOrigin;
 use super::load_orphans;
 use super::sanitize_title;
 use super::state::SessionState;
+use super::store::PersistedSessionSummary;
 use super::store::now_ms;
 use super::stored::StoredEntry;
 use crate::error::CoreError;
@@ -17,6 +18,7 @@ use moc_protocol::methods::SessionPermission;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -261,6 +263,7 @@ impl SessionTable {
                         suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
                         has_message,
                         retired_actor: state.retired_actor(),
+                        agent_message: None,
                     }),
                 );
             }
@@ -301,39 +304,94 @@ impl SessionTable {
     }
 
     /// 已知会话完整摘要（含最近终态、挂起原因及是否已持久化消息）；合并磁盘与内存，内存记录优先。
-    pub async fn known_summaries(
+    pub async fn known_summaries(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
+        let summaries = self.store.scan_summaries().await?;
+        let records = self.records.read().values().cloned().collect();
+        Ok(Self::merge_summaries(summaries, records).await)
+    }
+
+    /// 名册只需自身、父会话和两者的直接子代理，不遍历无关工作区和更深的子树。
+    pub(crate) async fn peer_summaries(
         &self,
-    ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
-        let summaries = self.store.list_summaries().await?;
-        Ok(self.merge_summaries(summaries, None).await)
+        session_id: &str,
+    ) -> Result<Vec<PersistedSessionSummary>, CoreError> {
+        let record = self.get(session_id).await?;
+        let parent = record.parent_id();
+        let mut paths = self
+            .store
+            .child_journals(&record.paths.sidecar, false)
+            .await?;
+        if let Some(id) = parent {
+            let directory = record
+                .paths
+                .transcript
+                .parent()
+                .expect("子代理日志位于父会话目录中");
+            paths.extend(self.store.child_journals(directory, false).await?);
+            let loaded = self
+                .records
+                .read()
+                .get(id)
+                .map(|r| r.paths.transcript.clone());
+            let journal = match loaded {
+                Some(path) => Some(path),
+                None => self.store.parent_journal(directory, id).await?,
+            };
+            paths.extend(journal);
+        }
+        Ok(self
+            .local_summaries(paths, |id, record| {
+                id == session_id
+                    || parent == Some(id)
+                    || record
+                        .parent_id()
+                        .is_some_and(|p| p == session_id || Some(p) == parent)
+            })
+            .await)
     }
 
     /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未落盘的子会话。
     pub(crate) async fn descendant_summaries(
         &self,
         root_id: &str,
-    ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
+    ) -> Result<Vec<PersistedSessionSummary>, CoreError> {
         let root = self.get(root_id).await?;
         let sidecar = &root.paths.sidecar;
-        let summaries = self.store.descendant_summaries(sidecar).await?;
-        Ok(self.merge_summaries(summaries, Some(sidecar)).await)
+        let paths = self.store.child_journals(sidecar, true).await?;
+        Ok(self
+            .local_summaries(paths, |_, record| {
+                record.paths.transcript.starts_with(sidecar)
+            })
+            .await)
     }
 
-    async fn merge_summaries(
+    async fn local_summaries(
         &self,
-        summaries: Vec<super::store::PersistedSessionSummary>,
-        sidecar: Option<&Path>,
-    ) -> Vec<super::store::PersistedSessionSummary> {
-        let mut sessions: HashMap<_, _> = summaries
-            .into_iter()
-            .map(|summary| (summary.info.id.clone(), summary))
-            .collect();
+        mut paths: Vec<PathBuf>,
+        include: impl Fn(&str, &SessionRecord) -> bool,
+    ) -> Vec<PersistedSessionSummary> {
         let records: Vec<_> = self
             .records
             .read()
-            .values()
-            .filter(|record| sidecar.is_none_or(|root| record.paths.transcript.starts_with(root)))
-            .cloned()
+            .iter()
+            .filter(|(id, r)| include(id, r))
+            .map(|(_, r)| Arc::clone(r))
+            .collect();
+        // 内存摘要始终覆盖同一日志。先排除这些路径，避免每次追加都使名册重扫活跃日志。
+        let loaded: std::collections::HashSet<_> =
+            records.iter().map(|r| &r.paths.transcript).collect();
+        paths.retain(|path| !loaded.contains(path));
+        let summaries = self.store.summaries_for(paths, false).await;
+        Self::merge_summaries(summaries, records).await
+    }
+
+    async fn merge_summaries(
+        summaries: Vec<PersistedSessionSummary>,
+        records: Vec<Arc<SessionRecord>>,
+    ) -> Vec<PersistedSessionSummary> {
+        let mut sessions: HashMap<_, _> = summaries
+            .into_iter()
+            .map(|summary| (summary.info.id.clone(), summary))
             .collect();
         for record in records {
             let state = record.state.lock().await;
@@ -344,7 +402,7 @@ impl SessionTable {
                 .any(|stored| stored.message_entry().is_some());
             sessions.insert(
                 info.id.clone(),
-                super::store::PersistedSessionSummary {
+                PersistedSessionSummary {
                     info,
                     last_finish_reason: state.last_finish_reason.clone(),
                     suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
@@ -353,10 +411,9 @@ impl SessionTable {
                 },
             );
         }
-        let mut sessions: Vec<super::store::PersistedSessionSummary> =
-            sessions.into_values().collect();
+        let mut sessions: Vec<_> = sessions.into_values().collect();
         // 固定顺序：按创建时间排列，子代理的解析顺序因此稳定，等待快照不会随哈希顺序抖动。
-        sessions.sort_by(|left, right| {
+        sessions.sort_unstable_by(|left, right| {
             left.info
                 .created_at_ms
                 .cmp(&right.info.created_at_ms)

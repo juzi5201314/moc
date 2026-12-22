@@ -127,7 +127,6 @@ macro_rules! define_routes {
 
 define_routes![
     (ClientUpdateCapabilities, ClientUpdateCapabilities, handle_client_update_capabilities, client_update_capabilities),
-    (SessionAttach, SessionAttach, handle_session_attach, session_attach),
     (SessionDetach, SessionDetach, handle_session_detach, session_detach),
     (SessionContinuationHold, SessionContinuationHold, handle_session_continuation_hold, session_continuation_hold),
     (SessionInteractionReply, SessionInteractionReply, handle_session_interaction_reply, session_interaction_reply),

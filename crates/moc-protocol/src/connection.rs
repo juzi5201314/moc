@@ -47,6 +47,7 @@ use crate::error::{FrameError, ProtocolError, RpcCallError, RpcError, RpcErrorCo
 use crate::frame::{FrameDecoder, FrameEncoder, Framing};
 use crate::message::{Id, Notification, ParseFailure, Request, Response, RpcMessage};
 use crate::method::{ClientRequest, Method, ServerRequest};
+use crate::service::{AttachReply, FrozenAttachResult};
 
 /// 读缓冲大小：单次 `read` 的上限，更长的报文体由解码器自己拼接。
 const READ_CHUNK: usize = 16 * 1024;
@@ -74,18 +75,21 @@ pub(crate) struct ConnectionOptions {
 pub(crate) enum Outbound {
     /// 响应某个请求。
     Response(Response),
+    /// 已冻结的快照不经由 Value；装箱避免增大所有更新通知的队列槽位。
+    Attach(Box<Response<FrozenAttachResult>>),
     /// 反向请求。
     Request(Request),
     /// 单向通知。
     Notification(Notification),
 }
 
-impl From<Outbound> for RpcMessage {
-    fn from(outbound: Outbound) -> Self {
-        match outbound {
-            Outbound::Response(response) => Self::Response(response),
-            Outbound::Request(request) => Self::Request(request),
-            Outbound::Notification(notification) => Self::Notification(notification),
+impl Serialize for Outbound {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Response(response) => response.serialize(serializer),
+            Self::Attach(response) => response.serialize(serializer),
+            Self::Request(request) => request.serialize(serializer),
+            Self::Notification(notification) => notification.serialize(serializer),
         }
     }
 }
@@ -393,11 +397,27 @@ impl Connection {
 
     /// 写出一个响应。
     pub(crate) async fn respond(&self, id: Option<Id>, payload: Result<Value, RpcError>) {
-        if let Err(error) = self
-            .traffic
-            .send(Outbound::Response(Response { id, payload }))
-            .await
-        {
+        self.send_response(Outbound::Response(Response { id, payload }))
+            .await;
+    }
+
+    pub(crate) async fn respond_attach(&self, id: Id, payload: Result<AttachReply, RpcError>) {
+        let message = match payload {
+            Ok(AttachReply::Frozen(result)) => Outbound::Attach(Box::new(Response {
+                id: Some(id),
+                payload: Ok(result),
+            })),
+            Ok(AttachReply::Typed(result)) => Outbound::Response(Response {
+                id: Some(id),
+                payload: value_from(result),
+            }),
+            Err(error) => Outbound::Response(Response::error(Some(id), error)),
+        };
+        self.send_response(message).await;
+    }
+
+    async fn send_response(&self, message: Outbound) {
+        if let Err(error) = self.traffic.send(message).await {
             tracing::debug!(connection = self.id, "响应未写出：{error}");
         }
     }
@@ -644,7 +664,7 @@ impl WriteBuffers {
     }
 
     /// 序列化并组帧；失败时返回降级原因（`frame` 不含断头内容）。
-    fn encode(&mut self, message: RpcMessage) -> Result<(), EncodeFailure> {
+    fn encode(&mut self, message: Outbound) -> Result<(), EncodeFailure> {
         self.body.clear();
         self.frame.clear();
         let mut body = JsonBuffer {
@@ -734,10 +754,11 @@ async fn write_one(
     // 降级需要的信息：响应 ID（换成 -32603）、反向请求 ID（让本地等待者失败）
     let degrade = match &message {
         Outbound::Response(response) => Degrade::Response(response.id.clone()),
+        Outbound::Attach(response) => Degrade::Response(response.id.clone()),
         Outbound::Request(request) => Degrade::Request(request.id.clone()),
         Outbound::Notification(notification) => Degrade::Notification(notification.method.clone()),
     };
-    let failure = match buffers.encode(message.into()) {
+    let failure = match buffers.encode(message) {
         Ok(()) => return write_frame(writer, &buffers.frame, wait).await,
         Err(failure) => failure,
     };

@@ -240,7 +240,17 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: SessionAttachParams,
     ) -> Result<SessionAttachResult, RpcError> {
-        session_api::session_attach(self, ctx, params).await
+        session_api::session_attach(self, ctx, params, |snapshot, _| Ok(Box::new(snapshot))).await
+    }
+
+    async fn session_attach_wire(
+        &self,
+        ctx: RequestContext,
+        params: SessionAttachParams,
+    ) -> Result<moc_protocol::service::AttachReply, RpcError> {
+        session_api::session_attach(self, ctx, params, history::inline_json)
+            .await
+            .map(moc_protocol::service::AttachReply::Frozen)
     }
 
     async fn session_detach(

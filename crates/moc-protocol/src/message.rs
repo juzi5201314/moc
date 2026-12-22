@@ -177,11 +177,11 @@ impl Serialize for Notification {
 
 /// 响应：`payload` 决定线上出现 `result` 还是 `error`。
 #[derive(Debug, Clone, PartialEq)]
-pub struct Response {
+pub struct Response<T = Value> {
     /// 被响应请求的 ID；`None` 只在解析错误的响应里出现（回 `null`）。
     pub id: Option<Id>,
     /// 成功结果或失败对象。
-    pub payload: Result<Value, RpcError>,
+    pub payload: Result<T, RpcError>,
 }
 
 impl Response {
@@ -202,7 +202,7 @@ impl Response {
     }
 }
 
-impl Serialize for Response {
+impl<T: Serialize> Serialize for Response<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(3))?;
         map.serialize_entry("jsonrpc", JSONRPC_VERSION)?;

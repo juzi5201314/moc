@@ -25,6 +25,9 @@ pub(in crate::session) struct CachedListing {
     pub has_message: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired_actor: bool,
+    /// 仅复用本进程严格校验过的行位置，不把正文或外部索引写入列表缓存。
+    #[serde(skip)]
+    pub agent_message: Option<Option<log::LinePosition>>,
 }
 
 pub(super) async fn read_session_info(
@@ -58,6 +61,7 @@ fn read_session_info_sync(path: &Path) -> Result<Option<(CachedListing, bool)>, 
                 suspend_reason: listing.suspend_reason,
                 has_message: listing.has_message,
                 retired_actor: listing.retired_actor,
+                agent_message: None,
             },
             listing.has_message,
         )
@@ -145,7 +149,7 @@ struct Listing<'path> {
 }
 
 impl LineVisitor for Listing<'_> {
-    fn line(&mut self, line: &[u8]) -> Result<(), CoreError> {
+    fn line(&mut self, line: &[u8], _: log::LinePosition) -> Result<(), CoreError> {
         if !self.header_seen && !self.pending.header_seen {
             self.pending.header_seen = true;
             let header: Entry = serde_json::from_slice(line)

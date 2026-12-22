@@ -8,7 +8,6 @@ use super::live;
 use super::roles;
 use crate::error::CoreError;
 use crate::service::CoreInner;
-use moc_llm::Role;
 use moc_protocol::methods::AgentInfo;
 use moc_protocol::methods::AgentListResult;
 use moc_protocol::methods::AgentStatus;
@@ -65,7 +64,26 @@ async fn load_peers(
     session_id: &str,
     include_archived: bool,
 ) -> Result<Peers, CoreError> {
-    let sessions = inner.sessions.known_summaries().await?;
+    let sessions = inner.sessions.peer_summaries(session_id).await?;
+    let caller = sessions
+        .iter()
+        .find(|summary| summary.info.id == session_id)
+        .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
+    if !include_archived && caller.retired_actor {
+        return Err(CoreError::ArchivedActor);
+    }
+    let me = caller.info.clone();
+    // 回退或重做会改变子代理可见性。先读孤儿标记，避免持有全局注册表锁等待磁盘。
+    let own_orphans = inner.sessions.orphan_marks(session_id).await;
+    let parent_orphans = if let Some(id) = me.parent_session_id.as_deref()
+        && sessions.iter().any(|s| {
+            s.info.id != session_id && s.info.parent_session_id.as_deref() == Some(id)
+        })
+    {
+        inner.sessions.orphan_marks(id).await
+    } else {
+        Default::default()
+    };
     let registry = inner.agents.lock().await;
     let status_of = |summary: &crate::session::store::PersistedSessionSummary| {
         if summary.retired_actor {
@@ -82,36 +100,15 @@ async fn load_peers(
             |runtime| (runtime.info.status, runtime.info.suspend_reason),
         )
     };
-    let caller = sessions
-        .iter()
-        .find(|summary| summary.info.id == session_id)
-        .ok_or_else(|| CoreError::Session(format!("SESSION_NOT_FOUND: {session_id}")))?;
-    if !include_archived && caller.retired_actor {
-        return Err(CoreError::ArchivedActor);
-    }
-    let me = caller.info.clone();
-    let parent_id = me.parent_session_id.clone();
     let mut children = Vec::new();
     let mut siblings = Vec::new();
     let mut parent = None;
-    // children/siblings 的可见性以「未被父会话标记为孤儿」为准：回退把 spawn
-    // 记录截掉的子代理被标记，不再进名册也不能被寻址；redo 接回引用时标记摘除，
-    // 名册随之恢复。标记集合按首个命中的方向惰性取一次。
-    let mut own_orphans: Option<std::collections::BTreeSet<String>> = None;
-    let mut parent_orphans: Option<std::collections::BTreeSet<String>> = None;
     for summary in sessions {
         if summary.info.id == session_id || (summary.retired_actor && !include_archived) {
             continue;
         }
         if summary.info.parent_session_id.as_deref() == Some(session_id) {
-            if own_orphans.is_none() {
-                own_orphans = Some(inner.sessions.orphan_marks(session_id).await);
-            }
-            if own_orphans
-                .as_ref()
-                .expect("上一行刚填充")
-                .contains(&summary.info.id)
-            {
+            if own_orphans.contains(&summary.info.id) {
                 continue;
             }
             let (status, suspend_reason) = status_of(&summary);
@@ -122,7 +119,7 @@ async fn load_peers(
             });
             continue;
         }
-        let Some(parent_id) = parent_id.as_deref() else {
+        let Some(parent_id) = me.parent_session_id.as_deref() else {
             continue;
         };
         if summary.info.id == parent_id {
@@ -134,17 +131,9 @@ async fn load_peers(
             });
             continue;
         }
-        if summary.info.parent_session_id.as_deref() == Some(parent_id) {
-            if parent_orphans.is_none() {
-                parent_orphans = Some(inner.sessions.orphan_marks(parent_id).await);
-            }
-            if parent_orphans
-                .as_ref()
-                .expect("上一行刚填充")
-                .contains(&summary.info.id)
-            {
-                continue;
-            }
+        if summary.info.parent_session_id.as_deref() == Some(parent_id)
+            && !parent_orphans.contains(&summary.info.id)
+        {
             let (status, suspend_reason) = status_of(&summary);
             siblings.push(AgentEntry {
                 session: summary.info,
@@ -177,28 +166,29 @@ async fn list_with_peers(
 ) -> Result<(Peers, Vec<AgentInfo>), CoreError> {
     let peers = load_peers(inner, session_id, true).await?;
     // 子会话能浏览兄弟和直接子代理的历史，主会话只列直接子代理。
-    let related: Vec<&AgentEntry> = if peers.is_subagent() {
-        peers.siblings.iter().chain(peers.children.iter()).collect()
+    let siblings = if peers.is_subagent() {
+        &peers.siblings[..]
     } else {
-        peers.children.iter().collect()
+        &[]
     };
-    let mut agents = Vec::with_capacity(related.len());
-    for entry in related {
-        let mut info = info_from_session(&entry.session, entry.status, entry.suspend_reason);
-        if let Ok(loaded) = inner.sessions.load(&entry.session.id, Some(128)).await {
-            info.last_message = loaded
-                .entries
-                .iter()
-                .rev()
-                .find(|entry| entry.message.role == Role::Assistant)
-                .map(|entry| entry.message.text());
+    let mut agents = Vec::with_capacity(siblings.len() + peers.children.len());
+    for entry in siblings.iter().chain(&peers.children) {
+        let id = &entry.session.id;
+        if let Some(runtime) = inner.agents.lock().await.items.get(id) {
+            agents.push(runtime.info.clone());
+            continue;
         }
-        if let Some(runtime) = inner.agents.lock().await.items.get(&entry.session.id) {
-            info = runtime.info.clone();
+        let last_message = inner.sessions.last_agent_message(id).await;
+        // 读日志期间可能重新启动了代理，运行时投影仍优先于磁盘。
+        if let Some(runtime) = inner.agents.lock().await.items.get(id) {
+            agents.push(runtime.info.clone());
+        } else {
+            let mut info = info_from_session(&entry.session, entry.status, entry.suspend_reason);
+            info.last_message = last_message;
+            agents.push(info);
         }
-        agents.push(info);
     }
-    agents.sort_by(|left, right| {
+    agents.sort_unstable_by(|left, right| {
         right
             .updated_at_ms
             .cmp(&left.updated_at_ms)

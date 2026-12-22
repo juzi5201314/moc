@@ -125,6 +125,87 @@ async fn jsonl_store_appends_metadata_lists_and_rewrites_atomically() {
 }
 
 #[tokio::test]
+async fn agent_message_tracks_display_window_and_log_version() {
+    use crate::session::entries::EntryPayload;
+    use moc_llm::Message;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(directory.path());
+    let reply = "完整回复🙂".repeat(1024);
+    for (compressed, id) in [(false, "ses_plain"), (true, "ses_zstd")] {
+        let paths = store.paths_in(directory.path(), id, 1, compressed);
+        let header = Entry::header(
+            id.into(),
+            "/tmp".into(),
+            "p/m".into(),
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            SessionOrigin::root(),
+            "测试".into(),
+            1,
+        );
+        let file = SessionFile::create_with_header(&paths.transcript, &header)
+            .await
+            .unwrap();
+        let mut entries = vec![header];
+        let mut push = |payload| {
+            let parent = entries.last().unwrap().id().to_owned();
+            entries.push(Entry::from_payload(payload, parent, 2));
+        };
+        let message = |message| EntryPayload::Message {
+            message,
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        };
+        push(message(Message::assistant_text(reply.clone())));
+        push(EntryPayload::TitleChange {
+            title: "不占展示位置".into(),
+        });
+        for _ in 0..127 {
+            push(message(Message::user_text("后续")));
+        }
+        file.rewrite(&entries).await.unwrap();
+        store.list().await.unwrap();
+        for _ in 0..2 {
+            assert_eq!(store.last_agent_message(id).await.as_ref(), Some(&reply));
+        }
+        let marker = Entry::from_payload(
+            EntryPayload::Compaction {
+                method: "soft".into(),
+                summary: "摘要".into(),
+                first_kept_id: None,
+                tokens_before: 1,
+                tokens_after: 1,
+                duration_ms: None,
+                instructions: None,
+                model: None,
+                reminder: None,
+                pruned_tokens: None,
+                full: true,
+                stages: Vec::new(),
+            },
+            entries.last().unwrap().id().into(),
+            3,
+        );
+        file.append(&marker, None).await.unwrap();
+        assert_eq!(
+            store.last_agent_message(id).await,
+            None,
+            "压缩分隔条也占展示位置"
+        );
+        entries.last_mut().unwrap().set_parent_id("断链".into());
+        file.rewrite(&entries).await.unwrap();
+        assert_eq!(
+            store.last_agent_message(id).await,
+            None,
+            "不能采纳断链前的回复"
+        );
+    }
+}
+
+#[tokio::test]
 async fn list_skips_corrupted_records_without_failing_the_whole_page() {
     use super::super::entries::EntryPayload;
     let directory = tempfile::tempdir().expect("临时目录");
@@ -280,6 +361,7 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
                 last_finish_reason: None,
                 has_message: true,
                 suspend_reason: None,
+                agent_message: None,
             }),
         ),
     )]);

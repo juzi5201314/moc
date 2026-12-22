@@ -101,6 +101,66 @@ fn target(id: &str) -> SessionInfo {
 }
 
 #[tokio::test]
+async fn attach_keeps_sibling_replies_without_loading_their_sessions() {
+    use crate::session::entries::SessionOrigin;
+    use moc_protocol::{
+        Message, SessionAttach, SessionAttachSnapshotPayload, SessionEngine, SessionPermission,
+    };
+
+    let h = support::Harness::new("http://127.0.0.1:1", "openai_chat", "").await;
+    let root = h.session(SessionEngine::Standard).await;
+    let sessions = &h.core.inner.sessions;
+    sessions
+        .append_message(&root, Message::user_text("父任务"), None, None)
+        .await
+        .unwrap();
+    let mut children = Vec::new();
+    for text in ["当前代理", "兄弟代理"] {
+        let child = sessions
+            .create(
+                h.root.path().join("work"),
+                "test/gpt-test:off",
+                SessionEngine::Standard,
+                SessionPermission::Full,
+                None,
+                SessionOrigin::spawned(&root, 1, None),
+                true,
+            )
+            .await
+            .unwrap();
+        sessions
+            .append_message(&child.id, Message::assistant_text(text), None, None)
+            .await
+            .unwrap();
+        sessions.unload(&child.id).await.unwrap();
+        children.push(child.id);
+    }
+    let attach = async |id: &str| {
+        let params = serde_json::from_value(serde_json::json!({
+            "session_id": id, "mode": "control", "fallback_observe": true,
+            "include_history": true, "max_entries": 80, "max_message_bytes": 65536,
+            "chat_preview": true, "redo_page": {"max_entries": 0}, "plan_page": {"max_entries": 32}
+        }))
+        .unwrap();
+        let attached = h.client.call::<SessionAttach>(params).await.unwrap();
+        let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+            panic!("小快照应内联");
+        };
+        assert_eq!(snapshot.history.as_ref().unwrap().entries.len(), 1);
+        snapshot.agents
+    };
+    assert_eq!(attach(&root).await.len(), 2);
+    assert_eq!(sessions.loaded_records().len(), 1);
+    let siblings = attach(&children[0]).await;
+    assert!(
+        matches!(siblings.as_slice(), [agent] if agent.id == children[1]
+        && agent.last_message.as_deref() == Some("兄弟代理"))
+    );
+    assert_eq!(sessions.loaded_records().len(), 2);
+    h.close().await;
+}
+
+#[tokio::test]
 async fn retired_actor_history_is_visible_but_not_replayed() {
     use crate::session::entries::{AgentSessionMeta, SessionOrigin};
     use moc_llm::{ContentPart, Message, Role, ToolCall, message_content};
@@ -176,6 +236,17 @@ async fn retired_actor_history_is_visible_but_not_replayed() {
         listed.agents.as_slice(),
         [agent] if agent.id == actor_id && agent.status == AgentStatus::Archived
     ));
+    assert_eq!(
+        listed.agents[0].last_message.as_deref(),
+        Some("保留的后续回复")
+    );
+    assert!(
+        sessions
+            .loaded_records()
+            .iter()
+            .all(|(id, _)| id != &actor_id),
+        "读取名册不应让已卸载的代理重新驻留"
+    );
 
     // 不先附着为观察者，直接请求重答也不能修改历史。
     let reask = h

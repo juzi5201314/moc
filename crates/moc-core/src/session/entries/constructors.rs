@@ -513,6 +513,15 @@ impl Entry {
         }
     }
 
+    pub(in crate::session) fn check_parent(&self, previous: &str) -> Result<(), crate::CoreError> {
+        if self.parent_id() != Some(previous) {
+            return Err(crate::CoreError::Session(
+                moc_i18n::t!("core.err.transcript_parent_mismatch", id = self.id()).into_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn parent_id(&self) -> Option<&str> {
         match self {
             Self::Header { parent_id, .. }

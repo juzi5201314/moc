@@ -172,6 +172,8 @@ pub(super) use listing::CachedListing;
 use listing::read_session_info;
 pub use transcript::read_entries_sync;
 
+pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
+
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
 const LISTING_CACHE: &str = ".session-list-v7.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
@@ -373,8 +375,26 @@ impl SessionStore {
         if let Some(paths) = self.index.read().get(session_id).cloned() {
             return Ok(Some(paths));
         }
+        Ok(self.find_in(session_id, self.journals(false).await?))
+    }
+
+    /// 子代理所在目录就是父会话的 sidecar，索引未命中时只在上一级查找父日志。
+    pub(super) async fn parent_journal(
+        &self,
+        sidecar: &Path,
+        id: &str,
+    ) -> Result<Option<PathBuf>, CoreError> {
+        if let Some(paths) = self.index.read().get(id) {
+            return Ok(Some(paths.transcript.clone()));
+        }
+        let directory = sidecar.parent().expect("父会话目录位于会话库内");
+        let paths = self.child_journals(directory, false).await?;
+        Ok(self.find_in(id, paths).map(|paths| paths.transcript))
+    }
+
+    fn find_in(&self, session_id: &str, journals: Vec<PathBuf>) -> Option<SessionPaths> {
         let suffix = format!("_{session_id}");
-        for path in self.journals(false).await? {
+        for path in journals {
             let matches = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -391,10 +411,10 @@ impl SessionStore {
                 self.index
                     .write()
                     .insert(session_id.to_owned(), paths.clone());
-                return Ok(Some(paths));
+                return Some(paths);
             }
         }
-        Ok(None)
+        None
     }
 
     /// 遍历目录树找出全部会话日志：第一层是工作目录分桶，再往下只进会话目录。
@@ -403,13 +423,15 @@ impl SessionStore {
     /// `ses_` 目录也能把 jobs、artifacts、plans、compaction 这些同级目录挡在外面。
     /// 维护扫描另外纳入恢复备份和 compaction 归档，保护仅在旧历史中引用的产物。
     pub(super) async fn journals(&self, include_archives: bool) -> Result<Vec<PathBuf>, CoreError> {
-        self.journals_under(&self.root, include_archives).await
+        self.journals_under(&self.root, include_archives, true)
+            .await
     }
 
     async fn journals_under(
         &self,
         root: &Path,
         include_archives: bool,
+        recursive: bool,
     ) -> Result<Vec<PathBuf>, CoreError> {
         let mut found = Vec::new();
         let mut pending = vec![root.to_owned()];
@@ -422,11 +444,12 @@ impl SessionStore {
             while let Some(entry) = entries.next_entry().await? {
                 let path = entry.path();
                 if entry.file_type().await?.is_dir() {
-                    if directory == self.root
-                        || is_session_directory(&path)
-                        || (include_archives
-                            && is_session_directory(&directory)
-                            && entry.file_name() == "compaction")
+                    if recursive
+                        && (directory == self.root
+                            || is_session_directory(&path)
+                            || (include_archives
+                                && is_session_directory(&directory)
+                                && entry.file_name() == "compaction"))
                     {
                         pending.push(path);
                     }
@@ -502,16 +525,20 @@ impl SessionStore {
         &self,
         path: &Path,
         revision: crate::hashline::SnapshotId,
-        entry: Option<CachedListing>,
+        mut entry: Option<CachedListing>,
     ) {
         let mut listings = self.listings.write();
-        if listings
-            .get(path)
-            .is_some_and(|(stored_revision, stored_entry)| {
-                *stored_revision == revision && stored_entry == &entry
-            })
+        if let Some((stored_revision, stored_entry)) = listings.get(path)
+            && *stored_revision == revision
         {
-            return;
+            if let (Some(new), Some(old)) = (&mut entry, stored_entry)
+                && new.info.id == old.info.id
+            {
+                new.agent_message = old.agent_message;
+            }
+            if stored_entry == &entry {
+                return;
+            }
         }
         listings.insert(path.to_owned(), (revision, entry));
         self.listing_dirty
@@ -550,6 +577,18 @@ impl SessionStore {
 
     /// 扫描会话列表，返回包含结束原因、挂起原因与消息标记的完整冷摘要。
     pub async fn list_summaries(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
+        let mut result = self.scan_summaries().await?;
+        result.sort_by(|left, right| {
+            right
+                .info
+                .updated_at_ms
+                .cmp(&left.info.updated_at_ms)
+                .then_with(|| left.info.id.cmp(&right.info.id))
+        });
+        Ok(result)
+    }
+
+    pub(super) async fn scan_summaries(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
         let _listing = self.listing_gate.lock().await;
         if !self
             .listing_loaded
@@ -586,7 +625,7 @@ impl SessionStore {
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        let mut result = self.summaries_for(paths).await;
+        let result = self.summaries_for(paths, true).await;
         if self
             .listing_dirty
             .swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -602,26 +641,24 @@ impl SessionStore {
                 tracing::debug!(%error, "会话列表缓存写回失败，下次仍可从日志重建");
             }
         }
-        result.sort_by(|left, right| {
-            right
-                .info
-                .updated_at_ms
-                .cmp(&left.info.updated_at_ms)
-                .then_with(|| left.info.id.cmp(&right.info.id))
-        });
         Ok(result)
     }
 
-    /// 局部查询共用日志版本缓存，不等待全库扫描，也不据局部结果淘汰其它会话。
-    pub(super) async fn descendant_summaries(
+    /// 直接关系只看一层；恢复查询才需要遍历整棵子树。
+    pub(super) async fn child_journals(
         &self,
         sidecar: &Path,
-    ) -> Result<Vec<PersistedSessionSummary>, CoreError> {
-        let paths = self.journals_under(sidecar, false).await?;
-        Ok(self.summaries_for(paths).await)
+        recursive: bool,
+    ) -> Result<Vec<PathBuf>, CoreError> {
+        self.journals_under(sidecar, false, recursive).await
     }
 
-    async fn summaries_for(&self, paths: Vec<PathBuf>) -> Vec<PersistedSessionSummary> {
+    /// 只有全局列表展示锁持有者。内部代理关系和恢复查询不消费锁信息。
+    pub(super) async fn summaries_for(
+        &self,
+        paths: Vec<PathBuf>,
+        include_lock: bool,
+    ) -> Vec<PersistedSessionSummary> {
         let mut result = Vec::with_capacity(paths.len());
         for path in paths {
             let revision = match fs::metadata(&path).await {
@@ -652,18 +689,22 @@ impl SessionStore {
                 }
             };
             let Some(mut item) = entry else { continue };
-            item.info.lock = super::lock::read(
-                path.parent()
-                    .unwrap_or(&self.root)
-                    .join(format!("{}.lock", item.info.id)),
-            );
-            self.index.write().insert(
-                item.info.id.clone(),
-                SessionPaths::new(
-                    path.clone(),
-                    path.parent().unwrap_or(&self.root).join(&item.info.id),
-                ),
-            );
+            let directory = path.parent().unwrap_or(&self.root);
+            if include_lock {
+                item.info.lock =
+                    super::lock::read(directory.join(format!("{}.lock", item.info.id)));
+            }
+            if self
+                .index
+                .read()
+                .get(&item.info.id)
+                .is_none_or(|p| p.transcript != path)
+            {
+                let sidecar = directory.join(&item.info.id);
+                self.index
+                    .write()
+                    .insert(item.info.id.clone(), SessionPaths::new(path, sidecar));
+            }
             result.push(PersistedSessionSummary {
                 info: item.info,
                 last_finish_reason: item.last_finish_reason,

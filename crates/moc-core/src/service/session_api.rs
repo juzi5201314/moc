@@ -21,9 +21,9 @@ use moc_protocol::RpcError;
 use moc_protocol::RpcErrorCode;
 use moc_protocol::features::flag_for_engine;
 use moc_protocol::methods::{
-    Empty, OperationKind, OperationOutcomeSummary, OperationPhase, PlanStatus, PromptParams,
-    SessionAttachMode, SessionAttachParams, SessionAttachResult, SessionDeleteParams,
-    SessionDetachParams, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
+    Empty, OperationKind, OperationOutcomeSummary, OperationPhase, PromptParams, SessionAttachMode,
+    SessionAttachParams, SessionAttachResult, SessionDeleteParams, SessionDetachParams,
+    SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
     SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
     SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult, SessionReaskParams,
     SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams, SessionRewindParams,
@@ -336,11 +336,12 @@ pub(super) async fn session_rewind(
     Ok(loaded)
 }
 
-pub(super) async fn session_attach(
+pub(super) async fn session_attach<T: Send + 'static>(
     core: &Core,
     ctx: RequestContext,
     params: SessionAttachParams,
-) -> Result<SessionAttachResult, RpcError> {
+    inline: fn(SessionSnapshot, Vec<u8>) -> Result<T, RpcError>,
+) -> Result<SessionAttachResult<T>, RpcError> {
     let record = core
         .inner
         .sessions
@@ -402,11 +403,6 @@ pub(super) async fn session_attach(
         grill_decisions,
     ) = {
         let state = record.state.lock().await;
-        let pending_plans = state
-            .plans
-            .iter()
-            .filter(|p| p.status == PlanStatus::Submitted)
-            .count() as u32;
         let mut info = state.session_info();
         info.permission = core.inner.effective_permission(info.permission);
         let page_refs = params.include_history.then(|| {
@@ -425,7 +421,7 @@ pub(super) async fn session_attach(
             &agents,
             Some(info.title.clone()),
             Some(info.updated_at_ms),
-            pending_plans,
+            info.pending_plans,
             state.last_finish_reason.clone(),
         );
         let has_message = state
@@ -567,7 +563,7 @@ pub(super) async fn session_attach(
         swarm,
         grill_decisions,
     };
-    let payload = match history::freeze_snapshot(core, &ctx, snapshot).await {
+    let payload = match history::freeze_snapshot(core, &ctx, snapshot, inline).await {
         Ok(payload) => payload,
         Err(error) => {
             hub.detach(ctx.connection_id(), &frozen_hub.subscription_id);

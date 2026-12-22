@@ -2,7 +2,7 @@
 //!
 //! 压缩文件由首尾相接的独立 zstd 帧组成：header 一帧，每次 append 一帧，rewrite 一帧。
 //! 帧边界就是提交边界：崩溃只会撕裂最后一帧，读取时忽略它，写租约获取后截掉即可续写。
-//! 这里不保存会话元数据、帧索引或压缩上下文，读取始终是完整解码。
+//! 行位置只对同一文件版本有效；压缩日志的随机读取仍校验整个目标帧。
 
 use moc_i18n::t;
 use std::cell::RefCell;
@@ -60,20 +60,71 @@ pub(crate) fn for_each_line(
     path: &Path,
     on_line: &mut dyn FnMut(&[u8]) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
-    visit_lines(path, Policy::Fail, &mut StrictLines(on_line))
+    for_each_positioned_line(path, File::open(path)?, &mut |line, _| on_line(line))
+}
+
+pub(super) fn for_each_positioned_line(
+    path: &Path,
+    file: File,
+    on_line: &mut dyn FnMut(&[u8], LinePosition) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    visit_file(path, file, Policy::Fail, &mut StrictLines(on_line))
+}
+
+/// 明文记录对应一整行；压缩帧可包含多行，需要同时记录帧内行号。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LinePosition {
+    start: u64,
+    end: u64,
+    row: usize,
+}
+
+impl LinePosition {
+    pub(super) fn read(self, path: &Path, mut file: File) -> Result<Vec<u8>, CoreError> {
+        file.seek(SeekFrom::Start(self.start))?;
+        let mut result = Vec::new();
+        match format(path) {
+            Format::Plain => {
+                // 两端来自同一次 read_until，行长本来就能用 usize 表示。
+                let len = usize::try_from(self.end - self.start).expect("明文行长来自内存缓冲区");
+                result.resize(len, 0);
+                file.read_exact(&mut result)?;
+            }
+            Format::Zstd => {
+                let mut row = 0;
+                decode_frame(
+                    &mut BufReader::new(file),
+                    &(self.start..self.end),
+                    &mut zstd::zstd_safe::DCtx::create(),
+                    &mut [0; FRAME_BUFFER],
+                    &mut Vec::new(),
+                    path,
+                    &mut |line| {
+                        if row == self.row {
+                            result.extend_from_slice(line);
+                        }
+                        row += 1;
+                        Ok(())
+                    },
+                )
+                .map_err(|failure| failure.error)?;
+            }
+        }
+        Ok(result)
+    }
 }
 
 /// 跳过坏帧的消费者只暂存本帧的结果；校验通过后提交，失败时丢弃。
 pub(crate) trait LineVisitor {
-    fn line(&mut self, line: &[u8]) -> Result<(), CoreError>;
+    fn line(&mut self, line: &[u8], position: LinePosition) -> Result<(), CoreError>;
     fn finish_frame(&mut self, valid: bool);
 }
 
-struct StrictLines<'reader>(&'reader mut dyn FnMut(&[u8]) -> Result<(), CoreError>);
+struct StrictLines<'reader>(&'reader mut dyn FnMut(&[u8], LinePosition) -> Result<(), CoreError>);
 
 impl LineVisitor for StrictLines<'_> {
-    fn line(&mut self, line: &[u8]) -> Result<(), CoreError> {
-        (self.0)(line)
+    fn line(&mut self, line: &[u8], position: LinePosition) -> Result<(), CoreError> {
+        (self.0)(line, position)
     }
 
     fn finish_frame(&mut self, _valid: bool) {}
@@ -84,16 +135,25 @@ pub(crate) fn visit_lines(
     policy: Policy,
     visitor: &mut dyn LineVisitor,
 ) -> Result<(), CoreError> {
+    visit_file(path, File::open(path)?, policy, visitor)
+}
+
+fn visit_file(
+    path: &Path,
+    file: File,
+    policy: Policy,
+    visitor: &mut dyn LineVisitor,
+) -> Result<(), CoreError> {
     match format(path) {
-        Format::Plain => for_each_plain_line(path, visitor),
-        Format::Zstd => for_each_zstd_line(path, policy, visitor),
+        Format::Plain => for_each_plain_line(file, visitor),
+        Format::Zstd => for_each_zstd_line(path, file, policy, visitor),
     }
 }
 
-fn for_each_plain_line(path: &Path, visitor: &mut dyn LineVisitor) -> Result<(), CoreError> {
-    let file = File::open(path)?;
+fn for_each_plain_line(file: File, visitor: &mut dyn LineVisitor) -> Result<(), CoreError> {
     let mut reader = BufReader::with_capacity(READ_BUFFER, file);
     let mut line = Vec::new();
+    let mut offset = 0;
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
@@ -103,35 +163,58 @@ fn for_each_plain_line(path: &Path, visitor: &mut dyn LineVisitor) -> Result<(),
         if line.last() != Some(&b'\n') {
             return Ok(());
         }
+        let start = offset;
+        offset += line.len() as u64;
         line.pop();
         if line.last() == Some(&b'\r') {
             line.pop();
         }
-        visitor.line(&line)?;
+        visitor.line(
+            &line,
+            LinePosition {
+                start,
+                end: offset,
+                row: 0,
+            },
+        )?;
         visitor.finish_frame(true);
     }
 }
 
 fn for_each_zstd_line(
     path: &Path,
+    file: File,
     policy: Policy,
     visitor: &mut dyn LineVisitor,
 ) -> Result<(), CoreError> {
-    let scan = scan_zstd(path)?;
+    let mut file = BufReader::with_capacity(READ_BUFFER, file);
+    let scan = scan_zstd(path, &mut file)?;
     if scan.frames.is_empty() {
         return Ok(());
     }
-    let mut file = File::open(path)?;
+    // 结构扫描与解码共用文件句柄；成功时顺序穿过所有帧，只有跳过坏帧才重新定位。
+    file.rewind()?;
+    let mut buffer = [0u8; FRAME_BUFFER];
     let mut context = zstd::zstd_safe::DCtx::create();
     let mut line = Vec::new();
     for (index, frame) in scan.frames.iter().enumerate() {
+        let mut row = 0;
         let result = decode_frame(
             &mut file,
             frame,
             &mut context,
+            &mut buffer,
             &mut line,
             path,
-            &mut |line| visitor.line(line),
+            &mut |line| {
+                let position = LinePosition {
+                    start: frame.start,
+                    end: frame.end,
+                    row,
+                };
+                row += 1;
+                visitor.line(line, position)
+            },
         );
         visitor.finish_frame(result.is_ok());
         match result {
@@ -146,6 +229,7 @@ fn for_each_zstd_line(
                     "跳过损坏的 transcript 帧"
                 );
                 // 解码失败的上下文停在帧中间，下一帧必须从干净状态开始。
+                file.seek(SeekFrom::Start(frame.end))?;
                 context = zstd::zstd_safe::DCtx::create();
                 line.clear();
             }
@@ -170,21 +254,18 @@ impl FrameFailure {
 }
 
 fn decode_frame(
-    file: &mut File,
+    file: &mut BufReader<File>,
     frame: &Range<u64>,
     context: &mut zstd::zstd_safe::DCtx<'static>,
+    buffer: &mut [u8],
     line: &mut Vec<u8>,
     path: &Path,
     on_line: &mut dyn FnMut(&[u8]) -> Result<(), CoreError>,
 ) -> Result<(), FrameFailure> {
-    file.seek(SeekFrom::Start(frame.start))
-        .map_err(|error| FrameFailure::frame(error.into()))?;
-    let input = BufReader::with_capacity(FRAME_BUFFER, (&mut *file).take(frame.end - frame.start));
-    let decoder = zstd::stream::read::Decoder::with_context(input, context);
-    let mut output = BufReader::with_capacity(FRAME_BUFFER, decoder);
+    let input = file.take(frame.end - frame.start);
+    let mut decoder = zstd::stream::read::Decoder::with_context(input, context);
     loop {
-        line.clear();
-        let read = output.read_until(b'\n', line).map_err(|error| {
+        let read = decoder.read(buffer).map_err(|error| {
             FrameFailure::frame(CoreError::Session(
                 moc_i18n::t!(
                     "core.err.zstd_decompress",
@@ -197,34 +278,44 @@ fn decode_frame(
             ))
         })?;
         if read == 0 {
-            return Ok(());
+            break;
         }
-        if line.last() != Some(&b'\n') {
-            return Err(FrameFailure::frame(CoreError::Session(
-                moc_i18n::t!(
-                    "core.err.zstd_no_newline",
-                    path = path.display().to_string(),
-                    start = frame.start,
-                    end = frame.end
-                )
-                .into_owned(),
-            )));
+        let chunk = &buffer[..read];
+        let mut start = 0;
+        for end in memchr::memchr_iter(b'\n', chunk) {
+            let tail = &chunk[start..end];
+            let row = if line.is_empty() {
+                tail
+            } else {
+                line.extend_from_slice(tail);
+                line.as_slice()
+            };
+            on_line(row.strip_suffix(b"\r").unwrap_or(row)).map_err(|error| FrameFailure {
+                error,
+                handler: true,
+            })?;
+            line.clear();
+            start = end + 1;
         }
-        line.pop();
-        if line.last() == Some(&b'\r') {
-            line.pop();
-        }
-        on_line(line).map_err(|error| FrameFailure {
-            error,
-            handler: true,
-        })?;
+        line.extend_from_slice(&chunk[start..]);
     }
+    if !line.is_empty() {
+        return Err(FrameFailure::frame(CoreError::Session(
+            moc_i18n::t!(
+                "core.err.zstd_no_newline",
+                path = path.display().to_string(),
+                start = frame.start,
+                end = frame.end
+            )
+            .into_owned(),
+        )));
+    }
+    Ok(())
 }
 
 /// 只解析 zstd 帧结构，跳过 payload，得到完整帧范围与不完整尾帧的起点。
-fn scan_zstd(path: &Path) -> Result<FrameScan, CoreError> {
-    let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
+fn scan_zstd(path: &Path, file: &mut BufReader<File>) -> Result<FrameScan, CoreError> {
+    let length = file.get_ref().metadata()?.len();
     let mut frames = Vec::new();
     let mut offset = 0u64;
     while offset < length {
@@ -233,7 +324,7 @@ fn scan_zstd(path: &Path) -> Result<FrameScan, CoreError> {
             return Ok(torn(frames, start));
         }
         let mut magic = [0u8; 4];
-        if read_at(&mut file, offset, &mut magic)? < 4 {
+        if read_header(file, &mut magic)? < 4 {
             return Ok(torn(frames, start));
         }
         if u32::from_le_bytes(magic) != ZSTD_MAGIC {
@@ -244,13 +335,12 @@ fn scan_zstd(path: &Path) -> Result<FrameScan, CoreError> {
             ));
         }
         offset += 4;
-        // 帧头最多再 13 字节（descriptor + window + dict-id + FCS）。
-        let mut header_bytes = [0u8; 14];
-        let filled = read_at(&mut file, offset, &mut header_bytes)?;
-        if filled == 0 {
+        // 只读描述字节，其余帧头长度可推导；缓冲区内跳转不触发系统调用。
+        let mut descriptor = [0u8; 1];
+        if read_header(file, &mut descriptor)? == 0 {
             return Ok(torn(frames, start));
         }
-        let descriptor = header_bytes[0];
+        let descriptor = descriptor[0];
         let fcs_flag = descriptor >> 6;
         let single_segment = descriptor & 0x20 != 0;
         if descriptor & 0x18 != 0 {
@@ -278,16 +368,19 @@ fn scan_zstd(path: &Path) -> Result<FrameScan, CoreError> {
             2 => 4,
             _ => 8,
         };
-        if filled < header_len {
+        if length - offset < header_len as u64 {
             return Ok(torn(frames, start));
         }
+        file.seek_relative((header_len - 1) as i64)?;
         offset += header_len as u64;
         loop {
             if length - offset < 3 {
                 return Ok(torn(frames, start));
             }
             let mut block = [0u8; 3];
-            read_at(&mut file, offset, &mut block)?;
+            if read_header(file, &mut block)? < 3 {
+                return Ok(torn(frames, start));
+            }
             offset += 3;
             let header = u32::from_le_bytes([block[0], block[1], block[2], 0]);
             let last = header & 1 != 0;
@@ -307,6 +400,7 @@ fn scan_zstd(path: &Path) -> Result<FrameScan, CoreError> {
             if length - offset < payload {
                 return Ok(torn(frames, start));
             }
+            file.seek_relative(payload as i64)?;
             offset += payload;
             if last {
                 break;
@@ -316,6 +410,7 @@ fn scan_zstd(path: &Path) -> Result<FrameScan, CoreError> {
             if length - offset < 4 {
                 return Ok(torn(frames, start));
             }
+            file.seek_relative(4)?;
             offset += 4;
         }
         if offset <= start {
@@ -352,8 +447,7 @@ fn corrupt(path: &Path, offset: u64, reason: &str) -> CoreError {
     )
 }
 
-fn read_at(file: &mut File, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
-    file.seek(SeekFrom::Start(offset))?;
+fn read_header(file: &mut BufReader<File>, buffer: &mut [u8]) -> io::Result<usize> {
     let mut filled = 0;
     while filled < buffer.len() {
         match file.read(&mut buffer[filled..]) {
@@ -407,7 +501,7 @@ pub(crate) fn encode_zstd_entries(entries: &[Entry]) -> Result<Vec<u8>, CoreErro
 
 /// 截掉不完整的最后一帧；返回是否发生截断。
 pub(crate) fn truncate_torn_tail(path: &Path) -> Result<bool, CoreError> {
-    let scan = scan_zstd(path)?;
+    let scan = scan_zstd(path, &mut BufReader::new(File::open(path)?))?;
     let Some(start) = scan.torn_start else {
         return Ok(false);
     };
@@ -547,7 +641,7 @@ mod tests {
             pending: Vec<String>,
         }
         impl LineVisitor for Lines {
-            fn line(&mut self, line: &[u8]) -> Result<(), CoreError> {
+            fn line(&mut self, line: &[u8], _: LinePosition) -> Result<(), CoreError> {
                 self.pending
                     .push(String::from_utf8(line.to_vec()).expect("测试行是 UTF-8"));
                 Ok(())

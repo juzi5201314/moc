@@ -962,33 +962,10 @@ pub(crate) async fn count_recoverable_descendants(
     root_id: &str,
     unified: bool,
 ) -> (u32, bool, Option<moc_protocol::methods::SuspendReasonKind>) {
-    let Ok(sessions) = inner.sessions.known_summaries().await else {
+    let Ok(sessions) = inner.sessions.descendant_summaries(root_id).await else {
         return (0, false, None);
     };
-    let registry_state: std::collections::HashMap<
-        String,
-        (
-            AgentStatus,
-            Option<moc_protocol::methods::SuspendReasonKind>,
-            bool,
-        ),
-    > = {
-        let registry = inner.agents.lock().await;
-        registry
-            .items
-            .iter()
-            .map(|(id, runtime)| {
-                (
-                    id.clone(),
-                    (
-                        runtime.info.status,
-                        runtime.info.suspend_reason,
-                        runtime.info.auto_recovering,
-                    ),
-                )
-            })
-            .collect()
-    };
+    let registry = inner.agents.lock().await;
     let mut by_parent: std::collections::HashMap<
         String,
         Vec<(
@@ -1005,9 +982,16 @@ pub(crate) async fn count_recoverable_descendants(
         let Some(parent_id) = summary.info.parent_session_id.clone() else {
             continue;
         };
-        let (status, reason, auto_recovering) = registry_state
+        let (status, reason, auto_recovering) = registry
+            .items
             .get(&summary.info.id)
-            .copied()
+            .map(|runtime| {
+                (
+                    runtime.info.status,
+                    runtime.info.suspend_reason,
+                    runtime.info.auto_recovering,
+                )
+            })
             .unwrap_or_else(|| {
                 let (status, reason) = super::roster::persisted_status_with_reason(
                     summary.last_finish_reason.as_ref(),
@@ -1021,6 +1005,7 @@ pub(crate) async fn count_recoverable_descendants(
             .or_default()
             .push((summary.info, status, reason, auto_recovering));
     }
+    drop(registry);
 
     let mut count = 0u32;
     let mut partner_suspended = false;

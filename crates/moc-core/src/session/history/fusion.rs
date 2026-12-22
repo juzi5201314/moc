@@ -88,7 +88,8 @@ impl FrozenPageRefs {
                 roster.register(agent);
             }
         } else {
-            for session in table.known().await? {
+            for summary in table.peer_summaries(&self.session.id).await? {
+                let session = summary.info;
                 if session.parent_session_id.as_ref() == Some(&self.session.id) {
                     if crate::agents::roles::is_sidekick(session.agent_preset.as_deref()) {
                         roster.partners.insert(session.id);

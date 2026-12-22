@@ -139,6 +139,16 @@ async fn spawned_child_session_lives_inside_the_parent_directory() {
     assert_eq!(descendants.len(), 1);
     assert_eq!(descendants[0].info.id, child.id);
 
+    let cold = SessionTable::new(directory.path().join("sessions"), false);
+    let relatives = cold
+        .peer_summaries(&child.id)
+        .await
+        .expect("从子代理定位父会话");
+    assert_eq!(relatives.len(), 2);
+    assert!(relatives.iter().any(|s| s.info.id == parent.id));
+    assert!(relatives.iter().any(|s| s.info.id == child.id));
+    assert!(!cold.records.read().contains_key(&parent.id));
+
     table.delete(&parent.id).await.expect("删除父会话");
     assert!(!parent_paths.sidecar.exists());
     assert!(!child_paths.transcript.exists());

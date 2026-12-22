@@ -113,6 +113,14 @@ impl Drop for AdmittedOperation {
     }
 }
 
+pub type FrozenAttachResult = SessionAttachResult<Box<serde_json::value::RawValue>>;
+
+/// 两种表示共用同一套附着响应字段，区别仅在内联快照是否已序列化。
+pub enum AttachReply {
+    Typed(SessionAttachResult),
+    Frozen(FrozenAttachResult),
+}
+
 /// core 实现的接口：每方法一个 async 方法。
 ///
 /// 用 Rust 2024 的 RPITIT（返回位置 impl Trait）而不是 `async-trait`：两者都要
@@ -160,6 +168,19 @@ pub trait AgentService: Send + Sync + 'static {
         _params: SessionAttachParams,
     ) -> impl Future<Output = Result<SessionAttachResult, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 已冻结快照的服务可直接交付内联 JSON，省去构造整棵 Value 再编码的开销。
+    fn session_attach_wire(
+        &self,
+        ctx: RequestContext,
+        params: SessionAttachParams,
+    ) -> impl Future<Output = Result<AttachReply, RpcError>> + Send {
+        async move {
+            self.session_attach(ctx, params)
+                .await
+                .map(AttachReply::Typed)
+        }
     }
 
     /// 解除本连接的会话订阅，不取消正在执行的操作或卸载会话。

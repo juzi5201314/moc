@@ -295,8 +295,18 @@ pub fn read_entries_sync(
     path: &Path,
     on_entry: &mut dyn FnMut(Entry) -> Result<(), CoreError>,
 ) -> Result<(), CoreError> {
+    read_positioned_entries(path, std::fs::File::open(path)?, &mut |entry, _| {
+        on_entry(entry)
+    })
+}
+
+fn read_positioned_entries(
+    path: &Path,
+    file: std::fs::File,
+    on_entry: &mut dyn FnMut(Entry, log::LinePosition) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
     let mut line_number = 0usize;
-    log::for_each_line(path, &mut |line| {
+    log::for_each_positioned_line(path, file, &mut |line, position| {
         line_number += 1;
         let entry = serde_json::from_slice(line).map_err(|error| {
             CoreError::Session(
@@ -309,6 +319,110 @@ pub fn read_entries_sync(
                 .into_owned(),
             )
         })?;
-        on_entry(entry)
+        on_entry(entry, position)
     })
+}
+
+impl super::SessionStore {
+    /// 只把严格扫描所得的位置附在同版本摘要上；复访按行或帧提取，不保留回复正文。
+    pub(in crate::session) async fn last_agent_message(&self, session_id: &str) -> Option<String> {
+        let path = self.find(session_id).await.ok()??.transcript;
+        let cached = self
+            .listings
+            .read()
+            .get(&path)
+            .and_then(|(revision, item)| {
+                let item = item.as_ref()?;
+                (item.info.id == session_id).then_some((*revision, item.agent_message?))
+            });
+        let id = session_id.to_owned();
+        let (path, revision, position, text) = tokio::task::spawn_blocking(move || {
+            // 与 SessionStore::open 使用相同的打开条件；版本和内容取自同一个文件句柄。
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .append(true)
+                .open(&path)
+                .ok()?;
+            let revision = crate::hashline::SnapshotId::from_metadata(&file.metadata().ok()?);
+            let (position, text) = if let Some((version, position)) = cached
+                && version == revision
+            {
+                let position = position?;
+                let line = position.read(&path, file).ok()?;
+                let Entry::Message { message, .. } = serde_json::from_slice(&line).ok()? else {
+                    return None;
+                };
+                (
+                    Some(position),
+                    (message.role == moc_llm::Role::Assistant).then(|| message.text()),
+                )
+            } else {
+                scan_agent_message(&path, file, &id).ok()?
+            };
+            Some((path, revision, position, text))
+        })
+        .await
+        .ok()??;
+        if cached.is_none_or(|(version, _)| version != revision)
+            && let Some((version, Some(item))) = self.listings.write().get_mut(&path)
+            && *version == revision
+            && item.info.id == session_id
+        {
+            item.agent_message = Some(position);
+        }
+        text
+    }
+}
+
+/// 只有消息与压缩记录占展示位置，工具组重排不移动助手消息。即使已找到回复也要校验余下的父链。
+fn scan_agent_message(
+    path: &Path,
+    file: std::fs::File,
+    session_id: &str,
+) -> Result<(Option<log::LinePosition>, Option<String>), CoreError> {
+    let mut previous: Option<String> = None;
+    let mut last = None;
+    let mut remaining = 0;
+    read_positioned_entries(path, file, &mut |entry, position| {
+        let Some(previous_id) = &mut previous else {
+            let state = super::super::state::SessionState::new(entry)?;
+            if state.session.id != session_id {
+                return Err(CoreError::Session(
+                    t!(
+                        "core.err.transcript_id_mismatch",
+                        id = state.session.id,
+                        name = session_id
+                    )
+                    .into_owned(),
+                ));
+            }
+            previous = Some(state.last_entry_id);
+            return Ok(());
+        };
+        entry.check_parent(previous_id)?;
+        previous_id.clear();
+        previous_id.push_str(entry.id());
+        match entry {
+            Entry::Message { message, .. } if message.role == moc_llm::Role::Assistant => {
+                last = Some((position, message));
+                remaining = super::AGENT_MESSAGE_WINDOW;
+            }
+            Entry::Message { .. } | Entry::Compaction { .. } if remaining > 0 => {
+                remaining -= 1;
+                if remaining == 0 {
+                    last = None;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    })?;
+    if previous.is_none() {
+        return Err(CoreError::Session(
+            t!("core.err.transcript_no_header").into_owned(),
+        ));
+    }
+    Ok(last
+        .map(|(position, message)| (position, message.text()))
+        .unzip())
 }

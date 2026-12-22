@@ -496,11 +496,7 @@ impl SessionState {
     }
 
     pub(super) fn replay_entry(&mut self, entry: Entry) -> Result<(), CoreError> {
-        if entry.parent_id() != Some(self.last_entry_id.as_str()) {
-            return Err(CoreError::Session(
-                moc_i18n::t!("core.err.transcript_parent_mismatch", id = entry.id()).into_owned(),
-            ));
-        }
+        entry.check_parent(&self.last_entry_id)?;
         self.apply_entry(entry);
         Ok(())
     }

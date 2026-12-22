@@ -92,36 +92,54 @@ impl Write for Spool {
     }
 }
 
-fn freeze<T: serde::Serialize>(value: &T) -> Result<Option<Transfer>, RpcError> {
+enum Frozen {
+    Inline(Vec<u8>),
+    File(Transfer),
+}
+
+fn freeze<T: serde::Serialize>(value: &T) -> Result<Frozen, RpcError> {
     let mut writer = std::io::BufWriter::new(Spool::default());
     serde_json::to_writer(&mut writer, value).map_err(io_error)?;
     let spool = writer.into_inner().map_err(io_error)?;
-    Ok(spool.file.map(|file| Transfer {
-        file,
-        len: spool.len,
-        touched: Instant::now(),
-        slot: None,
-    }))
+    Ok(match spool.file {
+        None => Frozen::Inline(spool.memory),
+        Some(file) => Frozen::File(Transfer {
+            file,
+            len: spool.len,
+            touched: Instant::now(),
+            slot: None,
+        }),
+    })
+}
+
+/// 保留冻结时写出的 JSON；RawValue 校验格式后可直接嵌进响应，不再构造消息对象树。
+pub(super) fn inline_json(
+    _: SessionSnapshot,
+    bytes: Vec<u8>,
+) -> Result<Box<serde_json::value::RawValue>, RpcError> {
+    serde_json::value::RawValue::from_string(String::from_utf8(bytes).map_err(io_error)?)
+        .map_err(io_error)
 }
 
 /// 冻结 `session/attach` 快照：小快照直接内联，超 `INLINE` 时复用 `session/history` 分块通道。
-pub(super) async fn freeze_snapshot(
+pub(super) async fn freeze_snapshot<T: Send + 'static>(
     core: &Core,
     ctx: &RequestContext,
     snapshot: SessionSnapshot,
-) -> Result<SessionAttachSnapshotPayload, RpcError> {
+    inline: fn(SessionSnapshot, Vec<u8>) -> Result<T, RpcError>,
+) -> Result<SessionAttachSnapshotPayload<T>, RpcError> {
     let connection = ctx.connection_id();
-    let slot = Arc::clone(&core.inner.history_transfers.lock().slots)
-        .try_acquire_owned()
-        .map_err(|_| RpcError::new(RpcErrorCode::SessionBusy.code(), t!("core.history.busy")))?;
+    let slot = acquire_slot(core)?;
     let prepared = tokio::task::spawn_blocking(move || {
-        let Some(mut transfer) = freeze(&snapshot)? else {
-            return Ok::<_, RpcError>((
-                SessionAttachSnapshotPayload::Inline {
-                    snapshot: Box::new(snapshot),
-                },
-                None,
-            ));
+        let mut transfer = match freeze(&snapshot)? {
+            Frozen::Inline(bytes) => {
+                let snapshot = inline(snapshot, bytes)?;
+                return Ok::<_, RpcError>((
+                    SessionAttachSnapshotPayload::Inline { snapshot },
+                    None,
+                ));
+            }
+            Frozen::File(transfer) => transfer,
         };
         drop(snapshot);
         transfer.slot = Some(slot);
@@ -266,7 +284,7 @@ async fn send<T: serde::Serialize + Send + 'static>(
     inline: fn(T) -> SessionHistoryResult,
 ) -> Result<SessionHistoryResult, RpcError> {
     let (reply, transfer) = tokio::task::spawn_blocking(move || {
-        let Some(mut transfer) = freeze(&payload)? else {
+        let Frozen::File(mut transfer) = freeze(&payload)? else {
             return Ok::<_, RpcError>((inline(payload), None));
         };
         drop(payload);
@@ -361,7 +379,10 @@ mod tests {
             .await
             .unwrap();
         let small = table.load_page(&session.id, None, 1, None).await.unwrap();
-        assert!(freeze(&small).unwrap().is_none(), "小页无需文件或传输句柄");
+        let Frozen::Inline(bytes) = freeze(&small).unwrap() else {
+            panic!("小页无需文件或传输句柄");
+        };
+        assert_eq!(bytes, serde_json::to_vec(&small).unwrap());
         table
             .append_message(
                 &session.id,
@@ -376,7 +397,9 @@ mod tests {
             .await
             .unwrap();
         let expected = page.clone();
-        let mut transfer = freeze(&page).unwrap().expect("大页溢出到文件");
+        let Frozen::File(mut transfer) = freeze(&page).unwrap() else {
+            panic!("大页溢出到文件");
+        };
         page.entries.clear();
         assert!(transfer.read("t".into(), transfer.len + 1).is_err());
         let first = transfer.read("t".into(), 0).unwrap();

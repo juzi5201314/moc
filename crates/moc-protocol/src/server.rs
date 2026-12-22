@@ -31,7 +31,7 @@ use crate::error::{RpcError, RpcErrorCode};
 use crate::frame::{DEFAULT_MAX_FRAME_BYTES, Framing};
 use crate::message::{Notification, Request};
 use crate::method::Method;
-use crate::methods::{ClientInfo, Initialize, Ping, PingResult};
+use crate::methods::{ClientInfo, Initialize, Ping, PingResult, SessionAttach};
 use crate::service::{Admission, AdmittedOperation, AgentService, RequestContext};
 use crate::transport::Transport;
 use crate::{PROTOCOL_VERSION, major_version};
@@ -349,6 +349,17 @@ impl<S: AgentService> ServerDispatch<S> {
             _ => match self.ready_client() {
                 Some(client) => {
                     let ctx = self.context(client, cancel, admitted);
+                    if method == SessionAttach::NAME {
+                        let result = match params_from_value::<SessionAttach>(params) {
+                            // 与路由表中的处理器一样，隔离大快照的异步状态机。
+                            Ok(params) => {
+                                Box::pin(self.server.service.session_attach_wire(ctx, params)).await
+                            }
+                            Err(error) => Err(error),
+                        };
+                        self.connection.respond_attach(id, result).await;
+                        return;
+                    }
                     self.route(ctx, method.as_ref(), params).await
                 }
                 None => Err(RpcError::of(RpcErrorCode::ServerNotInitialized)),

@@ -495,11 +495,15 @@ pub struct SessionSnapshot {
 
 /// 冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(rename = "SessionAttachSnapshotPayload")
+)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SessionAttachSnapshotPayload {
+pub enum SessionAttachSnapshotPayload<T = Box<SessionSnapshot>> {
     Inline {
-        snapshot: Box<SessionSnapshot>,
+        snapshot: T,
     },
     /// `data` 与后续 `session/history(read)` 块按序拼接后反序列化为 `SessionSnapshot`。
     Chunk {
@@ -511,14 +515,18 @@ pub enum SessionAttachSnapshotPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(rename = "SessionAttachResult")
+)]
 #[serde(deny_unknown_fields)]
-pub struct SessionAttachResult {
+pub struct SessionAttachResult<T = Box<SessionSnapshot>> {
     pub subscription_id: String,
     pub epoch: u64,
     pub seq: u64,
     pub read_only: bool,
-    pub snapshot: SessionAttachSnapshotPayload,
+    pub snapshot: SessionAttachSnapshotPayload<T>,
 }
 
 /// `session/detach`：注销本连接的会话订阅，不影响正在执行的 Core 操作与写租约。

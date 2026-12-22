@@ -109,7 +109,7 @@ struct Search<'query> {
 }
 
 impl LineVisitor for Search<'_> {
-    fn line(&mut self, line: &[u8]) -> Result<(), CoreError> {
+    fn line(&mut self, line: &[u8], _: log::LinePosition) -> Result<(), CoreError> {
         if !self.prefilter || raw_contains(line, self.needle) {
             collect(line, self.needle, &mut self.pending);
             keep_latest(&mut self.pending);
