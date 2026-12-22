@@ -38,10 +38,21 @@ impl SessionTable {
         if !policy.enabled {
             return Ok(report);
         }
-        let sessions = self.store.list().await?;
+        let summaries = self.store.list_summaries_unlocked().await?;
+        let local_ids: HashSet<String> = self.records.read().keys().cloned().collect();
+        let to_probe: Vec<String> = summaries
+            .iter()
+            .filter(|summary| !local_ids.contains(&summary.info.id))
+            .map(|summary| summary.info.id.clone())
+            .collect();
+        let external_locks = self.store.probe_locks(to_probe).await?;
         let mut files = Vec::new();
-        for session in &sessions {
-            if self.records.read().contains_key(&session.id) || session.lock.is_some() {
+        for summary in &summaries {
+            let session = &summary.info;
+            if local_ids.contains(&session.id)
+                || self.records.read().contains_key(&session.id)
+                || external_locks.contains_key(&session.id)
+            {
                 report.protected += 1;
                 continue;
             }

@@ -4,8 +4,9 @@
 //! 两种格式的读写都封装在这里，上层只接触 [`Entry`]。
 
 use moc_i18n::t;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -169,7 +170,7 @@ pub struct SessionFile {
 mod listing;
 mod transcript;
 pub(super) use listing::CachedListing;
-use listing::read_session_info;
+use listing::read_session_info_sync;
 pub use transcript::read_entries_sync;
 
 pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
@@ -177,6 +178,268 @@ pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
 const LISTING_CACHE: &str = ".session-list-v7.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+/// 限制单次冷扫描并行解压线程数，避免多核机器在 `spawn_blocking` 内创建过多 OS 线程。
+const MAX_DECODE_WORKERS: usize = 8;
+const OBSOLETE_LISTING_CACHES: [&str; 6] = [
+    ".session-list-v1.json",
+    ".session-list-v2.json",
+    ".session-list-v3.json",
+    ".session-list-v4.json",
+    ".session-list-v5.json",
+    ".session-list-v6.json",
+];
+
+type ScanOutcome = Result<Arc<Vec<PersistedSessionSummary>>, String>;
+
+struct InFlightScan {
+    id: u64,
+    epoch: u64,
+    rx: tokio::sync::watch::Receiver<Option<ScanOutcome>>,
+}
+
+struct PendingCacheWrite {
+    generation: u64,
+    snapshot: Listings,
+}
+
+struct CacheWriterState {
+    pending: Option<PendingCacheWrite>,
+    next_generation: u64,
+    completed_generation: u64,
+    running: bool,
+}
+
+/// 后台串行写回 `.session-list-v7.json`，避免调用方阻塞在磁盘落盘上，同时防止旧快照覆盖新快照。
+struct ListingCacheWriter {
+    path: PathBuf,
+    listing_dirty: Arc<AtomicBool>,
+    state: parking_lot::Mutex<CacheWriterState>,
+    done_tx: tokio::sync::watch::Sender<u64>,
+    #[cfg(test)]
+    test_hooks: Arc<StoreTestHooks>,
+}
+
+impl ListingCacheWriter {
+    fn new(
+        path: PathBuf,
+        listing_dirty: Arc<AtomicBool>,
+        #[cfg(test)] test_hooks: Arc<StoreTestHooks>,
+    ) -> Self {
+        let (done_tx, _) = tokio::sync::watch::channel(0);
+        Self {
+            path,
+            listing_dirty,
+            state: parking_lot::Mutex::new(CacheWriterState {
+                pending: None,
+                next_generation: 0,
+                completed_generation: 0,
+                running: false,
+            }),
+            done_tx,
+            #[cfg(test)]
+            test_hooks,
+        }
+    }
+
+    fn schedule(self: &Arc<Self>, snapshot: Listings) {
+        let should_spawn = {
+            let mut state = self.state.lock();
+            state.next_generation += 1;
+            let generation = state.next_generation;
+            // 新快照直接覆盖尚未落盘的旧快照，确保落盘内容单调更新。
+            state.pending = Some(PendingCacheWrite {
+                generation,
+                snapshot,
+            });
+            if state.running {
+                false
+            } else {
+                state.running = true;
+                true
+            }
+        };
+        if should_spawn {
+            tokio::spawn(Arc::clone(self).run_loop());
+        }
+    }
+
+    async fn run_loop(self: Arc<Self>) {
+        struct ResetRunning<'a>(&'a ListingCacheWriter);
+        impl Drop for ResetRunning<'_> {
+            fn drop(&mut self) {
+                let mut state = self.0.state.lock();
+                state.running = false;
+                let done = state.completed_generation;
+                let _ = self.0.done_tx.send_replace(done);
+            }
+        }
+
+        let guard = ResetRunning(&self);
+        loop {
+            let next = { self.state.lock().pending.take() };
+            let Some(PendingCacheWrite {
+                generation,
+                snapshot,
+            }) = next
+            else {
+                let mut state = self.state.lock();
+                if state.pending.is_some() {
+                    continue;
+                }
+                state.running = false;
+                let done = state.completed_generation;
+                let _ = self.done_tx.send_replace(done);
+                std::mem::forget(guard);
+                break;
+            };
+
+            #[cfg(test)]
+            {
+                let active = self
+                    .test_hooks
+                    .active_cache_writes
+                    .fetch_add(1, Ordering::SeqCst)
+                    + 1;
+                self.test_hooks
+                    .max_concurrent_cache_writes
+                    .fetch_max(active, Ordering::SeqCst);
+                self.test_hooks
+                    .cache_write_count
+                    .fetch_add(1, Ordering::SeqCst);
+                let gate = self.test_hooks.cache_write_gate.lock().take();
+                if let Some((started, release)) = gate {
+                    started.notify_one();
+                    release.notified().await;
+                }
+            }
+
+            let path = self.path.clone();
+            let saved =
+                tokio::task::spawn_blocking(move || write_listing_cache(&path, &snapshot)).await;
+
+            #[cfg(test)]
+            self.test_hooks
+                .active_cache_writes
+                .fetch_sub(1, Ordering::SeqCst);
+
+            match saved {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    self.listing_dirty.store(true, Ordering::Relaxed);
+                    tracing::debug!(%error, "会话列表缓存写回失败，下次仍可从日志重建");
+                }
+                Err(error) => {
+                    self.listing_dirty.store(true, Ordering::Relaxed);
+                    tracing::debug!(%error, "会话列表缓存写回任务异常中止，下次仍可从日志重建");
+                }
+            }
+
+            let mut state = self.state.lock();
+            state.completed_generation = generation;
+            let _ = self.done_tx.send_replace(generation);
+        }
+    }
+
+    #[cfg(test)]
+    async fn flush(&self) {
+        let target = self.state.lock().next_generation;
+        let mut rx = self.done_tx.subscribe();
+        while *rx.borrow_and_update() < target {
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct StoreTestHooks {
+    pub(crate) scan_count: AtomicUsize,
+    pub(crate) lock_probe_count: AtomicUsize,
+    pub(crate) cache_write_count: AtomicUsize,
+    pub(crate) active_cache_writes: AtomicUsize,
+    pub(crate) max_concurrent_cache_writes: AtomicUsize,
+    pub(crate) scan_gate:
+        parking_lot::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    pub(crate) cache_write_gate:
+        parking_lot::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+}
+
+/// 供单飞扫描任务持有的共享上下文，确保任一调用方被取消时仍能完成并通知其他等待者。
+struct ScanContext {
+    root: Arc<PathBuf>,
+    index: Arc<RwLock<HashMap<String, SessionPaths>>>,
+    listings: Arc<RwLock<Listings>>,
+    listing_loaded: Arc<AtomicBool>,
+    listing_dirty: Arc<AtomicBool>,
+    in_flight_scan: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
+    cache_writer: Arc<ListingCacheWriter>,
+    #[cfg(test)]
+    test_hooks: Arc<StoreTestHooks>,
+}
+
+impl ScanContext {
+    async fn run_scan(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
+        #[cfg(test)]
+        {
+            self.test_hooks.scan_count.fetch_add(1, Ordering::SeqCst);
+            let gate = self.test_hooks.scan_gate.lock().take();
+            if let Some((started, release)) = gate {
+                started.notify_one();
+                release.notified().await;
+            }
+        }
+
+        let root = Arc::clone(&self.root);
+        let index = Arc::clone(&self.index);
+        let listings = Arc::clone(&self.listings);
+        let listing_loaded = Arc::clone(&self.listing_loaded);
+        let listing_dirty = Arc::clone(&self.listing_dirty);
+
+        let (result, snapshot_to_persist) = tokio::task::spawn_blocking(move || {
+            if !listing_loaded.load(Ordering::Acquire) {
+                // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因，v5 未投影挂起原因与消息存在标记，v6 未区分已退役的编排角色；旧投影作废。
+                for obsolete in OBSOLETE_LISTING_CACHES {
+                    let _ = std::fs::remove_file(root.join(obsolete));
+                }
+                let cached = read_listing_cache(&root.join(LISTING_CACHE));
+                let mut guard = listings.write();
+                for (path, info) in cached {
+                    guard.entry(path).or_insert(info);
+                }
+                listing_loaded.store(true, Ordering::Release);
+            }
+
+            let paths = journals_under_sync(&root, &root, false, true)?;
+            let existing: HashSet<&PathBuf> = paths.iter().collect();
+            {
+                let mut guard = listings.write();
+                let before = guard.len();
+                guard.retain(|path, _| existing.contains(path));
+                if guard.len() != before {
+                    listing_dirty.store(true, Ordering::Relaxed);
+                }
+            }
+
+            let summaries =
+                summaries_for_unlocked_sync(&root, &index, &listings, &listing_dirty, paths);
+            let snapshot = if listing_dirty.swap(false, Ordering::AcqRel) {
+                Some(listings.read().clone())
+            } else {
+                None
+            };
+            Ok::<_, std::io::Error>((summaries, snapshot))
+        })
+        .await
+        .map_err(|error| CoreError::Session(error.to_string()))??;
+
+        if let Some(snapshot) = snapshot_to_persist {
+            self.cache_writer.schedule(snapshot);
+        }
+        Ok(result)
+    }
+}
 
 /// 持久化会话列表摘要：包含基本元信息、最近终态、挂起原因及是否已写入消息。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,30 +453,75 @@ pub struct PersistedSessionSummary {
 
 /// 会话文件的发现、创建、读取和删除。
 pub struct SessionStore {
-    root: PathBuf,
-    index: RwLock<HashMap<String, SessionPaths>>,
+    root: Arc<PathBuf>,
+    index: Arc<RwLock<HashMap<String, SessionPaths>>>,
     /// 元信息缓存只在日志版本完全相同时复用；跨进程修改仍以磁盘为准。
-    listings: RwLock<Listings>,
-    listing_loaded: std::sync::atomic::AtomicBool,
-    listing_dirty: std::sync::atomic::AtomicBool,
-    /// 多个前端同时刷新时只允许一次冷扫描。
-    listing_gate: tokio::sync::Mutex<()>,
+    listings: Arc<RwLock<Listings>>,
+    listing_loaded: Arc<AtomicBool>,
+    listing_dirty: Arc<AtomicBool>,
+    /// 多个并发刷新共享同一次扫描结果，不再串行排队或阻塞在缓存落盘上。
+    in_flight_scan: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
+    next_scan_id: Arc<AtomicU64>,
+    /// 仅由外部写入路径（`cache_listing` 实际变更与 `delete`）递增，避免写后读挂载到旧扫描。
+    mutation_epoch: Arc<AtomicU64>,
+    cache_writer: Arc<ListingCacheWriter>,
+    #[cfg(test)]
+    test_hooks: Arc<StoreTestHooks>,
 }
 
 impl SessionStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        let root = Arc::new(root.into());
+        let listing_dirty = Arc::new(AtomicBool::new(false));
+        #[cfg(test)]
+        let test_hooks = Arc::new(StoreTestHooks::default());
+        let cache_writer = Arc::new(ListingCacheWriter::new(
+            root.join(LISTING_CACHE),
+            Arc::clone(&listing_dirty),
+            #[cfg(test)]
+            Arc::clone(&test_hooks),
+        ));
         Self {
-            root: root.into(),
-            index: RwLock::new(HashMap::new()),
-            listings: RwLock::new(HashMap::new()),
-            listing_loaded: std::sync::atomic::AtomicBool::new(false),
-            listing_dirty: std::sync::atomic::AtomicBool::new(false),
-            listing_gate: tokio::sync::Mutex::new(()),
+            root,
+            index: Arc::new(RwLock::new(HashMap::new())),
+            listings: Arc::new(RwLock::new(HashMap::new())),
+            listing_loaded: Arc::new(AtomicBool::new(false)),
+            listing_dirty,
+            in_flight_scan: Arc::new(parking_lot::Mutex::new(None)),
+            next_scan_id: Arc::new(AtomicU64::new(1)),
+            mutation_epoch: Arc::new(AtomicU64::new(0)),
+            cache_writer,
+            #[cfg(test)]
+            test_hooks,
         }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_hooks(&self) -> &Arc<StoreTestHooks> {
+        &self.test_hooks
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn flush_listing_cache(&self) {
+        self.cache_writer.flush().await;
+    }
+
+    fn scan_context(&self) -> ScanContext {
+        ScanContext {
+            root: Arc::clone(&self.root),
+            index: Arc::clone(&self.index),
+            listings: Arc::clone(&self.listings),
+            listing_loaded: Arc::clone(&self.listing_loaded),
+            listing_dirty: Arc::clone(&self.listing_dirty),
+            in_flight_scan: Arc::clone(&self.in_flight_scan),
+            cache_writer: Arc::clone(&self.cache_writer),
+            #[cfg(test)]
+            test_hooks: Arc::clone(&self.test_hooks),
+        }
     }
 
     pub(super) fn clear_history_views(&self) {
@@ -433,42 +741,14 @@ impl SessionStore {
         include_archives: bool,
         recursive: bool,
     ) -> Result<Vec<PathBuf>, CoreError> {
-        let mut found = Vec::new();
-        let mut pending = vec![root.to_owned()];
-        while let Some(directory) = pending.pop() {
-            let mut entries = match fs::read_dir(&directory).await {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
-            };
-            while let Some(entry) = entries.next_entry().await? {
-                let path = entry.path();
-                if entry.file_type().await?.is_dir() {
-                    if recursive
-                        && (directory == self.root
-                            || is_session_directory(&path)
-                            || (include_archives
-                                && is_session_directory(&directory)
-                                && entry.file_name() == "compaction"))
-                    {
-                        pending.push(path);
-                    }
-                    continue;
-                }
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                let archive = include_archives
-                    && ((name.contains(".jsonl.") && name.ends_with(".bak"))
-                        || (directory
-                            .file_name()
-                            .is_some_and(|name| name == "compaction")
-                            && name.ends_with(".md")));
-                if super::maintenance::journal_path(&path).is_some() || archive {
-                    found.push(path);
-                }
-            }
-        }
-        Ok(found)
+        let store_root = Arc::clone(&self.root);
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || {
+            journals_under_sync(&store_root, &root, include_archives, recursive)
+        })
+        .await
+        .map_err(|error| CoreError::Session(error.to_string()))?
+        .map_err(Into::into)
     }
 
     /// 打开 transcript 用于追加。
@@ -525,24 +805,12 @@ impl SessionStore {
         &self,
         path: &Path,
         revision: crate::hashline::SnapshotId,
-        mut entry: Option<CachedListing>,
+        entry: Option<CachedListing>,
     ) {
         let mut listings = self.listings.write();
-        if let Some((stored_revision, stored_entry)) = listings.get(path)
-            && *stored_revision == revision
-        {
-            if let (Some(new), Some(old)) = (&mut entry, stored_entry)
-                && new.info.id == old.info.id
-            {
-                new.agent_message = old.agent_message;
-            }
-            if stored_entry == &entry {
-                return;
-            }
+        if cache_listing_in(&mut listings, &self.listing_dirty, path, revision, entry) {
+            self.mutation_epoch.fetch_add(1, Ordering::Release);
         }
-        listings.insert(path.to_owned(), (revision, entry));
-        self.listing_dirty
-            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// 只在日志版本变化时扫描元信息，并按更新时间从新到旧排序。
@@ -575,9 +843,24 @@ impl SessionStore {
             .collect())
     }
 
-    /// 扫描会话列表，返回包含结束原因、挂起原因与消息标记的完整冷摘要。
+    /// 扫描会话列表，返回包含结束原因、挂起原因、消息标记及跨进程锁投影的完整冷摘要。
     pub async fn list_summaries(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
-        let mut result = self.scan_summaries().await?;
+        let mut result = self.list_summaries_unlocked().await?;
+        let ids: Vec<String> = result
+            .iter()
+            .map(|summary| summary.info.id.clone())
+            .collect();
+        let mut locks = self.probe_locks(ids).await?;
+        for summary in &mut result {
+            summary.info.lock = locks.remove(&summary.info.id);
+        }
+        Ok(result)
+    }
+
+    /// 扫描会话列表但不探测 `.lock` 文件；按更新时间降序、ID 升序稳定排序。
+    pub async fn list_summaries_unlocked(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
+        let scanned = self.scan_summaries_unlocked().await?;
+        let mut result = (*scanned).clone();
         result.sort_by(|left, right| {
             right
                 .info
@@ -588,60 +871,128 @@ impl SessionStore {
         Ok(result)
     }
 
-    pub(super) async fn scan_summaries(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
-        let _listing = self.listing_gate.lock().await;
-        if !self
-            .listing_loaded
-            .swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
-            // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因，v5 未投影挂起原因与消息存在标记，v6 未区分已退役的编排角色；旧投影作废。
-            for obsolete in [
-                ".session-list-v1.json",
-                ".session-list-v2.json",
-                ".session-list-v3.json",
-                ".session-list-v4.json",
-                ".session-list-v5.json",
-                ".session-list-v6.json",
-            ] {
-                let _ = tokio::fs::remove_file(self.root.join(obsolete)).await;
+    /// 单飞无锁扫描：并发纯读共享同一次后台批量扫描结果，且不阻塞在缓存写回上。
+    ///
+    /// 若本实例在在途扫描启动后发生过 `cache_listing` 变更或 `delete`，先等旧扫描收尾再补跑
+    /// 一轮新扫描，避免叠加并发 I/O，同时保证写后读不会退回旧快照。
+    pub(super) async fn scan_summaries_unlocked(
+        &self,
+    ) -> Result<Arc<Vec<PersistedSessionSummary>>, CoreError> {
+        let required_epoch = self.mutation_epoch.load(Ordering::Acquire);
+        loop {
+            let (mut rx, stale_wait) = {
+                let mut slot = self.in_flight_scan.lock();
+                if let Some(in_flight) = slot.as_ref() {
+                    if in_flight.epoch >= required_epoch {
+                        (in_flight.rx.clone(), false)
+                    } else {
+                        (in_flight.rx.clone(), true)
+                    }
+                } else {
+                    let scan_id = self.next_scan_id.fetch_add(1, Ordering::Relaxed);
+                    // 在持有槽位锁且尚未 spawn 时采样 epoch，确保后续磁盘遍历不会早于该代号。
+                    let scan_epoch = self.mutation_epoch.load(Ordering::Acquire);
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    *slot = Some(InFlightScan {
+                        id: scan_id,
+                        epoch: scan_epoch,
+                        rx: rx.clone(),
+                    });
+                    let context = self.scan_context();
+                    tokio::spawn(async move {
+                        struct ClearOnDrop {
+                            slot: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
+                            id: u64,
+                        }
+                        impl Drop for ClearOnDrop {
+                            fn drop(&mut self) {
+                                let mut guard = self.slot.lock();
+                                if guard
+                                    .as_ref()
+                                    .is_some_and(|in_flight| in_flight.id == self.id)
+                                {
+                                    *guard = None;
+                                }
+                            }
+                        }
+
+                        let _clear = ClearOnDrop {
+                            slot: Arc::clone(&context.in_flight_scan),
+                            id: scan_id,
+                        };
+                        let outcome = context
+                            .run_scan()
+                            .await
+                            .map(Arc::new)
+                            .map_err(|error| error.to_string());
+                        // 先清槽位再广播，确保刚收到结果的下一次调用能启动新扫描。
+                        drop(_clear);
+                        let _ = tx.send(Some(outcome));
+                    });
+                    (rx, false)
+                }
+            };
+
+            if stale_wait {
+                while rx.borrow_and_update().is_none() {
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+                continue;
             }
-            let path = self.root.join(LISTING_CACHE);
-            let cached = tokio::task::spawn_blocking(move || read_listing_cache(&path))
-                .await
-                .map_err(|error| CoreError::Session(error.to_string()))?;
-            let mut listings = self.listings.write();
-            for (path, info) in cached {
-                listings.entry(path).or_insert(info);
+
+            loop {
+                if let Some(outcome) = rx.borrow_and_update().as_ref() {
+                    return match outcome {
+                        Ok(summaries) => Ok(Arc::clone(summaries)),
+                        Err(message) => Err(CoreError::Session(message.clone())),
+                    };
+                }
+                if rx.changed().await.is_err() {
+                    return Err(CoreError::Session("会话列表扫描任务异常中止".into()));
+                }
             }
         }
-        let paths = self.journals(false).await?;
-        let existing: std::collections::HashSet<&PathBuf> = paths.iter().collect();
-        {
-            let mut listings = self.listings.write();
-            let before = listings.len();
-            listings.retain(|path, _| existing.contains(path));
-            if listings.len() != before {
-                self.listing_dirty
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-            }
+    }
+
+    /// 批量在 `spawn_blocking` 中探测指定会话的 `.lock` 文件持有者，不在 Tokio 工作线程上执行阻塞系统调用。
+    pub(super) async fn probe_locks(
+        &self,
+        session_ids: Vec<String>,
+    ) -> Result<HashMap<String, moc_protocol::methods::SessionLockInfo>, CoreError> {
+        if session_ids.is_empty() {
+            return Ok(HashMap::new());
         }
-        let result = self.summaries_for(paths, true).await;
-        if self
-            .listing_dirty
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
-            let cached = self.listings.read().clone();
-            let path = self.root.join(LISTING_CACHE);
-            let saved = tokio::task::spawn_blocking(move || write_listing_cache(&path, &cached))
-                .await
-                .map_err(|error| CoreError::Session(error.to_string()))?;
-            if let Err(error) = saved {
-                self.listing_dirty
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                tracing::debug!(%error, "会话列表缓存写回失败，下次仍可从日志重建");
-            }
+        let targets: Vec<(String, PathBuf)> = {
+            let index = self.index.read();
+            session_ids
+                .into_iter()
+                .filter_map(|id| {
+                    let lock_path = index.get(&id)?.lock_file(&id);
+                    Some((id, lock_path))
+                })
+                .collect()
+        };
+        if targets.is_empty() {
+            return Ok(HashMap::new());
         }
-        Ok(result)
+        #[cfg(test)]
+        self.test_hooks
+            .lock_probe_count
+            .fetch_add(targets.len(), Ordering::SeqCst);
+
+        tokio::task::spawn_blocking(move || {
+            let mut locks = HashMap::new();
+            for (id, lock_path) in targets {
+                if let Some(info) = super::lock::read(lock_path) {
+                    locks.insert(id, info);
+                }
+            }
+            locks
+        })
+        .await
+        .map_err(|error| CoreError::Session(error.to_string()))
     }
 
     /// 直接关系只看一层；恢复查询才需要遍历整棵子树。
@@ -653,67 +1004,23 @@ impl SessionStore {
         self.journals_under(sidecar, false, recursive).await
     }
 
-    /// 只有全局列表展示锁持有者。内部代理关系和恢复查询不消费锁信息。
-    pub(super) async fn summaries_for(
+    /// 批量扫描给定路径列表的无锁摘要（用于代理树和子会话恢复查询，不在 Tokio 线程阻塞）。
+    pub(super) async fn summaries_for_unlocked(
         &self,
         paths: Vec<PathBuf>,
-        include_lock: bool,
-    ) -> Vec<PersistedSessionSummary> {
-        let mut result = Vec::with_capacity(paths.len());
-        for path in paths {
-            let revision = match fs::metadata(&path).await {
-                Ok(metadata) => crate::hashline::SnapshotId::from_metadata(&metadata),
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), %error, "会话文件无法读取，已从 session/list 跳过");
-                    continue;
-                }
-            };
-            let cached = self
-                .listings
-                .read()
-                .get(&path)
-                .filter(|(stored, _)| *stored == revision)
-                .map(|(_, entry)| entry.clone());
-            let entry = match cached {
-                Some(entry) => entry,
-                None => {
-                    let entry = listed_session(&path).await;
-                    // 扫描期间写者可能追加；只缓存前后版本一致的结果，不能把旧投影
-                    // 贴到新版本上，否则最新一条元信息会一直消失。
-                    if fs::metadata(&path).await.is_ok_and(|metadata| {
-                        crate::hashline::SnapshotId::from_metadata(&metadata) == revision
-                    }) {
-                        self.cache_listing(&path, revision, entry.clone());
-                    }
-                    entry
-                }
-            };
-            let Some(mut item) = entry else { continue };
-            let directory = path.parent().unwrap_or(&self.root);
-            if include_lock {
-                item.info.lock =
-                    super::lock::read(directory.join(format!("{}.lock", item.info.id)));
-            }
-            if self
-                .index
-                .read()
-                .get(&item.info.id)
-                .is_none_or(|p| p.transcript != path)
-            {
-                let sidecar = directory.join(&item.info.id);
-                self.index
-                    .write()
-                    .insert(item.info.id.clone(), SessionPaths::new(path, sidecar));
-            }
-            result.push(PersistedSessionSummary {
-                info: item.info,
-                last_finish_reason: item.last_finish_reason,
-                suspend_reason: item.suspend_reason,
-                has_message: item.has_message,
-                retired_actor: item.retired_actor,
-            });
+    ) -> Result<Vec<PersistedSessionSummary>, CoreError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
         }
-        result
+        let root = Arc::clone(&self.root);
+        let index = Arc::clone(&self.index);
+        let listings = Arc::clone(&self.listings);
+        let listing_dirty = Arc::clone(&self.listing_dirty);
+        tokio::task::spawn_blocking(move || {
+            summaries_for_unlocked_sync(&root, &index, &listings, &listing_dirty, paths)
+        })
+        .await
+        .map_err(|error| CoreError::Session(error.to_string()))
     }
 
     /// 删除 transcript 和 sidecar；调用方须在删除期间持有写租约，结束后再释放。
@@ -728,6 +1035,7 @@ impl SessionStore {
         }
         // transcript 已不存在，即使 sidecar 清理失败也不能留下可复用的索引。
         self.index.write().remove(session_id);
+        self.mutation_epoch.fetch_add(1, Ordering::Release);
         match fs::remove_dir_all(&paths.sidecar).await {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -783,9 +1091,232 @@ fn is_session_directory(path: &Path) -> bool {
         .is_some_and(|name| name.starts_with(crate::ids::SESSION_PREFIX))
 }
 
+fn cache_listing_in(
+    listings: &mut Listings,
+    listing_dirty: &AtomicBool,
+    path: &Path,
+    revision: crate::hashline::SnapshotId,
+    mut entry: Option<CachedListing>,
+) -> bool {
+    if let Some((stored_revision, stored_entry)) = listings.get(path)
+        && *stored_revision == revision
+    {
+        if let (Some(new), Some(old)) = (&mut entry, stored_entry)
+            && new.info.id == old.info.id
+        {
+            new.agent_message = old.agent_message;
+        }
+        if stored_entry == &entry {
+            return false;
+        }
+    }
+    listings.insert(path.to_owned(), (revision, entry));
+    listing_dirty.store(true, Ordering::Relaxed);
+    true
+}
+
+fn journals_under_sync(
+    store_root: &Path,
+    root: &Path,
+    include_archives: bool,
+    recursive: bool,
+) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(directory) = pending.pop() {
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                if recursive
+                    && (directory == store_root
+                        || is_session_directory(&path)
+                        || (include_archives
+                            && is_session_directory(&directory)
+                            && entry.file_name() == "compaction"))
+                {
+                    pending.push(path);
+                }
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let archive = include_archives
+                && ((name.contains(".jsonl.") && name.ends_with(".bak"))
+                    || (directory
+                        .file_name()
+                        .is_some_and(|name| name == "compaction")
+                        && name.ends_with(".md")));
+            if super::maintenance::journal_path(&path).is_some() || archive {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn summaries_for_unlocked_sync(
+    root: &Path,
+    index: &RwLock<HashMap<String, SessionPaths>>,
+    listings: &RwLock<Listings>,
+    listing_dirty: &AtomicBool,
+    paths: Vec<PathBuf>,
+) -> Vec<PersistedSessionSummary> {
+    let mut meta_checked = Vec::with_capacity(paths.len());
+    for path in paths {
+        match std::fs::metadata(&path) {
+            Ok(metadata) => {
+                meta_checked.push((path, crate::hashline::SnapshotId::from_metadata(&metadata)));
+            }
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "会话文件无法读取，已从 session/list 跳过");
+            }
+        }
+    }
+
+    let mut resolved: Vec<(PathBuf, Option<CachedListing>)> =
+        Vec::with_capacity(meta_checked.len());
+    let mut misses: Vec<(PathBuf, crate::hashline::SnapshotId)> = Vec::new();
+    {
+        let cache = listings.read();
+        for (path, revision) in meta_checked {
+            if let Some((stored, entry)) = cache.get(&path)
+                && *stored == revision
+            {
+                resolved.push((path, entry.clone()));
+            } else {
+                misses.push((path, revision));
+            }
+        }
+    }
+
+    if !misses.is_empty() {
+        let decoded = decode_misses_bounded(&misses);
+        let mut to_cache = Vec::new();
+        for (path, revision, entry, stable) in decoded {
+            if stable {
+                to_cache.push((path.clone(), revision, entry.clone()));
+            }
+            resolved.push((path, entry));
+        }
+        if !to_cache.is_empty() {
+            let mut cache = listings.write();
+            for (path, revision, entry) in to_cache {
+                cache_listing_in(&mut cache, listing_dirty, &path, revision, entry);
+            }
+        }
+    }
+
+    let mut result = Vec::with_capacity(resolved.len());
+    let mut index_updates: Vec<(String, SessionPaths)> = Vec::new();
+    {
+        let index_guard = index.read();
+        for (path, entry) in resolved {
+            let Some(mut item) = entry else { continue };
+            item.info.lock = None;
+            if index_guard
+                .get(&item.info.id)
+                .is_none_or(|existing| existing.transcript != path)
+            {
+                let directory = path.parent().unwrap_or(root);
+                let sidecar = directory.join(&item.info.id);
+                index_updates.push((item.info.id.clone(), SessionPaths::new(path, sidecar)));
+            }
+            result.push(PersistedSessionSummary {
+                info: item.info,
+                last_finish_reason: item.last_finish_reason,
+                suspend_reason: item.suspend_reason,
+                has_message: item.has_message,
+                retired_actor: item.retired_actor,
+            });
+        }
+    }
+    if !index_updates.is_empty() {
+        let mut index_guard = index.write();
+        for (id, paths) in index_updates {
+            index_guard.insert(id, paths);
+        }
+    }
+    result
+}
+
+type DecodedMiss = (
+    PathBuf,
+    crate::hashline::SnapshotId,
+    Option<CachedListing>,
+    bool,
+);
+
+/// 有界并行解压未命中的会话日志，并发度受限于 `available_parallelism` 与 `MAX_DECODE_WORKERS`。
+fn decode_misses_bounded(misses: &[(PathBuf, crate::hashline::SnapshotId)]) -> Vec<DecodedMiss> {
+    let decode_one = |(path, revision): &(PathBuf, crate::hashline::SnapshotId)| -> DecodedMiss {
+        let entry = listed_session_sync(path);
+        // 扫描期间写者可能追加；只缓存前后版本一致的结果，不能把旧投影贴到新版本上。
+        let stable = std::fs::metadata(path).is_ok_and(|metadata| {
+            crate::hashline::SnapshotId::from_metadata(&metadata) == *revision
+        });
+        (path.clone(), *revision, entry, stable)
+    };
+
+    if misses.len() <= 1 {
+        return misses.iter().map(decode_one).collect();
+    }
+
+    let workers = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(4)
+        .min(MAX_DECODE_WORKERS)
+        .min(misses.len())
+        .max(1);
+
+    let next = AtomicUsize::new(0);
+    let mut output = Vec::with_capacity(misses.len());
+    let mut first_panic = None;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers - 1);
+        for _ in 0..(workers - 1) {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= misses.len() {
+                        break;
+                    }
+                    local.push(decode_one(&misses[idx]));
+                }
+                local
+            }));
+        }
+        loop {
+            let idx = next.fetch_add(1, Ordering::Relaxed);
+            if idx >= misses.len() {
+                break;
+            }
+            output.push(decode_one(&misses[idx]));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(mut local) => output.append(&mut local),
+                Err(payload) => {
+                    first_panic.get_or_insert(payload);
+                }
+            }
+        }
+    });
+    if let Some(payload) = first_panic {
+        std::panic::resume_unwind(payload);
+    }
+    output
+}
+
 /// 列表用的会话元信息；单个文件损坏时只跳过它并告警，不让整个列表不可用。
-async fn listed_session(path: &Path) -> Option<CachedListing> {
-    match read_session_info(path).await {
+fn listed_session_sync(path: &Path) -> Option<CachedListing> {
+    match read_session_info_sync(path) {
         Ok(Some((entry, true))) => Some(entry),
         Ok(_) => None,
         Err(error) => {
@@ -865,5 +1396,7 @@ pub fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+mod bench_tests;
 #[cfg(test)]
 mod tests;

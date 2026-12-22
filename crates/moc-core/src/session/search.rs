@@ -53,7 +53,7 @@ impl SessionTable {
         let mut hits = Vec::new();
         let mut truncated = false;
         let mut scanned = 0usize;
-        for info in self.list().await? {
+        for info in self.list_unlocked().await? {
             if hits.len() >= limit || scanned >= MAX_SCANNED_SESSIONS {
                 truncated = true;
                 break;
@@ -77,6 +77,22 @@ impl SessionTable {
                 session: info,
                 matches,
             });
+        }
+        if !hits.is_empty() {
+            let held_ids = self.locally_held_lease_ids();
+            let to_probe: Vec<String> = hits
+                .iter()
+                .filter(|hit| !held_ids.contains(&hit.session.id))
+                .map(|hit| hit.session.id.clone())
+                .collect();
+            let mut locks = self.store.probe_locks(to_probe).await?;
+            for hit in &mut hits {
+                hit.session.lock = if held_ids.contains(&hit.session.id) {
+                    None
+                } else {
+                    locks.remove(&hit.session.id)
+                };
+            }
         }
         Ok((hits, truncated))
     }
