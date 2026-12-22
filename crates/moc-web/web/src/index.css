@@ -979,6 +979,8 @@
 }
 
 .moc-shimmer {
+  background-image:
+    var(--bg), linear-gradient(var(--color-muted-foreground), var(--color-muted-foreground));
   background-position: 100% center;
   animation: moc-shimmer var(--moc-shimmer-duration, 2s) linear infinite;
 }
@@ -986,7 +988,7 @@
 @media (prefers-reduced-motion: reduce) {
   .moc-shimmer {
     animation: none;
-    background-image: none !important;
+    background-image: none;
     color: var(--color-muted-foreground);
     -webkit-text-fill-color: currentColor;
   }
