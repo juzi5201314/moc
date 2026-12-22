@@ -40,6 +40,8 @@ export type ConnectionState = {
   setPricingAlias: (modelId: string, target: string | null) => Promise<PricingCatalogStatus>;
 };
 
+let configInFlight: Promise<void> | null = null;
+
 export const useConnection = create<ConnectionState>()((set, get) => ({
   status: "offline",
   server: null,
@@ -50,16 +52,23 @@ export const useConnection = create<ConnectionState>()((set, get) => ({
   pricingRevision: 0,
   handshakeError: null,
   everOnline: false,
-  refreshConfig: async () => {
-    const prev = useConnection.getState().config;
-    const config = await rpc.call<ConfigGetResult>("config/get", {});
-    // 有效语言变了：tips、命令、设置说明等 core 文案按握手与读取时的语言生成，整页重载让两端一并切换。
-    if (prev && resolveLocale(prev.language) !== resolveLocale(config.language)) {
-      window.location.reload();
-      return;
-    }
-    setLanguage(config.language);
-    set({ config });
+  refreshConfig: () => {
+    if (configInFlight) return configInFlight;
+    const task = (async () => {
+      const prev = useConnection.getState().config;
+      const config = await rpc.call<ConfigGetResult>("config/get", {});
+      // 有效语言变了：tips、命令、设置说明等 core 文案按握手与读取时的语言生成，整页重载让两端一并切换。
+      if (prev && resolveLocale(prev.language) !== resolveLocale(config.language)) {
+        window.location.reload();
+        return;
+      }
+      setLanguage(config.language);
+      set({ config });
+    })().finally(() => {
+      if (configInFlight === task) configInFlight = null;
+    });
+    configInFlight = task;
+    return task;
   },
   refreshCommands: async () => {
     const response = await fetch("/commands.json");

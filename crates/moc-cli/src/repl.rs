@@ -794,6 +794,7 @@ pub(super) async fn attach_repl_session(
             chat_preview: false,
             redo_page: None,
             plan_page: None,
+            include_side_data: false,
         })
         .await?;
     if let moc_protocol::SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot

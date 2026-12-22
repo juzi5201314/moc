@@ -482,6 +482,7 @@ async fn continuation_hold_yields_to_queued_prompt_and_releases_on_disconnect() 
             plan_page: None,
             full_messages: false,
             chat_preview: false,
+            include_side_data: false,
         })
         .await
         .unwrap();

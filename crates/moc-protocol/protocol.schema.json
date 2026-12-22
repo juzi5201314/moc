@@ -8685,6 +8685,10 @@
           "description": "是否包含同一时点的历史页；`false` 仅获取运行态投影并建立订阅。",
           "type": "boolean"
         },
+        "include_side_data": {
+          "description": "是否一并采集上下文占用、插件清单与 MCP 状态，减少首次附着时的串行往返。",
+          "type": "boolean"
+        },
         "max_entries": {
           "format": "uint32",
           "minimum": 0,
@@ -9292,6 +9296,15 @@
             "action": {
               "const": "read",
               "type": "string"
+            },
+            "max_bytes": {
+              "description": "本次期望读取的最大字节数；省略时使用服务端默认块大小，过大或过小由服务端钳制。",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "offset": {
               "format": "uint64",
@@ -10930,6 +10943,17 @@
           },
           "type": "array"
         },
+        "context_usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextUsageResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "附带采集的上下文占用摘要（仅在 `include_side_data` 为真且采集成功时返回）。"
+        },
         "grill_decisions": {
           "description": "当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。",
           "items": {
@@ -10969,11 +10993,32 @@
             }
           ]
         },
+        "mcp_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpStatusSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "附带采集的 MCP 运行态快照（仅在 `include_side_data` 为真且采集成功时返回）。"
+        },
         "pending_interactions": {
           "items": {
             "$ref": "#/$defs/PendingInteraction"
           },
           "type": "array"
+        },
+        "plugins": {
+          "description": "附带采集的项目插件列表（仅在 `include_side_data` 为真且采集成功时返回）。",
+          "items": {
+            "$ref": "#/$defs/PluginInfo"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "read_only": {
           "type": "boolean"

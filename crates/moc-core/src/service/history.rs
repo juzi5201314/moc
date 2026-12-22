@@ -14,8 +14,16 @@ use moc_protocol::{AgentService, RequestContext, RpcError, RpcErrorCode};
 use super::{Core, CoreInner};
 
 const INLINE: usize = 1024 * 1024;
-const CHUNK: usize = 256 * 1024;
+const CHUNK: usize = 1024 * 1024;
+const MIN_CHUNK: usize = 64 * 1024;
+const MAX_CHUNK: usize = 4 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(300);
+
+fn resolve_chunk_size(max_bytes: Option<u32>) -> usize {
+    max_bytes
+        .map(|bytes| (bytes as usize).clamp(MIN_CHUNK, MAX_CHUNK))
+        .unwrap_or(CHUNK)
+}
 
 const MAX_TRANSFERS: usize = 8;
 
@@ -149,10 +157,11 @@ pub(super) async fn freeze_snapshot<T: Send + 'static>(
             offset,
             data,
             next_offset,
-        } = transfer.read(id.clone(), 0)?
+        } = transfer.read(id.clone(), 0, None)?
         else {
             unreachable!("Transfer::read 恒返回 Chunk");
         };
+        let pending = next_offset.is_some().then_some((id, transfer));
         Ok((
             SessionAttachSnapshotPayload::Chunk {
                 transfer_id,
@@ -160,7 +169,7 @@ pub(super) async fn freeze_snapshot<T: Send + 'static>(
                 data,
                 next_offset,
             },
-            Some((id, transfer)),
+            pending,
         ))
     })
     .await
@@ -187,15 +196,21 @@ pub(super) async fn freeze_snapshot<T: Send + 'static>(
     Ok(payload)
 }
 impl Transfer {
-    fn read(&mut self, id: String, offset: u64) -> Result<SessionHistoryResult, RpcError> {
+    fn read(
+        &mut self,
+        id: String,
+        offset: u64,
+        max_bytes: Option<u32>,
+    ) -> Result<SessionHistoryResult, RpcError> {
         if self.touched.elapsed() >= TTL {
             return Err(invalid(&t!("core.history.expired")));
         }
         if offset > self.len {
             return Err(invalid(&t!("core.history.offset_oob")));
         }
+        let chunk_size = resolve_chunk_size(max_bytes);
         self.file.seek(SeekFrom::Start(offset)).map_err(io_error)?;
-        let mut bytes = vec![0; (self.len - offset).min(CHUNK as u64) as usize];
+        let mut bytes = vec![0; (self.len - offset).min(chunk_size as u64) as usize];
         self.file.read_exact(&mut bytes).map_err(io_error)?;
         match std::str::from_utf8(&bytes) {
             Ok(_) => {}
@@ -250,15 +265,32 @@ pub(super) async fn handle(
         SessionHistoryParams::Read {
             transfer_id,
             offset,
+            max_bytes,
         } => {
             let transfer = core
                 .inner
                 .history_transfers
                 .lock()
                 .get(connection, &transfer_id)?;
-            tokio::task::spawn_blocking(move || transfer.lock().read(transfer_id, offset))
-                .await
-                .map_err(io_error)?
+            let read_id = transfer_id.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                transfer.lock().read(read_id, offset, max_bytes)
+            })
+            .await
+            .map_err(io_error)??;
+            if matches!(
+                &result,
+                SessionHistoryResult::Chunk {
+                    next_offset: None,
+                    ..
+                }
+            ) {
+                core.inner
+                    .history_transfers
+                    .lock()
+                    .close(connection, transfer_id);
+            }
+            Ok(result)
         }
         SessionHistoryParams::Close { transfer_id } => {
             core.inner
@@ -290,8 +322,16 @@ async fn send<T: serde::Serialize + Send + 'static>(
         drop(payload);
         transfer.slot = Some(slot);
         let id = uuid::Uuid::now_v7().to_string();
-        let reply = transfer.read(id.clone(), 0)?;
-        Ok((reply, Some((id, transfer))))
+        let reply = transfer.read(id.clone(), 0, None)?;
+        let pending = matches!(
+            &reply,
+            SessionHistoryResult::Chunk {
+                next_offset: Some(_),
+                ..
+            }
+        )
+        .then_some((id, transfer));
+        Ok((reply, pending))
     })
     .await
     .map_err(io_error)??;
@@ -401,10 +441,10 @@ mod tests {
             panic!("大页溢出到文件");
         };
         page.entries.clear();
-        assert!(transfer.read("t".into(), transfer.len + 1).is_err());
-        let first = transfer.read("t".into(), 0).unwrap();
+        assert!(transfer.read("t".into(), transfer.len + 1, None).is_err());
+        let first = transfer.read("t".into(), 0, None).unwrap();
         assert_eq!(
-            transfer.read("t".into(), 0).unwrap(),
+            transfer.read("t".into(), 0, None).unwrap(),
             first,
             "同偏移重读幂等"
         );
@@ -412,7 +452,7 @@ mod tests {
         let mut offset = 0;
         let mut count = 0;
         loop {
-            let chunk = transfer.read("t".into(), offset).unwrap();
+            let chunk = transfer.read("t".into(), offset, None).unwrap();
             assert!(serde_json::to_vec(&chunk).unwrap().len() <= CHUNK * 2 + 256);
             let SessionHistoryResult::Chunk {
                 data: text,
@@ -440,9 +480,12 @@ mod tests {
             "冻结结果不受源页面变化影响，正文及字段必须无损"
         );
         let middle = data.find('中').unwrap() as u64 + 1;
-        assert!(transfer.read("t".into(), middle).is_err());
+        assert!(transfer.read("t".into(), middle, None).is_err());
         transfer.touched = Instant::now() - TTL;
-        assert!(transfer.read("t".into(), 0).is_err(), "过期后不得继续读取");
+        assert!(
+            transfer.read("t".into(), 0, None).is_err(),
+            "过期后不得继续读取"
+        );
         let mut transfers = Transfers::default();
         transfer.slot = Some(Arc::clone(&transfers.slots).try_acquire_owned().unwrap());
         assert_eq!(transfers.slots.available_permits(), MAX_TRANSFERS - 1);
@@ -456,5 +499,167 @@ mod tests {
         assert!(weak.upgrade().is_none(), "close释放最后一个文件句柄");
         assert_eq!(transfers.slots.available_permits(), MAX_TRANSFERS);
         transfers.close(1, "t".into());
+    }
+
+    #[tokio::test]
+    async fn final_chunk_auto_closes_and_explicit_close_frees_aborted_transfer() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = crate::CoreConfig {
+            home: root.path().join("home"),
+            cwd: root.path().to_path_buf(),
+            user_home: Some(root.path().join("userhome")),
+            session_dir: Some(root.path().join("sessions")),
+            ..Default::default()
+        };
+        let core =
+            Core::new_with_sandbox_support(boot, crate::sandbox::SandboxSupport::full_only())
+                .unwrap();
+        let session = core
+            .inner
+            .sessions
+            .create(
+                root.path().to_string_lossy().as_ref(),
+                "test/model",
+                SessionEngine::Standard,
+                SessionPermission::Full,
+                None,
+                SessionOrigin::root(),
+                false,
+            )
+            .await
+            .unwrap();
+        // 写入约 2.4 MiB 载荷，确保超过 1 MiB 内联阈值且需要后续分块读取。
+        core.inner
+            .sessions
+            .append_message(
+                &session.id,
+                Message::user_text("a".repeat(2_400_000)),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let server = moc_protocol::Server::new((*core).clone());
+        let (server_side, client_side) = moc_protocol::transport::duplex(4 * 1024 * 1024);
+        let connection = server.spawn(server_side);
+        let (client, _) = moc_protocol::ClientBuilder::new(moc_protocol::ClientInfo {
+            name: "history-test".into(),
+            version: "1".into(),
+            frontend: "web".into(),
+        })
+        .connect(client_side)
+        .await
+        .unwrap();
+
+        // 1. 读到末块（next_offset: None）后，服务端立即移除传输并归还信号量槽位。
+        let first = client
+            .call::<moc_protocol::methods::SessionHistory>(SessionHistoryParams::Open {
+                page: moc_protocol::methods::SessionLoadPageParams {
+                    session_id: session.id.clone(),
+                    before_entry_id: None,
+                    max_entries: 16,
+                    max_message_bytes: None,
+                    full_messages: true,
+                    chat_preview: false,
+                    redo_page: None,
+                    plan_page: None,
+                },
+            })
+            .await
+            .unwrap();
+        let SessionHistoryResult::Chunk {
+            transfer_id,
+            mut next_offset,
+            data: first_data,
+            ..
+        } = first
+        else {
+            panic!("大页应分块返回");
+        };
+        assert_eq!(first_data.len(), CHUNK);
+        assert!(next_offset.is_some());
+        assert_eq!(
+            core.inner.history_transfers.lock().slots.available_permits(),
+            MAX_TRANSFERS - 1
+        );
+
+        let mut reads = 0usize;
+        while let Some(offset) = next_offset {
+            reads += 1;
+            let chunk = client
+                .call::<moc_protocol::methods::SessionHistory>(SessionHistoryParams::Read {
+                    transfer_id: transfer_id.clone(),
+                    offset,
+                    max_bytes: Some((2 * 1024 * 1024) as u32),
+                })
+                .await
+                .unwrap();
+            let SessionHistoryResult::Chunk { next_offset: next, .. } = chunk else {
+                panic!("应返回后续分块");
+            };
+            next_offset = next;
+        }
+        // 使用 2 MiB max_bytes，剩余约 1.4 MiB 只需 1 次额外读取即可完成。
+        assert_eq!(reads, 1);
+        assert!(
+            core.inner.history_transfers.lock().entries.is_empty(),
+            "末块后传输必须自动清理"
+        );
+        assert_eq!(
+            core.inner.history_transfers.lock().slots.available_permits(),
+            MAX_TRANSFERS,
+            "末块后信号量槽位必须立即归还"
+        );
+        // 再次读取同一 transfer_id 应报错（已自动关闭）。
+        assert!(
+            client
+                .call::<moc_protocol::methods::SessionHistory>(SessionHistoryParams::Read {
+                    transfer_id: transfer_id.clone(),
+                    offset: 0,
+                    max_bytes: None,
+                })
+                .await
+                .is_err()
+        );
+
+        // 2. 中途放弃的传输仍可通过显式 close 释放槽位。
+        let aborted = client
+            .call::<moc_protocol::methods::SessionHistory>(SessionHistoryParams::Open {
+                page: moc_protocol::methods::SessionLoadPageParams {
+                    session_id: session.id.clone(),
+                    before_entry_id: None,
+                    max_entries: 16,
+                    max_message_bytes: None,
+                    full_messages: true,
+                    chat_preview: false,
+                    redo_page: None,
+                    plan_page: None,
+                },
+            })
+            .await
+            .unwrap();
+        let SessionHistoryResult::Chunk { transfer_id: aborted_id, .. } = aborted else {
+            panic!("大页应分块返回");
+        };
+        assert_eq!(
+            core.inner.history_transfers.lock().slots.available_permits(),
+            MAX_TRANSFERS - 1
+        );
+        let closed = client
+            .call::<moc_protocol::methods::SessionHistory>(SessionHistoryParams::Close {
+                transfer_id: aborted_id,
+            })
+            .await
+            .unwrap();
+        assert_eq!(closed, SessionHistoryResult::Closed);
+        assert!(core.inner.history_transfers.lock().entries.is_empty());
+        assert_eq!(
+            core.inner.history_transfers.lock().slots.available_permits(),
+            MAX_TRANSFERS
+        );
+
+        client.close().await;
+        connection.wait().await;
     }
 }

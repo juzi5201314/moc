@@ -132,22 +132,19 @@ describe("RpcClient", () => {
       next_offset: bytes,
     };
     call.mockClear();
-    call
-      .mockResolvedValueOnce(firstChunk)
-      .mockResolvedValueOnce({
-        type: "chunk",
-        transfer_id: "t",
-        offset: bytes,
-        data: json.slice(split),
-        next_offset: null,
-      })
-      .mockResolvedValueOnce({ type: "closed" });
+    call.mockResolvedValueOnce(firstChunk).mockResolvedValueOnce({
+      type: "chunk",
+      transfer_id: "t",
+      offset: bytes,
+      data: json.slice(split),
+      next_offset: null,
+    });
     expect(await loadHistoryPage(client, page)).toEqual(expected);
     expect(call.mock.calls[1]).toEqual([
       "session/history",
-      { action: "read", transfer_id: "t", offset: bytes },
+      { action: "read", transfer_id: "t", offset: bytes, max_bytes: 2 * 1024 * 1024 },
     ]);
-    expect(call.mock.calls[2]).toEqual(["session/history", { action: "close", transfer_id: "t" }]);
+    expect(call).toHaveBeenCalledTimes(2);
     for (const failure of ["错位", "断线"]) {
       call.mockClear();
       call.mockResolvedValueOnce(firstChunk);

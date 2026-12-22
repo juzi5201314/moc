@@ -32,6 +32,8 @@ type Result =
   | ChunkResult
   | { type: "closed" };
 
+const READ_CHUNK_MAX_BYTES = 2 * 1024 * 1024;
+
 async function readChunkedJson<T>(
   client: Pick<RpcClient, "call">,
   first: ChunkResult,
@@ -42,6 +44,7 @@ async function readChunkedJson<T>(
   const encoder = new TextEncoder();
   let offset = 0;
   let result: Result = first;
+  let closedByServer = false;
   try {
     while (result.type === "chunk") {
       signal?.throwIfAborted();
@@ -55,6 +58,7 @@ async function readChunkedJson<T>(
       }
       parts.push(result.data);
       if (result.next_offset === null) {
+        closedByServer = true;
         const json = parts.join("");
         parts.length = 0;
         return JSON.parse(json) as T;
@@ -64,14 +68,17 @@ async function readChunkedJson<T>(
         action: "read",
         transfer_id: id,
         offset,
+        max_bytes: READ_CHUNK_MAX_BYTES,
       });
     }
     throw new Error(t("hist.type_changed"));
   } finally {
     parts.length = 0;
-    await client
-      .call("session/history", { action: "close", transfer_id: id })
-      .catch(() => undefined);
+    if (!closedByServer) {
+      await client
+        .call("session/history", { action: "close", transfer_id: id })
+        .catch(() => undefined);
+    }
   }
 }
 

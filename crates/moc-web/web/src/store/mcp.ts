@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { clientListeners, rpc } from "@/protocol/client";
 import type { McpStatusSnapshot } from "@/protocol/types";
 import { useConnection } from "./connection";
+import { useTabs } from "./tabs";
 
 export type McpTarget = {
   sessionId?: string;
@@ -85,9 +86,14 @@ rpc.on("mcp/status_updated", (snapshot) => {
 });
 
 clientListeners.ready.add(() => {
+  // 有活跃真实会话时由 `session/attach(include_side_data: true)` 一并返回 MCP 状态并注册推送槽；
+  // 冷启动配置尚未就绪时亦跳过盲发无目录的 `mcp/list`，避免与会话附着重复查询。
+  const active = useTabs.getState().active;
+  if (active && active !== "draft-session") return;
   const defaultCwd = useConnection.getState().config?.cwd;
+  if (!defaultCwd) return;
   void useMcp
     .getState()
-    .refresh(defaultCwd ? { cwd: defaultCwd } : undefined)
+    .refresh({ cwd: defaultCwd })
     .catch(() => undefined);
 });

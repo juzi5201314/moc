@@ -292,6 +292,7 @@ async fn retired_actor_history_is_visible_but_not_replayed() {
             chat_preview: false,
             redo_page: None,
             plan_page: None,
+            include_side_data: false,
         })
         .await
         .unwrap();

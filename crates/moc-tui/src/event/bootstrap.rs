@@ -201,6 +201,7 @@ pub(crate) async fn attach_session(
             chat_preview: false,
             redo_page: None,
             plan_page: None,
+            include_side_data: false,
         })
         .await
 }

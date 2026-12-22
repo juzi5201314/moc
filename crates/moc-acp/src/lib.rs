@@ -178,6 +178,7 @@ impl<B: Backend> Bridge<B> {
                 chat_preview: false,
                 redo_page: None,
                 plan_page: None,
+                include_side_data: false,
             })
             .await?;
         let old_sub = {

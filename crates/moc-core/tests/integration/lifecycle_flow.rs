@@ -111,6 +111,7 @@ async fn attach_snapshot(
             chat_preview: false,
             redo_page: None,
             plan_page: None,
+            include_side_data: false,
         })
         .await
         .expect("session/attach");
@@ -984,6 +985,123 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
             pair[1]
         );
     }
+
+    client.handle.close().await;
+    client.conn.wait().await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn attach_with_include_side_data_bundles_and_degrades_gracefully() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(text_stream("ok"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nenabled=false").await;
+    let client = connect_client(&h, "web-side-data", true, 64 * 1024, None).await;
+    let sid = h.session(SessionEngine::Standard).await;
+
+    // 1. include_side_data: false 时必须省略三项辅态，保持旧客户端线格式兼容。
+    let (_, without_side_data) =
+        attach_snapshot(&client.handle, &sid, SessionAttachMode::Control).await;
+    assert!(without_side_data.context_usage.is_none());
+    assert!(without_side_data.plugins.is_none());
+    assert!(without_side_data.mcp_status.is_none());
+    let serialized = serde_json::to_value(&without_side_data).unwrap();
+    assert!(serialized.get("context_usage").is_none());
+    assert!(serialized.get("plugins").is_none());
+    assert!(serialized.get("mcp_status").is_none());
+
+    // 发送一轮对话使会话落盘，便于后续重启测试辅态失败降级。
+    client
+        .handle
+        .call::<SessionPrompt>(PromptParams {
+            session_id: sid.clone(),
+            input: vec![InputPart::Text { text: "你好".into() }],
+            mode: None,
+            enter_plan: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect("首轮提示应落盘");
+
+    // 2. include_side_data: true 时单次 attach 返回 context_usage / plugins / mcp_status。
+    let attached = client
+        .handle
+        .call::<SessionAttach>(SessionAttachParams {
+            session_id: sid.clone(),
+            mode: SessionAttachMode::Control,
+            fallback_observe: false,
+            include_history: true,
+            max_entries: Some(64),
+            max_message_bytes: None,
+            full_messages: true,
+            chat_preview: false,
+            redo_page: None,
+            plan_page: None,
+            include_side_data: true,
+        })
+        .await
+        .expect("带辅态的 session/attach 应成功");
+    let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("小型测试快照应内联返回");
+    };
+    let usage = snapshot.context_usage.expect("应返回 context_usage");
+    assert!(usage.context_window > 0);
+    assert!(snapshot.plugins.is_some(), "应返回 plugins 清单");
+    let mcp = snapshot.mcp_status.expect("应返回 mcp_status");
+    assert!(!mcp.cwd.is_empty());
+
+    // 3. 某一项辅态提供方失败时（模拟配置移除原供应商后重开旧会话，令 context::usage 返回错误），
+    //    attach 必须仍成功，且该项优雅降级为 None，其余辅态照常返回。
+    client.handle.close().await;
+    client.conn.wait().await;
+    let config_path = h.root.path().join("home").join("config.toml");
+    let config_text = std::fs::read_to_string(&config_path).expect("读取 config.toml");
+    let patched = config_text
+        .replace("[providers.test", "[providers.other")
+        .replace("'test/gpt-test:", "'other/gpt-test:");
+    assert_ne!(patched, config_text, "config.toml 应包含原供应商配置");
+    std::fs::write(&config_path, patched).expect("写回更新后的 config.toml");
+
+    let h = h.restart().await;
+    let client = connect_client(&h, "web-side-data-degraded", true, 64 * 1024, None).await;
+    let degraded = client
+        .handle
+        .call::<SessionAttach>(SessionAttachParams {
+            session_id: sid.clone(),
+            mode: SessionAttachMode::Control,
+            fallback_observe: false,
+            include_history: true,
+            max_entries: Some(64),
+            max_message_bytes: None,
+            full_messages: true,
+            chat_preview: false,
+            redo_page: None,
+            plan_page: None,
+            include_side_data: true,
+        })
+        .await
+        .expect("单项辅态失败不得导致 session/attach 失败");
+    let SessionAttachSnapshotPayload::Inline { snapshot } = degraded.snapshot else {
+        panic!("小型测试快照应内联返回");
+    };
+    assert!(
+        snapshot.context_usage.is_none(),
+        "context::usage 失败时应降级为 None"
+    );
+    assert!(snapshot.plugins.is_some(), "其余辅态 plugins 仍应正常返回");
+    assert!(
+        snapshot.mcp_status.is_some(),
+        "其余辅态 mcp_status 仍应正常返回"
+    );
 
     client.handle.close().await;
     client.conn.wait().await;

@@ -397,6 +397,7 @@ async fn unified_display_preserves_operations_without_exposing_the_handoff() {
             plan_page: None,
             full_messages: true,
             chat_preview: false,
+            include_side_data: false,
         })
         .await
         .unwrap();
