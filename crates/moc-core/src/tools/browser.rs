@@ -123,7 +123,7 @@ pub(super) async fn browser_host_facts_summary(
 /// 浏览器子代理多步视图压缩（只作用于本次 LLM 请求副本，不修改持久化历史）：
 /// 仅完整保留最近 `BROWSER_COMPACT_KEEP_RECENT` 步的 ARIA 快照正文与内联截图，
 /// 更早步骤的 `<untrusted_page_content>` 折叠为单行摘要并剥离旧内联 Base64 图片（保留 artifact URI）。
-pub(crate) fn compact_browser_messages(messages: &mut [moc_llm::Message]) {
+pub(crate) fn compact_browser_messages(messages: &mut [moc_llm::Message]) -> bool {
     let mut positions: Vec<(usize, usize)> = Vec::new();
     for (mi, msg) in messages.iter().enumerate() {
         for (pi, part) in msg.content.iter().enumerate() {
@@ -135,7 +135,7 @@ pub(crate) fn compact_browser_messages(messages: &mut [moc_llm::Message]) {
         }
     }
     if positions.len() <= BROWSER_COMPACT_KEEP_RECENT {
-        return;
+        return false;
     }
     let compact_count = positions.len() - BROWSER_COMPACT_KEEP_RECENT;
     let mut by_message: std::collections::BTreeMap<usize, Vec<usize>> =
@@ -164,6 +164,7 @@ pub(crate) fn compact_browser_messages(messages: &mut [moc_llm::Message]) {
         }
         messages[mi].content = parts.into();
     }
+    true
 }
 
 fn strip_untrusted_snapshot_blocks(text: &str) -> String {

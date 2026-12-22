@@ -228,23 +228,26 @@ struct TurnInputs {
 }
 
 /// 在调用方持有的会话状态锁内生成 [`TurnInputs`]；持锁期间没有 await。
+///
+/// `fixed_tokens`（系统提示与工具定义）在整次提示运行内不变，由调用方在锁外预计算一次传入。
 fn turn_inputs(
     state: &crate::session::state::SessionState,
     system: &[Message],
     model: &crate::ResolvedModel,
-    tools: &[moc_llm::ToolDef],
+    fixed_tokens: u64,
 ) -> TurnInputs {
     let mut messages = model_messages(state, Some(system), Some(model));
     // 浏览器子代理历史多步压缩：仅在发往模型的请求视图中折叠旧 ARIA 快照与旧内联截图，保留完整落盘历史。
-    if state.session.agent_preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE) {
-        crate::tools::browser::compact_browser_messages(&mut messages[system.len()..]);
-    }
-    let counter = compact::TokenCounter::for_model(model);
-    let fixed_tokens = counter
-        .messages_tokens(system)
-        .saturating_add(counter.tools_tokens(tools));
-    let measurement =
-        compact::context_measurement(state, &messages[system.len()..], fixed_tokens, Some(model));
+    let browser_compacted = state.session.agent_preset.as_deref()
+        == Some(crate::agents::preset::BROWSER_ROLE)
+        && crate::tools::browser::compact_browser_messages(&mut messages[system.len()..]);
+    let measurement = compact::context_measurement_for_turn(
+        state,
+        &messages[system.len()..],
+        fixed_tokens,
+        Some(model),
+        browser_compacted,
+    );
     TurnInputs {
         messages,
         context_tokens: measurement.total_tokens,

@@ -309,7 +309,8 @@ pub(crate) async fn compact(
     snapshot.summary_end = snapshot.compact_end;
     snapshot.summary = Some(("soft".to_owned(), summary));
     snapshot.summary_reminder = super::checkpoint::snapshot(inner, state, "soft", archive).await?;
-    snapshot.projected_writes = super::tail::projected_writes(&snapshot, true);
+    let writes = super::tail::projected_writes(&snapshot, true);
+    snapshot.set_projected_writes(writes);
     let replayed = super::replay::model_messages(&snapshot, None, Some(model));
     let tokens_after = fixed_tokens.saturating_add(super::cached_messages_tokens_with(
         &snapshot, &replayed, counter,
