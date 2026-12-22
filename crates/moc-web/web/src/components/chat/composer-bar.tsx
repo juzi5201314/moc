@@ -998,7 +998,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           .map((entry) => `${entry.command.name}:${entry.disabledReason ?? ""}`)
           .join("|")
       : activeOverlay === "args" && stage2?.kind === "choices"
-        ? stage2.items.map((item) => `${item.key}:${item.disabledReason ?? ""}`).join("|")
+        ? `${stage2.autoHighlightFirst ? "1" : "0"}|${stage2.items.map((item) => `${item.key}:${item.disabledReason ?? ""}`).join("|")}`
         : activeOverlay === "resources"
           ? String(activeResourceSuggestions.length)
           : "";
@@ -1011,7 +1011,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       activeOverlay === "commands"
         ? firstEnabledIndex(commandEntries)
         : activeOverlay === "args" && stage2?.kind === "choices"
-          ? firstEnabledOptionIndex(stage2.items)
+          ? stage2.autoHighlightFirst
+            ? firstEnabledOptionIndex(stage2.items)
+            : -1
           : 0,
     );
   }, [activeOverlay, commandListKey]);
@@ -1087,7 +1089,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     runSlash(sessionId, commandText, commands, features, undefined, { preserveDraft: true });
   };
 
-  const pickCommand = (index: number) => {
+  const pickCommand = (index: number, submitExact = false) => {
     const entry = commandEntries[index];
     if (!entry) return;
     if (entry.disabledReason) {
@@ -1096,6 +1098,27 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     }
     const command = entry.command;
     const trigger = slashTrigger;
+
+    // 精确输入完整命令名（如 `/usage`）且无必填参数、默认分支可用时，Enter 直接执行；
+    // Tab / 模糊输入（如 `/us`）/ 点击仍展开 `/usage ` 并打开参数菜单。
+    if (submitExact && trigger && !trigger.hasBody) {
+      const loweredQuery = trigger.query.toLowerCase();
+      const isExactName =
+        loweredQuery === command.name.toLowerCase() ||
+        Boolean(command.aliases?.some((alias) => alias.toLowerCase() === loweredQuery));
+      const hasRequiredRoot = Boolean(
+        command.params?.[0]?.required || (command.plugin && command.usage?.startsWith("<")),
+      );
+      if (isExactName && !hasRequiredRoot) {
+        const invocation = resolveCommandInvocation(text, commands, commandCtx, features, {
+          hasAttachments,
+        });
+        if (invocation && !invocation.missingRequiredParam && !invocation.errorToast) {
+          send();
+          return;
+        }
+      }
+    }
 
     // 输入框已有正文时的方案 A 分流：
     // 1. 只读/弹窗/无参配置类（如 `/model`、`/context`、`/tools`）：剥离 `/xxx` 并直接执行，原草稿不动；
@@ -1945,7 +1968,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           }
         }
         if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.altKey)) {
-          pickCommand(activeIndex);
+          pickCommand(activeIndex, event.key === "Enter");
           return handled();
         }
         if (event.key === "Escape") {
@@ -1956,13 +1979,19 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     } else if (activeOverlay === "args" && stage2?.kind === "choices" && stage2.items.length > 0) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         const step = event.key === "ArrowDown" ? 1 : -1;
+        const firstEnabled = firstEnabledOptionIndex(stage2.items);
+        if (step === -1 && !stage2.autoHighlightFirst && activeIndex === firstEnabled) {
+          setActiveIndex(-1);
+          return handled();
+        }
         const next = stepEnabledOptionIndex(stage2.items, activeIndex, step);
         if (next >= 0) setActiveIndex(next);
         return handled();
       }
       if (event.key === "Tab") {
-        if (activeIndex >= 0 && !stage2.items[activeIndex]?.disabledReason) {
-          pickArgChoice(activeIndex);
+        const target = activeIndex >= 0 ? activeIndex : firstEnabledOptionIndex(stage2.items);
+        if (target >= 0 && !stage2.items[target]?.disabledReason) {
+          pickArgChoice(target);
         }
         return handled();
       }
@@ -1971,7 +2000,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           pickArgChoice(activeIndex);
           return handled();
         }
-        // 当所有子选项均不可用时（如新会话下 `/swarm ` 的 `off` 置灰），回车不误选置灰项，交由正常提交流程裁决。
+        // 未高亮子命令（默认分支/混合命令自由文本态）或全项不可用时，回车直接交由正常提交流程裁决。
       }
       if (event.key === "Escape") {
         setDismissedAt(text);
@@ -2672,6 +2701,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 active={activeIndex}
                 onPick={pickArgChoice}
                 onHover={setActiveIndex}
+                onRunDefault={() => send()}
                 inputRef={editorBoxRef}
               />
             )}

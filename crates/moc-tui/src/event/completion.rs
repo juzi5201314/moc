@@ -117,7 +117,7 @@ pub(super) fn handle_completion_mouse(
                 if let Some(index) = completion.entry_at(mouse.column, mouse.row)
                     && let Some(comp) = app.completion.as_mut()
                 {
-                    comp.selected = index;
+                    comp.selected = Some(index);
                     accept_completion(app, Some(connection), false);
                 }
                 true
@@ -131,7 +131,7 @@ pub(super) fn handle_completion_mouse(
                 if let Some(index) = completion.entry_at(mouse.column, mouse.row)
                     && let Some(comp) = app.completion.as_mut()
                 {
-                    comp.selected = index;
+                    comp.selected = Some(index);
                 }
                 true
             } else {
@@ -223,7 +223,13 @@ pub(super) fn accept_completion(
     let Some(completion) = app.completion.take() else {
         return false;
     };
-    let chosen = completion.chosen().clone();
+    let Some(chosen) = completion
+        .chosen()
+        .or_else(|| (!submit_exact).then(|| completion.candidates.first()).flatten())
+        .cloned()
+    else {
+        return false;
+    };
     if let SlashPlacement::WithBody {
         at_start,
         preceded_by_newline,

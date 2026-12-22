@@ -126,7 +126,7 @@ pub fn draw_completion_menu(
         .enumerate()
     {
         let index = completion.offset + rel_index;
-        let selected = index == completion.selected;
+        let selected = completion.selected == Some(index);
         let prefix = if selected { "❯ " } else { "  " };
         let (prefix_style, label_style, desc_style) = if selected {
             (
@@ -180,15 +180,28 @@ pub fn draw_completion_menu(
             Style::new().fg(theme.gray_dim),
         )));
     }
-    let footer = overlay::footer(
-        &[
-            ("↑↓", t!("tui.hint.choose")),
-            ("tab/enter", t!("tui.hint.confirm")),
-            ("esc", t!("tui.hint.close")),
-        ],
-        content_width,
-        theme,
-    );
+    let footer = if completion.selected.is_none() {
+        overlay::footer(
+            &[
+                ("↑↓", t!("tui.hint.choose")),
+                ("tab", t!("tui.hint.confirm")),
+                ("enter", t!("tui.hint.send")),
+                ("esc", t!("tui.hint.close")),
+            ],
+            content_width,
+            theme,
+        )
+    } else {
+        overlay::footer(
+            &[
+                ("↑↓", t!("tui.hint.choose")),
+                ("tab/enter", t!("tui.hint.confirm")),
+                ("esc", t!("tui.hint.close")),
+            ],
+            content_width,
+            theme,
+        )
+    };
     // footer 是边框内最后一行正文：左边框 + 内边距之后起排。
     let footer_y = area.y + 1 + u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let keys = if footer_y < area.bottom().saturating_sub(1) {

@@ -9,7 +9,7 @@ fn exact_command_completion_wins_without_reordering_other_candidates() {
     app.prompt.text = "/compact".into();
     app.prompt.cursor = app.prompt.text.len();
     let completion = crate::widgets::completion::CompletionState::derive(&app).unwrap();
-    assert_eq!(completion.chosen().value, "/compact");
+    assert_eq!(completion.chosen().expect("首项存在").value, "/compact");
     let expected_prefixes: Vec<_> = prefix
         .candidates
         .iter()
@@ -82,9 +82,52 @@ fn exact_argument_and_command_enter_submit_while_tab_still_completes() {
 }
 
 #[test]
+fn optional_arg_enter_runs_default_while_arrows_and_tab_select_subcommand() {
+    let mut app = app_with_completion();
+    app.prompt.text = "/usage ".into();
+    app.prompt.cursor = app.prompt.text.len();
+    app.completion = crate::widgets::completion::CompletionState::derive(&app);
+    assert_eq!(app.completion.as_ref().and_then(|c| c.selected), None);
+
+    // 未高亮时 Enter 不劫持成 pricing，直接放行给提交逻辑执行 `/usage`。
+    assert!(!handle_completion_key(
+        &mut app,
+        None,
+        KeyModifiers::NONE,
+        KeyCode::Enter
+    ));
+    assert!(app.completion.is_none());
+    assert_eq!(app.prompt.text, "/usage ");
+
+    // ↓ 高亮首项后再 ↑ 可退回无高亮；Tab 在无高亮时补全首项。
+    app.completion = crate::widgets::completion::CompletionState::derive(&app);
+    assert!(handle_completion_key(
+        &mut app,
+        None,
+        KeyModifiers::NONE,
+        KeyCode::Down
+    ));
+    assert_eq!(app.completion.as_ref().and_then(|c| c.selected), Some(0));
+    assert!(handle_completion_key(
+        &mut app,
+        None,
+        KeyModifiers::NONE,
+        KeyCode::Up
+    ));
+    assert_eq!(app.completion.as_ref().and_then(|c| c.selected), None);
+    assert!(handle_completion_key(
+        &mut app,
+        None,
+        KeyModifiers::NONE,
+        KeyCode::Tab
+    ));
+    assert_eq!(app.prompt.text, "/usage pricing");
+}
+
+#[test]
 fn completion_navigation_wraps_and_accepts_with_enter() {
     let mut app = app_with_completion();
-    assert_eq!(app.completion.as_ref().map(|c| c.selected), Some(0));
+    assert_eq!(app.completion.as_ref().and_then(|c| c.selected), Some(0));
 
     let last = app
         .completion
@@ -102,7 +145,7 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
         KeyModifiers::NONE,
         KeyCode::Up
     ));
-    assert_eq!(app.completion.as_ref().map(|c| c.selected), Some(last));
+    assert_eq!(app.completion.as_ref().and_then(|c| c.selected), Some(last));
 
     // 向下循环回到第一项
     assert!(handle_completion_key(
@@ -111,7 +154,7 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
         KeyModifiers::NONE,
         KeyCode::Down
     ));
-    assert_eq!(app.completion.as_ref().map(|c| c.selected), Some(0));
+    assert_eq!(app.completion.as_ref().and_then(|c| c.selected), Some(0));
 
     // Enter 键确认当前选中的补全
     assert!(handle_completion_key(
@@ -134,7 +177,8 @@ fn completion_navigation_wraps_and_accepts_with_enter() {
     assert_eq!(
         app.completion
             .as_ref()
-            .map(|completion| completion.chosen().value.as_str()),
+            .and_then(|completion| completion.chosen())
+            .map(|candidate| candidate.value.as_str()),
         Some("/retry")
     );
     assert!(handle_completion_key(
@@ -189,7 +233,7 @@ async fn terminal_event_arrows_preserve_completion_selection() {
     app.prompt.insert_str_raw("/co");
     app.completion = crate::widgets::completion::CompletionState::derive(&app);
     assert!(app.completion.is_some());
-    assert_eq!(app.completion.as_ref().map(|c| c.selected), Some(0));
+    assert_eq!(app.completion.as_ref().and_then(|c| c.selected), Some(0));
 
     // 经由终端事件向下移动选中项，不应被 prompt_changed 重置
     handle_terminal_event(
@@ -201,7 +245,7 @@ async fn terminal_event_arrows_preserve_completion_selection() {
         )),
     );
     assert_eq!(
-        app.completion.as_ref().map(|c| c.selected),
+        app.completion.as_ref().and_then(|c| c.selected),
         Some(1),
         "下方向键应切换到下一个候选而不被重置"
     );
@@ -216,7 +260,7 @@ async fn terminal_event_arrows_preserve_completion_selection() {
         )),
     );
     assert_eq!(
-        app.completion.as_ref().map(|c| c.selected),
+        app.completion.as_ref().and_then(|c| c.selected),
         Some(2),
         "再次按下方向键继续切换"
     );
@@ -231,7 +275,7 @@ async fn terminal_event_arrows_preserve_completion_selection() {
         )),
     );
     assert_eq!(
-        app.completion.as_ref().map(|c| c.selected),
+        app.completion.as_ref().and_then(|c| c.selected),
         Some(1),
         "上方向键应切换回上一项"
     );

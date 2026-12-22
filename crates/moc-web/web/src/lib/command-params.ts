@@ -723,6 +723,10 @@ export type Stage2State =
       replaceEnd: number;
       items: Stage2ChoiceItem[];
       acceptsText: boolean;
+      /** 是否默认高亮首个可用子命令；可选参数留空或混合命令自由文本态为 false（Enter 直接放行默认/文本）。 */
+      autoHighlightFirst: boolean;
+      /** 可选参数留空直接执行默认分支时的禁用原因；必填参数或可用时为 null/undefined。 */
+      defaultDisabledReason?: string | null;
       ghostPlaceholder?: string;
     }
   | {
@@ -1563,6 +1567,7 @@ function matchResolvedChoiceCandidate(
   choice: ResolvedChoice,
   query: string,
   order: number,
+  matchDescription = true,
 ): ChoiceMatchResult | null {
   if (query.length === 0) {
     return { choice, rank: [0, 0, 0, order], matches: [] };
@@ -1579,7 +1584,8 @@ function matchResolvedChoiceCandidate(
         ? valueMatch
         : labelMatch
       : (valueMatch ?? labelMatch);
-  const descMatch = choice.description ? matchDescriptionText(choice.description, query) : null;
+  const descMatch =
+    matchDescription && choice.description ? matchDescriptionText(choice.description, query) : null;
 
   if (bestName) {
     return {
@@ -1612,7 +1618,7 @@ export function resolveStage2(
   ctx: CommandContext,
   preferHint = false,
 ): Stage2State | null {
-  // 仅取第一个分隔空格之后的文本作为参数段起点，避免多敲空格（如 `/ask  `）把光标挡在 `prefixLen` 之前。
+  // 仅取第一个分隔空格之后的文本作为参数段起点，避免多敲空格（如 `/ask  `）把光标挡在 `prefixLen` 之前或清空 `dismissedHintKey`。
   const head = /^([ \t]*)\/([\w-]+)([ \t])([\s\S]*)$/.exec(text);
   if (!head) return null;
   const leading = head[1];
@@ -1738,7 +1744,8 @@ export function resolveStage2(
     }
 
     const choices = resolveParamChoices(command, currentParam, ctx);
-    const split = /^(\S+)([ \t]+)([\s\S]*)$/.exec(argText);
+    const choiceArg = argText.replace(/^[ \t]+/, "");
+    const split = /^(\S+)([ \t]+)([\s\S]*)$/.exec(choiceArg);
     if (split) {
       const token = split[1];
       const matched = matchResolvedChoice(currentParam, choices, token);
@@ -1808,7 +1815,7 @@ export function resolveStage2(
       };
     }
 
-    const query = argText.toLowerCase();
+    const query = choiceArg.toLowerCase();
     if (currentParam.dynamic === "mcp_server" && choices.length === 0) {
       return {
         kind: "hint",
@@ -1819,14 +1826,17 @@ export function resolveStage2(
         empty: query === "",
         missingRequired: false,
         ghostPlaceholder:
-          argText === "" && caretAtEnd ? (currentParam.placeholder ?? undefined) : undefined,
+          choiceArg === "" && caretAtEnd ? (currentParam.placeholder ?? undefined) : undefined,
         emptyDynamicNotice: t("cmd.mcp_no_servers"),
       };
     }
 
     const scored: ChoiceMatchResult[] = [];
+    // 混合命令（如 `/swarm`、`/goal`）用户输入非空参数时不做描述词子串匹配，
+    // 防止中文短任务（如 `/swarm 改动`、`/goal 暂停`）误撞子命令描述并被回车劫持。
+    const matchDescription = !(currentParam.acceptsText && choiceArg.trim() !== "");
     for (let order = 0; order < choices.length; order += 1) {
-      const hit = matchResolvedChoiceCandidate(choices[order], argText, order);
+      const hit = matchResolvedChoiceCandidate(choices[order], choiceArg, order, matchDescription);
       if (hit) scored.push(hit);
     }
     scored.sort((a, b) => compareTuple(a.rank, b.rank));
@@ -1943,6 +1953,17 @@ export function resolveStage2(
         })
       : null;
 
+    const baseDefaultDisabled = !currentParam.required
+      ? defaultActionDisabledReason(command, currentParam, ctx)
+      : null;
+    const defaultDisabledReason = !currentParam.required
+      ? (baseDefaultDisabled ?? (hasTrailingBody ? t("cmd.disabled_with_body") : null))
+      : null;
+    // 仅必填纯枚举，或非混合可选参数已键入子命令前缀（如 `/usage p`）时自动高亮首项；
+    // 可选参数留空（如 `/usage `、`/mcp reconnect `）与混合命令一律不默认选中，避免 Enter 劫持默认/自由文本。
+    const autoHighlightFirst =
+      !currentParam.acceptsText && (currentParam.required || query.trim() !== "");
+
     return {
       kind: "choices",
       command,
@@ -1951,8 +1972,10 @@ export function resolveStage2(
       replaceEnd: prefixLen + argCursor,
       items,
       acceptsText: Boolean(currentParam.acceptsText),
+      autoHighlightFirst,
+      defaultDisabledReason,
       ghostPlaceholder:
-        argText === "" && caretAtEnd && !textFail
+        choiceArg === "" && caretAtEnd && !textFail
           ? (currentParam.placeholder ?? undefined)
           : undefined,
     };

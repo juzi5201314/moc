@@ -216,21 +216,21 @@ fn command_candidate(candidate: CommandCandidate) -> CompletionCandidate {
 }
 
 /// 参数段候选：按命令 spec 的 args 声明供给；插件命令与自由文本参数不出候选。
+///
+/// 返回 `(candidates, allow_none)`：`allow_none` 为真表示当前处于可选参数留空态
+/// （如 `/usage `、`/compact-skills cleanup `）或混合命令自由文本态（`/swarm`、`/goal`、`/grill`），
+/// 补全菜单初始不高亮任何子项，`Enter` 直接执行默认行为或发送自由文本。
 fn arg_candidates(
     app: &App,
     name: &str,
     args: &str,
     has_trailing_body: bool,
-) -> Option<Vec<CompletionCandidate>> {
-    // 只补全第一个参数；`args` 里再出现空白说明参数已完整。
-    if args.contains(char::is_whitespace) {
-        return None;
-    }
+) -> Option<(Vec<CompletionCandidate>, bool)> {
     let spec = app.commands.builtin(name)?;
     if !command_visible(app, spec, false) {
         return None;
     }
-    let values: Vec<String> = match &spec.args {
+    let raw_values: Vec<String> = match &spec.args {
         ArgCompletion::None => return None,
         ArgCompletion::Choices(choices) => choices
             .iter()
@@ -242,8 +242,15 @@ fn arg_candidates(
             .filter(|choice| arg_choice_available(app, spec.id, choice, has_trailing_body))
             .collect(),
     };
+    // 只有存在含空白的多词候选（如 `cleanup all`）时，才继续在含空白参数段里做匹配。
+    let has_multi_word = raw_values
+        .iter()
+        .any(|choice| choice.contains(char::is_whitespace));
+    if args.contains(char::is_whitespace) && !has_multi_word {
+        return None;
+    }
     let description = t!("tui.complete.args_fmt", name = spec.name).into_owned();
-    let mut ranked: Vec<((u8, u32, usize), CompletionCandidate)> = values
+    let mut ranked: Vec<((u8, u32, usize), CompletionCandidate)> = raw_values
         .into_iter()
         .enumerate()
         .filter_map(|(order, value)| {
@@ -263,7 +270,12 @@ fn arg_candidates(
         })
         .collect();
     ranked.sort_by_key(|(rank, _)| *rank);
-    Some(ranked.into_iter().map(|(_, candidate)| candidate).collect())
+    let is_mixed = matches!(spec.id, CommandId::Swarm | CommandId::Goal | CommandId::Grill);
+    let allow_none = is_mixed || args.is_empty() || args.ends_with(char::is_whitespace);
+    Some((
+        ranked.into_iter().map(|(_, candidate)| candidate).collect(),
+        allow_none,
+    ))
 }
 
 /// 动态参数候选的实际数据；每种来源从 app 状态取当前可用集合。
@@ -313,7 +325,10 @@ pub enum SlashPlacement {
 #[derive(Debug, Clone)]
 pub struct CompletionState {
     pub candidates: Vec<CompletionCandidate>,
-    pub selected: usize,
+    /// 当前高亮下标；`None` 表示未选中任何子项（此时 Enter 直接执行默认/发送原输入，Tab 补全首项）。
+    pub selected: Option<usize>,
+    /// 是否允许通过方向键退回「无高亮」状态（可选参数留空态与混合命令自由文本态为 true）。
+    pub allow_none: bool,
     pub replace_range: Range<usize>,
     /// 斜杠命令补全确认时的写入策略。
     pub placement: SlashPlacement,
@@ -408,7 +423,8 @@ impl CompletionState {
             if !candidates.is_empty() {
                 return Some(Self {
                     candidates,
-                    selected: 0,
+                    selected: Some(0),
+                    allow_none: false,
                     replace_range: range,
                     placement,
                     area: Rect::default(),
@@ -419,7 +435,7 @@ impl CompletionState {
             return None;
         }
 
-        // 2. 头部已有命令且光标位于第一参数槽：按光标前片段补全参数，不吞掉光标后已有正文。
+        // 2. 头部已有命令且光标位于参数槽：按光标前片段补全参数，不吞掉光标后已有正文。
         let before = &text[..cursor];
         if before.contains('\n') {
             return None;
@@ -432,13 +448,14 @@ impl CompletionState {
         let args = &args_with_sep[sep_len..];
         let replace_start = leading_ws + 1 + name.len() + 1 + sep_len;
         let has_trailing_body = !text[cursor..].trim().is_empty();
-        let candidates = arg_candidates(app, name, args, has_trailing_body)?;
+        let (candidates, allow_none) = arg_candidates(app, name, args, has_trailing_body)?;
         if candidates.is_empty() {
             return None;
         }
         Some(Self {
             candidates,
-            selected: 0,
+            selected: (!allow_none).then_some(0),
+            allow_none,
             replace_range: replace_start..cursor,
             placement: SlashPlacement::Replace,
             area: Rect::default(),
@@ -457,7 +474,8 @@ impl CompletionState {
             .collect::<Vec<_>>();
         (!candidates.is_empty()).then_some(Self {
             candidates,
-            selected: 0,
+            selected: Some(0),
+            allow_none: false,
             replace_range,
             placement: SlashPlacement::Replace,
             area: Rect::default(),
@@ -470,7 +488,10 @@ impl CompletionState {
         if self.candidates.is_empty() {
             return;
         }
-        self.selected = (self.selected + 1) % self.candidates.len();
+        self.selected = Some(match self.selected {
+            None => 0,
+            Some(index) => (index + 1) % self.candidates.len(),
+        });
         self.adjust_scroll();
     }
 
@@ -478,7 +499,11 @@ impl CompletionState {
         if self.candidates.is_empty() {
             return;
         }
-        self.selected = (self.selected + self.candidates.len() - 1) % self.candidates.len();
+        self.selected = match self.selected {
+            None => Some(self.candidates.len() - 1),
+            Some(0) if self.allow_none => None,
+            Some(index) => Some((index + self.candidates.len() - 1) % self.candidates.len()),
+        };
         self.adjust_scroll();
     }
 
@@ -491,14 +516,17 @@ impl CompletionState {
         let count = self.candidates.len();
         if count == 0 {
             self.offset = 0;
-            self.selected = 0;
+            self.selected = None;
             return;
         }
-        self.selected = self.selected.min(count - 1);
-        if self.selected < self.offset {
-            self.offset = self.selected;
-        } else if self.selected >= self.offset + page {
-            self.offset = self.selected + 1 - page;
+        if let Some(selected) = self.selected {
+            let clamped = selected.min(count - 1);
+            self.selected = Some(clamped);
+            if clamped < self.offset {
+                self.offset = clamped;
+            } else if clamped >= self.offset + page {
+                self.offset = clamped + 1 - page;
+            }
         }
         self.offset = self.offset.min(count.saturating_sub(page));
     }
@@ -531,8 +559,8 @@ impl CompletionState {
         (index < self.candidates.len()).then_some(index)
     }
 
-    pub fn chosen(&self) -> &CompletionCandidate {
-        &self.candidates[self.selected]
+    pub fn chosen(&self) -> Option<&CompletionCandidate> {
+        self.selected.and_then(|idx| self.candidates.get(idx))
     }
 }
 
@@ -663,8 +691,8 @@ mod tests {
             0..7,
         )
         .expect("资源候选");
-        assert_eq!(state.chosen().value, "local://");
-        assert!(!state.chosen().append_space);
+        assert_eq!(state.chosen().expect("首项存在").value, "local://");
+        assert!(!state.chosen().expect("首项存在").append_space);
     }
 
     #[test]
@@ -721,5 +749,59 @@ mod tests {
         let grill_vals: Vec<&str> = grill.candidates.iter().map(|c| c.value.as_str()).collect();
         assert_eq!(grill_vals, ["quick", "balanced", "deep"]);
         assert_eq!(grill.replace_range, "/grill ".len().."/grill ".len());
+        assert_eq!(grill.selected, None);
+        assert!(grill.allow_none);
+    }
+
+    #[test]
+    fn optional_and_mixed_arg_completion_starts_unselected_and_handles_multi_word_args() {
+        // `/usage `（含多空格）初始无高亮且 allow_none=true；输入子命令前缀 `/usage p` 后自动高亮首项。
+        for text in ["/usage ", "/usage  "] {
+            let state = CompletionState::derive(&app_with_session(text)).expect("应弹出 usage 子命令");
+            assert_eq!(state.selected, None);
+            assert!(state.allow_none);
+            assert_eq!(
+                state.candidates.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(),
+                ["pricing", "refresh"]
+            );
+        }
+        let prefix = CompletionState::derive(&app_with_session("/usage p")).expect("前缀匹配");
+        assert_eq!(prefix.selected, Some(0));
+        assert!(!prefix.allow_none);
+
+        // `/compact-skills cleanup ` 支持二级多词补全 `cleanup all`，且初始无高亮防误清全部缓存。
+        let cleanup = CompletionState::derive(&app_with_session("/compact-skills cleanup "))
+            .expect("应弹出 cleanup all");
+        assert_eq!(cleanup.selected, None);
+        assert!(cleanup.allow_none);
+        assert_eq!(cleanup.candidates[0].value, "cleanup all");
+        let cleanup_prefix =
+            CompletionState::derive(&app_with_session("/compact-skills cleanup a")).expect("二级前缀");
+        assert_eq!(cleanup_prefix.selected, Some(0));
+        assert!(!cleanup_prefix.allow_none);
+        assert!(CompletionState::derive(&app_with_session("/compact-skills cleanup all x")).is_none());
+
+        // 混合命令（`/swarm`）即便输入前缀也不默认高亮，避免误撞 `off`。
+        let mut swarm_app = app_with_session("/swarm of");
+        swarm_app.swarm.summary = Some(moc_protocol::SwarmSummary {
+            swarm_id: "sw_1".into(),
+            title: "t".into(),
+            phase: moc_protocol::SwarmPhase::Running,
+            paused: false,
+            version: 1,
+            member_count: 1,
+            working_count: 0,
+            open_tasks: 0,
+            done_tasks: 0,
+            active_claims: 0,
+            unresolved_blockers: 0,
+            escalations: 0,
+            unread_count: 0,
+            updated_at_ms: 0,
+        });
+        let swarm = CompletionState::derive(&swarm_app).expect("应弹出 off 供手动选择");
+        assert_eq!(swarm.candidates[0].value, "off");
+        assert_eq!(swarm.selected, None);
+        assert!(swarm.allow_none);
     }
 }

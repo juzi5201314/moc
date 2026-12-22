@@ -856,4 +856,94 @@ describe("command-params 结构化参数引擎", () => {
       }
     }
   });
+
+  it("可选参数留空（含多余空格）与混合命令不自动高亮，且混合命令不误撞子命令描述", () => {
+    const usageCmd: SlashCommand = {
+      name: "usage",
+      description: "查看用量或管理价格",
+      group: "context",
+      needsSession: true,
+      availableDuringTask: true,
+      params: [
+        {
+          name: "action",
+          kind: "choice",
+          required: false,
+          description: "用量操作",
+          defaultBehavior: "打开当前会话用量详情",
+          choices: [
+            { value: "pricing", description: "打开在线模型价格配置页" },
+            { value: "refresh", description: "刷新在线价格源" },
+          ],
+        },
+      ],
+    };
+    const swarmCmd: SlashCommand = {
+      name: "swarm",
+      description: "管理蜂群",
+      group: "session",
+      needsSession: false,
+      availableDuringTask: true,
+      params: [
+        {
+          name: "task",
+          kind: "choice",
+          required: false,
+          acceptsText: true,
+          description: "任务描述",
+          defaultBehavior: "打开蜂群看板",
+          defaultRequires: ["swarm_present"],
+          choices: [
+            {
+              value: "off",
+              description: "退出当前蜂群，保留历史与文件改动",
+              requires: ["swarm_active"],
+            },
+          ],
+        },
+      ],
+    };
+    const testCommands = [...COMMANDS, usageCmd, swarmCmd];
+
+    // 可选子命令留空（含多个分隔空格）：不自动高亮，默认可执行。
+    for (const input of ["/usage ", "/usage  "]) {
+      const stage = resolveStage2(input, input.length, testCommands, undefined, BASE_CTX);
+      expect(stage?.kind).toBe("choices");
+      if (stage?.kind === "choices") {
+        expect(stage.autoHighlightFirst).toBe(false);
+        expect(stage.defaultDisabledReason).toBeNull();
+      }
+    }
+
+    // 非混合可选参数输入前缀后恢复自动高亮，方便回车补全。
+    const usagePrefix = resolveStage2("/usage p", 8, testCommands, undefined, BASE_CTX);
+    expect(usagePrefix?.kind).toBe("choices");
+    if (usagePrefix?.kind === "choices") {
+      expect(usagePrefix.autoHighlightFirst).toBe(true);
+    }
+
+    // 二级可选参数留空同样不自动高亮（避免 `/mcp reconnect ` 误选首个 server）。
+    const mcpServers = resolveStage2("/mcp reconnect ", 15, testCommands, undefined, BASE_CTX);
+    expect(mcpServers?.kind).toBe("choices");
+    if (mcpServers?.kind === "choices") {
+      expect(mcpServers.autoHighlightFirst).toBe(false);
+      expect(mcpServers.defaultDisabledReason).toBeNull();
+    }
+
+    // 混合命令输入中文短任务（命中 `off` 描述里的「改动」）不误弹阻断菜单；
+    // 输入子命令前缀 `/swarm of` 时也不自动高亮，Enter 仍按自由文本发送。
+    const swarmCtx: CommandContext = { ...BASE_CTX, swarmPresent: true, swarmActive: true };
+    const swarmText = resolveStage2("/swarm 改动", 9, testCommands, undefined, swarmCtx);
+    expect(swarmText?.kind).toBe("hint");
+    const swarmPrefix = resolveStage2("/swarm of", 9, testCommands, undefined, swarmCtx);
+    expect(swarmPrefix?.kind).toBe("choices");
+    if (swarmPrefix?.kind === "choices") {
+      expect(swarmPrefix.autoHighlightFirst).toBe(false);
+    }
+    const goalPrefix = resolveStage2("/goal p", 7, testCommands, undefined, BASE_CTX);
+    expect(goalPrefix?.kind).toBe("choices");
+    if (goalPrefix?.kind === "choices") {
+      expect(goalPrefix.autoHighlightFirst).toBe(false);
+    }
+  });
 });

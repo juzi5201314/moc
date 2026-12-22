@@ -499,6 +499,7 @@ export function CommandArgMenu({
   active,
   onPick,
   onHover,
+  onRunDefault,
   inputRef,
 }: {
   id: string;
@@ -507,12 +508,20 @@ export function CommandArgMenu({
   active: number;
   onPick: (index: number) => void;
   onHover: (index: number) => void;
+  onRunDefault?: () => void;
   inputRef: RefObject<HTMLElement | null>;
 }) {
   const t = useT();
   const listRef = useRef<HTMLDivElement>(null);
   const safeActive =
     active >= 0 && active < state.items.length && !state.items[active].disabledReason ? active : -1;
+  const canRunDefault = Boolean(
+    !state.param.required &&
+      !state.defaultDisabledReason &&
+      state.param.defaultBehavior &&
+      onRunDefault,
+  );
+  const defaultArmed = canRunDefault && safeActive < 0;
 
   useEffect(() => {
     if (safeActive < 0) return;
@@ -617,12 +626,36 @@ export function CommandArgMenu({
         })}
       </div>
 
-      {state.param.defaultBehavior && (
-        <div className="mt-1 border-t border-border-subtle px-2 pt-1.5 pb-0.5 text-2xs text-text-tertiary">
-          <span className="font-medium text-muted-foreground">{t("cmd.default")}: </span>
-          {state.param.defaultBehavior}
-        </div>
-      )}
+      {state.param.defaultBehavior &&
+        (canRunDefault ? (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-slot="command-default-action"
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseMove={() => onHover(-1)}
+            onClick={onRunDefault}
+            className={cn(
+              "mt-1 flex w-full items-center justify-between gap-2 rounded-md border-t border-border-subtle px-2 pt-1.5 pb-1 text-left text-2xs text-text-tertiary transition-colors",
+              defaultArmed ? "bg-accent/55 hover:bg-accent" : "hover:bg-accent/70",
+            )}
+          >
+            <span className="min-w-0 truncate">
+              <span className="font-medium text-muted-foreground">{t("cmd.default")}: </span>
+              {state.param.defaultBehavior}
+            </span>
+            {defaultArmed && (
+              <kbd className="shrink-0 rounded bg-[var(--inline-code-bg)] px-1.5 py-px font-mono text-2xs text-foreground">
+                Enter ↵
+              </kbd>
+            )}
+          </button>
+        ) : (
+          <div className="mt-1 border-t border-border-subtle px-2 pt-1.5 pb-0.5 text-2xs text-text-tertiary">
+            <span className="font-medium text-muted-foreground">{t("cmd.default")}: </span>
+            {state.param.defaultBehavior}
+          </div>
+        ))}
     </PopoverContent>
   );
 }

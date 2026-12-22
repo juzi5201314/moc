@@ -18,6 +18,7 @@ import { createView } from "@/lib/transcript-model";
 import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { useTranscript } from "@/store/transcript";
+import { useUi } from "@/store/ui";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
 import { ComposerBar } from "./composer-bar";
@@ -691,6 +692,125 @@ it("ComposerBar 已有正文时可直接输入 /swarm 前置命令，输入 /hel
     const newOption = view.getByRole("option", { name: /\/new/ });
     expect(newOption.getAttribute("aria-disabled")).toBe("true");
   } finally {
+    useComposer.setState({ drafts: {}, pending: {} });
+    useTranscript.setState((state) => {
+      const bySession = { ...state.bySession };
+      const asks = { ...state.asks };
+      delete bySession[sessionId];
+      delete asks[sessionId];
+      return { ...state, bySession, asks };
+    });
+  }
+});
+
+it("ComposerBar 方案 C：/us 回车展开 /usage 并保持无高亮，/usage 精确回车直达，Default 行可点击", () => {
+  stubBrowserEnv(1280);
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+  const sessionId = "usage-option-c-session";
+  useTranscript.setState((state) => ({
+    ...state,
+    bySession: {
+      ...state.bySession,
+      [sessionId]: createView({
+        id: sessionId,
+        title: "Usage test",
+        cwd: "/tmp/demo",
+        model: "gpt-test",
+        engine: "standard",
+        engine_locked: false,
+        permission: "workspace",
+        autonomy: "default",
+        plan_active: false,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+      }),
+    },
+    asks: { ...state.asks, [sessionId]: [] },
+  }));
+  useConnection.setState((state) => ({
+    ...state,
+    commands: [
+      {
+        name: "usage",
+        description: "Show usage or manage pricing",
+        aliases: [],
+        usage: "[pricing|refresh [source]]",
+        group: "context",
+        needsSession: true,
+        availableDuringTask: true,
+        availableInSide: true,
+        params: [
+          {
+            name: "action",
+            kind: "choice",
+            required: false,
+            description: "Usage action",
+            defaultBehavior: "Open current session usage details",
+            choices: [
+              { value: "pricing", description: "Open pricing settings" },
+              { value: "refresh", description: "Refresh pricing sources" },
+            ],
+          },
+        ],
+      },
+    ],
+  }));
+  useUi.setState({ statusPopover: null });
+
+  try {
+    useComposer.getState().setText(sessionId, "/us");
+    const view = render(
+      <MotionConfig reducedMotion="always">
+        <TooltipProvider>
+          <ComposerBar sessionId={sessionId} inline />
+        </TooltipProvider>
+      </MotionConfig>,
+    );
+    const editor = view.container.querySelector(".cm-content") as HTMLElement;
+
+    // 1. 模糊输入 `/us` 按 Enter：展开 `/usage ` 并打开参数菜单，但子命令均未选中。
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(useComposer.getState().drafts[sessionId]?.text).toBe("/usage ");
+    const pricingOpt = view.getByRole("option", { name: /^pricing/ });
+    const refreshOpt = view.getByRole("option", { name: /^refresh/ });
+    expect(pricingOpt.getAttribute("aria-selected")).toBe("false");
+    expect(refreshOpt.getAttribute("aria-selected")).toBe("false");
+    const defaultBtn = document.querySelector(
+      '[data-slot="command-default-action"]',
+    ) as HTMLButtonElement;
+    expect(defaultBtn).not.toBeNull();
+    expect(defaultBtn.textContent).toContain("Enter ↵");
+
+    // 2. ↓ 高亮首项后再 ↑ 退回无高亮；再按 Enter 直接执行默认 `/usage` 打开用量浮层。
+    fireEvent.keyDown(editor, { key: "ArrowDown" });
+    expect(view.getByRole("option", { name: /^pricing/ }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    fireEvent.keyDown(editor, { key: "ArrowUp" });
+    expect(view.getByRole("option", { name: /^pricing/ }).getAttribute("aria-selected")).toBe(
+      "false",
+    );
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(useUi.getState().statusPopover).toEqual({ sessionId, kind: "usage" });
+    expect(useComposer.getState().drafts[sessionId]?.text ?? "").toBe("");
+
+    // 3. 精确输入 `/usage` 按 Enter 一步直达默认；进入 `/usage ` 后点击 Default 同样直达。
+    useUi.setState({ statusPopover: null });
+    act(() => useComposer.getState().setText(sessionId, "/usage"));
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(useUi.getState().statusPopover).toEqual({ sessionId, kind: "usage" });
+
+    useUi.setState({ statusPopover: null });
+    act(() => useComposer.getState().setText(sessionId, "/usage "));
+    fireEvent.click(
+      document.querySelector('[data-slot="command-default-action"]') as HTMLButtonElement,
+    );
+    expect(useUi.getState().statusPopover).toEqual({ sessionId, kind: "usage" });
+  } finally {
+    useUi.setState({ statusPopover: null });
     useComposer.setState({ drafts: {}, pending: {} });
     useTranscript.setState((state) => {
       const bySession = { ...state.bySession };
