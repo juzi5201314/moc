@@ -918,7 +918,7 @@ impl LineVisitor for ExtractOrScan<'_> {
                 }
             }
             ScanMode::Stream { pending, .. } => {
-                if !self.prefilter || raw_contains(line, self.needle, Some(self.finder)) {
+                if !self.prefilter || raw_contains(line, self.needle, self.finder) {
                     collect_with_finder(line, self.needle, self.finder, pending);
                     keep_latest(pending);
                 }
@@ -1048,7 +1048,7 @@ struct Search<'query> {
 #[cfg(test)]
 impl LineVisitor for Search<'_> {
     fn line(&mut self, line: &[u8], _: log::LinePosition) -> Result<(), CoreError> {
-        if !self.prefilter || raw_contains(line, self.needle, Some(self.finder)) {
+        if !self.prefilter || raw_contains(line, self.needle, self.finder) {
             collect_with_finder(line, self.needle, self.finder, &mut self.pending);
             keep_latest(&mut self.pending);
         }
@@ -1072,19 +1072,13 @@ fn keep_latest(matches: &mut Vec<SessionSearchMatch>) {
 }
 
 /// 原始行的小写预筛：needle 已小写，两边一致折叠后命中行必然包含它。
-fn raw_contains(line: &[u8], needle: &str, finder: Option<&memchr::memmem::Finder<'_>>) -> bool {
+fn raw_contains(line: &[u8], needle: &str, finder: &memchr::memmem::Finder<'_>) -> bool {
     if needle.is_ascii() {
         let lowered = line.to_ascii_lowercase();
-        match finder {
-            Some(finder) => finder.find(&lowered).is_some(),
-            None => memchr::memmem::find(&lowered, needle.as_bytes()).is_some(),
-        }
+        finder.find(&lowered).is_some()
     } else {
         let lowered = String::from_utf8_lossy(line).to_lowercase();
-        match finder {
-            Some(finder) => finder.find(lowered.as_bytes()).is_some(),
-            None => lowered.contains(needle),
-        }
+        finder.find(lowered.as_bytes()).is_some()
     }
 }
 
@@ -1609,7 +1603,7 @@ mod tests {
         let table = SessionTable::new(dir.path(), false);
         let _ = table.list_unlocked().await.unwrap();
 
-        // 1. 基线串行扫描（300 份全部扫描，查询无命中以覆盖完整 300 份）
+        // 1. 基线串行扫描（300 份全部扫描；仅 3 份命中，后续冷/热搜索以 limit=20 覆盖完整 300 份）
         let serial_start = Instant::now();
         let mut serial_hits = 0usize;
         for path in &transcript_paths {
