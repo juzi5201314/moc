@@ -401,6 +401,12 @@ export type SessionView = {
   recoverable: RecoverableWorkSummary | null;
   /** 最近一次主操作是否在提示启动/落盘前即被服务端拒绝（`operation_finished` 无 `prompt_id`）。 */
   preStartRejected?: boolean;
+  /** 当前 `blocks` 中是否存在对应类型的瞬态/等待通知，避免流式增量全表扫描 `blocks`。 */
+  hasRetryNotice: boolean;
+  hasProviderWaitNotice: boolean;
+  hasTransientNotice: boolean;
+  /** 活动工具的块路径索引（`toolCallId -> [rootIndex, ...childIndices]`），避免热路径递归扫描历史子调用树。 */
+  activeToolPaths: Record<string, number[]>;
   seq: number;
 };
 
@@ -431,6 +437,10 @@ export function createView(info: SessionInfo): SessionView {
     grillDecisions: [],
     swarm: null,
     recoverable: null,
+    hasRetryNotice: false,
+    hasProviderWaitNotice: false,
+    hasTransientNotice: false,
+    activeToolPaths: {},
     seq: 0,
   };
 }
@@ -575,19 +585,25 @@ function newTool(
 }
 
 /** 只在顶层块序列里从后往前找工具块，不进入历史子调用树（避免 Immer 代理风暴）。 */
-function findTopLevelTool(blocks: Block[], toolCallId: string): ToolBlock | undefined {
+function findTopLevelToolWithIndex(
+  blocks: Block[],
+  toolCallId: string,
+): { block: ToolBlock; index: number } | undefined {
   for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index];
-    if (block.kind === "tool" && block.toolCallId === toolCallId) return block;
+    if (block.kind === "tool" && block.toolCallId === toolCallId) return { block, index };
   }
   return undefined;
 }
 
 /** 在指定父工具的直接子调用中从后往前查找。 */
-function findChildTool(parent: ToolBlock, toolCallId: string): ToolBlock | undefined {
+function findChildToolWithIndex(
+  parent: ToolBlock,
+  toolCallId: string,
+): { block: ToolBlock; index: number } | undefined {
   for (let index = parent.children.length - 1; index >= 0; index--) {
     const child = parent.children[index];
-    if (child.toolCallId === toolCallId) return child;
+    if (child.toolCallId === toolCallId) return { block: child, index };
   }
   return undefined;
 }
@@ -602,6 +618,194 @@ export function findTool(blocks: Block[], toolCallId: string): ToolBlock | undef
     if (child) return child;
   }
   return undefined;
+}
+
+function isOpenToolStatus(status: ToolRunState): boolean {
+  return status === "running" || status === "generating" || status === "queued";
+}
+
+function toolAtPath(blocks: Block[], path: readonly number[] | undefined): ToolBlock | undefined {
+  if (!path || path.length === 0) return undefined;
+  const root = blocks[path[0]];
+  if (root?.kind !== "tool") return undefined;
+  let current: ToolBlock = root;
+  for (let i = 1; i < path.length; i++) {
+    const child = current.children[path[i]];
+    if (!child) return undefined;
+    current = child;
+  }
+  return current;
+}
+
+function findChildToolWithPath(
+  children: ToolBlock[],
+  toolCallId: string,
+): { block: ToolBlock; path: number[] } | undefined {
+  for (let index = children.length - 1; index >= 0; index--) {
+    const child = children[index];
+    if (child.toolCallId === toolCallId) return { block: child, path: [index] };
+    const nested = findChildToolWithPath(child.children, toolCallId);
+    if (nested) return { block: nested.block, path: [index, ...nested.path] };
+  }
+  return undefined;
+}
+
+function findToolWithPath(
+  blocks: Block[],
+  toolCallId: string,
+): { block: ToolBlock; path: number[] } | undefined {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.kind !== "tool") continue;
+    if (block.toolCallId === toolCallId) return { block, path: [index] };
+    const nested = findChildToolWithPath(block.children, toolCallId);
+    if (nested) return { block: nested.block, path: [index, ...nested.path] };
+  }
+  return undefined;
+}
+
+function setActiveToolPath(view: SessionView, toolCallId: string, path: number[]): void {
+  view.activeToolPaths[toolCallId] = path;
+}
+
+function deleteActiveToolPath(view: SessionView, toolCallId: string): void {
+  if (toolCallId in view.activeToolPaths) {
+    delete view.activeToolPaths[toolCallId];
+  }
+}
+
+/** 外部改写或前插 `view.blocks` 导致块下标整体偏移后，清空活动工具路径缓存。 */
+export function invalidateActiveToolIndex(view: SessionView): void {
+  if (Object.keys(view.activeToolPaths).length > 0) {
+    view.activeToolPaths = {};
+  }
+}
+
+/** 按移除的顶层块下标（升序）原地平移活动工具根下标，避免扫描历史块。 */
+function shiftActiveToolRootIndices(view: SessionView, removedIndices: readonly number[]): void {
+  if (removedIndices.length === 0) return;
+  const entries = Object.entries(view.activeToolPaths);
+  if (entries.length === 0) return;
+  for (const [id, path] of entries) {
+    if (path.length === 0) {
+      delete view.activeToolPaths[id];
+      continue;
+    }
+    const rootIndex = path[0];
+    let shift = 0;
+    let removed = false;
+    for (const r of removedIndices) {
+      if (r < rootIndex) shift += 1;
+      else if (r === rootIndex) {
+        removed = true;
+        break;
+      } else {
+        break;
+      }
+    }
+    if (removed) delete view.activeToolPaths[id];
+    else if (shift > 0) path[0] = rootIndex - shift;
+  }
+}
+
+/** 在子调用数组因插入/裁剪发生下标偏移时，重新同步该父工具下仍处于活动态的子工具路径。 */
+function indexChildTools(
+  view: SessionView,
+  children: readonly ToolBlock[],
+  parentPath: readonly number[],
+): void {
+  for (let index = 0; index < children.length; index++) {
+    const child = children[index];
+    const path = [...parentPath, index];
+    if (!child.planned && isOpenToolStatus(child.status)) {
+      view.activeToolPaths[child.toolCallId] = path;
+    }
+    if (child.children.length > 0) {
+      indexChildTools(view, child.children, path);
+    }
+  }
+}
+
+/** 快照水合时重算瞬态/等待通知标记与活动工具索引。 */
+function rebuildViewIndexes(view: SessionView): void {
+  let hasRetry = false;
+  let hasProviderWait = false;
+  let hasTransient = false;
+  const activeToolPaths: Record<string, number[]> = {};
+  const indexChildren = (children: readonly ToolBlock[], parentPath: readonly number[]) => {
+    for (let index = 0; index < children.length; index++) {
+      const child = children[index];
+      const path = [...parentPath, index];
+      if (!child.planned && isOpenToolStatus(child.status)) {
+        activeToolPaths[child.toolCallId] = path;
+      }
+      if (child.children.length > 0) indexChildren(child.children, path);
+    }
+  };
+  for (let index = 0; index < view.blocks.length; index++) {
+    const block = view.blocks[index];
+    if (block.kind === "status") {
+      if (block.retryWait) hasRetry = true;
+      if (block.providerWait) hasProviderWait = true;
+      if (block.transient) hasTransient = true;
+    } else if (block.kind === "tool") {
+      if (isOpenToolStatus(block.status)) {
+        activeToolPaths[block.toolCallId] = [index];
+      }
+      if (block.children.length > 0) {
+        indexChildren(block.children, [index]);
+      }
+    }
+  }
+  view.hasRetryNotice = hasRetry;
+  view.hasProviderWaitNotice = hasProviderWait;
+  view.hasTransientNotice = hasTransient;
+  view.activeToolPaths = activeToolPaths;
+}
+
+/** 优先通过路径索引定位活动工具，仅在缓存未命中或下标错位时回退到递归扫描。 */
+function resolveActiveToolWithPath(
+  view: SessionView,
+  toolCallId: string,
+  cacheOnMiss = true,
+): { block: ToolBlock; path: number[] } | undefined {
+  const path = view.activeToolPaths[toolCallId];
+  if (path) {
+    const candidate = toolAtPath(view.blocks, path);
+    if (candidate && candidate.toolCallId === toolCallId) {
+      return { block: candidate, path };
+    }
+    delete view.activeToolPaths[toolCallId];
+  }
+  const found = findToolWithPath(view.blocks, toolCallId);
+  if (!found) return undefined;
+  if (cacheOnMiss && isOpenToolStatus(found.block.status)) {
+    view.activeToolPaths[toolCallId] = found.path;
+  }
+  return found;
+}
+
+function resolveActiveTool(
+  view: SessionView,
+  toolCallId: string,
+  cacheOnMiss = true,
+): ToolBlock | undefined {
+  return resolveActiveToolWithPath(view, toolCallId, cacheOnMiss)?.block;
+}
+
+function resolveTopLevelTool(
+  view: SessionView,
+  toolCallId: string,
+): { block: ToolBlock; index: number } | undefined {
+  const path = view.activeToolPaths[toolCallId];
+  if (path && path.length === 1) {
+    const candidate = view.blocks[path[0]];
+    if (candidate?.kind === "tool" && candidate.toolCallId === toolCallId) {
+      return { block: candidate, index: path[0] };
+    }
+    delete view.activeToolPaths[toolCallId];
+  }
+  return findTopLevelToolWithIndex(view.blocks, toolCallId);
 }
 
 function findBash(
@@ -1383,30 +1587,72 @@ function pushPromptStatus(
 }
 
 function clearRetryNotice(view: SessionView, promptId?: string): void {
-  const matches = (block: Block): boolean =>
-    block.kind === "status" &&
-    Boolean(block.retryWait) &&
-    (promptId === undefined || block.retryWait?.promptId === promptId);
-  if (!view.blocks.some(matches)) return;
-  view.blocks = view.blocks.filter((block) => !matches(block));
+  if (!view.hasRetryNotice) return;
+  const removedIndices: number[] = [];
+  let remaining = false;
+  const next: Block[] = [];
+  for (let index = 0; index < view.blocks.length; index++) {
+    const block = view.blocks[index];
+    if (block.kind === "status" && block.retryWait) {
+      if (promptId === undefined || block.retryWait.promptId === promptId) {
+        removedIndices.push(index);
+        continue;
+      }
+      remaining = true;
+    }
+    next.push(block);
+  }
+  view.hasRetryNotice = remaining;
+  if (removedIndices.length > 0) {
+    view.blocks = next;
+    shiftActiveToolRootIndices(view, removedIndices);
+  }
 }
 
 function clearTransientNotice(view: SessionView, promptId?: string): void {
-  const matches = (block: Block): boolean =>
-    block.kind === "status" &&
-    Boolean(block.transient) &&
-    (promptId === undefined || block.transient?.promptId === promptId);
-  if (!view.blocks.some(matches)) return;
-  view.blocks = view.blocks.filter((block) => !matches(block));
+  if (!view.hasTransientNotice) return;
+  const removedIndices: number[] = [];
+  let remaining = false;
+  const next: Block[] = [];
+  for (let index = 0; index < view.blocks.length; index++) {
+    const block = view.blocks[index];
+    if (block.kind === "status" && block.transient) {
+      if (promptId === undefined || block.transient.promptId === promptId) {
+        removedIndices.push(index);
+        continue;
+      }
+      remaining = true;
+    }
+    next.push(block);
+  }
+  view.hasTransientNotice = remaining;
+  if (removedIndices.length > 0) {
+    view.blocks = next;
+    shiftActiveToolRootIndices(view, removedIndices);
+  }
 }
 
 function clearProviderWaitNotice(view: SessionView, promptId?: string): void {
-  const matches = (block: Block): boolean =>
-    block.kind === "status" &&
-    Boolean(block.providerWait) &&
-    (promptId === undefined || block.providerWait?.promptId === promptId);
-  if (!view.blocks.some(matches)) return;
-  view.blocks = view.blocks.filter((block) => !matches(block));
+  if (!view.hasProviderWaitNotice) return;
+  const removedIndices: number[] = [];
+  let remaining = false;
+  const next: Block[] = [];
+  for (let index = 0; index < view.blocks.length; index++) {
+    const block = view.blocks[index];
+    if (block.kind === "status" && block.providerWait) {
+      if (promptId === undefined || block.providerWait.promptId === promptId) {
+        removedIndices.push(index);
+        continue;
+      }
+      remaining = true;
+    }
+    next.push(block);
+  }
+  view.hasProviderWaitNotice = remaining;
+  if (removedIndices.length > 0) {
+    view.blocks = next;
+    shiftActiveToolRootIndices(view, removedIndices);
+  }
 }
 
 function upsertProviderWaitNotice(
@@ -1425,9 +1671,11 @@ function upsertProviderWaitNotice(
     inFlight: wait.in_flight ?? undefined,
     limit: wait.limit ?? undefined,
   };
-  const existing = view.blocks.find(
-    (block) => block.kind === "status" && block.providerWait?.promptId === promptId,
-  );
+  const existing = view.hasProviderWaitNotice
+    ? view.blocks.find(
+        (block) => block.kind === "status" && block.providerWait?.promptId === promptId,
+      )
+    : undefined;
   if (existing?.kind === "status") {
     existing.text = wait.message;
     existing.providerWait = providerWait;
@@ -1440,6 +1688,7 @@ function upsertProviderWaitNotice(
       providerWait,
     });
   }
+  view.hasProviderWaitNotice = true;
 }
 
 function isErrorFooter(block: Block): boolean {
@@ -1471,7 +1720,10 @@ function clearTrailingTurnErrors(view: SessionView): void {
     }
     tail.push(block);
   }
-  if (changed) view.blocks = [...view.blocks.slice(0, turnStart), ...tail];
+  if (changed) {
+    view.blocks = [...view.blocks.slice(0, turnStart), ...tail];
+    invalidateActiveToolIndex(view);
+  }
 }
 
 /** 当前末尾轮次（最后一条用户消息/命令之后）是否已有错误通知块。 */
@@ -1497,7 +1749,9 @@ function insertTrailingTurnError(view: SessionView, text: string): void {
   while (insertAt > 0 && isErrorFooter(view.blocks[insertAt - 1])) {
     insertAt -= 1;
   }
+  const shifted = insertAt < view.blocks.length;
   view.blocks.splice(insertAt, 0, block);
+  if (shifted) invalidateActiveToolIndex(view);
 }
 
 function liveBlock(
@@ -1601,6 +1855,7 @@ function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
     });
 
   view.blocks = prune(view.blocks);
+  invalidateActiveToolIndex(view);
   if (removedToolCalls.size > 0) {
     view.diffs = view.diffs.filter((diff) => !removedToolCalls.has(diff.toolCallId));
   }
@@ -1716,13 +1971,14 @@ function syncPreviewChildren(
   parent: ToolBlock,
   calls: readonly ToolPreviewCall[] | undefined,
   now: number,
-): void {
+): boolean {
   if (!calls || calls.length === 0) {
     if (parent.plannedCount || parent.children.some((child) => child.planned)) {
       parent.children = parent.children.filter((child) => !child.planned);
       parent.plannedCount = undefined;
+      return true;
     }
-    return;
+    return false;
   }
   const real = parent.children.filter((child) => !child.planned);
   const prevPlanned = parent.children.filter((child) => child.planned);
@@ -1755,8 +2011,11 @@ function syncPreviewChildren(
       planned: true,
     };
   });
+  const shifted =
+    real.length > 0 && parent.children.some((child, i) => i < real.length && child.planned);
   parent.children = [...real, ...nextPlanned];
   parent.plannedCount = nextPlanned.length;
+  return shifted;
 }
 
 /**
@@ -1773,7 +2032,7 @@ function adoptOrInsertChild(
     batchId?: string;
     createId: () => string;
   },
-): { block: ToolBlock; reused: boolean } {
+): { block: ToolBlock; reused: boolean; index: number; shifted: boolean } {
   if (parent.plannedCount) {
     let exact = -1;
     let fallbackNoKey = -1;
@@ -1807,7 +2066,7 @@ function adoptOrInsertChild(
       slot.planned = undefined;
       slot.batchId = incoming.batchId ?? slot.batchId;
       parent.plannedCount = parent.plannedCount > 1 ? parent.plannedCount - 1 : undefined;
-      return { block: slot, reused: true };
+      return { block: slot, reused: true, index: matchedIndex, shifted: false };
     }
     const block = newTool(
       incoming.createId(),
@@ -1817,12 +2076,13 @@ function adoptOrInsertChild(
       incoming.now,
       incoming.batchId,
     );
-    if (firstPlanned >= 0) parent.children.splice(firstPlanned, 0, block);
-    else {
-      parent.plannedCount = undefined;
-      parent.children.push(block);
+    if (firstPlanned >= 0) {
+      parent.children.splice(firstPlanned, 0, block);
+      return { block, reused: false, index: firstPlanned, shifted: true };
     }
-    return { block, reused: false };
+    parent.plannedCount = undefined;
+    parent.children.push(block);
+    return { block, reused: false, index: parent.children.length - 1, shifted: false };
   }
   const block = newTool(
     incoming.createId(),
@@ -1833,16 +2093,17 @@ function adoptOrInsertChild(
     incoming.batchId,
   );
   parent.children.push(block);
-  return { block, reused: false };
+  return { block, reused: false, index: parent.children.length - 1, shifted: false };
 }
 
-function pruneToolPlannedChildren(tool: ToolBlock): void {
-  if (!tool.plannedCount) return;
+function pruneToolPlannedChildren(tool: ToolBlock): boolean {
+  if (!tool.plannedCount) return false;
   tool.children = tool.children.filter((child) => !child.planned);
   tool.plannedCount = undefined;
   for (const child of tool.children) {
     if (child.plannedCount) pruneToolPlannedChildren(child);
   }
+  return true;
 }
 
 function prunePlannedChildren(blocks: Block[]): void {
@@ -1855,15 +2116,20 @@ function prunePlannedChildren(blocks: Block[]): void {
 function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] = []): void {
   const mapping = new Map(calls.map((call) => [call.preview_id, call.tool_call_id]));
   let removed = false;
-  for (const block of view.blocks) {
+  for (let index = 0; index < view.blocks.length; index++) {
+    const block = view.blocks[index];
     if (block.kind !== "tool" || !block.preview) continue;
-    const id = mapping.get(block.toolCallId);
+    const oldId = block.toolCallId;
+    const id = mapping.get(oldId);
     if (!id) {
       removed = true;
+      deleteActiveToolPath(view, oldId);
       continue;
     }
+    if (oldId !== id) deleteActiveToolPath(view, oldId);
     block.toolCallId = id;
     block.status = "queued";
+    setActiveToolPath(view, id, [index]);
     if (block.plannedCount) {
       for (const child of block.children) {
         if (child.planned) child.status = "queued";
@@ -1874,6 +2140,7 @@ function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] =
     view.blocks = view.blocks.filter(
       (block) => !(block.kind === "tool" && block.preview && !mapping.has(block.toolCallId)),
     );
+    invalidateActiveToolIndex(view);
   }
   if (calls.length === 0) prunePlannedChildren(view.blocks);
 }
@@ -2058,6 +2325,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         view.blocks = view.blocks.filter(
           (block) => !ids.has(block.id) || (block.kind !== "text" && block.kind !== "reasoning"),
         );
+        invalidateActiveToolIndex(view);
         live.textId = undefined;
         live.textIndex = undefined;
         live.pendingText = undefined;
@@ -2068,9 +2336,11 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         live.usage = undefined;
         live.generationBlockIds = [];
       }
-      const notice = view.blocks.find(
-        (block) => block.kind === "status" && block.retryWait?.promptId === update.prompt_id,
-      );
+      const notice = view.hasRetryNotice
+        ? view.blocks.find(
+            (block) => block.kind === "status" && block.retryWait?.promptId === update.prompt_id,
+          )
+        : undefined;
       const retryWait = {
         promptId: update.prompt_id,
         startedAt: now,
@@ -2091,6 +2361,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           retryWait,
         });
       }
+      view.hasRetryNotice = true;
       break;
     }
     case "assistant_delta": {
@@ -2181,7 +2452,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "tool_preview": {
       clearTransientNotice(view, update.prompt_id);
       const live = ensureLive(view, update.prompt_id, now);
-      let block = findTool(view.blocks, update.preview_id);
+      const resolved = resolveActiveToolWithPath(view, update.preview_id);
+      let block = resolved?.block;
+      let blockPath = resolved?.path;
       if (!block) {
         closeReasoning(view, now);
         live.textId = undefined;
@@ -2199,6 +2472,8 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           live.previewBatchId,
         );
         view.blocks.push(block);
+        blockPath = [view.blocks.length - 1];
+        setActiveToolPath(view, block.toolCallId, blockPath);
         trackLiveBlock(view, block.id);
       }
       block.sourceId = update.preview_id;
@@ -2206,7 +2481,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       block.status = "generating";
       block.preview = update.preview;
       if (block.name === "execute") {
-        syncPreviewChildren(block, update.preview.calls, now);
+        const shifted = syncPreviewChildren(block, update.preview.calls, now);
+        if (shifted && blockPath && block.children.length > 0) {
+          indexChildTools(view, block.children, blockPath);
+        }
       }
       break;
     }
@@ -2218,7 +2496,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       const live = ensureLive(view, update.prompt_id, now);
       for (const call of update.calls) {
         live.batchOf[call.tool_call_id] = update.batch_id;
-        const block = findTool(view.blocks, call.tool_call_id);
+        const block = resolveActiveTool(view, call.tool_call_id);
         if (block) block.batchId = update.batch_id;
       }
       break;
@@ -2234,22 +2512,22 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
       }
       if (update.parent_tool_call_id) {
-        const parent =
-          findTopLevelTool(view.blocks, update.parent_tool_call_id) ??
-          findTool(view.blocks, update.parent_tool_call_id);
-        if (parent) {
-          const existingChild = findChildTool(parent, update.tool_call_id);
+        const parentFound = resolveActiveToolWithPath(view, update.parent_tool_call_id);
+        if (parentFound) {
+          const { block: parent, path: parentPath } = parentFound;
+          const existingChild = findChildToolWithIndex(parent, update.tool_call_id);
           if (existingChild) {
-            existingChild.name = update.name;
-            existingChild.arguments = update.arguments;
-            existingChild.status = "running";
-            existingChild.preview = undefined;
-            existingChild.planned = undefined;
-            existingChild.batchId =
-              view.live?.batchOf[update.tool_call_id] ?? existingChild.batchId;
+            const { block: child, index: childIndex } = existingChild;
+            child.name = update.name;
+            child.arguments = update.arguments;
+            child.status = "running";
+            child.preview = undefined;
+            child.planned = undefined;
+            child.batchId = view.live?.batchOf[update.tool_call_id] ?? child.batchId;
+            setActiveToolPath(view, update.tool_call_id, [...parentPath, childIndex]);
             break;
           }
-          const { block, reused } = adoptOrInsertChild(parent, {
+          const { block, reused, index, shifted } = adoptOrInsertChild(parent, {
             toolCallId: update.tool_call_id,
             name: update.name,
             arguments: update.arguments,
@@ -2257,18 +2535,22 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
             batchId: view.live?.batchOf[update.tool_call_id],
             createId: () => nextId(view),
           });
+          if (shifted) indexChildTools(view, parent.children, parentPath);
+          else setActiveToolPath(view, block.toolCallId, [...parentPath, index]);
           if (!reused) trackLiveBlock(view, block.id);
           break;
         }
       }
-      const existing = findTopLevelTool(view.blocks, update.tool_call_id);
+      const existing = resolveTopLevelTool(view, update.tool_call_id);
       if (existing) {
-        existing.name = update.name;
-        existing.arguments = update.arguments;
-        existing.status = "running";
-        existing.preview = undefined;
-        existing.planned = undefined;
-        existing.batchId = view.live?.batchOf[update.tool_call_id] ?? existing.batchId;
+        const { block: tool, index } = existing;
+        tool.name = update.name;
+        tool.arguments = update.arguments;
+        tool.status = "running";
+        tool.preview = undefined;
+        tool.planned = undefined;
+        tool.batchId = view.live?.batchOf[update.tool_call_id] ?? tool.batchId;
+        setActiveToolPath(view, update.tool_call_id, [index]);
         break;
       }
       const block = newTool(
@@ -2280,18 +2562,22 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         view.live?.batchOf[update.tool_call_id],
       );
       view.blocks.push(block);
+      setActiveToolPath(view, block.toolCallId, [view.blocks.length - 1]);
       trackLiveBlock(view, block.id);
       break;
     }
     case "tool_finished": {
       let block: ToolBlock | undefined;
+      let blockPath: number[] | undefined;
       if (update.parent_tool_call_id) {
-        const parent =
-          findTopLevelTool(view.blocks, update.parent_tool_call_id) ??
-          findTool(view.blocks, update.parent_tool_call_id);
-        if (parent) {
-          block = findChildTool(parent, update.tool_call_id);
-          if (!block) {
+        const parentFound = resolveActiveToolWithPath(view, update.parent_tool_call_id);
+        if (parentFound) {
+          const { block: parent, path: parentPath } = parentFound;
+          const existingChild = findChildToolWithIndex(parent, update.tool_call_id);
+          if (existingChild) {
+            block = existingChild.block;
+            blockPath = [...parentPath, existingChild.index];
+          } else {
             const adopted = adoptOrInsertChild(parent, {
               toolCallId: update.tool_call_id,
               name: update.name,
@@ -2300,11 +2586,17 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
               createId: () => nextId(view),
             });
             block = adopted.block;
+            blockPath = [...parentPath, adopted.index];
+            if (adopted.shifted) indexChildTools(view, parent.children, parentPath);
             if (!adopted.reused) trackLiveBlock(view, block.id);
           }
         }
       } else {
-        block = findTopLevelTool(view.blocks, update.tool_call_id);
+        const found = resolveTopLevelTool(view, update.tool_call_id);
+        if (found) {
+          block = found.block;
+          blockPath = [found.index];
+        }
       }
       if (!block) {
         // 手动 !命令由 bash_started 建块，完成事件按 toolCallId 回填 output，
@@ -2326,10 +2618,14 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           }
           break;
         }
-        block = findTool(view.blocks, update.tool_call_id);
-        if (!block) {
+        const nested = resolveActiveToolWithPath(view, update.tool_call_id, false);
+        if (nested) {
+          block = nested.block;
+          blockPath = nested.path;
+        } else {
           block = newTool(nextId(view), update.tool_call_id, update.name, update.arguments, now);
           view.blocks.push(block);
+          blockPath = [view.blocks.length - 1];
           trackLiveBlock(view, block.id);
         }
       }
@@ -2337,7 +2633,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       block.arguments = update.arguments;
       block.preview = undefined;
       block.planned = undefined;
-      pruneToolPlannedChildren(block);
+      const prunedPlanned = pruneToolPlannedChildren(block);
+      if (prunedPlanned && blockPath && block.children.length > 0) {
+        indexChildTools(view, block.children, blockPath);
+      }
       block.result = update.display ?? update.result.content;
       block.images = update.result.images ?? [];
       block.awaitingPermission = false;
@@ -2349,6 +2648,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         block.isError = update.result.is_error;
         block.durationMs = update.duration_ms ?? undefined;
       }
+      deleteActiveToolPath(view, update.tool_call_id);
       if (update.diff) {
         block.diff = update.diff;
         const workspaceDiff = filterWorkspaceDiff(update.diff);
@@ -2374,12 +2674,12 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       });
       break;
     case "tool_progress": {
-      const block = findTool(view.blocks, update.tool_call_id);
+      const block = resolveActiveTool(view, update.tool_call_id);
       if (block) block.progress = update.rows;
       break;
     }
     case "permission_requested": {
-      const block = findTool(view.blocks, update.tool_call_id);
+      const block = resolveActiveTool(view, update.tool_call_id);
       if (block) block.awaitingPermission = true;
       break;
     }
@@ -2423,7 +2723,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       }
       // 还挂着的工具调用随提示一起收尾。
       for (const block of view.blocks) {
-        if (block.kind === "tool" && block.status === "running") block.status = "cancelled";
+        if (block.kind === "tool" && block.status === "running") {
+          block.status = "cancelled";
+          deleteActiveToolPath(view, block.toolCallId);
+        }
       }
       const footerId = nextId(view);
       view.blocks.push({
@@ -2455,9 +2758,11 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         resolveToolPreviews(view);
       }
       if (update.transient && !update.terminal) {
-        const existing = view.blocks.find(
-          (block) => block.kind === "status" && block.transient?.promptId === update.prompt_id,
-        );
+        const existing = view.hasTransientNotice
+          ? view.blocks.find(
+              (block) => block.kind === "status" && block.transient?.promptId === update.prompt_id,
+            )
+          : undefined;
         if (existing?.kind === "status") {
           existing.text = update.message;
         } else {
@@ -2469,6 +2774,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
             transient: { promptId: update.prompt_id },
           });
         }
+        view.hasTransientNotice = true;
       } else {
         pushPromptStatus(
           view,
@@ -2598,6 +2904,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       // 快照可能已经带回 checkpoint，但压缩操作尚未发出终态：合并历史条目并移除占位。
       if (restored && running && restored !== running) {
         view.blocks = view.blocks.filter((block) => block.id !== running.id);
+        invalidateActiveToolIndex(view);
       }
       const block = restored ?? running;
       if (block?.kind === "status") {
@@ -2628,7 +2935,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       applyJob(view, update.job);
       break;
     case "job_output": {
-      const tool = findTool(view.blocks, update.tool_call_id);
+      const tool = resolveActiveTool(view, update.tool_call_id, false);
       if (tool) tool.liveOutput = update.tail;
       const bash = findBash(view, update.tool_call_id);
       if (bash) bash.liveOutput = update.tail;
@@ -2751,6 +3058,7 @@ export function hydrateLiveOperation(
   view.live = null;
   view.rewindable = null;
   view.compactingId = null;
+  rebuildViewIndexes(view);
   if (!op) {
     view.running = false;
     view.activeOperationId = null;
@@ -2872,7 +3180,9 @@ export function hydrateLiveOperation(
     if (tool.batch_id) live.batchOf[tool.tool_call_id] = tool.batch_id;
     const toolId =
       tool.status === "previewing" ? (tool.preview_id ?? tool.tool_call_id) : tool.tool_call_id;
-    const existing = findTool(view.blocks, toolId) ?? findTool(view.blocks, tool.tool_call_id);
+    const existingFound =
+      resolveActiveToolWithPath(view, toolId) ?? resolveActiveToolWithPath(view, tool.tool_call_id);
+    const existing = existingFound?.block;
     const block =
       existing ??
       newTool(
@@ -2892,13 +3202,23 @@ export function hydrateLiveOperation(
       }
     }
     if (tool.progress && tool.progress.length > 0) block.progress = tool.progress;
-    const parent = tool.parent_tool_call_id
-      ? findTool(view.blocks, tool.parent_tool_call_id)
+    const parentFound = tool.parent_tool_call_id
+      ? resolveActiveToolWithPath(view, tool.parent_tool_call_id)
       : undefined;
     if (!existing) {
-      if (parent) parent.children.push(block);
-      else view.blocks.push(block);
+      if (parentFound) {
+        parentFound.block.children.push(block);
+        setActiveToolPath(view, block.toolCallId, [
+          ...parentFound.path,
+          parentFound.block.children.length - 1,
+        ]);
+      } else {
+        view.blocks.push(block);
+        setActiveToolPath(view, block.toolCallId, [view.blocks.length - 1]);
+      }
       live.generationBlockIds.push(block.id);
+    } else if (existingFound) {
+      setActiveToolPath(view, block.toolCallId, existingFound.path);
     }
   }
 
@@ -2922,6 +3242,7 @@ export function hydrateLiveOperation(
         reason: op.retry_notice.reason ?? undefined,
       },
     });
+    view.hasRetryNotice = true;
   }
 
   if (op.provider_wait) {
@@ -2930,15 +3251,15 @@ export function hydrateLiveOperation(
   }
 
   if (op.guard_notice) {
+    const isTransient = Boolean(op.guard_notice.transient && !op.guard_notice.terminal);
     view.blocks.push({
       kind: "status",
       id: nextId(view),
       tone: op.guard_notice.terminal ? "error" : "warn",
       text: op.guard_notice.message,
-      ...(op.guard_notice.transient && !op.guard_notice.terminal
-        ? { transient: { promptId } }
-        : {}),
+      ...(isTransient ? { transient: { promptId } } : {}),
     });
+    if (isTransient) view.hasTransientNotice = true;
   }
 }
 
@@ -2977,7 +3298,10 @@ export function interruptLive(view: SessionView): void {
   const now = Date.now();
   closeReasoning(view, now);
   for (const block of view.blocks) {
-    if (block.kind === "tool" && block.status === "running") block.status = "cancelled";
+    if (block.kind === "tool" && block.status === "running") {
+      block.status = "cancelled";
+      deleteActiveToolPath(view, block.toolCallId);
+    }
   }
   view.blocks.push({
     kind: "footer",

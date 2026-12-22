@@ -7,6 +7,7 @@
 import { toast } from "sonner";
 import { t } from "@/lib/i18n";
 import { leadSelector, parseSelector } from "@/lib/models";
+import { invalidateActiveToolIndex } from "@/lib/transcript-model";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
@@ -269,6 +270,7 @@ async function materialize(sessionId: string): Promise<string> {
   if (localNotes.length > 0) {
     useTranscript.getState().mutate(info.id, (view) => {
       view.blocks.unshift(...localNotes);
+      invalidateActiveToolIndex(view);
     });
   }
   const composer = useComposer.getState();

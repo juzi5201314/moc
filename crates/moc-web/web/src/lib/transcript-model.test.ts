@@ -2222,3 +2222,272 @@ it("swarm_wake 历史回放与实时事件渲染为活动块且按 entry_id 去�
     { entryId: "e_wake_2", swarmId: "sw_1", wakeKind: "board", head: 109, atMs: 2000 },
   ]);
 });
+
+describe("瞬态通知标记与活动工具路径索引", () => {
+  it("瞬态/门禁/重试通知标记随插入、跨 prompt 清理与快照水合精确同步", () => {
+    const view = createView(INFO);
+    expect(view.hasRetryNotice).toBe(false);
+    expect(view.hasProviderWaitNotice).toBe(false);
+    expect(view.hasTransientNotice).toBe(false);
+
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p1", model: "m1", at_ms: 100 });
+    applyUpdate(view, {
+      type: "guard_notice",
+      prompt_id: "p1",
+      message: "慢请求等待中",
+      transient: true,
+      terminal: false,
+    });
+    applyUpdate(view, {
+      type: "guard_notice",
+      prompt_id: "p2",
+      message: "另一提示等待中",
+      transient: true,
+      terminal: false,
+    });
+    applyUpdate(view, {
+      type: "provider_waiting",
+      prompt_id: "p1",
+      wait: {
+        provider: "openai",
+        kind: "cooldown",
+        wait_ms: 5000,
+        message: "限流冷却中",
+        at_ms: 200,
+      },
+    });
+    applyUpdate(view, {
+      type: "generation_retry",
+      prompt_id: "p1",
+      message: "即将重试",
+      retry_in_ms: 1000,
+    });
+    expect(view.hasRetryNotice).toBe(true);
+    // generation_retry 会先清理同 prompt 的 providerWait 与 transient，保留 p2 的 transient。
+    expect(view.hasProviderWaitNotice).toBe(false);
+    expect(view.hasTransientNotice).toBe(true);
+
+    // 重新为 p1 挂上 transient 与 providerWait，再验证 assistant_delta 精确清理 p1 且保留 p2。
+    applyUpdate(view, {
+      type: "guard_notice",
+      prompt_id: "p1",
+      message: "慢请求等待中",
+      transient: true,
+      terminal: false,
+    });
+    applyUpdate(view, {
+      type: "provider_waiting",
+      prompt_id: "p1",
+      wait: {
+        provider: "openai",
+        kind: "cooldown",
+        wait_ms: 5000,
+        message: "限流冷却中",
+        at_ms: 250,
+      },
+    });
+    expect(view.hasProviderWaitNotice).toBe(true);
+    expect(view.hasTransientNotice).toBe(true);
+
+    // p1 恢复文本输出：只清理 p1 的 transient 与 providerWait；p2 的 transient 仍在，标记保持 true。
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p1",
+      delta: { type: "text", delta: "继续输出" },
+    });
+    expect(view.hasProviderWaitNotice).toBe(false);
+    expect(view.hasTransientNotice).toBe(true);
+    expect(view.blocks.filter((b) => b.kind === "status" && b.transient)).toHaveLength(1);
+
+    // 清理 p2 的 transient 后，标记归 false。
+    applyUpdate(view, {
+      type: "assistant_delta",
+      prompt_id: "p2",
+      delta: { type: "reasoning", delta: "思考" },
+    });
+    expect(view.hasTransientNotice).toBe(false);
+    expect(view.blocks.filter((b) => b.kind === "status" && b.transient)).toHaveLength(0);
+
+    // generation_started 清理 retryWait 后，hasRetryNotice 归 false。
+    applyUpdate(view, { type: "generation_started", prompt_id: "p1" });
+    expect(view.hasRetryNotice).toBe(false);
+    expect(view.blocks.filter((b) => b.kind === "status" && b.retryWait)).toHaveLength(0);
+
+    // 快照水合应同步恢复三类通知标记，并在后续流式增量到来时正确清理。
+    const hydrated = createView(INFO);
+    hydrateLiveOperation(hydrated, {
+      operation_id: "op-hydrate",
+      kind: "prompt",
+      phase: "running",
+      prompt_id: "p3",
+      started_at_ms: 1000,
+      retry_notice: { message: "重试中", retry_in_ms: 2000, at_ms: 1100 },
+      provider_wait: {
+        provider: "anthropic",
+        kind: "concurrency",
+        message: "并发排队",
+        at_ms: 1200,
+      },
+      guard_notice: { message: "等待首字", transient: true, terminal: false },
+    });
+    expect(hydrated.hasRetryNotice).toBe(true);
+    expect(hydrated.hasProviderWaitNotice).toBe(true);
+    expect(hydrated.hasTransientNotice).toBe(true);
+
+    applyUpdate(hydrated, {
+      type: "assistant_delta",
+      prompt_id: "p3",
+      delta: { type: "text", delta: "你好" },
+    });
+    expect(hydrated.hasProviderWaitNotice).toBe(false);
+    expect(hydrated.hasTransientNotice).toBe(false);
+    expect(hydrated.hasRetryNotice).toBe(true);
+  });
+
+  it("活动工具路径索引支持预览转正、嵌套子工具、计划插槽位移与结束清理", () => {
+    const view = createView(INFO);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p1", model: "m1", at_ms: 100 });
+
+    // 1. tool_preview -> tool_previews_resolved -> tool_started 更新索引键
+    applyUpdate(view, {
+      type: "tool_preview",
+      prompt_id: "p1",
+      preview_id: "prev-exec",
+      name: "execute",
+      preview: {
+        target: "",
+        summary: "执行脚本",
+        body: "",
+        language: null,
+        truncated: false,
+        calls: [
+          { name: "read", target: "a.ts", complete: true },
+          { name: "grep", target: "needle", complete: true },
+        ],
+      },
+    });
+    expect(view.activeToolPaths["prev-exec"]).toEqual([0]);
+
+    applyUpdate(view, {
+      type: "tool_previews_resolved",
+      prompt_id: "p1",
+      calls: [{ preview_id: "prev-exec", tool_call_id: "exec-1" }],
+    });
+    expect(view.activeToolPaths["prev-exec"]).toBeUndefined();
+    expect(view.activeToolPaths["exec-1"]).toEqual([0]);
+
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p1",
+      tool_call_id: "exec-1",
+      name: "execute",
+      arguments: "{}",
+    });
+
+    // 2. 先认领第二个计划子调用，再插入未命中的子调用触发 splice 位移
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p1",
+      parent_tool_call_id: "exec-1",
+      tool_call_id: "child-grep",
+      name: "grep",
+      arguments: '{"pattern":"needle"}',
+    });
+    expect(view.activeToolPaths["child-grep"]).toEqual([0, 1]);
+
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p1",
+      parent_tool_call_id: "exec-1",
+      tool_call_id: "child-bash",
+      name: "bash",
+      arguments: '{"command":"ls"}',
+    });
+    // child-bash 插在剩余 planned(read) 之前（下标 0），child-grep 同步重索引到下标 2。
+    expect(view.activeToolPaths["child-bash"]).toEqual([0, 0]);
+    expect(view.activeToolPaths["child-grep"]).toEqual([0, 2]);
+
+    applyUpdate(view, {
+      type: "tool_progress",
+      prompt_id: "p1",
+      tool_call_id: "child-grep",
+      rows: [{ agent_id: "a1", title: "3 matches", status: "running", elapsed_ms: 100 }],
+    });
+    applyUpdate(view, {
+      type: "tool_progress",
+      prompt_id: "p1",
+      tool_call_id: "child-bash",
+      rows: [{ agent_id: "a2", title: "README.md", status: "running", elapsed_ms: 200 }],
+    });
+
+    const parent = view.blocks[0] as ToolBlock;
+    expect(parent.children[0].toolCallId).toBe("child-bash");
+    expect(parent.children[0].progress).toEqual([
+      { agent_id: "a2", title: "README.md", status: "running", elapsed_ms: 200 },
+    ]);
+    expect(parent.children[2].toolCallId).toBe("child-grep");
+    expect(parent.children[2].progress).toEqual([
+      { agent_id: "a1", title: "3 matches", status: "running", elapsed_ms: 100 },
+    ]);
+
+    // 3. 工具结束后从 activeToolPaths 清理
+    applyUpdate(view, {
+      type: "tool_finished",
+      prompt_id: "p1",
+      parent_tool_call_id: "exec-1",
+      tool_call_id: "child-bash",
+      name: "bash",
+      arguments: '{"command":"ls"}',
+      status: "completed",
+      result: { tool_call_id: "child-bash", content: "ok", is_error: false },
+    });
+    expect(view.activeToolPaths["child-bash"]).toBeUndefined();
+    expect(view.activeToolPaths["child-grep"]).toEqual([0, 2]);
+  });
+
+  it("prompt_rewound 与外部块前插导致下标错位时安全失效并回退定位，不丢失 tool_progress", () => {
+    const view = createView(INFO);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p1", model: "m1", at_ms: 100 });
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p1",
+      tool_call_id: "call-1",
+      name: "execute",
+      arguments: "{}",
+    });
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "p1",
+      parent_tool_call_id: "call-1",
+      tool_call_id: "child-1",
+      name: "bash",
+      arguments: '{"command":"echo hi"}',
+    });
+    expect(view.activeToolPaths["child-1"]).toEqual([0, 0]);
+
+    // 模拟外部前插旧历史页但未显式刷新索引：旧路径 [0, 0] 指向已偏移的 user 块。
+    view.blocks.unshift({
+      kind: "user",
+      id: "older-u1",
+      text: "更早的提问",
+      images: [],
+      atMs: 1,
+    });
+    applyUpdate(view, {
+      type: "tool_progress",
+      prompt_id: "p1",
+      tool_call_id: "child-1",
+      rows: [{ agent_id: "a1", title: "回退命中", status: "running", elapsed_ms: 50 }],
+    });
+    // 命中回退并自动修复路径为 [1, 0]。
+    expect(view.activeToolPaths["child-1"]).toEqual([1, 0]);
+    expect((view.blocks[1] as ToolBlock).children[0].progress).toEqual([
+      { agent_id: "a1", title: "回退命中", status: "running", elapsed_ms: 50 },
+    ]);
+
+    // prompt_rewound 撤销当前 generation 的工具并清空路径缓存。
+    applyUpdate(view, { type: "prompt_rewound", replayed_tools: false });
+    expect(view.activeToolPaths).toEqual({});
+    expect(view.blocks.some((b) => b.kind === "tool")).toBe(false);
+  });
+});

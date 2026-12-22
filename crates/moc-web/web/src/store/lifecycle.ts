@@ -15,6 +15,7 @@ import {
   historyDiffs,
   hydrateLastOutcome,
   hydrateLiveOperation,
+  invalidateActiveToolIndex,
   joinHistoryPages,
   mergeLocalNotes,
   messageImages,
@@ -389,6 +390,7 @@ function applySnapshotToStores(
     }
     if (previous) {
       view.blocks = mergeLocalNotes(previous, view.blocks);
+      invalidateActiveToolIndex(view);
       staleRows = reusedBlockIds(previous, view.blocks);
     }
   });
@@ -657,6 +659,7 @@ function prependHistoryPages(sessionId: string, pages: SessionLoadPageResult[], 
     // mutate 已提交待处理的流式增量；只读原始数组，避免遍历时为每个旧块创建 Immer 代理。
     const { blocks, diffs, jobs } = useTranscript.getState().bySession[sessionId];
     draft.blocks = joinHistoryPages(older, blocks, Object.values(jobs));
+    invalidateActiveToolIndex(draft);
     const olderDiffs = historyDiffs(older);
     if (olderDiffs.length) {
       const ids = new Set(olderDiffs.map((record) => record.toolCallId));
@@ -707,6 +710,7 @@ export async function syncEntryIds(sessionId: string): Promise<void> {
         if (boundary > 0) {
           const notes = view.blocks.slice(0, boundary).filter((block) => block.kind === "note");
           view.blocks.splice(0, boundary, ...notes);
+          invalidateActiveToolIndex(view);
           view.historyWindow = { ...history, previousId: view.historyWindow?.beforeId };
           view.beforeEntryId = history.beforeId;
           view.hasMore = false;
