@@ -52,7 +52,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 - `crates/moc-core/examples/compaction_lab/` — 压缩测评套件、场景和离线测试
 - `scripts/` — 发布脚本（`release.py`）与 WebUI 静态资源预打包（`pack_web_assets.py`，Brotli）
 - `distribution/` / `deploy/` — 安装脚本与 Cloudflare 静态资源部署配置
-- `.agents/skills/` — 项目内 Agent Skill（`release/` 发版与补发、`de-slop/` 自然语言与文案净化）
+- `.agents/skills/` — 项目内 Agent Skill（`release/` 发版与补发、`de-slop/` 自然语言与文案净化、`pr-review-merge/` PR 审查修复与合并清理）
 
 ## 工作规则
 
