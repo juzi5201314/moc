@@ -25,12 +25,7 @@ import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
 import { Button } from "@/components/ui/button";
-import {
-  artifactKindOf,
-  findArtifactContextTitle,
-  findSessionArtifactWriteTitle,
-  resolveArtifactTitle,
-} from "@/lib/artifacts";
+import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
 import type { FileTarget } from "@/lib/file-target";
 import { useI18n, useT } from "@/lib/i18n";
 import { isSketchArtifactUri } from "@/lib/sketch-uri";
@@ -161,28 +156,21 @@ function FileView({
   const resourceTitle = useFiles((state) =>
     userArtifactUri ? state.bySession[sessionId]?.resourceTitles?.[userArtifactUri] : undefined,
   );
-  const artifactFenceTitle = useTranscript((state) => {
-    if (!userArtifactUri || (userArtifactKind !== "widget" && userArtifactKind !== "sketch")) {
-      return undefined;
-    }
-    return findArtifactContextTitle(
-      state.bySession[sessionId]?.blocks,
-      userArtifactUri,
-      userArtifactKind,
-    ).widgetFenceTitle;
-  });
-  const artifactLinkLabel = useTranscript((state) => {
-    if (!userArtifactUri || !userArtifactKind || userArtifactKind === "plan") return undefined;
-    return findArtifactContextTitle(
-      state.bySession[sessionId]?.blocks,
-      userArtifactUri,
-      userArtifactKind,
-    ).linkLabel;
-  });
-  const artifactWriteTitle = useTranscript((state) => {
-    if (!userArtifactUri || !userArtifactKind || userArtifactKind === "plan") return undefined;
-    return findSessionArtifactWriteTitle(state.bySession[sessionId]?.blocks, userArtifactUri);
-  });
+  const artifactFenceTitle = useTranscript((state) =>
+    userArtifactUri && (userArtifactKind === "widget" || userArtifactKind === "sketch")
+      ? state.artifactTitles[sessionId]?.[userArtifactUri]?.widgetFenceTitle
+      : undefined,
+  );
+  const artifactLinkLabel = useTranscript((state) =>
+    userArtifactUri && userArtifactKind && userArtifactKind !== "plan"
+      ? state.artifactTitles[sessionId]?.[userArtifactUri]?.linkLabel
+      : undefined,
+  );
+  const artifactWriteTitle = useTranscript((state) =>
+    userArtifactUri && userArtifactKind && userArtifactKind !== "plan"
+      ? state.artifactTitles[sessionId]?.[userArtifactUri]?.writeTitle
+      : undefined,
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件、内容更新或手动重置时清掉旧报错
   useEffect(() => {

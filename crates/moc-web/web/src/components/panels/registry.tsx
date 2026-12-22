@@ -19,13 +19,7 @@ import { useDelayedFlag } from "@/components/common/motion";
 import { relativeToCwd } from "@/components/panels/diff-file";
 import { BtwTab } from "@/components/panels/inspector-tabs";
 import { BeeSprite } from "@/components/swarm/bees";
-import {
-  artifactKindOf,
-  findArtifactContextTitle,
-  findSessionArtifactWriteTitle,
-  planIdFromUri,
-  resolveArtifactTitle,
-} from "@/lib/artifacts";
+import { artifactKindOf, planIdFromUri, resolveArtifactTitle } from "@/lib/artifacts";
 import { FileTypeIcon } from "@/lib/file-icon";
 import { useT } from "@/lib/i18n";
 import { useBrowser } from "@/store/browser";
@@ -172,28 +166,21 @@ export function useTabMeta(sessionId: string, ref: TabRef): TabMeta {
   );
   const artifactPlanTitle = artifactPlan?.title;
   // 仅返回单条字符串，让 Zustand 用 Object.is 过滤流式正文更新，避免无关重渲染。
-  const widgetFenceTitle = useTranscript((state) => {
-    if (!userArtifactUri || (userArtifactKind !== "widget" && userArtifactKind !== "sketch")) {
-      return undefined;
-    }
-    return findArtifactContextTitle(
-      state.bySession[sessionId]?.blocks,
-      userArtifactUri,
-      userArtifactKind,
-    ).widgetFenceTitle;
-  });
-  const artifactLinkLabel = useTranscript((state) => {
-    if (!userArtifactUri || !userArtifactKind || userArtifactKind === "plan") return undefined;
-    return findArtifactContextTitle(
-      state.bySession[sessionId]?.blocks,
-      userArtifactUri,
-      userArtifactKind,
-    ).linkLabel;
-  });
-  const artifactWriteTitle = useTranscript((state) => {
-    if (!userArtifactUri || !userArtifactKind || userArtifactKind === "plan") return undefined;
-    return findSessionArtifactWriteTitle(state.bySession[sessionId]?.blocks, userArtifactUri);
-  });
+  const widgetFenceTitle = useTranscript((state) =>
+    userArtifactUri && (userArtifactKind === "widget" || userArtifactKind === "sketch")
+      ? state.artifactTitles[sessionId]?.[userArtifactUri]?.widgetFenceTitle
+      : undefined,
+  );
+  const artifactLinkLabel = useTranscript((state) =>
+    userArtifactUri && userArtifactKind && userArtifactKind !== "plan"
+      ? state.artifactTitles[sessionId]?.[userArtifactUri]?.linkLabel
+      : undefined,
+  );
+  const artifactWriteTitle = useTranscript((state) =>
+    userArtifactUri && userArtifactKind && userArtifactKind !== "plan"
+      ? state.artifactTitles[sessionId]?.[userArtifactUri]?.writeTitle
+      : undefined,
+  );
 
   // terminal 元信息
   const ptyId = ref.kind === "terminal" ? ref.ptyId : null;

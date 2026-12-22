@@ -6,6 +6,12 @@
 import { enablePatches, produceWithPatches } from "immer";
 import { toast } from "sonner";
 import { create, type StateCreator } from "zustand";
+import {
+  type BlockPatchInfo,
+  buildSessionArtifactTitles,
+  type SessionArtifactTitleMap,
+  updateSessionArtifactTitles,
+} from "@/lib/artifacts";
 import { recordBlockChange } from "@/lib/block-changes";
 import { t } from "@/lib/i18n";
 import { notifySessionAlert } from "@/lib/session-notify";
@@ -72,6 +78,8 @@ export type TranscriptState = {
   bySession: Record<string, SessionView>;
   streamBySession: Record<string, SessionStreamingState>;
   metaBySession: Record<string, SessionMetaState>;
+  /** 按会话与工件 URI 增量维护的可读标题索引，避免流式增量期重复扫描块与解析 JSON。 */
+  artifactTitles: Record<string, SessionArtifactTitleMap>;
   /** 未打开会话也要显示的运行标记（侧栏状态点）。 */
   activity: Record<string, Activity>;
   permissions: Record<string, PermissionRequestParams[]>;
@@ -95,6 +103,11 @@ export type TranscriptState = {
 enablePatches();
 
 const syncedStates = new WeakSet<TranscriptState>();
+const FULL_REPLACE_PATCH: BlockPatchInfo = {
+  fullReplace: true,
+  minIndex: 0,
+  touchedIndices: new Set<number>(),
+};
 
 function pickStreaming(view: SessionView): SessionStreamingState {
   return {
@@ -199,12 +212,67 @@ function syncSlicesForIds(
   return { streamBySession, metaBySession };
 }
 
+/** 兜底路径（直接替换 `bySession` 时）按会话块引用变化同步 `artifactTitles`。 */
+function syncArtifactTitlesForIds(
+  prevArtifactTitles: Record<string, SessionArtifactTitleMap>,
+  prevBySession: Record<string, SessionView>,
+  nextBySession: Record<string, SessionView>,
+  ids: Iterable<string>,
+): Record<string, SessionArtifactTitleMap> {
+  let artifactTitles = prevArtifactTitles;
+  let cloned = false;
+
+  for (const id of ids) {
+    const nextView = nextBySession[id];
+    if (!nextView) {
+      if (id in artifactTitles) {
+        if (!cloned) {
+          artifactTitles = { ...artifactTitles };
+          cloned = true;
+        }
+        delete artifactTitles[id];
+      }
+      continue;
+    }
+    const prevView = prevBySession[id];
+    const prevMap = artifactTitles[id];
+    if (prevView && prevView.blocks === nextView.blocks && prevMap !== undefined) continue;
+    const nextMap = buildSessionArtifactTitles(nextView.blocks, prevMap);
+    if (nextMap !== prevMap) {
+      if (!cloned) {
+        artifactTitles = { ...artifactTitles };
+        cloned = true;
+      }
+      artifactTitles[id] = nextMap;
+    }
+  }
+
+  return artifactTitles;
+}
+
 function withBlockChanges(recipe: (state: TranscriptState) => void) {
   return (state: TranscriptState): TranscriptState => {
     const [produced, patches] = produceWithPatches(state, recipe);
     const changed = new Map<string, number>();
+    const patchBySession = new Map<
+      string,
+      { fullReplace: boolean; minIndex: number; touchedIndices: Set<number> }
+    >();
     const touchedSessions = new Set<string>();
     let fullBySessionReplace = false;
+
+    const ensurePatch = (sessionId: string) => {
+      let info = patchBySession.get(sessionId);
+      if (!info) {
+        info = {
+          fullReplace: false,
+          minIndex: Number.POSITIVE_INFINITY,
+          touchedIndices: new Set(),
+        };
+        patchBySession.set(sessionId, info);
+      }
+      return info;
+    };
 
     for (const { path } of patches) {
       if (path[0] !== "bySession") continue;
@@ -213,10 +281,27 @@ function withBlockChanges(recipe: (state: TranscriptState) => void) {
         continue;
       }
       if (typeof path[1] !== "string") continue;
-      touchedSessions.add(path[1]);
-      if (path.length > 2 && path[2] !== "blocks") continue;
-      const from = typeof path[3] === "number" ? path[3] : 0;
-      changed.set(path[1], Math.min(changed.get(path[1]) ?? from, from));
+      const sessionId = path[1];
+      touchedSessions.add(sessionId);
+      if (path.length === 2) {
+        const info = ensurePatch(sessionId);
+        info.fullReplace = true;
+        info.minIndex = 0;
+        changed.set(sessionId, 0);
+        continue;
+      }
+      if (path[2] !== "blocks") continue;
+      const info = ensurePatch(sessionId);
+      if (path.length === 3 || typeof path[3] !== "number") {
+        info.fullReplace = true;
+        info.minIndex = 0;
+        changed.set(sessionId, 0);
+      } else {
+        const idx = path[3];
+        info.touchedIndices.add(idx);
+        if (idx < info.minIndex) info.minIndex = idx;
+        changed.set(sessionId, Math.min(changed.get(sessionId) ?? idx, idx));
+      }
     }
 
     for (const [sessionId, from] of changed) {
@@ -241,10 +326,47 @@ function withBlockChanges(recipe: (state: TranscriptState) => void) {
       ids,
     );
 
+    let artifactTitles = state.artifactTitles;
+    let titlesCloned = false;
+    for (const id of ids) {
+      const nextView = produced.bySession[id];
+      if (!nextView) {
+        if (id in artifactTitles) {
+          if (!titlesCloned) {
+            artifactTitles = { ...artifactTitles };
+            titlesCloned = true;
+          }
+          delete artifactTitles[id];
+        }
+        continue;
+      }
+      const prevView = state.bySession[id];
+      const prevMap = artifactTitles[id];
+      if (prevView && prevView.blocks === nextView.blocks && prevMap !== undefined) continue;
+      const patchInfo = fullBySessionReplace
+        ? FULL_REPLACE_PATCH
+        : (patchBySession.get(id) ?? FULL_REPLACE_PATCH);
+      const nextMap = updateSessionArtifactTitles(
+        prevMap,
+        prevView?.blocks,
+        nextView.blocks,
+        patchInfo,
+      );
+      if (nextMap !== prevMap) {
+        if (!titlesCloned) {
+          artifactTitles = { ...artifactTitles };
+          titlesCloned = true;
+        }
+        artifactTitles[id] = nextMap;
+      }
+    }
+
     const next =
-      streamBySession === produced.streamBySession && metaBySession === produced.metaBySession
+      streamBySession === produced.streamBySession &&
+      metaBySession === produced.metaBySession &&
+      artifactTitles === produced.artifactTitles
         ? produced
-        : { ...produced, streamBySession, metaBySession };
+        : { ...produced, streamBySession, metaBySession, artifactTitles };
     syncedStates.add(next);
     return next;
   };
@@ -267,7 +389,8 @@ function withSliceSync<T extends TranscriptState>(
           resolved.bySession !== state.bySession &&
           (!("streamBySession" in resolved) ||
             resolved.streamBySession === state.streamBySession) &&
-          (!("metaBySession" in resolved) || resolved.metaBySession === state.metaBySession)
+          (!("metaBySession" in resolved) || resolved.metaBySession === state.metaBySession) &&
+          (!("artifactTitles" in resolved) || resolved.artifactTitles === state.artifactTitles)
         ) {
           const ids = new Set([
             ...Object.keys(state.bySession),
@@ -279,7 +402,13 @@ function withSliceSync<T extends TranscriptState>(
             resolved.bySession,
             ids,
           );
-          return { ...resolved, ...slices };
+          const artifactTitles = syncArtifactTitlesForIds(
+            state.artifactTitles,
+            state.bySession,
+            resolved.bySession,
+            ids,
+          );
+          return { ...resolved, ...slices, artifactTitles };
         }
         return resolved;
       };
@@ -338,6 +467,7 @@ export const useTranscript = create<TranscriptState>()(
     bySession: {},
     streamBySession: {},
     metaBySession: {},
+    artifactTitles: {},
     activity: {},
     permissions: {},
     asks: {},
