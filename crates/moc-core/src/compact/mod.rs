@@ -256,10 +256,118 @@ pub(crate) fn projected_write_tokens_for(
     counter.entry_message_tokens(message, entry.response.as_ref())
 }
 
+enum CachedEntry {
+    Transcript(usize),
+    Projected { pos: usize, index: usize },
+}
+
+fn looks_like_repaired_tool_call_message(message: &Message) -> Option<String> {
+    if message.role != moc_llm::Role::Assistant {
+        return None;
+    }
+    message.content.with_parts(|parts| {
+        let starts_synthetic_empty = matches!(
+            parts.first(),
+            Some(ContentPart::Text(text)) if text.is_empty()
+        ) || matches!(
+            parts.first(),
+            Some(ContentPart::Reasoning(moc_llm::ReasoningBlock::Text {
+                text,
+                signature: None,
+            })) if text.is_empty()
+        );
+        if !starts_synthetic_empty {
+            return None;
+        }
+        parts.iter().find_map(|part| match part {
+            ContentPart::ToolCall(call) => Some(call.id.clone()),
+            _ => None,
+        })
+    })
+}
+
+fn matches_repaired_tool_call_message(repaired: &Message, original: &Message) -> bool {
+    repaired.content.with_parts(|repaired_parts| {
+        original.content.with_parts(|orig_parts| {
+            let mut rest = repaired_parts;
+            let orig_has_reasoning = orig_parts
+                .iter()
+                .any(|part| matches!(part, ContentPart::Reasoning(_)));
+            if !orig_has_reasoning
+                && matches!(
+                    rest.first(),
+                    Some(ContentPart::Reasoning(moc_llm::ReasoningBlock::Text {
+                        text,
+                        signature: None,
+                    })) if text.is_empty()
+                )
+            {
+                rest = &rest[1..];
+            }
+            let orig_has_text = orig_parts
+                .iter()
+                .any(|part| matches!(part, ContentPart::Text(_)));
+            if !orig_has_text
+                && matches!(rest.first(), Some(ContentPart::Text(text)) if text.is_empty())
+            {
+                rest = &rest[1..];
+            }
+            rest == orig_parts
+        })
+    })
+}
+
+fn repaired_tool_call_tokens(
+    state: &crate::session::state::SessionState,
+    start: usize,
+    message: &Message,
+    counter: TokenCounter,
+    lookup: &mut Option<std::collections::HashMap<String, CachedEntry>>,
+) -> Option<u64> {
+    let call_id = looks_like_repaired_tool_call_message(message)?;
+    let by_call_id = lookup.get_or_insert_with(|| {
+        let mut map = std::collections::HashMap::new();
+        for (offset, entry) in state.transcript[start..].iter().enumerate() {
+            let index = start + offset;
+            if entry.in_context()
+                && entry.message.role == moc_llm::Role::Assistant
+                && let Some(first_id) = entry.message.content.tool_call_ids().next()
+            {
+                map.insert(first_id.to_owned(), CachedEntry::Transcript(index));
+            }
+        }
+        for (pos, (index, projected)) in state.projected_writes.iter().enumerate() {
+            if projected.role == moc_llm::Role::Assistant
+                && let Some(first_id) = projected.content.tool_call_ids().next()
+            {
+                map.insert(
+                    first_id.to_owned(),
+                    CachedEntry::Projected { pos, index: *index },
+                );
+            }
+        }
+        map
+    });
+    match *by_call_id.get(&call_id)? {
+        CachedEntry::Transcript(index) => {
+            let original = &state.transcript[index].message;
+            matches_repaired_tool_call_message(message, original)
+                .then(|| entry_tokens_for(state, index, counter))
+        }
+        CachedEntry::Projected { pos, index } => {
+            let (_, projected) = &state.projected_writes[pos];
+            matches_repaired_tool_call_message(message, projected)
+                .then(|| projected_write_tokens_for(state, pos, index, projected, counter))
+        }
+    }
+}
+
 /// 逐条返回 `messages` 在 `counter` 下的缓存命中计数（顺序与 `messages` 一一对应）。
 ///
 /// 指针只在这次借用期间作为共享正文的身份，缓存不跨快照或进程保存。
-/// bash/代理/蜂群唤醒消息复用 `wrapped_context_messages` 缓存的正文身份，直接命中 `transcript_token_counts`。
+/// bash/代理/蜂群唤醒消息复用 `wrapped_context_messages` 缓存的正文身份，直接命中 `transcript_token_counts`；
+/// 经 `repair_tool_history` 补入空 `Text("")` / 空 `Reasoning("")` 的工具调用助手消息按首个 `tool_call_id`
+/// 校验原正文后回查缓存，避免丢失 `response.reasoning_tokens`。
 pub(crate) fn cached_message_tokens_vec(
     state: &crate::session::state::SessionState,
     messages: &[Message],
@@ -293,12 +401,16 @@ pub(crate) fn cached_message_tokens_vec(
                 }),
         )
         .collect();
+    let mut repaired_lookup = None;
     messages
         .iter()
         .map(|message| {
             counts
                 .get(&message.content.storage_id())
                 .copied()
+                .or_else(|| {
+                    repaired_tool_call_tokens(state, start, message, counter, &mut repaired_lookup)
+                })
                 .unwrap_or_else(|| counter.message_tokens(message))
         })
         .collect()
@@ -1296,6 +1408,110 @@ mod tests {
         assert_eq!(
             entry_message_tokens(&encrypted, Some(&meta)),
             MESSAGE_TOKEN_OVERHEAD + estimate_tokens("done") + 6499
+        );
+    }
+
+    #[test]
+    fn cached_tokens_preserve_reasoning_tokens_after_repair_tool_history() {
+        let header = header_entry();
+        let mut state = SessionState::from_entries(vec![header.clone()]).unwrap();
+        let call = moc_llm::ToolCall {
+            id: "call_repaired_reasoning".into(),
+            name: "read".into(),
+            arguments: r#"{"path":"src/lib.rs"}"#.into(),
+        };
+        let assistant = Entry::Message {
+            id: crate::ids::entry_id(),
+            parent_id: Some(header.id().to_owned()),
+            at_ms: 2,
+            message: Message {
+                role: moc_llm::Role::Assistant,
+                content: moc_llm::message_content![
+                    ContentPart::Reasoning(moc_llm::ReasoningBlock::Redacted {
+                        data: "R".repeat(4_000),
+                    }),
+                    ContentPart::ToolCall(call.clone()),
+                ],
+            },
+            tool: None,
+            finish_reason: Some(moc_llm::FinishReason::ToolCalls),
+            failure: None,
+            bash: None,
+            agent: None,
+            agent_result: None,
+            goal: None,
+            reminder: None,
+            job_notice: None,
+            swarm_wake: None,
+            response: Some(moc_protocol::ResponseMeta {
+                model: "gpt-x".into(),
+                block_ids: Vec::new(),
+                text_spans: Vec::new(),
+                reasoning_duration_ms: None,
+                reasoning_tokens: Some(1_234),
+            }),
+            user_input: None,
+            context_anchor: None,
+        };
+        let orig_msg = match &assistant {
+            Entry::Message { message, .. } => message.clone(),
+            _ => unreachable!(),
+        };
+        let orig_meta = match &assistant {
+            Entry::Message { response, .. } => response.clone(),
+            _ => unreachable!(),
+        };
+        state.apply_entry(assistant);
+
+        // 模拟 repair_tool_history 补入空 Text("") 导致 storage_id 变化。
+        let mut repaired = orig_msg.clone();
+        repaired
+            .content
+            .insert(0, ContentPart::Text(String::new()));
+        assert_ne!(repaired.content.storage_id(), orig_msg.content.storage_id());
+
+        let counter = TokenCounter::for_selector(&state.model);
+        let expected = counter.entry_message_tokens(&orig_msg, orig_meta.as_ref());
+        assert_eq!(cached_message_tokens_vec(&state, &[repaired], counter), vec![expected]);
+
+        // 若旧思考块已被 strip_reasoning 剥离，即使补了空 Text("") 也绝不能错误加回 reasoning_tokens。
+        let stripped_repaired = Message {
+            role: moc_llm::Role::Assistant,
+            content: moc_llm::message_content![
+                ContentPart::Text(String::new()),
+                ContentPart::ToolCall(call),
+            ],
+        };
+        let stripped_expected = counter.message_tokens(&stripped_repaired);
+        assert_eq!(
+            cached_message_tokens_vec(&state, &[stripped_repaired], counter),
+            vec![stripped_expected]
+        );
+        assert!(stripped_expected < expected);
+
+        // 同步校验 projected_writes 经 repair_tool_history 补空 Text("") 后的命中路径。
+        let projected = Message {
+            role: moc_llm::Role::Assistant,
+            content: moc_llm::message_content![
+                ContentPart::Reasoning(moc_llm::ReasoningBlock::Redacted {
+                    data: "P".repeat(200),
+                }),
+                ContentPart::ToolCall(moc_llm::ToolCall {
+                    id: "call_repaired_reasoning".into(),
+                    name: "read".into(),
+                    arguments: r#"{"path":"[omitted]"}"#.into(),
+                }),
+            ],
+        };
+        let mut projected_repaired = projected.clone();
+        projected_repaired
+            .content
+            .insert(0, ContentPart::Text(String::new()));
+        state.set_projected_writes(std::sync::Arc::from([(0, projected.clone())]));
+        let projected_expected = counter.entry_message_tokens(&projected, orig_meta.as_ref());
+        assert_eq!(
+            cached_message_tokens_vec(&state, &[projected_repaired], counter),
+            vec![projected_expected]
         );
     }
 
