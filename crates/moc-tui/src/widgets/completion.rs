@@ -782,22 +782,18 @@ mod tests {
 
         // 混合命令（`/swarm`）即便输入前缀也不默认高亮，避免误撞 `off`。
         let mut swarm_app = app_with_session("/swarm of");
-        swarm_app.swarm.summary = Some(moc_protocol::SwarmSummary {
+        swarm_app.swarm.set_summary(Some(moc_protocol::SwarmSummary {
+            root_id: "ses_1".into(),
             swarm_id: "sw_1".into(),
-            title: "t".into(),
             phase: moc_protocol::SwarmPhase::Running,
-            paused: false,
+            title: "t".into(),
+            revision: 1,
             version: 1,
-            member_count: 1,
-            working_count: 0,
-            open_tasks: 0,
-            done_tasks: 0,
-            active_claims: 0,
-            unresolved_blockers: 0,
-            escalations: 0,
-            unread_count: 0,
-            updated_at_ms: 0,
-        });
+            head: 0,
+            paused: false,
+            automatic: false,
+            pulse: Default::default(),
+        }));
         let swarm = CompletionState::derive(&swarm_app).expect("应弹出 off 供手动选择");
         assert_eq!(swarm.candidates[0].value, "off");
         assert_eq!(swarm.selected, None);

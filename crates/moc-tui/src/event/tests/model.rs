@@ -566,10 +566,13 @@ async fn model_uri_picker_inserts_selector_without_mutating_memory() {
 
     app.prompt.text = "/swarm 校验用 model:/".into();
     app.prompt.cursor = app.prompt.text.len();
-    handle_event(
+    super::super::keyboard::handle_terminal_event(
         &mut app,
         &connection,
-        Event::Key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)),
+        Event::Key(crossterm::event::KeyEvent::new(
+            KeyCode::Char('/'),
+            KeyModifiers::NONE,
+        )),
     );
     assert!(matches!(
         app.modal,

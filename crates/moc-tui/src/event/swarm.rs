@@ -158,6 +158,11 @@ impl Board {
         self.summary.as_ref().filter(|s| s.phase != SwarmPhase::Off)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_summary(&mut self, summary: Option<SwarmSummary>) {
+        self.summary = summary;
+    }
+
     pub(super) fn live(&self) -> bool {
         self.tab == Tab::Overview
             && self.preview.is_none()

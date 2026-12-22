@@ -357,8 +357,8 @@ fn test_f5_b3_slash_command_selection_wrap_bottom() {
         sample_slash_candidate("help", "帮助"),
         sample_slash_candidate("model", "模型"),
     ]);
-    comp.selected = 1;
-    assert_eq!(comp.selected, 1, "last candidate selected");
+    comp.selected = Some(1);
+    assert_eq!(comp.selected, Some(1), "last candidate selected");
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn test_f5_b4_slash_command_selection_wrap_top() {
         sample_slash_candidate("help", "帮助"),
         sample_slash_candidate("model", "模型"),
     ]);
-    assert_eq!(comp.selected, 0, "first candidate selected");
+    assert_eq!(comp.selected, Some(0), "first candidate selected");
 }
 
 #[test]

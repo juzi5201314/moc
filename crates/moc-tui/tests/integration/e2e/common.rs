@@ -363,7 +363,8 @@ pub fn sample_custom_completion(
 ) -> moc_tui::widgets::completion::CompletionState {
     moc_tui::widgets::completion::CompletionState {
         candidates,
-        selected: 0,
+        selected: Some(0),
+        allow_none: false,
         replace_range: 0..1,
         placement: moc_tui::widgets::completion::SlashPlacement::Replace,
         area: Rect::default(),
