@@ -777,3 +777,29 @@ it("60 次 assistant_delta 冲刷仅更新 streamBySession，metaBySession 引�
     vi.useRealTimers();
   }
 });
+
+it("直接 setState({ ...state, bySession }) 展开旧切片时仍同步 streamBySession 与 metaBySession", () => {
+  const view = useTranscript.getState().bySession[info.id];
+  expect(view).toBeUndefined();
+
+  useTranscript.getState().ensureView(info);
+  const seeded = useTranscript.getState().bySession[info.id];
+  expect(seeded).toBeDefined();
+
+  useTranscript.setState((state) => ({
+    ...state,
+    bySession: {
+      ...state.bySession,
+      [info.id]: { ...seeded, info: { ...seeded.info, title: "展开写入标题" } },
+    },
+  }));
+  expect(useTranscript.getState().metaBySession[info.id]?.info.title).toBe("展开写入标题");
+
+  useTranscript.setState((state) => {
+    const bySession = { ...state.bySession };
+    delete bySession[info.id];
+    return { ...state, bySession };
+  });
+  expect(useTranscript.getState().metaBySession[info.id]).toBeUndefined();
+  expect(useTranscript.getState().streamBySession[info.id]).toBeUndefined();
+});

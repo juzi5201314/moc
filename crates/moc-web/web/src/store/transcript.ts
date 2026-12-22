@@ -250,7 +250,7 @@ function withBlockChanges(recipe: (state: TranscriptState) => void) {
   };
 }
 
-/** 兜底同步直接 `useTranscript.setState({ bySession })` 写入（主要用于测试夹具）。 */
+/** 兜底同步直接 `useTranscript.setState({ bySession })` 或 `{ ...state, bySession }` 写入（主要用于测试夹具）。 */
 function withSliceSync<T extends TranscriptState>(
   config: StateCreator<T, [], []>,
 ): StateCreator<T, [], []> {
@@ -265,8 +265,9 @@ function withSliceSync<T extends TranscriptState>(
           "bySession" in resolved &&
           resolved.bySession !== undefined &&
           resolved.bySession !== state.bySession &&
-          !("streamBySession" in resolved) &&
-          !("metaBySession" in resolved)
+          (!("streamBySession" in resolved) ||
+            resolved.streamBySession === state.streamBySession) &&
+          (!("metaBySession" in resolved) || resolved.metaBySession === state.metaBySession)
         ) {
           const ids = new Set([
             ...Object.keys(state.bySession),
