@@ -131,6 +131,7 @@ where
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "手动运行的 200 会话扫描性能基准"]
 async fn benchmark_200_compressed_sessions_with_20_locks() {
     let fixture = build_fixture().await;
 
@@ -597,5 +598,70 @@ async fn background_cache_writer_is_non_blocking_serialized_and_monotonic() {
         cached_entry.as_ref().expect("缓存条目存在").info.title,
         "最新标题_v3",
         "落盘缓存必须是最新快照，绝不可被旧扫描覆盖"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn singleflight_reruns_after_mutation_epoch_advances() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let store = Arc::new(SessionStore::new(dir.path()));
+    let cwd = Path::new("/tmp/epoch-ws");
+    let (paths, file, parent_id) = write_simple_session(
+        &store,
+        cwd,
+        "ses_epoch00001",
+        1_728_000_000_000,
+        "初始标题_v1",
+        "第一条消息",
+    )
+    .await;
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *store.test_hooks().scan_gate.lock() = Some((Arc::clone(&started), Arc::clone(&release)));
+
+    // 1. 先启动旧扫描（采样 epoch = 0）并停在门闸处。
+    let first_store = Arc::clone(&store);
+    let first = tokio::spawn(async move { first_store.list().await.expect("首次扫描成功") });
+    started.notified().await;
+
+    // 2. 在途期间追加新标题并写入列表缓存，推动 mutation_epoch 前进。
+    let change = Entry::from_payload(
+        EntryPayload::TitleChange {
+            title: "最新标题_v2".into(),
+        },
+        parent_id,
+        1_728_000_000_050,
+    );
+    file.append(&change, None).await.expect("追加标题变更");
+    let revision = crate::hashline::SnapshotId::from_metadata(
+        &std::fs::metadata(&paths.transcript).expect("读取 transcript 元数据"),
+    );
+    let (mut listing, _) = super::read_session_info_sync(&paths.transcript)
+        .expect("读取会话摘要")
+        .expect("摘要存在");
+    assert_eq!(listing.info.title, "最新标题_v2");
+    listing.agent_message = None;
+    store.cache_listing(&paths.transcript, revision, Some(listing));
+
+    // 3. 写后发起的扫描不得直接挂载到 epoch 落后的旧扫描，也应等待旧扫描收尾后再启动第二轮。
+    let second_store = Arc::clone(&store);
+    let second = tokio::spawn(async move { second_store.list().await.expect("写后扫描成功") });
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert_eq!(
+        store.test_hooks().scan_count.load(Ordering::SeqCst),
+        1,
+        "等待旧扫描收尾期间不得并发叠加第二轮扫描"
+    );
+
+    release.notify_one();
+    let _ = first.await.unwrap();
+    let second_list = second.await.unwrap();
+    assert_eq!(second_list.len(), 1);
+    assert_eq!(second_list[0].title, "最新标题_v2");
+    assert_eq!(
+        store.test_hooks().scan_count.load(Ordering::SeqCst),
+        2,
+        "写后读必须在旧扫描收尾后补跑一轮新扫描"
     );
 }

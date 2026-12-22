@@ -178,6 +178,8 @@ pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
 const LISTING_CACHE: &str = ".session-list-v7.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+/// 限制单次冷扫描并行解压线程数，避免多核机器在 `spawn_blocking` 内创建过多 OS 线程。
+const MAX_DECODE_WORKERS: usize = 8;
 const OBSOLETE_LISTING_CACHES: [&str; 6] = [
     ".session-list-v1.json",
     ".session-list-v2.json",
@@ -191,6 +193,7 @@ type ScanOutcome = Result<Arc<Vec<PersistedSessionSummary>>, String>;
 
 struct InFlightScan {
     id: u64,
+    epoch: u64,
     rx: tokio::sync::watch::Receiver<Option<ScanOutcome>>,
 }
 
@@ -267,7 +270,7 @@ impl ListingCacheWriter {
                 let mut state = self.0.state.lock();
                 state.running = false;
                 let done = state.completed_generation;
-                let _ = self.0.done_tx.send(done);
+                let _ = self.0.done_tx.send_replace(done);
             }
         }
 
@@ -285,7 +288,7 @@ impl ListingCacheWriter {
                 }
                 state.running = false;
                 let done = state.completed_generation;
-                let _ = self.done_tx.send(done);
+                let _ = self.done_tx.send_replace(done);
                 std::mem::forget(guard);
                 break;
             };
@@ -333,7 +336,7 @@ impl ListingCacheWriter {
 
             let mut state = self.state.lock();
             state.completed_generation = generation;
-            let _ = self.done_tx.send(generation);
+            let _ = self.done_tx.send_replace(generation);
         }
     }
 
@@ -459,6 +462,8 @@ pub struct SessionStore {
     /// 多个并发刷新共享同一次扫描结果，不再串行排队或阻塞在缓存落盘上。
     in_flight_scan: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
     next_scan_id: Arc<AtomicU64>,
+    /// 仅由外部写入路径（`cache_listing` 实际变更与 `delete`）递增，避免写后读挂载到旧扫描。
+    mutation_epoch: Arc<AtomicU64>,
     cache_writer: Arc<ListingCacheWriter>,
     #[cfg(test)]
     test_hooks: Arc<StoreTestHooks>,
@@ -484,6 +489,7 @@ impl SessionStore {
             listing_dirty,
             in_flight_scan: Arc::new(parking_lot::Mutex::new(None)),
             next_scan_id: Arc::new(AtomicU64::new(1)),
+            mutation_epoch: Arc::new(AtomicU64::new(0)),
             cache_writer,
             #[cfg(test)]
             test_hooks,
@@ -802,7 +808,9 @@ impl SessionStore {
         entry: Option<CachedListing>,
     ) {
         let mut listings = self.listings.write();
-        cache_listing_in(&mut listings, &self.listing_dirty, path, revision, entry);
+        if cache_listing_in(&mut listings, &self.listing_dirty, path, revision, entry) {
+            self.mutation_epoch.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// 只在日志版本变化时扫描元信息，并按更新时间从新到旧排序。
@@ -863,65 +871,87 @@ impl SessionStore {
         Ok(result)
     }
 
-    /// 单飞无锁扫描：并发调用共享同一次后台批量扫描结果，且不阻塞在缓存写回上。
+    /// 单飞无锁扫描：并发纯读共享同一次后台批量扫描结果，且不阻塞在缓存写回上。
+    ///
+    /// 若本实例在在途扫描启动后发生过 `cache_listing` 变更或 `delete`，先等旧扫描收尾再补跑
+    /// 一轮新扫描，避免叠加并发 I/O，同时保证写后读不会退回旧快照。
     pub(super) async fn scan_summaries_unlocked(
         &self,
     ) -> Result<Arc<Vec<PersistedSessionSummary>>, CoreError> {
-        let mut rx = {
-            let mut slot = self.in_flight_scan.lock();
-            if let Some(in_flight) = slot.as_ref() {
-                in_flight.rx.clone()
-            } else {
-                let scan_id = self.next_scan_id.fetch_add(1, Ordering::Relaxed);
-                let (tx, rx) = tokio::sync::watch::channel(None);
-                *slot = Some(InFlightScan {
-                    id: scan_id,
-                    rx: rx.clone(),
-                });
-                let context = self.scan_context();
-                tokio::spawn(async move {
-                    struct ClearOnDrop {
-                        slot: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
-                        id: u64,
+        let required_epoch = self.mutation_epoch.load(Ordering::Acquire);
+        loop {
+            let (mut rx, stale_wait) = {
+                let mut slot = self.in_flight_scan.lock();
+                if let Some(in_flight) = slot.as_ref() {
+                    if in_flight.epoch >= required_epoch {
+                        (in_flight.rx.clone(), false)
+                    } else {
+                        (in_flight.rx.clone(), true)
                     }
-                    impl Drop for ClearOnDrop {
-                        fn drop(&mut self) {
-                            let mut guard = self.slot.lock();
-                            if guard
-                                .as_ref()
-                                .is_some_and(|in_flight| in_flight.id == self.id)
-                            {
-                                *guard = None;
+                } else {
+                    let scan_id = self.next_scan_id.fetch_add(1, Ordering::Relaxed);
+                    // 在持有槽位锁且尚未 spawn 时采样 epoch，确保后续磁盘遍历不会早于该代号。
+                    let scan_epoch = self.mutation_epoch.load(Ordering::Acquire);
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    *slot = Some(InFlightScan {
+                        id: scan_id,
+                        epoch: scan_epoch,
+                        rx: rx.clone(),
+                    });
+                    let context = self.scan_context();
+                    tokio::spawn(async move {
+                        struct ClearOnDrop {
+                            slot: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
+                            id: u64,
+                        }
+                        impl Drop for ClearOnDrop {
+                            fn drop(&mut self) {
+                                let mut guard = self.slot.lock();
+                                if guard
+                                    .as_ref()
+                                    .is_some_and(|in_flight| in_flight.id == self.id)
+                                {
+                                    *guard = None;
+                                }
                             }
                         }
+
+                        let _clear = ClearOnDrop {
+                            slot: Arc::clone(&context.in_flight_scan),
+                            id: scan_id,
+                        };
+                        let outcome = context
+                            .run_scan()
+                            .await
+                            .map(Arc::new)
+                            .map_err(|error| error.to_string());
+                        // 先清槽位再广播，确保刚收到结果的下一次调用能启动新扫描。
+                        drop(_clear);
+                        let _ = tx.send(Some(outcome));
+                    });
+                    (rx, false)
+                }
+            };
+
+            if stale_wait {
+                while rx.borrow_and_update().is_none() {
+                    if rx.changed().await.is_err() {
+                        break;
                     }
+                }
+                continue;
+            }
 
-                    let _clear = ClearOnDrop {
-                        slot: Arc::clone(&context.in_flight_scan),
-                        id: scan_id,
+            loop {
+                if let Some(outcome) = rx.borrow_and_update().as_ref() {
+                    return match outcome {
+                        Ok(summaries) => Ok(Arc::clone(summaries)),
+                        Err(message) => Err(CoreError::Session(message.clone())),
                     };
-                    let outcome = context
-                        .run_scan()
-                        .await
-                        .map(Arc::new)
-                        .map_err(|error| error.to_string());
-                    // 先清槽位再广播，确保刚收到结果的下一次调用能启动新扫描。
-                    drop(_clear);
-                    let _ = tx.send(Some(outcome));
-                });
-                rx
-            }
-        };
-
-        loop {
-            if let Some(outcome) = rx.borrow_and_update().as_ref() {
-                return match outcome {
-                    Ok(summaries) => Ok(Arc::clone(summaries)),
-                    Err(message) => Err(CoreError::Session(message.clone())),
-                };
-            }
-            if rx.changed().await.is_err() {
-                return Err(CoreError::Session("会话列表扫描任务异常中止".into()));
+                }
+                if rx.changed().await.is_err() {
+                    return Err(CoreError::Session("会话列表扫描任务异常中止".into()));
+                }
             }
         }
     }
@@ -1005,6 +1035,7 @@ impl SessionStore {
         }
         // transcript 已不存在，即使 sidecar 清理失败也不能留下可复用的索引。
         self.index.write().remove(session_id);
+        self.mutation_epoch.fetch_add(1, Ordering::Release);
         match fs::remove_dir_all(&paths.sidecar).await {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1066,7 +1097,7 @@ fn cache_listing_in(
     path: &Path,
     revision: crate::hashline::SnapshotId,
     mut entry: Option<CachedListing>,
-) {
+) -> bool {
     if let Some((stored_revision, stored_entry)) = listings.get(path)
         && *stored_revision == revision
     {
@@ -1076,11 +1107,12 @@ fn cache_listing_in(
             new.agent_message = old.agent_message;
         }
         if stored_entry == &entry {
-            return;
+            return false;
         }
     }
     listings.insert(path.to_owned(), (revision, entry));
     listing_dirty.store(true, Ordering::Relaxed);
+    true
 }
 
 fn journals_under_sync(
@@ -1220,7 +1252,7 @@ type DecodedMiss = (
     bool,
 );
 
-/// 有界并行解压未命中的会话日志，并发度受限于 `available_parallelism`，避免耗尽句柄或内存。
+/// 有界并行解压未命中的会话日志，并发度受限于 `available_parallelism` 与 `MAX_DECODE_WORKERS`。
 fn decode_misses_bounded(misses: &[(PathBuf, crate::hashline::SnapshotId)]) -> Vec<DecodedMiss> {
     let decode_one = |(path, revision): &(PathBuf, crate::hashline::SnapshotId)| -> DecodedMiss {
         let entry = listed_session_sync(path);
@@ -1238,11 +1270,13 @@ fn decode_misses_bounded(misses: &[(PathBuf, crate::hashline::SnapshotId)]) -> V
     let workers = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(4)
+        .min(MAX_DECODE_WORKERS)
         .min(misses.len())
         .max(1);
 
     let next = AtomicUsize::new(0);
     let mut output = Vec::with_capacity(misses.len());
+    let mut first_panic = None;
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers - 1);
         for _ in 0..(workers - 1) {
@@ -1266,11 +1300,17 @@ fn decode_misses_bounded(misses: &[(PathBuf, crate::hashline::SnapshotId)]) -> V
             output.push(decode_one(&misses[idx]));
         }
         for handle in handles {
-            if let Ok(mut local) = handle.join() {
-                output.append(&mut local);
+            match handle.join() {
+                Ok(mut local) => output.append(&mut local),
+                Err(payload) => {
+                    first_panic.get_or_insert(payload);
+                }
             }
         }
     });
+    if let Some(payload) = first_panic {
+        std::panic::resume_unwind(payload);
+    }
     output
 }
 
