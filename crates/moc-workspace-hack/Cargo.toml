@@ -63,3 +63,7 @@ rustix = { version = "1.1.5", features = ["alloc", "default", "event", "fs", "st
 [build-dependencies]
 cc = { version = "1.4.7", features = ["parallel"] }
 syn = { version = "2.0.119", features = ["clone-impls", "default", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit-mut"] }
+
+# 本库仅用于统一工作区特征集合，所有依赖均为刻意保留的占位声明，不在此 crate 内直接引用。
+[lints.cargo]
+unused_dependencies = "allow"
