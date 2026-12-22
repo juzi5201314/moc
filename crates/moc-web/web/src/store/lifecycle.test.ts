@@ -813,3 +813,30 @@ it("冷启动 ready 合并 config/get、并行启动 session/attach 且不盲发
     fetchSpy.mockRestore();
   }
 });
+
+it("refreshConfig({ fresh: true }) 会发起新请求并丢弃晚到的过期 config/get 响应", async () => {
+  const firstGate = Promise.withResolvers<ConfigGetResult>();
+  const secondGate = Promise.withResolvers<ConfigGetResult>();
+  const queue = [firstGate.promise, secondGate.promise];
+  vi.mocked(rpc.call).mockImplementation((method) => {
+    if (method === "config/get") {
+      const next = queue.shift();
+      if (!next) throw new Error("unexpected config/get call");
+      return next;
+    }
+    throw new Error(`未预期 RPC: ${method}`);
+  });
+
+  const first = useConnection.getState().refreshConfig();
+  const second = useConnection.getState().refreshConfig({ fresh: true });
+  expect(rpc.call).toHaveBeenCalledTimes(2);
+
+  const freshConfig: ConfigGetResult = { ...config, default_model: "p/fresh:high" };
+  secondGate.resolve(freshConfig);
+  await second;
+  expect(useConnection.getState().config).toEqual(freshConfig);
+
+  firstGate.resolve({ ...config, default_model: "p/stale:low" });
+  await first;
+  expect(useConnection.getState().config).toEqual(freshConfig);
+});

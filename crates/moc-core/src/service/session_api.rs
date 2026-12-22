@@ -551,13 +551,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
         core.inner
             .register_mcp_sink(ctx.connection_id(), ctx.updates());
         let cwd = std::path::PathBuf::from(&session_info.cwd);
-        let context_fut = super::context::usage(
-            &core.inner,
-            ctx.clone(),
-            moc_protocol::methods::SessionContextParams {
-                session_id: params.session_id.clone(),
-            },
-        );
+        // 先预热项目插件宿主并与 MCP 快照并发，避免 `context::usage` 在冷缓存时并发重复加载插件。
         let plugins_fut = async {
             core.inner
                 .project_plugins(&cwd)
@@ -566,8 +560,17 @@ pub(super) async fn session_attach<T: Send + 'static>(
                 .map(|host| super::plugin_support::plugin_infos(&host))
         };
         let mcp_fut = async { core.inner.mcp_status_snapshot(&cwd, true).await.ok() };
-        let (context_res, plugins, mcp_status) = tokio::join!(context_fut, plugins_fut, mcp_fut);
-        (context_res.ok(), plugins, mcp_status)
+        let (plugins, mcp_status) = tokio::join!(plugins_fut, mcp_fut);
+        let context_usage = super::context::usage(
+            &core.inner,
+            ctx.clone(),
+            moc_protocol::methods::SessionContextParams {
+                session_id: params.session_id.clone(),
+            },
+        )
+        .await
+        .ok();
+        (context_usage, plugins, mcp_status)
     } else {
         (None, None, None)
     };

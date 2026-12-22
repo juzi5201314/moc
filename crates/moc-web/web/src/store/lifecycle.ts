@@ -1108,7 +1108,7 @@ export async function setSessionModel(
       selector,
     });
     patchDraft({ model: reply.data }, { model: reply.data });
-    await useConnection.getState().refreshConfig();
+    await useConnection.getState().refreshConfig({ fresh: true });
     return null;
   }
   const result = await rpc.call<SessionSetModelResult>("session/set_model", {
@@ -1116,7 +1116,7 @@ export async function setSessionModel(
     selector,
   });
   applyInfo(result.session);
-  await useConnection.getState().refreshConfig();
+  await useConnection.getState().refreshConfig({ fresh: true });
   return result;
 }
 
