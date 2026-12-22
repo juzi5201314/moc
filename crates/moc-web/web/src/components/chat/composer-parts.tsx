@@ -240,8 +240,8 @@ function useTip(sessionId: string, running: boolean) {
  */
 export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos: TodoItem[] }) {
   const t = useT();
-  const view = useTranscript((state) => state.bySession[sessionId]);
-  const running = Boolean(view?.running);
+  const meta = useTranscript((state) => state.metaBySession[sessionId]);
+  const running = Boolean(meta?.running);
   const [open, setOpen] = useState(false);
   const { tip, canRefresh, refresh: refreshTip } = useTip(sessionId, running);
   const displayTodos = useFrozenValue(todos.length > 0 ? todos : null) ?? todos;
@@ -250,7 +250,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
     const paths = new Set<string>();
     let added = 0;
     let removed = 0;
-    for (const record of view?.diffs ?? []) {
+    for (const record of meta?.diffs ?? []) {
       for (const file of record.diff.files) {
         paths.add(file.path);
         const stats = diffStats(file);
@@ -259,7 +259,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
       }
     }
     return { files: paths.size, added, removed };
-  }, [view?.diffs]);
+  }, [meta?.diffs]);
   const done = todos.filter((item) => item.status === "completed").length;
   const allDone = todos.length > 0 && done === todos.length;
   const inProgress = todos.find((item) => item.status === "in_progress");
@@ -640,7 +640,7 @@ const ENGINES: { id: SessionEngine; label: MsgKey; description: MsgKey }[] = [
 
 export function SessionOptions({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
   const t = useT();
-  const info = useTranscript((state) => state.bySession[sessionId]?.info);
+  const info = useTranscript((state) => state.metaBySession[sessionId]?.info);
   const draft = useSessions((state) => state.draftSession);
   const isDraft = sessionId === "draft-session";
   const permission = (isDraft ? draft?.permission : info?.permission) ?? "full";
@@ -802,7 +802,9 @@ function OptionItem({
 /** 只在 plan 模式下出现，点击退出；进入走 `/plan` 或 Alt+J。 */
 export function PlanToggle({ sessionId, disabled }: { sessionId: string; disabled?: boolean }) {
   const t = useT();
-  const active = useTranscript((state) => Boolean(state.bySession[sessionId]?.info.plan_active));
+  const active = useTranscript((state) =>
+    Boolean(state.metaBySession[sessionId]?.info.plan_active),
+  );
   return (
     <FadePresence show={active} scale={0.95} duration={0.14} exitDuration={0.12}>
       <Tooltip>

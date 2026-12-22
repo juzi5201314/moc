@@ -124,7 +124,7 @@ function SwarmButton({
   detailBreakpoint?: "default" | "subagent";
 }) {
   const t = useT();
-  const swarm = useTranscript((state) => state.bySession[sessionId]?.swarm);
+  const swarm = useTranscript((state) => state.metaBySession[sessionId]?.swarm);
   if (!swarm) return null;
   const { phase, paused, pulse } = swarm;
   const history = phase === "off";
@@ -269,12 +269,12 @@ export function SubagentFocusHeader({
   const t = useT();
   const currentId = stack[stack.length - 1];
   const parentId = stack.length > 1 ? stack[stack.length - 2] : rootSessionId;
-  const rootInfo = useTranscript((state) => state.bySession[rootSessionId]?.info);
-  const parentReadOnly = useTranscript((state) => Boolean(state.bySession[parentId]?.readOnly));
-  const parentAgentsMap = useTranscript((state) => state.bySession[parentId]?.agents);
+  const rootInfo = useTranscript((state) => state.metaBySession[rootSessionId]?.info);
+  const parentReadOnly = useTranscript((state) => Boolean(state.metaBySession[parentId]?.readOnly));
+  const parentAgentsMap = useTranscript((state) => state.metaBySession[parentId]?.agents);
   const agentInfo = parentAgentsMap?.[currentId];
-  const currentView = useTranscript((state) => state.bySession[currentId]);
-  const bySession = useTranscript((state) => state.bySession);
+  const currentMeta = useTranscript((state) => state.metaBySession[currentId]);
+  const metaBySession = useTranscript((state) => state.metaBySession);
   const [stopping, setStopping] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -286,18 +286,18 @@ export function SubagentFocusHeader({
   const siblingIndex = siblings.findIndex((item) => item.id === currentId);
 
   const rootTitle = rootInfo?.title || t("hd.untitled");
-  const cwd = rootInfo?.cwd || currentView?.info.cwd;
-  const hasSwarm = Boolean(bySession[rootSessionId]?.swarm);
+  const cwd = rootInfo?.cwd || currentMeta?.info.cwd;
+  const hasSwarm = Boolean(metaBySession[rootSessionId]?.swarm);
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const statusLabel = agentInfo ? formatAgentStatusLabel(agentInfo, t) : null;
-  const swarm = Boolean(currentView?.swarm || agentInfo?.preset?.startsWith("swarm-"));
-  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, currentView?.running);
-  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, currentView?.running);
-  const model = agentInfo?.model || currentView?.info.model;
+  const swarm = Boolean(currentMeta?.swarm || agentInfo?.preset?.startsWith("swarm-"));
+  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, currentMeta?.running);
+  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, currentMeta?.running);
+  const model = agentInfo?.model || currentMeta?.info.model;
 
   const titleOf = (id: string, idx: number): string => {
     const owner = idx > 0 ? stack[idx - 1] : rootSessionId;
-    return bySession[owner]?.agents[id]?.title || bySession[id]?.info.title || id;
+    return metaBySession[owner]?.agents[id]?.title || metaBySession[id]?.info.title || id;
   };
 
   const currentLabel = titleOf(currentId, stack.length - 1);
@@ -607,17 +607,17 @@ export function SubagentFocusHeader({
 
 export function SessionHeader({ sessionId }: { sessionId: string }) {
   const t = useT();
-  const view = useTranscript((state) => state.bySession[sessionId]);
-  const parentId = view?.info.parent_session_id ?? null;
+  const meta = useTranscript((state) => state.metaBySession[sessionId]);
+  const parentId = meta?.info.parent_session_id ?? null;
   const parentTitle = useTranscript((state) =>
-    parentId ? state.bySession[parentId]?.info.title : undefined,
+    parentId ? state.metaBySession[parentId]?.info.title : undefined,
   );
   const [editing, setEditing] = useState<string | null>(null);
   const renamingFromMenu = useRef(false);
   const titleButton = useRef<HTMLButtonElement>(null);
 
-  if (!view) return null;
-  const title = view.info.title || t("hd.untitled");
+  if (!meta) return null;
+  const title = meta.info.title || t("hd.untitled");
   const isDraft = sessionId === "draft-session";
 
   const commitTitle = () => {
@@ -683,21 +683,21 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
         <div
           className={cn(
             "hidden shrink-0 items-center gap-2.5 text-xs text-muted-foreground",
-            view.swarm ? "md:@min-[34rem]/session:flex" : "md:flex",
+            meta.swarm ? "md:@min-[34rem]/session:flex" : "md:flex",
           )}
         >
-          <span className="flex min-w-0 items-center gap-1" title={view.info.cwd}>
+          <span className="flex min-w-0 items-center gap-1" title={meta.info.cwd}>
             <FolderIcon className="size-3.5 shrink-0" />
-            <span className="max-w-[160px] truncate">{workspaceName(view.info.cwd)}</span>
+            <span className="max-w-[160px] truncate">{workspaceName(meta.info.cwd)}</span>
           </span>
           <GitBranchPicker
-            cwd={view.info.cwd}
+            cwd={meta.info.cwd}
             variant="header"
-            disabled={view.running || view.readOnly}
+            disabled={meta.running || meta.readOnly}
             disabledReason={
-              view.running
+              meta.running
                 ? t("git.disabled_running")
-                : view.readOnly
+                : meta.readOnly
                   ? t("git.disabled_readonly")
                   : undefined
             }
@@ -706,21 +706,21 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
 
         <SessionSyncBadge sessionId={sessionId} />
 
-        {view.readOnly && (
+        {meta.readOnly && (
           <Tooltip>
             <TooltipTrigger asChild>
               <span className="flex shrink-0 items-center gap-1 rounded-md bg-warn/12 px-1.5 py-0.5 text-2xs font-medium text-warn">
                 <LockIcon className="size-3" />
-                {view.holder
-                  ? t("hd.readonly_by", { frontend: view.holder.frontend })
+                {meta.holder
+                  ? t("hd.readonly_by", { frontend: meta.holder.frontend })
                   : t("hd.readonly")}
               </span>
             </TooltipTrigger>
             <TooltipContent>
-              {view.holder
+              {meta.holder
                 ? t("hd.lease_by", {
-                    name: view.holder.process_name ?? view.holder.frontend,
-                    pid: view.holder.pid,
+                    name: meta.holder.process_name ?? meta.holder.frontend,
+                    pid: meta.holder.pid,
                   })
                 : t("hd.readonly_tip")}
             </TooltipContent>
@@ -729,7 +729,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
-        {view.readOnly && !view.info.parent_session_id && (
+        {meta.readOnly && !meta.info.parent_session_id && (
           <Button
             variant="ghost"
             size="sm"
@@ -778,9 +778,9 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
                 <CopyIcon />
                 {t("hd.copy_id")}
               </DropdownMenuItem>
-              {!view.readOnly && (
+              {!meta.readOnly && (
                 <DropdownMenuItem
-                  disabled={view.running}
+                  disabled={meta.running}
                   onSelect={() =>
                     releaseSession(sessionId)
                       .then(() => toast.success(t("hd.lease_released")))

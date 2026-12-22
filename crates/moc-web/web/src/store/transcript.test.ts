@@ -677,3 +677,129 @@ it("嵌套子工具起止事件按帧合批提交，且不触发 session/context
     vi.useRealTimers();
   }
 });
+
+it("60 次 assistant_delta 冲刷仅更新 streamBySession，metaBySession 引用全程保持不变，元数据事件即时生效", () => {
+  vi.useFakeTimers();
+  vi.mocked(rpc.call).mockImplementation(async () => ({}) as never);
+  useTranscript.getState().ensureView(info);
+  send({ type: "prompt_started", prompt_id: "p-stream", model: "m", at_ms: 100 });
+
+  const initialMetaMap = useTranscript.getState().metaBySession;
+  const initialSessionMeta = initialMetaMap[info.id];
+  expect(initialSessionMeta).toBeDefined();
+  expect(initialSessionMeta?.running).toBe(true);
+
+  let streamUpdates = 0;
+  let lastStream = useTranscript.getState().streamBySession[info.id];
+
+  try {
+    for (let i = 0; i < 60; i++) {
+      send({
+        type: "assistant_delta",
+        prompt_id: "p-stream",
+        delta:
+          i < 10 ? { type: "reasoning", delta: `r${i}` } : { type: "text", delta: `t${i - 10} ` },
+      });
+      vi.advanceTimersByTime(16);
+
+      const state = useTranscript.getState();
+      expect(state.metaBySession).toBe(initialMetaMap);
+      expect(state.metaBySession[info.id]).toBe(initialSessionMeta);
+      expect(state.streamBySession[info.id]).not.toBe(lastStream);
+      lastStream = state.streamBySession[info.id];
+      streamUpdates++;
+    }
+
+    expect(streamUpdates).toBe(60);
+    const textBlock = useTranscript
+      .getState()
+      .streamBySession[info.id]?.blocks.find((block) => block.kind === "text");
+    expect(textBlock?.kind === "text" ? textBlock.text : "").toContain("t49 ");
+
+    // 标题变更、新计划、工具 diff 与 prompt_finished 均立即刷新 metaBySession。
+    send({ type: "title_changed", title: "重命名标题" });
+    expect(useTranscript.getState().metaBySession).not.toBe(initialMetaMap);
+    expect(useTranscript.getState().metaBySession[info.id]?.info.title).toBe("重命名标题");
+
+    send({
+      type: "plan_submitted",
+      plan: {
+        plan_id: "plan-1",
+        title: "实施计划",
+        path: "plan.md",
+        markdown: "# 实施计划",
+        version: 1,
+        status: "submitted",
+      },
+    });
+    expect(useTranscript.getState().metaBySession[info.id]?.plans).toHaveLength(1);
+
+    send({
+      type: "tool_finished",
+      prompt_id: "p-stream",
+      tool_call_id: "edit-1",
+      name: "edit",
+      arguments: "{}",
+      status: "completed",
+      result: { tool_call_id: "edit-1", content: "ok", is_error: false, images: [] },
+      diff: {
+        truncated: false,
+        files: [
+          {
+            path: "src/app.ts",
+            hunks: [
+              {
+                old_start: 1,
+                new_start: 1,
+                lines: [
+                  { kind: "insert", text: "b" },
+                  { kind: "insert", text: "c" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      duration_ms: 5,
+    });
+    expect(useTranscript.getState().metaBySession[info.id]?.diffs).toHaveLength(1);
+
+    send({
+      type: "prompt_finished",
+      prompt_id: "p-stream",
+      message: { role: "Assistant", content: [{ Text: "done" }] },
+      finish_reason: "Stop",
+      usage: { input_tokens: 10, output_tokens: 5 },
+    });
+    expect(useTranscript.getState().metaBySession[info.id]?.running).toBe(false);
+    expect(useTranscript.getState().streamBySession[info.id]?.live).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("直接 setState({ ...state, bySession }) 展开旧切片时仍同步 streamBySession 与 metaBySession", () => {
+  const view = useTranscript.getState().bySession[info.id];
+  expect(view).toBeUndefined();
+
+  useTranscript.getState().ensureView(info);
+  const seeded = useTranscript.getState().bySession[info.id];
+  expect(seeded).toBeDefined();
+
+  useTranscript.setState((state) => ({
+    ...state,
+    bySession: {
+      ...state.bySession,
+      [info.id]: { ...seeded, info: { ...seeded.info, title: "展开写入标题" } },
+    },
+  }));
+  expect(useTranscript.getState().metaBySession[info.id]?.info.title).toBe("展开写入标题");
+
+  useTranscript.setState((state) => {
+    const bySession = { ...state.bySession };
+    delete bySession[info.id];
+    return { ...state, bySession };
+  });
+  expect(useTranscript.getState().metaBySession[info.id]).toBeUndefined();
+  expect(useTranscript.getState().streamBySession[info.id]).toBeUndefined();
+});

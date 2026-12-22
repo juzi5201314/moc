@@ -99,7 +99,13 @@ export function AddContextMenu({
   onClose: () => void;
 }) {
   const t = useT();
-  const view = useTranscript((state) => (sessionId ? state.bySession[sessionId] : undefined));
+  const [menuOpen, setMenuOpen] = useState(false);
+  const plans = useTranscript((state) =>
+    sessionId ? state.metaBySession[sessionId]?.plans : undefined,
+  );
+  const blocks = useTranscript((state) =>
+    sessionId && menuOpen ? state.streamBySession[sessionId]?.blocks : undefined,
+  );
   // 插入推迟到菜单完全关闭：菜单的外部点击层还在时弹出补全，补全会被当作外部交互立刻关掉
   const pending = useRef<(() => void) | null>(null);
   const defer = (action: () => void) => () => {
@@ -108,7 +114,6 @@ export function AddContextMenu({
   const insert = (prefix: string) => defer(() => onInsert(prefix));
   const insertRef = (uri: string) => defer(() => onInsertRef(uri));
 
-  const [menuOpen, setMenuOpen] = useState(false);
   const [planFiles, setPlanFiles] = useState<ResourceListEntry[]>([]);
   const [artifactEntries, setArtifactEntries] = useState<RawResourceArtifact[]>([]);
   const request = useRef(0);
@@ -118,26 +123,23 @@ export function AddContextMenu({
     setMenuOpen(open);
     const seq = ++request.current;
     if (!open || !sessionId) return;
-    const [plans, artifacts] = await Promise.all([
+    const [nextPlanFiles, artifacts] = await Promise.all([
       fetchSessionPlanFiles(sessionId),
       fetchSessionUserArtifacts(sessionId),
     ]);
     if (seq !== request.current) return;
-    setPlanFiles(plans);
+    setPlanFiles(nextPlanFiles);
     setArtifactEntries(artifacts);
     rememberResourceTitles(sessionId, artifacts);
   };
 
   const planItems = useMemo(
-    () => (sessionId ? buildSessionPlans(view?.plans, planFiles, t) : []),
-    [sessionId, view?.plans, planFiles, t],
+    () => (sessionId ? buildSessionPlans(plans, planFiles, t) : []),
+    [sessionId, plans, planFiles, t],
   );
   const artifactItems = useMemo(
-    () =>
-      sessionId && (menuOpen || artifactEntries.length > 0)
-        ? buildSessionArtifacts(artifactEntries, view?.blocks, t)
-        : [],
-    [sessionId, menuOpen, artifactEntries, view?.blocks, t],
+    () => (sessionId && menuOpen ? buildSessionArtifacts(artifactEntries, blocks, t) : []),
+    [sessionId, menuOpen, artifactEntries, blocks, t],
   );
   const hasSessionDeliverables = planItems.length > 0 || artifactItems.length > 0;
 

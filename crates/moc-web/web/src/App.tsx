@@ -83,10 +83,15 @@ function LazyModal({ active, children }: { active: boolean; children: ReactNode 
   return <Suspense fallback={null}>{children}</Suspense>;
 }
 
+/** 独立挂载全局会话提醒同步，避免状态汇总变更触发根 App 全树重渲染。 */
+function SessionAlertSyncHost() {
+  useSessionAlertSync();
+  return null;
+}
+
 export function App() {
   useThemeSync();
   useGlobalShortcuts();
-  useSessionAlertSync();
   // files store 只读 cwd，避免 store 间循环依赖。
 
   const route = useRoute();
@@ -109,7 +114,7 @@ export function App() {
   const focusedParentId =
     focusedStack.length > 1 ? focusedStack[focusedStack.length - 2] : sessionId;
   const focusedReady = useTranscript((state) =>
-    focusedAgentId ? Boolean(state.bySession[focusedAgentId]) : false,
+    focusedAgentId ? Boolean(state.metaBySession[focusedAgentId]) : false,
   );
   const panelOpen = usePanel((state) => selectSessionPanel(state, sessionId).open);
   const panelMaximized = usePanel((state) => selectSessionPanel(state, sessionId).maximized);
@@ -307,6 +312,7 @@ export function App() {
               </SettingsContent>
             </SettingsFrame>
           </LazyModal>
+          <SessionAlertSyncHost />
           <SketchModalHost />
           <Toaster />
         </TooltipProvider>
