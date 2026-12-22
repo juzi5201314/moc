@@ -646,11 +646,10 @@ pub(super) async fn session_reask(
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let mut guard = match ctx.take_admitted() {
         Some(admitted) => OperationGuard::from_admitted(admitted),
-        None => core.inner.operations.try_admit_main_internal(
-            params.session_id.clone(),
-            OperationKind::Reask,
-            &core.inner.shutdown,
-        )?,
+        None => core
+            .inner
+            .operations
+            .try_admit_main_internal(params.session_id.clone(), &core.inner.shutdown)?,
     };
     let caps = core
         .inner
@@ -765,7 +764,6 @@ pub(super) async fn session_reask(
             if let Ok(next_guard) = inner.operations.handoff_main_op(
                 params.session_id.clone(),
                 &mut guard,
-                OperationKind::Retry,
                 &inner.shutdown,
             ) {
                 let effective_caps = inner
@@ -1079,11 +1077,10 @@ pub(super) async fn session_plan_approve(
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let guard = match ctx.take_admitted() {
         Some(admitted) => OperationGuard::from_admitted(admitted),
-        None => core.inner.operations.try_admit_main_internal(
-            params.session_id.clone(),
-            OperationKind::PlanApprove,
-            &core.inner.shutdown,
-        )?,
+        None => core
+            .inner
+            .operations
+            .try_admit_main_internal(params.session_id.clone(), &core.inner.shutdown)?,
     };
     let caps = core
         .inner

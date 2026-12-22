@@ -90,19 +90,18 @@ impl AgentService for Core {
         if self.inner.shutdown.is_cancelled() {
             return Admission::NotOperation;
         }
-        let main_kind = match method {
-            <SessionPrompt as Method>::NAME | <SwarmStart as Method>::NAME => {
-                Some(OperationKind::Prompt)
-            }
-            <SessionRetry as Method>::NAME => Some(OperationKind::Retry),
-            <SessionBash as Method>::NAME => Some(OperationKind::Bash),
-            <SessionCompact as Method>::NAME => Some(OperationKind::Compact),
-            <SessionReask as Method>::NAME => Some(OperationKind::Reask),
-            <SessionPlanApprove as Method>::NAME => Some(OperationKind::PlanApprove),
-            <PluginRunCommand as Method>::NAME => Some(OperationKind::PluginCommand),
-            _ => None,
-        };
-        if let Some(kind) = main_kind {
+        let is_main_op = matches!(
+            method,
+            <SessionPrompt as Method>::NAME
+                | <SwarmStart as Method>::NAME
+                | <SessionRetry as Method>::NAME
+                | <SessionBash as Method>::NAME
+                | <SessionCompact as Method>::NAME
+                | <SessionReask as Method>::NAME
+                | <SessionPlanApprove as Method>::NAME
+                | <PluginRunCommand as Method>::NAME
+        );
+        if is_main_op {
             let Some(session_id) = str_field(params, "session_id") else {
                 return Admission::NotOperation;
             };
@@ -114,11 +113,10 @@ impl AgentService for Core {
             {
                 return Admission::NotOperation;
             }
-            return self.inner.operations.admit_main_rpc(
-                session_id.to_owned(),
-                kind,
-                &self.inner.shutdown,
-            );
+            return self
+                .inner
+                .operations
+                .admit_main_rpc(session_id.to_owned(), &self.inner.shutdown);
         }
         match method {
             <SessionBtw as Method>::NAME => {
@@ -1228,11 +1226,10 @@ impl AgentService for Core {
             .await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Compact,
-                &self.inner.shutdown,
-            )?,
+            None => self
+                .inner
+                .operations
+                .try_admit_main_internal(params.session_id.clone(), &self.inner.shutdown)?,
         };
         let caps = self
             .inner
@@ -1416,11 +1413,10 @@ impl AgentService for Core {
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Bash).await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Bash,
-                &self.inner.shutdown,
-            )?,
+            None => self
+                .inner
+                .operations
+                .try_admit_main_internal(params.session_id.clone(), &self.inner.shutdown)?,
         };
         let caps = self
             .inner
@@ -1484,11 +1480,10 @@ impl AgentService for Core {
         }
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Prompt,
-                &self.inner.shutdown,
-            )?,
+            None => self
+                .inner
+                .operations
+                .try_admit_main_internal(params.session_id.clone(), &self.inner.shutdown)?,
         };
         let caps = self
             .inner
@@ -1578,11 +1573,10 @@ impl AgentService for Core {
         }
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Prompt,
-                &self.inner.shutdown,
-            )?,
+            None => self
+                .inner
+                .operations
+                .try_admit_main_internal(params.session_id.clone(), &self.inner.shutdown)?,
         };
         let caps = self
             .inner
@@ -1617,11 +1611,10 @@ impl AgentService for Core {
             .await?;
         let guard = match ctx.take_admitted() {
             Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Retry,
-                &self.inner.shutdown,
-            )?,
+            None => self
+                .inner
+                .operations
+                .try_admit_main_internal(params.session_id.clone(), &self.inner.shutdown)?,
         };
         let caps = self
             .inner

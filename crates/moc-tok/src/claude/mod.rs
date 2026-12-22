@@ -109,7 +109,6 @@ impl Family {
     fn params(self, core: &VocabCore) -> FrameParams {
         let mut p = core.frame_params();
         if matches!(self, Self::V5 | Self::V5Sonnet) {
-            p.message_overhead = 6;
             p.frame_bow = false;
             p.ladder = self == Self::V5Sonnet;
         }

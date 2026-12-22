@@ -338,7 +338,6 @@ impl<'a> Cursor<'a> {
 }
 
 pub(crate) struct VocabCore {
-    pub(crate) message_overhead: u32,
     pub(crate) fold_quotes: bool,
     pub(crate) allcaps_min: Option<usize>,
     vocab: PieceMatcher,
@@ -353,7 +352,7 @@ impl VocabCore {
         assert_eq!(cur.take(4), b"CTOK", "bad ctok vocabulary magic");
         assert_eq!(cur.u8(), 2, "unsupported ctok vocabulary version");
         let fold_quotes = cur.u8() & 1 != 0;
-        let message_overhead = u32::from(cur.u8());
+        let _ = cur.u8();
         let allcaps_min = match cur.u8() {
             0 => None,
             n => Some(usize::from(n)),
@@ -403,7 +402,6 @@ impl VocabCore {
         tokens.sort_unstable();
 
         Self {
-            message_overhead,
             fold_quotes,
             allcaps_min,
             vocab: builder.freeze(),
@@ -463,7 +461,6 @@ impl VocabCore {
 
     pub(crate) const fn frame_params(&self) -> FrameParams {
         FrameParams {
-            message_overhead: self.message_overhead,
             fold_quotes: self.fold_quotes,
             allcaps_min: self.allcaps_min,
             frame_bow: true,

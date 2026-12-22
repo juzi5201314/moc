@@ -24,7 +24,7 @@ use crate::service::prompt::PromptRun;
 use moc_llm::Message;
 use moc_protocol::methods::{
     AgentMessageMeta, AgentMessageOutcome, AgentMessageReceipt, AgentMessageResult, AgentStatus,
-    InputPart, OperationKind, PromptParams, SessionUpdate,
+    InputPart, PromptParams, SessionUpdate,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -211,11 +211,10 @@ pub(super) async fn deliver(
             }
         }
         None => {
-            let Ok(guard) = inner.operations.try_admit_main_internal(
-                target.session.id.clone(),
-                OperationKind::Prompt,
-                &inner.shutdown,
-            ) else {
+            let Ok(guard) = inner
+                .operations
+                .try_admit_main_internal(target.session.id.clone(), &inner.shutdown)
+            else {
                 return match session_runtime.agent_inbox.lock().await {
                     mut inbox if inbox.accepting => push_inbox(&mut inbox, from, text, target),
                     _ => receipt(

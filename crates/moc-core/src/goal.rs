@@ -13,8 +13,8 @@ use std::sync::atomic::Ordering;
 
 use moc_protocol::RpcError;
 use moc_protocol::methods::{
-    GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, InputPart, OperationKind,
-    PromptParams, SessionUpdate,
+    GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, InputPart, PromptParams,
+    SessionUpdate,
 };
 
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
@@ -600,11 +600,10 @@ pub(crate) async fn maybe_continue(
     let Some((goal_id, revision, objective)) = reservation else {
         return;
     };
-    let Ok(guard) = inner.operations.try_admit_main_internal(
-        session_id.to_owned(),
-        OperationKind::Prompt,
-        &inner.shutdown,
-    ) else {
+    let Ok(guard) = inner
+        .operations
+        .try_admit_main_internal(session_id.to_owned(), &inner.shutdown)
+    else {
         return;
     };
     let Ok(prompt_lock) = record.try_prompt_lock() else {

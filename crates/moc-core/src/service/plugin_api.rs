@@ -84,11 +84,10 @@ pub(super) async fn plugin_run_command(
     .await?;
     let guard = match ctx.take_admitted() {
         Some(admitted) => OperationGuard::from_admitted(admitted),
-        None => core.inner.operations.try_admit_main_internal(
-            params.session_id.clone(),
-            OperationKind::PluginCommand,
-            &core.inner.shutdown,
-        )?,
+        None => core
+            .inner
+            .operations
+            .try_admit_main_internal(params.session_id.clone(), &core.inner.shutdown)?,
     };
     let caps = core
         .inner
