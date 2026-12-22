@@ -2443,6 +2443,37 @@ describe("瞬态通知标记与活动工具路径索引", () => {
     });
     expect(view.activeToolPaths["child-bash"]).toBeUndefined();
     expect(view.activeToolPaths["child-grep"]).toEqual([0, 2]);
+
+    // 4. resolveToolPreviews() 裁剪未认领的计划子调用时同步重索引剩余活动子工具
+    applyUpdate(view, { type: "generation_started", prompt_id: "p1" });
+    expect(view.activeToolPaths["child-grep"]).toEqual([0, 1]);
+    expect((view.blocks[0] as ToolBlock).children[1].toolCallId).toBe("child-grep");
+
+    // 5. 移除前置通知块时平移后续活动工具的根下标
+    const shiftedView = createView(INFO);
+    applyUpdate(shiftedView, { type: "prompt_started", prompt_id: "p2", model: "m1", at_ms: 100 });
+    applyUpdate(shiftedView, {
+      type: "provider_waiting",
+      prompt_id: "p2",
+      wait: {
+        provider: "openai",
+        kind: "cooldown",
+        wait_ms: 3000,
+        message: "限流冷却中",
+        at_ms: 110,
+      },
+    });
+    applyUpdate(shiftedView, {
+      type: "tool_started",
+      prompt_id: "p2",
+      tool_call_id: "after-wait",
+      name: "bash",
+      arguments: '{"command":"pwd"}',
+    });
+    expect(shiftedView.activeToolPaths["after-wait"]).toEqual([1]);
+    applyUpdate(shiftedView, { type: "provider_waiting", prompt_id: "p2", wait: null });
+    expect(shiftedView.hasProviderWaitNotice).toBe(false);
+    expect(shiftedView.activeToolPaths["after-wait"]).toEqual([0]);
   });
 
   it("prompt_rewound 与外部块前插导致下标错位时安全失效并回退定位，不丢失 tool_progress", () => {

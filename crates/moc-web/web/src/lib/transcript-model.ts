@@ -2106,9 +2106,12 @@ function pruneToolPlannedChildren(tool: ToolBlock): boolean {
   return true;
 }
 
-function prunePlannedChildren(blocks: Block[]): void {
-  for (const block of blocks) {
-    if (block.kind === "tool" && block.plannedCount) pruneToolPlannedChildren(block);
+function prunePlannedChildren(view: SessionView): void {
+  for (let index = 0; index < view.blocks.length; index++) {
+    const block = view.blocks[index];
+    if (block.kind === "tool" && block.plannedCount && pruneToolPlannedChildren(block)) {
+      if (block.children.length > 0) indexChildTools(view, block.children, [index]);
+    }
   }
 }
 
@@ -2142,7 +2145,7 @@ function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] =
     );
     invalidateActiveToolIndex(view);
   }
-  if (calls.length === 0) prunePlannedChildren(view.blocks);
+  if (calls.length === 0) prunePlannedChildren(view);
 }
 
 /** 把一条 `session/update` 折进视图；未知类型保持不变。`now` 便于测试注入。 */
@@ -3198,7 +3201,10 @@ export function hydrateLiveOperation(
     if (tool.preview) {
       block.preview = tool.preview;
       if (block.name === "execute") {
-        syncPreviewChildren(block, tool.preview.calls, tool.started_at_ms ?? now);
+        const shifted = syncPreviewChildren(block, tool.preview.calls, tool.started_at_ms ?? now);
+        if (shifted && existingFound && block.children.length > 0) {
+          indexChildTools(view, block.children, existingFound.path);
+        }
       }
     }
     if (tool.progress && tool.progress.length > 0) block.progress = tool.progress;
