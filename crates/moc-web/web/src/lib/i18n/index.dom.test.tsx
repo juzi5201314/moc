@@ -81,8 +81,12 @@ describe("i18n 动态语言包加载", () => {
     });
 
     await waitFor(() => {
-      expect(useI18n.getState().locale).toBe("en");
+      expect(isLocaleLoadedForTest("zh")).toBe(true);
     });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(useI18n.getState().locale).toBe("en");
     expect(document.documentElement.lang).toBe("en");
     expect(t("fe.unsaved")).toBe("There are unsaved changes.");
   });

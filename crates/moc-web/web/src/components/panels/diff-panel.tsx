@@ -1,5 +1,4 @@
 // 单文件 Diff 标签视图与会话变更总览视图。
-// 聚合逻辑供 DiffTabView、ChangesTabView、Explorer Changes 列表共用。
 
 import { ChevronRightIcon, CopyIcon, ExternalLinkIcon, FileCodeIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";

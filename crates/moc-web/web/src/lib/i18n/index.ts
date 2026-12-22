@@ -70,7 +70,9 @@ function loadLocale(locale: Locale): Promise<Dict> {
 
 /** 启动前按当前生效 locale 动态加载单一字典，保证首帧 t()/useT() 同步命中。 */
 export async function initI18n(locale: Locale = useI18n.getState().locale): Promise<Locale> {
+  const seq = languageSeq;
   await loadLocale(locale);
+  if (seq !== languageSeq) return useI18n.getState().locale;
   useI18n.setState((state) => ({
     locale,
     dictVersion: state.dictVersion + 1,
