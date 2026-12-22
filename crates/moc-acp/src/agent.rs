@@ -656,6 +656,9 @@ mod tests {
                     skills_compact: None,
                     recoverable: None,
                     grill_decisions: Vec::new(),
+                    context_usage: None,
+                    plugins: None,
+                    mcp_status: None,
                 }),
             },
         }

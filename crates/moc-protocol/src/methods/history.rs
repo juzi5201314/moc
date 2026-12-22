@@ -33,6 +33,9 @@ pub enum SessionHistoryParams {
     Read {
         transfer_id: String,
         offset: u64,
+        /// 本次期望读取的最大字节数；省略时使用服务端默认块大小，过大或过小由服务端钳制。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u32>,
     },
     Close {
         transfer_id: String,

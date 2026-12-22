@@ -985,6 +985,7 @@ async fn pause_shutdown_and_crash_preserve_deliverables_notices_and_resume_via_s
             chat_preview: false,
             redo_page: None,
             plan_page: None,
+            include_side_data: false,
         })
         .await
         .expect("attach 成功");

@@ -114,6 +114,7 @@ pub(super) async fn load(client: &ClientHandle, session_id: &str) -> Result<()> 
             plan_page: None,
             full_messages: false,
             chat_preview: false,
+            include_side_data: false,
         })
         .await?;
     Ok(())

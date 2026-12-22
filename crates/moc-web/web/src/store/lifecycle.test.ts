@@ -42,7 +42,7 @@ vi.mock("./prefs", () => ({
   },
 }));
 
-import { rpc } from "@/protocol/client";
+import { clientListeners, rpc } from "@/protocol/client";
 import { dispatchNext, sendPrompt } from "./actions";
 import { toInput, useComposer } from "./composer";
 import { useConnection } from "./connection";
@@ -51,12 +51,14 @@ import {
   applySkillsSnapshot,
   compactSkills,
   createQuickSession,
+  openSession,
   redo,
   rewind,
   setSessionModel,
   setSessionPermission,
   syncEntryIds,
 } from "./lifecycle";
+import { useMcp } from "./mcp";
 import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
 import { allSessions, useSessions } from "./sessions";
 import { resetSubscriptionsForTest } from "./subscriptions";
@@ -95,7 +97,8 @@ afterEach(() => {
   useTabs.setState({ active: null, open: [] });
   useTranscript.setState({ bySession: {} });
   useComposer.setState({ drafts: {}, pending: {} });
-  useConnection.setState({ config: null, status: "offline" });
+  useConnection.setState({ config: null, status: "offline", everOnline: false });
+  useMcp.setState({ byCwd: {}, reconnecting: {} });
   useUi.setState({ skillsWorking: null });
   prefsMock.state.workspaces = [];
   prefsMock.state.permission = "full";
@@ -597,4 +600,243 @@ it("回退首条消息后撤销前滚会立即把会话恢复到侧栏，且旧�
   firstList.resolve({ sessions: [] });
   await Promise.resolve();
   expect(useSessions.getState().list).toEqual([previous]);
+});
+
+it("loadSession 从 attach 随附快照一次性填充正文与辅态，不再发起额外辅态 RPC", async () => {
+  const calls: string[] = [];
+  vi.mocked(rpc.call).mockImplementation(async (method, params) => {
+    calls.push(method);
+    if (method === "session/attach") {
+      expect(params).toMatchObject({ session_id: previous.id, include_side_data: true });
+      return {
+        subscription_id: "sub_bundled",
+        epoch: 1,
+        seq: 2,
+        read_only: false,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: previous,
+            read_only: false,
+            history: {
+              session: previous,
+              entries: [
+                {
+                  id: "u1",
+                  at_ms: 1,
+                  message: { role: "User", content: [{ Text: "你好" }] },
+                },
+              ],
+              has_more: false,
+            },
+            context_usage: {
+              context_window: 128_000,
+              total_tokens: 1_234,
+              sections: [{ name: "messages", tokens: 1_234 }],
+            },
+            plugins: [
+              {
+                name: "broken-plugin",
+                source: "project",
+                dir: "/tmp/.moc/plugins/broken",
+                tools: [],
+                commands: [],
+                error: "语法错误",
+              },
+            ],
+            mcp_status: {
+              cwd: previous.cwd,
+              servers: [
+                {
+                  name: "fs",
+                  transport: "stdio",
+                  target: "mcp-fs",
+                  phase: "connected",
+                  tool_count: 3,
+                },
+              ],
+            },
+          },
+        },
+      };
+    }
+    throw new Error(`不应发起额外 RPC: ${method}`);
+  });
+
+  await openSession(previous.id);
+
+  expect(calls).toEqual(["session/attach"]);
+  const view = useTranscript.getState().bySession[previous.id];
+  expect(view.blocks).toHaveLength(1);
+  expect(view.context?.total_tokens).toBe(1_234);
+  expect(view.plugins).toHaveLength(1);
+  expect(view.pluginNotice).toEqual({
+    plugin: "broken-plugin",
+    code: "E_PLUGIN_DISABLED",
+    message: "语法错误",
+  });
+  expect(useMcp.getState().byCwd[previous.cwd]?.servers).toHaveLength(1);
+});
+
+it("loadSession 先提交快照再后台补齐更早的 Plan 页", async () => {
+  const olderPlanGate = Promise.withResolvers<unknown>();
+  vi.mocked(rpc.call).mockImplementation((method) => {
+    if (method === "session/attach") {
+      return Promise.resolve({
+        subscription_id: "sub_plans",
+        epoch: 1,
+        seq: 1,
+        read_only: false,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: previous,
+            read_only: false,
+            history: {
+              session: previous,
+              entries: [
+                {
+                  id: "u1",
+                  at_ms: 1,
+                  message: { role: "User", content: [{ Text: "规划" }] },
+                },
+              ],
+              has_more: false,
+              plans: [
+                {
+                  plan_id: "plan-new",
+                  title: "最新计划",
+                  status: "draft",
+                  markdown: "",
+                  path: "/tmp/p2.md",
+                  version: 1,
+                },
+              ],
+              plans_before: 1,
+            },
+            context_usage: { context_window: 128_000, total_tokens: 10, sections: [] },
+            plugins: [],
+            mcp_status: { cwd: previous.cwd, servers: [] },
+          },
+        },
+      });
+    }
+    if (method === "session/history") {
+      return olderPlanGate.promise;
+    }
+    throw new Error(`未预期 RPC: ${method}`);
+  });
+
+  // 即使更早的 plan 分页尚未返回，openSession 也已立即提交快照并完成。
+  await openSession(previous.id);
+  expect(useTranscript.getState().bySession[previous.id]?.plans.map((p) => p.plan_id)).toEqual([
+    "plan-new",
+  ]);
+
+  olderPlanGate.resolve({
+    type: "page",
+    page: {
+      session: previous,
+      entries: [],
+      has_more: false,
+      plans: [
+        {
+          plan_id: "plan-old",
+          title: "旧计划",
+          status: "approved",
+          markdown: "",
+          path: "/tmp/p1.md",
+          version: 1,
+        },
+      ],
+    },
+  });
+  await vi.waitFor(() =>
+    expect(useTranscript.getState().bySession[previous.id]?.plans.map((p) => p.plan_id)).toEqual([
+      "plan-old",
+      "plan-new",
+    ]),
+  );
+});
+
+it("冷启动 ready 合并 config/get、并行启动 session/attach 且不盲发 mcp/list", async () => {
+  const sessionListGate = Promise.withResolvers<{ sessions: SessionInfo[] }>();
+  const configGate = Promise.withResolvers<ConfigGetResult>();
+  const calls: string[] = [];
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue({ ok: true, json: async () => [] } as Response);
+
+  try {
+    useConnection.setState({ status: "online" });
+    useTabs.setState({ open: [previous.id], active: previous.id });
+    vi.mocked(rpc.call).mockImplementation((method) => {
+      calls.push(method);
+      if (method === "session/list") return sessionListGate.promise;
+      if (method === "config/get") return configGate.promise;
+      if (method === "session/attach") {
+        return Promise.resolve({
+          subscription_id: "sub_cold",
+          epoch: 1,
+          seq: 1,
+          read_only: false,
+          snapshot: {
+            type: "inline",
+            snapshot: {
+              session: previous,
+              read_only: false,
+              history: { session: previous, entries: [], has_more: false },
+              context_usage: { context_window: 128_000, total_tokens: 0, sections: [] },
+              plugins: [],
+              mcp_status: { cwd: previous.cwd, servers: [] },
+            },
+          },
+        });
+      }
+      throw new Error(`冷启动不应调用 ${method}`);
+    });
+
+    for (const listener of clientListeners.ready) {
+      listener({} as never);
+    }
+
+    // session/list 和 config/get 仍在等待时，session/attach 必须已经并行发出。
+    await vi.waitFor(() => expect(calls).toContain("session/attach"));
+    expect(calls.filter((m) => m === "config/get")).toHaveLength(1);
+    expect(calls).not.toContain("mcp/list");
+
+    sessionListGate.resolve({ sessions: [previous] });
+    configGate.resolve(config);
+    await vi.waitFor(() => expect(useConnection.getState().config).toEqual(config));
+    expect(calls.filter((m) => m === "config/get")).toHaveLength(1);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it("refreshConfig({ fresh: true }) 会发起新请求并丢弃晚到的过期 config/get 响应", async () => {
+  const firstGate = Promise.withResolvers<ConfigGetResult>();
+  const secondGate = Promise.withResolvers<ConfigGetResult>();
+  const queue = [firstGate.promise, secondGate.promise];
+  vi.mocked(rpc.call).mockImplementation((method) => {
+    if (method === "config/get") {
+      const next = queue.shift();
+      if (!next) throw new Error("unexpected config/get call");
+      return next;
+    }
+    throw new Error(`未预期 RPC: ${method}`);
+  });
+
+  const first = useConnection.getState().refreshConfig();
+  const second = useConnection.getState().refreshConfig({ fresh: true });
+  expect(rpc.call).toHaveBeenCalledTimes(2);
+
+  const freshConfig: ConfigGetResult = { ...config, default_model: "p/fresh:high" };
+  secondGate.resolve(freshConfig);
+  await second;
+  expect(useConnection.getState().config).toEqual(freshConfig);
+
+  firstGate.resolve({ ...config, default_model: "p/stale:low" });
+  await first;
+  expect(useConnection.getState().config).toEqual(freshConfig);
 });

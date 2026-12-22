@@ -295,7 +295,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
     if (slot.localGen === sentGen) {
       void useConnection
         .getState()
-        .refreshConfig()
+        .refreshConfig({ fresh: true })
         .catch(() => undefined);
       const otherScope: ConfigScope = slot.scope === "global" ? "project" : "global";
       const state = useSettings.getState();

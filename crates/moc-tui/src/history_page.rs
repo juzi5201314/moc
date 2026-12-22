@@ -83,6 +83,7 @@ impl HistoryClient for ClientHandle {
             }
             file.write_all(data.as_bytes()).await.map_err(failed)?;
             let Some(offset) = next_offset else {
+                release.id = None;
                 break;
             };
             expected = offset;
@@ -90,15 +91,11 @@ impl HistoryClient for ClientHandle {
                 .call::<SessionHistory>(SessionHistoryParams::Read {
                     transfer_id,
                     offset,
+                    max_bytes: None,
                 })
                 .await?;
         }
         file.flush().await.map_err(failed)?;
-        if let Some(transfer_id) = release.id.take() {
-            let _ = self
-                .call::<SessionHistory>(SessionHistoryParams::Close { transfer_id })
-                .await;
-        }
         let mut file = file.into_std().await;
         tokio::task::spawn_blocking(move || {
             use std::io::Seek;

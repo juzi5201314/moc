@@ -393,7 +393,20 @@ function applySnapshotToStores(
       invalidateActiveToolIndex(view);
       staleRows = reusedBlockIds(previous, view.blocks);
     }
+    if (snapshot.context_usage) {
+      view.context = snapshot.context_usage;
+    }
+    if (snapshot.plugins) {
+      view.plugins = snapshot.plugins;
+      const failed = snapshot.plugins.find((plugin) => plugin.error);
+      view.pluginNotice = failed
+        ? { plugin: failed.name, code: "E_PLUGIN_DISABLED", message: failed.error ?? "" }
+        : null;
+    }
   });
+  if (snapshot.mcp_status) {
+    useMcp.getState().adopt(snapshot.mcp_status, snapshot.session.cwd);
+  }
   if (snapshot.swarm?.phase === "pending" && snapshot.swarm.root_id === sessionId) {
     usePanel.getState().openTab(sessionId, { kind: "swarm" }, { preview: false });
   }
@@ -438,6 +451,54 @@ function applySnapshotToStores(
   }
 }
 
+function hasBundledSideData(snapshot: SessionSnapshot): boolean {
+  return (
+    snapshot.context_usage !== undefined ||
+    snapshot.plugins !== undefined ||
+    snapshot.mcp_status !== undefined
+  );
+}
+
+/** 快照提交后在后台补齐更早的 Plan 页，避免阻塞首屏渲染。 */
+async function backfillOlderPlans(
+  sessionId: string,
+  initialBefore: number,
+  signal: AbortSignal,
+): Promise<void> {
+  const olderPlanPages: PlanInfo[][] = [];
+  let plansBefore: number | null | undefined = initialBefore;
+  try {
+    while (plansBefore != null) {
+      signal.throwIfAborted();
+      const older = await loadHistoryPage(
+        rpc,
+        {
+          session_id: sessionId,
+          max_entries: 0,
+          redo_page: { max_entries: 0 },
+          plan_page: { before: plansBefore, max_entries: 32 },
+        },
+        signal,
+      );
+      olderPlanPages.push(older.plans ?? []);
+      plansBefore = older.plans_before;
+    }
+  } catch {
+    return;
+  }
+  if (signal.aborted) return;
+  olderPlanPages.reverse();
+  const olderPlans = olderPlanPages.flat();
+  if (olderPlans.length === 0) return;
+  useTranscript.getState().mutate(sessionId, (view) => {
+    const existingIds = new Set(view.plans.map((plan) => plan.plan_id));
+    const prefix = olderPlans.filter((plan) => !existingIds.has(plan.plan_id));
+    if (prefix.length > 0) {
+      view.plans = [...prefix, ...view.plans];
+    }
+  });
+}
+
 async function loadSession(
   sessionId: string,
   requestedReadOnly: boolean,
@@ -463,6 +524,7 @@ async function loadSession(
         mode: requestedMode,
         fallback_observe: !forceReadOnly,
         include_history: true,
+        include_side_data: true,
         max_entries: PAGE_SIZE,
         max_message_bytes: MAX_MESSAGE_BYTES,
         chat_preview: true,
@@ -477,27 +539,8 @@ async function loadSession(
     const snapshot = await resolveSessionSnapshot(rpc, attachResult.snapshot, signal);
     signal.throwIfAborted();
 
-    const olderPlanPages: PlanInfo[][] = [];
-    let plansBefore = snapshot.history?.plans_before;
-    while (plansBefore != null) {
-      const older = await loadHistoryPage(
-        rpc,
-        {
-          session_id: sessionId,
-          max_entries: 0,
-          redo_page: { max_entries: 0 },
-          plan_page: { before: plansBefore, max_entries: 32 },
-        },
-        signal,
-      );
-      olderPlanPages.push(older.plans ?? []);
-      plansBefore = older.plans_before;
-    }
-    olderPlanPages.reverse();
-
-    signal.throwIfAborted();
     const status = commitAttach(sessionId, attachResult, requestedMode, () => {
-      applySnapshotToStores(sessionId, snapshot, olderPlanPages, attachResult);
+      applySnapshotToStores(sessionId, snapshot, [], attachResult);
     });
     committed = true;
 
@@ -508,7 +551,13 @@ async function loadSession(
     }
 
     if (status === "committed") {
-      void refreshSideData(sessionId);
+      if (!hasBundledSideData(snapshot)) {
+        void refreshSideData(sessionId);
+      }
+      const plansBefore = snapshot.history?.plans_before;
+      if (plansBefore != null) {
+        void backfillOlderPlans(sessionId, plansBefore, signal);
+      }
     }
   } catch (error) {
     if (signal.aborted) return;
@@ -845,15 +894,18 @@ export async function newSession(options: NewSessionOptions = {}): Promise<Sessi
   const signal = startViewReads(info.id);
   beginAttach(info.id, "control");
   let createdSubId: string | null = null;
+  let bundledSideData = false;
   try {
     const attachResult = await rpc.call<SessionAttachResult>("session/attach", {
       session_id: info.id,
       mode: "control",
       fallback_observe: false,
       include_history: false,
+      include_side_data: true,
     });
     createdSubId = attachResult.subscription_id;
     const snapshot = await resolveSessionSnapshot(rpc, attachResult.snapshot, signal);
+    bundledSideData = hasBundledSideData(snapshot);
     commitAttach(info.id, attachResult, "control", () => {
       applySnapshotToStores(info.id, snapshot, [], attachResult);
     });
@@ -861,7 +913,9 @@ export async function newSession(options: NewSessionOptions = {}): Promise<Sessi
     // 兼容未 mock `session/attach` 的单元测试：保留本地视图，不影响新建返回。
     abortAttach(info.id, createdSubId);
   }
-  void refreshSideData(info.id);
+  if (!bundledSideData) {
+    void refreshSideData(info.id);
+  }
   return info;
 }
 
@@ -1058,7 +1112,7 @@ export async function setSessionModel(
       selector,
     });
     patchDraft({ model: reply.data }, { model: reply.data });
-    await useConnection.getState().refreshConfig();
+    await useConnection.getState().refreshConfig({ fresh: true });
     return null;
   }
   const result = await rpc.call<SessionSetModelResult>("session/set_model", {
@@ -1066,7 +1120,7 @@ export async function setSessionModel(
     selector,
   });
   applyInfo(result.session);
-  await useConnection.getState().refreshConfig();
+  await useConnection.getState().refreshConfig({ fresh: true });
   return result;
 }
 
@@ -1547,7 +1601,7 @@ clientListeners.status.add((status) => {
 
 clientListeners.ready.add(() => {
   void (async () => {
-    await Promise.all(
+    const bootstrap = Promise.all(
       [useSessions.getState().refresh(), useConnection.getState().refreshConfig()].map((task) =>
         task.catch(() => undefined),
       ),
@@ -1577,11 +1631,18 @@ clientListeners.ready.add(() => {
       }
     }
     if (toResync.size > 0) {
-      await Promise.allSettled([...toResync].map((id) => resyncSession(id)));
+      await Promise.all([
+        bootstrap,
+        Promise.allSettled([...toResync].map((id) => resyncSession(id))),
+      ]);
       return;
     }
+    await bootstrap;
     // 首屏草稿建于连上之前，那时没有会话列表与 config.cwd 可选默认目录；连上后按同一规则重建。
-    if (active === "draft-session" && !useSessions.getState().draftSession?.cwd) {
+    if (
+      useTabs.getState().active === "draft-session" &&
+      !useSessions.getState().draftSession?.cwd
+    ) {
       createQuickSession(undefined, "init");
     }
   })();

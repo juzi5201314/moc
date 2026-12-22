@@ -32,13 +32,16 @@ export type ConnectionState = {
   handshakeError: RpcError | null;
   /** 曾经成功握手过：用于区分「首次连不上」与「断线重连」。 */
   everOnline: boolean;
-  refreshConfig: () => Promise<void>;
+  refreshConfig: (options?: { fresh?: boolean }) => Promise<void>;
   refreshCommands: () => Promise<void>;
   refreshPricingStatus: () => Promise<PricingCatalogStatus | null>;
   refreshPricing: (source?: string) => Promise<PricingCatalogStatus>;
   suggestPricing: (modelId: string, query?: string) => Promise<PricingCandidate[]>;
   setPricingAlias: (modelId: string, target: string | null) => Promise<PricingCatalogStatus>;
 };
+
+let configInFlight: Promise<void> | null = null;
+let configSeq = 0;
 
 export const useConnection = create<ConnectionState>()((set, get) => ({
   status: "offline",
@@ -50,16 +53,25 @@ export const useConnection = create<ConnectionState>()((set, get) => ({
   pricingRevision: 0,
   handshakeError: null,
   everOnline: false,
-  refreshConfig: async () => {
-    const prev = useConnection.getState().config;
-    const config = await rpc.call<ConfigGetResult>("config/get", {});
-    // 有效语言变了：tips、命令、设置说明等 core 文案按握手与读取时的语言生成，整页重载让两端一并切换。
-    if (prev && resolveLocale(prev.language) !== resolveLocale(config.language)) {
-      window.location.reload();
-      return;
-    }
-    setLanguage(config.language);
-    set({ config });
+  refreshConfig: (options) => {
+    if (!options?.fresh && configInFlight) return configInFlight;
+    const seq = ++configSeq;
+    const task = (async () => {
+      const prev = useConnection.getState().config;
+      const config = await rpc.call<ConfigGetResult>("config/get", {});
+      if (seq !== configSeq) return;
+      // 有效语言变了：tips、命令、设置说明等 core 文案按握手与读取时的语言生成，整页重载让两端一并切换。
+      if (prev && resolveLocale(prev.language) !== resolveLocale(config.language)) {
+        window.location.reload();
+        return;
+      }
+      setLanguage(config.language);
+      set({ config });
+    })().finally(() => {
+      if (configInFlight === task) configInFlight = null;
+    });
+    configInFlight = task;
+    return task;
   },
   refreshCommands: async () => {
     const response = await fetch("/commands.json");
@@ -90,7 +102,7 @@ export const useConnection = create<ConnectionState>()((set, get) => ({
         pricingRefreshing: reply.data.refreshing,
         pricingRevision: state.pricingRevision + 1,
       }));
-      await get().refreshConfig();
+      await get().refreshConfig({ fresh: true });
       return reply.data;
     } finally {
       set({ pricingRefreshing: false });
@@ -121,7 +133,7 @@ export const useConnection = create<ConnectionState>()((set, get) => ({
       pricingRefreshing: reply.data.refreshing,
       pricingRevision: state.pricingRevision + 1,
     }));
-    await get().refreshConfig();
+    await get().refreshConfig({ fresh: true });
     return reply.data;
   },
 }));
@@ -163,7 +175,7 @@ export async function setModelPinned(modelId: string, pinned: boolean): Promise<
     model_id: modelId,
     pinned,
   });
-  await useConnection.getState().refreshConfig();
+  await useConnection.getState().refreshConfig({ fresh: true });
 }
 
 rpc.on("pricing/updated", (status) => {
@@ -174,7 +186,7 @@ rpc.on("pricing/updated", (status) => {
   }));
   void useConnection
     .getState()
-    .refreshConfig()
+    .refreshConfig({ fresh: true })
     .catch(() => undefined);
 });
 

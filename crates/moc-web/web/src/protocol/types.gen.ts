@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 629b8aefee28228d
+// schema sha256: b64a863f8f2cafe6
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1150,6 +1150,10 @@ export type SessionHistoryParams =
     }
   | {
       action: "read";
+      /**
+       * 本次期望读取的最大字节数；省略时使用服务端默认块大小，过大或过小由服务端钳制。
+       */
+      max_bytes?: number | null;
       offset: number;
       transfer_id: string;
     }
@@ -6097,6 +6101,10 @@ export interface SessionAttachParams {
    * 是否包含同一时点的历史页；`false` 仅获取运行态投影并建立订阅。
    */
   include_history?: boolean;
+  /**
+   * 是否一并采集上下文占用、插件清单与 MCP 状态，减少首次附着时的串行往返。
+   */
+  include_side_data?: boolean;
   max_entries?: number | null;
   max_message_bytes?: number | null;
   /**
@@ -6129,6 +6137,10 @@ export interface SessionSnapshot {
   agents?: AgentInfo[];
   btw_turns?: BtwTurnSnapshot[];
   /**
+   * 附带采集的上下文占用摘要（仅在 `include_side_data` 为真且采集成功时返回）。
+   */
+  context_usage?: ContextUsageResult | null;
+  /**
    * 当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。
    */
   grill_decisions?: GrillDecision[];
@@ -6138,7 +6150,15 @@ export interface SessionSnapshot {
   };
   jobs?: JobInfo[];
   last_outcome?: OperationOutcomeSummary | null;
+  /**
+   * 附带采集的 MCP 运行态快照（仅在 `include_side_data` 为真且采集成功时返回）。
+   */
+  mcp_status?: McpStatusSnapshot | null;
   pending_interactions?: PendingInteraction[];
+  /**
+   * 附带采集的项目插件列表（仅在 `include_side_data` 为真且采集成功时返回）。
+   */
+  plugins?: PluginInfo[] | null;
   read_only: boolean;
   /**
    * 挂起/中断后的可恢复工作摘要；无可恢复项或当前仍在运行时为 `None`。

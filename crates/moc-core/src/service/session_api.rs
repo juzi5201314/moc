@@ -547,6 +547,33 @@ pub(super) async fn session_attach<T: Send + 'static>(
     if unified {
         agents.retain(crate::fusion_view::visible_agent);
     }
+    let (context_usage, plugins, mcp_status) = if params.include_side_data {
+        core.inner
+            .register_mcp_sink(ctx.connection_id(), ctx.updates());
+        let cwd = std::path::PathBuf::from(&session_info.cwd);
+        // 先预热项目插件宿主并与 MCP 快照并发，避免 `context::usage` 在冷缓存时并发重复加载插件。
+        let plugins_fut = async {
+            core.inner
+                .project_plugins(&cwd)
+                .await
+                .ok()
+                .map(|host| super::plugin_support::plugin_infos(&host))
+        };
+        let mcp_fut = async { core.inner.mcp_status_snapshot(&cwd, true).await.ok() };
+        let (plugins, mcp_status) = tokio::join!(plugins_fut, mcp_fut);
+        let context_usage = super::context::usage(
+            &core.inner,
+            ctx.clone(),
+            moc_protocol::methods::SessionContextParams {
+                session_id: params.session_id.clone(),
+            },
+        )
+        .await
+        .ok();
+        (context_usage, plugins, mcp_status)
+    } else {
+        (None, None, None)
+    };
     let snapshot = SessionSnapshot {
         session: session_info,
         read_only,
@@ -562,6 +589,9 @@ pub(super) async fn session_attach<T: Send + 'static>(
         recoverable,
         swarm,
         grill_decisions,
+        context_usage,
+        plugins,
+        mcp_status,
     };
     let payload = match history::freeze_snapshot(core, &ctx, snapshot, inline).await {
         Ok(payload) => payload,

@@ -355,6 +355,7 @@ pub async fn attach_control(client: &ClientHandle, session_id: &str) -> SessionA
             plan_page: None,
             full_messages: false,
             chat_preview: false,
+            include_side_data: false,
         })
         .await
         .unwrap()

@@ -437,6 +437,9 @@ pub struct SessionAttachParams {
     pub redo_page: Option<RedoPageParams>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_page: Option<PlanPageParams>,
+    /// 是否一并采集上下文占用、插件清单与 MCP 状态，减少首次附着时的串行往返。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_side_data: bool,
 }
 
 /// 会话挂起或中断后尚未完成的可恢复工作摘要（供前端提示一键继续）。
@@ -491,6 +494,15 @@ pub struct SessionSnapshot {
     /// 当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grill_decisions: Vec<super::plan::GrillDecision>,
+    /// 附带采集的上下文占用摘要（仅在 `include_side_data` 为真且采集成功时返回）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<super::session::ContextUsageResult>,
+    /// 附带采集的项目插件列表（仅在 `include_side_data` 为真且采集成功时返回）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<super::plugin::PluginInfo>>,
+    /// 附带采集的 MCP 运行态快照（仅在 `include_side_data` 为真且采集成功时返回）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_status: Option<super::mcp::McpStatusSnapshot>,
 }
 
 /// 冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。
