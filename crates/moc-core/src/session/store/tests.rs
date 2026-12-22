@@ -79,6 +79,7 @@ async fn jsonl_store_appends_metadata_lists_and_rewrites_atomically() {
     assert_eq!(listed[0].engine, SessionEngine::Standard);
     assert!(listed[0].plan_active);
     assert_eq!(listed[0].updated_at_ms, 1_728_000_000_127);
+    store.flush_listing_cache().await;
     let cached = read_listing_cache(&directory.path().join(LISTING_CACHE));
     assert_eq!(cached.len(), 1, "缓存已持久化");
     let restarted = SessionStore::new(directory.path());

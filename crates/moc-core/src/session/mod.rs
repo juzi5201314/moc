@@ -234,6 +234,11 @@ impl SessionTable {
             .map(|(id, record)| (id.clone(), Arc::clone(record)))
             .collect()
     }
+
+    #[cfg(test)]
+    pub(crate) fn store_test_hooks(&self) -> &Arc<store::StoreTestHooks> {
+        self.store.test_hooks()
+    }
 }
 
 fn validate_plugin_state_component(value: &str, label: &str) -> Result<(), CoreError> {

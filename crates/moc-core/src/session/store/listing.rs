@@ -30,16 +30,9 @@ pub(in crate::session) struct CachedListing {
     pub agent_message: Option<Option<log::LinePosition>>,
 }
 
-pub(super) async fn read_session_info(
+pub(super) fn read_session_info_sync(
     path: &Path,
 ) -> Result<Option<(CachedListing, bool)>, CoreError> {
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || read_session_info_sync(&path))
-        .await
-        .map_err(|error| CoreError::Session(error.to_string()))?
-}
-
-fn read_session_info_sync(path: &Path) -> Result<Option<(CachedListing, bool)>, CoreError> {
     let mut listing = Listing {
         path,
         info: None,
