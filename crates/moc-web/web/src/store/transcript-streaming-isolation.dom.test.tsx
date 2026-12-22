@@ -66,6 +66,7 @@ import { AddContextMenu } from "@/components/chat/add-context-menu";
 import { ComposerStatus } from "@/components/chat/composer-parts";
 import { OverviewPanel } from "@/components/chat/overview-panel";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
+import { AgentTabView } from "@/components/panels/agent-panel";
 import { WorkspaceFoldedBadge } from "@/components/sidebar/workspace-sidebar";
 import { rpc } from "@/protocol/client";
 import { resetSubscriptionsForTest } from "@/store/subscriptions";
@@ -223,12 +224,13 @@ afterEach(() => {
 });
 
 describe("流式切片与元数据切片渲染隔离", () => {
-  it("60 次文本与思考增量冲刷期间 App 与各 chrome 组件零重渲染", () => {
+  it("60 次文本与思考增量冲刷期间 App 与各 chrome 组件零重渲染", async () => {
     const counts = {
       app: 0,
       foldedBadge: 0,
       sessionHeader: 0,
       subagentHeader: 0,
+      agentTabView: 0,
       composerStatus: 0,
       overviewPanel: 0,
       addContextMenu: 0,
@@ -252,6 +254,9 @@ describe("流式切片与元数据切片渲染隔离", () => {
         <Profiler id="subagentHeader" onRender={countOf("subagentHeader")}>
           <SubagentFocusHeader rootSessionId={ROOT_SESSION.id} stack={[CHILD_SESSION.id]} />
         </Profiler>
+        <Profiler id="agentTabView" onRender={countOf("agentTabView")}>
+          <AgentTabView sessionId={ROOT_SESSION.id} agentId={CHILD_SESSION.id} />
+        </Profiler>
         <Profiler id="composerStatus" onRender={countOf("composerStatus")}>
           <ComposerStatus sessionId={ROOT_SESSION.id} todos={[]} />
         </Profiler>
@@ -274,6 +279,10 @@ describe("流式切片与元数据切片渲染隔离", () => {
       </TooltipProvider>,
     );
 
+    await act(async () => {
+      await Promise.resolve();
+    });
+
     const baseline = { ...counts };
     dispatchStreamingFlushes(60);
 
@@ -284,7 +293,7 @@ describe("流式切片与元数据切片渲染隔离", () => {
     expect(rootBlocks.some((b) => b.kind === "reasoning" && b.text.includes("r55"))).toBe(true);
   });
 
-  it("元数据变更（标题重命名、新计划、新 diff、运行态切换）仍立即刷新订阅组件", () => {
+  it("元数据变更（标题重命名、新计划、新 diff、运行态切换）仍立即刷新订阅组件", async () => {
     const ui = render(
       <TooltipProvider delayDuration={0}>
         <WorkspaceFoldedBadge sessions={[ROOT_SESSION]} active={ROOT_SESSION.id} />
@@ -292,6 +301,10 @@ describe("流式切片与元数据切片渲染隔离", () => {
         <ComposerStatus sessionId={ROOT_SESSION.id} todos={[]} />
       </TooltipProvider>,
     );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     expect(ui.getByText("Streaming Isolation Session")).toBeTruthy();
 

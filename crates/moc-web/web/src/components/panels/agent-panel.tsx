@@ -60,10 +60,12 @@ function groupAgents(agents: AgentInfo[]): AgentGroup[] {
 
 export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentId: string }) {
   const t = useT();
-  const parentReadOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
-  const agentsMap = useTranscript((state) => state.bySession[sessionId]?.agents);
+  const parentReadOnly = useTranscript((state) =>
+    Boolean(state.metaBySession[sessionId]?.readOnly),
+  );
+  const agentsMap = useTranscript((state) => state.metaBySession[sessionId]?.agents);
   const agentInfo = agentsMap?.[agentId];
-  const view = useTranscript((state) => state.bySession[agentId]);
+  const meta = useTranscript((state) => state.metaBySession[agentId]);
   const online = useConnection((state) => state.status === "online");
   const everOnline = useConnection((state) => state.everOnline);
   const [error, setError] = useState<string | null>(null);
@@ -144,11 +146,11 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [autoRecovering]);
-  const swarm = Boolean(view?.swarm || agentInfo?.preset?.startsWith("swarm-"));
-  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, view?.running);
-  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, view?.running);
-  const title = agentInfo?.title || view?.info.title || agentId;
-  const model = agentInfo?.model || view?.info.model;
+  const swarm = Boolean(meta?.swarm || agentInfo?.preset?.startsWith("swarm-"));
+  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, meta?.running);
+  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, meta?.running);
+  const title = agentInfo?.title || meta?.info.title || agentId;
+  const model = agentInfo?.model || meta?.info.model;
   const statusLabel = agentInfo ? formatAgentStatusLabel(agentInfo, t, nowMs) : null;
   const titleTooltip = (
     <div className="flex flex-col gap-0.5 text-left">
@@ -325,14 +327,14 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
         ) : (
           <>
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              {error && !view ? (
+              {error && !meta ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                   <p className="max-w-72 text-xs text-destructive">{error}</p>
                   <Button size="xs" variant="secondary" onClick={load}>
                     {t("common.retry")}
                   </Button>
                 </div>
-              ) : !view ? (
+              ) : !meta ? (
                 <PanelEmpty title={t("common.loading")} />
               ) : (
                 <ChatThread sessionId={agentId} compact />
