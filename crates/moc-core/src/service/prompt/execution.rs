@@ -295,6 +295,13 @@ pub(super) async fn run_prompt_locked(
     );
     // 代理列表随兄弟代理的状态变化，放在尾部提醒里，免得每次变化都让系统前缀缓存失效。
     let roster = subagent_prompt.map(|prompt| prompt.roster);
+    // 系统提示与工具定义在整次提示运行内不变，在锁外预计算一次固定 token 开销。
+    let fixed_tokens = {
+        let counter = compact::TokenCounter::for_model(&model);
+        counter
+            .messages_tokens(&system.messages)
+            .saturating_add(counter.tools_tokens(&tools_available))
+    };
 
     let mut is_first_turn = true;
     // 已发起过的模型请求轮数；`max_turns` 在发起下一轮前截断，默认 `None` 不限制。
@@ -406,7 +413,7 @@ pub(super) async fn run_prompt_locked(
                 .await?;
                 let mut inputs = {
                     let state = record.state.lock().await;
-                    turn_inputs(&state, &system.messages, &model, &tools_available)
+                    turn_inputs(&state, &system.messages, &model, fixed_tokens)
                 };
                 let mut context_tokens = inputs.context_tokens;
                 let skeleton = compact::sample::PromptSkeleton {
@@ -473,7 +480,7 @@ pub(super) async fn run_prompt_locked(
                             .await?;
                             inputs = {
                                 let state = record.state.lock().await;
-                                turn_inputs(&state, &system.messages, &model, &tools_available)
+                                turn_inputs(&state, &system.messages, &model, fixed_tokens)
                             };
                             context_tokens = inputs.context_tokens;
                         }
@@ -774,7 +781,7 @@ pub(super) async fn run_prompt_locked(
                                     signature_recoveries += 1;
                                     inputs = {
                                         let state = record.state.lock().await;
-                                        turn_inputs(&state, &system.messages, &model, &tools_available)
+                                        turn_inputs(&state, &system.messages, &model, fixed_tokens)
                                     };
                                     context_tokens = inputs.context_tokens;
                                     request = make_request(std::mem::take(&mut inputs.messages));
@@ -924,7 +931,7 @@ pub(super) async fn run_prompt_locked(
                         .await?;
                         inputs = {
                             let state = record.state.lock().await;
-                            turn_inputs(&state, &system.messages, &model, &tools_available)
+                            turn_inputs(&state, &system.messages, &model, fixed_tokens)
                         };
                         context_tokens = inputs.context_tokens;
                         request = make_request(std::mem::take(&mut inputs.messages));

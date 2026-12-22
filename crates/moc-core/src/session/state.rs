@@ -137,6 +137,8 @@ pub struct ContextAnchor {
     pub estimated_input_tokens: Option<u64>,
     /// `shake` 局部裁剪在 `transcript[..transcript_len]` 上释放的本地 token 累计值。
     pub rewritten_tokens_removed: u64,
+    /// 锚点建立时的合成消息版本（摘要/归档提醒/已批准计划/重置后待办）；变化时回退全量扫描以保持 `local_total_tokens` 精确。
+    pub(crate) synthetic_rev: u64,
 }
 
 /// 已持久化的子代理 `yield` 交付物（跨重启恢复父会话 `wait_agent`）。
@@ -207,8 +209,14 @@ pub struct SessionState {
     pub first_kept_id: Option<String>,
     /// 只供模型回放的精简调用，按 transcript 下标递增；原始消息与归档永不覆写。
     pub(crate) projected_writes: Arc<[(usize, moc_llm::Message)]>,
+    /// 与 `projected_writes` 一一对应的本地分词计数（口径同 `transcript_token_encoding`）。
+    pub(crate) projected_write_token_counts: Arc<[u64]>,
+    /// 缓存带包装文本（bash / agent / swarm_wake）的模型视图消息，避免每轮重建正文与重复分词。
+    pub(crate) wrapped_context_messages: Arc<HashMap<usize, moc_llm::Message>>,
     /// 与 transcript 索引同口径的上下文边界；回放/重写时重建。
     pub(crate) context_start: usize,
+    /// 影响 `synthetic_messages` 输出的变更版本号，供锚点短路判断缓存有效性。
+    pub(crate) synthetic_rev: u64,
     pub(crate) reset_start: usize,
     pub(crate) reasoning_start: usize,
     pub(crate) compact_end: usize,
@@ -423,7 +431,10 @@ impl SessionState {
             summary_reminder: None,
             first_kept_id: None,
             projected_writes: Arc::default(),
+            projected_write_token_counts: Arc::default(),
+            wrapped_context_messages: Arc::new(HashMap::new()),
             context_start: 0,
+            synthetic_rev: 0,
             reset_start: 0,
             reasoning_start: 0,
             compact_end: 0,
@@ -658,9 +669,15 @@ impl SessionState {
                 }
                 // 局部结果裁剪保留既有投影；折叠写入和重新摘要则须按本次检查点的边界重建。
                 if pruned_tokens.is_none() {
-                    self.projected_writes =
-                        crate::compact::tail::projected_writes(self, full.unwrap_or(true));
+                    let writes = crate::compact::tail::projected_writes(self, full.unwrap_or(true));
+                    self.set_projected_writes(writes);
                 }
+                if !self.wrapped_context_messages.is_empty() {
+                    let start = self.context_start;
+                    Arc::make_mut(&mut self.wrapped_context_messages)
+                        .retain(|&index, _| index >= start);
+                }
+                self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
             }
             Entry::ResetBoundary { .. } => {
                 self.has_reset = true;
@@ -674,7 +691,10 @@ impl SessionState {
                 self.summary_model = None;
                 self.summary_reminder = None;
                 self.first_kept_id = None;
-                self.projected_writes = Arc::default();
+                self.set_projected_writes(Arc::default());
+                if !self.wrapped_context_messages.is_empty() {
+                    Arc::make_mut(&mut self.wrapped_context_messages).clear();
+                }
                 self.clm_context = None;
                 self.anchor = None;
                 // 历史被重置，旧提醒不再生效。
@@ -813,6 +833,7 @@ impl SessionState {
                             counter.entry_message_tokens(&message, entry.response.as_ref())
                         });
                     }
+                    self.recompute_projected_write_tokens(counter);
                 }
             }
             Entry::TitleChange { id, title, .. } => {
@@ -824,6 +845,9 @@ impl SessionState {
                     self.todos.clone_from(phases);
                     self.tool_calls_since_todo = 0;
                     self.last_todo_reminder_interval = 0;
+                    if self.has_reset && self.summary.is_none() {
+                        self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
+                    }
                 }
             }
             Entry::Plan {
@@ -839,6 +863,8 @@ impl SessionState {
                 // 状态变更条目只带自己关心的字段：批注与「上一版」保留已有投影，
                 // 只有明确给出上一版时才覆盖，避免批准/拒绝之类的状态重写把它们冲掉。
                 let existing = self.plans.iter().find(|plan| plan.plan_id == *plan_id);
+                let touches_approved = *status == PlanStatus::Approved
+                    || existing.is_some_and(|plan| plan.status == PlanStatus::Approved);
                 let annotations = existing
                     .map(|plan| plan.annotations.clone())
                     .unwrap_or_default();
@@ -863,6 +889,9 @@ impl SessionState {
                 } else {
                     Arc::make_mut(&mut self.plans).push(info);
                 }
+                if touches_approved {
+                    self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
+                }
                 self.session.pending_plans = self
                     .plans
                     .iter()
@@ -878,6 +907,9 @@ impl SessionState {
                     .iter_mut()
                     .find(|plan| plan.plan_id == *plan_id)
                 {
+                    if plan.status == PlanStatus::Approved {
+                        self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
+                    }
                     plan.annotations.clone_from(annotations);
                     plan.status = PlanStatus::Revised;
                 }
@@ -979,6 +1011,7 @@ impl SessionState {
                         fixed_tokens: None,
                         estimated_input_tokens: None,
                         rewritten_tokens_removed: 0,
+                        synthetic_rev: self.synthetic_rev,
                     });
                 }
             }
@@ -1034,9 +1067,18 @@ impl SessionState {
                 encoding: self.transcript_token_encoding,
                 protocol: None,
             };
-            let tokens = projected.context_message().map_or(0, |message| {
-                counter.entry_message_tokens(&message, projected.response.as_ref())
+            let context_msg = projected.context_message();
+            let tokens = context_msg.as_ref().map_or(0, |message| {
+                counter.entry_message_tokens(message, projected.response.as_ref())
             });
+            let index = self.transcript.len();
+            if let Some(message) = context_msg
+                && (projected.bash.is_some()
+                    || projected.agent.is_some()
+                    || projected.swarm_wake.is_some())
+            {
+                Arc::make_mut(&mut self.wrapped_context_messages).insert(index, message);
+            }
             Arc::make_mut(&mut self.transcript_token_counts).push(tokens);
             let is_tool = projected.message.role == Role::Tool;
             if Arc::make_mut(&mut self.transcript_positions)
@@ -1063,6 +1105,7 @@ impl SessionState {
                 fixed_tokens: Some(persisted.fixed_tokens),
                 estimated_input_tokens: Some(persisted.estimated_input_tokens),
                 rewritten_tokens_removed: 0,
+                synthetic_rev: self.synthetic_rev,
             });
         }
         self.last_entry_id = entry.id().to_owned();
@@ -1156,6 +1199,43 @@ impl SessionState {
         replacement.message.content = content;
         *projected = Arc::new(replacement);
         *entry = Arc::clone(projected);
+        if self.wrapped_context_messages.contains_key(&index) {
+            Arc::make_mut(&mut self.wrapped_context_messages).remove(&index);
+        }
+    }
+
+    /// 更新 `projected_writes` 并同步按当前词表家族缓存每条投影消息的 token 数。
+    pub(crate) fn set_projected_writes(&mut self, writes: Arc<[(usize, moc_llm::Message)]>) {
+        self.projected_writes = writes;
+        let counter = crate::compact::TokenCounter {
+            encoding: self.transcript_token_encoding,
+            protocol: None,
+        };
+        self.recompute_projected_write_tokens(counter);
+    }
+
+    fn recompute_projected_write_tokens(&mut self, counter: crate::compact::TokenCounter) {
+        if self.projected_writes.is_empty() {
+            self.projected_write_token_counts = Arc::default();
+            return;
+        }
+        let counts: Vec<u64> = self
+            .projected_writes
+            .iter()
+            .map(|(index, message)| {
+                let entry = &self.transcript[*index];
+                counter.entry_message_tokens(message, entry.response.as_ref())
+            })
+            .collect();
+        self.projected_write_token_counts = counts.into();
+    }
+
+    /// 读取指定 transcript 条目的模型视图消息：带包装文本且已缓存时 O(1) 复用，否则回退即时构造。
+    pub(crate) fn context_message(&self, index: usize) -> Option<moc_llm::Message> {
+        if let Some(message) = self.wrapped_context_messages.get(&index) {
+            return Some(message.clone());
+        }
+        self.transcript.get(index)?.context_message()
     }
 
     /// 查看归档消息后不让其完整解码副本永久驻留；近期未归档正文保持热数据。

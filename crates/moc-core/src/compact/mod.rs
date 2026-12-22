@@ -233,10 +233,33 @@ pub(crate) fn entry_tokens_for(
     })
 }
 
+/// 读取 `state.projected_writes[pos]` 在指定 `counter` 下的精确本地 token：
+/// 词表家族一致且不含协议敏感图片时 O(1) 命中缓存，否则按目标词表/协议即时重算。
+pub(crate) fn projected_write_tokens_for(
+    state: &crate::session::state::SessionState,
+    pos: usize,
+    index: usize,
+    message: &Message,
+    counter: TokenCounter,
+) -> u64 {
+    debug_assert_eq!(
+        state.projected_write_token_counts.len(),
+        state.projected_writes.len()
+    );
+    if state.transcript_token_encoding == counter.encoding
+        && (counter.protocol.is_none() || !message_has_image(message))
+        && let Some(&cached) = state.projected_write_token_counts.get(pos)
+    {
+        return cached;
+    }
+    let entry = &state.transcript[index];
+    counter.entry_message_tokens(message, entry.response.as_ref())
+}
+
 /// 逐条返回 `messages` 在 `counter` 下的缓存命中计数（顺序与 `messages` 一一对应）。
 ///
 /// 指针只在这次借用期间作为共享正文的身份，缓存不跨快照或进程保存。
-/// bash/代理消息有包装文本，不能用原消息内容的身份匹配其计数。
+/// bash/代理/蜂群唤醒消息复用 `wrapped_context_messages` 缓存的正文身份，直接命中 `transcript_token_counts`。
 pub(crate) fn cached_message_tokens_vec(
     state: &crate::session::state::SessionState,
     messages: &[Message],
@@ -246,20 +269,29 @@ pub(crate) fn cached_message_tokens_vec(
     let counts: std::collections::HashMap<_, _> = state.transcript[start..]
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.bash.is_none() && entry.agent.is_none())
-        .map(|(offset, entry)| {
-            (
-                entry.message.content.storage_id(),
-                entry_tokens_for(state, start + offset, counter),
-            )
+        .filter_map(|(offset, entry)| {
+            let index = start + offset;
+            let storage_id = if let Some(wrapped) = state.wrapped_context_messages.get(&index) {
+                wrapped.content.storage_id()
+            } else if entry.bash.is_none() && entry.agent.is_none() && entry.swarm_wake.is_none() {
+                entry.message.content.storage_id()
+            } else {
+                return None;
+            };
+            Some((storage_id, entry_tokens_for(state, index, counter)))
         })
-        .chain(state.projected_writes.iter().map(|(index, message)| {
-            let entry = &state.transcript[*index];
-            (
-                message.content.storage_id(),
-                counter.entry_message_tokens(message, entry.response.as_ref()),
-            )
-        }))
+        .chain(
+            state
+                .projected_writes
+                .iter()
+                .enumerate()
+                .map(|(pos, (index, message))| {
+                    (
+                        message.content.storage_id(),
+                        projected_write_tokens_for(state, pos, *index, message, counter),
+                    )
+                }),
+        )
         .collect();
     messages
         .iter()
@@ -442,61 +474,39 @@ fn calibrate_i64(delta: i64, scale: f64) -> i64 {
     (delta as f64 * scale).round() as i64
 }
 
-/// 统一上下文测算：
-/// - `history_messages` 为除系统提示外的可见历史消息；`fixed_tokens` 为系统提示与工具定义之和。
-/// - 存在匹配当前目标模型的有效上游锚点时，以 `input_tokens + replayed_output_tokens` 为真值基准，
-///   仅对锚点之后的尾部消息、`fixed_delta`（系统提示/工具 schema 变化）与 `shake` 锚点前裁剪量做在线校准增量；
-/// - 仅当无锚点、模型不匹配、或上游返回明显异常的极小假值（本地估算 ≥2048 且上游不足估算 1/4）时退回本地估算。
-pub(crate) fn context_measurement(
-    state: &crate::session::state::SessionState,
-    history_messages: &[Message],
-    fixed_tokens: u64,
+fn valid_anchor<'a>(
+    state: &'a crate::session::state::SessionState,
     model: Option<&crate::ResolvedModel>,
-) -> ContextMeasurement {
-    let counter = model
-        .map(TokenCounter::for_model)
-        .unwrap_or_else(|| TokenCounter::for_selector(&state.model));
-    let history_tokens = cached_messages_tokens_with(state, history_messages, counter);
-    context_measurement_from_local(state, history_tokens, fixed_tokens, model, counter)
-}
-
-/// 调用方已算好 `history_tokens`（如 `service::context` 快照）时直接复用，避免重复扫描历史。
-pub(crate) fn context_measurement_from_local(
-    state: &crate::session::state::SessionState,
-    history_tokens: u64,
-    fixed_tokens: u64,
-    model: Option<&crate::ResolvedModel>,
-    counter: TokenCounter,
-) -> ContextMeasurement {
-    let local_total_tokens = fixed_tokens.saturating_add(history_tokens);
-    let fallback = ContextMeasurement {
-        total_tokens: local_total_tokens,
-        local_total_tokens,
-        anchored: false,
-    };
-    let Some(anchor) = state.anchor.as_ref() else {
-        return fallback;
-    };
+) -> Option<&'a crate::session::state::ContextAnchor> {
+    let anchor = state.anchor.as_ref()?;
     if anchor.input_tokens == 0
         || anchor.transcript_len == 0
         || anchor.transcript_len > state.transcript.len()
     {
-        return fallback;
+        return None;
     }
     let target_selector = model
         .map(|m| crate::config::model::request_selector(&m.selector))
         .unwrap_or_else(|| crate::config::model::request_selector(&state.model));
     if anchor.model != target_selector {
-        return fallback;
+        return None;
     }
     // 坏中转站若返回假极小 usage（如 1 token），避免误锚导致永远不触发压缩。
     if let Some(est) = anchor.estimated_input_tokens
         && est >= 2048
         && anchor.input_tokens.saturating_mul(4) < est
     {
-        return fallback;
+        return None;
     }
+    Some(anchor)
+}
 
+fn anchored_total_tokens(
+    state: &crate::session::state::SessionState,
+    anchor: &crate::session::state::ContextAnchor,
+    fixed_tokens: u64,
+    counter: TokenCounter,
+) -> (u64, u64, i64) {
     let scale = anchor_scale(anchor);
     let tail_raw: u64 = (anchor.transcript_len..state.transcript.len())
         .map(|idx| entry_tokens_for(state, idx, counter))
@@ -511,8 +521,103 @@ pub(crate) fn context_measurement_from_local(
         + i128::from(calibrate_u64(tail_raw, scale))
         + i128::from(calibrate_i64(fixed_delta_raw, scale))
         - i128::from(calibrate_u64(anchor.rewritten_tokens_removed, scale));
+    (adjusted.max(0) as u64, tail_raw, fixed_delta_raw)
+}
+
+/// 统一上下文测算：
+/// - `history_messages` 为除系统提示外的可见历史消息；`fixed_tokens` 为系统提示与工具定义之和。
+/// - 存在匹配当前目标模型的有效上游锚点时，以 `input_tokens + replayed_output_tokens` 为真值基准，
+///   仅对锚点之后的尾部消息、`fixed_delta`（系统提示/工具 schema 变化）与 `shake` 锚点前裁剪量做在线校准增量；
+/// - 仅当无锚点、模型不匹配、或上游返回明显异常的极小假值（本地估算 ≥2048 且上游不足估算 1/4）时退回本地估算。
+pub(crate) fn context_measurement(
+    state: &crate::session::state::SessionState,
+    history_messages: &[Message],
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
+) -> ContextMeasurement {
+    let browser_compacted =
+        state.session.agent_preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE);
+    context_measurement_inner(
+        state,
+        history_messages,
+        fixed_tokens,
+        model,
+        browser_compacted,
+    )
+}
+
+/// 提示执行轮次专用测算入口：由调用方传入 `browser_compacted`，未折叠浏览器旧视图且锚点有效时走 O(tail) 短路。
+pub(crate) fn context_measurement_for_turn(
+    state: &crate::session::state::SessionState,
+    history_messages: &[Message],
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
+    browser_compacted: bool,
+) -> ContextMeasurement {
+    context_measurement_inner(
+        state,
+        history_messages,
+        fixed_tokens,
+        model,
+        browser_compacted,
+    )
+}
+
+fn context_measurement_inner(
+    state: &crate::session::state::SessionState,
+    history_messages: &[Message],
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
+    browser_compacted: bool,
+) -> ContextMeasurement {
+    let counter = model
+        .map(TokenCounter::for_model)
+        .unwrap_or_else(|| TokenCounter::for_selector(&state.model));
+    // 锚点有效、词表家族一致、未发生浏览器旧视图折叠、合成消息版本未变且锚点记录了本地基线时，
+    // 直接按 O(tail) 增量计算 `total_tokens` 与 `local_total_tokens`，跳过全量历史扫描。
+    if !browser_compacted
+        && state.transcript_token_encoding == counter.encoding
+        && let Some(anchor) = valid_anchor(state, model)
+        && anchor.synthetic_rev == state.synthetic_rev
+        && let (Some(est), Some(_)) = (anchor.estimated_input_tokens, anchor.fixed_tokens)
+    {
+        let (total_tokens, tail_raw, fixed_delta_raw) =
+            anchored_total_tokens(state, anchor, fixed_tokens, counter);
+        let anchor_output_local = entry_tokens_for(state, anchor.transcript_len - 1, counter);
+        let local_adjusted = i128::from(est)
+            + i128::from(anchor_output_local)
+            + i128::from(tail_raw)
+            + i128::from(fixed_delta_raw)
+            - i128::from(anchor.rewritten_tokens_removed);
+        return ContextMeasurement {
+            total_tokens,
+            local_total_tokens: local_adjusted.max(0) as u64,
+            anchored: true,
+        };
+    }
+    let history_tokens = cached_messages_tokens_with(state, history_messages, counter);
+    context_measurement_from_local(state, history_tokens, fixed_tokens, model, counter)
+}
+
+/// 调用方已算好 `history_tokens`（如 `service::context` 快照）时直接复用，避免重复扫描历史。
+pub(crate) fn context_measurement_from_local(
+    state: &crate::session::state::SessionState,
+    history_tokens: u64,
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
+    counter: TokenCounter,
+) -> ContextMeasurement {
+    let local_total_tokens = fixed_tokens.saturating_add(history_tokens);
+    let Some(anchor) = valid_anchor(state, model) else {
+        return ContextMeasurement {
+            total_tokens: local_total_tokens,
+            local_total_tokens,
+            anchored: false,
+        };
+    };
+    let (total_tokens, _, _) = anchored_total_tokens(state, anchor, fixed_tokens, counter);
     ContextMeasurement {
-        total_tokens: adjusted.max(0) as u64,
+        total_tokens,
         local_total_tokens,
         anchored: true,
     }
@@ -1104,6 +1209,7 @@ mod tests {
             fixed_tokens: Some(fixed),
             estimated_input_tokens: Some(2_000),
             rewritten_tokens_removed: 0,
+            synthetic_rev: state.synthetic_rev,
         });
         let anchored = context_measurement(&state, &messages, fixed, None);
         assert!(anchored.anchored);
@@ -1128,6 +1234,7 @@ mod tests {
             fixed_tokens: Some(fixed),
             estimated_input_tokens: Some(4_096),
             rewritten_tokens_removed: 0,
+            synthetic_rev: state.synthetic_rev,
         });
         let guarded = context_measurement(&state, &messages, fixed, None);
         assert!(!guarded.anchored);
@@ -1142,6 +1249,7 @@ mod tests {
             fixed_tokens: Some(fixed),
             estimated_input_tokens: Some(50_000),
             rewritten_tokens_removed: 0,
+            synthetic_rev: state.synthetic_rev,
         });
         let mismatch = context_measurement(&state, &messages, fixed, None);
         assert!(!mismatch.anchored);
@@ -1189,6 +1297,298 @@ mod tests {
             entry_message_tokens(&encrypted, Some(&meta)),
             MESSAGE_TOKEN_OVERHEAD + estimate_tokens("done") + 6499
         );
+    }
+
+    #[test]
+    fn cached_tokens_reuse_projected_writes_and_wrapped_entries_across_model_switches() {
+        use moc_protocol::methods::{AgentMessageMeta, AgentMessageOutcome, BashCommand};
+
+        let header = header_entry();
+        let mut state = SessionState::from_entries(vec![header.clone()]).unwrap();
+
+        let user = message_entry(&header);
+        let mut parent = user.id().to_owned();
+        state.apply_entry(user);
+
+        let bash = Entry::Message {
+            id: crate::ids::entry_id(),
+            parent_id: Some(parent.clone()),
+            at_ms: 3,
+            message: Message::user_text("cargo test ok\n12 passed"),
+            tool: None,
+            finish_reason: None,
+            failure: None,
+            bash: Some(BashCommand {
+                command: "cargo test".into(),
+                exclude_from_context: false,
+            }),
+            agent: None,
+            agent_result: None,
+            goal: None,
+            reminder: None,
+            job_notice: None,
+            swarm_wake: None,
+            response: None,
+            user_input: None,
+            context_anchor: None,
+        };
+        parent = bash.id().to_owned();
+        state.apply_entry(bash);
+
+        let agent = Entry::from_payload(
+            EntryPayload::Message {
+                message: Message::user_text("子代理巡检完成，无回归"),
+                tool: None,
+                finish_reason: None,
+                agent: Some(AgentMessageMeta {
+                    from_id: "ses_child_1".into(),
+                    from_title: "reviewer".into(),
+                    delivery: AgentMessageOutcome::Injected,
+                }),
+                goal: None,
+            },
+            parent.clone(),
+            4,
+        );
+        parent = agent.id().to_owned();
+        state.apply_entry(agent);
+
+        let write_assistant = Entry::from_payload(
+            EntryPayload::Message {
+                message: Message {
+                    role: moc_llm::Role::Assistant,
+                    content: moc_llm::message_content![ContentPart::ToolCall(moc_llm::ToolCall {
+                        id: "call_w1".into(),
+                        name: "write".into(),
+                        arguments: serde_json::json!({
+                            "path": "src/big.rs",
+                            "content": "pub fn x() {}\n".repeat(200),
+                        })
+                        .to_string(),
+                    })],
+                },
+                tool: None,
+                finish_reason: Some(moc_llm::FinishReason::ToolCalls),
+                agent: None,
+                goal: None,
+            },
+            parent.clone(),
+            5,
+        );
+        let write_idx = state.transcript.len();
+        parent = write_assistant.id().to_owned();
+        state.apply_entry(write_assistant);
+
+        let projected_msg = Message {
+            role: moc_llm::Role::Assistant,
+            content: moc_llm::message_content![ContentPart::ToolCall(moc_llm::ToolCall {
+                id: "call_w1".into(),
+                name: "write".into(),
+                arguments: serde_json::json!({
+                    "path": "src/big.rs",
+                    "content": "[omitted; archived]",
+                })
+                .to_string(),
+            })],
+        };
+        state.set_projected_writes(std::sync::Arc::from([(write_idx, projected_msg.clone())]));
+
+        assert_eq!(state.wrapped_context_messages.len(), 2);
+        assert_eq!(state.projected_write_token_counts.len(), 1);
+
+        // 1. 初始词表家族（o200k_base）下回放消息复用 storage_id，缓存计数与即时分词完全一致。
+        let replayed = replay::model_messages(&state, None, None);
+        let counter_o200k = TokenCounter::for_selector(&state.model);
+        let expected_o200k: Vec<u64> = replayed
+            .iter()
+            .map(|m| counter_o200k.message_tokens(m))
+            .collect();
+        assert_eq!(
+            cached_message_tokens_vec(&state, &replayed, counter_o200k),
+            expected_o200k
+        );
+        assert_eq!(
+            state.projected_write_token_counts[0],
+            counter_o200k.message_tokens(&projected_msg)
+        );
+
+        // 2. 跨词表家族查询（不修改 state）时，自动回退按目标词表重算，仍保持精确一致。
+        let counter_claude = TokenCounter::for_selector("anthropic/claude-sonnet-4-5");
+        let expected_claude: Vec<u64> = replayed
+            .iter()
+            .map(|m| counter_claude.message_tokens(m))
+            .collect();
+        assert_eq!(
+            cached_message_tokens_vec(&state, &replayed, counter_claude),
+            expected_claude
+        );
+
+        // 3. 切换会话模型到不同词表家族后，transcript_token_counts 与 projected_write_token_counts 同步重算。
+        state.apply_entry(Entry::from_payload(
+            EntryPayload::ModelChange {
+                model: "anthropic/claude-sonnet-4-5".into(),
+            },
+            parent,
+            6,
+        ));
+        assert_eq!(state.transcript_token_encoding, counter_claude.encoding);
+        assert_eq!(
+            state.projected_write_token_counts[0],
+            counter_claude.message_tokens(&projected_msg)
+        );
+        let replayed_after = replay::model_messages(&state, None, None);
+        assert_eq!(
+            cached_message_tokens_vec(&state, &replayed_after, counter_claude),
+            expected_claude
+        );
+    }
+
+    #[test]
+    fn context_measurement_anchored_short_circuit_matches_full_scan() {
+        let header = header_entry();
+        let mut state = SessionState::from_entries(vec![header.clone()]).unwrap();
+
+        let user1 = message_entry(&header);
+        let mut parent = user1.id().to_owned();
+        state.apply_entry(user1);
+
+        let fixed = 320u64;
+        let counter = TokenCounter::for_selector(&state.model);
+        let history1 = replay::model_messages(&state, None, None);
+        let turn1_local = fixed + cached_messages_tokens_with(&state, &history1, counter);
+        assert_eq!(
+            context_measurement(&state, &history1, fixed, None),
+            ContextMeasurement {
+                total_tokens: turn1_local,
+                local_total_tokens: turn1_local,
+                anchored: false,
+            }
+        );
+
+        // 落盘一条带上游锚点的 assistant 回复，并追加工具结果作为锚点后的尾部消息。
+        let assistant1 = Entry::Message {
+            id: crate::ids::entry_id(),
+            parent_id: Some(parent.clone()),
+            at_ms: 3,
+            message: Message::assistant_text("Investigating the token cache path now."),
+            tool: None,
+            finish_reason: Some(moc_llm::FinishReason::Stop),
+            failure: None,
+            bash: None,
+            agent: None,
+            agent_result: None,
+            goal: None,
+            reminder: None,
+            job_notice: None,
+            swarm_wake: None,
+            response: Some(moc_protocol::ResponseMeta {
+                model: "gpt-x".into(),
+                block_ids: Vec::new(),
+                text_spans: Vec::new(),
+                reasoning_duration_ms: None,
+                reasoning_tokens: None,
+            }),
+            user_input: None,
+            context_anchor: Some(Box::new(crate::session::entries::PersistedContextAnchor {
+                model: "gpt-x".into(),
+                input_tokens: turn1_local + 40,
+                replayed_output_tokens: 25,
+                fixed_tokens: fixed,
+                estimated_input_tokens: turn1_local,
+            })),
+        };
+        parent = assistant1.id().to_owned();
+        state.apply_entry(assistant1);
+
+        let user2 = Entry::from_payload(
+            EntryPayload::Message {
+                message: Message::user_text("Please also check projected_writes and bash entries."),
+                tool: None,
+                finish_reason: None,
+                agent: None,
+                goal: None,
+            },
+            parent,
+            4,
+        );
+        state.apply_entry(user2);
+
+        let history2 = replay::model_messages(&state, None, None);
+        let full_history_tokens = cached_messages_tokens_with(&state, &history2, counter);
+
+        // 1. 锚点有效（含尾部与 fixed_delta）：短路结果与全量扫描严格一致。
+        for candidate_fixed in [fixed, fixed + 128] {
+            let fast = context_measurement(&state, &history2, candidate_fixed, None);
+            let full = context_measurement_from_local(
+                &state,
+                full_history_tokens,
+                candidate_fixed,
+                None,
+                counter,
+            );
+            assert!(fast.anchored);
+            assert_eq!(fast, full);
+        }
+
+        // 2. 批准计划引入 <active-plan> 合成消息时回退全量扫描，local_total_tokens 仍精确一致。
+        let first_id = state.transcript[0].id.clone();
+        let parent_for_plan = state.last_entry_id.clone();
+        state.apply_entry(Entry::from_payload(
+            EntryPayload::Plan {
+                plan_id: "plan_1".into(),
+                title: "Cache Fix".into(),
+                path: "plan.md".into(),
+                markdown: "# Plan\nTrack synthetic message revisions precisely.".repeat(20),
+                status: moc_protocol::methods::PlanStatus::Approved,
+                version: 1,
+                previous_plan_id: None,
+            },
+            parent_for_plan,
+            5,
+        ));
+        let history_with_plan = replay::model_messages(&state, None, None);
+        let plan_full_tokens = cached_messages_tokens_with(&state, &history_with_plan, counter);
+        let plan_fast = context_measurement(&state, &history_with_plan, fixed, None);
+        let plan_full =
+            context_measurement_from_local(&state, plan_full_tokens, fixed, None, counter);
+        assert!(plan_fast.anchored);
+        assert_eq!(plan_fast, plan_full);
+
+        // 3. shake 保留锚点但写入 summary_reminder 时同样回退全量扫描，避免 local_total_tokens 漂移。
+        let parent_for_shake = state.last_entry_id.clone();
+        state.apply_entry(Entry::from_payload(
+            EntryPayload::Compaction {
+                method: "shake".into(),
+                summary: String::new(),
+                first_kept_id: Some(first_id),
+                tokens_before: 1_000,
+                tokens_after: 950,
+                duration_ms: Some(1),
+                instructions: None,
+                model: None,
+                reminder: Some("Archive index: session://archive/1\nActive reminders...".repeat(10)),
+                pruned_tokens: Some(0),
+                full: false,
+                stages: Vec::new(),
+            },
+            parent_for_shake,
+            6,
+        ));
+        let history_after_shake = replay::model_messages(&state, None, None);
+        let shake_full_tokens = cached_messages_tokens_with(&state, &history_after_shake, counter);
+        let shake_fast = context_measurement(&state, &history_after_shake, fixed, None);
+        let shake_full =
+            context_measurement_from_local(&state, shake_full_tokens, fixed, None, counter);
+        assert!(shake_fast.anchored);
+        assert_eq!(shake_fast, shake_full);
+
+        // 4. 旧日志兼容锚点（estimated_input_tokens = None）自动回退全量扫描，结果仍一致。
+        state.anchor.as_mut().unwrap().estimated_input_tokens = None;
+        let legacy_fast = context_measurement(&state, &history_after_shake, fixed, None);
+        let legacy_full =
+            context_measurement_from_local(&state, shake_full_tokens, fixed, None, counter);
+        assert!(legacy_fast.anchored);
+        assert_eq!(legacy_fast, legacy_full);
     }
 
     fn header_entry() -> Entry {

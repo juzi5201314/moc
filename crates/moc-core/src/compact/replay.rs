@@ -406,7 +406,7 @@ pub(crate) fn model_messages_traced(
         let message = if let Some((_, projected)) = writes.next_if(|(i, _)| *i == index) {
             projected.clone()
         } else {
-            entry.context_message().expect("已筛选模型可见的记录")
+            state.context_message(index).expect("已筛选模型可见的记录")
         };
         let (message, stripped_reasoning) =
             if index < state.reasoning_start && message.role == Role::Assistant {

@@ -131,7 +131,7 @@ pub(crate) async fn prune_session(
     };
     let mut tokens_after = measure(&snapshot);
     if let Some(writes) = writes {
-        snapshot.projected_writes = writes;
+        snapshot.set_projected_writes(writes);
         snapshot.anchor = None;
         let folded = measure(&snapshot);
         // 只在折叠后已接近摘要规模时保留原始对话；长链仍要定期合并。
