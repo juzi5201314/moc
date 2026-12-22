@@ -46,21 +46,107 @@ pub enum StringList {
     Many(Vec<String>),
 }
 
+struct MetadataScalar(Option<String>);
+
+impl<'de> Deserialize<'de> for MetadataScalar {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = MetadataScalar;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("YAML 标量或可忽略值")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value.to_string())))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value.to_string())))
+            }
+
+            fn visit_i128<E>(self, value: i128) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value.to_string())))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value.to_string())))
+            }
+
+            fn visit_u128<E>(self, value: u128) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value.to_string())))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value.to_string())))
+            }
+
+            fn visit_char<E>(self, value: char) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value.to_string())))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value.to_owned())))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(Some(value)))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(None))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(MetadataScalar(None))
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                MetadataScalar::deserialize(deserializer)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(MetadataScalar(None))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(MetadataScalar(None))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 /// 规范要求 metadata 是 string→string 映射；YAML 来源里标量会被字符串化，
-/// 复合值（列表/嵌套映射）丢弃该键而不是让整个 frontmatter 失败。
+/// 复合值（列表/嵌套映射）与 null 丢弃该键而不让整个 frontmatter 失败。
 fn stringify_metadata<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let raw: BTreeMap<String, serde_yaml::Value> = BTreeMap::deserialize(deserializer)?;
+    let raw: BTreeMap<String, MetadataScalar> = BTreeMap::deserialize(deserializer)?;
     Ok(raw
         .into_iter()
-        .filter_map(|(key, value)| match value {
-            serde_yaml::Value::String(text) => Some((key, text)),
-            serde_yaml::Value::Number(number) => Some((key, number.to_string())),
-            serde_yaml::Value::Bool(flag) => Some((key, flag.to_string())),
-            _ => None,
-        })
+        .filter_map(|(key, value)| value.0.map(|text| (key, text)))
         .collect())
 }
 
@@ -127,7 +213,7 @@ pub fn parse(text: &str) -> Result<ParsedSkill, FrontmatterError> {
             ));
         }
     };
-    let frontmatter: SkillFrontmatter = serde_yaml::from_str(yaml).map_err(|error| {
+    let frontmatter: SkillFrontmatter = serde_saphyr::from_str(yaml).map_err(|error| {
         FrontmatterError(t!("core.err.frontmatter_yaml", error = error).into_owned())
     })?;
     Ok(ParsedSkill {
@@ -187,5 +273,50 @@ mod tests {
     fn bad_yaml_reports_error() {
         let error = parse("---\nname: [未闭合\n---\n正文").unwrap_err();
         assert!(error.to_string().contains("YAML"));
+    }
+
+    #[test]
+    fn parses_folded_block_scalar_description() {
+        let text = "---\nname: release\ndescription: >-\n  第一行说明，\n  第二行说明。\n---\n正文";
+        let parsed = parse(text).unwrap();
+        assert_eq!(parsed.frontmatter.name.as_deref(), Some("release"));
+        assert_eq!(
+            parsed.frontmatter.description.as_deref(),
+            Some("第一行说明， 第二行说明。")
+        );
+        assert_eq!(parsed.body, "正文");
+    }
+
+    #[test]
+    fn stringifies_scalar_metadata_and_ignores_non_scalars() {
+        let text = "---\nname: meta-test\ndescription: 元数据标量与忽略项\nmetadata:\n  author: soeur\n  count: 42\n  negative: -7\n  ratio: 1.5\n  stable: true\n  empty_val: null\n  nested:\n    a: 1\n    b: two\n  tags:\n    - one\n    - two\n---\n正文";
+        let parsed = parse(text).unwrap();
+        let meta = &parsed.frontmatter.metadata;
+        assert_eq!(meta.get("author").map(String::as_str), Some("soeur"));
+        assert_eq!(meta.get("count").map(String::as_str), Some("42"));
+        assert_eq!(meta.get("negative").map(String::as_str), Some("-7"));
+        assert_eq!(meta.get("ratio").map(String::as_str), Some("1.5"));
+        assert_eq!(meta.get("stable").map(String::as_str), Some("true"));
+        assert!(!meta.contains_key("empty_val"));
+        assert!(!meta.contains_key("nested"));
+        assert!(!meta.contains_key("tags"));
+        assert_eq!(meta.len(), 5);
+    }
+
+    #[test]
+    fn parses_string_list_single_and_many_with_unknown_keys() {
+        let single = "---\nname: single-glob\ndescription: 单值 globs\npaths: \"src/**/*.rs\"\ncustom-vendor-flag: enabled\nvendor-nested:\n  foo: bar\n---\n正文";
+        let parsed_single = parse(single).unwrap();
+        assert_eq!(
+            parsed_single.frontmatter.glob_list(),
+            vec!["src/**/*.rs".to_owned()]
+        );
+
+        let many = "---\nname: many-globs\ndescription: 列表 globs\nglobs:\n  - \"*.rs\"\n  - \"Cargo.toml\"\nextra_list:\n  - ignored\n---\n正文";
+        let parsed_many = parse(many).unwrap();
+        assert_eq!(
+            parsed_many.frontmatter.glob_list(),
+            vec!["*.rs".to_owned(), "Cargo.toml".to_owned()]
+        );
     }
 }
