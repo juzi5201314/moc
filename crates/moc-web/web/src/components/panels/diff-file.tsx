@@ -3,9 +3,38 @@
 import { ChevronRightIcon, FileCodeIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { FoldPanel } from "@/components/common/motion";
-import type { TranscriptFileDiff } from "@/lib/transcript-model";
+import { isSessionArtifactPath } from "@/lib/artifacts";
+import type { SessionView, TranscriptFileDiff } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
 import type { DiffLine, ToolFileDiff } from "@/protocol/types";
+
+/** 将会话内同一路径的多次编辑按先后顺序合并为单文件 diff（排除会话私有资源 URI）。 */
+export function aggregateSessionDiffs(
+  diffs: SessionView["diffs"] | undefined,
+): TranscriptFileDiff[] {
+  const byPath = new Map<string, TranscriptFileDiff>();
+  for (const record of diffs ?? []) {
+    for (const file of record.diff.files) {
+      if (isSessionArtifactPath(file.path)) continue;
+      const existing = byPath.get(file.path);
+      if (!existing) {
+        byPath.set(file.path, { ...file, hunks: [...file.hunks] });
+        continue;
+      }
+      if (existing.historyStat || file.historyStat) {
+        const left = diffStats(existing);
+        const right = diffStats(file);
+        existing.historyStat = {
+          path: file.path,
+          added: left.added + right.added,
+          removed: left.removed + right.removed,
+        };
+      }
+      existing.hunks.push(...file.hunks);
+    }
+  }
+  return [...byPath.values()];
+}
 
 // 按不可变对象引用缓存逐行统计，避免长会话流式更新时重复扫描数万行 diff。
 const diffStatsCache = new WeakMap<TranscriptFileDiff, { added: number; removed: number }>();

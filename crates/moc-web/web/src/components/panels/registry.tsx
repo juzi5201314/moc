@@ -9,18 +9,15 @@ import {
   GlobeIcon,
   ListChecksIcon,
   ListTodoIcon,
+  Loader2Icon,
   MessagesSquareIcon,
   PencilIcon,
   SquareTerminalIcon,
 } from "lucide-react";
 import { lazy, type ReactNode, Suspense } from "react";
-import { FileTabView } from "@/components/files/editor-area";
-import { AgentTabView } from "@/components/panels/agent-panel";
-import { BrowserPanel } from "@/components/panels/browser-panel";
+import { useDelayedFlag } from "@/components/common/motion";
 import { relativeToCwd } from "@/components/panels/diff-file";
-import { ChangesTabView, DiffTabView } from "@/components/panels/diff-panel";
 import { BtwTab } from "@/components/panels/inspector-tabs";
-import { JobsPanel } from "@/components/panels/jobs-panel";
 import { BeeSprite } from "@/components/swarm/bees";
 import {
   artifactKindOf,
@@ -42,6 +39,37 @@ import { useTerminals } from "@/store/terminal";
 import { useTranscript } from "@/store/transcript";
 import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts";
 
+// 检查面板各类重型标签视图按需懒加载，避免随 InspectorPanel 或主包一并拉取。
+const FileTabView = lazy(() =>
+  import("@/components/files/editor-area").then((module) => ({
+    default: module.FileTabView,
+  })),
+);
+const DiffTabView = lazy(() =>
+  import("@/components/panels/diff-panel").then((module) => ({
+    default: module.DiffTabView,
+  })),
+);
+const ChangesTabView = lazy(() =>
+  import("@/components/panels/diff-panel").then((module) => ({
+    default: module.ChangesTabView,
+  })),
+);
+const BrowserPanel = lazy(() =>
+  import("@/components/panels/browser-panel").then((module) => ({
+    default: module.BrowserPanel,
+  })),
+);
+const JobsPanel = lazy(() =>
+  import("@/components/panels/jobs-panel").then((module) => ({
+    default: module.JobsPanel,
+  })),
+);
+const AgentTabView = lazy(() =>
+  import("@/components/panels/agent-panel").then((module) => ({
+    default: module.AgentTabView,
+  })),
+);
 const SwarmPanel = lazy(() => import("@/components/swarm/swarm-panel"));
 // 终端整页懒加载：xterm 依赖大，不进主包。
 const TerminalTabView = lazy(() =>
@@ -49,6 +77,17 @@ const TerminalTabView = lazy(() =>
     default: module.TerminalTabView,
   })),
 );
+
+function TabLoadingFallback() {
+  const showSpinner = useDelayedFlag(true, 150);
+  return (
+    <div className="flex h-full min-h-0 flex-1 items-center justify-center">
+      {showSpinner && (
+        <Loader2Icon className="moc-fade-in size-4 animate-spin text-text-tertiary" />
+      )}
+    </div>
+  );
+}
 
 export type TabMeta = {
   icon: ReactNode;
@@ -364,12 +403,22 @@ export function TabContent({ sessionId, tab }: { sessionId: string; tab: PanelTa
   switch (ref.kind) {
     case "file":
       return (
-        <FileTabView key={`${sessionId}:${tab.key}`} sessionId={sessionId} target={ref.target} />
+        <Suspense fallback={<TabLoadingFallback />}>
+          <FileTabView key={`${sessionId}:${tab.key}`} sessionId={sessionId} target={ref.target} />
+        </Suspense>
       );
     case "diff":
-      return <DiffTabView key={`${sessionId}:${tab.key}`} sessionId={sessionId} path={ref.path} />;
+      return (
+        <Suspense fallback={<TabLoadingFallback />}>
+          <DiffTabView key={`${sessionId}:${tab.key}`} sessionId={sessionId} path={ref.path} />
+        </Suspense>
+      );
     case "changes":
-      return <ChangesTabView key={sessionId} sessionId={sessionId} />;
+      return (
+        <Suspense fallback={<TabLoadingFallback />}>
+          <ChangesTabView key={sessionId} sessionId={sessionId} />
+        </Suspense>
+      );
     case "terminal":
       return (
         <Suspense
@@ -383,11 +432,19 @@ export function TabContent({ sessionId, tab }: { sessionId: string; tab: PanelTa
         </Suspense>
       );
     case "browser":
-      return <BrowserPanel key={sessionId} sessionId={sessionId} />;
+      return (
+        <Suspense fallback={<TabLoadingFallback />}>
+          <BrowserPanel key={sessionId} sessionId={sessionId} />
+        </Suspense>
+      );
     case "btw":
       return <BtwTab key={sessionId} sessionId={sessionId} />;
     case "jobs":
-      return <JobsPanel key={sessionId} sessionId={sessionId} />;
+      return (
+        <Suspense fallback={<TabLoadingFallback />}>
+          <JobsPanel key={sessionId} sessionId={sessionId} />
+        </Suspense>
+      );
     case "swarm":
       return (
         <Suspense fallback={null}>
@@ -396,11 +453,13 @@ export function TabContent({ sessionId, tab }: { sessionId: string; tab: PanelTa
       );
     case "agent":
       return (
-        <AgentTabView
-          key={`${sessionId}:${ref.agentId}`}
-          sessionId={sessionId}
-          agentId={ref.agentId}
-        />
+        <Suspense fallback={<TabLoadingFallback />}>
+          <AgentTabView
+            key={`${sessionId}:${ref.agentId}`}
+            sessionId={sessionId}
+            agentId={ref.agentId}
+          />
+        </Suspense>
       );
   }
 }

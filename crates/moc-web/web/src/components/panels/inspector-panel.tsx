@@ -23,7 +23,7 @@ import {
   MOTION_PANEL,
   MOTION_PANEL_EXIT,
 } from "@/components/common/motion";
-import { FileCloseConfirm } from "@/components/files/editor-area";
+import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { ExplorerDrawer, ExplorerResizer } from "@/components/panels/explorer";
 import { LauncherTab } from "@/components/panels/launcher-tab";
 import { TabContent } from "@/components/panels/registry";
