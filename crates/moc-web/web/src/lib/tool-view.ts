@@ -75,26 +75,11 @@ export function bodyPolicy(name: string): BodyPolicy {
   return POLICY[name] ?? "title";
 }
 
-/** 流式参数生成阶段具备可读正文（diff / 命令 / 任务 / 文本块）的内置工具；其余工具在简略档仅展示单行标题。 */
-const STREAMING_PREVIEW_BODY_TOOLS = new Set([
-  "bash",
-  "write",
-  "edit",
-  "todo",
-  "spawn_agent",
-  "yield",
-  "message_agent",
-]);
-
 /** 接收代码/脚本文本参数的工具：完整档按代码视图渲染，简略档不吐原始代码。 */
 const CODE_ARG_TOOLS: Record<string, { argKey: string; language: string }> = {
   execute: { argKey: "code", language: "javascript" },
   browser_run: { argKey: "code", language: "javascript" },
 };
-
-export function hasStreamingPreviewBody(name: string): boolean {
-  return STREAMING_PREVIEW_BODY_TOOLS.has(name);
-}
 
 export function codeArgToolSpec(name: string): { argKey: string; language: string } | undefined {
   return CODE_ARG_TOOLS[name];

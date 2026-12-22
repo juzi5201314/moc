@@ -260,14 +260,6 @@ export function readDocumentFontSans(): string {
   return value || SYSTEM_FONT_SANS;
 }
 
-export function readDocumentFontMono(): string {
-  if (typeof document === "undefined") return SYSTEM_FONT_MONO;
-  const value = getComputedStyle(document.documentElement)
-    .getPropertyValue("--moc-font-mono")
-    .trim();
-  return value || SYSTEM_FONT_MONO;
-}
-
 /** 找出给定字体栈集合中实际引用到的已上传字体条目（供首帧镜像与沙盒 Widget 按需注入）。 */
 export function collectReferencedUploadedFonts(
   stacks: readonly string[],

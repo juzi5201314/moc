@@ -77,10 +77,6 @@ export function artifactKindOf(uri: string): UserArtifactKind | null {
   return null;
 }
 
-export function isUserFacingArtifactUri(uri: string): boolean {
-  return artifactKindOf(uri) !== null;
-}
-
 export function planIdFromUri(uri: string): string | null {
   const match = /^local:\/\/([^/]+)\.md$/i.exec(uri);
   return match ? match[1] : null;

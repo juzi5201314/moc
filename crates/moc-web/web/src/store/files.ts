@@ -139,10 +139,6 @@ export function setFileRoot(sessionId: string, root: "workspace" | "session"): v
   patch(sessionId, (files) => ({ ...files, root }));
 }
 
-export function setStackedView(sessionId: string, view: "tree" | "editor"): void {
-  patch(sessionId, (files) => ({ ...files, stackedView: view }));
-}
-
 /** 记住服务端从资源头部提取的自然语言标题；仅在有实质变更时写入，避免多余重渲染。 */
 export function rememberResourceTitles(
   sessionId: string,
@@ -509,12 +505,6 @@ export function parentPath(path: string): string {
 export function activateTab(sessionId: string, key: string): void {
   patch(sessionId, (files) => ({ ...files, active: key, stackedView: "editor" }));
   usePanel.getState().activateTab(sessionId, `file:${key}`);
-}
-
-/** 双击或开始编辑 → 预览标签转正。 */
-export function pinTab(sessionId: string, key: string): void {
-  patchFileTab(sessionId, key, { preview: false });
-  usePanel.getState().promotePreview(sessionId, `file:${key}`);
 }
 
 export function closeTab(sessionId: string, key: string, force = false): void {
