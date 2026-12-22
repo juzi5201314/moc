@@ -283,8 +283,7 @@ fn dynamic_args(app: &App, kind: DynamicArg) -> Vec<String> {
     match kind {
         // `clear` 清空本会话授权，与各权限模式并列。
         DynamicArg::SandboxMode => app
-            .sandbox_modes
-            .iter()
+            .permission_choices()
             .map(|mode| mode.as_str().to_owned())
             .chain(std::iter::once("clear".to_owned()))
             .collect(),

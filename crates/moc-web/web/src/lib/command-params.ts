@@ -522,6 +522,7 @@ const GROUP_LABEL: Record<string, MsgKey> = {
 
 const SANDBOX_CHOICES: { id: SessionPermission; desc: MsgKey }[] = [
   { id: "full", desc: "perm.full_desc" },
+  { id: "yolo", desc: "perm.yolo_desc" },
   { id: "workspace", desc: "perm.workspace_desc" },
   { id: "workspace_only", desc: "perm.workspace_only_desc" },
 ];
@@ -532,8 +533,9 @@ const AUTONOMY_LABEL: Record<SessionAutonomy, MsgKey> = {
   unattended: "autonomy.unattended",
 };
 
-const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
+export const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
   full: "perm.full",
+  yolo: "perm.yolo",
   workspace: "perm.workspace",
   workspace_only: "perm.workspace_only",
 };

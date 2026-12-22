@@ -544,7 +544,7 @@ pub fn mode_reminder(mode: crate::service::mode::Mode) -> Option<String> {
 /// 这里只写模型需要据此调整行为的边界与升级方式，不重复配置项的逐字段说明。
 pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxConfig) -> String {
     let filesystem = match permission {
-        SessionPermission::Full => {
+        SessionPermission::Full | SessionPermission::Yolo => {
             "Commands run directly on the host without filesystem isolation."
         }
         SessionPermission::Workspace => {
@@ -554,19 +554,21 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
             "Shell sees workspace, session temp dirs, synthetic $HOME, and read-only system runtime paths; host home and other host data are absent. File tools read only those roots and configured extras."
         }
     };
-    let network = if config.network || permission == SessionPermission::Full {
+    let network = if config.network || permission.is_unsandboxed() {
         "Shell network access is enabled."
     } else {
         "Shell network access is blocked; web tools unaffected."
     };
-    let approval = if permission == SessionPermission::Full {
+    let approval = if permission == SessionPermission::Yolo {
+        "Bash safety checks and execution permission prompts are disabled."
+    } else if permission == SessionPermission::Full {
         ""
     } else if config.on_denied == crate::config::OnDenied::Deny {
         "Sandbox denials are final; no prompt is shown."
     } else {
         "Out-of-bound access prompts the user (once or session)."
     };
-    let escalation = if permission == SessionPermission::Full {
+    let escalation = if permission.is_unsandboxed() {
         ""
     } else if config.allow_unsandboxed {
         "On sandbox denial, retry once with `sandbox_permissions` (workspace|full) and `justification` for user approval."
@@ -1169,5 +1171,10 @@ mod tests {
         assert!(text.contains("Shell network access is blocked"));
         assert!(text.contains("sandbox_permissions"));
         assert!(text.contains("justification"));
+
+        let yolo = sandbox_contract(SessionPermission::Yolo, &config);
+        assert!(yolo.contains("Shell network access is enabled"));
+        assert!(yolo.contains("Bash safety checks and execution permission prompts are disabled"));
+        assert!(!yolo.contains("sandbox_permissions"));
     }
 }

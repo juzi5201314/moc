@@ -30,6 +30,8 @@ pub struct TuiConfig {
     pub notify_complete: bool,
     pub notify_waiting: bool,
     pub active_submit: ActiveSubmit,
+    /// 仅在新会话的沙盒模式为 Full 时，沿用上一次手动选择的 YOLO 开关。
+    pub yolo: bool,
     /// 运行中互换 send 与 queue 键位的含义：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
     pub queue_on_enter: bool,
     /// ↑/↓ 召回输入历史的范围：全局共享，或只看当前项目目录。
@@ -48,6 +50,7 @@ impl Default for TuiConfig {
             notify_complete: true,
             notify_waiting: true,
             active_submit: ActiveSubmit::Steering,
+            yolo: false,
             queue_on_enter: false,
             history_scope: HistoryScope::Global,
             statusline: None,
@@ -503,12 +506,14 @@ mod tests {
         preferences.tool_detail = DetailLevel::Hidden;
         preferences.active_submit = ActiveSubmit::Interrupt;
         preferences.history_scope = HistoryScope::Project;
+        preferences.yolo = true;
         store.save(&preferences).unwrap();
         let (_, reloaded) = TuiStore::load(root.path()).unwrap();
         assert_eq!(reloaded.thinking_detail, DetailLevel::Full);
         assert_eq!(reloaded.tool_detail, DetailLevel::Hidden);
         assert_eq!(reloaded.active_submit, ActiveSubmit::Interrupt);
         assert_eq!(reloaded.history_scope, HistoryScope::Project);
+        assert!(reloaded.yolo);
         assert_eq!(
             std::fs::read_to_string(root.path().join("config.toml")).unwrap(),
             "# core 不应被前端保存覆盖\n"

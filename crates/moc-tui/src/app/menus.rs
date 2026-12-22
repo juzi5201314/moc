@@ -6,7 +6,7 @@ use super::{App, LegendItem, LegendMenu, engine_label};
 use moc_protocol::methods::{SessionEngine, SessionPermission};
 
 impl LegendItem for SessionEngine {
-    fn label(&self) -> &'static str {
+    fn label(&self, _active: bool) -> &'static str {
         engine_label(*self)
     }
 
@@ -20,15 +20,49 @@ impl LegendItem for SessionEngine {
 }
 
 impl LegendItem for SessionPermission {
-    fn label(&self) -> &'static str {
-        self.as_str()
+    fn label(&self, active: bool) -> &'static str {
+        match self {
+            SessionPermission::Full if active => "full  YOLO [ ]",
+            SessionPermission::Yolo => "full  YOLO [x]",
+            mode => mode.as_str(),
+        }
     }
 
     fn description(&self) -> std::borrow::Cow<'static, str> {
         match self {
             SessionPermission::Full => t!("tui.menu.perm_full"),
+            SessionPermission::Yolo => t!("tui.menu.perm_yolo"),
             SessionPermission::Workspace => t!("tui.menu.perm_workspace"),
             SessionPermission::WorkspaceOnly => t!("tui.menu.perm_workspace_only"),
+        }
+    }
+}
+
+impl LegendMenu<SessionPermission> {
+    /// 空格切换高亮行，鼠标仅在开关文字范围内切换；普通选行不改变 YOLO。
+    pub fn yolo_toggle(
+        &self,
+        active: SessionPermission,
+        click: Option<(u16, u16)>,
+    ) -> Option<SessionPermission> {
+        let index = match click {
+            Some((column, row)) => {
+                let x =
+                    column.checked_sub(self.area.x + 1 + crate::render::overlay::CARD_PAD_X + 2)?;
+                if !("full  ".len()..active.label(true).len()).contains(&usize::from(x)) {
+                    return None;
+                }
+                self.entry_at(column, row)?
+            }
+            None => self.selected,
+        };
+        if self.items.get(index) != Some(&active) {
+            return None;
+        }
+        match active {
+            SessionPermission::Full => Some(SessionPermission::Yolo),
+            SessionPermission::Yolo => Some(SessionPermission::Full),
+            _ => None,
         }
     }
 }

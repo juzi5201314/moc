@@ -274,7 +274,7 @@ pub(super) struct ToolBatchResult {
 mod authorization;
 mod authorization_scopes;
 use authorization::authorize;
-use authorization::confirm_dangerous;
+use authorization::check_bash_guard;
 use authorization::denied_outcome;
 mod batch;
 pub(super) use batch::execute_tool_batch;
@@ -757,9 +757,7 @@ async fn execute_tool(
             "Swarm coordinators may only write enabled WebUI widget artifacts.",
         ));
     }
-    // bash 执行前先过方言感知安全护栏，并把命令里没加引号的内部 URI 换成 urlfs 目录里的路径：
-    // 明确语法陷阱直接硬拒退回模型重写；高危操作弹窗确认（盘根删除禁止会话级豁免）；
-    // 沙盒判定和审批提示看到的都是真实路径，URI 交给 shell 也不会悄悄失效。
+    // 除 YOLO 外，先检查原命令，再做内置工具转发和内部 URI 映射。
     let mut history_view = false;
     if name == "bash"
         && let Some(command) = args.get("command").and_then(Value::as_str)
@@ -767,45 +765,19 @@ async fn execute_tool(
         let active_shell = crate::shell::resolve_configured(&config.tools.bash.shell).ok();
         let resolved_cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
-        let guard_cwd = resolved_cwd.as_deref().unwrap_or(ctx.cwd.as_path());
-        const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
-        for round in 0..MAX_GUARD_CONFIRM_ROUNDS {
-            let live_config = ctx.live_config();
-            let dangerous_grants = ctx.sandbox_grants.read().dangerous.clone();
-            let guard_ctx = crate::tools::bash::GuardContext {
-                shell_kind: active_shell.as_ref().map(|choice| choice.kind),
-                workspace: &ctx.cwd,
-                cwd: guard_cwd,
-                safety_guard: live_config.tools.bash.safety_guard,
-                deny_patterns: &live_config.tools.bash.deny_patterns,
-                grants: &dangerous_grants,
-                allowed_dirs: &live_config.sandbox.allowed_dirs,
-                allowed_commands: &live_config.sandbox.allowed_commands,
-            };
-            match crate::tools::bash::guard_command(command, &guard_ctx) {
-                Err(error) => return Ok(error.into_outcome()),
-                Ok(crate::tools::bash::GuardVerdict::Allow) => break,
-                Ok(crate::tools::bash::GuardVerdict::Reject { code, message }) => {
-                    return Ok(ToolOutcome::failure(code, message));
-                }
-                Ok(crate::tools::bash::GuardVerdict::Confirm(finding)) => {
-                    match confirm_dangerous(ctx, &call.id, command, &finding).await? {
-                        authorization::DangerousConfirm::ApprovedCommand => break,
-                        authorization::DangerousConfirm::GrantedScope => {
-                            if round + 1 >= MAX_GUARD_CONFIRM_ROUNDS {
-                                return Ok(denied_outcome(Authorization::SandboxDenied(
-                                    "command matched too many distinct dangerous targets".into(),
-                                )));
-                            }
-                        }
-                        authorization::DangerousConfirm::Denied(denied) => {
-                            return Ok(denied_outcome(denied));
-                        }
-                    }
-                }
-            }
+        if ctx.permission != moc_protocol::SessionPermission::Yolo
+            && let Some(outcome) = check_bash_guard(
+                ctx,
+                &call.id,
+                command,
+                active_shell.as_ref().map(|choice| choice.kind),
+                resolved_cwd.as_deref().unwrap_or(&ctx.cwd),
+            )
+            .await?
+        {
+            return Ok(outcome);
         }
-        // 内置工具优先（放在安全护栏之后，确保 deny_patterns/safety_guard 永远不被绕过）：
+        // 内置工具优先独立于权限模式：
         // 仅对 POSIX shell 生效，关闭 prefer_builtin 后完全不做检查；
         // 纯只读查询直接透明转发至 read/grep/find 执行，含写/改步骤仍拒绝并提示改用 edit/write。
         if config.tools.bash.prefer_builtin

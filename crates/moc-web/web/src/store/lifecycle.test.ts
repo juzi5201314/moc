@@ -444,6 +444,12 @@ it("新草稿权限默认 full，记住上次切换，且未改动草稿会同�
   const next = createQuickSession();
   expect(next.permission).toBe("workspace");
   expect(useSessions.getState().draftSession?.permission).toBe("workspace");
+
+  await setSessionPermission("draft-session", "yolo");
+  expect(prefsMock.state.set).toHaveBeenCalledWith({ permission: "yolo" });
+  expect(createQuickSession().permission).toBe("yolo");
+  await setSessionPermission("draft-session", "full");
+  expect(createQuickSession().permission).toBe("full");
 });
 
 it("回退首条消息隐藏空会话，重发后立即重新出现在侧栏且不受旧刷新覆盖", async () => {

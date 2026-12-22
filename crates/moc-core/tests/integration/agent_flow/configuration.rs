@@ -1,6 +1,50 @@
 use super::*;
 
 #[tokio::test]
+async fn yolo_is_inherited_at_spawn_and_restored_per_session() {
+    use moc_protocol::{
+        SessionEngine, SessionPermission, SessionSetPermission, SessionSetPermissionParams,
+    };
+
+    let upstream = MockServer::builder().start().await;
+    mount_router(&upstream, |body| {
+        if is_subagent_request(body) {
+            yield_call("done", "完成")
+        } else {
+            text_response("完成")
+        }
+    })
+    .await;
+    let h = harness(&upstream).await;
+    let parent = h.session(SessionEngine::Standard).await;
+    let set_permission = |permission| SessionSetPermissionParams {
+        session_id: parent.clone(),
+        permission,
+        clear_grants: false,
+    };
+    h.client
+        .call::<SessionSetPermission>(set_permission(SessionPermission::Yolo))
+        .await
+        .unwrap();
+    let child = spawn_child(&h, &parent, "核对权限").await;
+    wait_children(&h, &parent, None, Some(5)).await;
+    h.client
+        .call::<SessionSetPermission>(set_permission(SessionPermission::Full))
+        .await
+        .unwrap();
+    let h = h.restart().await;
+    assert_eq!(
+        h.load(&parent).await.session.permission,
+        SessionPermission::Full
+    );
+    assert_eq!(
+        h.load(&child).await.session.permission,
+        SessionPermission::Yolo
+    );
+    h.close().await;
+}
+
+#[tokio::test]
 async fn browser_report_and_yield_follow_the_session_contract() {
     for enabled in [true, false] {
         let upstream = MockServer::builder().start().await;

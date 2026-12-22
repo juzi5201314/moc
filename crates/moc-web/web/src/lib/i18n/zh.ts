@@ -312,7 +312,9 @@ export const zh = {
 
   // ---------- 权限 / 引擎 / 自主程度 ----------
   "perm.full": "Full access",
-  "perm.full_desc": "不设沙盒限制，命令可读写本机任意文件。",
+  "perm.full_desc": "命令可读写本机任意文件，危险命令仍需确认。",
+  "perm.yolo": "YOLO",
+  "perm.yolo_desc": "在本机直接执行命令，跳过 Bash 安全检查和权限确认。",
   "perm.workspace": "Workspace",
   "perm.workspace_desc": "允许读取本机文件，仅可修改当前工作区与临时目录。",
   "perm.workspace_only": "Workspace only",

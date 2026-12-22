@@ -298,7 +298,7 @@ impl SandboxPolicy {
         scratch: Option<Arc<SandboxScratch>>,
     ) -> Self {
         Self {
-            mode,
+            mode: mode.sandbox_mode(),
             workspace,
             network: config.network,
             on_denied: config.on_denied,
@@ -553,19 +553,22 @@ mod tests {
     }
 
     #[test]
-    fn full_allows_everything() {
-        let policy = SandboxPolicy::new(
-            SessionPermission::Full,
-            PathBuf::from("/work"),
-            &config(),
-            &SandboxGrants::default(),
-            &SandboxGrants::default(),
-            None,
-        );
-        assert_eq!(
-            policy.check(Path::new("/etc/passwd"), Access::Write),
-            Decision::Allow
-        );
+    fn full_and_yolo_share_host_access() {
+        for mode in [SessionPermission::Full, SessionPermission::Yolo] {
+            let policy = SandboxPolicy::new(
+                mode,
+                PathBuf::from("/work"),
+                &config(),
+                &SandboxGrants::default(),
+                &SandboxGrants::default(),
+                None,
+            );
+            assert_eq!(policy.mode, SessionPermission::Full);
+            assert_eq!(
+                policy.check(Path::new("/etc/passwd"), Access::Write),
+                Decision::Allow
+            );
+        }
     }
 
     #[test]

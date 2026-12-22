@@ -1167,8 +1167,8 @@ pub fn ordered_selection(
 
 /// 状态图例就地菜单条目的展示契约：标签 + 侧边提示框里的一句说明。
 pub trait LegendItem {
-    /// 菜单里显示的名字（与图例用词一致）。
-    fn label(&self) -> &'static str;
+    /// 当前生效项可在标签旁显示开关。
+    fn label(&self, active: bool) -> &'static str;
     /// 侧边提示框对高亮项的一句话说明。
     fn description(&self) -> std::borrow::Cow<'static, str>;
 }

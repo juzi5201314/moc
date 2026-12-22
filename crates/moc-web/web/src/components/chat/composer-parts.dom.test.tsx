@@ -9,11 +9,14 @@ import { createView } from "@/lib/transcript-model";
 import type { SessionInfo, TodoItem } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
 import { useConnection } from "@/store/connection";
+import * as lifecycle from "@/store/lifecycle";
+import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { ComposerEditor } from "./composer-editor";
 import {
   ComposerStatus,
   PendingList,
+  SessionOptions,
   ShellModeNotice,
   type Suggestion,
   SuggestionMenu,
@@ -45,6 +48,54 @@ it("命令范围只认开头的已知命令、别名和插件命令", () => {
   }
 });
 
+it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发整行选择", async () => {
+  const draft = {
+    cwd: "/repo",
+    engine: "standard",
+    autonomy: "default",
+    plan: false,
+    fast: false,
+  } as const;
+  const setPermission = vi
+    .spyOn(lifecycle, "setSessionPermission")
+    .mockImplementation(async (_, permission) => {
+      useSessions.setState({ draftSession: { ...draft, permission } });
+    });
+  try {
+    useSessions.setState({ draftSession: { ...draft, permission: "workspace" } });
+    const view = render(<SessionOptions sessionId="draft-session" />);
+    const trigger = view.getByRole("button");
+    const openMenu = () => fireEvent.keyDown(trigger, { key: "Enter" });
+    openMenu();
+    const full = view.getByRole("menuitem", { name: /Full access/ });
+    expect(view.queryByRole("switch")).toBeNull();
+    fireEvent.click(full);
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    openMenu();
+    const toggle = view.getByRole("switch", { name: "YOLO" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(setPermission).toHaveBeenCalledTimes(2);
+    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "yolo");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(trigger.textContent).toContain("YOLO");
+    fireEvent.keyDown(toggle, { key: "Enter" });
+    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "full");
+    expect(view.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    fireEvent.click(view.getByRole("menuitem", { name: /^Workspace only/ }));
+    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace_only");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    openMenu();
+    expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
+    expect(view.queryByRole("switch")).toBeNull();
+    fireEvent.keyDown(view.getByRole("menu"), { key: "Escape" });
+  } finally {
+    setPermission.mockRestore();
+    act(() => useSessions.setState({ draftSession: null }));
+  }
+});
+
 it("手动命令在非 full 权限下提示例外，普通文本和 full 模式不显示额外警告", async () => {
   const original = useI18n.getState().locale;
   const view = render(<ShellModeNotice text="" />);
@@ -55,12 +106,19 @@ it("手动命令在非 full 权限下提示例外，普通文本和 full 模式�
         locale === "zh"
           ? "手动命令不受沙盒限制，将以 full 权限运行。"
           : "Manual commands bypass the sandbox and run with full access.";
-      for (const permission of [undefined, "full", "workspace", "workspace_only"] as const) {
+      for (const permission of [
+        undefined,
+        "full",
+        "yolo",
+        "workspace",
+        "workspace_only",
+      ] as const) {
         for (const text of ["!echo ok", "!!echo ok", "ordinary", ""]) {
           view.rerender(<ShellModeNotice text={text} permission={permission} />);
           await waitFor(() => {
             expect(Boolean(view.queryByText(hint))).toBe(
-              Boolean(text.startsWith("!") && permission && permission !== "full"),
+              text.startsWith("!") &&
+                (permission === "workspace" || permission === "workspace_only"),
             );
             if (!text.startsWith("!")) expect(view.container.textContent).toBe("");
           });

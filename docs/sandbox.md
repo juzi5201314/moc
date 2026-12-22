@@ -1,6 +1,6 @@
 # 沙盒与路径权限
 
-moc 为会话提供三档权限模式：`full`、`workspace` 与 `workspace-only`。新会话默认使用 `full`（不限制路径与网络）；需要收紧权限时，可在对话中用 `/permission` 或在设置页切换。
+moc 提供三档沙盒模式：`full`、`workspace` 与 `workspace-only`。新会话默认使用 `full`（不限制路径与网络）。在对话中用 `/permission` 切换权限，或在设置页修改沙盒默认值。
 
 CPU 与内存上限属于另一套独立机制，不随沙盒模式变化，详见 [limits.md](limits.md)。
 
@@ -20,9 +20,17 @@ CPU 与内存上限属于另一套独立机制，不随沙盒模式变化，详�
 2. **会话临时目录**：独立的 `/tmp`、`/var/tmp`、`XDG_CACHE_HOME`（`workspace-only` 下还包括合成的 `$HOME`），对宿主机不可见，会话结束后清理。
 3. **显式放行路径**：配置中的 `extra_read_paths` / `extra_write_paths` 以及你在本会话中临时批准的路径。
 
+## Full access 与 YOLO
+
+`Full access` 默认仍检查危险命令。选中它后，WebUI 在名称右侧显示 **YOLO** 开关；TUI 在权限菜单的 `full` 行显示 `YOLO [ ]`，点击开关或在该行按空格即可切换。也可以用 `/permission yolo` 开启、`/permission full` 关闭。切到任一工作区模式也会关闭 YOLO。
+
+开启后，模型直接在宿主机执行命令，**不检查语法陷阱、危险操作或 `deny_patterns`，也不弹执行权限确认**。误删文件等操作会直接生效。YOLO 不改变 `Autonomy`，提问和计划审批仍按原设置处理。内置工具优先和资源上限也不变。
+
+会话保存当前权限，新建子代理继承父会话的权限。WebUI 将选择记作新草稿的默认权限；TUI 单独记住开关，只在新会话默认使用 `full` 时启用。恢复会话沿用该会话自己的权限。`sandbox.default_mode` 和命令的 `sandbox_permissions` 均不接受 `yolo`。
+
 ## 危险命令拦截与语法护栏
 
-即使在 `full` 模式下（以及 `/autonomy dont_ask|unattended` 下），方言感知的安全护栏 `[tools.bash].safety_guard`（默认 `true`）与 `[tools.bash].deny_patterns` 依然强制生效，分两级处置：
+关闭 YOLO 时，即使使用 `full` 或 `/autonomy dont_ask|unattended`，仍会按 `[tools.bash].safety_guard`（默认 `true`）和 `[tools.bash].deny_patterns` 检查命令，分两级处置：
 
 1. **明确语法陷阱直接硬拒（`E_BASH_GUARD`，不弹窗）**：
    - **PowerShell 双引号 `\"` 断串**：PowerShell 的转义符是反引号（`` ` ``）而非 `\`；在破坏性命令或 `cmd /c` 嵌套中写成 `\"` 会提前闭合引号并把 `\` 吐成盘根参数，护栏直接报错并指示模型改写，避免用户误点放行。
@@ -63,7 +71,7 @@ deny_write_paths = []          # 强制禁止写入（优先级最高）
 
 ## 权限升级与临时放行
 
-所有非 `full` 模式的命令都会先在沙盒内执行。若因权限不足失败，模型可以附带理由申请一次更宽松的权限（例如从 `workspace-only` 升级到 `workspace`，或申请 `full`），届时弹窗供你选择：
+`workspace` 与 `workspace-only` 模式的命令会先在沙盒内执行。若因权限不足失败，模型可以附带理由申请一次更宽松的权限（例如从 `workspace-only` 升级到 `workspace`，或申请 `full`），届时弹窗供你选择：
 
 - **允许一次**；
 - **本会话临时允许**：允许精确命令，或对单段简单非删除命令按 AST `argv` 逐 token 放宽范围（如 `git push *`、`cargo *`；复合命令不放宽）。WebUI 支持代码段悬停预览与点击锁定或按钮 `▾` 下拉切换，TUI 用 `←`/`→` 切档；
@@ -72,7 +80,7 @@ deny_write_paths = []          # 强制禁止写入（优先级最高）
 
 路径越界同样提供「允许一次 / 本会话按目标或安全父目录允许 / 写入配置永久允许 / 拒绝」。会话级临时授权仅保存在当前会话内存中，切换权限模式或执行 `/permission clear` 即刻清空，且仅作用于当前会话而不传递给子代理。
 
-> 批准升级到 `workspace` 只是切换到更宽的沙盒配置，仍然受沙盒隔离；只有 `full` 才在沙盒外执行。
+> 临时升级到 `workspace` 仍受沙盒隔离；临时升级到 `full` 只解除沙盒限制，不会开启 YOLO。
 
 ## 包管理器缓存
 
@@ -86,7 +94,7 @@ deny_write_paths = []          # 强制禁止写入（优先级最高）
 
 - **Linux**：基于 `bwrap`（bubblewrap）隔离文件系统、命名空间与内核能力。
 - **macOS**：基于 `/usr/bin/sandbox-exec`；`workspace-only` 下文件内容不可读，但部分目录名仍可能可见。
-- **原生 Windows**：暂不提供操作系统级沙盒，`/permission` 仅提供 `full`；WSL2 自动走 Linux 沙盒。
+- **原生 Windows**：暂不提供操作系统级沙盒，可在 `full` 下切换 YOLO；WSL2 自动走 Linux 沙盒。
 - 沙盒程序或临时目录不可用时直接返回错误，绝不静默降级为无沙盒执行。
 
 ## 边界说明

@@ -246,6 +246,7 @@ pub(super) async fn run_command(
             let clear = argument == "clear";
             let permission = match argument {
                 "full" => SessionPermission::Full,
+                "yolo" => SessionPermission::Yolo,
                 "workspace" => SessionPermission::Workspace,
                 "workspace-only" | "workspace_only" => SessionPermission::WorkspaceOnly,
                 "clear" => session.permission,

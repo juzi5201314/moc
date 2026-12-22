@@ -7,6 +7,7 @@ import { AUTONOMY } from "@/lib/autonomy";
 import {
   type CommandContext,
   findNestedCommand,
+  PERMISSION_LABEL,
   resolveCommandInvocation,
   slashMatches,
 } from "@/lib/command-params";
@@ -60,12 +61,6 @@ import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
 
-const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
-  full: "perm.full",
-  workspace: "perm.workspace",
-  workspace_only: "perm.workspace_only",
-};
-const PERMISSION_MODES: SessionPermission[] = ["full", "workspace", "workspace_only"];
 const GRILL_ORDER: GrillIntensity[] = ["off", "quick", "balanced", "deep"];
 
 function nextGrillIntensity(current: GrillIntensity | undefined): GrillIntensity {
@@ -364,7 +359,7 @@ export function runSlash(
           permissionAction = { kind: "clear" };
         } else {
           const mode = rest === "workspace-only" ? "workspace_only" : rest;
-          if (!PERMISSION_MODES.includes(mode as SessionPermission)) {
+          if (!Object.hasOwn(PERMISSION_LABEL, mode)) {
             toast(t("slash.usage", { usage: `/permission ${command.usage ?? ""}`.trim() }));
             return true;
           }

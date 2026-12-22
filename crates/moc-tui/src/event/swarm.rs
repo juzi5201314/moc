@@ -410,10 +410,13 @@ fn start(app: &mut App, connection: &EmbeddedConnection, display: String, input:
             let _ = events.send(AppEvent::PromptReturned { session, result });
         });
     } else {
+        let yolo = app.preferences.yolo;
         tokio::spawn(async move {
             let result = async {
-                let info = client
-                    .call::<SessionNew>(SessionNewParams {
+                let info = crate::protocol::new_session(
+                    &client,
+                    yolo,
+                    SessionNewParams {
                         cwd: None,
                         model: None,
                         title: None,
@@ -421,8 +424,9 @@ fn start(app: &mut App, connection: &EmbeddedConnection, display: String, input:
                         plan_active: false,
                         grill: moc_protocol::GrillIntensity::Off,
                         fast_mode: false,
-                    })
-                    .await?;
+                    },
+                )
+                .await?;
                 super::bootstrap::attach_and_notify(&client, &events, &info.id, false).await?;
                 Ok::<_, moc_protocol::RpcCallError>(info)
             }

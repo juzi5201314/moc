@@ -322,7 +322,9 @@ export const en: Record<MsgKey, string> = {
 
   // ---------- permission / engine / autonomy ----------
   "perm.full": "Full access",
-  "perm.full_desc": "No sandbox limits; commands can read and write anywhere on this machine.",
+  "perm.full_desc": "Commands can access any file. Dangerous commands still require approval.",
+  "perm.yolo": "YOLO",
+  "perm.yolo_desc": "Run on the host without Bash safety checks or permission prompts.",
   "perm.workspace": "Workspace",
   "perm.workspace_desc": "Reads host files; writes only to the workspace and temp directories.",
   "perm.workspace_only": "Workspace only",

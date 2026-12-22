@@ -3371,7 +3371,7 @@
       "oneOf": [
         {
           "const": "sandbox_mode",
-          "description": "沙盒权限模式（`full` / `workspace` / `workspace_only`）。",
+          "description": "会话执行权限（`full` / `yolo` / `workspace` / `workspace_only`）。",
           "type": "string"
         },
         {
@@ -10213,6 +10213,11 @@
             "full",
             "workspace"
           ],
+          "type": "string"
+        },
+        {
+          "const": "yolo",
+          "description": "与 `full` 使用同一宿主环境，但跳过 Bash 安全护栏。只可由用户选择，不能按命令申请。",
           "type": "string"
         },
         {

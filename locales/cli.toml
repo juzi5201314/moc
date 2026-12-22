@@ -202,7 +202,7 @@ new_session = { zh = "New session: %{id}", en = "New session: %{id}" }
 engine_locked = { zh = "会话引擎已锁定；更换引擎请新建会话", en = "Session engine is locked; start a new session to switch" }
 clm_enabled = { zh = "CLM 实验引擎已启用；本会话首次请求后引擎锁定", en = "CLM experimental engine enabled; the engine locks after this session's first request" }
 usage_autonomy = { zh = "用法：/autonomy [default|dont_ask|unattended]", en = "Usage: /autonomy [default|dont_ask|unattended]" }
-usage_permission = { zh = "用法：/permission <full|workspace|workspace-only|clear>", en = "Usage: /permission <full|workspace|workspace-only|clear>" }
+usage_permission = { zh = "用法：/permission <full|yolo|workspace|workspace-only|clear>", en = "Usage: /permission <full|yolo|workspace|workspace-only|clear>" }
 grants_cleared = { zh = "已清空当前会话的沙盒授权", en = "Cleared this session's sandbox grants" }
 permission_set = { zh = "权限已切换为 %{mode}", en = "Permission switched to %{mode}" }
 plan_state = { zh = "Plan mode: %{state}", en = "Plan mode: %{state}" }

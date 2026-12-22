@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: caee941428891d66
+// schema sha256: 629b8aefee28228d
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1214,7 +1214,7 @@ export type SessionModelOverflowAction = "switch" | "compact" | "ask";
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionPermission".
  */
-export type SessionPermission = ("full" | "workspace") | "workspace_only";
+export type SessionPermission = ("full" | "workspace") | "yolo" | "workspace_only";
 /**
  * 一条会话更新。
  *
@@ -6257,7 +6257,7 @@ export interface SessionInfo {
   /**
    * 当前命令执行权限。
    */
-  permission?: ("full" | "workspace") | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -6957,7 +6957,7 @@ export interface SessionInfo1 {
   /**
    * 当前命令执行权限。
    */
-  permission?: ("full" | "workspace") | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -7422,7 +7422,7 @@ export interface SessionInfo2 {
   /**
    * 当前命令执行权限。
    */
-  permission?: ("full" | "workspace") | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -7626,7 +7626,7 @@ export interface SessionInfo3 {
   /**
    * 当前命令执行权限。
    */
-  permission?: ("full" | "workspace") | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -9015,7 +9015,7 @@ export interface WebState {
   /**
    * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
   /**
    * 运行中互换 Enter 与 Ctrl+Enter：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
    */

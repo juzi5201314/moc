@@ -181,6 +181,8 @@ pub enum SessionAutonomy {
 pub enum SessionPermission {
     #[default]
     Full,
+    /// 与 `full` 使用同一宿主环境，但跳过 Bash 安全护栏。只可由用户选择，不能按命令申请。
+    Yolo,
     Workspace,
     /// 工作区可写；工作区外的宿主路径不可读也不可写（运行时只读路径与会话 scratch 除外）。
     WorkspaceOnly,
@@ -191,23 +193,39 @@ impl SessionPermission {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Full => "full",
+            Self::Yolo => "yolo",
             Self::Workspace => "workspace",
             Self::WorkspaceOnly => "workspace-only",
         }
     }
 
-    /// 模式严格性排序：越宽的数字越大。用于校验只能申请更宽的模式。
+    /// 平台只探测隔离能力；YOLO 是 Full 的会话开关，不是新的沙盒环境。
+    pub const fn sandbox_mode(self) -> Self {
+        match self {
+            Self::Yolo => Self::Full,
+            mode => mode,
+        }
+    }
+
+    pub const fn is_unsandboxed(self) -> bool {
+        matches!(self.sandbox_mode(), Self::Full)
+    }
+
+    /// 沙盒宽度，与 Bash 护栏开关无关。
     pub const fn width(self) -> u8 {
         match self {
             Self::WorkspaceOnly => 0,
             Self::Workspace => 1,
-            Self::Full => 2,
+            Self::Full | Self::Yolo => 2,
         }
     }
 
     /// 当前模式能否升级到 `target`；相同模式视为无需升级。
     pub const fn can_widen_to(self, target: Self) -> bool {
-        target.width() >= self.width()
+        match target {
+            Self::Yolo => matches!(self, Self::Yolo),
+            _ => target.width() >= self.width(),
+        }
     }
 }
 

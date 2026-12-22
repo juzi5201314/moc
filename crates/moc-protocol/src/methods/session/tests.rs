@@ -141,6 +141,12 @@ fn load_and_lock_shapes() {
     assert!(SessionPermission::Workspace.can_widen_to(SessionPermission::Full));
     assert!(!SessionPermission::Full.can_widen_to(SessionPermission::Workspace));
     assert!(SessionPermission::Workspace.can_widen_to(SessionPermission::Workspace));
+    assert_eq!(
+        SessionPermission::Yolo.sandbox_mode(),
+        SessionPermission::Full
+    );
+    assert!(!SessionPermission::Full.can_widen_to(SessionPermission::Yolo));
+    assert!(!SessionPermission::Workspace.can_widen_to(SessionPermission::Yolo));
     assert!(
         !serde_json::from_value::<SessionSetPermissionParams>(serde_json::json!({
             "session_id": "ses_1", "permission": "workspace_only"

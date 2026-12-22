@@ -27,6 +27,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -40,6 +41,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -49,6 +51,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AUTONOMY } from "@/lib/autonomy";
 import { type MsgKey, useT } from "@/lib/i18n";
@@ -82,7 +85,9 @@ export function ShellModeNotice({
       <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5 text-xs font-medium text-warn">
         <TerminalIcon className="size-3.5 shrink-0" />
         <span>{exclude ? t("cb.bash_exclude") : t("cb.bash_include")}</span>
-        {permission && permission !== "full" && <span>{t("cb.bash_full_access")}</span>}
+        {(permission === "workspace" || permission === "workspace_only") && (
+          <span>{t("cb.bash_full_access")}</span>
+        )}
       </div>
     </FoldPanel>
   );
@@ -552,7 +557,7 @@ export function PendingList({
 // ---------- 会话选项：权限 + 自主程度 + 引擎 ----------
 
 const PERMISSIONS: {
-  id: SessionPermission;
+  id: Exclude<SessionPermission, "yolo">;
   label: MsgKey;
   description: MsgKey;
   icon: typeof ShieldAlertIcon;
@@ -577,6 +582,56 @@ const PERMISSIONS: {
   },
 ];
 
+function FullAccessRow({
+  yolo,
+  onChange,
+}: {
+  yolo: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  const t = useT();
+  const switchId = useId();
+  return (
+    <div className="flex items-start gap-2.5 rounded-lg px-2 py-1.5 focus-within:bg-accent hover:bg-accent">
+      <ShieldAlertIcon
+        className={cn("mt-0.5 size-4 shrink-0", yolo ? "text-warn" : "text-muted-foreground")}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 text-ui">
+          {t("perm.full")}
+          <label
+            htmlFor={switchId}
+            className={cn(
+              "flex cursor-pointer items-center gap-1.5 text-2xs font-medium",
+              yolo ? "text-warn" : "text-muted-foreground",
+            )}
+          >
+            {t("perm.yolo")}
+            <DropdownMenuItem
+              asChild
+              className="cursor-pointer rounded-full p-0.5"
+              onSelect={(event) => event.preventDefault()}
+            >
+              <Switch
+                id={switchId}
+                role="switch"
+                size="sm"
+                checked={yolo}
+                onCheckedChange={onChange}
+                aria-description={t("perm.yolo_desc")}
+              />
+            </DropdownMenuItem>
+          </label>
+        </div>
+        <div className="text-xs leading-4 text-text-tertiary">
+          {t(yolo ? "perm.yolo_desc" : "perm.full_desc")}
+        </div>
+      </div>
+      <CheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+    </div>
+  );
+}
+
 const ENGINES: { id: SessionEngine; label: MsgKey; description: MsgKey }[] = [
   { id: "standard", label: "engine.standard", description: "engine.standard_desc" },
   { id: "ptc", label: "engine.ptc", description: "engine.ptc_desc" },
@@ -589,7 +644,9 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
   const draft = useSessions((state) => state.draftSession);
   const isDraft = sessionId === "draft-session";
   const permission = (isDraft ? draft?.permission : info?.permission) ?? "full";
-  const current = PERMISSIONS.find((item) => item.id === permission) ?? PERMISSIONS[0];
+  const yolo = permission === "yolo";
+  const current =
+    PERMISSIONS.find((item) => item.id === (yolo ? "full" : permission)) ?? PERMISSIONS[0];
   const engine = ENGINES.find((item) => item.id === info?.engine) ?? ENGINES[0];
   const autonomy = AUTONOMY.find((item) => item.id === info?.autonomy) ?? AUTONOMY[0];
   const Icon = current.icon;
@@ -604,10 +661,12 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
           type="button"
           disabled={disabled}
           className={cn(CHIP, "group/opts")}
-          aria-label={t("cp.options")}
+          aria-label={yolo ? `${t("cp.options")} · ${t("perm.yolo")}` : t("cp.options")}
         >
-          <Icon className="size-3.5 shrink-0" />
-          <span className="truncate">{t(current.label)}</span>
+          <Icon className={cn("size-3.5 shrink-0", yolo && "text-warn")} />
+          <span className={cn("truncate", yolo && "text-warn")}>
+            {t(yolo ? "perm.yolo" : current.label)}
+          </span>
           {autonomy.id !== "default" && (
             <span className="truncate text-text-tertiary">· {t(autonomy.label)}</span>
           )}
@@ -621,16 +680,28 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
         <DropdownMenuLabel className="px-2 py-1.5 text-2xs font-medium text-text-tertiary">
           {t("cp.perm_title")}
         </DropdownMenuLabel>
-        {PERMISSIONS.map((item) => (
-          <OptionItem
-            key={item.id}
-            icon={<item.icon className="size-4" />}
-            label={t(item.label)}
-            description={t(item.description)}
-            selected={item.id === current.id}
-            onSelect={() => run(setSessionPermission(sessionId, item.id))}
-          />
-        ))}
+        <DropdownMenuGroup>
+          {PERMISSIONS.map((item) =>
+            item.id === "full" && current.id === "full" ? (
+              <FullAccessRow
+                key={item.id}
+                yolo={yolo}
+                onChange={(enabled) =>
+                  run(setSessionPermission(sessionId, enabled ? "yolo" : "full"))
+                }
+              />
+            ) : (
+              <OptionItem
+                key={item.id}
+                icon={<item.icon className="size-4" />}
+                label={t(item.label)}
+                description={t(item.description)}
+                selected={item.id === current.id}
+                onSelect={() => run(setSessionPermission(sessionId, item.id))}
+              />
+            ),
+          )}
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <OptionGroup title={t("cp.autonomy")} value={t(autonomy.label)}>
           {AUTONOMY.map((item) => (

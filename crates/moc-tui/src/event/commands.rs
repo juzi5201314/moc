@@ -22,7 +22,6 @@ use moc_protocol::SessionCompactParams;
 use moc_protocol::SessionEngine;
 use moc_protocol::SessionList;
 use moc_protocol::SessionListParams;
-use moc_protocol::SessionNew;
 use moc_protocol::SessionNewParams;
 use moc_protocol::SessionPermission;
 use moc_protocol::SessionPlanMode;
@@ -298,14 +297,17 @@ pub(super) fn dispatch_command(
         CommandId::New => {
             let client = connection.client.clone();
             let events = app.events.clone();
+            let yolo = app.preferences.yolo;
             let (cwd, engine, fast_mode) = app
                 .session
                 .as_ref()
                 .map(|session| (Some(session.cwd.clone()), session.engine, session.fast_mode))
                 .unwrap_or((None, SessionEngine::Standard, false));
             tokio::spawn(async move {
-                match client
-                    .call::<SessionNew>(SessionNewParams {
+                match crate::protocol::new_session(
+                    &client,
+                    yolo,
+                    SessionNewParams {
                         cwd,
                         model: None,
                         title: None,
@@ -313,8 +315,9 @@ pub(super) fn dispatch_command(
                         plan_active: false,
                         grill: GrillIntensity::Off,
                         fast_mode,
-                    })
-                    .await
+                    },
+                )
+                .await
                 {
                     Ok(info) => {
                         let _ =
@@ -1207,8 +1210,7 @@ pub(super) fn set_autonomy(app: &mut App, connection: &EmbeddedConnection, rest:
 
 pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, rest: &str) {
     let available = app
-        .sandbox_modes
-        .iter()
+        .permission_choices()
         .map(|mode| mode.as_str())
         .collect::<Vec<_>>()
         .join(", ");
@@ -1235,6 +1237,7 @@ pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, res
             (session.permission, true)
         }
         "full" => (SessionPermission::Full, false),
+        "yolo" => (SessionPermission::Yolo, false),
         "workspace" => (SessionPermission::Workspace, false),
         "workspace-only" | "workspace_only" => (SessionPermission::WorkspaceOnly, false),
         _ => {
@@ -1255,10 +1258,9 @@ pub(super) fn apply_permission(
     permission: SessionPermission,
     clear_grants: bool,
 ) {
-    if !app.sandbox_modes.contains(&permission) {
+    if !app.sandbox_modes.contains(&permission.sandbox_mode()) {
         let available = app
-            .sandbox_modes
-            .iter()
+            .permission_choices()
             .map(|mode| mode.as_str())
             .collect::<Vec<_>>()
             .join(", ");
@@ -1288,7 +1290,11 @@ pub(super) fn apply_permission(
             Ok(_) if clear_grants => {
                 let _ = events.send(AppEvent::Notice(t!("tui.cmd.perm_cleared").into_owned()));
             }
-            Ok(_) => {}
+            Ok(info) => {
+                let _ = events.send(AppEvent::RememberYolo(
+                    info.permission == SessionPermission::Yolo,
+                ));
+            }
             Err(error) => {
                 let _ = events.send(AppEvent::Notice(
                     t!("tui.cmd.perm_failed_fmt", err = error.to_string()).into_owned(),

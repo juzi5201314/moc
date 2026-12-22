@@ -560,6 +560,16 @@ async fn event_loop(
                         crate::refs::sync_prompt_atomic(app);
                     }
                     Some(AppEvent::Notice(message)) => app.set_notice(message),
+                    Some(AppEvent::RememberYolo(enabled)) => {
+                        if app.preferences.yolo != enabled {
+                            app.preferences.yolo = enabled;
+                            if let Some(store) = &mut app.tui_store
+                                && let Err(error) = store.save(&app.preferences)
+                            {
+                                app.set_notice(t!("tui.cmd.yolo_save_failed", err = error.to_string()));
+                            }
+                        }
+                    }
                     Some(AppEvent::Swarm(reply)) => swarm::apply(app, connection, *reply),
                     Some(AppEvent::SkillsProgress(update)) => app.update_skills_compaction(&update),
                     Some(AppEvent::SessionAttached {

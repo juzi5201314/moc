@@ -6,7 +6,6 @@ use crate::app::App;
 use crate::protocol::AppEvent;
 use crate::protocol::EmbeddedConnection;
 use moc_protocol::SessionModelOverflowAction;
-use moc_protocol::SessionNew;
 use moc_protocol::SessionNewParams;
 use moc_protocol::SessionSetFastMode;
 use moc_protocol::SessionSetFastModeParams;
@@ -63,9 +62,12 @@ pub(super) fn request_session_model(
         let cwd = app.startup_cwd.clone();
         let engine = app.startup_engine;
         let plan_active = app.startup_plan;
+        let yolo = app.preferences.yolo;
         tokio::spawn(async move {
-            match client
-                .call::<SessionNew>(SessionNewParams {
+            match crate::protocol::new_session(
+                &client,
+                yolo,
+                SessionNewParams {
                     cwd: Some(cwd),
                     model: Some(selector),
                     title: None,
@@ -73,8 +75,9 @@ pub(super) fn request_session_model(
                     plan_active,
                     grill: moc_protocol::GrillIntensity::Off,
                     fast_mode: false,
-                })
-                .await
+                },
+            )
+            .await
             {
                 Ok(session) => {
                     let _ =

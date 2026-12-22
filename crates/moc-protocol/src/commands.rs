@@ -110,7 +110,7 @@ pub enum ParamKind {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicSource {
-    /// 沙盒权限模式（`full` / `workspace` / `workspace_only`）。
+    /// 会话执行权限（`full` / `yolo` / `workspace` / `workspace_only`）。
     SandboxMode,
     /// 当前工作区的 MCP 服务列表。
     McpServer,

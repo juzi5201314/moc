@@ -94,6 +94,73 @@ async fn scans_distinguish_missing_roots_from_denied_paths_and_empty_results() {
     h.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn yolo_skips_bash_guard_and_full_restores_it() {
+    use crate::support::{mount_tool_rounds, text_stream, tool_stream};
+    use serde_json::json;
+
+    let upstream = wiremock::MockServer::builder().start().await;
+    let h = Harness::with_sandbox_support(
+        &upstream.uri(),
+        "openai_chat",
+        "test/gpt-test:off",
+        "test/gpt-test:off",
+        "[sandbox]\non_denied='deny'\n[tools.bash]\nshell='sh'\ndeny_patterns=['guard_probe']",
+        SandboxSupport::full_only(),
+    )
+    .await;
+    // 仅执行 echo。语法陷阱样本不带必填的 description，跳过护栏后也会在启动进程前被拒。
+    let calls = |pattern, trap| {
+        tool_stream(vec![
+            (
+                pattern,
+                "bash",
+                json!({"description":"输出标记", "command":"echo guard_probe"}),
+            ),
+            (
+                trap,
+                "bash",
+                json!({"command":r#"true || rm -rf "$target/""#}),
+            ),
+        ])
+    };
+    mount_tool_rounds(
+        &upstream,
+        [
+            calls("pattern_on", "trap_on"),
+            text_stream("完成"),
+            calls("pattern_off", "trap_off"),
+        ],
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    for permission in [SessionPermission::Yolo, SessionPermission::Full] {
+        h.client
+            .call::<SessionSetPermission>(SessionSetPermissionParams {
+                session_id: id.clone(),
+                permission,
+                clear_grants: false,
+            })
+            .await
+            .unwrap();
+        h.prompt(&id, permission.as_str()).await;
+        assert_eq!(h.load(&id).await.session.permission, permission);
+    }
+    let loaded = h.load(&id).await;
+    let results: Vec<_> = loaded
+        .entries
+        .iter()
+        .flat_map(|e| e.message.tool_results())
+        .collect();
+    assert_eq!(results.len(), 4);
+    assert!(results[0].content.contains("guard_probe") && !results[0].is_error);
+    assert!(results[1].content.starts_with("[E_BAD_PAYLOAD]"));
+    assert!(results[2].content.starts_with("[E_SANDBOX_DENIED]"));
+    assert!(results[3].content.starts_with("[E_BASH_GUARD]"));
+    h.close().await;
+}
+
 #[tokio::test]
 async fn set_permission_accepts_only_supported_modes_and_clear_grants() {
     let harness = harness_with(all_modes()).await;

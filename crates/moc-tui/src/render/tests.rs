@@ -489,6 +489,7 @@ fn manual_shell_full_access_hint_preserves_prompt_legends() {
     for width in [60, 240] {
         for permission in [
             SessionPermission::Full,
+            SessionPermission::Yolo,
             SessionPermission::Workspace,
             SessionPermission::WorkspaceOnly,
         ] {
@@ -509,7 +510,7 @@ fn manual_shell_full_access_hint_preserves_prompt_legends() {
                 let hint = moc_i18n::t!("tui.prompt.manual_full_access");
                 assert_eq!(
                     row.contains(hint.as_ref()),
-                    width == 240 && permission != SessionPermission::Full && text.starts_with('!')
+                    width == 240 && !permission.is_unsandboxed() && text.starts_with('!')
                 );
                 assert!(!app.legend_tip_area.is_empty());
                 assert!(!app.engine_area.is_empty());

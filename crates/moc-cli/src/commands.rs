@@ -257,7 +257,7 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         id: CommandId::Permission,
         name: "permission",
         aliases: &[],
-        usage: "<full|workspace|workspace-only|clear>",
+        usage: "<full|yolo|workspace|workspace-only|clear>",
         description: "cli.commands.permission.desc",
         group: CommandGroup::Mode,
         execution: CommandExecutionKind::ConfigMutation,
@@ -268,7 +268,7 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         conflicts: &[SessionConflictTag::SwarmMember],
         requires: &[],
         reject_nested_command: false,
-        args: ArgCompletion::Choices(&["full", "workspace", "workspace-only", "clear"]),
+        args: ArgCompletion::Choices(&["full", "yolo", "workspace", "workspace-only", "clear"]),
         flag: None,
     },
     CommandSpec {

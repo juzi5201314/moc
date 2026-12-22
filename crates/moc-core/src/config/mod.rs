@@ -663,6 +663,12 @@ fn expand_config_path(value: &str, moc_home: &Path) -> Result<PathBuf, CoreError
 
 /// 展开沙盒路径列表：支持 `~`，展开后必须是绝对路径；允许路径必须存在。
 fn resolve_sandbox(config: &SandboxConfig) -> Result<ResolvedSandboxConfig, CoreError> {
+    // 项目配置也走这里；YOLO 只从用户的会话选择或前端偏好启用。
+    if config.default_mode == SessionPermission::Yolo {
+        return Err(CoreError::Config(
+            t!("core.err.yolo_not_sandbox_mode").into_owned(),
+        ));
+    }
     Ok(ResolvedSandboxConfig {
         default_mode: config.default_mode,
         network: config.network,

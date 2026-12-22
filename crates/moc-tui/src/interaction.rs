@@ -68,9 +68,12 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                 let cwd = app.startup_cwd.clone();
                 let engine = app.startup_engine;
                 let plan_active = app.startup_plan;
+                let yolo = app.preferences.yolo;
                 tokio::spawn(async move {
-                    match client
-                        .call::<moc_protocol::SessionNew>(moc_protocol::SessionNewParams {
+                    match crate::protocol::new_session(
+                        &client,
+                        yolo,
+                        moc_protocol::SessionNewParams {
                             cwd: Some(cwd),
                             model: None,
                             title: None,
@@ -78,8 +81,9 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             plan_active,
                             grill: moc_protocol::GrillIntensity::Off,
                             fast_mode: false,
-                        })
-                        .await
+                        },
+                    )
+                    .await
                     {
                         Ok(session) => {
                             let _ = crate::event::attach_and_notify(

@@ -28,7 +28,6 @@ use moc_protocol::SessionLoadPageParams;
 #[cfg(test)]
 use moc_protocol::SessionLoadParams;
 use moc_protocol::SessionLoadResult;
-use moc_protocol::SessionNew;
 use moc_protocol::SessionNewParams;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -85,8 +84,10 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
         }
         let loaded = match &opts.resume {
             None => {
-                let info = client
-                    .call::<SessionNew>(SessionNewParams {
+                let info = crate::protocol::new_session(
+                    client,
+                    app.preferences.yolo,
+                    SessionNewParams {
                         cwd: opts.cwd.clone(),
                         model: opts.model.clone(),
                         title: None,
@@ -94,8 +95,9 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                         plan_active: opts.plan,
                         grill: moc_protocol::GrillIntensity::Off,
                         fast_mode: false,
-                    })
-                    .await?;
+                    },
+                )
+                .await?;
                 (info, Vec::new(), false, None)
             }
             Some(session_id) => {

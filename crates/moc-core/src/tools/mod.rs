@@ -710,7 +710,7 @@ pub(crate) fn ensure_path_access(
     value: &str,
     access: crate::sandbox::Access,
 ) -> Result<(), ToolError> {
-    if ctx.permission == SessionPermission::Full || crate::resources::is_resource_uri(value) {
+    if ctx.permission.is_unsandboxed() || crate::resources::is_resource_uri(value) {
         return Ok(());
     }
     let path = std::path::Path::new(value);
@@ -734,14 +734,14 @@ pub(crate) fn ensure_path_access(
 
 /// 执行写入前再校验一次工作区边界，防止绕过授权入口的调用越界写入。
 ///
-/// `full` 不受限制；`workspace` 与 `workspace-only` 都拒绝工作区外目标。生产路径使用
+/// `full` 和 `yolo` 不受限制；`workspace` 与 `workspace-only` 都拒绝工作区外目标。生产路径使用
 /// [`ensure_path_access`]，本函数保留给只检查工作区边界的调用方和测试。
 pub fn ensure_workspace_write(
     cwd: &std::path::Path,
     permission: SessionPermission,
     value: impl AsRef<std::path::Path>,
 ) -> Result<(), ToolError> {
-    if permission == SessionPermission::Full {
+    if permission.is_unsandboxed() {
         return Ok(());
     }
     let Some(landing) = workspace_escape(cwd, value) else {
@@ -842,7 +842,7 @@ mod tests {
             .is_err(),
             "workspace-only 也必须拒绝工作区外写入"
         );
-        // full 权限（yolo 或本次调用已获授权）以及工作区内的目标都不受限制。
+        // 无沙盒权限以及工作区内的目标都不受限制。
         assert!(ensure_workspace_write(&root, SessionPermission::Full, "z/../../x").is_ok());
         assert!(
             ensure_workspace_write(&root, SessionPermission::Workspace, "src/new/deep.rs").is_ok()

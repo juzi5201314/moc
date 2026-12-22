@@ -9,6 +9,7 @@ use crate::modal::Modal;
 use crate::modal::SessionScope;
 use moc_protocol::ModelInfo;
 use moc_protocol::SessionEngine;
+use moc_protocol::SessionPermission;
 use ratatui::layout::Rect;
 
 impl App {
@@ -277,6 +278,14 @@ impl App {
         });
     }
 
+    /// 命令行可直接选择 YOLO，图例菜单只在当前 Full 一行显示开关。
+    pub fn permission_choices(&self) -> impl Iterator<Item = SessionPermission> + '_ {
+        self.sandbox_modes
+            .iter()
+            .copied()
+            .chain(std::iter::once(SessionPermission::Yolo))
+    }
+
     /// 打开就地权限菜单：高亮当前权限模式，候选来自平台探测下发的 `sandbox_modes`。
     pub fn open_permission_menu(&mut self) {
         let Some(permission) = self.session.as_ref().map(|session| session.permission) else {
@@ -289,12 +298,16 @@ impl App {
         }
         self.completion = None;
         self.engine_menu = None;
-        let modes = self.sandbox_modes.clone();
+        let mut modes = self.sandbox_modes.clone();
+        let selected = modes
+            .iter()
+            .position(|mode| *mode == permission.sandbox_mode())
+            .unwrap_or(0);
+        if permission == SessionPermission::Yolo {
+            modes[selected] = permission;
+        }
         self.permission_menu = Some(PermissionMenu {
-            selected: modes
-                .iter()
-                .position(|mode| *mode == permission)
-                .unwrap_or(0),
+            selected,
             items: modes,
             area: Rect::default(),
         });

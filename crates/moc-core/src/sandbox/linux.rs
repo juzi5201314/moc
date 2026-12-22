@@ -224,7 +224,9 @@ pub(crate) fn wrap_argv(
             push_bind(&mut args, "--bind", &scratch.home, Path::new("/tmp/home"));
             envs.push((OsString::from("HOME"), OsString::from("/tmp/home")));
         }
-        SessionPermission::Full => unreachable!("full 模式由 wrap_command 直接处理"),
+        SessionPermission::Full | SessionPermission::Yolo => {
+            unreachable!("无沙盒命令由 wrap_command 直接处理")
+        }
     }
 
     for path in &policy.extra_read {

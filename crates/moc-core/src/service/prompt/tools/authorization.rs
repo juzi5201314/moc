@@ -18,7 +18,7 @@ use moc_protocol::methods::ToolStatus;
 use serde_json::Value;
 
 /// 危险命令确认结果：区分整条命令已获准与局部范围豁免（后者需复检剩余未豁免危险项）。
-pub(super) enum DangerousConfirm {
+enum DangerousConfirm {
     ApprovedCommand,
     GrantedScope,
     Denied(Authorization),
@@ -50,9 +50,52 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
     }
 }
 
+/// 按命令逐项复检临时豁免；整条获准时才继续执行。
+pub(super) async fn check_bash_guard(
+    ctx: &ToolCtx,
+    tool_call_id: &str,
+    command: &str,
+    shell_kind: Option<crate::shell::ShellKind>,
+    cwd: &std::path::Path,
+) -> Result<Option<ToolOutcome>, CoreError> {
+    use crate::tools::bash::{GuardContext, GuardVerdict, guard_command};
+
+    const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
+    for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
+        let config = ctx.live_config();
+        let grants = ctx.sandbox_grants.read().dangerous.clone();
+        let guard_ctx = GuardContext {
+            shell_kind,
+            workspace: &ctx.cwd,
+            cwd,
+            safety_guard: config.tools.bash.safety_guard,
+            deny_patterns: &config.tools.bash.deny_patterns,
+            grants: &grants,
+            allowed_dirs: &config.sandbox.allowed_dirs,
+            allowed_commands: &config.sandbox.allowed_commands,
+        };
+        let finding = match guard_command(command, &guard_ctx) {
+            Err(error) => return Ok(Some(error.into_outcome())),
+            Ok(GuardVerdict::Allow) => return Ok(None),
+            Ok(GuardVerdict::Reject { code, message }) => {
+                return Ok(Some(ToolOutcome::failure(code, message)));
+            }
+            Ok(GuardVerdict::Confirm(finding)) => finding,
+        };
+        match confirm_dangerous(ctx, tool_call_id, command, &finding).await? {
+            DangerousConfirm::ApprovedCommand => return Ok(None),
+            DangerousConfirm::GrantedScope => continue,
+            DangerousConfirm::Denied(denied) => return Ok(Some(denied_outcome(denied))),
+        }
+    }
+    Ok(Some(denied_outcome(Authorization::SandboxDenied(
+        "command matched too many distinct dangerous targets".into(),
+    ))))
+}
+
 /// 危险规则命中后向用户申请确认；选项中「拒绝」置首防误触，`allow_once` 只放本次，
 /// 仅当 `finding.allow_session` 允许时才提供细粒度会话豁免。批准后继续走常规沙盒授权。
-pub(super) async fn confirm_dangerous(
+async fn confirm_dangerous(
     ctx: &ToolCtx,
     tool_call_id: &str,
     command: &str,
@@ -135,14 +178,16 @@ pub(super) async fn confirm_dangerous(
     }
 }
 
-/// 授权入口：`full` 不询问（yolo）；其余模式按沙盒策略检查读/写路径，bash 的
-/// 升级由模型显式带 `sandbox_permissions` + `justification` 发起。
+/// 路径与临时沙盒升级授权。Full 的危险命令确认已在 Bash 护栏中处理。
 pub(super) async fn authorize(
     ctx: &ToolCtx,
     tool_call_id: &str,
     tool_name: &str,
     arguments: &Value,
 ) -> Result<Authorization, CoreError> {
+    if ctx.permission.is_unsandboxed() {
+        return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+    }
     let policy = ctx.sandbox_policy();
     match tool_name {
         "bash" => authorize_bash(ctx, tool_call_id, arguments).await,
@@ -509,12 +554,11 @@ pub(super) async fn authorize_bash(
     let Some(command) = arguments.get("command").and_then(Value::as_str) else {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     };
-    let target = arguments
-        .get("sandbox_permissions")
-        .and_then(Value::as_str)
-        .and_then(parse_permission);
-    let Some(target) = target else {
-        return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
+    // 单次调用只允许申请沙盒范围，不能切换会话的 YOLO 开关。
+    let target = match arguments.get("sandbox_permissions").and_then(Value::as_str) {
+        Some("workspace") => moc_protocol::SessionPermission::Workspace,
+        Some("full") => moc_protocol::SessionPermission::Full,
+        _ => return Ok(Authorization::Allowed(AllowedExecution::current(ctx))),
     };
     let Some(justification) = arguments.get("justification").and_then(Value::as_str) else {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
@@ -523,9 +567,7 @@ pub(super) async fn authorize_bash(
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
     // 非法或变窄的目标交给 bash 工具返回 E_BAD_PAYLOAD，不在授权层重复报错。
-    if target == moc_protocol::SessionPermission::WorkspaceOnly
-        || target.width() <= ctx.permission.width()
-    {
+    if target.width() <= ctx.permission.width() {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
     let live_config = ctx.live_config();
@@ -640,15 +682,6 @@ pub(super) async fn authorize_bash(
                 Ok(Authorization::Denied)
             }
         }
-    }
-}
-
-pub(super) fn parse_permission(value: &str) -> Option<moc_protocol::SessionPermission> {
-    match value {
-        "full" => Some(moc_protocol::SessionPermission::Full),
-        "workspace" => Some(moc_protocol::SessionPermission::Workspace),
-        "workspace_only" | "workspace-only" => Some(moc_protocol::SessionPermission::WorkspaceOnly),
-        _ => None,
     }
 }
 

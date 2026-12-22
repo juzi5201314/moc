@@ -114,9 +114,8 @@ fn validate_escalation(
             "sandbox_permissions and justification must be provided together",
         )),
         (Some(target), Some(justification)) => {
-            if *target == moc_protocol::SessionPermission::WorkspaceOnly
-                || target.width() < current.width()
-            {
+            use moc_protocol::SessionPermission::{Full, Workspace};
+            if !matches!(target, Workspace | Full) || !current.can_widen_to(*target) {
                 return Err(ToolError::new(
                     "E_BAD_PAYLOAD",
                     "sandbox_permissions must name workspace or full, never a narrower mode",
@@ -440,10 +439,7 @@ fn exit_outcome(
 ) -> ToolOutcome {
     let code = result.code();
     let mut suffix = render_exit(code.unwrap_or(0), result.timed_out, result.killed, timeout);
-    if result.sandbox_denied
-        && code != Some(0)
-        && permission != moc_protocol::SessionPermission::Full
-    {
+    if result.sandbox_denied && code != Some(0) && !permission.is_unsandboxed() {
         suffix.push_str(&format!(
             "\n\n[sandbox: file access denied under {} mode]",
             permission.as_str()
@@ -629,6 +625,10 @@ mod tests {
         assert!(validate_escalation(&args, moc_protocol::SessionPermission::Full).is_ok());
         assert!(validate_escalation(&args, moc_protocol::SessionPermission::Workspace).is_ok());
         assert!(validate_escalation(&args, moc_protocol::SessionPermission::WorkspaceOnly).is_ok());
+        assert!(validate_escalation(&args, moc_protocol::SessionPermission::Yolo).is_ok());
+        args.sandbox_permissions = Some(moc_protocol::SessionPermission::Yolo);
+        assert!(validate_escalation(&args, moc_protocol::SessionPermission::Workspace).is_err());
+        assert!(validate_escalation(&args, moc_protocol::SessionPermission::Full).is_err());
         args.sandbox_permissions = Some(moc_protocol::SessionPermission::WorkspaceOnly);
         assert!(validate_escalation(&args, moc_protocol::SessionPermission::Workspace).is_err());
         args.sandbox_permissions = Some(moc_protocol::SessionPermission::Workspace);

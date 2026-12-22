@@ -458,6 +458,7 @@ perm_usage_fmt = { zh = "用法：/permission <%{modes}|clear>", en = "Usage: /p
 perm_unsupported_fmt = { zh = "当前平台不支持 %{mode}；可用模式：%{available}。", en = "%{mode} is not supported on this platform; available modes: %{available}." }
 perm_cleared = { zh = "已清空当前会话的沙盒授权。", en = "Cleared sandbox grants for this session." }
 perm_failed_fmt = { zh = "切换权限失败：%{err}", en = "Failed to switch permission: %{err}" }
+yolo_save_failed = { zh = "当前权限已切换，无法保存 YOLO 偏好：%{err}", en = "Permission changed, but the YOLO preference could not be saved: %{err}" }
 sessions_failed_fmt = { zh = "加载会话列表失败：%{err}", en = "Failed to load session list: %{err}" }
 paused_fmt = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
 nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
@@ -1412,6 +1413,7 @@ engine_standard = { zh = "默认引擎：模型直接调用工具", en = "Defaul
 engine_ptc = { zh = "通过脚本批量调用工具，减少来回轮次", en = "Runs scripts to batch tool calls in fewer turns" }
 engine_clm = { zh = "由模型自主管理工作上下文（实验特性）", en = "Lets the model manage its working context (experimental)" }
 perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No sandbox limits; full read-write access" }
+perm_yolo = { zh = "跳过 Bash 安全检查和权限确认", en = "Skip Bash safety checks and permission prompts" }
 perm_workspace = { zh = "可读取本机文件，仅允许修改工作区与临时目录", en = "Reads host files; writes only to workspace and temp folders" }
 perm_workspace_only = { zh = "仅限访问当前工作区与临时目录，隔离最强", en = "Only workspace and temp dirs are visible; strongest isolation" }
 

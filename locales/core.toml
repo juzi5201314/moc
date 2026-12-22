@@ -1457,6 +1457,7 @@ sandbox_allowed_cmd_delete_verb = { zh = "sandbox.allowed_commands 前缀规则�
 sandbox_allowed_cmd_regex_invalid = { zh = "sandbox.allowed_commands 正则无效（%{pattern}）：%{error}", en = "Invalid regex in sandbox.allowed_commands (%{pattern}): %{error}" }
 sandbox_allowed_cmd_regex_broad = { zh = "sandbox.allowed_commands 正则范围过宽（不可匹配空串或 rm -rf /）：%{pattern}", en = "Regex in sandbox.allowed_commands is too broad (must not match empty string or rm -rf /): %{pattern}" }
 sandbox_mode_unavailable = { zh = "当前平台不支持 sandbox.default_mode=%{mode}；请改用 full 或配置沙盒 runner", en = "sandbox.default_mode=%{mode} is unavailable here; use full or configure a sandbox runner" }
+yolo_not_sandbox_mode = { zh = "sandbox.default_mode 不接受 yolo。请在会话中选择 Full access 并打开 YOLO。", en = "sandbox.default_mode does not accept yolo. Select Full access in the session and turn on YOLO." }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
 permission_unsupported = { zh = "当前平台不支持 %{mode} 权限模式；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }
 engine_feature_disabled = { zh = "引擎 %{engine} 已被 [features] %{flag} = false 禁用", en = "Engine %{engine} is disabled by [features] %{flag} = false" }

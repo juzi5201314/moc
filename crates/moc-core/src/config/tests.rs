@@ -21,6 +21,15 @@ fn provider_config(api_key: &str) -> String {
 }
 
 #[test]
+fn yolo_is_a_user_preference_not_a_project_sandbox_mode() {
+    let config = SandboxConfig {
+        default_mode: SessionPermission::Yolo,
+        ..SandboxConfig::default()
+    };
+    assert!(resolve_sandbox(&config).is_err());
+}
+
+#[test]
 fn sandbox_paths_are_expanded_and_allow_paths_must_exist() {
     let dir = tempfile::tempdir().expect("临时目录");
     let home = dir.path().join("home");

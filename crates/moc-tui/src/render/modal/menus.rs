@@ -252,7 +252,7 @@ pub(super) fn draw_legend_menu<T: crate::app::LegendItem + PartialEq>(
     let label_width = menu
         .items
         .iter()
-        .map(|item| str_width(item.label()))
+        .map(|item| str_width(item.label(current.as_ref() == Some(item))))
         .max()
         .unwrap_or(0);
     let desc_width = menu
@@ -308,14 +308,15 @@ pub(super) fn draw_legend_menu<T: crate::app::LegendItem + PartialEq>(
             } else {
                 Style::new().fg(theme.text_primary)
             };
-            let label_style = if current.as_ref() == Some(item) {
+            let active = current.as_ref() == Some(item);
+            let label_style = if active {
                 base.fg(theme.accent_model)
             } else {
                 base
             };
             let mut spans = vec![
                 Span::styled(if highlighted { "❯ " } else { "  " }, base),
-                Span::styled(fit(item.label(), label_width), label_style),
+                Span::styled(fit(item.label(active), label_width), label_style),
             ];
             let mut used = 2 + label_width;
             if show_desc {

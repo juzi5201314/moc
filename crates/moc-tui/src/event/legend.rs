@@ -125,6 +125,10 @@ pub(super) fn handle_legend_menu_key(
         };
     }
     if app.permission_menu.is_some() {
+        if code == KeyCode::Char(' ') && modifiers.is_empty() && toggle_yolo(app, connection, None)
+        {
+            return true;
+        }
         return match legend_menu_key(&mut app.permission_menu, modifiers, code) {
             LegendAction::Passthrough => false,
             LegendAction::Consumed => true,
@@ -135,6 +139,18 @@ pub(super) fn handle_legend_menu_key(
         };
     }
     false
+}
+
+fn toggle_yolo(app: &mut App, connection: &EmbeddedConnection, click: Option<(u16, u16)>) -> bool {
+    let (Some(menu), Some(session)) = (&app.permission_menu, &app.session) else {
+        return false;
+    };
+    let Some(permission) = menu.yolo_toggle(session.permission, click) else {
+        return false;
+    };
+    app.permission_menu = None;
+    apply_permission(app, connection, permission, false);
+    true
 }
 
 /// 就地图例菜单（引擎 / 权限）的鼠标处理：命中条目即应用，点到菜单外关闭。
@@ -158,6 +174,12 @@ pub(super) fn handle_legend_menu_mouse(
         };
     }
     if app.permission_menu.is_some() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && toggle_yolo(app, connection, Some((mouse.column, mouse.row)))
+        {
+            return true;
+        }
         return match legend_menu_mouse(&mut app.permission_menu, mouse) {
             LegendAction::Passthrough => false,
             LegendAction::Consumed => true,

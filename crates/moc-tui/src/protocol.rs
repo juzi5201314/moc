@@ -236,6 +236,8 @@ pub enum AppEvent {
     },
     /// 非模态异步操作的用户可见提示。
     Notice(String),
+    /// 只在用户主动切换权限成功后更新偏好；恢复会话、清空授权不触发。
+    RememberYolo(bool),
     /// 选择器加载失败。
     PickerError(String),
     /// git 分支就绪（statusline 异步刷新）。
@@ -290,6 +292,25 @@ impl EmbeddedConnection {
         self.client.close().await;
         drop(self.server_connection);
     }
+}
+
+/// 新会话优先遵从项目的沙盒范围。仅在默认 Full 下沿用本前端记住的 YOLO 开关。
+pub(crate) async fn new_session(
+    client: &ClientHandle,
+    yolo: bool,
+    params: moc_protocol::SessionNewParams,
+) -> Result<moc_protocol::SessionInfo, moc_protocol::RpcCallError> {
+    let info = client.call::<moc_protocol::SessionNew>(params).await?;
+    if !yolo || info.permission != moc_protocol::SessionPermission::Full {
+        return Ok(info);
+    }
+    client
+        .call::<moc_protocol::SessionSetPermission>(moc_protocol::SessionSetPermissionParams {
+            session_id: info.id,
+            permission: moc_protocol::SessionPermission::Yolo,
+            clear_grants: false,
+        })
+        .await
 }
 
 /// 建立内嵌连接并注册全部处理器。

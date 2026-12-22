@@ -27,7 +27,7 @@ impl SandboxRunner {
 #[derive(Debug, Clone)]
 pub struct SandboxSupport {
     pub runner: Option<SandboxRunner>,
-    /// 始终包含 [`SessionPermission::Full`]。
+    /// 平台支持的隔离模式，始终包含 `Full`；YOLO 复用 `Full`，不单列。
     pub modes: Vec<SessionPermission>,
     /// Linux 下 bwrap 是否支持 `--overlay` 且探测通过。
     pub home_overlay: bool,
@@ -43,7 +43,7 @@ impl SandboxSupport {
     }
 
     pub fn supports(&self, mode: SessionPermission) -> bool {
-        self.modes.contains(&mode)
+        self.modes.contains(&mode.sandbox_mode())
     }
 }
 
