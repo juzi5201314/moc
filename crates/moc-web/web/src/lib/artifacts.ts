@@ -354,6 +354,308 @@ export function findArtifactContextTitle(
   return { widgetFenceTitle, linkLabel };
 }
 
+/** 单个会话工件 URI 在 transcript 中提取出的可读标题切片。 */
+export type ArtifactTitleEntry = {
+  widgetFenceTitle?: string;
+  linkLabel?: string;
+  writeTitle?: string;
+};
+
+/** 按工件 URI 索引的每会话标题映射。 */
+export type SessionArtifactTitleMap = Record<string, ArtifactTitleEntry>;
+
+/** Immer patch 汇总出的单会话块数组变更范围。 */
+export type BlockPatchInfo = {
+  fullReplace: boolean;
+  minIndex: number;
+  touchedIndices: ReadonlySet<number>;
+};
+
+const EMPTY_ARTIFACT_TITLE_MAP: SessionArtifactTitleMap = Object.freeze({});
+const writeToolTitleCache = new WeakMap<ToolBlock, { uri: string; writeTitle: string } | null>();
+const blockArtifactTitlesCache = new WeakMap<Block, SessionArtifactTitleMap | null>();
+
+function sameTitleEntry(
+  a: ArtifactTitleEntry | undefined,
+  b: ArtifactTitleEntry | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.widgetFenceTitle === b.widgetFenceTitle &&
+    a.linkLabel === b.linkLabel &&
+    a.writeTitle === b.writeTitle
+  );
+}
+
+function sameTitleMap(
+  a: SessionArtifactTitleMap | null,
+  b: SessionArtifactTitleMap | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!sameTitleEntry(a[key], b[key])) return false;
+  }
+  return true;
+}
+
+/** 从单个 `write` 工具块中单次解析 JSON 参数并提取工件 URI 与正文标题，结果按不可变块引用缓存。 */
+function extractWriteToolArtifactTitle(
+  tool: ToolBlock,
+): { uri: string; writeTitle: string } | null {
+  if (tool.name !== "write") return null;
+  const cached = writeToolTitleCache.get(tool);
+  if (cached !== undefined) return cached;
+
+  const args = parseToolObjectArgs(tool.arguments);
+  const rawPath =
+    (typeof args.path === "string" && args.path.trim()) ||
+    tool.preview?.target?.trim() ||
+    tool.diff?.files[0]?.path?.trim() ||
+    "";
+  let result: { uri: string; writeTitle: string } | null = null;
+  if (rawPath) {
+    const uri = stripUriRange(rawPath);
+    const kind = artifactKindOf(uri);
+    if (kind === "widget" || kind === "sketch" || kind === "artifact") {
+      const body = (typeof args.content === "string" && args.content) || tool.preview?.body || "";
+      const extracted = body ? extractTitleFromContent(uri, body) : undefined;
+      if (extracted) {
+        result = { uri, writeTitle: extracted };
+      }
+    }
+  }
+  writeToolTitleCache.set(tool, result);
+  return result;
+}
+
+/** 提取单个块（正文围栏/链接或工具树中的 `write`）对会话工件标题的贡献，按不可变块引用缓存。 */
+export function extractBlockArtifactTitles(block: Block): SessionArtifactTitleMap | null {
+  const cached = blockArtifactTitlesCache.get(block);
+  if (cached !== undefined) return cached;
+
+  let result: SessionArtifactTitleMap | null = null;
+  const recordField = (uri: string, field: keyof ArtifactTitleEntry, value: string): void => {
+    if (!result) result = {};
+    const existing = result[uri];
+    if (existing) {
+      existing[field] = value;
+    } else {
+      result[uri] = { [field]: value };
+    }
+  };
+
+  if (block.kind === "text") {
+    const text = block.text;
+    if (text.includes("artifact://")) {
+      const hasWidget = text.includes("artifact://widgets/") && /(?:```|~~~)\s*widget/i.test(text);
+      const hasSketch = text.includes("artifact://sketches/") && /(?:```|~~~)\s*sketch/i.test(text);
+      if (hasWidget || hasSketch) {
+        for (const part of splitMessageParts(text, {
+          allowWidgets: hasWidget,
+          allowSketches: hasSketch,
+        })) {
+          if (
+            ((part.kind === "widget" && part.src && artifactKindOf(part.src) === "widget") ||
+              (part.kind === "sketch" && part.src && artifactKindOf(part.src) === "sketch")) &&
+            part.title
+          ) {
+            const normalized = normalizeTitle(part.title);
+            if (normalized && normalized.toLowerCase() !== basenameOfUri(part.src).toLowerCase()) {
+              recordField(part.src, "widgetFenceTitle", normalized);
+            }
+          }
+        }
+      }
+
+      if (text.includes("](")) {
+        ARTIFACT_LINK_RE.lastIndex = 0;
+        let match = ARTIFACT_LINK_RE.exec(text);
+        while (match !== null) {
+          const uri = match[2];
+          const label = cleanLinkLabel(match[1], uri);
+          if (label) recordField(uri, "linkLabel", label);
+          match = ARTIFACT_LINK_RE.exec(text);
+        }
+      }
+    }
+  } else if (block.kind === "tool") {
+    const visit = (tool: ToolBlock): void => {
+      const write = extractWriteToolArtifactTitle(tool);
+      if (write) recordField(write.uri, "writeTitle", write.writeTitle);
+      for (const child of tool.children) {
+        visit(child);
+      }
+    };
+    visit(block);
+  }
+
+  blockArtifactTitlesCache.set(block, result);
+  return result;
+}
+
+/** 将单个块的标题贡献按最后写入优先（last-write-wins）合并到会话索引，未变更 URI 保持原引用。 */
+function applyBlockContrib(
+  base: SessionArtifactTitleMap,
+  contrib: SessionArtifactTitleMap,
+): SessionArtifactTitleMap {
+  let next = base;
+  let cloned = false;
+  for (const [uri, incoming] of Object.entries(contrib)) {
+    const prev = next[uri];
+    const widgetFenceTitle = incoming.widgetFenceTitle ?? prev?.widgetFenceTitle;
+    const linkLabel = incoming.linkLabel ?? prev?.linkLabel;
+    const writeTitle = incoming.writeTitle ?? prev?.writeTitle;
+    if (
+      prev &&
+      prev.widgetFenceTitle === widgetFenceTitle &&
+      prev.linkLabel === linkLabel &&
+      prev.writeTitle === writeTitle
+    ) {
+      continue;
+    }
+    if (!cloned) {
+      next = { ...next };
+      cloned = true;
+    }
+    const merged: ArtifactTitleEntry = {};
+    if (widgetFenceTitle !== undefined) merged.widgetFenceTitle = widgetFenceTitle;
+    if (linkLabel !== undefined) merged.linkLabel = linkLabel;
+    if (writeTitle !== undefined) merged.writeTitle = writeTitle;
+    next[uri] = merged;
+  }
+  return next;
+}
+
+/** 判断新贡献是否保留了旧贡献曾提供的全部 `(uri, field)`，未出现任何字段消失。 */
+function retainsAllFields(
+  prevContrib: SessionArtifactTitleMap | null,
+  nextContrib: SessionArtifactTitleMap | null,
+): boolean {
+  if (!prevContrib) return true;
+  if (!nextContrib) return false;
+  for (const [uri, prevEntry] of Object.entries(prevContrib)) {
+    const nextEntry = nextContrib[uri];
+    if (!nextEntry) return false;
+    if (prevEntry.widgetFenceTitle !== undefined && nextEntry.widgetFenceTitle === undefined) {
+      return false;
+    }
+    if (prevEntry.linkLabel !== undefined && nextEntry.linkLabel === undefined) {
+      return false;
+    }
+    if (prevEntry.writeTitle !== undefined && nextEntry.writeTitle === undefined) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 从完整块序列重建会话工件标题索引，复用块级缓存并与旧索引共享未变条目引用。 */
+export function buildSessionArtifactTitles(
+  blocks: readonly Block[] | undefined,
+  prev?: SessionArtifactTitleMap,
+): SessionArtifactTitleMap {
+  if (!blocks || blocks.length === 0) {
+    return prev && Object.keys(prev).length === 0 ? prev : EMPTY_ARTIFACT_TITLE_MAP;
+  }
+
+  let built: SessionArtifactTitleMap | null = null;
+  for (const block of blocks) {
+    const contrib = extractBlockArtifactTitles(block);
+    if (!contrib) continue;
+    if (!built) built = {};
+    for (const [uri, incoming] of Object.entries(contrib)) {
+      const existing = built[uri];
+      if (existing) {
+        if (incoming.widgetFenceTitle !== undefined) {
+          existing.widgetFenceTitle = incoming.widgetFenceTitle;
+        }
+        if (incoming.linkLabel !== undefined) existing.linkLabel = incoming.linkLabel;
+        if (incoming.writeTitle !== undefined) existing.writeTitle = incoming.writeTitle;
+      } else {
+        built[uri] = { ...incoming };
+      }
+    }
+  }
+
+  if (!built) {
+    return prev && Object.keys(prev).length === 0 ? prev : EMPTY_ARTIFACT_TITLE_MAP;
+  }
+
+  if (!prev) return built;
+
+  // 对未变更条目复用旧引用；若整个映射完全等价则直接返回 prev。
+  const prevKeys = Object.keys(prev);
+  const builtKeys = Object.keys(built);
+  let allSame = prevKeys.length === builtKeys.length;
+  for (const uri of builtKeys) {
+    const prevEntry = prev[uri];
+    const nextEntry = built[uri];
+    if (sameTitleEntry(prevEntry, nextEntry)) {
+      built[uri] = prevEntry;
+    } else {
+      allSame = false;
+    }
+  }
+  return allSame ? prev : built;
+}
+
+/** 根据 Immer patch 报告的已变更块范围增量更新会话工件标题索引，避免全量扫描与重复解析。 */
+export function updateSessionArtifactTitles(
+  prevIndex: SessionArtifactTitleMap | undefined,
+  prevBlocks: readonly Block[] | undefined,
+  nextBlocks: readonly Block[] | undefined,
+  patchInfo: BlockPatchInfo,
+): SessionArtifactTitleMap {
+  if (!nextBlocks || nextBlocks.length === 0) {
+    return prevIndex && Object.keys(prevIndex).length === 0 ? prevIndex : EMPTY_ARTIFACT_TITLE_MAP;
+  }
+
+  if (!prevIndex || !prevBlocks || patchInfo.fullReplace || nextBlocks.length < prevBlocks.length) {
+    return buildSessionArtifactTitles(nextBlocks, prevIndex);
+  }
+
+  // 纯尾部追加：仅提取新增块并按 last-write-wins 合并。
+  if (nextBlocks.length > prevBlocks.length && patchInfo.minIndex >= prevBlocks.length) {
+    let current = prevIndex;
+    for (let i = prevBlocks.length; i < nextBlocks.length; i++) {
+      const contrib = extractBlockArtifactTitles(nextBlocks[i]);
+      if (contrib) current = applyBlockContrib(current, contrib);
+    }
+    return current;
+  }
+
+  // 原地更新：仅检查被 patch 触及的块索引。
+  if (nextBlocks.length === prevBlocks.length && patchInfo.touchedIndices.size > 0) {
+    const indices = [...patchInfo.touchedIndices].sort((a, b) => a - b);
+    let current = prevIndex;
+    const lastIndex = nextBlocks.length - 1;
+    for (const idx of indices) {
+      if (idx < 0 || idx >= nextBlocks.length) continue;
+      const prevBlock = prevBlocks[idx];
+      const nextBlock = nextBlocks[idx];
+      if (prevBlock === nextBlock) continue;
+      const prevContrib = extractBlockArtifactTitles(prevBlock);
+      const nextContrib = extractBlockArtifactTitles(nextBlock);
+      if (sameTitleMap(prevContrib, nextContrib)) continue;
+      // 仅尾部块且未丢失先前字段时可直接 O(1) 覆盖；其余情况走块缓存重建以保证 last-write-wins 严格一致。
+      if (idx === lastIndex && nextContrib && retainsAllFields(prevContrib, nextContrib)) {
+        current = applyBlockContrib(current, nextContrib);
+      } else {
+        return buildSessionArtifactTitles(nextBlocks, prevIndex);
+      }
+    }
+    return current;
+  }
+
+  // 非尾部插入（如 splice/unshift）等罕见路径回退至块缓存重建。
+  return buildSessionArtifactTitles(nextBlocks, prevIndex);
+}
+
 export function resolveArtifactTitle(input: {
   uri: string;
   name?: string;
@@ -454,11 +756,9 @@ export function findSessionArtifactWriteTitle(
   let found: string | undefined;
   const visit = (tools: readonly ToolBlock[]) => {
     for (const tool of tools) {
-      if (tool.name === "write" && toolArtifactUri(tool) === uri) {
-        const args = parseToolObjectArgs(tool.arguments);
-        const body = (typeof args.content === "string" && args.content) || tool.preview?.body || "";
-        const extracted = body ? extractTitleFromContent(uri, body) : undefined;
-        if (extracted) found = extracted;
+      const write = extractWriteToolArtifactTitle(tool);
+      if (write && write.uri === uri) {
+        found = write.writeTitle;
       }
       if (tool.children.length > 0) visit(tool.children);
     }

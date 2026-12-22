@@ -44,8 +44,6 @@ import {
   artifactKindOf,
   basenameOfUri,
   classifyArtifact,
-  findArtifactContextTitle,
-  findSessionArtifactWriteTitle,
   isSessionArtifactPath,
   resolveToolArtifact,
   toolArtifactUri,
@@ -857,20 +855,19 @@ function ArtifactToolRow(props: ToolRowProps & { artifactUri: string }) {
       ? state.entries[sketchArtifactKey(sessionId, artifactUri)]?.content
       : undefined,
   );
-  const artifactFenceTitle = useTranscript((state) => {
-    if (artifactKind !== "widget" && artifactKind !== "sketch") return undefined;
-    return findArtifactContextTitle(state.bySession[sessionId]?.blocks, artifactUri, artifactKind)
-      .widgetFenceTitle;
-  });
-  const artifactLinkLabel = useTranscript((state) => {
-    if (!artifactKind || artifactKind === "plan") return undefined;
-    return findArtifactContextTitle(state.bySession[sessionId]?.blocks, artifactUri, artifactKind)
-      .linkLabel;
-  });
-  const artifactPriorWriteTitle = useTranscript((state) => {
-    if (tool.name === "write") return undefined;
-    return findSessionArtifactWriteTitle(state.bySession[sessionId]?.blocks, artifactUri);
-  });
+  const artifactFenceTitle = useTranscript((state) =>
+    artifactKind === "widget" || artifactKind === "sketch"
+      ? state.artifactTitles[sessionId]?.[artifactUri]?.widgetFenceTitle
+      : undefined,
+  );
+  const artifactLinkLabel = useTranscript((state) =>
+    artifactKind && artifactKind !== "plan"
+      ? state.artifactTitles[sessionId]?.[artifactUri]?.linkLabel
+      : undefined,
+  );
+  const artifactPriorWriteTitle = useTranscript((state) =>
+    tool.name === "write" ? undefined : state.artifactTitles[sessionId]?.[artifactUri]?.writeTitle,
+  );
   const artifactInfo = resolveToolArtifact(tool, {
     resourceTitle: artifactResourceTitle,
     content: artifactWidgetContent ?? artifactSketchContent ?? artifactTabContent,
