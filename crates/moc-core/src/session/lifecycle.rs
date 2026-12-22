@@ -241,7 +241,40 @@ impl SessionTable {
     }
 
     /// 列出顶层会话，同时返回每条会话最近一次写入的结束原因（供 `session/list` 冷恢复状态摘要）。
+    ///
+    /// 本实例持有的写租约直接在内存中短路，其余会话在单次 `spawn_blocking` 批量探测 `.lock`。
     pub async fn list_with_finish_reasons(
+        &self,
+    ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
+        let mut sessions = self.list_unlocked_with_finish_reasons().await?;
+        let held_ids = self.locally_held_lease_ids();
+        let to_probe: Vec<String> = sessions
+            .iter()
+            .filter(|(info, _)| !held_ids.contains(&info.id))
+            .map(|(info, _)| info.id.clone())
+            .collect();
+        let mut locks = self.store.probe_locks(to_probe).await?;
+        for (info, _) in &mut sessions {
+            info.lock = if held_ids.contains(&info.id) {
+                None
+            } else {
+                locks.remove(&info.id)
+            };
+        }
+        Ok(sessions)
+    }
+
+    /// 无锁列出顶层会话（供 `session/search` 预筛候选，零 `.lock` 探测）。
+    pub(super) async fn list_unlocked(&self) -> Result<Vec<SessionInfo>, CoreError> {
+        Ok(self
+            .list_unlocked_with_finish_reasons()
+            .await?
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect())
+    }
+
+    async fn list_unlocked_with_finish_reasons(
         &self,
     ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
         let records: Vec<_> = self.records.read().values().cloned().collect();
@@ -268,24 +301,21 @@ impl SessionTable {
                 );
             }
         }
-        let mut sessions = self.store.list_with_finish_reasons().await?;
-        sessions.retain(|(info, _)| !info.is_subagent());
-        // `SessionInfo.lock` 表示被其它进程占用；当前实例自己持有的写租约不得投影为只读锁。
-        let held_ids: std::collections::HashSet<String> = {
-            let records = self.records.read();
-            records
-                .iter()
-                .filter_map(|(id, record)| record.lease.lock().is_some().then(|| id.clone()))
-                .collect()
-        };
-        if !held_ids.is_empty() {
-            for (info, _) in &mut sessions {
-                if held_ids.contains(&info.id) {
-                    info.lock = None;
-                }
-            }
-        }
-        Ok(sessions)
+        let summaries = self.store.list_summaries_unlocked().await?;
+        Ok(summaries
+            .into_iter()
+            .filter(|summary| !summary.info.is_subagent())
+            .map(|summary| (summary.info, summary.last_finish_reason))
+            .collect())
+    }
+
+    /// 本实例当前持有写租约的会话 ID 集合；用于跳过自身 `.lock` 文件探测并避免误报只读锁。
+    pub(super) fn locally_held_lease_ids(&self) -> std::collections::HashSet<String> {
+        let records = self.records.read();
+        records
+            .iter()
+            .filter_map(|(id, record)| record.lease.lock().is_some().then(|| id.clone()))
+            .collect()
     }
 
     /// 已知会话（附带最近终态）：合并磁盘上的会话和内存里已加载的会话，内存记录优先。
@@ -305,9 +335,9 @@ impl SessionTable {
 
     /// 已知会话完整摘要（含最近终态、挂起原因及是否已持久化消息）；合并磁盘与内存，内存记录优先。
     pub async fn known_summaries(&self) -> Result<Vec<PersistedSessionSummary>, CoreError> {
-        let summaries = self.store.scan_summaries().await?;
+        let summaries = self.store.scan_summaries_unlocked().await?;
         let records = self.records.read().values().cloned().collect();
-        Ok(Self::merge_summaries(summaries, records).await)
+        Ok(Self::merge_summaries((*summaries).clone(), records).await)
     }
 
     /// 名册只需自身、父会话和两者的直接子代理，不遍历无关工作区和更深的子树。
@@ -339,15 +369,14 @@ impl SessionTable {
             };
             paths.extend(journal);
         }
-        Ok(self
-            .local_summaries(paths, |id, record| {
-                id == session_id
-                    || parent == Some(id)
-                    || record
-                        .parent_id()
-                        .is_some_and(|p| p == session_id || Some(p) == parent)
-            })
-            .await)
+        self.local_summaries(paths, |id, record| {
+            id == session_id
+                || parent == Some(id)
+                || record
+                    .parent_id()
+                    .is_some_and(|p| p == session_id || Some(p) == parent)
+        })
+        .await
     }
 
     /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未落盘的子会话。
@@ -358,18 +387,17 @@ impl SessionTable {
         let root = self.get(root_id).await?;
         let sidecar = &root.paths.sidecar;
         let paths = self.store.child_journals(sidecar, true).await?;
-        Ok(self
-            .local_summaries(paths, |_, record| {
-                record.paths.transcript.starts_with(sidecar)
-            })
-            .await)
+        self.local_summaries(paths, |_, record| {
+            record.paths.transcript.starts_with(sidecar)
+        })
+        .await
     }
 
     async fn local_summaries(
         &self,
         mut paths: Vec<PathBuf>,
         include: impl Fn(&str, &SessionRecord) -> bool,
-    ) -> Vec<PersistedSessionSummary> {
+    ) -> Result<Vec<PersistedSessionSummary>, CoreError> {
         let records: Vec<_> = self
             .records
             .read()
@@ -381,8 +409,8 @@ impl SessionTable {
         let loaded: std::collections::HashSet<_> =
             records.iter().map(|r| &r.paths.transcript).collect();
         paths.retain(|path| !loaded.contains(path));
-        let summaries = self.store.summaries_for(paths, false).await;
-        Self::merge_summaries(summaries, records).await
+        let summaries = self.store.summaries_for_unlocked(paths).await?;
+        Ok(Self::merge_summaries(summaries, records).await)
     }
 
     async fn merge_summaries(
