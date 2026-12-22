@@ -1123,9 +1123,9 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     assert_eq!(state.member("lead-verify").unwrap().model, "demo/main:off");
     assert_eq!(state.member("lead-verify").unwrap().source, "coordinator");
 
-    // 严格匹配合法选择器（不含 model:// 前缀）。
+    // 严格匹配合法选择器（不含 model:// 前缀）；未显式指定思考等级时取模型默认等级。
     add(&mut state, "alt-exec", "execute", Some("other/test")).unwrap();
-    assert_eq!(state.member("alt-exec").unwrap().model, "other/test:off");
+    assert_eq!(state.member("alt-exec").unwrap().model, "other/test:low");
     assert_eq!(state.member("alt-exec").unwrap().source, "member");
 
     // 严格拒绝带 model:// 前缀、未知模型和空字符串，不留部分草稿。
@@ -1146,7 +1146,7 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
             .unwrap()
             .proposed_model
             .as_deref(),
-        Some("other/test:off")
+        Some("other/test:low")
     );
     state
         .select(&cfg, "lead-verify", "other/test", true)
@@ -1154,7 +1154,7 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     assert_eq!(state.member("lead-verify").unwrap().proposed_model, None);
     assert_eq!(
         state.member("lead-verify").unwrap().next_model.as_deref(),
-        Some("other/test:off")
+        Some("other/test:low")
     );
 
     // action="model" 传 "coordinator" 锁定协调者模型（覆盖 settings）。

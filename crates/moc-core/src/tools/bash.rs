@@ -319,10 +319,11 @@ impl Tool for BashTool {
     }
 }
 
+// 保持在 PTC 工具签名截断上限（110 字符）内，确保关键约束不被 `short_description` 截掉。
 const COMMAND_SUMMARY: &str =
-    "Run a shell command (never use for workspace file reads, content searches, path listings, or single-file edits—call read/grep/find/edit/write directly); lifecycle=persistent requires async=true and no timeout_secs.";
-/// 工具描述里关于自动转后台的说明：模型应当预先知道长命令不会一直阻塞。
-const BACKGROUND_NOTE: &str = "Long foreground commands move to background automatically after tools.bash.foreground_after_secs. Prefer narrow, non-interactive commands; start known-long runs with async=true. Reserve persistent for long-lived services.";
+    "Run a shell command; lifecycle=persistent requires async=true and no timeout_secs.";
+/// 工具描述里关于替代工具与自动转后台的说明：模型应当预先知道适用边界和转后台时机。
+const BACKGROUND_NOTE: &str = "Never use for workspace file reads, content searches, path listings, or single-file edits—call read/grep/find/edit/write directly. Long foreground commands move to background automatically after tools.bash.foreground_after_secs. Prefer narrow, non-interactive commands; start known-long runs with async=true. Reserve persistent for long-lived services.";
 
 /// 转入后台时附在结果里的输出尾部行数。
 const BACKGROUNDED_TAIL_LINES: usize = 20;

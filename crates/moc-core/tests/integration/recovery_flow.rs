@@ -946,7 +946,8 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'\nprotect_recent_tool_tokens=0\nthreshold={mode='tokens',value=900000}\n[compaction.shake]\nsoft_trim_chars=64").await;
     std::fs::write(
         h.root.path().join("work/large.txt"),
-        format!("{}\n", "内容".repeat(250)).repeat(10),
+        // 固定系统提示词约 5k token；保持 10 行避免触发 sparse 16 行折叠，并加大单行长度以确保裁剪后明显低于半数。
+        format!("{}\n", "内容".repeat(450)).repeat(10),
     )
     .unwrap();
     let id = h.session(SessionEngine::Standard).await;

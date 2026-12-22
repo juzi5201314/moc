@@ -137,13 +137,13 @@ impl AllowedDirRule {
 pub enum AllowedCommandRule {
     /// 单段简单静态命令的 AST `argv` 前缀（首项为 basename，禁止删除/毁灭动词）。
     Prefix {
-        #[cfg_attr(not(test), allow(dead_code))]
+        #[allow(dead_code)]
         raw: String,
         argv: Vec<String>,
     },
     /// 单段简单命令的正则匹配（严格单段检查，防 `&&`/管道/重定向绕过）。
     Regex {
-        #[cfg_attr(not(test), allow(dead_code))]
+        #[allow(dead_code)]
         raw: String,
         matcher: Arc<RegexMatcher>,
     },
@@ -161,13 +161,6 @@ impl AllowedCommandRule {
                 let trimmed = command.trim();
                 matcher.is_match(trimmed.as_bytes()).unwrap_or(false)
             }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn raw(&self) -> &str {
-        match self {
-            Self::Prefix { raw, .. } | Self::Regex { raw, .. } => raw,
         }
     }
 }
