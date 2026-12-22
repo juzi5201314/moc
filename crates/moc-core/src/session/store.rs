@@ -474,6 +474,8 @@ pub struct SessionStore {
     /// 仅由外部写入路径（`cache_listing` 实际变更与 `delete`）递增，避免写后读挂载到旧扫描。
     mutation_epoch: Arc<AtomicU64>,
     cache_writer: Arc<ListingCacheWriter>,
+    /// 基于文件修订号的会话可搜索文本内存缓存（受字节预算与 LRU 约束）。
+    search_cache: Arc<super::search::SearchCache>,
     #[cfg(test)]
     test_hooks: Arc<StoreTestHooks>,
 }
@@ -500,9 +502,14 @@ impl SessionStore {
             next_scan_id: Arc::new(AtomicU64::new(1)),
             mutation_epoch: Arc::new(AtomicU64::new(0)),
             cache_writer,
+            search_cache: Arc::new(super::search::SearchCache::new()),
             #[cfg(test)]
             test_hooks,
         }
+    }
+
+    pub(super) fn search_cache(&self) -> &Arc<super::search::SearchCache> {
+        &self.search_cache
     }
 
     pub fn root(&self) -> &Path {
@@ -537,6 +544,7 @@ impl SessionStore {
         for paths in self.index.read().values() {
             paths.clear_history_cache();
         }
+        self.search_cache.clear();
     }
 
     /// 只计算明文 transcript 和 sidecar 的路径，不访问磁盘。
@@ -1044,6 +1052,8 @@ impl SessionStore {
         }
         // transcript 已不存在，即使 sidecar 清理失败也不能留下可复用的索引。
         self.index.write().remove(session_id);
+        self.search_cache.evict(&paths.transcript);
+        self.search_cache.evict_under(&paths.sidecar);
         self.mutation_epoch.fetch_add(1, Ordering::Release);
         match fs::remove_dir_all(&paths.sidecar).await {
             Ok(()) => {}

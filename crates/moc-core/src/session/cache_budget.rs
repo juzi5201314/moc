@@ -45,6 +45,29 @@ pub(super) fn message_storage_bytes(message: &Message) -> usize {
     message.content.heap_capacity_bytes()
 }
 
+/// 单条搜索语料文本项的堆字节估算（原始文本 + 预折叠小写文本 + 条目 ID + 结构体开销）。
+pub(super) fn search_text_item_bytes(
+    entry_id: &str,
+    text: &str,
+    lowered: &str,
+    struct_bytes: usize,
+) -> usize {
+    entry_id
+        .len()
+        .saturating_add(text.len())
+        .saturating_add(lowered.len())
+        .saturating_add(struct_bytes)
+}
+
+/// 缓存键与元数据开销估算，避免大量空 transcript 绕过字节预算。
+pub(super) fn search_entry_overhead_bytes(path: &std::path::Path, struct_bytes: usize) -> usize {
+    path.as_os_str()
+        .len()
+        .saturating_mul(2)
+        .saturating_add(struct_bytes)
+        .saturating_add(64)
+}
+
 pub(super) fn serialized_bytes(value: &impl serde::Serialize) -> usize {
     struct Counter(usize);
     impl std::io::Write for Counter {
