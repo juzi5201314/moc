@@ -751,7 +751,7 @@ type SessionAction = {
 };
 
 /** 折叠工作区组头的精简聚合状态指示：避免收起后漏看阻塞审批、失败或 Todo。 */
-function WorkspaceFoldedBadge({
+export function WorkspaceFoldedBadge({
   sessions,
   active,
 }: {
@@ -764,7 +764,7 @@ function WorkspaceFoldedBadge({
   const todos = useSessionMeta((state) => state.todos);
   const dismissedOutcomes = useSessionMeta((state) => state.dismissedOutcomes);
   const activeActivity = useTranscript((state) => (active ? state.activity[active] : undefined));
-  const activeView = useTranscript((state) => (active ? state.bySession[active] : undefined));
+  const activeMeta = useTranscript((state) => (active ? state.metaBySession[active] : undefined));
   const activePerms = useTranscript((state) =>
     active ? (state.permissions[active]?.length ?? 0) : 0,
   );
@@ -780,12 +780,10 @@ function WorkspaceFoldedBadge({
         )
       : false,
   );
-  const activeSwarm = useTranscript((state) =>
-    active ? state.bySession[active]?.swarm : undefined,
-  );
+  const activeSwarm = activeMeta?.swarm;
 
   const bucket = useMemo(() => {
-    const activePendingPlans = activeView?.plans.filter(
+    const activePendingPlans = activeMeta?.plans.filter(
       (plan) => plan.status === "submitted",
     ).length;
     const resolved = sessions.map((session) => {
@@ -820,7 +818,7 @@ function WorkspaceFoldedBadge({
     todos,
     dismissedOutcomes,
     activeActivity?.running,
-    activeView?.plans,
+    activeMeta?.plans,
     activePerms,
     activeAsks,
     activeCompacting,
@@ -1023,9 +1021,9 @@ function SessionRow({
   );
   const localPendingPlans = useTranscript((state) => {
     if (!useLocal) return undefined;
-    const view = state.bySession[session.id];
-    if (!view) return undefined;
-    return view.plans.filter((plan) => plan.status === "submitted").length;
+    const meta = state.metaBySession[session.id];
+    if (!meta) return undefined;
+    return meta.plans.filter((plan) => plan.status === "submitted").length;
   });
   const localCompacting = useUi((state) =>
     active ? Boolean(state.compactingSessions[session.id]) : false,
@@ -1039,7 +1037,7 @@ function SessionRow({
       : false,
   );
   const localSwarm = useTranscript((state) =>
-    active ? state.bySession[session.id]?.swarm : undefined,
+    active ? state.metaBySession[session.id]?.swarm : undefined,
   );
 
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));

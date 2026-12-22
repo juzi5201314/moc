@@ -113,10 +113,13 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
   const open = useUi((state) => state.overviewOpen);
   const focusedStack = useUi((state) => state.focusedAgents[sessionId]);
   const focusedAgentId = focusedStack?.at(-1) ?? null;
-  const view = useTranscript((state) => state.bySession[sessionId]);
+  const meta = useTranscript((state) => state.metaBySession[sessionId]);
+  const blocks = useTranscript((state) =>
+    open ? state.streamBySession[sessionId]?.blocks : undefined,
+  );
   const features = useConnection(selectFeatures);
-  const cwd = view?.info.cwd;
-  const readOnly = Boolean(view?.readOnly);
+  const cwd = meta?.info.cwd;
+  const readOnly = Boolean(meta?.readOnly);
   const terminals = useTerminals((state) => (cwd ? state.byCwd[cwd]?.items : undefined));
 
   const [roles, setRoles] = useState<AgentListResult["roles"]>([]);
@@ -131,9 +134,9 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
   const agents = useMemo(() => {
     const byId = new Map<string, AgentInfo>();
     for (const item of fetchedAgents) byId.set(item.id, item);
-    for (const item of Object.values(view?.agents ?? {})) byId.set(item.id, item);
+    for (const item of Object.values(meta?.agents ?? {})) byId.set(item.id, item);
     return sortSubagents(byId.values());
-  }, [fetchedAgents, view?.agents]);
+  }, [fetchedAgents, meta?.agents]);
 
   const counts = useMemo(() => {
     let running = 0;
@@ -153,7 +156,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
     const paths = new Set<string>();
     let added = 0;
     let removed = 0;
-    for (const record of view?.diffs ?? []) {
+    for (const record of meta?.diffs ?? []) {
       for (const file of record.diff.files) {
         paths.add(file.path);
         const stat = diffStats(file);
@@ -162,17 +165,17 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
       }
     }
     return { files: paths.size, added, removed };
-  }, [view?.diffs]);
+  }, [meta?.diffs]);
 
   const jobCounts = useMemo(() => {
     let running = 0;
     let total = 0;
-    for (const job of Object.values(view?.jobs ?? {})) {
+    for (const job of Object.values(meta?.jobs ?? {})) {
       total++;
       if (job.status === "running") running++;
     }
     return { running, total };
-  }, [view?.jobs]);
+  }, [meta?.jobs]);
 
   const aliveTerminals = useMemo(
     () => (terminals ?? []).filter((item) => !item.exited).length,
@@ -182,14 +185,10 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
   // 合并当前会话 Plans 与 4 类面向用户的交付物，空时隐藏整个区块。
   // Plans 置顶（待审与草稿优先、其余按版本最新在前）；其余工件按最近修改时间倒序排列。
   const artifacts = useMemo<SessionArtifactItem[]>(() => {
-    const planItems = buildSessionPlans(view?.plans, undefined, t);
-    const artifactItems = buildSessionArtifacts(
-      resourceEntries,
-      open ? view?.blocks : undefined,
-      t,
-    );
+    const planItems = buildSessionPlans(meta?.plans, undefined, t);
+    const artifactItems = buildSessionArtifacts(resourceEntries, open ? blocks : undefined, t);
     return [...planItems, ...artifactItems];
-  }, [view?.plans, resourceEntries, open, view?.blocks, t]);
+  }, [meta?.plans, resourceEntries, open, blocks, t]);
 
   const refresh = useCallback(async () => {
     if (isDraft) return;
@@ -300,7 +299,7 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
   if (counts.throttled > 0) summaryParts.push(t("ov.throttled_n", { n: counts.throttled }));
   if (counts.failed > 0) summaryParts.push(t("ov.failed_n", { n: counts.failed }));
 
-  const hasPendingPlan = Boolean(view?.plans.some((plan) => plan.status === "submitted"));
+  const hasPendingPlan = Boolean(meta?.plans.some((plan) => plan.status === "submitted"));
   const indicatorDot =
     counts.running > 0
       ? "bg-brand animate-pulse"

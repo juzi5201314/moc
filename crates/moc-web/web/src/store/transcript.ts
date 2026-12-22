@@ -5,7 +5,7 @@
 
 import { enablePatches, produceWithPatches } from "immer";
 import { toast } from "sonner";
-import { create } from "zustand";
+import { create, type StateCreator } from "zustand";
 import { recordBlockChange } from "@/lib/block-changes";
 import { t } from "@/lib/i18n";
 import { notifySessionAlert } from "@/lib/session-notify";
@@ -50,8 +50,28 @@ import { cancelAllViewReads, cancelViewReads, startViewReads, viewReadSignal } f
 
 export type Activity = { running: boolean };
 
+/** 高频流式状态切片（60Hz 增量更新），仅由对话流与按需浮层订阅。 */
+export type SessionStreamingState = Pick<SessionView, "blocks" | "live" | "seq">;
+
+/** 稳定会话元数据切片，避免流式文本/思考增量触发顶栏、侧栏与状态条重渲染。 */
+export type SessionMetaState = Pick<
+  SessionView,
+  | "info"
+  | "plans"
+  | "diffs"
+  | "agents"
+  | "running"
+  | "readOnly"
+  | "holder"
+  | "swarm"
+  | "todos"
+  | "jobs"
+>;
+
 export type TranscriptState = {
   bySession: Record<string, SessionView>;
+  streamBySession: Record<string, SessionStreamingState>;
+  metaBySession: Record<string, SessionMetaState>;
   /** 未打开会话也要显示的运行标记（侧栏状态点）。 */
   activity: Record<string, Activity>;
   permissions: Record<string, PermissionRequestParams[]>;
@@ -74,22 +94,202 @@ export type TranscriptState = {
 
 enablePatches();
 
+const syncedStates = new WeakSet<TranscriptState>();
+
+function pickStreaming(view: SessionView): SessionStreamingState {
+  return {
+    blocks: view.blocks,
+    live: view.live,
+    seq: view.seq,
+  };
+}
+
+function sameStreaming(prev: SessionStreamingState | undefined, view: SessionView): boolean {
+  return (
+    prev !== undefined &&
+    prev.blocks === view.blocks &&
+    prev.live === view.live &&
+    prev.seq === view.seq
+  );
+}
+
+function pickMeta(view: SessionView): SessionMetaState {
+  return {
+    info: view.info,
+    plans: view.plans,
+    diffs: view.diffs,
+    agents: view.agents,
+    running: view.running,
+    readOnly: view.readOnly,
+    holder: view.holder,
+    swarm: view.swarm,
+    todos: view.todos,
+    jobs: view.jobs,
+  };
+}
+
+function sameMeta(prev: SessionMetaState | undefined, view: SessionView): boolean {
+  return (
+    prev !== undefined &&
+    prev.info === view.info &&
+    prev.plans === view.plans &&
+    prev.diffs === view.diffs &&
+    prev.agents === view.agents &&
+    prev.running === view.running &&
+    prev.readOnly === view.readOnly &&
+    prev.holder === view.holder &&
+    prev.swarm === view.swarm &&
+    prev.todos === view.todos &&
+    prev.jobs === view.jobs
+  );
+}
+
+/** 仅对发生字段引用变化的会话重建对应切片，未变切片保持原引用避免无关订阅重渲染。 */
+function syncSlicesForIds(
+  prevStream: Record<string, SessionStreamingState>,
+  prevMeta: Record<string, SessionMetaState>,
+  nextBySession: Record<string, SessionView>,
+  ids: Iterable<string>,
+): {
+  streamBySession: Record<string, SessionStreamingState>;
+  metaBySession: Record<string, SessionMetaState>;
+} {
+  let streamBySession = prevStream;
+  let metaBySession = prevMeta;
+  let streamCloned = false;
+  let metaCloned = false;
+
+  for (const id of ids) {
+    const view = nextBySession[id];
+    if (!view) {
+      if (id in streamBySession) {
+        if (!streamCloned) {
+          streamBySession = { ...streamBySession };
+          streamCloned = true;
+        }
+        delete streamBySession[id];
+      }
+      if (id in metaBySession) {
+        if (!metaCloned) {
+          metaBySession = { ...metaBySession };
+          metaCloned = true;
+        }
+        delete metaBySession[id];
+      }
+      continue;
+    }
+
+    if (!sameStreaming(streamBySession[id], view)) {
+      if (!streamCloned) {
+        streamBySession = { ...streamBySession };
+        streamCloned = true;
+      }
+      streamBySession[id] = pickStreaming(view);
+    }
+
+    if (!sameMeta(metaBySession[id], view)) {
+      if (!metaCloned) {
+        metaBySession = { ...metaBySession };
+        metaCloned = true;
+      }
+      metaBySession[id] = pickMeta(view);
+    }
+  }
+
+  return { streamBySession, metaBySession };
+}
+
 function withBlockChanges(recipe: (state: TranscriptState) => void) {
   return (state: TranscriptState): TranscriptState => {
-    const [next, patches] = produceWithPatches(state, recipe);
+    const [produced, patches] = produceWithPatches(state, recipe);
     const changed = new Map<string, number>();
+    const touchedSessions = new Set<string>();
+    let fullBySessionReplace = false;
+
     for (const { path } of patches) {
-      if (path[0] !== "bySession" || typeof path[1] !== "string") continue;
+      if (path[0] !== "bySession") continue;
+      if (path.length === 1) {
+        fullBySessionReplace = true;
+        continue;
+      }
+      if (typeof path[1] !== "string") continue;
+      touchedSessions.add(path[1]);
       if (path.length > 2 && path[2] !== "blocks") continue;
       const from = typeof path[3] === "number" ? path[3] : 0;
       changed.set(path[1], Math.min(changed.get(path[1]) ?? from, from));
     }
+
     for (const [sessionId, from] of changed) {
       const previous = state.bySession[sessionId]?.blocks;
-      const blocks = next.bySession[sessionId]?.blocks;
+      const blocks = produced.bySession[sessionId]?.blocks;
       if (previous && blocks) recordBlockChange(previous, blocks, from);
     }
+
+    if (!fullBySessionReplace && touchedSessions.size === 0) {
+      syncedStates.add(produced);
+      return produced;
+    }
+
+    const ids = fullBySessionReplace
+      ? new Set([...Object.keys(state.bySession), ...Object.keys(produced.bySession)])
+      : touchedSessions;
+
+    const { streamBySession, metaBySession } = syncSlicesForIds(
+      state.streamBySession,
+      state.metaBySession,
+      produced.bySession,
+      ids,
+    );
+
+    const next =
+      streamBySession === produced.streamBySession && metaBySession === produced.metaBySession
+        ? produced
+        : { ...produced, streamBySession, metaBySession };
+    syncedStates.add(next);
     return next;
+  };
+}
+
+/** 兜底同步直接 `useTranscript.setState({ bySession })` 写入（主要用于测试夹具）。 */
+function withSliceSync<T extends TranscriptState>(
+  config: StateCreator<T, [], []>,
+): StateCreator<T, [], []> {
+  return (_set, get, api) => {
+    const rawSetState = api.setState;
+    const wrappedSetState: typeof api.setState = (partial, replace) => {
+      const apply = (state: T): T | Partial<T> => {
+        const resolved = typeof partial === "function" ? partial(state) : partial;
+        if (!resolved || typeof resolved !== "object") return resolved;
+        if (syncedStates.has(resolved as TranscriptState)) return resolved;
+        if (
+          "bySession" in resolved &&
+          resolved.bySession !== undefined &&
+          resolved.bySession !== state.bySession &&
+          !("streamBySession" in resolved) &&
+          !("metaBySession" in resolved)
+        ) {
+          const ids = new Set([
+            ...Object.keys(state.bySession),
+            ...Object.keys(resolved.bySession),
+          ]);
+          const slices = syncSlicesForIds(
+            state.streamBySession,
+            state.metaBySession,
+            resolved.bySession,
+            ids,
+          );
+          return { ...resolved, ...slices };
+        }
+        return resolved;
+      };
+      if (replace === true) {
+        rawSetState((state) => apply(state) as T, true);
+      } else {
+        rawSetState((state) => apply(state));
+      }
+    };
+    api.setState = wrappedSetState;
+    return config(wrappedSetState, get, api);
   };
 }
 
@@ -132,123 +332,127 @@ function untrackSessionInteractions(sessionId: string): void {
   }
 }
 
-export const useTranscript = create<TranscriptState>()((set) => ({
-  bySession: {},
-  activity: {},
-  permissions: {},
-  asks: {},
-  ensureView: (info) => {
-    startViewReads(info.id);
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        const existing = state.bySession[info.id];
-        if (existing) existing.info = info;
-        else state.bySession[info.id] = createView(info);
-      }),
-    );
-  },
-  mutate: (sessionId, recipe) => {
-    flushDeltas();
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        const view = state.bySession[sessionId];
-        if (view) recipe(view);
-      }),
-    );
-  },
-  drop: (sessionId) => {
-    cancelViewReads(sessionId);
-    clearThreadScroll(sessionId);
-    flushDeltas();
-    untrackSessionInteractions(sessionId);
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        delete state.bySession[sessionId];
-        delete state.permissions[sessionId];
-        delete state.asks[sessionId];
-      }),
-    );
-  },
-  localUser: (sessionId, text, images, attachments) => {
-    flushDeltas();
-    let created: string | null = null;
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        const view = state.bySession[sessionId];
-        if (view) created = appendLocalUser(view, text, images, attachments);
-      }),
-    );
-    return created;
-  },
-  rollbackLocalUser: (sessionId, blockId) => {
-    flushDeltas();
-    let removed = false;
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        const view = state.bySession[sessionId];
-        if (view) removed = rollbackLocalUser(view, blockId);
-      }),
-    );
-    return removed;
-  },
-  localStatus: (sessionId, tone, text) => {
-    flushDeltas();
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        const view = state.bySession[sessionId];
-        if (view) appendLocalStatus(view, tone, text);
-      }),
-    );
-  },
-  failPrompt: (sessionId) => {
-    flushDeltas();
-    const prev = useTranscript.getState();
-    const wasRunning = Boolean(
-      prev.activity[sessionId]?.running || prev.bySession[sessionId]?.running,
-    );
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        delete state.activity[sessionId];
-        const view = state.bySession[sessionId];
-        if (!view) return;
-        if (view.live) {
-          applyUpdate(view, {
-            type: "prompt_finished",
-            prompt_id: view.live.promptId,
-            message: { role: "Assistant", content: [] },
-            finish_reason: { Other: "error" },
-            usage: { input_tokens: 0, output_tokens: 0 },
-          });
-        } else {
-          view.running = false;
-        }
-        view.activeOperationId = null;
-        view.activeOperationKind = null;
-      }),
-    );
-    if (wasRunning && shouldMarkUnread(sessionId)) {
-      useSessionMeta.getState().markUnread(sessionId);
-    }
-  },
-  interruptAll: () => {
-    cancelAllViewReads();
-    flushDeltas();
-    interactionByRequestId.clear();
-    interactionById.clear();
-    set(
-      withBlockChanges((state: TranscriptState) => {
-        for (const view of Object.values(state.bySession)) {
-          interruptLive(view);
+export const useTranscript = create<TranscriptState>()(
+  withSliceSync((set) => ({
+    bySession: {},
+    streamBySession: {},
+    metaBySession: {},
+    activity: {},
+    permissions: {},
+    asks: {},
+    ensureView: (info) => {
+      startViewReads(info.id);
+      set(
+        withBlockChanges((state: TranscriptState) => {
+          const existing = state.bySession[info.id];
+          if (existing) existing.info = info;
+          else state.bySession[info.id] = createView(info);
+        }),
+      );
+    },
+    mutate: (sessionId, recipe) => {
+      flushDeltas();
+      set(
+        withBlockChanges((state: TranscriptState) => {
+          const view = state.bySession[sessionId];
+          if (view) recipe(view);
+        }),
+      );
+    },
+    drop: (sessionId) => {
+      cancelViewReads(sessionId);
+      clearThreadScroll(sessionId);
+      flushDeltas();
+      untrackSessionInteractions(sessionId);
+      set(
+        withBlockChanges((state: TranscriptState) => {
+          delete state.bySession[sessionId];
+          delete state.permissions[sessionId];
+          delete state.asks[sessionId];
+        }),
+      );
+    },
+    localUser: (sessionId, text, images, attachments) => {
+      flushDeltas();
+      let created: string | null = null;
+      set(
+        withBlockChanges((state: TranscriptState) => {
+          const view = state.bySession[sessionId];
+          if (view) created = appendLocalUser(view, text, images, attachments);
+        }),
+      );
+      return created;
+    },
+    rollbackLocalUser: (sessionId, blockId) => {
+      flushDeltas();
+      let removed = false;
+      set(
+        withBlockChanges((state: TranscriptState) => {
+          const view = state.bySession[sessionId];
+          if (view) removed = rollbackLocalUser(view, blockId);
+        }),
+      );
+      return removed;
+    },
+    localStatus: (sessionId, tone, text) => {
+      flushDeltas();
+      set(
+        withBlockChanges((state: TranscriptState) => {
+          const view = state.bySession[sessionId];
+          if (view) appendLocalStatus(view, tone, text);
+        }),
+      );
+    },
+    failPrompt: (sessionId) => {
+      flushDeltas();
+      const prev = useTranscript.getState();
+      const wasRunning = Boolean(
+        prev.activity[sessionId]?.running || prev.bySession[sessionId]?.running,
+      );
+      set(
+        withBlockChanges((state: TranscriptState) => {
+          delete state.activity[sessionId];
+          const view = state.bySession[sessionId];
+          if (!view) return;
+          if (view.live) {
+            applyUpdate(view, {
+              type: "prompt_finished",
+              prompt_id: view.live.promptId,
+              message: { role: "Assistant", content: [] },
+              finish_reason: { Other: "error" },
+              usage: { input_tokens: 0, output_tokens: 0 },
+            });
+          } else {
+            view.running = false;
+          }
           view.activeOperationId = null;
           view.activeOperationKind = null;
-        }
-        state.activity = {};
-        state.permissions = {};
-        state.asks = {};
-      }),
-    );
-  },
-}));
+        }),
+      );
+      if (wasRunning && shouldMarkUnread(sessionId)) {
+        useSessionMeta.getState().markUnread(sessionId);
+      }
+    },
+    interruptAll: () => {
+      cancelAllViewReads();
+      flushDeltas();
+      interactionByRequestId.clear();
+      interactionById.clear();
+      set(
+        withBlockChanges((state: TranscriptState) => {
+          for (const view of Object.values(state.bySession)) {
+            interruptLive(view);
+            view.activeOperationId = null;
+            view.activeOperationKind = null;
+          }
+          state.activity = {};
+          state.permissions = {};
+          state.asks = {};
+        }),
+      );
+    },
+  })),
+);
 
 // ---------- session/update 路由 ----------
 
@@ -796,13 +1000,13 @@ export function attentionCount(
   listedPendingPlans = 0,
   statusSummary?: SessionStatusSummary,
 ): number {
-  const view = state.bySession[sessionId];
-  const plans = view
-    ? view.plans.filter((plan) => plan.status === "submitted").length
+  const meta = state.metaBySession[sessionId];
+  const plans = meta
+    ? meta.plans.filter((plan) => plan.status === "submitted").length
     : (statusSummary?.pending_plans ?? listedPendingPlans);
   const localInteractions =
     (state.permissions[sessionId]?.length ?? 0) + (state.asks[sessionId]?.length ?? 0);
-  const interactions = view
+  const interactions = meta
     ? localInteractions
     : Math.max(localInteractions, statusSummary?.pending_interactions ?? 0);
   return interactions + plans;

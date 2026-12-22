@@ -54,7 +54,7 @@ export function useGlobalSessionSummary(): {
   const dismissedOutcomes = useSessionMeta((state) => state.dismissedOutcomes);
 
   const activeActivity = useTranscript((state) => (active ? state.activity[active] : undefined));
-  const activeView = useTranscript((state) => (active ? state.bySession[active] : undefined));
+  const activeMeta = useTranscript((state) => (active ? state.metaBySession[active] : undefined));
   const activePerms = useTranscript((state) =>
     active ? (state.permissions[active]?.length ?? 0) : 0,
   );
@@ -70,13 +70,11 @@ export function useGlobalSessionSummary(): {
         )
       : false,
   );
-  const activeSwarm = useTranscript((state) =>
-    active ? state.bySession[active]?.swarm : undefined,
-  );
+  const activeSwarm = activeMeta?.swarm;
 
   const activePendingPlans = useMemo(
-    () => activeView?.plans.filter((plan) => plan.status === "submitted").length,
-    [activeView?.plans],
+    () => activeMeta?.plans.filter((plan) => plan.status === "submitted").length,
+    [activeMeta?.plans],
   );
 
   return useMemo(() => {
