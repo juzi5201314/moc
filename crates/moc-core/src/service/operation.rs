@@ -35,6 +35,13 @@ impl Default for ClientCapabilitySnapshot {
     }
 }
 
+/// Core 托管操作的准入通道类型：主会话单飞槽位或旁路问答槽位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OperationAdmission {
+    Main(OperationKind),
+    Btw { request_id: u64 },
+}
+
 /// Core 内部操作执行上下文：完全解耦于发起连接的 `RequestContext` 与 `UpdateSink`。
 #[derive(Clone)]
 pub(crate) struct OperationContext {
