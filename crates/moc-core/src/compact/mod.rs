@@ -242,6 +242,10 @@ pub(crate) fn projected_write_tokens_for(
     message: &Message,
     counter: TokenCounter,
 ) -> u64 {
+    debug_assert_eq!(
+        state.projected_write_token_counts.len(),
+        state.projected_writes.len()
+    );
     if state.transcript_token_encoding == counter.encoding
         && (counter.protocol.is_none() || !message_has_image(message))
         && let Some(&cached) = state.projected_write_token_counts.get(pos)
@@ -569,11 +573,12 @@ fn context_measurement_inner(
     let counter = model
         .map(TokenCounter::for_model)
         .unwrap_or_else(|| TokenCounter::for_selector(&state.model));
-    // 锚点有效、词表家族一致、未发生浏览器旧视图折叠且锚点记录了本地基线时，
+    // 锚点有效、词表家族一致、未发生浏览器旧视图折叠、合成消息版本未变且锚点记录了本地基线时，
     // 直接按 O(tail) 增量计算 `total_tokens` 与 `local_total_tokens`，跳过全量历史扫描。
     if !browser_compacted
         && state.transcript_token_encoding == counter.encoding
         && let Some(anchor) = valid_anchor(state, model)
+        && anchor.synthetic_rev == state.synthetic_rev
         && let (Some(est), Some(_)) = (anchor.estimated_input_tokens, anchor.fixed_tokens)
     {
         let (total_tokens, tail_raw, fixed_delta_raw) =
@@ -1204,6 +1209,7 @@ mod tests {
             fixed_tokens: Some(fixed),
             estimated_input_tokens: Some(2_000),
             rewritten_tokens_removed: 0,
+            synthetic_rev: state.synthetic_rev,
         });
         let anchored = context_measurement(&state, &messages, fixed, None);
         assert!(anchored.anchored);
@@ -1228,6 +1234,7 @@ mod tests {
             fixed_tokens: Some(fixed),
             estimated_input_tokens: Some(4_096),
             rewritten_tokens_removed: 0,
+            synthetic_rev: state.synthetic_rev,
         });
         let guarded = context_measurement(&state, &messages, fixed, None);
         assert!(!guarded.anchored);
@@ -1242,6 +1249,7 @@ mod tests {
             fixed_tokens: Some(fixed),
             estimated_input_tokens: Some(50_000),
             rewritten_tokens_removed: 0,
+            synthetic_rev: state.synthetic_rev,
         });
         let mismatch = context_measurement(&state, &messages, fixed, None);
         assert!(!mismatch.anchored);
@@ -1522,11 +1530,63 @@ mod tests {
             assert_eq!(fast, full);
         }
 
-        // 2. 旧日志兼容锚点（estimated_input_tokens = None）自动回退全量扫描，结果仍一致。
+        // 2. 批准计划引入 <active-plan> 合成消息时回退全量扫描，local_total_tokens 仍精确一致。
+        let first_id = state.transcript[0].id.clone();
+        let parent_for_plan = state.last_entry_id.clone();
+        state.apply_entry(Entry::from_payload(
+            EntryPayload::Plan {
+                plan_id: "plan_1".into(),
+                title: "Cache Fix".into(),
+                path: "plan.md".into(),
+                markdown: "# Plan\nTrack synthetic message revisions precisely.".repeat(20),
+                status: moc_protocol::methods::PlanStatus::Approved,
+                version: 1,
+                previous_plan_id: None,
+            },
+            parent_for_plan,
+            5,
+        ));
+        let history_with_plan = replay::model_messages(&state, None, None);
+        let plan_full_tokens = cached_messages_tokens_with(&state, &history_with_plan, counter);
+        let plan_fast = context_measurement(&state, &history_with_plan, fixed, None);
+        let plan_full =
+            context_measurement_from_local(&state, plan_full_tokens, fixed, None, counter);
+        assert!(plan_fast.anchored);
+        assert_eq!(plan_fast, plan_full);
+
+        // 3. shake 保留锚点但写入 summary_reminder 时同样回退全量扫描，避免 local_total_tokens 漂移。
+        let parent_for_shake = state.last_entry_id.clone();
+        state.apply_entry(Entry::from_payload(
+            EntryPayload::Compaction {
+                method: "shake".into(),
+                summary: String::new(),
+                first_kept_id: Some(first_id),
+                tokens_before: 1_000,
+                tokens_after: 950,
+                duration_ms: Some(1),
+                instructions: None,
+                model: None,
+                reminder: Some("Archive index: session://archive/1\nActive reminders...".repeat(10)),
+                pruned_tokens: Some(0),
+                full: false,
+                stages: Vec::new(),
+            },
+            parent_for_shake,
+            6,
+        ));
+        let history_after_shake = replay::model_messages(&state, None, None);
+        let shake_full_tokens = cached_messages_tokens_with(&state, &history_after_shake, counter);
+        let shake_fast = context_measurement(&state, &history_after_shake, fixed, None);
+        let shake_full =
+            context_measurement_from_local(&state, shake_full_tokens, fixed, None, counter);
+        assert!(shake_fast.anchored);
+        assert_eq!(shake_fast, shake_full);
+
+        // 4. 旧日志兼容锚点（estimated_input_tokens = None）自动回退全量扫描，结果仍一致。
         state.anchor.as_mut().unwrap().estimated_input_tokens = None;
-        let legacy_fast = context_measurement(&state, &history2, fixed, None);
+        let legacy_fast = context_measurement(&state, &history_after_shake, fixed, None);
         let legacy_full =
-            context_measurement_from_local(&state, full_history_tokens, fixed, None, counter);
+            context_measurement_from_local(&state, shake_full_tokens, fixed, None, counter);
         assert!(legacy_fast.anchored);
         assert_eq!(legacy_fast, legacy_full);
     }

@@ -137,6 +137,8 @@ pub struct ContextAnchor {
     pub estimated_input_tokens: Option<u64>,
     /// `shake` 局部裁剪在 `transcript[..transcript_len]` 上释放的本地 token 累计值。
     pub rewritten_tokens_removed: u64,
+    /// 锚点建立时的合成消息版本（摘要/归档提醒/已批准计划/重置后待办）；变化时回退全量扫描以保持 `local_total_tokens` 精确。
+    pub(crate) synthetic_rev: u64,
 }
 
 /// 已持久化的子代理 `yield` 交付物（跨重启恢复父会话 `wait_agent`）。
@@ -213,6 +215,8 @@ pub struct SessionState {
     pub(crate) wrapped_context_messages: Arc<HashMap<usize, moc_llm::Message>>,
     /// 与 transcript 索引同口径的上下文边界；回放/重写时重建。
     pub(crate) context_start: usize,
+    /// 影响 `synthetic_messages` 输出的变更版本号，供锚点短路判断缓存有效性。
+    pub(crate) synthetic_rev: u64,
     pub(crate) reset_start: usize,
     pub(crate) reasoning_start: usize,
     pub(crate) compact_end: usize,
@@ -430,6 +434,7 @@ impl SessionState {
             projected_write_token_counts: Arc::default(),
             wrapped_context_messages: Arc::new(HashMap::new()),
             context_start: 0,
+            synthetic_rev: 0,
             reset_start: 0,
             reasoning_start: 0,
             compact_end: 0,
@@ -672,6 +677,7 @@ impl SessionState {
                     Arc::make_mut(&mut self.wrapped_context_messages)
                         .retain(|&index, _| index >= start);
                 }
+                self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
             }
             Entry::ResetBoundary { .. } => {
                 self.has_reset = true;
@@ -839,6 +845,9 @@ impl SessionState {
                     self.todos.clone_from(phases);
                     self.tool_calls_since_todo = 0;
                     self.last_todo_reminder_interval = 0;
+                    if self.has_reset && self.summary.is_none() {
+                        self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
+                    }
                 }
             }
             Entry::Plan {
@@ -854,6 +863,8 @@ impl SessionState {
                 // 状态变更条目只带自己关心的字段：批注与「上一版」保留已有投影，
                 // 只有明确给出上一版时才覆盖，避免批准/拒绝之类的状态重写把它们冲掉。
                 let existing = self.plans.iter().find(|plan| plan.plan_id == *plan_id);
+                let touches_approved = *status == PlanStatus::Approved
+                    || existing.is_some_and(|plan| plan.status == PlanStatus::Approved);
                 let annotations = existing
                     .map(|plan| plan.annotations.clone())
                     .unwrap_or_default();
@@ -878,6 +889,9 @@ impl SessionState {
                 } else {
                     Arc::make_mut(&mut self.plans).push(info);
                 }
+                if touches_approved {
+                    self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
+                }
                 self.session.pending_plans = self
                     .plans
                     .iter()
@@ -893,6 +907,9 @@ impl SessionState {
                     .iter_mut()
                     .find(|plan| plan.plan_id == *plan_id)
                 {
+                    if plan.status == PlanStatus::Approved {
+                        self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
+                    }
                     plan.annotations.clone_from(annotations);
                     plan.status = PlanStatus::Revised;
                 }
@@ -994,6 +1011,7 @@ impl SessionState {
                         fixed_tokens: None,
                         estimated_input_tokens: None,
                         rewritten_tokens_removed: 0,
+                        synthetic_rev: self.synthetic_rev,
                     });
                 }
             }
@@ -1087,6 +1105,7 @@ impl SessionState {
                 fixed_tokens: Some(persisted.fixed_tokens),
                 estimated_input_tokens: Some(persisted.estimated_input_tokens),
                 rewritten_tokens_removed: 0,
+                synthetic_rev: self.synthetic_rev,
             });
         }
         self.last_entry_id = entry.id().to_owned();

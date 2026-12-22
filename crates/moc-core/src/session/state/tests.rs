@@ -440,6 +440,7 @@ fn fusion_sidekick_switch_preserves_lead_state() {
             fixed_tokens: None,
             estimated_input_tokens: None,
             rewritten_tokens_removed: 0,
+            synthetic_rev: state.synthetic_rev,
         });
         state
     }
