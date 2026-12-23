@@ -1775,6 +1775,7 @@ export const en: Record<MsgKey, string> = {
   "sg.agents": "Subagents",
   "sg.compaction": "Compaction",
   "sg.compaction_shake": "Compaction · Shake",
+  "sg.compaction_shake_target": "Compaction · Shake · Target",
   "sg.compaction_threshold": "Compaction · Threshold",
   "sg.compat": "compat",
   "sg.compat_thinking": "compat.thinking",

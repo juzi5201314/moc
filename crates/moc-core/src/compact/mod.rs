@@ -782,7 +782,7 @@ pub(crate) fn recovery_band(config: &ResolvedConfig, context_window: u64) -> u64
     threshold(config, context_window).saturating_mul(RECOVERY_BAND_PERCENT) / 100
 }
 
-/// 只裁剪就结束时，至少留出半个可用窗口，且收回热区外至少一半的占用。
+/// 只裁剪就结束时，至少收回热区外至少一半的占用，且不超过配置的 `shake.target` 与可用额度一半中的较小值。
 fn local_target(config: &ResolvedConfig, context_window: u64, budget: &CompactionBudget) -> u64 {
     let capacity = threshold(config, context_window).min(context_window);
     let hot = config
@@ -791,7 +791,19 @@ fn local_target(config: &ResolvedConfig, context_window: u64, budget: &Compactio
         .max(config.compaction.protect_recent_tool_tokens);
     let floor = budget.fixed_tokens.saturating_add(u64::from(hot));
     let target = floor.saturating_add(budget.tokens_before.saturating_sub(floor) / 2);
-    target.min(capacity / 2)
+    let limit = match config.compaction.shake.target {
+        crate::config::ShakeTarget::NetPercent(percent) => {
+            let net = capacity.saturating_sub(budget.fixed_tokens);
+            budget
+                .fixed_tokens
+                .saturating_add(net.saturating_mul(percent) / 100)
+        }
+        crate::config::ShakeTarget::Percent(percent) => {
+            context_window.saturating_mul(percent) / 100
+        }
+        crate::config::ShakeTarget::Tokens(tokens) => tokens,
+    };
+    target.min(limit).min(capacity / 2)
 }
 
 /// 按压缩原因决定压缩后占用必须低于多少。
@@ -980,7 +992,10 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
         let budget = &input.budget;
         let mut pending_shake = None;
         let mut summary_budget = budget.clone();
-        if instructions.is_none() && config.compaction.method == CompactionMethod::Moc {
+        if instructions.is_none()
+            && config.compaction.method == CompactionMethod::Moc
+            && config.compaction.shake.enabled
+        {
             // 手动压缩始终走完摘要全流程；仅自动压缩在 shake 腾出足够空间时提前结束。
             let target = (reason != CompactReason::Manual)
                 .then(|| local_target(config, model.context_window, budget));
@@ -1269,6 +1284,42 @@ mod tests {
     }
 
     #[test]
+    fn local_target_respects_shake_target_and_half_cap() {
+        let budget = |tokens_before, fixed_tokens| CompactionBudget {
+            tokens_before,
+            fixed_tokens,
+            started_at: std::time::Instant::now(),
+            stages: Vec::new(),
+        };
+        let default = test_config();
+        assert!(default.compaction.shake.enabled);
+        let disabled = config_with("\n[compaction.shake]\nenabled = false\n");
+        assert!(!disabled.compaction.shake.enabled);
+        // 默认 net_percent = 17：300k/20k 固定 → 59,950；500k/20k 固定 → 88,850；固定开销过大时仍被 cap/2 封顶。
+        assert_eq!(local_target(&default, 300_000, &budget(260_000, 20_000)), 59_950);
+        assert_eq!(local_target(&default, 500_000, &budget(430_000, 20_000)), 88_850);
+        assert_eq!(local_target(&default, 100_000, &budget(90_000, 60_000)), 42_500);
+
+        let percent = config_with("\n[compaction.shake]\ntarget = { mode = 'percent', value = 20 }\n");
+        assert_eq!(local_target(&percent, 300_000, &budget(260_000, 20_000)), 60_000);
+        let wide_percent =
+            config_with("\n[compaction.shake]\ntarget = { mode = 'percent', value = 60 }\n");
+        assert_eq!(
+            local_target(&wide_percent, 300_000, &budget(260_000, 20_000)),
+            127_500
+        );
+
+        let tokens = config_with("\n[compaction.shake]\ntarget = { mode = 'tokens', value = 55000 }\n");
+        assert_eq!(local_target(&tokens, 300_000, &budget(260_000, 20_000)), 55_000);
+        let wide_tokens =
+            config_with("\n[compaction.shake]\ntarget = { mode = 'tokens', value = 200000 }\n");
+        assert_eq!(
+            local_target(&wide_tokens, 300_000, &budget(260_000, 20_000)),
+            127_500
+        );
+    }
+
+    #[test]
     fn config_rejects_malformed_thresholds() {
         for suffix in [
             "\n[compaction]\nthreshold = { mode = 'tokens', value = 0 }\n",
@@ -1276,6 +1327,12 @@ mod tests {
             "\n[compaction]\nthreshold = { mode = 'percent', value = 0 }\n",
             "\n[compaction]\nthreshold = { mode = 'percent', value = 101 }\n",
             "\n[compaction]\nthreshold_tokens = 100\n",
+            "\n[compaction.shake]\ntarget = { mode = 'net_percent', value = 0 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'net_percent', value = 101 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'percent', value = 0 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'percent', value = 101 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'tokens', value = 0 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'tokens', value = -1 }\n",
         ] {
             assert!(
                 load_config(&format!("{MODEL_BASE}{suffix}")).is_err(),

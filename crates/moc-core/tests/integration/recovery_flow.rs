@@ -1666,6 +1666,35 @@ async fn manual_compact_runs_soft_even_when_shake_creates_headroom() {
     h.close().await;
 }
 
+/// 关闭 `compaction.shake.enabled` 后跳过本地裁剪，直接由模型生成摘要且只上报一段 `soft`。
+#[tokio::test]
+async fn shake_disabled_skips_pruning_and_runs_soft_directly() {
+    let config = format!("{PRUNABLE_MOC}enabled=false\n");
+    let (h, id, upstream) = prunable_session(&config, &support::soft_checkpoint("跳过裁剪")).await;
+    let requests = upstream.received_requests().await.unwrap().len();
+    let compacted = h
+        .client
+        .call::<SessionCompact>(SessionCompactParams {
+            session_id: id.clone(),
+            instructions: None,
+        })
+        .await
+        .expect("关闭 shake 后应直接走完 soft 摘要");
+    assert_eq!(compacted.method, "soft");
+    assert!(compacted.full);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), requests + 1);
+    assert_eq!(compacted.stages.len(), 1, "关闭 shake 后阶段链应只有 soft");
+    assert_eq!(compacted.stages[0].method, "soft");
+
+    let texts = support::tool_result_texts(&h.load(&id).await);
+    assert!(
+        texts.iter().any(|text| text.contains(support::PRUNE_MARKER)),
+        "关闭 shake 后不得改写原始工具输出"
+    );
+    assert!(texts.iter().all(|text| !text.contains("[tool output pruned]")));
+    h.close().await;
+}
+
 /// 裁剪没腾出空间时会继续走摘要；整条链只报一个终态，且按全量压缩呈现。
 #[tokio::test]
 async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event() {
