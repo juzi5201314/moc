@@ -87,7 +87,7 @@ pub(super) async fn plugin_run_command(
     core.run_admitted_operation(
         &ctx,
         &session_id,
-        OperationAdmission::Main(OperationKind::PluginCommand),
+        OperationAdmission::Main,
         |op, guard| async move {
             let session_id = params.session_id;
             let (result, should_continue) = {

@@ -49,8 +49,6 @@ struct Run {
 
 #[derive(Clone, Copy)]
 pub(crate) struct FrameParams {
-    #[allow(dead_code)]
-    pub(crate) message_overhead: u32,
     pub(crate) fold_quotes: bool,
     pub(crate) allcaps_min: Option<usize>,
     pub(crate) frame_bow: bool,

@@ -20,8 +20,7 @@ use moc_llm::FinishReason;
 use moc_llm::Message;
 use moc_protocol::RpcError;
 use moc_protocol::methods::{
-    AgentProgressEvent, AgentStatus, InputPart, OperationKind, PromptParams, SessionInfo,
-    SessionUpdate,
+    AgentProgressEvent, AgentStatus, InputPart, PromptParams, SessionInfo, SessionUpdate,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -171,16 +170,7 @@ pub(super) fn activate(
         let record = inner.sessions.get(&agent_id).await?;
         let op_guard = inner
             .operations
-            .try_admit_main_with_cancel(
-                agent_id.clone(),
-                if retry {
-                    OperationKind::Retry
-                } else {
-                    OperationKind::Prompt
-                },
-                cancel.clone(),
-                &inner.shutdown,
-            )
+            .try_admit_main_with_cancel(agent_id.clone(), cancel.clone(), &inner.shutdown)
             .map_err(|_| CoreError::Session(moc_i18n::t!("core.err.session_busy").into_owned()))?;
         // 锁被占说明该会话还有提示没结束，唤醒只能放弃（调用方据此改走收件箱）。
         let prompt_lock = match prompt_lock {

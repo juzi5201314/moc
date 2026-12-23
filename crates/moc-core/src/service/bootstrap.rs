@@ -731,14 +731,13 @@ impl Core {
         admission: OperationAdmission,
     ) -> Result<(OperationGuard, OperationContext), RpcError> {
         let (guard, remember_control_caps) = match admission {
-            OperationAdmission::Main(kind) => {
+            OperationAdmission::Main => {
                 let guard = match ctx.take_admitted() {
                     Some(admitted) => OperationGuard::from_admitted(admitted),
-                    None => self.inner.operations.try_admit_main_internal(
-                        session_id.to_owned(),
-                        kind,
-                        &self.inner.shutdown,
-                    )?,
+                    None => self
+                        .inner
+                        .operations
+                        .try_admit_main_internal(session_id.to_owned(), &self.inner.shutdown)?,
                 };
                 (guard, true)
             }
@@ -830,8 +829,8 @@ impl Core {
 mod tests {
     use super::*;
     use moc_protocol::methods::{
-        ClientCapabilities, ClientInfo, InitializeParams, InitializeResult, OperationKind,
-        ServerCapabilities, ServerInfo, SessionList, SessionListParams, SessionListResult,
+        ClientCapabilities, ClientInfo, InitializeParams, InitializeResult, ServerCapabilities,
+        ServerInfo, SessionList, SessionListParams, SessionListResult,
     };
     use moc_protocol::{
         Admission, AdmittedOperation, AgentService, ClientBuilder, Method, Server, transport,
@@ -1162,7 +1161,7 @@ mod tests {
                 .run_admitted_operation(
                     &ctx_for_task,
                     "ses_main",
-                    OperationAdmission::Main(OperationKind::Prompt),
+                    OperationAdmission::Main,
                     |op, guard| async move {
                         let _guard = guard;
                         let _ = entered_tx.send(op.capabilities.clone());
@@ -1190,11 +1189,7 @@ mod tests {
 
         // 守卫仍由运行中的任务持有，同会话主操作应被拒绝为 SessionBusy。
         let busy_err = core
-            .admit_operation_context(
-                &ctx,
-                "ses_main",
-                OperationAdmission::Main(OperationKind::Bash),
-            )
+            .admit_operation_context(&ctx, "ses_main", OperationAdmission::Main)
             .await
             .err()
             .expect("运行中时应报 SessionBusy");
@@ -1206,11 +1201,7 @@ mod tests {
 
         // 操作完成后守卫已释放，可再次准入。
         let (guard, _op) = core
-            .admit_operation_context(
-                &ctx,
-                "ses_main",
-                OperationAdmission::Main(OperationKind::Bash),
-            )
+            .admit_operation_context(&ctx, "ses_main", OperationAdmission::Main)
             .await
             .expect("完成后应释放主操作槽");
         drop(guard);
@@ -1272,11 +1263,7 @@ mod tests {
         assert_eq!(btw_busy.code, RpcErrorCode::SessionBusy.code());
 
         let (main_guard, _main_op) = core
-            .admit_operation_context(
-                &ctx,
-                "ses_btw",
-                OperationAdmission::Main(OperationKind::Prompt),
-            )
+            .admit_operation_context(&ctx, "ses_btw", OperationAdmission::Main)
             .await
             .expect("btw 不应阻塞主通道");
         drop(main_guard);
@@ -1299,21 +1286,13 @@ mod tests {
         let pre_guard = core
             .inner
             .operations
-            .try_admit_main_internal(
-                "ses_pre".into(),
-                OperationKind::Prompt,
-                &core.inner.shutdown,
-            )
+            .try_admit_main_internal("ses_pre".into(), &core.inner.shutdown)
             .expect("预准入成功");
         let expected_id = pre_guard.operation_id.clone();
 
         let ctx = make_request_context("tui", Some(pre_guard.into_admitted())).await;
         let (guard, op) = core
-            .admit_operation_context(
-                &ctx,
-                "ses_pre",
-                OperationAdmission::Main(OperationKind::Prompt),
-            )
+            .admit_operation_context(&ctx, "ses_pre", OperationAdmission::Main)
             .await
             .expect("应复用预准入守卫");
         assert_eq!(guard.operation_id, expected_id);
@@ -1323,11 +1302,7 @@ mod tests {
         // 关闭后准入应返回 RequestCancelled。
         core.inner.shutdown.cancel();
         let cancelled = core
-            .admit_operation_context(
-                &ctx,
-                "ses_pre",
-                OperationAdmission::Main(OperationKind::Prompt),
-            )
+            .admit_operation_context(&ctx, "ses_pre", OperationAdmission::Main)
             .await
             .err()
             .expect("关闭后应拒绝准入");
@@ -1347,7 +1322,7 @@ mod tests {
                 .run_admitted_operation(
                     &ctx_for_task,
                     "ses_shutdown",
-                    OperationAdmission::Main(OperationKind::Compact),
+                    OperationAdmission::Main,
                     |op, guard| async move {
                         let _guard = guard;
                         let _ = entered_tx.send(());

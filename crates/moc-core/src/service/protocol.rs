@@ -90,19 +90,18 @@ impl AgentService for Core {
         if self.inner.shutdown.is_cancelled() {
             return Admission::NotOperation;
         }
-        let main_kind = match method {
-            <SessionPrompt as Method>::NAME | <SwarmStart as Method>::NAME => {
-                Some(OperationKind::Prompt)
-            }
-            <SessionRetry as Method>::NAME => Some(OperationKind::Retry),
-            <SessionBash as Method>::NAME => Some(OperationKind::Bash),
-            <SessionCompact as Method>::NAME => Some(OperationKind::Compact),
-            <SessionReask as Method>::NAME => Some(OperationKind::Reask),
-            <SessionPlanApprove as Method>::NAME => Some(OperationKind::PlanApprove),
-            <PluginRunCommand as Method>::NAME => Some(OperationKind::PluginCommand),
-            _ => None,
-        };
-        if let Some(kind) = main_kind {
+        let is_main_op = matches!(
+            method,
+            <SessionPrompt as Method>::NAME
+                | <SwarmStart as Method>::NAME
+                | <SessionRetry as Method>::NAME
+                | <SessionBash as Method>::NAME
+                | <SessionCompact as Method>::NAME
+                | <SessionReask as Method>::NAME
+                | <SessionPlanApprove as Method>::NAME
+                | <PluginRunCommand as Method>::NAME
+        );
+        if is_main_op {
             let Some(session_id) = str_field(params, "session_id") else {
                 return Admission::NotOperation;
             };
@@ -114,11 +113,10 @@ impl AgentService for Core {
             {
                 return Admission::NotOperation;
             }
-            return self.inner.operations.admit_main_rpc(
-                session_id.to_owned(),
-                kind,
-                &self.inner.shutdown,
-            );
+            return self
+                .inner
+                .operations
+                .admit_main_rpc(session_id.to_owned(), &self.inner.shutdown);
         }
         match method {
             <SessionBtw as Method>::NAME => {
@@ -1231,7 +1229,7 @@ impl AgentService for Core {
         self.run_admitted_operation(
             &ctx,
             &session_id,
-            OperationAdmission::Main(OperationKind::Compact),
+            OperationAdmission::Main,
             |op, guard| async move {
                 let inner = Arc::clone(&core_cloned.inner);
                 let session_id = params.session_id.clone();
@@ -1403,7 +1401,7 @@ impl AgentService for Core {
         self.run_admitted_operation(
             &ctx,
             &session_id,
-            OperationAdmission::Main(OperationKind::Bash),
+            OperationAdmission::Main,
             |op, guard| bash::run(Arc::clone(&self.inner), op, guard, params),
         )
         .await
@@ -1448,7 +1446,7 @@ impl AgentService for Core {
         self.run_admitted_operation(
             &ctx,
             &session_id,
-            OperationAdmission::Main(OperationKind::Prompt),
+            OperationAdmission::Main,
             |op, guard| {
                 prompt::run_prompt_entry(
                     self.inner.clone(),
@@ -1516,7 +1514,7 @@ impl AgentService for Core {
         self.run_admitted_operation(
             &ctx,
             &session_id,
-            OperationAdmission::Main(OperationKind::Prompt),
+            OperationAdmission::Main,
             |op, guard| prompt::run_prompt(Arc::clone(&self.inner), op, guard, params),
         )
         .await
@@ -1535,7 +1533,7 @@ impl AgentService for Core {
         self.run_admitted_operation(
             &ctx,
             &session_id,
-            OperationAdmission::Main(OperationKind::Retry),
+            OperationAdmission::Main,
             |op, guard| prompt::run_retry(Arc::clone(&self.inner), op, guard, params),
         )
         .await

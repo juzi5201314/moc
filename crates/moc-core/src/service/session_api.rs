@@ -649,7 +649,7 @@ pub(super) async fn session_reask(
     core.run_admitted_operation(
         &ctx,
         &session_id,
-        OperationAdmission::Main(OperationKind::Reask),
+        OperationAdmission::Main,
         |op, mut guard| async move {
             let inner = Arc::clone(&core_cloned.inner);
             let record = inner
@@ -749,7 +749,6 @@ pub(super) async fn session_reask(
                 if let Ok(next_guard) = inner.operations.handoff_main_op(
                     params.session_id.clone(),
                     &mut guard,
-                    OperationKind::Retry,
                     &inner.shutdown,
                 ) {
                     let effective_caps = inner
@@ -1067,7 +1066,7 @@ pub(super) async fn session_plan_approve(
     core.run_admitted_operation(
         &ctx,
         &session_id,
-        OperationAdmission::Main(OperationKind::PlanApprove),
+        OperationAdmission::Main,
         |op, guard| mode::run_plan_approve(inner, op, guard, params),
     )
     .await
