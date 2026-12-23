@@ -46,7 +46,7 @@ impl Default for SwarmConfig {
     fn default() -> Self {
         Self {
             max_members: 16,
-            require_approval: true,
+            require_approval: false,
             models: BTreeMap::new(),
         }
     }

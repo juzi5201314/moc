@@ -1089,7 +1089,7 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     )
     .unwrap();
     let cfg = core.inner.project_config(tmp.path()).unwrap();
-    assert!(cfg.swarm.require_approval, "审批默认应保持开启");
+    assert!(!cfg.swarm.require_approval, "审批默认应保持关闭");
 
     let mut def = crate::tools::Tool::def(&BoardTool("swarm"));
     Role::Coordinator(SwarmPhase::Planning).define(&mut def);

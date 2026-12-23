@@ -82,7 +82,7 @@ async fn paused_worker_resumes_alone_and_new_groups_cannot_use_old_history() {
         }
     })
     .await;
-    let h = Harness::for_frontend("tui", &upstream.uri(), "").await;
+    let h = Harness::for_frontend("tui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
     h.client.call::<SwarmStart>(task(&id)).await.unwrap();
     let pending = board(&h, &id).await;
@@ -223,7 +223,7 @@ async fn nested_ptc_and_clm_keep_role_gates_and_stop_on_submission() {
                 _=>text_response("unexpected"),
             }
         }).await;
-        let h = Harness::for_frontend("tui", &upstream.uri(), "").await;
+        let h = Harness::for_frontend("tui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
         let id = h.session(engine).await;
         h.client.call::<SwarmStart>(task(&id)).await.unwrap();
         let pending = board(&h, &id).await;
@@ -278,7 +278,7 @@ async fn approvals_survive_restart_and_only_fresh_unattended_submission_autostar
             }
         })
         .await;
-        let h = Harness::for_frontend("tui", &upstream.uri(), "[providers.test.models.worker]\n[providers.test.models.override]\n[swarm.models]\nexecute='test/worker:off'").await;
+        let h = Harness::for_frontend("tui", &upstream.uri(), "[providers.test.models.worker]\n[providers.test.models.override]\n[swarm]\nrequire_approval=true\n[swarm.models]\nexecute='test/worker:off'").await;
         let id = h.session(moc_protocol::SessionEngine::Standard).await;
         h.client
             .call::<SessionSetAutonomy>(SessionSetAutonomyParams {
@@ -481,7 +481,7 @@ async fn direct_review_handoff_wakes_coordinator_without_agent_results() {
         }
     })
     .await;
-    let h = Harness::for_frontend("webui", &upstream.uri(), &format!("[providers.test.models.author]\n[providers.audit]\napi='openai_chat'\nbase_url='{}/v1'\n[providers.audit.models.reviewer]\n[swarm.models]\nexecute='test/author:off'\nreview='audit/reviewer:off'",upstream.uri())).await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), &format!("[providers.test.models.author]\n[providers.audit]\napi='openai_chat'\nbase_url='{}/v1'\n[providers.audit.models.reviewer]\n[swarm]\nrequire_approval=true\n[swarm.models]\nexecute='test/author:off'\nreview='audit/reviewer:off'",upstream.uri())).await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
     h.client.call::<SwarmStart>(task(&id)).await.unwrap();
     let pending = board(&h, &id).await;
@@ -569,7 +569,7 @@ async fn monitor_checks_silently_and_escalates_an_unanswered_nudge() {
         }
     })
     .await;
-    let h = Harness::for_frontend("tui",&upstream.uri(),"[providers.test.models.worker]\n[providers.test.models.watch]\n[swarm]\nmax_members=1\n[swarm.models]\nexecute='test/worker:off'\nmonitor='test/watch:off'").await;
+    let h = Harness::for_frontend("tui",&upstream.uri(),"[providers.test.models.worker]\n[providers.test.models.watch]\n[swarm]\nmax_members=1\nrequire_approval=true\n[swarm.models]\nexecute='test/worker:off'\nmonitor='test/watch:off'").await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
     h.client.call::<SwarmStart>(task(&id)).await.unwrap();
     let draft = board(&h, &id).await;
@@ -635,7 +635,7 @@ async fn quota_rejection_keeps_the_brief_and_waits_for_explicit_recovery() {
     let h = Harness::for_frontend(
         "webui",
         &upstream.uri(),
-        "[providers.test.models.replacement]",
+        "[providers.test.models.replacement]\n[swarm]\nrequire_approval=true",
     )
     .await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
@@ -743,7 +743,7 @@ async fn batch_recovery_is_scoped_durable_and_accounts_for_actual_models() {
     let h = Harness::for_frontend("webui", &upstream.uri(), &format!(
         "[providers.test.models.park]\n[providers.test.models.backup]\n[providers.test.models.writer]\n\
          [providers.old]\napi='openai_chat'\nbase_url='{}/v1'\nretry={{max_attempts=1}}\n\
-         [providers.old.models.failed]\n[swarm.models]\nexecute='test/writer:off'\nreview='old/failed:off'\nverify='test/park:off'",
+         [providers.old.models.failed]\n[swarm]\nrequire_approval=true\n[swarm.models]\nexecute='test/writer:off'\nreview='old/failed:off'\nverify='test/park:off'",
         upstream.uri(),
     )).await;
     let id = h.session(SessionEngine::Standard).await;
@@ -884,7 +884,12 @@ async fn planning_failure_recovers_coordinator_without_resubmitting_the_task() {
         }
     })
     .await;
-    let h = Harness::for_frontend("tui", &upstream.uri(), "[providers.test.models.backup]").await;
+    let h = Harness::for_frontend(
+        "tui",
+        &upstream.uri(),
+        "[providers.test.models.backup]\n[swarm]\nrequire_approval=true",
+    )
+    .await;
     let id = h.session(SessionEngine::Standard).await;
     let _ = h.client.call::<SwarmStart>(task(&id)).await;
     let failed = board(&h, &id).await;
@@ -923,7 +928,7 @@ async fn parked_member_wakes_once_for_its_own_background_job() {
         }
         _ => text_response("unexpected"),
     }).await;
-    let h = Harness::for_frontend("tui", &upstream.uri(), "").await;
+    let h = Harness::for_frontend("tui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
     let gate = h.root.path().join("work/gate");
     assert!(
         std::process::Command::new("mkfifo")
@@ -1012,7 +1017,7 @@ async fn coordinator_can_run_sync_bash_checks_but_not_background_jobs_or_workspa
         _ => text_response("unexpected"),
     })
     .await;
-    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
     let work = h.root.path().join("work");
     std::fs::write(work.join("sample.txt"), "original\n").unwrap();
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
@@ -1058,7 +1063,7 @@ async fn idle_running_swarm_survives_restart_without_false_pause_and_accepts_coo
         }
     })
     .await;
-    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
     h.client.call::<SwarmStart>(task(&id)).await.unwrap();
     let draft = board(&h, &id).await;
@@ -1133,7 +1138,7 @@ async fn coordinator_prompt_rearms_paused_swarm_keeping_suspended_workers_isolat
         }
     })
     .await;
-    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
     h.client.call::<SwarmStart>(task(&id)).await.unwrap();
     let pending = board(&h, &id).await;
@@ -1196,7 +1201,7 @@ async fn retry_resume_emits_non_terminal_guard_notice_with_accurate_count() {
         }
     })
     .await;
-    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
     h.client.call::<SwarmStart>(task(&id)).await.unwrap();
     let pending = board(&h, &id).await;
@@ -1274,7 +1279,7 @@ async fn batch_pause_resume_and_batch_kill_affect_only_selected_members() {
         }
     })
     .await;
-    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
     h.client.call::<SwarmStart>(task(&id)).await.unwrap();
     let pending = board(&h, &id).await;
@@ -1421,7 +1426,7 @@ async fn swarm_wakeups_persist_as_custom_entries_without_impersonating_user() {
     })
     .await;
 
-    let h = Harness::for_frontend("webui", &upstream.uri(), "").await;
+    let h = Harness::for_frontend("webui", &upstream.uri(), "[swarm]\nrequire_approval=true").await;
     let id = h.session(moc_protocol::SessionEngine::Standard).await;
     h.client.call::<SwarmStart>(task(&id)).await.unwrap();
     let pending = board(&h, &id).await;
