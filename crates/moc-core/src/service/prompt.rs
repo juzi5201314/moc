@@ -21,7 +21,7 @@ pub(crate) use preview::script_calls;
 mod reminders;
 pub(crate) mod request;
 mod stream;
-pub(super) mod title;
+pub(crate) mod title;
 pub(crate) mod tools;
 
 mod retry;

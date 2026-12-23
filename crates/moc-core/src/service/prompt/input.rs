@@ -355,10 +355,11 @@ pub(super) async fn prepare(
             };
             // 在 `/skill:` 展开之前提取标题原料，避免展开后的 `<system-reminder>` 污染标题。
             if super::title::is_default_title(&state_snapshot.session.title)
+                && !generated
                 && goal_meta.is_none()
                 && agent_meta.is_none()
                 && !state_snapshot.session.is_subagent()
-                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake(_))
+                && !matches!(run, PromptRun::SwarmWake(_))
             {
                 title_input = Some(super::title::TitleInput::from_message(
                     &message,
@@ -470,7 +471,7 @@ pub(super) async fn prepare(
         if let Some(title_input) = title_input {
             super::title::apply_and_spawn(
                 inner,
-                op,
+                &op.capabilities.frontend,
                 &params.session_id,
                 record,
                 title_snapshot,
