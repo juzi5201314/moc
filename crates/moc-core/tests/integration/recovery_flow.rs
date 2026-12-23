@@ -930,7 +930,7 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     Mock::given(method("POST"))
         .respond_with(move |_: &wiremock::Request| {
             let step = seen.fetch_add(1, Ordering::SeqCst);
-            let response = if step.is_multiple_of(2) {
+            let response = if step < 4 && step.is_multiple_of(2) {
                 tool_stream(vec![(
                     &format!("read{step}"),
                     "read",
@@ -943,33 +943,27 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
         })
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'\nprotect_recent_tool_tokens=0\nthreshold={mode='tokens',value=900000}\n[compaction.shake]\nsoft_trim_chars=64").await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\nmid_prompt=false\nthreshold={mode='tokens',value=20000}\n[compaction.shake]\nsoft_trim_chars=64").await;
     std::fs::write(
         h.root.path().join("work/large.txt"),
-        // 固定系统提示词约 5k token；保持 10 行避免触发 sparse 16 行折叠，并加大单行长度以确保裁剪后明显低于半数。
-        format!("{}\n", "内容".repeat(450)).repeat(10),
+        // 固定系统提示词约 5k token；单行控制在 read 的 4 KB 限额内，14 行加标题行共 15 行（< 16），
+        // 避免触发 sparse 折叠；单份低于 20k、两份超过 20k，裁剪后低于半数 10k。
+        format!("{}\n", "内容".repeat(600)).repeat(14),
     )
     .unwrap();
     let id = h.session(SessionEngine::Standard).await;
     h.prompt(&id, "第一次读取").await;
     h.prompt(&id, "再次读取").await;
-    let compacted = h
-        .client
-        .call::<SessionCompact>(SessionCompactParams {
-            session_id: id.clone(),
-            instructions: None,
-        })
-        .await
-        .unwrap();
-    assert!(compacted.tokens_after < compacted.tokens_before / 2);
+    // 自动压缩在 shake 腾出足够空间时直接结束，不等待摘要模型。
+    h.prompt(&id, "验证回放").await;
     let updates = h.updates.lock().clone();
     assert!(
         updates.iter().any(|update| matches!(
             update,
             SessionUpdate::ContextCompacted { tokens_before, tokens_after, full: false, .. }
-                if tokens_before > tokens_after
+                if tokens_after * 2 < *tokens_before
         )),
-        "本地裁剪应标记为非全量压缩：{updates:?}"
+        "本地裁剪应标记为非全量压缩并回收过半占用：{updates:?}"
     );
     assert!(
         !updates
@@ -986,7 +980,6 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     assert_eq!(outputs.len(), 2);
     assert_eq!(outputs[0].content, "[superseded by a later read]");
     assert_eq!(outputs[1].content, "[tool output pruned]");
-    h.prompt(&id, "验证回放").await;
     h.close().await;
 }
 
@@ -1395,8 +1388,10 @@ const PRUNABLE_MOC: &str = "[compaction]\nmethod='moc'\nthreshold={mode='tokens'
 async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     let upstream = MockServer::builder().start().await;
     let round = AtomicUsize::new(0);
+    let trigger_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let trigger_flag = Arc::clone(&trigger_only);
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), "长输出".repeat(300)).unwrap();
+    std::fs::write(file.path(), format!("{}\n", "长输出".repeat(400)).repeat(40)).unwrap();
     let path = file.path().to_owned();
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {
@@ -1404,6 +1399,10 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
             if body["stream"] != true {
                 return ResponseTemplate::new(200)
                     .set_body_json(complete(&support::soft_checkpoint("归档验证")));
+            }
+            if trigger_flag.load(Ordering::SeqCst) {
+                return ResponseTemplate::new(200)
+                    .set_body_raw(text_stream("已触发"), "text/event-stream");
             }
             let step = round.fetch_add(1, Ordering::SeqCst);
             let stream = if step % 2 == 0 {
@@ -1422,28 +1421,51 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         })
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", PRUNABLE_MOC).await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
+         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
+    )
+    .await;
     let id = h.session(SessionEngine::Standard).await;
     let store = moc_core::session::store::SessionStore::new(h.root.path().join("sessions"));
     let mut durable = None;
     for index in 0..3 {
         h.prompt(&id, "归档验证").await;
-        let result = h
-            .client
-            .call::<SessionCompact>(SessionCompactParams {
-                session_id: id.clone(),
-                instructions: (index == 0).then(|| "保留当前任务".into()),
-            })
-            .await
-            .unwrap();
-        assert_eq!(result.full, index == 0);
-        assert_eq!(result.method, "soft");
+        if index == 0 {
+            let result = h
+                .client
+                .call::<SessionCompact>(SessionCompactParams {
+                    session_id: id.clone(),
+                    instructions: Some("保留当前任务".into()),
+                })
+                .await
+                .unwrap();
+            assert!(result.full);
+            assert_eq!(result.method, "soft");
+        } else {
+            // 后续两轮通过阈值自动压缩触发纯 shake。
+            trigger_only.store(true, Ordering::SeqCst);
+            h.prompt(&id, "触发裁剪").await;
+            trigger_only.store(false, Ordering::SeqCst);
+        }
         let paths = store.find(&id).await.unwrap().unwrap();
-        let adoption = moc_core::compact::diagnostics::Adoption::load(
-            &paths,
-            result.entry_id.as_deref().unwrap(),
-        )
-        .unwrap();
+        let entries = store.read_entries(&paths).await.unwrap();
+        let (entry_id, method, full) = entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                moc_core::session::entries::Entry::Compaction {
+                    id, method, full, ..
+                } => Some((id.as_str(), method.as_str(), *full)),
+                _ => None,
+            })
+            .expect("压缩检查点已落盘");
+        assert_eq!(full, Some(index == 0));
+        assert_eq!(method, "soft");
+        let adoption = moc_core::compact::diagnostics::Adoption::load(&paths, entry_id).unwrap();
         assert_eq!(adoption.is_some(), index == 0, "纯裁剪不能继承采纳记录");
         let state = store.read_state(&paths).await.unwrap();
         if index == 0 {
@@ -1463,7 +1485,10 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
             .split_once("</compaction-runtime>")
             .unwrap()
             .0;
-        assert!(runtime.contains(&format!("第{}次任务", index * 2)));
+        assert!(
+            runtime.contains(&format!("第{}次任务", index * 2)),
+            "index={index} runtime={runtime:?}"
+        );
         assert_eq!(runtime.matches("次任务").count(), 1);
     }
     h.close().await;
@@ -1471,7 +1496,33 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
 
 #[tokio::test]
 async fn shake_archives_the_full_pre_compaction_history() {
-    let (h, id, upstream) = prunable_session(PRUNABLE_MOC, "压缩摘要").await;
+    let workspace = tempfile::tempdir().expect("临时目录");
+    let long_file = workspace.path().join("long.txt");
+    // 14 行（含标题共 15 行 < 16）避免触发 sparse 摘录；每行短词约 3.1 KB（< 4 KB 限额），
+    // 总计超过 20k token，确保稳定触发阈值 14k 且裁剪后低于半数 7k。
+    let dense_line = (0..650)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let content = format!(
+        "{}\n{}",
+        support::PRUNE_MARKER,
+        format!("{dense_line}\n").repeat(13)
+    );
+    std::fs::write(&long_file, &content).expect("写长文件");
+    let upstream = MockServer::builder().start().await;
+    support::mount_read_round(&upstream, &long_file, "压缩摘要").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
+         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    let loaded = h.prompt(&id, "读取长文件").await;
+    assert_eq!(loaded.message.text(), "已读取");
     // 模拟归档介质不可写，不能改写 transcript、提交成功 checkpoint 或改走模型摘要。
     let store = moc_core::session::store::SessionStore::new(h.root.path().join("sessions"));
     let paths = store.find(&id).await.unwrap().unwrap();
@@ -1491,23 +1542,39 @@ async fn shake_archives_the_full_pre_compaction_history() {
         support::tool_result_texts(&failed),
         support::tool_result_texts(&before)
     );
-    assert_eq!(failed.entries.len(), before.entries.len());
+    assert_eq!(
+        failed
+            .entries
+            .iter()
+            .filter(|entry| entry.compaction.is_some())
+            .count(),
+        0
+    );
     assert_eq!(upstream.received_requests().await.unwrap().len(), requests);
     std::fs::remove_file(paths.compaction()).unwrap();
-    let compacted = h
-        .client
-        .call::<SessionCompact>(SessionCompactParams {
-            session_id: id.clone(),
-            instructions: None,
-        })
+    h.prompt(&id, "触发裁剪").await;
+    let (method, full, tokens_before, tokens_after, stages) = support::transcript_entries(&h, &id)
         .await
+        .into_iter()
+        .rev()
+        .find_map(|entry| match entry {
+            moc_core::session::entries::Entry::Compaction {
+                method,
+                full,
+                tokens_before,
+                tokens_after,
+                stages,
+                ..
+            } => Some((method, full, tokens_before, tokens_after, stages)),
+            _ => None,
+        })
         .expect("本地剪枝压缩");
-    assert_eq!(compacted.method, "shake");
-    assert!(!compacted.full);
-    assert_eq!(compacted.stages.len(), 1, "纯裁剪只有 shake 一段");
-    assert_eq!(compacted.stages[0].method, "shake");
-    assert_eq!(compacted.stages[0].tokens_before, compacted.tokens_before);
-    assert_eq!(compacted.stages[0].tokens_after, compacted.tokens_after);
+    assert_eq!(method, "shake");
+    assert_eq!(full, Some(false));
+    assert_eq!(stages.len(), 1, "纯裁剪只有 shake 一段");
+    assert_eq!(stages[0].method, "shake");
+    assert_eq!(stages[0].tokens_before, tokens_before);
+    assert_eq!(stages[0].tokens_after, tokens_after);
 
     // 整表 rewrite 之后会话里只剩剪枝结果。
     let texts = support::tool_result_texts(&h.load(&id).await);
@@ -1545,6 +1612,57 @@ async fn shake_archives_the_full_pre_compaction_history() {
         !archive.contains("[tool output pruned]"),
         "归档不得记录剪枝后的占位内容"
     );
+    h.close().await;
+}
+
+/// 手动压缩即使 shake 已腾出足够空间，仍继续走完 soft 摘要并上报两段阶段链。
+#[tokio::test]
+async fn manual_compact_runs_soft_even_when_shake_creates_headroom() {
+    let (h, id, upstream) = prunable_session(PRUNABLE_MOC, &support::soft_checkpoint("手动全流程")).await;
+    let requests = upstream.received_requests().await.unwrap().len();
+    let compacted = h
+        .client
+        .call::<SessionCompact>(SessionCompactParams {
+            session_id: id.clone(),
+            instructions: None,
+        })
+        .await
+        .expect("手动压缩应走完 shake 与 soft");
+    assert_eq!(compacted.method, "soft");
+    assert!(compacted.full);
+    assert_eq!(
+        upstream.received_requests().await.unwrap().len(),
+        requests + 1,
+        "即使 shake 已腾出空间，手动压缩仍应调用摘要模型"
+    );
+    assert_eq!(compacted.stages.len(), 2, "阶段链应同时包含 shake 与 soft");
+    assert_eq!(compacted.stages[0].method, "shake");
+    assert_eq!(compacted.stages[0].tokens_before, compacted.tokens_before);
+    assert_eq!(compacted.stages[1].method, "soft");
+    assert_eq!(compacted.stages[1].tokens_before, compacted.stages[0].tokens_after);
+    assert_eq!(compacted.stages[1].tokens_after, compacted.tokens_after);
+
+    let texts = support::tool_result_texts(&h.load(&id).await);
+    assert!(texts.iter().all(|text| !text.contains(support::PRUNE_MARKER)));
+    assert!(texts.iter().any(|text| text.contains("[tool output pruned]")));
+
+    let updates = h.updates.lock().clone();
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|update| matches!(update, SessionUpdate::ContextCompactionStarted))
+            .count(),
+        1
+    );
+    assert!(updates.iter().any(|update| matches!(
+        update,
+        SessionUpdate::ContextCompacted {
+            method,
+            full: true,
+            stages,
+            ..
+        } if method == "soft" && stages.len() == 2
+    )));
     h.close().await;
 }
 

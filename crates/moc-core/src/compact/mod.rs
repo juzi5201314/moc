@@ -782,7 +782,7 @@ pub(crate) fn recovery_band(config: &ResolvedConfig, context_window: u64) -> u64
     threshold(config, context_window).saturating_mul(RECOVERY_BAND_PERCENT) / 100
 }
 
-/// 只裁剪就结束时，至少留出半个可用窗口。提前手动压缩还应收回热区外至少一半的占用。
+/// 只裁剪就结束时，至少留出半个可用窗口，且收回热区外至少一半的占用。
 fn local_target(config: &ResolvedConfig, context_window: u64, budget: &CompactionBudget) -> u64 {
     let capacity = threshold(config, context_window).min(context_window);
     let hot = config
@@ -981,9 +981,11 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
         let mut pending_shake = None;
         let mut summary_budget = budget.clone();
         if instructions.is_none() && config.compaction.method == CompactionMethod::Moc {
-            let target = local_target(config, model.context_window, budget);
+            // 手动压缩始终走完摘要全流程；仅自动压缩在 shake 腾出足够空间时提前结束。
+            let target = (reason != CompactReason::Manual)
+                .then(|| local_target(config, model.context_window, budget));
             match shake::prune_session(inner, session_id, config, model, budget).await {
-                Ok(pruned) if pruned.tokens_after <= target => {
+                Ok(pruned) if target.is_some_and(|limit| pruned.tokens_after <= limit) => {
                     let result = pruned.commit(inner, budget).await?;
                     return Ok(CompactReport {
                         created_headroom: true,
