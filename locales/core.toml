@@ -1538,6 +1538,8 @@ model_unknown_model = { zh = "模型选择器 `%{selector}` 引用了不存在�
 provider_disabled = { zh = "模型选择器 `%{selector}` 所属供应商 `%{provider}` 已停用", en = "Provider `%{provider}` referenced by `%{selector}` is disabled" }
 model_disabled = { zh = "模型选择器 `%{selector}` 中的模型 `%{model}` 已停用", en = "Model `%{model}` referenced by `%{selector}` is disabled" }
 model_is_image_gen = { zh = "模型 `%{selector}` 已标记为 Image Gen，仅可在 Image Playground 中使用", en = "Model `%{selector}` is marked as Image Gen and can only be used in Image Playground" }
+compact_model_no_fusion = { zh = "手动压缩模型不支持 Fusion 组合（`%{selector}`），请指定单个模型 `provider/model[:level]`", en = "Manual compaction model does not support Fusion (`%{selector}`); specify a single `provider/model[:level]`" }
+compact_model_no_text = { zh = "压缩模型 `%{selector}` 不支持文本输入", en = "Compaction model `%{selector}` does not support text input" }
 model_no_image_input = { zh = "当前模型不支持图片输入，请切换到支持图片的模型或移除图片后重试。", en = "The current model does not support image input. Switch to a model that supports images or remove the images and try again." }
 model_unsupported_level = { zh = "模型 %{selector} 不支持思考等级 %{level}；请在 Thinking Levels 中调整", en = "Model %{selector} does not support thinking level %{level}; adjust in Thinking Levels" }
 image_model_unknown_provider = { zh = "生图模型 `%{selector}` 引用了不存在的供应商 `%{provider}`", en = "Image model `%{selector}` references unknown provider `%{provider}`" }

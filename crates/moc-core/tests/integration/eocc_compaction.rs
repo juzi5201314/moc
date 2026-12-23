@@ -17,12 +17,12 @@ async fn empty_manual_compaction_is_a_noop_for_every_method_without_model_calls(
         )
         .await;
         let id = harness.session(SessionEngine::Standard).await;
-        for instructions in [None, Some("保留任务".to_owned())] {
+        for model in [None, Some("test/gpt-test:off".to_owned())] {
             let result = harness
                 .client
                 .call::<SessionCompact>(SessionCompactParams {
                     session_id: id.clone(),
-                    instructions,
+                    model,
                 })
                 .await
                 .unwrap();
@@ -91,7 +91,7 @@ async fn eocc_recompaction_reloads_original_requests_and_archived_tool_evidence(
             .client
             .call::<SessionCompact>(SessionCompactParams {
                 session_id: id.clone(),
-                instructions: Some("保留原算法".into()),
+                model: None,
             })
             .await
             .unwrap();
@@ -172,7 +172,7 @@ async fn rejected_response_keeps_history(finish: &'static str, summary: &'static
             .client
             .call::<SessionCompact>(SessionCompactParams {
                 session_id: id.clone(),
-                instructions: None,
+                model: None,
             })
             .await
             .is_err()

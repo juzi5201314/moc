@@ -69,7 +69,13 @@ import {
 import { FileTypeIcon, RefKindIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { imageSrc, readImage } from "@/lib/image-attachments";
-import { leadSelector, parseSelector } from "@/lib/models";
+import {
+  COMPACT_CURRENT_MODEL,
+  formatModelLabel,
+  isCompleteModelSelector,
+  leadSelector,
+  parseSelector,
+} from "@/lib/models";
 import {
   createPaste,
   expandPastes,
@@ -91,6 +97,7 @@ import type {
   AskParams,
   AskQuestion,
   ImageSource,
+  ModelInfo,
   PluginInfo,
   ResourceCandidate,
   SteerResult,
@@ -290,6 +297,20 @@ function resourceToken(
 /** `model://` 仅用于触发只读模型选择器补全，不作为会话资源解析。 */
 function isModelUriPrefix(prefix: string): boolean {
   return prefix.startsWith("model://");
+}
+
+/** `/compact [model]` 参数槽探测：尚未落定完整已配置模型时弹出只读模型选择器（含思考等级）。 */
+function matchCompactModelOverlay(
+  text: string,
+  cursor: number,
+  models: ModelInfo[],
+): { prefix: string; query: string } | null {
+  const match = /^([ \t]*\/compact[ \t]+)(\S*)$/.exec(text);
+  if (!match || cursor < match[1].length) return null;
+  const rawArg = match[2];
+  if (rawArg && isCompleteModelSelector(rawArg, models)) return null;
+  const query = rawArg.startsWith("model://") ? rawArg.slice("model://".length) : rawArg;
+  return { prefix: match[1], query };
 }
 
 /** 按当前补全前缀挑选浮层标题，避免 @ 文件或 $ 技能统一显示为宽泛的 Resources。 */
@@ -903,17 +924,41 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     parsedCommand,
   ]);
 
+  const compactModelTarget = useMemo(() => {
+    if (
+      askExpanded ||
+      chipEditorOpen ||
+      commandEntries.length > 0 ||
+      dismissedAt === text ||
+      isDraft ||
+      models.length === 0
+    ) {
+      return null;
+    }
+    return matchCompactModelOverlay(text, cursor, models);
+  }, [
+    askExpanded,
+    chipEditorOpen,
+    commandEntries.length,
+    dismissedAt,
+    text,
+    isDraft,
+    cursor,
+    models,
+  ]);
+
   const modelUriOpen =
     !askExpanded &&
     !chipEditorOpen &&
     commandEntries.length === 0 &&
     dismissedAt !== text &&
+    compactModelTarget === null &&
     isModelUriPrefix(tokenPrefix);
   const activeOverlay = chipEditorOpen
     ? null
     : commandEntries.length > 0
       ? "commands"
-      : modelUriOpen
+      : compactModelTarget !== null || modelUriOpen
         ? "models"
         : activeResourceSuggestions.length > 0
           ? "resources"
@@ -922,8 +967,21 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
             : null;
   const liveOverlayPayload = useMemo(() => {
     if (activeOverlay === "commands") return { kind: "commands" as const, entries: commandEntries };
-    if (activeOverlay === "models")
-      return { kind: "models" as const, query: tokenPrefix.slice("model://".length) };
+    if (activeOverlay === "models") {
+      if (compactModelTarget !== null) {
+        return {
+          kind: "models" as const,
+          mode: "compact" as const,
+          prefix: compactModelTarget.prefix,
+          query: compactModelTarget.query,
+        };
+      }
+      return {
+        kind: "models" as const,
+        mode: "uri" as const,
+        query: tokenPrefix.slice("model://".length),
+      };
+    }
     if (activeOverlay === "args" && stage2?.kind === "choices")
       return { kind: "args" as const, state: stage2 };
     if (activeOverlay === "resources")
@@ -933,7 +991,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         items: activeResourceSuggestions,
       };
     return null;
-  }, [activeOverlay, commandEntries, stage2, tokenPrefix, activeResourceSuggestions]);
+  }, [
+    activeOverlay,
+    commandEntries,
+    compactModelTarget,
+    stage2,
+    tokenPrefix,
+    activeResourceSuggestions,
+  ]);
   const overlayPayload = useFrozenValue(liveOverlayPayload);
 
   // 内联参数提示条（不悬浮、不遮挡工具栏）：仅参数为空、缺必填报错或空动态列表时显示，
@@ -1222,6 +1287,27 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     setText(next, token.start + inserted.length);
     window.requestAnimationFrame(() => editorRef.current?.focus());
   };
+
+  const pickCompactModel = (prefix: string, selector: string) => {
+    const next =
+      selector === COMPACT_CURRENT_MODEL || !selector ? "/compact" : `${prefix}${selector}`;
+    setDismissedAt(next);
+    setText(next, next.length);
+    window.requestAnimationFrame(() => editorRef.current?.focus());
+  };
+
+  const compactCurrentSpecials = useMemo(() => {
+    const currentLabel = formatModelLabel(info?.model, models);
+    return [
+      {
+        value: COMPACT_CURRENT_MODEL,
+        label: currentLabel
+          ? `${t("pop.ctx_compact_current_model")} (${currentLabel})`
+          : t("pop.ctx_compact_current_model"),
+        keywords: ["current", "default", "当前", "默认"],
+      },
+    ];
+  }, [info?.model, models, t]);
 
   /** 「+」菜单：在光标处插入补全前缀，前后补空白使其成为独立 token；`/` 也支持在已有草稿里直接插入触发。 */
   const insertTrigger = (prefix: string) => {
@@ -2444,6 +2530,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     parsed={displayParsedCommand}
                     text={text}
                     ctx={commandCtx}
+                    currentModel={info?.model}
                     getAnchorElement={getChipAnchor}
                     onApply={applyChipEdit}
                     onClose={closeChipEditor}
@@ -2734,10 +2821,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 <PickerPanel
                   selector=""
                   initialSearch={overlayPayload.query}
+                  specials={overlayPayload.mode === "compact" ? compactCurrentSpecials : undefined}
                   readOnly
                   allowFusion={false}
                   showManage={false}
-                  onPick={pickModelUri}
+                  onPick={(selector) => {
+                    if (overlayPayload.mode === "compact") {
+                      pickCompactModel(overlayPayload.prefix, selector);
+                    } else {
+                      pickModelUri(selector);
+                    }
+                  }}
                   onClose={() => {
                     setDismissedAt(text);
                     window.requestAnimationFrame(() => editorRef.current?.focus());

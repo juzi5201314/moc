@@ -472,6 +472,9 @@ pub enum SessionUpdate {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration_ms: Option<u64>,
         method: String,
+        /// 本次摘要使用的模型选择器；纯本地裁剪或旧服务端省略。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
         tokens_before: u64,
         tokens_after: u64,
         /// 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。
@@ -970,6 +973,7 @@ mod tests {
                     entry_id: None,
                     duration_ms: None,
                     method: "soft".into(),
+                    model: None,
                     tokens_before: 10,
                     tokens_after: 4,
                     full: true,
@@ -982,6 +986,7 @@ mod tests {
                     entry_id: None,
                     duration_ms: None,
                     method: "shake".into(),
+                    model: None,
                     tokens_before: 10,
                     tokens_after: 7,
                     full: false,
@@ -994,6 +999,7 @@ mod tests {
                     entry_id: None,
                     duration_ms: None,
                     method: "soft".into(),
+                    model: Some("test/compact:low".into()),
                     tokens_before: 10,
                     tokens_after: 4,
                     full: true,
@@ -1010,7 +1016,7 @@ mod tests {
                         },
                     ],
                 },
-                json!({ "type": "context_compacted", "method": "soft", "tokens_before": 10, "tokens_after": 4, "full": true,
+                json!({ "type": "context_compacted", "method": "soft", "model": "test/compact:low", "tokens_before": 10, "tokens_after": 4, "full": true,
                     "stages": [
                         { "method": "shake", "tokens_before": 10, "tokens_after": 7 },
                         { "method": "soft", "tokens_before": 7, "tokens_after": 4 }

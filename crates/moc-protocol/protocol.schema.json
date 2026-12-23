@@ -2229,6 +2229,13 @@
         "method": {
           "type": "string"
         },
+        "model": {
+          "description": "本次生成摘要实际使用的模型选择器；无操作、纯裁剪（未复用摘要）或旧服务端没有此字段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "stages": {
           "description": "逐阶段 token 变化；无操作与旧服务端没有此字段。",
           "items": {
@@ -2309,6 +2316,13 @@
         },
         "method": {
           "type": "string"
+        },
+        "model": {
+          "description": "本次摘要使用的模型选择器；旧日志或纯本地裁剪未记录时省略。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "stages": {
           "description": "逐阶段 token 变化；旧日志没有此字段。",
@@ -3377,6 +3391,11 @@
         {
           "const": "mcp_server",
           "description": "当前工作区的 MCP 服务列表。",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "已配置的模型与思考等级选择器（只读，不修改会话模型与模型记忆）。",
           "type": "string"
         }
       ]
@@ -8891,7 +8910,8 @@
       "additionalProperties": false,
       "description": "`session/compact` 的参数。",
       "properties": {
-        "instructions": {
+        "model": {
+          "description": "可选：仅用于本次压缩的模型选择器（`<provider>/<model>[:<level>]`，支持省略或携带 `model://` 前缀）；\n缺省使用会话当前模型。压缩完成后会话继续使用原模型。",
           "type": [
             "string",
             "null"
@@ -12464,6 +12484,13 @@
             },
             "method": {
               "type": "string"
+            },
+            "model": {
+              "description": "本次摘要使用的模型选择器；纯本地裁剪或旧服务端省略。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "stages": {
               "description": "逐阶段 token 变化；旧服务端与无操作的压缩省略。",

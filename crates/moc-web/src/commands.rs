@@ -386,7 +386,7 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         conflicts: &[SessionConflictTag::SwarmMember],
         requires: &[],
         reject_nested_command: false,
-        args: ArgCompletion::None,
+        args: ArgCompletion::Dynamic(DynamicArg::Model),
         flag: None,
     },
     CommandSpec {
@@ -1111,18 +1111,18 @@ const COMPACT_SKILLS_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
 }];
 
 const COMPACT_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
-    name: "instructions",
-    kind: ParamKind::Text,
+    name: "model",
+    kind: ParamKind::Dynamic,
     required: false,
     accepts_text: false,
-    description: "web.commands.compact.param.instructions.desc",
-    placeholder: "web.commands.compact.param.instructions.placeholder",
-    default_behavior: "web.commands.compact.param.instructions.default",
+    description: "web.commands.compact.param.model.desc",
+    placeholder: "web.commands.compact.param.model.placeholder",
+    default_behavior: "web.commands.compact.param.model.default",
     default_conflicts: &[],
     default_requires: &[],
     default_available_during_task: None,
     choices: &[],
-    dynamic: None,
+    dynamic: Some(DynamicSource::Model),
     text_conflicts: &[],
     text_requires: &[],
     text_available_during_task: None,

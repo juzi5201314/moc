@@ -671,9 +671,22 @@ export function runSlash(
     case "retry":
       void retrySession(sessionId);
       break;
-    case "compact":
-      void triggerSessionCompact(sessionId, args);
+    case "compact": {
+      const trimmed = args.trim();
+      if (!trimmed) {
+        void triggerSessionCompact(sessionId);
+        break;
+      }
+      const normalized = trimmed.startsWith("model://")
+        ? trimmed.slice("model://".length)
+        : trimmed;
+      if (!normalized || /\s/.test(normalized)) {
+        toast.error(t("slash.usage", { usage: "/compact [provider/model[:level]]" }));
+        break;
+      }
+      void triggerSessionCompact(sessionId, normalized);
       break;
+    }
     case "model":
       useUi.getState().set({ modelPicker: sessionId });
       break;

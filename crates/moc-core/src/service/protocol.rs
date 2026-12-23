@@ -1264,21 +1264,34 @@ impl AgentService for Core {
                     .map_err(|error| {
                         write_lease_error(&core_cloned, &session_id, &record, error)
                     })?;
-                let noop = {
+                let (cwd, noop) = {
                     let state = record.state.lock().await;
-                    state.summary.is_none()
+                    let noop = state.summary.is_none()
                         && !state
                             .transcript
                             .iter()
                             .skip(state.context_start)
-                            .any(|entry| entry.context_message().is_some())
+                            .any(|entry| entry.context_message().is_some());
+                    (state.session.cwd.clone(), noop)
                 };
+                let requested_model = params
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                if let Some(selector) = requested_model {
+                    let config = inner
+                        .project_config(std::path::Path::new(&cwd))
+                        .map_err(to_rpc)?;
+                    compact::resolve_compaction_model(&config, selector).map_err(to_rpc)?;
+                }
                 if noop {
                     (
                         Ok(CompactResult {
                             entry_id: None,
                             duration_ms: None,
                             method: "noop".into(),
+                            model: None,
                             tokens_before: 0,
                             tokens_after: 0,
                             full: false,
@@ -1298,8 +1311,8 @@ impl AgentService for Core {
                         &inner,
                         &op,
                         &session_id,
-                        params.instructions.as_deref(),
                         None,
+                        requested_model,
                         None,
                     )
                     .await

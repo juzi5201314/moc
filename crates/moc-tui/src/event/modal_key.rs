@@ -22,6 +22,7 @@ struct Actions {
     config_pick: Option<(Vec<String>, String, String)>,
     swarm_pick: Option<String>,
     model_uri_pick: Option<(std::ops::Range<usize>, String)>,
+    compact_model_pick: Option<(std::ops::Range<usize>, String)>,
     session_apply: Option<(Option<String>, String)>,
     /// 计划审阅「新会话模型」芯片的选中结果：写回停放的审阅状态，不走会话通道。
     plan_model_pick: Option<String>,
@@ -91,6 +92,7 @@ pub(super) fn handle_modal_key(
         config_pick,
         swarm_pick,
         model_uri_pick,
+        compact_model_pick,
         session_apply,
         plan_model_pick,
         fast_mode_apply,
@@ -117,6 +119,12 @@ pub(super) fn handle_modal_key(
     if let Some((range, selector)) = model_uri_pick {
         let inserted = format!("model://{selector}");
         app.prompt.replace_range(range, &inserted, true);
+        app.completion = None;
+        app.completion_prefix = None;
+        app.prompt_changed();
+    }
+    if let Some((range, selector)) = compact_model_pick {
+        app.prompt.replace_range(range, &selector, false);
         app.completion = None;
         app.completion_prefix = None;
         app.prompt_changed();

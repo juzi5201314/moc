@@ -122,7 +122,7 @@ async fn grok_build_full_replace_and_replay() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -153,7 +153,7 @@ async fn grok_build_full_replace_and_replay() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -249,7 +249,7 @@ async fn grok_build_retries_degenerate_summary() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -317,7 +317,7 @@ async fn grok_build_ladder_shrinks_after_context_length() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -385,7 +385,7 @@ async fn grok_build_prefire_feeds_note1_into_second_pass() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -484,7 +484,7 @@ async fn grok_build_failure_classes_share_three_attempts() {
             .client
             .call::<SessionCompact>(SessionCompactParams {
                 session_id: id.clone(),
-                instructions: None,
+                model: None,
             })
             .await;
         assert_eq!(result.is_ok(), succeeds, "结果：{result:?}");
@@ -523,7 +523,7 @@ async fn grok_build_preserves_prunable_input_and_reads_archive() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -596,7 +596,7 @@ async fn moc_soft_default_unchanged() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();

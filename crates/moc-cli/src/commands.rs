@@ -390,7 +390,7 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         id: CommandId::Compact,
         name: "compact",
         aliases: &[],
-        usage: "",
+        usage: "[model]",
         description: "cli.commands.compact.desc",
         group: CommandGroup::Context,
         execution: CommandExecutionKind::MainOperation,

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 17d52a262a9f7679
+// schema sha256: 9b67bf006d2df918
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -485,7 +485,7 @@ export type SessionRequirementTag =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "DynamicSource".
  */
-export type DynamicSource = "sandbox_mode" | "mcp_server";
+export type DynamicSource = "sandbox_mode" | "mcp_server" | "model";
 /**
  * 参数填写形态：驱动前端的二级菜单、参数补全、命令胶囊收拢与输入引导。
  *
@@ -1649,6 +1649,10 @@ export type SessionUpdate =
        */
       full: boolean;
       method: string;
+      /**
+       * 本次摘要使用的模型选择器；纯本地裁剪或旧服务端省略。
+       */
+      model?: string | null;
       /**
        * 逐阶段 token 变化；旧服务端与无操作的压缩省略。
        */
@@ -3224,6 +3228,10 @@ export interface CompactResult {
   full: boolean;
   method: string;
   /**
+   * 本次生成摘要实际使用的模型选择器；无操作、纯裁剪（未复用摘要）或旧服务端没有此字段。
+   */
+  model?: string | null;
+  /**
    * 逐阶段 token 变化；无操作与旧服务端没有此字段。
    */
   stages?: CompactStage[];
@@ -3264,6 +3272,10 @@ export interface CompactionInfo {
    */
   full?: boolean | null;
   method: string;
+  /**
+   * 本次摘要使用的模型选择器；旧日志或纯本地裁剪未记录时省略。
+   */
+  model?: string | null;
   /**
    * 逐阶段 token 变化；旧日志没有此字段。
    */
@@ -6418,7 +6430,11 @@ export interface SessionCancelResult {
  * via the `definition` "SessionCompactParams".
  */
 export interface SessionCompactParams {
-  instructions?: string | null;
+  /**
+   * 可选：仅用于本次压缩的模型选择器（`<provider>/<model>[:<level>]`，支持省略或携带 `model://` 前缀）；
+   * 缺省使用会话当前模型。压缩完成后会话继续使用原模型。
+   */
+  model?: string | null;
   session_id: string;
 }
 /**
@@ -8375,6 +8391,10 @@ export interface SessionUpdateParams {
          */
         full: boolean;
         method: string;
+        /**
+         * 本次摘要使用的模型选择器；纯本地裁剪或旧服务端省略。
+         */
+        model?: string | null;
         /**
          * 逐阶段 token 变化；旧服务端与无操作的压缩省略。
          */

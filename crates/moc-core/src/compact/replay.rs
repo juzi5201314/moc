@@ -494,7 +494,7 @@ fn strip_reasoning(message: Message) -> (Message, bool) {
     )
 }
 
-fn has_substantive_content(message: &Message) -> bool {
+pub(super) fn has_substantive_content(message: &Message) -> bool {
     message.content.with_parts(|parts| {
         parts.iter().any(|part| {
             matches!(

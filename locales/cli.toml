@@ -157,7 +157,7 @@ desc = { zh = "基于当前上下文继续执行", en = "Continue with the exist
 desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clear the summary cache" }
 
 [cli.commands.compact]
-desc = { zh = "压缩当前上下文", en = "Compact the current context" }
+desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally specifying a compaction model and thinking level" }
 
 [cli.commands.usage]
 desc = { zh = "查看当前会话模型用量", en = "Show model usage of the current session" }
@@ -218,6 +218,7 @@ usage_debuginfo = { zh = "用法：/debuginfo", en = "Usage: /debuginfo" }
 usage_session = { zh = "用法：/session", en = "Usage: /session" }
 usage_model = { zh = "用法：/model <provider/model>", en = "Usage: /model <provider/model>" }
 usage_approve = { zh = "用法：/approve <execute|compact|new [engine]|reject>", en = "Usage: /approve <execute|compact|new [engine]|reject>" }
+usage_compact = { zh = "用法：/compact [provider/model[:level]]", en = "Usage: /compact [provider/model[:level]]" }
 model_compact_notice = { zh = "%{notice}；切换会先用 %{model} 压缩上下文（压缩后不超过 %{target} tokens）", en = "%{notice}; switching compacts the context with %{model} first (down to %{target} tokens)" }
 model_confirm = { zh = "是否切换到 %{model} 并压缩？[y/N] ", en = "Switch to %{model} and compact? [y/N] " }
 model_cancelled = { zh = "已取消切换，模型仍为 %{model}", en = "Switch cancelled; model stays %{model}" }

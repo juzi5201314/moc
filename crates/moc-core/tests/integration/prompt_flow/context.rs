@@ -128,7 +128,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
     client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .expect("compact with switched model");

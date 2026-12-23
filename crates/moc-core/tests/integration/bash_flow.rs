@@ -143,7 +143,7 @@ async fn manual_bash_context_survives_resume_and_compaction_without_private_outp
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();

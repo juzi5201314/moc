@@ -56,7 +56,7 @@ async fn run(history: &[&str], responses: Vec<Option<String>>) -> (Value, String
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();

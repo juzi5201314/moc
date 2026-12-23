@@ -436,7 +436,7 @@ async fn approve_plan_body(
             op,
             &params.session_id,
             Some("Preserve the plan and key decisions"),
-            Some(&execution_model.selector),
+            None,
             Some(plan.markdown.as_str()),
         )
         .await

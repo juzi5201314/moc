@@ -166,7 +166,7 @@ async fn long_turn_compacts_tool_groups_but_preserves_latest_user_request() {
             .client
             .call::<SessionCompact>(SessionCompactParams {
                 session_id: session.clone(),
-                instructions: None,
+                model: None,
             })
             .await
             .unwrap();
@@ -245,7 +245,7 @@ async fn anchor_gaps_are_fed_back_and_repaired() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
-            instructions: Some("保留任务目标、约束与关键事实".into()),
+            model: None,
         })
         .await
         .expect("锚点缺口必须通过重试修好，而不是让压缩失败");
@@ -309,7 +309,7 @@ async fn unusable_summaries_fall_back_to_a_deterministic_checkpoint() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
-            instructions: Some("保留任务目标、约束与关键事实".into()),
+            model: None,
         })
         .await
         .expect("模型一直不合格时也必须产出可用 checkpoint");
@@ -373,7 +373,7 @@ async fn fallback_preserves_the_previous_checkpoint_across_generations() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
-            instructions: Some("保留任务目标、约束与关键事实".into()),
+            model: None,
         })
         .await
         .expect("第一次压缩成功");
@@ -383,7 +383,7 @@ async fn fallback_preserves_the_previous_checkpoint_across_generations() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
-            instructions: Some("保留任务目标、约束与关键事实".into()),
+            model: None,
         })
         .await
         .expect("第二次压缩即使模型退化也必须成功");
@@ -464,7 +464,7 @@ async fn rejected_options_and_plan_steps_are_repaired_not_dropped() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
-            instructions: Some("保留任务目标、约束与关键事实".into()),
+            model: None,
         })
         .await
         .expect("丢掉被否决方案时必须重试修好，而不是接受");
@@ -544,7 +544,7 @@ async fn the_previous_checkpoint_reaches_the_summarizer_as_injected_context() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
-            instructions: Some("保留任务目标、约束与关键事实".into()),
+            model: None,
         })
         .await
         .expect("第一次压缩成功");
@@ -554,7 +554,7 @@ async fn the_previous_checkpoint_reaches_the_summarizer_as_injected_context() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: session.clone(),
-            instructions: Some("保留任务目标、约束与关键事实".into()),
+            model: None,
         })
         .await
         .expect("第二次压缩成功");

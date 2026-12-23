@@ -19,8 +19,11 @@ import {
   resolveParamChoices,
 } from "@/lib/command-params";
 import { useT } from "@/lib/i18n";
+import { COMPACT_CURRENT_MODEL, formatModelLabel } from "@/lib/models";
 import { cn } from "@/lib/utils";
+import { selectModels, useConnection } from "@/store/connection";
 import { RequirementBadge, StatusDot } from "./command-menu";
+import { PickerPanel } from "./model-select-popover";
 
 function isChoiceSlot(slot: CommandChipArg, choices: ResolvedChoice[]): boolean {
   if (slot.param.kind === "choice") return true;
@@ -43,6 +46,7 @@ export function CommandChipEditor({
   parsed,
   text,
   ctx,
+  currentModel,
   getAnchorElement,
   onApply,
   onClose,
@@ -52,12 +56,15 @@ export function CommandChipEditor({
   parsed: ParsedCommandChip;
   text: string;
   ctx: CommandContext;
+  /** 当前会话主模型选择器；用于单槽模型参数（如 `/compact`）展示「Current model」标签。 */
+  currentModel?: string;
   /** 返回当前命令胶囊 DOM（或降级容器），避免参数变更时锚点失联。 */
   getAnchorElement: () => HTMLElement | null;
   onApply: (nextText: string, caret: number, close: boolean, expectsText: boolean) => void;
   onClose: (restoreFocus: boolean) => void;
 }) {
   const t = useT();
+  const models = useConnection(selectModels);
   const firstInputRef = useRef<HTMLInputElement>(null);
   const getAnchorRef = useRef(getAnchorElement);
   getAnchorRef.current = getAnchorElement;
@@ -82,7 +89,11 @@ export function CommandChipEditor({
     });
   }, [parsed.command, parsed.editableSlots, ctx]);
 
-  const hasScalarInputs = slotDescriptors.some((entry) => !entry.asChoices);
+  const isSingleModelSlot =
+    slotDescriptors.length === 1 &&
+    slotDescriptors[0].slot.param.kind === "dynamic" &&
+    slotDescriptors[0].slot.param.dynamic === "model";
+  const hasScalarInputs = !isSingleModelSlot && slotDescriptors.some((entry) => !entry.asChoices);
   const slotSignature = parsed.editableSlots
     .map((slot) => `${slot.param.name}:${slot.param.kind}:${slot.value}`)
     .join("|");
@@ -187,6 +198,67 @@ export function CommandChipEditor({
       onClose(true);
     }
   };
+
+  const modelCurrentSpecials = useMemo(() => {
+    const label = formatModelLabel(currentModel, models);
+    return [
+      {
+        value: COMPACT_CURRENT_MODEL,
+        label: label
+          ? `${t("pop.ctx_compact_current_model")} (${label})`
+          : t("pop.ctx_compact_current_model"),
+        keywords: ["current", "default", "当前", "默认"],
+      },
+    ];
+  }, [currentModel, models, t]);
+
+  if (isSingleModelSlot) {
+    const rawSlotValue = slotDescriptors[0].slot.value.trim();
+    const normalizedValue = rawSlotValue.startsWith("model://")
+      ? rawSlotValue.slice("model://".length)
+      : rawSlotValue;
+    return (
+      <Popover
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) onClose(false);
+        }}
+      >
+        <PopoverAnchor virtualRef={anchorRef} />
+        <PopoverContent
+          side={side}
+          align="start"
+          sideOffset={6}
+          collisionPadding={12}
+          role="dialog"
+          aria-label={t("cmd.edit_params")}
+          data-slot="command-chip-editor"
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          onInteractOutside={(event) => {
+            const target = event.target as Node | null;
+            if (target && getAnchorElement()?.contains(target)) {
+              event.preventDefault();
+            }
+          }}
+          className="flex max-h-(--radix-popover-content-available-height) w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0"
+        >
+          <PickerPanel
+            selector={normalizedValue || COMPACT_CURRENT_MODEL}
+            specials={modelCurrentSpecials}
+            readOnly
+            allowFusion={false}
+            showManage={false}
+            onPick={(selected) => {
+              const nextValue = selected === COMPACT_CURRENT_MODEL ? "" : selected;
+              const result = applyCommandChipEdit(parsed, text, [nextValue], ctx);
+              onApply(result.text, result.caret, true, result.expectsText);
+            }}
+            onClose={() => onClose(true)}
+          />
+        </PopoverContent>
+      </Popover>
+    );
+  }
 
   let scalarCursor = 0;
 

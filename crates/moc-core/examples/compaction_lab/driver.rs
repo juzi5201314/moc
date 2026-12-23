@@ -260,8 +260,7 @@ impl Session<'_> {
                 client,
                 client.call::<SessionCompact>(SessionCompactParams {
                     session_id: self.id.clone(),
-                    // Some("") 也会跳过 shake。
-                    instructions: None,
+                    model: None,
                 }),
             )
             .await;

@@ -1204,11 +1204,11 @@ function hasBodyCompatibleBranch(command: SlashCommand, ctx: CommandContext): bo
   return false;
 }
 
-/** 命令的根参数是否具备可交互的子命令 / 枚举二级菜单。 */
+/** 命令的根参数是否具备可交互的子命令 / 枚举二级菜单（模型选择器由独立浮层承接）。 */
 export function hasInteractiveSubmenu(command: SlashCommand): boolean {
   const root = command.params?.[0];
   if (!root) return false;
-  return root.kind === "choice" || root.kind === "dynamic";
+  return root.kind === "choice" || (root.kind === "dynamic" && root.dynamic !== "model");
 }
 
 /** 一级菜单行尾指示：仅子命令型命令展示 `›`（状态类附可读当前值），参数说明留给二级面板与选中后提示。 */
@@ -1217,7 +1217,7 @@ export function commandTrailing(
   ctx: CommandContext,
 ): CommandTrailing | null {
   const root = command.params?.[0];
-  if (!root || (root.kind !== "choice" && root.kind !== "dynamic")) {
+  if (!root || (root.kind !== "choice" && (root.kind !== "dynamic" || root.dynamic === "model"))) {
     return null;
   }
   const currentValue =
@@ -1451,7 +1451,7 @@ export function buildSubmenuItems(
   ctx: CommandContext,
 ): { sections: SubmenuSection[]; flat: SubmenuAction[] } {
   const root = command.params?.[0];
-  if (!root || (root.kind !== "choice" && root.kind !== "dynamic")) {
+  if (!root || (root.kind !== "choice" && (root.kind !== "dynamic" || root.dynamic === "model"))) {
     return { sections: [], flat: [] };
   }
   const sections: SubmenuSection[] = [];
@@ -1743,6 +1743,11 @@ export function resolveStage2(
         ghostPlaceholder:
           argText === "" && caretAtEnd ? (currentParam.placeholder ?? undefined) : undefined,
       };
+    }
+
+    // `model` 动态参数由独立只读模型选择器浮层直接承接，不在阶段二叠放文本引导或平铺列表。
+    if (currentParam.kind === "dynamic" && currentParam.dynamic === "model") {
+      return null;
     }
 
     const choices = resolveParamChoices(command, currentParam, ctx);
@@ -2145,7 +2150,7 @@ export function resolveCommandInvocation(
           }
           break;
         }
-        if (param.dynamic === "mcp_server" && !param.acceptsText) {
+        if ((param.dynamic === "mcp_server" || param.dynamic === "model") && !param.acceptsText) {
           branchKind = "scalar";
           trailingText = token;
           if (afterToken !== "") {
@@ -2649,8 +2654,12 @@ export function parseCommandChip(
         }
         continue;
       }
-      // MCP server 列表尚未加载或手动输入自定义服务名时，单个非空白标识仍视作 server 参数。
-      if (param.kind === "dynamic" && param.dynamic === "mcp_server" && !param.acceptsText) {
+      // MCP server / 模型选择器参数作为单个非空白标识收拢进命令胶囊，点击可直接打开对应选择器修改。
+      if (
+        param.kind === "dynamic" &&
+        (param.dynamic === "mcp_server" || param.dynamic === "model") &&
+        !param.acceptsText
+      ) {
         const arg: CommandChipArg = { from: tokenStart, to: tokenEnd, value: raw, param };
         chipArgs.push(arg);
         editableSlots.push(arg);

@@ -312,6 +312,8 @@ pub enum ModelTarget {
     Swarm,
     /// `model://` 输入补全：只读继承记忆与排序，选中后把 `model://<selector> ` 插回输入框。
     ModelUri { replace_range: Range<usize> },
+    /// `/compact` 压缩模型选择：只读继承记忆与排序，选中后把 `<selector>` 填入参数槽，不改会话模型与记忆。
+    CompactModel { replace_range: Range<usize> },
     /// 计划审阅「新会话模型」芯片：选中写回停放的审阅状态，不切换会话模型。
     PlanExecution,
     /// `/config` 的模型角色字段：选中后写回该路径的配置值。

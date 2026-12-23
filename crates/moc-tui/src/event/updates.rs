@@ -391,6 +391,8 @@ pub(super) fn apply_update_and_refresh(
 /// 多阶段压缩按执行顺序串起各段终点，先裁剪后摘要时是三段。
 pub(super) fn compaction_done_note(
     full: bool,
+    model: Option<&str>,
+    session_model: Option<&str>,
     tokens_before: u64,
     tokens_after: u64,
     stages: &[moc_protocol::CompactStage],
@@ -401,6 +403,16 @@ pub(super) fn compaction_done_note(
         .collect::<Vec<_>>()
         .join(" → ");
     if full {
+        if let Some(model) = model
+            && session_model.is_some_and(|current| current != model)
+        {
+            return t!(
+                "tui.event.compacted_with_model_fmt",
+                model = model,
+                chain = chain
+            )
+            .into_owned();
+        }
         t!("tui.event.compacted_fmt", chain = chain).into_owned()
     } else {
         t!("tui.event.trimmed_fmt", chain = chain).into_owned()
@@ -757,15 +769,24 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::ContextCompactionStarted => app.start_compaction(),
         SessionUpdate::ContextCompacted {
             method: _,
+            model,
             tokens_before,
             tokens_after,
             full,
             stages,
             ..
-        } => app.finish_compaction(
-            compaction_done_note(full, tokens_before, tokens_after, &stages),
-            NoteTone::Info,
-        ),
+        } => {
+            let session_model = app.session.as_ref().map(|s| s.model.as_str());
+            let text = compaction_done_note(
+                full,
+                model.as_deref(),
+                session_model,
+                tokens_before,
+                tokens_after,
+                &stages,
+            );
+            app.finish_compaction(text, NoteTone::Info);
+        }
         SessionUpdate::ContextCompactionFailed { message } => {
             app.finish_compaction(
                 t!("tui.steer.compact_failed_fmt", err = message.as_str()).into_owned(),

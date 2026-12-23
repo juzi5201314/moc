@@ -914,7 +914,7 @@ async fn disabled_auto_threshold_keeps_manual_compaction_available() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();
@@ -1330,7 +1330,7 @@ async fn failed_manual_compaction_preserves_upstream_error_and_history() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap_err();
@@ -1439,7 +1439,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
                 .client
                 .call::<SessionCompact>(SessionCompactParams {
                     session_id: id.clone(),
-                    instructions: Some("保留当前任务".into()),
+                    model: None,
                 })
                 .await
                 .unwrap();
@@ -1533,7 +1533,7 @@ async fn shake_archives_the_full_pre_compaction_history() {
     h.client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .expect_err("不能归档时必须停止裁剪");
@@ -1624,7 +1624,7 @@ async fn manual_compact_runs_soft_even_when_shake_creates_headroom() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .expect("手动压缩应走完 shake 与 soft");
@@ -1676,7 +1676,7 @@ async fn shake_disabled_skips_pruning_and_runs_soft_directly() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .expect("关闭 shake 后应直接走完 soft 摘要");
@@ -1726,7 +1726,7 @@ async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event()
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .expect("先裁剪后摘要");
@@ -1800,8 +1800,8 @@ async fn shake_without_headroom_rolls_into_soft_and_reports_one_terminal_event()
 async fn compaction_failure_keeps_entries_appended_by_the_failed_method() {
     let (h, id, _upstream) = prunable_session(
         "[compaction]\nmethod='moc'\nthreshold={mode='tokens',value=900000}\n\
-         protect_recent_tool_tokens=0\n[compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\n\
-         tail_chars=10\n",
+         protect_recent_tool_tokens=0\n[compaction.shake]\nenabled=false\nsoft_trim_chars=100\n\
+         head_chars=10\ntail_chars=10\n",
         "",
     )
     .await;
@@ -1820,7 +1820,7 @@ async fn compaction_failure_keeps_entries_appended_by_the_failed_method() {
         })
         .mount(&_upstream)
         .await;
-    // 下一次普通压缩走本地裁剪；整表 rewrite 不能丢掉失败摘要记录的用量。
+    // 先在关闭 shake 时触发一次失败摘要，再启用 shake 做整表 rewrite，确认不丢失失败摘要用量。
     let before = h
         .client
         .call::<SessionUsage>(SessionUsageParams {
@@ -1831,7 +1831,7 @@ async fn compaction_failure_keeps_entries_appended_by_the_failed_method() {
     h.client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: Some("保留任务状态".into()),
+            model: None,
         })
         .await
         .expect_err("摘要修复被拒绝必须失败");
@@ -1846,11 +1846,34 @@ async fn compaction_failure_keeps_entries_appended_by_the_failed_method() {
         failed.total.calls > before.total.calls,
         "失败摘要也必须计量"
     );
+    let cwd = h.root.path().join("work").to_string_lossy().into_owned();
+    let moc_protocol::ConfigReply::Settings(view) = h
+        .client
+        .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::Read {
+            scope: moc_protocol::ConfigScope::Global,
+            cwd: cwd.clone(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("应返回配置文档");
+    };
+    let mut edited = view.document;
+    edited["compaction"]["shake"]["enabled"] = json!(true);
+    h.client
+        .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::Save {
+            scope: moc_protocol::ConfigScope::Global,
+            cwd,
+            document: edited,
+            revision: view.revision,
+        })
+        .await
+        .unwrap();
     let compacted = h
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .expect("失败后由 shake 接管");
@@ -2146,5 +2169,231 @@ async fn automatic_retry_wait_is_cancellable() {
             .iter()
             .all(|entry| !entry.message.text().contains("失败预览"))
     );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn manual_compact_with_custom_model_and_thinking_level_resumes_seamlessly() {
+    let main_upstream = MockServer::builder().start().await;
+    let compact_upstream = MockServer::builder().start().await;
+
+    // 主模型为 OpenAI Responses（带不透明加密 reasoning item + 图片输入）。
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let text = body.to_string();
+            let reply = if text.contains("CROSS-MODEL-SUMMARY-MARKER") {
+                "主模型已无缝承接外部摘要。"
+            } else {
+                "已查看 src/app.rs 中的配置与截图。"
+            };
+            let sse = format!(
+                concat!(
+                    "event: response.output_item.done\n",
+                    "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"ENC_BLOB\",\"summary\":[{{\"type\":\"summary_text\",\"text\":\"main reasoning\"}}]}}}}\n\n",
+                    "event: response.output_text.delta\n",
+                    "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{reply}\"}}\n\n",
+                    "event: response.completed\n",
+                    "data: {{\"type\":\"response.completed\",\"response\":{{\"status\":\"completed\",\"usage\":{{\"input_tokens\":500,\"output_tokens\":20,\"total_tokens\":520}}}}}}\n\n"
+                ),
+                reply = reply,
+            );
+            ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream")
+        })
+        .mount(&main_upstream)
+        .await;
+
+    // 独立压缩模型为 Anthropic Messages（纯文本不支持图片，若收到 Responses reasoning item 会直接编码失败）。
+    let mut summary_body = String::from(
+        "\
+## Primary Request and Intent\n\
+The user inspected src/app.rs and shared a screenshot.\n\
+## Key Technical Concepts\n\
+CROSS-MODEL-SUMMARY-MARKER\n\
+## Decisions and Rejected Options\n\
+None\n\
+## Files and Code\n\
+src/app.rs\n\
+## Errors and Fixes\n\
+None\n\
+## Pending Jobs\n\
+None\n\
+## Plan Status\n\
+None\n\
+## Current Work\n\
+Reviewed src/app.rs and screenshot details.\n\
+## Next Step\n\
+Continue edits on src/app.rs.\n\
+## Critical Context\n\
+CROSS-MODEL-SUMMARY-MARKER\n",
+    );
+    for index in 0..20 {
+        summary_body.push_str(&format!(
+            "Detail {index}: keep src/app.rs config aligned with verified constraints.\n"
+        ));
+    }
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "msg_compact_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-compact",
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": summary_body}],
+            "usage": {"input_tokens": 300, "output_tokens": 80}
+        })))
+        .mount(&compact_upstream)
+        .await;
+
+    let extra = format!(
+        "[compaction]\nmethod='moc'\nauto=false\nkeep_recent_tokens=0\n[compaction.shake]\nenabled=false\n\
+         [providers.test.models.main-vision]\ncontext_window=200000\nmax_output_tokens=4096\nreasoning=true\nthinking_levels=['low','high']\ninput=['text','image']\n\
+         [providers.compactor]\napi='anthropic_messages'\nbase_url='{}/v1'\napi_key='k'\nretry={{max_attempts=1,max_backoff_secs=0.001}}\n\
+         [providers.compactor.models.claude-compact]\ncontext_window=1000000\nmax_output_tokens=4096\nreasoning=true\nthinking_levels=['low','medium','high']\ninput=['text']\n\
+         [models.fusion]\nlead='test/main-vision:high'\nsidekick='compactor/claude-compact:low'\n",
+        compact_upstream.uri()
+    );
+    let h = Harness::with_roles(
+        &main_upstream.uri(),
+        "openai_responses",
+        "test/main-vision:high",
+        "test/main-vision:high",
+        &extra,
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+
+    // 1. 校验非法参数：多词文本（旧指令）、未知模型、Fusion 组合均在空会话时即被拒绝。
+    for bad in [
+        "保留当前任务 与路径",
+        "missing/model:low",
+        "fusion",
+        "fusion:test/main-vision:high+compactor/claude-compact:low",
+    ] {
+        assert!(
+            h.client
+                .call::<SessionCompact>(SessionCompactParams {
+                    session_id: id.clone(),
+                    model: Some(bad.into()),
+                })
+                .await
+                .is_err(),
+            "非法压缩模型必须被拒绝：{bad}"
+        );
+    }
+
+    // 2. 主模型完成一轮含图片与加密思考块的对话。
+    let tiny_png = moc_llm::ImageSource::Base64 {
+        media_type: "image/png".into(),
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".into(),
+    };
+    let reply = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![
+                InputPart::Text {
+                    text: "请检查 src/app.rs 与这张截图".into(),
+                },
+                InputPart::Image {
+                    source: tiny_png,
+                    detail: None,
+                },
+            ],
+            mode: None,
+            enter_plan: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap();
+    assert!(reply.message.text().contains("src/app.rs"));
+
+    // 3. 指定跨供应商、纯文本且带 `model://` 前缀与思考等级的压缩模型执行手动压缩。
+    let selection_path = h.root.path().join("home/model-selection.toml");
+    let selection_before = std::fs::read_to_string(&selection_path).ok();
+    let compacted = h
+        .client
+        .call::<SessionCompact>(SessionCompactParams {
+            session_id: id.clone(),
+            model: Some("model://compactor/claude-compact:medium".into()),
+        })
+        .await
+        .expect("跨协议纯文本模型应成功压缩含加密思考块与图片的会话");
+    assert_eq!(compacted.method, "soft");
+    assert!(compacted.full);
+    assert_eq!(
+        compacted.model.as_deref(),
+        Some("compactor/claude-compact:medium")
+    );
+
+    // 校验压缩请求确实发给 compactor 且带上了 medium 思考等级、无图片块、无 reasoning item。
+    let compact_reqs = compact_upstream.received_requests().await.unwrap();
+    assert_eq!(compact_reqs.len(), 1);
+    let compact_body: Value = serde_json::from_slice(&compact_reqs[0].body).unwrap();
+    assert_eq!(compact_body["model"], "claude-compact");
+    assert_eq!(compact_body["output_config"]["effort"], "medium");
+    let compact_wire = compact_body.to_string();
+    assert!(
+        !compact_wire.contains("ENC_BLOB") && !compact_wire.contains("\"type\":\"image\""),
+        "跨模型压缩输入不得残留源模型密文或纯文本模型不支持的图片块：{compact_wire}"
+    );
+
+    // 校验会话主模型未被篡改、未广播 ModelChanged、ContextCompacted 透传压缩模型。
+    let updates = h.updates.lock().clone();
+    assert!(
+        !updates
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::ModelChanged { .. })),
+        "指定压缩模型不得修改会话当前模型"
+    );
+    assert!(updates.iter().any(|u| matches!(
+        u,
+        SessionUpdate::ContextCompacted { model: Some(m), .. }
+            if m == "compactor/claude-compact:medium"
+    )));
+    let loaded = h.load(&id).await;
+    assert_eq!(loaded.session.model, "test/main-vision:high");
+
+    // 4. 压缩完成后原主模型无缝继续对话，并收到新生成的摘要上下文。
+    let continued = h.prompt(&id, "继续处理 src/app.rs").await;
+    assert!(continued.message.text().contains("无缝承接外部摘要"));
+    let main_reqs = main_upstream.received_requests().await.unwrap();
+    assert_eq!(main_reqs.len(), 2, "主模型首轮与续跑各 1 次请求，不承担压缩请求");
+    let second_body: Value = serde_json::from_slice(&main_reqs[1].body).unwrap();
+    assert_eq!(second_body["model"], "main-vision");
+    assert_eq!(second_body["reasoning"]["effort"], "high");
+    assert!(second_body.to_string().contains("CROSS-MODEL-SUMMARY-MARKER"));
+
+    // 校验用量按各自真实模型记账，且未污染最近模型记忆。
+    let usage = h
+        .client
+        .call::<SessionUsage>(SessionUsageParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        usage
+            .models
+            .iter()
+            .any(|m| m.model == "compactor/claude-compact:medium"),
+        "压缩模型用量应独立记账：{:?}",
+        usage.models
+    );
+    let selection_after = std::fs::read_to_string(&selection_path).ok();
+    assert_eq!(
+        selection_after, selection_before,
+        "手动指定压缩模型不得修改模型选择记忆"
+    );
+    assert!(
+        !selection_after
+            .as_deref()
+            .is_some_and(|raw| raw.contains("compactor/claude-compact")),
+        "压缩模型不得出现在 model-selection.toml 中"
+    );
+
     h.close().await;
 }

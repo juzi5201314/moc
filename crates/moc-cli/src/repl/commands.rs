@@ -365,10 +365,20 @@ pub(super) async fn run_command(
             }
         }
         CommandId::Compact => {
+            let trimmed = argument.trim();
+            let model = if trimmed.is_empty() {
+                None
+            } else {
+                let normalized = trimmed.strip_prefix("model://").unwrap_or(trimmed);
+                if normalized.is_empty() || normalized.chars().any(char::is_whitespace) {
+                    bail!("{}", t!("cli.cmd.usage_compact"));
+                }
+                Some(normalized.to_owned())
+            };
             let result = client
                 .call::<SessionCompact>(SessionCompactParams {
                     session_id: session.id.clone(),
-                    instructions: None,
+                    model,
                 })
                 .await?;
             if result.method == "noop" {

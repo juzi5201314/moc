@@ -68,11 +68,11 @@ compact_skills.choice.cleanup.desc = { zh = "清理失效或孤立的 skills 摘
 compact_skills.param.cleanup_scope.desc = { zh = "可选范围，传入 all 将清空全部摘要缓存", en = "Optional scope; pass all to clear every summary cache" }
 compact_skills.param.cleanup_scope.default = { zh = "仅清理已失效的摘要缓存", en = "Clean up only stale summary caches" }
 compact_skills.choice.all.desc = { zh = "清空全部 skills 摘要缓存", en = "Clear all skills summary caches" }
-compact.usage = { zh = "[instructions]", en = "[instructions]" }
-compact.desc = { zh = "压缩当前上下文，可附带重点保留说明", en = "Compact the current context, optionally with focus instructions" }
-compact.param.instructions.desc = { zh = "可选聚焦说明，指定摘要模型重点保留的内容", en = "Optional focus instructions telling the summary model what to preserve" }
-compact.param.instructions.placeholder = { zh = "输入需重点保留的内容…", en = "Specify what to preserve..." }
-compact.param.instructions.default = { zh = "按默认策略自动摘要并归档旧历史", en = "Summarize and archive older history using the default strategy" }
+compact.usage = { zh = "[model]", en = "[model]" }
+compact.desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally using a specific model and thinking level" }
+compact.param.model.desc = { zh = "可选：仅用于本次压缩的模型与思考等级（压缩后继续使用当前模型）", en = "Optional model and thinking level for this compaction only (resumes with the current model afterward)" }
+compact.param.model.placeholder = { zh = "provider/model[:level]", en = "provider/model[:level]" }
+compact.param.model.default = { zh = "使用当前会话模型压缩并归档旧历史", en = "Compact and archive older history with the current session model" }
 model.desc = { zh = "切换模型与思考强度", en = "Switch model and thinking effort" }
 engine.desc = { zh = "切换会话引擎（仅空白会话可用）", en = "Cycle the session engine (blank sessions only)" }
 clm_experimental.desc = { zh = "切换 CLM 实验引擎（启用后锁定）", en = "Toggle the experimental CLM engine (locked once enabled)" }

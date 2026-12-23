@@ -136,6 +136,7 @@ export type NoteBlock = {
 export type CompactionStatus = {
   phase: "running" | "done";
   method?: string;
+  model?: string;
   tokensBefore?: number;
   tokensAfter?: number;
   durationMs?: number;
@@ -1009,6 +1010,7 @@ function completedCompaction(
     compaction: {
       phase: "done",
       method: info.method,
+      model: info.model ?? undefined,
       tokensBefore: info.tokens_before,
       tokensAfter: info.tokens_after,
       durationMs: info.duration_ms ?? undefined,

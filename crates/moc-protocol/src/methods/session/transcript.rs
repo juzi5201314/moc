@@ -119,6 +119,9 @@ impl CompactStage {
 #[serde(deny_unknown_fields)]
 pub struct CompactionInfo {
     pub method: String,
+    /// 本次摘要使用的模型选择器；旧日志或纯本地裁剪未记录时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub tokens_before: u64,
     pub tokens_after: u64,
     /// 压缩开始至 checkpoint 提交前的耗时；旧日志没有此字段。

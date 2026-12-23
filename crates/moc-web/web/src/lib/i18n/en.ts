@@ -658,9 +658,9 @@ export const en: Record<MsgKey, string> = {
   "pop.ctx_compacting": "Compacting…",
   "pop.ctx_compact_title": "Compact context",
   "pop.ctx_compact_desc":
-    "Summarize older history with the current model and archive the original.",
-  "pop.ctx_compact_placeholder": "Optional: focus on key decisions, file paths, or next steps…",
-  "pop.ctx_compact_focus_label": "Compaction focus instructions",
+    "Summarize older history with the selected model and archive the original; the active model resumes seamlessly.",
+  "pop.ctx_compact_model_label": "Compaction model",
+  "pop.ctx_compact_current_model": "Current model",
   "pop.ctx_compact_readonly": "Cannot compact context while in read-only mode.",
   "pop.usage": "View session usage",
   "pop.session_status": "Session status",

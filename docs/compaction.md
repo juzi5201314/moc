@@ -10,7 +10,7 @@
 
 ## 何时压缩，何时结束
 
-`[compaction].threshold` 默认是模型窗口的 **85%**，也可指定固定 token 数。自动压缩在用量超过触发线时启动。手动 `/compact` 无需等到触发线；附带压缩指令时直接请求摘要。
+`[compaction].threshold` 默认是模型窗口的 **85%**，也可指定固定 token 数。自动压缩在用量超过触发线时启动。手动 `/compact [model]` 无需等到触发线，且始终执行完整摘要；可附带 `<provider>/<model>[:<level>]`（支持 `model://` 前缀与只读模型选择器补全）临时指定仅用于本次压缩的模型与思考等级，压缩完成后自动无缝交还当前会话模型继续（不修改会话模型与模型选择记忆）。
 
 `moc` 默认先执行本地裁剪（`[compaction.shake].enabled = true`）。将其设为 `false` 时跳过本地裁剪，直接调用模型生成摘要（`soft`）。启用 `shake` 时，只在以下两项都满足的情况下以本地裁剪结束，否则继续摘要：
 
@@ -46,7 +46,7 @@
 
 - **纯本地裁剪**：`full = false`，阶段链只有 `shake`。包括只折叠重复写入、没有改写工具结果的情况。
 - **先裁剪后摘要**：`full = true`，阶段链依次为 `shake` 与 `soft`，各段前后 token 首尾相接。
-- **直接摘要**：`grok_build`、`eocc`、带指令的手动压缩、关闭 `compaction.shake.enabled`，或 `moc` 没有可本地裁剪的内容时，阶段链只有摘要一段。
+- **直接摘要**：`grok_build`、`eocc`、关闭 `compaction.shake.enabled`，或 `moc` 没有可本地裁剪的内容时，阶段链只有摘要一段。
 
 `method` 记录检查点中摘要内容的来源算法：纯本地裁剪时保留上一份摘要的算法名以维持回放结构，判断该次压缩是否调用了模型应看 `full` 及 `stages` 中各段的 `method`。
 

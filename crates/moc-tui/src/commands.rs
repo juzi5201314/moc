@@ -466,7 +466,7 @@ pub const COMMANDS: &[CommandSpec<CommandId>] = &[
         conflicts: &[SessionConflictTag::SwarmMember],
         requires: &[],
         reject_nested_command: false,
-        args: ArgCompletion::None,
+        args: ArgCompletion::Dynamic(DynamicArg::Model),
         flag: None,
     },
     CommandSpec {
