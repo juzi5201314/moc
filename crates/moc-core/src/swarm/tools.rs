@@ -63,10 +63,10 @@ impl Tool for BoardTool {
     fn description(&self) -> &'static str {
         match self.0 {
             "swarm" => {
-                "Manage this swarm. add requires name, kind, group, and task (or tasks); always pass a crisp summary/summaries for UI display, put owned paths in writes instead of task preambles, and pass optional model only when the user explicitly requests one. title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval when available. status/models inspect the roster and selectors; model/kill/resume/channel manage members and board channels."
+                "Manage this swarm. add creates a worker for a distinct job, kind, or phase (even sequential); pass name, kind, group, task (or tasks), crisp summary/summaries, owned paths in writes, and optional model only when the user explicitly requests one. title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval when available. status inspects members (kind, done, writes) and slots (used/max); models lists selectors; kill retires looping or finished members to free slots while keeping history; model/resume/channel manage members and channels."
             }
             "post_message" => {
-                "Post to the board. Address @name, @group, @#channel or @all; cite #seq inline."
+                "Post to the board for same-role follow-ups, handoffs, and decisions. Address @name, @group, @#channel or @all; cite #seq inline."
             }
             "read_board" => {
                 "Read visible posts since your processed cursor. Follow more before waiting."

@@ -1254,3 +1254,123 @@ fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     );
     assert_eq!(state.member("lead-verify").unwrap().source, "coordinator");
 }
+
+#[tokio::test]
+async fn coordinator_mention_resets_done_and_status_reports_slots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n[swarm]\nmax_members=4\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let inner = &core.inner;
+    let cfg = inner.project_config(tmp.path()).unwrap();
+    let root = inner
+        .sessions
+        .create(
+            tmp.path(),
+            "demo/main:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let record = inner.sessions.get(&root).await.unwrap();
+    inner
+        .sessions
+        .ensure_write_lease(&root, &record, "webui")
+        .await
+        .unwrap();
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("deploy", None, "main"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("frontend", None, "main"), &cfg)
+        .unwrap();
+    tx.state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.store.disarm();
+    tx.state.mail.clear();
+
+    // slots 只统计非辅助的活跃成员（不含 coordinator 和 monitor）。
+    let status = tx.status(0, 32);
+    assert_eq!(status["slots"], json!({"used": 2, "max": 4}));
+
+    tx.post("deploy", None, "@coordinator [done] deployed".into(), None, false)
+        .unwrap();
+    tx.post(
+        "frontend",
+        None,
+        "@coordinator [done] ui verified".into(),
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(tx.state.member("deploy").unwrap().done);
+    assert!(tx.state.member("frontend").unwrap().done);
+    tx.state.recompute_warnings();
+    assert!(tx.state.view.warnings.is_empty());
+
+    // @all 广播不误重置已完成成员的 done；定向 @ 点名会重置 done 并恢复写入冲突检测。
+    tx.post(COORDINATOR, None, "@all interface frozen".into(), None, false)
+        .unwrap();
+    assert!(tx.state.member("deploy").unwrap().done);
+    assert!(tx.state.member("frontend").unwrap().done);
+
+    tx.post(
+        COORDINATOR,
+        None,
+        "@frontend tweak button spacing".into(),
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(tx.state.member("deploy").unwrap().done);
+    assert!(!tx.state.member("frontend").unwrap().done);
+    tx.commit().await.unwrap();
+
+    // 历史回填与实时状态机一致：frontend 不会被旧 [done] 回填回 true，deploy 仍回填为 true。
+    let mut reopened = Tx::open(inner, &root).await.unwrap();
+    reopened.state.member_mut("deploy").unwrap().done = false;
+    reopened.state.member_mut("frontend").unwrap().done = false;
+    super::api::backfill_done(&mut reopened.state, &reopened.store.posts);
+    assert!(reopened.state.member("deploy").unwrap().done);
+    assert!(!reopened.state.member("frontend").unwrap().done);
+
+    // kill 退役旧成员后释放名额，但 total 仍保留历史条目。
+    reopened.state.kill(COORDINATOR, "deploy").unwrap();
+    let after_kill = reopened.status(0, 32);
+    assert_eq!(after_kill["slots"], json!({"used": 1, "max": 4}));
+    assert_eq!(after_kill["total"], 4);
+    drop(reopened);
+    core.shutdown().await;
+}

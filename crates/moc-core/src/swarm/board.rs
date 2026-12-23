@@ -467,6 +467,13 @@ impl Tx {
                     && m.status != SwarmStatus::Stopped
                     && m.kind != Some(SwarmKind::Monitor)
                 {
+                    if actor == COORDINATOR
+                        && addressed
+                        && !broadcast
+                        && m.kind.is_some_and(|k| !k.auxiliary())
+                    {
+                        m.done = false;
+                    }
                     self.state
                         .mail
                         .entry(m.name.clone())
@@ -660,7 +667,9 @@ impl Tx {
         let view = &self.state.view;
         json!({"summary": view.summary, "goal":view.goal, "channels": view.channels,
             "members": view.members.iter().skip(offset).take(limit).collect::<Vec<_>>(),
-            "total":view.members.len(), "warnings":view.warnings, "error":view.error,
+            "total":view.members.len(),
+            "slots": {"used": self.state.count(), "max": view.max_members},
+            "warnings":view.warnings, "error":view.error,
             "open_board":{"command":"/swarm", "session_id":self.root,"swarm_id":view.summary.swarm_id}})
     }
 }

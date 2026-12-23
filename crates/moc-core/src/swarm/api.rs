@@ -257,36 +257,7 @@ pub(crate) async fn view(
         }
         tx.state.view.decisions = refreshed;
     }
-    if let Some(first_seq) = tx.state.view.decisions.first().map(|ev| ev.seq)
-        && tx.state.view.members.iter().any(|m| {
-            active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && !m.done
-        })
-    {
-        let start_idx = first_seq.saturating_sub(1) as usize;
-        let mut done_by_member = std::collections::HashMap::<&str, bool>::new();
-        for post in tx.store.posts.get(start_idx..).into_iter().flatten() {
-            let m = &post.message;
-            if m.control || is_brief_post(&m.text) {
-                continue;
-            }
-            if let Some(tag) = leading_evidence_tag(&m.text) {
-                if tag == "[done]" {
-                    done_by_member.insert(m.author.as_str(), true);
-                } else if matches!(tag, "[blocked]" | "[risk]") {
-                    done_by_member.insert(m.author.as_str(), false);
-                }
-            }
-        }
-        for m in &mut tx.state.view.members {
-            if active(m)
-                && m.kind.is_some_and(|k| !k.auxiliary())
-                && !m.done
-                && done_by_member.get(m.name.as_str()).copied().unwrap_or(false)
-            {
-                m.done = true;
-            }
-        }
-    }
+    backfill_done(&mut tx.state, &tx.store.posts);
     tx.state.recompute_warnings();
     tx.state.view.recent = tx
         .store
@@ -368,6 +339,53 @@ pub(crate) async fn view(
         read_only,
         board: Some(tx.state.view),
     })
+}
+
+/// 兼容历史日志快照：从最早证据起回填存活工蜂的已完成态，并识别协调者定向点名重置。
+pub(super) fn backfill_done(state: &mut State, posts: &[super::board::Post]) {
+    let Some(first_seq) = state.view.decisions.first().map(|ev| ev.seq) else {
+        return;
+    };
+    if !state
+        .view
+        .members
+        .iter()
+        .any(|m| active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && !m.done)
+    {
+        return;
+    }
+    let start_idx = first_seq.saturating_sub(1) as usize;
+    let mut done_by_member = std::collections::HashMap::<&str, bool>::new();
+    for post in posts.get(start_idx..).into_iter().flatten() {
+        let m = &post.message;
+        if m.control || is_brief_post(&m.text) {
+            continue;
+        }
+        if m.author == COORDINATOR && !m.broadcast {
+            for recipient in &m.recipients {
+                done_by_member.insert(recipient.as_str(), false);
+            }
+        }
+        if let Some(tag) = leading_evidence_tag(&m.text) {
+            if tag == "[done]" {
+                done_by_member.insert(m.author.as_str(), true);
+            } else if matches!(tag, "[blocked]" | "[risk]") {
+                done_by_member.insert(m.author.as_str(), false);
+            }
+        }
+    }
+    for m in &mut state.view.members {
+        if active(m)
+            && m.kind.is_some_and(|k| !k.auxiliary())
+            && !m.done
+            && done_by_member
+                .get(m.name.as_str())
+                .copied()
+                .unwrap_or(false)
+        {
+            m.done = true;
+        }
+    }
 }
 
 /// 将子代理工具进度摘要整理为自然可读的蜂群实时活动短语，屏蔽已无意义的 `swarm_wait`。
