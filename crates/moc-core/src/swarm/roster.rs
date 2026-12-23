@@ -634,6 +634,8 @@ impl Tx {
                 }
                 meta.tool_policy = Some(policy);
             } else if matches!(kind, SwarmKind::Explore | SwarmKind::Review) {
+                // 刻意保留 bash 与 execute 供只读探查和脚本化检索；
+                // ToolPolicy 经 ToolScope 在原生与 PTC 发现/执行双层共用，此处同时禁用原生与 execute.write/edit。
                 meta.tool_policy = Some(ToolPolicy::Deny(["write".into(), "edit".into()].into()));
             }
             let child = self
