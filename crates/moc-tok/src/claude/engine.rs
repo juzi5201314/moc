@@ -352,6 +352,7 @@ impl VocabCore {
         assert_eq!(cur.take(4), b"CTOK", "bad ctok vocabulary magic");
         assert_eq!(cur.u8(), 2, "unsupported ctok vocabulary version");
         let fold_quotes = cur.u8() & 1 != 0;
+        // CTOK v2 头中的旧 message_overhead 保留字节，必须跳过以维持后续字段偏移。
         let _ = cur.u8();
         let allcaps_min = match cur.u8() {
             0 => None,
