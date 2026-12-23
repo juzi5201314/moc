@@ -1356,6 +1356,7 @@ stopped = { zh = "Stopped", en = "Stopped" }
 recoverable_turn = { zh = "未完成回合", en = "interrupted turn" }
 recoverable_agents_fmt = { zh = "%{n} 个子代理", en = "%{n} subagents" }
 recoverable_goal = { zh = "活跃目标", en = "active goal" }
+recoverable_swarm = { zh = "蜂群调度已暂停", en = "swarm paused" }
 recoverable_hint_fmt = { zh = "检测到可恢复进度（%{items}），输入 /retry 继续。", en = "Recoverable work found (%{items}); run /retry to resume." }
 
 [tui.steer]

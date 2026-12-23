@@ -91,6 +91,7 @@ mcp_server_failed = { zh = "⚠ MCP `%{name}` 连接失败：%{err}（输入 /mc
 recoverable_turn = { zh = "未完成回合", en = "interrupted turn" }
 recoverable_agents = { zh = "%{n} 个子代理", en = "%{n} subagents" }
 recoverable_goal = { zh = "活跃目标", en = "active goal" }
+recoverable_swarm = { zh = "蜂群调度已暂停", en = "swarm paused" }
 recoverable_hint = { zh = "提示：检测到可恢复进度（%{items}），输入 /retry 继续。", en = "Tip: recoverable work found (%{items}); run /retry to resume." }
 
 [cli.help]

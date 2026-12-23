@@ -506,12 +506,12 @@ pub(super) async fn session_attach<T: Send + 'static>(
         None
     };
 
-    let (swarm, swarm_recovery) = if crate::swarm::supported(&ctx.client().frontend) {
+    let (swarm, swarm_recovery, swarm_paused) = if crate::swarm::supported(&ctx.client().frontend) {
         let attached = crate::swarm::attach(&core.inner, &params.session_id).await;
         hub.sync_swarm(attached.0.as_ref());
         attached
     } else {
-        (None, 0)
+        (None, 0, false)
     };
     let recoverable = if frozen_hub.active_operation.is_none() && !session_info.is_subagent() {
         let (prompt_suspended, goal_paused, last_suspend_reason, crash_prompt) =
@@ -521,7 +521,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
                 .await;
         let suspended_agents = suspended_agents.saturating_add(swarm_recovery);
         let prompt_suspended = prompt_suspended || partner_suspended;
-        if prompt_suspended || suspended_agents > 0 || goal_paused {
+        if prompt_suspended || suspended_agents > 0 || goal_paused || swarm_paused {
             let reason = last_suspend_reason
                 .or_else(|| {
                     crash_prompt
@@ -532,6 +532,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
                 prompt_suspended,
                 suspended_agents,
                 active_goal: goal_paused,
+                swarm_paused,
                 reason,
             })
         } else {

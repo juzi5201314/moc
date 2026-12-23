@@ -69,6 +69,10 @@ impl Tx {
                     view.summary.paused = true;
                 }
             }
+            // Running 态重启后即使无在途工蜂，内存中的调度与监控也已失效，须提示显式重新布防。
+            if view.summary.phase == SwarmPhase::Running && self.store.live.is_none() {
+                view.summary.paused = true;
+            }
         }
         self.state.refresh_pulse();
     }

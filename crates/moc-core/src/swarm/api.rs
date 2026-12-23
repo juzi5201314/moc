@@ -79,16 +79,16 @@ pub(crate) async fn start(
     tx.commit().await
 }
 
-/// 只查看会话时投影可恢复摘要，绝不布防。
-pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSummary>, u32) {
+/// 只查看会话时投影可恢复摘要，绝不布防。返回 `(summary, 挂起工蜂数, 仅调度暂停)`。
+pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSummary>, u32, bool) {
     let Some(mut summary) = summary(inner, sid).await else {
-        return (None, 0);
+        return (None, 0, false);
     };
     if summary.phase == SwarmPhase::Off || summary.root_id != sid {
-        return (Some(summary), 0);
+        return (Some(summary), 0, false);
     }
     let Ok(mut tx) = Tx::open(inner, sid).await else {
-        return (Some(summary), 0);
+        return (Some(summary), 0, false);
     };
     tx.project_recovery();
     summary = tx.state.view.summary.clone();
@@ -99,7 +99,8 @@ pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSu
         .iter()
         .filter(|m| active(m) && m.kind.is_some() && m.suspended)
         .count() as u32;
-    (Some(summary), count)
+    let paused_only = summary.phase == SwarmPhase::Running && summary.paused && count == 0;
+    (Some(summary), count, paused_only)
 }
 
 pub(crate) async fn summary(inner: &CoreInner, sid: &str) -> Option<SwarmSummary> {

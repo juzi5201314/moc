@@ -8069,6 +8069,10 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "swarm_paused": {
+          "description": "运行中的蜂群是否因暂停或进程重启而解除调度与监控布防（无挂起工蜂时仍需提示恢复）。",
+          "type": "boolean"
         }
       },
       "type": "object"

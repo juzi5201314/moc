@@ -640,6 +640,9 @@ async fn event_loop(
                             if summary.active_goal {
                                 parts.push(t!("tui.event.recoverable_goal").into_owned());
                             }
+                            if summary.swarm_paused {
+                                parts.push(t!("tui.event.recoverable_swarm").into_owned());
+                            }
                             if !parts.is_empty() {
                                 app.set_notice(
                                     t!("tui.event.recoverable_hint_fmt", items = parts.join(" · "))

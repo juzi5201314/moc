@@ -685,12 +685,14 @@ pub(crate) async fn pause(inner: &Arc<CoreInner>, root: &str) -> Result<(), Core
     if tx.store.live.is_none() {
         return Ok(());
     }
-    let has_work = !tx.store.running.is_empty()
+    // Running 态即便全员停在 swarm_wait 也持有进程内调度与监控定时器，停机时须落盘暂停以便重启后提示恢复。
+    let should_pause = tx.state.view.summary.phase == SwarmPhase::Running
+        || !tx.store.running.is_empty()
         || !tx.state.mail.is_empty()
         || tx.state.view.members.iter().any(|m| {
             super::board::active(m) && (m.status == SwarmStatus::Working || m.suspended)
         });
-    if has_work {
+    if should_pause {
         tx.store.submitted_by = None;
         tx.state.view.summary.paused = tx.state.view.summary.phase != SwarmPhase::Pending;
         tx.project_recovery();

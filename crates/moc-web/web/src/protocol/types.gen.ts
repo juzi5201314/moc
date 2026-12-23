@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 7f92f6d6255b4183
+// schema sha256: 17d52a262a9f7679
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -5820,6 +5820,10 @@ export interface RecoverableWorkSummary {
    * 可恢复挂起或崩溃中断的子代理数量。
    */
   suspended_agents?: number;
+  /**
+   * 运行中的蜂群是否因暂停或进程重启而解除调度与监控布防（无挂起工蜂时仍需提示恢复）。
+   */
+  swarm_paused?: boolean;
 }
 /**
  * 前滚候选列表的独立分页；正文保持完整，超预算的单条候选独占一页。

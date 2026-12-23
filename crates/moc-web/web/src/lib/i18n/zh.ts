@@ -462,6 +462,7 @@ export const zh = {
   "cb.recoverable_turn": "未完成回合",
   "cb.recoverable_agents": "{n} 个子代理",
   "cb.recoverable_goal": "活跃目标",
+  "cb.recoverable_swarm": "蜂群调度已暂停",
   "cb.resume_work": "Resume",
   "cb.dismiss_recoverable": "Dismiss",
   "slash.flag_disabled": "/{name} 依赖的特性 {flag} 尚未开启。",

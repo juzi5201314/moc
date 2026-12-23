@@ -2221,6 +2221,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                         parts.push(t("cb.recoverable_agents", { n: suspendedAgents }));
                       }
                       if (recoverable.active_goal) parts.push(t("cb.recoverable_goal"));
+                      if (recoverable.swarm_paused) parts.push(t("cb.recoverable_swarm"));
                       return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
                     })()}
                   </span>

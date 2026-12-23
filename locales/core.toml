@@ -1560,6 +1560,7 @@ paused_notice = { zh = "会话及活跃后台任务已休眠保存进度；随�
 escalated_suspend_notice = { zh = "上游故障超时，子代理已暂停并保留进度；排查后用 `/retry` 恢复", en = "Upstream failures exceeded the auto-resume window; subagents paused with progress saved — run `/retry` later" }
 resumed_background_summary = { zh = "已恢复 %{agents} 个挂起的子代理", en = "Resumed %{agents} suspended subagents" }
 resumed_work = { zh = "已恢复挂起的工作", en = "Resumed pending work" }
+resumed_swarm = { zh = "已恢复蜂群调度与监控", en = "Resumed swarm scheduler and monitor" }
 archived_actor_no_prompt = { zh = "该已归档子代理仅可查看历史，无法继续执行。", en = "This archived subagent is history-only and cannot run again." }
 
 frontmatter_invalid = { zh = "SKILL.md frontmatter 无效：%{detail}", en = "Invalid SKILL.md frontmatter: %{detail}" }

@@ -480,6 +480,7 @@ export const en: Record<MsgKey, string> = {
   "cb.recoverable_turn": "interrupted turn",
   "cb.recoverable_agents": "{n} subagents",
   "cb.recoverable_goal": "active goal",
+  "cb.recoverable_swarm": "swarm paused",
   "cb.resume_work": "Resume",
   "cb.dismiss_recoverable": "Dismiss",
   "slash.flag_disabled": "/{name} requires the disabled feature {flag}.",

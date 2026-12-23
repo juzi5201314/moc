@@ -1048,7 +1048,7 @@ async fn coordinator_can_run_sync_bash_checks_but_not_background_jobs_or_workspa
 }
 
 #[tokio::test]
-async fn idle_running_swarm_survives_restart_without_false_pause_and_accepts_coordinator_prompt() {
+async fn idle_running_swarm_restart_reports_swarm_paused_and_allows_retry_and_prompt() {
     let upstream = MockServer::start().await;
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
@@ -1078,17 +1078,49 @@ async fn idle_running_swarm_survives_restart_without_false_pause_and_accepts_coo
     assert_eq!(idle.summary.phase, SwarmPhase::Running);
     assert!(!idle.summary.paused);
 
-    // 优雅停机再重启：全员静止时不应落盘或投影虚假的 paused 与 1 个挂起子代理。
+    // 优雅停机再重启：Running 态调度与监控已解除布防，须标记 swarm_paused 且不误报挂起子代理。
     let h = h.restart_for("webui").await;
     let attached = support::attach_control(&h.client, &id).await;
     let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
         panic!("测试快照过大")
     };
-    assert!(snapshot.recoverable.is_none(), "无挂起成员时不应提示可恢复进度");
+    let rec = snapshot
+        .recoverable
+        .expect("Running 态重启后应提示蜂群调度已暂停");
+    assert!(rec.swarm_paused);
+    assert!(!rec.prompt_suspended);
+    assert_eq!(rec.suspended_agents, 0);
+    assert!(!rec.active_goal);
     let after_restart = board(&h, &id).await;
-    assert!(!after_restart.summary.paused);
+    assert!(after_restart.summary.paused);
+    assert_eq!(after_restart.summary.pulse.interrupted, 0);
 
-    // 重启后直接对协调者发消息必须成功，不应被「蜂群已挂起」拒绝。
+    // `/retry` 可在不请求任何上游模型的情况下重新布防蜂群调度与监控。
+    h.updates.lock().clear();
+    let retried = h
+        .client
+        .call::<moc_protocol::SessionRetry>(moc_protocol::SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(retried.finish_reason, moc_llm::FinishReason::Stop);
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "仅恢复调度与监控不得额外请求模型");
+    let rearmed = board(&h, &id).await;
+    assert!(!rearmed.summary.paused);
+    assert_eq!(rearmed.summary.pulse.interrupted, 0);
+    let updates = h.updates.lock().clone();
+    assert!(updates.iter().any(|u| matches!(
+        u,
+        SessionUpdate::GuardNotice {
+            terminal: false,
+            message,
+            ..
+        } if message.contains("蜂群调度") || message.contains("swarm scheduler")
+    )));
+
+    // 再次停机重启后直接对协调者发消息也必须成功，不应被「蜂群已挂起」拒绝。
+    let h = h.restart_for("webui").await;
     let reply = h.prompt(&id, "全部做完了吗？给我总结一下").await;
     assert!(reply.message.text().contains("已收到你的追问"));
     assert_eq!(calls.load(Ordering::SeqCst), 4);
