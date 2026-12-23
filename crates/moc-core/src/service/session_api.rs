@@ -424,11 +424,8 @@ pub(super) async fn session_attach<T: Send + 'static>(
             info.pending_plans,
             state.last_finish_reason.clone(),
         );
-        let has_message = state
-            .entries
-            .iter()
-            .any(|stored| stored.message_entry().is_some());
-        let prompt_suspended = has_message
+        let has_prompt = state.prompt_sequence > 0;
+        let prompt_suspended = has_prompt
             && (crate::service::prompt::is_suspended_reason(state.last_finish_reason.as_ref())
                 || state.last_finish_reason.is_none());
         let goal_paused = state
@@ -437,7 +434,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
             .is_some_and(|goal| goal.phase == moc_protocol::methods::GoalPhase::Active)
             && !runtime.goal_armed.is_armed();
         let last_suspend_reason = state.last_suspend.as_ref().map(|s| s.reason);
-        let crash_prompt = has_message && state.last_finish_reason.is_none();
+        let crash_prompt = has_prompt && state.last_finish_reason.is_none();
         let grill_decisions = state.grill_decisions.clone();
         (
             info,
