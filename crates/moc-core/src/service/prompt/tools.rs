@@ -765,6 +765,9 @@ async fn execute_tool(
         let active_shell = crate::shell::resolve_configured(&config.tools.bash.shell).ok();
         let resolved_cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
+        let requests_full_escalation =
+            args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
+        let os_sandboxed = !ctx.permission.is_unsandboxed() && !requests_full_escalation;
         if ctx.permission != moc_protocol::SessionPermission::Yolo
             && let Some(outcome) = check_bash_guard(
                 ctx,
@@ -772,6 +775,7 @@ async fn execute_tool(
                 command,
                 active_shell.as_ref().map(|choice| choice.kind),
                 resolved_cwd.as_deref().unwrap_or(&ctx.cwd),
+                os_sandboxed,
             )
             .await?
         {

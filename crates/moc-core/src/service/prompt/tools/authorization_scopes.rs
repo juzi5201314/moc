@@ -863,6 +863,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中工作区外删除确认");
@@ -927,6 +929,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中批量工作区外删除确认");
@@ -965,6 +969,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中 mktemp 工作区外删除确认");
@@ -1001,6 +1007,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中 PowerShell 工作区外删除");
@@ -1036,6 +1044,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("自定义非删除正则应命中");

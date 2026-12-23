@@ -30,6 +30,14 @@ const WRAPPERS: &[&str] = &[
 const MAX_STATIC_SET_LEN: usize = 1024;
 /// 跟踪 `cd` 分支合并时的工作目录候选集合上限，超出时退化为未知 `cwd`。
 const MAX_CWD_SET_LEN: usize = 8;
+/// Shell 函数调用展开的最大嵌套深度，防止直接或间接递归耗尽栈空间。
+const MAX_FUNC_CALL_DEPTH: usize = 8;
+/// 单条命令内 Shell 函数展开的总次数上限，防止指数扇出。
+const MAX_FUNC_CALLS: usize = 64;
+/// 动态变量符号化展示模板的最大字符数。
+const MAX_SYM_LEN: usize = 160;
+/// 符号化展示中命令替换预览的最大字符数，超出回退为 `$(...)`。
+const MAX_CMD_SUBST_PREVIEW: usize = 48;
 
 /// 有限静态抽象值域：跟踪单个确定路径/受界临时路径，或来自 `for` 循环 / 花括号 / 分支合并的有限候选集。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,13 +112,186 @@ impl AbsVal {
 }
 
 enum PathEval {
-    Exact { text: String, dynamic: bool },
+    Exact {
+        /// 供路径分级器判定风险（含 `$HOME` 等 Critical 识别）的路径文本。
+        text: String,
+        /// 面向弹窗说明的展示文本（如 `$to (= /tmp/.../${BRANCH}-evidence)`）；为空时展示 `text`。
+        display: Option<String>,
+        dynamic: bool,
+    },
     Bounded(BoundedTempPath),
 }
 
 type VarEnv = HashMap<String, AbsVal>;
+/// 静态未知变量的符号化展示表，仅用于改善动态路径确认弹窗的可读性，绝不参与安全放行判定。
+type SymEnv = HashMap<String, String>;
 /// 可达的工作目录集合；元素为 `None` 表示动态/未知 `cwd`（相对路径将保守判为 `Dynamic`）。
 type CwdSet = Vec<Option<PathBuf>>;
+
+/// 当前作用域（顶层脚本或函数调用帧）的位置参数快照。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PositionalArgs {
+    /// 未知位置参数（顶层脚本或未调用函数的兜底扫描）。
+    Unknown,
+    /// 已知位置参数前缀（0-based 存储对应 `$1..$n`）；
+    /// `exact_len == true` 时越界索引确定为空串 `""`，否则为未知。
+    Known {
+        args: Vec<Option<AbsVal>>,
+        /// 对应位置的符号化展示文本（当 `args[i]` 为 `None` 时保留调用点实参表达式）。
+        sym_args: Vec<Option<String>>,
+        exact_len: bool,
+    },
+}
+
+impl PositionalArgs {
+    fn empty() -> Self {
+        Self::Known {
+            args: Vec::new(),
+            sym_args: Vec::new(),
+            exact_len: true,
+        }
+    }
+
+    /// 1-indexed 位置参数查询（`$1` -> 1）。
+    fn get(&self, one_based: u32) -> Option<Vec<ResolvedPath>> {
+        if one_based == 0 {
+            return None;
+        }
+        let Self::Known {
+            args, exact_len, ..
+        } = self
+        else {
+            return None;
+        };
+        let idx = (one_based - 1) as usize;
+        if idx < args.len() {
+            args[idx].as_ref().map(|v| v.as_slice().to_vec())
+        } else if *exact_len {
+            Some(vec![ResolvedPath::Exact(String::new())])
+        } else {
+            None
+        }
+    }
+
+    fn get_exact(&self, one_based: u32) -> Option<&str> {
+        if one_based == 0 {
+            return None;
+        }
+        let Self::Known {
+            args, exact_len, ..
+        } = self
+        else {
+            return None;
+        };
+        let idx = (one_based - 1) as usize;
+        if idx < args.len() {
+            args[idx].as_ref().and_then(AbsVal::exact)
+        } else if *exact_len {
+            Some("")
+        } else {
+            None
+        }
+    }
+
+    fn get_sym(&self, one_based: u32) -> Option<&str> {
+        if one_based == 0 {
+            return None;
+        }
+        let Self::Known { sym_args, .. } = self else {
+            return None;
+        };
+        let idx = (one_based - 1) as usize;
+        sym_args.get(idx).and_then(|s| s.as_deref())
+    }
+
+    fn len_exact(&self) -> Option<usize> {
+        match self {
+            Self::Known {
+                args,
+                exact_len: true,
+            ..
+            } => Some(args.len()),
+            _ => None,
+        }
+    }
+
+    /// 将当前位置参数整体导出为 `for` 循环的候选值集合（仅当个数确知且各项均静态已知）。
+    fn all_values(&self) -> Option<Vec<ResolvedPath>> {
+        let Self::Known {
+            args,
+            exact_len: true,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let mut out = Vec::new();
+        for arg in args {
+            let val = arg.as_ref()?;
+            for item in val.as_slice() {
+                out.push(item.clone());
+                if out.len() > MAX_STATIC_SET_LEN {
+                    return None;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn shift(&mut self, n: usize) {
+        if n == 0 {
+            return;
+        }
+        match self {
+            Self::Unknown => {}
+            Self::Known {
+                args,
+                sym_args,
+                exact_len,
+            } => {
+                if n <= args.len() {
+                    args.drain(..n);
+                    sym_args.drain(..n);
+                } else {
+                    // 超出实参数量时，Bash 的 shift 失败且可能不移动；保守退化为未知。
+                    let _ = exact_len;
+                    *self = Self::Unknown;
+                }
+            }
+        }
+    }
+}
+
+fn join_positional_args(sets: &[PositionalArgs]) -> PositionalArgs {
+    let Some((first, rest)) = sets.split_first() else {
+        return PositionalArgs::Unknown;
+    };
+    if rest.iter().all(|other| other == first) {
+        first.clone()
+    } else {
+        PositionalArgs::Unknown
+    }
+}
+
+/// 在控制流汇合点合并符号化展示表；仅保留所有可达分支中完全一致的表达式。
+fn join_sym_envs(envs: &[SymEnv]) -> SymEnv {
+    let Some((first, rest)) = envs.split_first() else {
+        return SymEnv::new();
+    };
+    let mut out = SymEnv::new();
+    for (name, val) in first {
+        if rest.iter().all(|other| other.get(name) == Some(val)) {
+            out.insert(name.clone(), val.clone());
+        }
+    }
+    out
+}
+
+struct FuncEntry<'a> {
+    def: &'a ast::FunctionDefinition,
+    /// 是否需要在脚本结束时按未知参数做一次兜底检查（未被调用，或某次调用因超限被截断）。
+    needs_fallback: bool,
+}
 
 fn merge_cwd_sets(sets: &[CwdSet]) -> CwdSet {
     let mut out: CwdSet = Vec::new();
@@ -181,6 +362,14 @@ pub(super) fn inspect_posix(
         cwds: vec![Some(cwd.to_path_buf())],
         depth,
         vars: HashMap::new(),
+        sym_vars: HashMap::new(),
+        positional: PositionalArgs::Unknown,
+        func_defs: Vec::new(),
+        funcs: HashMap::new(),
+        local_scopes: Vec::new(),
+        local_sym_scopes: Vec::new(),
+        func_call_depth: 0,
+        func_call_count: 0,
         errexit: false,
         tmpdir_tainted: false,
         recent_mktemp_vars: Vec::new(),
@@ -193,6 +382,9 @@ pub(super) fn inspect_posix(
         if state.reject.is_some() {
             break;
         }
+    }
+    if state.reject.is_none() {
+        state.inspect_uncalled_functions();
     }
     if let Some((code, message)) = state.reject {
         return GuardOutcome::Reject { code, message };
@@ -214,6 +406,22 @@ struct Walker<'a> {
     depth: usize,
     /// 同命令内已知的静态变量值/受界临时路径/有限候选集；赋值为动态表达时移除键，显式赋空保留 `Exact("")`。
     vars: VarEnv,
+    /// 同命令内静态未知变量的符号化展示模板（仅用于提升动态路径弹窗可读性）。
+    sym_vars: SymEnv,
+    /// 当前作用域的位置参数帧（函数调用时绑定实参，顶层及兜底扫描为 `Unknown`）。
+    positional: PositionalArgs,
+    /// 已遇到的所有函数定义列表（密集下标供 `funcs` 索引，保留历史重定义以便未调用兜底）。
+    func_defs: Vec<FuncEntry<'a>>,
+    /// 当前作用域生效的函数名 -> `func_defs` 下标映射。
+    funcs: HashMap<String, usize>,
+    /// 函数调用帧内的 `local`（及调用前导临时赋值）原值快照栈，用于返回时恢复外层变量。
+    local_scopes: Vec<HashMap<String, Option<AbsVal>>>,
+    /// 与 `local_scopes` 同步的符号化展示原值快照栈。
+    local_sym_scopes: Vec<HashMap<String, Option<String>>>,
+    /// 当前函数调用嵌套深度。
+    func_call_depth: usize,
+    /// 本次命令中已执行的函数调用展开总次数。
+    func_call_count: usize,
     /// 是否检测到 `set -e` / `set -o errexit`（影响 `cd` 与裸 `mktemp` 失败后是否继续执行）。
     errexit: bool,
     /// 同命令内是否给 `TMPDIR` 赋予了未知动态值；为 true 时裸 `mktemp -d` 不得信任宿主机默认临时目录。
@@ -247,7 +455,7 @@ impl<'a> Walker<'a> {
         self.findings.push(candidate);
     }
 
-    fn walk_list(&mut self, list: &ast::CompoundList) {
+    fn walk_list(&mut self, list: &'a ast::CompoundList) {
         for item in &list.0 {
             self.walk_and_or_list(&item.0);
             if self.reject.is_some() {
@@ -256,7 +464,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn walk_and_or_list(&mut self, and_or: &ast::AndOrList) {
+    fn walk_and_or_list(&mut self, and_or: &'a ast::AndOrList) {
         let mut last_pre_cwds = self.cwds.clone();
         self.recent_mktemp_vars.clear();
         self.cd_in_pipeline = false;
@@ -290,6 +498,8 @@ impl<'a> Walker<'a> {
                     // 前一管线失败才进入 `||` 分支。
                     let success_cwds = self.cwds.clone();
                     let success_vars = self.vars.clone();
+                    let success_sym_vars = self.sym_vars.clone();
+                    let success_positional = self.positional.clone();
                     let success_errexit = self.errexit;
                     let success_tmpdir_tainted = self.tmpdir_tainted;
 
@@ -306,6 +516,8 @@ impl<'a> Walker<'a> {
                         // 后续语句仅在前一管线成功时可达。
                         self.cwds = success_cwds;
                         self.vars = success_vars;
+                        self.sym_vars = success_sym_vars;
+                        self.positional = success_positional;
                         self.errexit = success_errexit;
                         self.tmpdir_tainted = success_tmpdir_tainted;
                         for var in &last_mktemp_vars {
@@ -317,6 +529,9 @@ impl<'a> Walker<'a> {
                     } else {
                         self.cwds = merge_cwd_sets(&[success_cwds, self.cwds.clone()]);
                         self.vars = join_var_envs(&[success_vars, self.vars.clone()]);
+                        self.sym_vars = join_sym_envs(&[success_sym_vars, self.sym_vars.clone()]);
+                        self.positional =
+                            join_positional_args(&[success_positional, self.positional.clone()]);
                         self.errexit = success_errexit && self.errexit;
                         self.tmpdir_tainted = success_tmpdir_tainted || self.tmpdir_tainted;
                         last_had_cd = last_had_cd || self.cd_in_pipeline;
@@ -332,7 +547,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn walk_pipeline(&mut self, pipeline: &ast::Pipeline) {
+    fn walk_pipeline(&mut self, pipeline: &'a ast::Pipeline) {
         // 检查管道 `find ... | xargs rm`
         let has_xargs_rm = pipeline.seq.iter().skip(1).any(|cmd| {
             let ast::Command::Simple(simple) = cmd else {
@@ -358,7 +573,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn walk_command(&mut self, cmd: &ast::Command, piped_to_xargs_rm: bool) {
+    fn walk_command(&mut self, cmd: &'a ast::Command, piped_to_xargs_rm: bool) {
         match cmd {
             ast::Command::Simple(simple) => self.walk_simple(simple, piped_to_xargs_rm),
             ast::Command::Compound(compound, redirects) => {
@@ -370,11 +585,16 @@ impl<'a> Walker<'a> {
                 }
             }
             ast::Command::Function(func) => {
-                self.walk_compound(&func.body.0);
-                if let Some(redirects) = &func.body.1 {
-                    for r in &redirects.0 {
-                        self.walk_redirect(r);
-                    }
+                // 仅登记函数定义，延迟至调用点结合实参静态分析；
+                // 脚本结束时若仍未被直接调用（如经 trap/变量间接触发），由兜底扫描覆盖。
+                let name = func.fname.value.trim();
+                if !name.is_empty() {
+                    let idx = self.func_defs.len();
+                    self.func_defs.push(FuncEntry {
+                        def: func,
+                        needs_fallback: true,
+                    });
+                    self.funcs.insert(name.to_owned(), idx);
                 }
             }
             ast::Command::ExtendedTest(_, redirects) => {
@@ -387,16 +607,22 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn walk_compound(&mut self, compound: &ast::CompoundCommand) {
+    fn walk_compound(&mut self, compound: &'a ast::CompoundCommand) {
         match compound {
             ast::CompoundCommand::Subshell(c) => {
                 let saved_vars = self.vars.clone();
+                let saved_sym_vars = self.sym_vars.clone();
                 let saved_cwds = self.cwds.clone();
+                let saved_positional = self.positional.clone();
+                let saved_funcs = self.funcs.clone();
                 let saved_errexit = self.errexit;
                 let saved_tmpdir_tainted = self.tmpdir_tainted;
                 self.walk_list(&c.list);
                 self.vars = saved_vars;
+                self.sym_vars = saved_sym_vars;
                 self.cwds = saved_cwds;
+                self.positional = saved_positional;
+                self.funcs = saved_funcs;
                 self.errexit = saved_errexit;
                 self.tmpdir_tainted = saved_tmpdir_tainted;
             }
@@ -412,12 +638,18 @@ impl<'a> Walker<'a> {
             ast::CompoundCommand::CaseClause(c) => self.walk_case_clause(c),
             ast::CompoundCommand::Coprocess(c) => {
                 let saved_vars = self.vars.clone();
+                let saved_sym_vars = self.sym_vars.clone();
                 let saved_cwds = self.cwds.clone();
+                let saved_positional = self.positional.clone();
+                let saved_funcs = self.funcs.clone();
                 let saved_errexit = self.errexit;
                 let saved_tmpdir_tainted = self.tmpdir_tainted;
                 self.walk_command(&c.body, false);
                 self.vars = saved_vars;
+                self.sym_vars = saved_sym_vars;
                 self.cwds = saved_cwds;
+                self.positional = saved_positional;
+                self.funcs = saved_funcs;
                 self.errexit = saved_errexit;
                 self.tmpdir_tainted = saved_tmpdir_tainted;
             }
@@ -425,7 +657,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn walk_for_clause(&mut self, c: &ast::ForClauseCommand) {
+    fn walk_for_clause(&mut self, c: &'a ast::ForClauseCommand) {
         if let Some(values) = &c.values {
             for word in values {
                 self.scan_word_substitutions(word);
@@ -438,18 +670,28 @@ impl<'a> Walker<'a> {
         if c.values.as_ref().is_some_and(Vec::is_empty) {
             return;
         }
+        // `for x; do ... done`（省略 `in`）在 Bash 中隐式遍历 `"$@"`；当实参确定为空时不会执行循环体。
+        if c.values.is_none() && self.positional.len_exact() == Some(0) {
+            return;
+        }
 
         let pre_env = self.vars.clone();
+        let pre_sym = self.sym_vars.clone();
         let pre_cwds = self.cwds.clone();
+        let pre_pos = self.positional.clone();
         let pre_errexit = self.errexit;
         let iter_bound = if is_shell_ident(&c.variable_name) {
-            if let Some(values) = &c.values
-                && let Some(iter_val) = self.resolve_for_values(values)
-            {
+            let resolved = match &c.values {
+                Some(values) => self.resolve_for_values(values),
+                None => self.positional.all_values().and_then(AbsVal::from_values),
+            };
+            if let Some(iter_val) = resolved {
                 self.vars.insert(c.variable_name.clone(), iter_val.clone());
+                self.sym_vars.remove(&c.variable_name);
                 Some(iter_val)
             } else {
                 self.vars.remove(&c.variable_name);
+                self.sym_vars.remove(&c.variable_name);
                 if c.variable_name == "TMPDIR" {
                     self.tmpdir_tainted = true;
                 }
@@ -464,34 +706,51 @@ impl<'a> Walker<'a> {
             return;
         }
 
-        // 若循环体修改了循环变量以外的变量或切换了目录，做一次不动点合并以捕获跨迭代回边风险
+        // 若循环体修改了循环变量以外的变量、位置参数或切换了目录，做一次不动点合并以捕获跨迭代回边风险
         let mut body_entry = pre_env.clone();
+        let mut body_sym_entry = pre_sym.clone();
         if let Some(iter_val) = &iter_bound {
             body_entry.insert(c.variable_name.clone(), iter_val.clone());
+            body_sym_entry.remove(&c.variable_name);
         } else if is_shell_ident(&c.variable_name) {
             body_entry.remove(&c.variable_name);
+            body_sym_entry.remove(&c.variable_name);
         }
         let widened_body = join_var_envs(&[body_entry.clone(), self.vars.clone()]);
+        let widened_sym = join_sym_envs(&[body_sym_entry, self.sym_vars.clone()]);
         let widened_cwds = merge_cwd_sets(&[pre_cwds.clone(), self.cwds.clone()]);
-        if widened_body != body_entry || widened_cwds != pre_cwds {
+        let widened_pos = join_positional_args(&[pre_pos.clone(), self.positional.clone()]);
+        if widened_body != body_entry || widened_cwds != pre_cwds || widened_pos != pre_pos {
             self.vars = widened_body.clone();
+            self.sym_vars = widened_sym.clone();
             self.cwds = widened_cwds.clone();
+            self.positional = widened_pos.clone();
             self.walk_list(&c.body.list);
             if self.reject.is_some() {
                 return;
             }
             self.vars = join_var_envs(&[widened_body, self.vars.clone()]);
+            self.sym_vars = join_sym_envs(&[widened_sym, self.sym_vars.clone()]);
             self.cwds = merge_cwd_sets(&[widened_cwds, self.cwds.clone()]);
+            self.positional = join_positional_args(&[widened_pos, self.positional.clone()]);
         }
 
         self.vars = join_var_envs(&[pre_env, self.vars.clone()]);
+        self.sym_vars = join_sym_envs(&[pre_sym, self.sym_vars.clone()]);
         self.cwds = merge_cwd_sets(&[pre_cwds, self.cwds.clone()]);
+        self.positional = join_positional_args(&[pre_pos, self.positional.clone()]);
         self.errexit = pre_errexit && self.errexit;
     }
 
-    fn walk_loop_list(&mut self, cond: Option<&ast::CompoundList>, body: &ast::CompoundList) {
+    fn walk_loop_list(
+        &mut self,
+        cond: Option<&'a ast::CompoundList>,
+        body: &'a ast::CompoundList,
+    ) {
         let pre_env = self.vars.clone();
+        let pre_sym = self.sym_vars.clone();
         let pre_cwds = self.cwds.clone();
+        let pre_pos = self.positional.clone();
         let pre_errexit = self.errexit;
         if let Some(cond) = cond {
             self.walk_list(cond);
@@ -504,10 +763,14 @@ impl<'a> Walker<'a> {
             return;
         }
         let widened = join_var_envs(&[pre_env.clone(), self.vars.clone()]);
+        let widened_sym = join_sym_envs(&[pre_sym.clone(), self.sym_vars.clone()]);
         let widened_cwds = merge_cwd_sets(&[pre_cwds.clone(), self.cwds.clone()]);
-        if widened != self.vars || widened_cwds != self.cwds {
+        let widened_pos = join_positional_args(&[pre_pos.clone(), self.positional.clone()]);
+        if widened != self.vars || widened_cwds != self.cwds || widened_pos != self.positional {
             self.vars = widened.clone();
+            self.sym_vars = widened_sym.clone();
             self.cwds = widened_cwds.clone();
+            self.positional = widened_pos.clone();
             if let Some(cond) = cond {
                 self.walk_list(cond);
                 if self.reject.is_some() {
@@ -519,42 +782,56 @@ impl<'a> Walker<'a> {
                 return;
             }
             self.vars = join_var_envs(&[widened, self.vars.clone()]);
+            self.sym_vars = join_sym_envs(&[widened_sym, self.sym_vars.clone()]);
             self.cwds = merge_cwd_sets(&[widened_cwds, self.cwds.clone()]);
+            self.positional = join_positional_args(&[widened_pos, self.positional.clone()]);
         }
         self.errexit = pre_errexit && self.errexit;
     }
 
-    fn walk_if_clause(&mut self, c: &ast::IfClauseCommand) {
+    fn walk_if_clause(&mut self, c: &'a ast::IfClauseCommand) {
         self.walk_list(&c.condition);
         if self.reject.is_some() {
             return;
         }
         let after_cond_env = self.vars.clone();
+        let after_cond_sym = self.sym_vars.clone();
         let after_cond_cwds = self.cwds.clone();
+        let after_cond_pos = self.positional.clone();
         let after_cond_errexit = self.errexit;
         let mut branch_envs: Vec<VarEnv> = Vec::new();
+        let mut branch_syms: Vec<SymEnv> = Vec::new();
         let mut branch_cwds: Vec<CwdSet> = Vec::new();
+        let mut branch_pos: Vec<PositionalArgs> = Vec::new();
         let mut branch_errexit = true;
         let mut has_unconditional_else = false;
 
         self.vars = after_cond_env.clone();
+        self.sym_vars = after_cond_sym.clone();
         self.cwds = after_cond_cwds.clone();
+        self.positional = after_cond_pos.clone();
         self.errexit = after_cond_errexit;
         self.walk_list(&c.then);
         if self.reject.is_some() {
             return;
         }
         branch_envs.push(self.vars.clone());
+        branch_syms.push(self.sym_vars.clone());
         branch_cwds.push(self.cwds.clone());
+        branch_pos.push(self.positional.clone());
         branch_errexit &= self.errexit;
 
         if let Some(elses) = &c.elses {
             let mut fallthrough_env = after_cond_env;
+            let mut fallthrough_sym = after_cond_sym;
             let mut fallthrough_cwds = after_cond_cwds;
+            let mut fallthrough_pos = after_cond_pos;
             let mut fallthrough_errexit = after_cond_errexit;
             for clause in elses {
                 self.vars = fallthrough_env.clone();
+                self.sym_vars = fallthrough_sym.clone();
                 self.cwds = fallthrough_cwds.clone();
+                self.positional = fallthrough_pos.clone();
                 self.errexit = fallthrough_errexit;
                 if let Some(cond) = &clause.condition {
                     self.walk_list(cond);
@@ -562,7 +839,9 @@ impl<'a> Walker<'a> {
                         return;
                     }
                     fallthrough_env = self.vars.clone();
+                    fallthrough_sym = self.sym_vars.clone();
                     fallthrough_cwds = self.cwds.clone();
+                    fallthrough_pos = self.positional.clone();
                     fallthrough_errexit = self.errexit;
                 } else {
                     has_unconditional_else = true;
@@ -572,35 +851,47 @@ impl<'a> Walker<'a> {
                     return;
                 }
                 branch_envs.push(self.vars.clone());
+                branch_syms.push(self.sym_vars.clone());
                 branch_cwds.push(self.cwds.clone());
+                branch_pos.push(self.positional.clone());
                 branch_errexit &= self.errexit;
             }
             if !has_unconditional_else {
                 branch_envs.push(fallthrough_env);
+                branch_syms.push(fallthrough_sym);
                 branch_cwds.push(fallthrough_cwds);
+                branch_pos.push(fallthrough_pos);
                 branch_errexit &= fallthrough_errexit;
             }
         } else {
             branch_envs.push(after_cond_env);
+            branch_syms.push(after_cond_sym);
             branch_cwds.push(after_cond_cwds);
+            branch_pos.push(after_cond_pos);
             branch_errexit &= after_cond_errexit;
         }
 
         self.vars = join_var_envs(&branch_envs);
+        self.sym_vars = join_sym_envs(&branch_syms);
         self.cwds = merge_cwd_sets(&branch_cwds);
+        self.positional = join_positional_args(&branch_pos);
         self.errexit = branch_errexit;
     }
 
-    fn walk_case_clause(&mut self, c: &ast::CaseClauseCommand) {
+    fn walk_case_clause(&mut self, c: &'a ast::CaseClauseCommand) {
         self.scan_word_substitutions(&c.value);
         if self.reject.is_some() {
             return;
         }
         let base_env = self.vars.clone();
+        let base_sym = self.sym_vars.clone();
         let base_cwds = self.cwds.clone();
+        let base_pos = self.positional.clone();
         let base_errexit = self.errexit;
         let mut branch_envs: Vec<VarEnv> = Vec::new();
+        let mut branch_syms: Vec<SymEnv> = Vec::new();
         let mut branch_cwds: Vec<CwdSet> = Vec::new();
+        let mut branch_pos: Vec<PositionalArgs> = Vec::new();
         let mut branch_errexit = true;
         let mut has_wildcard = false;
 
@@ -615,7 +906,9 @@ impl<'a> Walker<'a> {
                 return;
             }
             self.vars = base_env.clone();
+            self.sym_vars = base_sym.clone();
             self.cwds = base_cwds.clone();
+            self.positional = base_pos.clone();
             self.errexit = base_errexit;
             if let Some(body) = &case.cmd {
                 self.walk_list(body);
@@ -624,21 +917,27 @@ impl<'a> Walker<'a> {
                 }
             }
             branch_envs.push(self.vars.clone());
+            branch_syms.push(self.sym_vars.clone());
             branch_cwds.push(self.cwds.clone());
+            branch_pos.push(self.positional.clone());
             branch_errexit &= self.errexit;
         }
 
         if !has_wildcard {
             branch_envs.push(base_env);
+            branch_syms.push(base_sym);
             branch_cwds.push(base_cwds);
+            branch_pos.push(base_pos);
             branch_errexit &= base_errexit;
         }
         self.vars = join_var_envs(&branch_envs);
+        self.sym_vars = join_sym_envs(&branch_syms);
         self.cwds = merge_cwd_sets(&branch_cwds);
+        self.positional = join_positional_args(&branch_pos);
         self.errexit = branch_errexit;
     }
 
-    fn walk_redirect(&mut self, redirect: &ast::IoRedirect) {
+    fn walk_redirect(&mut self, redirect: &'a ast::IoRedirect) {
         match redirect {
             ast::IoRedirect::File(
                 _,
@@ -653,7 +952,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn walk_simple(&mut self, simple: &ast::SimpleCommand, piped_to_xargs_rm: bool) {
+    fn walk_simple(&mut self, simple: &'a ast::SimpleCommand, piped_to_xargs_rm: bool) {
         // 先递归检查 prefix/suffix 中的命令替换与进程替换
         let mut pure_assignments = simple.word_or_name.is_none();
         if let Some(prefix) = &simple.prefix {
@@ -697,49 +996,110 @@ impl<'a> Walker<'a> {
         if words.is_empty() {
             return;
         }
+
+        // 先检查是否直接调用当前作用域已登记的 shell 函数（跳过 `command`/`builtin`/`env`/`sudo` 等包装器）
+        if let Some((func_idx, call_args)) = self.match_user_function_call(&words) {
+            let prefix_bindings = self.collect_prefix_bindings(simple);
+            let callee_positional = self.build_positional_args(call_args);
+            self.invoke_function(func_idx, callee_positional, prefix_bindings);
+            return;
+        }
+
         let (snippet, snippet_span) = self.simple_snippet(&words);
         let (head, args) = self.unwrap_wrappers(&words);
         let Some(head_name) = head else {
             return;
         };
 
-        // 支持 `export FOO=bar` / `local FOO=$(mktemp -d ...)` / `readonly FOO=bar` 静态赋值追踪
+        // 支持 `export FOO=bar` / `local FOO=$(mktemp -d ...)` / `readonly FOO=bar` 静态赋值追踪与 `local` 作用域恢复
         if matches!(
             head_name.as_str(),
             "export" | "local" | "readonly" | "declare"
         ) {
-            // `brush-parser` 会把声明命令后缀里的 `FOO=...` 解析为 `AssignmentWord`（不会出现在 `collect_words` 中）。
+            let is_local = head_name == "local";
+            // 按后缀原顺序处理 `AssignmentWord` 与普通词（含裸 `local var` 声明），跳过包装器与命令头自身。
+            let mut skip_words = (words.len() - args.len()).saturating_sub(1);
+            let mut end_of_opts = false;
             if let Some(suffix) = &simple.suffix {
                 for item in &suffix.0 {
-                    if let CommandPrefixOrSuffixItem::AssignmentWord(assign, _) = item
-                        && let ast::AssignmentName::VariableName(name) = &assign.name
-                    {
-                        let val = match &assign.value {
-                            ast::AssignmentValue::Scalar(w) => {
-                                self.resolve_assignment_word(w, true).0
+                    match item {
+                        CommandPrefixOrSuffixItem::AssignmentWord(assign, _) => {
+                            if skip_words > 0 {
+                                continue;
                             }
-                            ast::AssignmentValue::Array(_) => None,
-                        };
-                        self.apply_var_binding(name, val, false);
+                            if let ast::AssignmentName::VariableName(name) = &assign.name {
+                                if is_local {
+                                    self.mark_local(name);
+                                }
+                                let (val, sym) = match &assign.value {
+                                    ast::AssignmentValue::Scalar(w) => {
+                                        let (v, _) = self.resolve_assignment_word(w, true);
+                                        let s = if v.is_none() {
+                                            self.render_symbolic_word(w)
+                                        } else {
+                                            None
+                                        };
+                                        (v, s)
+                                    }
+                                    ast::AssignmentValue::Array(_) => (None, None),
+                                };
+                                self.apply_var_binding(name, val, sym, false);
+                            }
+                        }
+                        CommandPrefixOrSuffixItem::Word(arg) => {
+                            if skip_words > 0 {
+                                skip_words -= 1;
+                                continue;
+                            }
+                            if !end_of_opts && let Some(tok) = self.resolve_word_static(arg) {
+                                if tok == "--" {
+                                    end_of_opts = true;
+                                    continue;
+                                }
+                                if tok.starts_with('-') && tok.len() > 1 {
+                                    continue;
+                                }
+                            }
+                            if let Some((lhs, rhs_src)) = arg.value.split_once('=')
+                                && is_shell_ident(lhs)
+                            {
+                                if is_local {
+                                    self.mark_local(lhs);
+                                }
+                                let rhs_word = ast::Word {
+                                    value: rhs_src.to_owned(),
+                                    loc: None,
+                                };
+                                // Bash 声明内建命令会屏蔽 `$(...)` 退出码，因此保守保留 `maybe_empty = true`。
+                                let (val, _) = self.resolve_assignment_word(&rhs_word, true);
+                                let sym = if val.is_none() {
+                                    self.render_symbolic_word(&rhs_word)
+                                } else {
+                                    None
+                                };
+                                self.apply_var_binding(lhs, val, sym, false);
+                            } else if let Some(val) = self.resolve_word_static(arg) {
+                                if let Some((lhs, rhs)) = val.split_once('=')
+                                    && is_shell_ident(lhs)
+                                {
+                                    if is_local {
+                                        self.mark_local(lhs);
+                                    }
+                                    self.apply_var_binding(
+                                        lhs,
+                                        Some(AbsVal::exact_str(rhs.to_owned())),
+                                        None,
+                                        false,
+                                    );
+                                } else if is_local && is_shell_ident(&val) {
+                                    // 裸 `local x`：在当前函数帧记录原值快照并遮蔽外层静态值
+                                    self.mark_local(&val);
+                                    self.apply_var_binding(&val, None, None, false);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
-                }
-            }
-            for arg in args {
-                if let Some((lhs, rhs_src)) = arg.value.split_once('=')
-                    && is_shell_ident(lhs)
-                {
-                    let rhs_word = ast::Word {
-                        value: rhs_src.to_owned(),
-                        loc: None,
-                    };
-                    // Bash 声明内建命令会屏蔽 `$(...)` 退出码，因此保守保留 `maybe_empty = true`。
-                    let (val, _) = self.resolve_assignment_word(&rhs_word, true);
-                    self.apply_var_binding(lhs, val, false);
-                } else if let Some(val) = self.resolve_word_static(arg)
-                    && let Some((lhs, rhs)) = val.split_once('=')
-                    && is_shell_ident(lhs)
-                {
-                    self.apply_var_binding(lhs, Some(AbsVal::exact_str(rhs.to_owned())), false);
                 }
             }
             return;
@@ -747,6 +1107,11 @@ impl<'a> Walker<'a> {
 
         if head_name == "set" {
             self.handle_set_builtin(args);
+            return;
+        }
+
+        if head_name == "shift" {
+            self.handle_shift_builtin(args);
             return;
         }
 
@@ -1031,6 +1396,7 @@ impl<'a> Walker<'a> {
             self.record_path_eval_findings(
                 PathEval::Exact {
                     text: ".".to_owned(),
+                    display: None,
                     dynamic: false,
                 },
                 snippet,
@@ -1161,7 +1527,12 @@ impl<'a> Walker<'a> {
                     ));
                 }
             }
-            PathEval::Exact { text, dynamic } => {
+            PathEval::Exact {
+                text,
+                display,
+                dynamic,
+            } => {
+                let target_display = display.as_deref().unwrap_or(&text);
                 let cwds = self.cwds.clone();
                 for cwd_opt in cwds {
                     let (risk, normalized) = match cwd_opt.as_deref() {
@@ -1175,8 +1546,18 @@ impl<'a> Walker<'a> {
                                 || paths::is_critical_path_literal(&text)
                             {
                                 (
-                                    paths::classify_target(&text, dynamic, self.workspace, self.workspace),
-                                    paths::normalize_target(&text, dynamic, self.workspace, self.workspace),
+                                    paths::classify_target(
+                                        &text,
+                                        dynamic,
+                                        self.workspace,
+                                        self.workspace,
+                                    ),
+                                    paths::normalize_target(
+                                        &text,
+                                        dynamic,
+                                        self.workspace,
+                                        self.workspace,
+                                    ),
                                 )
                             } else {
                                 (TargetRisk::Dynamic, None)
@@ -1191,7 +1572,7 @@ impl<'a> Walker<'a> {
                     if hit {
                         self.record_finding(finding_for_target_risk(
                             risk,
-                            &text,
+                            target_display,
                             normalized,
                             snippet,
                             snippet_span,
@@ -1314,41 +1695,32 @@ impl<'a> Walker<'a> {
         parameter: &word::Parameter,
         unguarded_var: &mut Option<String>,
     ) -> Vec<String> {
-        let word::Parameter::Named(name) = parameter else {
-            return vec!["__DYNAMIC__".to_owned()];
-        };
-        // `$HOME` 本身属于 Critical 目标而非空变量拼根陷阱，留给第二层确认
-        if name == "HOME" {
-            return vec!["$HOME".to_owned()];
-        }
-        if let Some(abs_val) = self.vars.get(name) {
-            let mut out = Vec::with_capacity(abs_val.as_slice().len());
-            for item in abs_val.as_slice() {
-                match item {
-                    ResolvedPath::Exact(v) => {
-                        if v.is_empty() && unguarded_var.is_none() {
-                            *unguarded_var = Some(name.clone());
-                        }
-                        out.push(v.clone());
-                    }
-                    ResolvedPath::Bounded(b) => {
-                        if b.maybe_empty {
-                            if unguarded_var.is_none() {
-                                *unguarded_var = Some(name.clone());
-                            }
-                            out.push(String::new());
-                        } else {
-                            out.push(b.probe_path());
-                        }
-                    }
+        match parameter {
+            word::Parameter::Named(name) => {
+                // `$HOME` 本身属于 Critical 目标而非空变量拼根陷阱，留给第二层确认
+                if name == "HOME" {
+                    return vec!["$HOME".to_owned()];
                 }
+                if let Some(abs_val) = self.vars.get(name) {
+                    return collapse_resolved_for_trap(abs_val.as_slice(), name, unguarded_var);
+                }
+                if unguarded_var.is_none() {
+                    *unguarded_var = Some(name.clone());
+                }
+                vec![String::new()]
             }
-            return out;
+            word::Parameter::Positional(n) => {
+                let label = n.to_string();
+                if let Some(items) = self.positional.get(*n) {
+                    return collapse_resolved_for_trap(&items, &label, unguarded_var);
+                }
+                if unguarded_var.is_none() {
+                    *unguarded_var = Some(label);
+                }
+                vec![String::new()]
+            }
+            _ => vec!["__DYNAMIC__".to_owned()],
         }
-        if unguarded_var.is_none() {
-            *unguarded_var = Some(name.clone());
-        }
-        vec![String::new()]
     }
 
     fn record_assignment(&mut self, assign: &ast::Assignment, _word: &ast::Word) {
@@ -1356,28 +1728,371 @@ impl<'a> Walker<'a> {
             return;
         };
         let maybe_empty = !self.errexit;
-        let (value, is_mktemp) = match &assign.value {
-            ast::AssignmentValue::Scalar(w) => self.resolve_assignment_word(w, maybe_empty),
-            ast::AssignmentValue::Array(_) => (None, false),
+        let (value, sym, is_mktemp) = match &assign.value {
+            ast::AssignmentValue::Scalar(w) => {
+                let (v, is_mk) = self.resolve_assignment_word(w, maybe_empty);
+                let s = if v.is_none() {
+                    self.render_symbolic_word(w)
+                } else {
+                    None
+                };
+                (v, s, is_mk)
+            }
+            ast::AssignmentValue::Array(_) => (None, None, false),
         };
-        self.apply_var_binding(name, value, is_mktemp);
+        self.apply_var_binding(name, value, sym, is_mktemp);
     }
 
-    fn apply_var_binding(&mut self, name: &str, value: Option<AbsVal>, is_mktemp: bool) {
+    fn apply_var_binding(
+        &mut self,
+        name: &str,
+        value: Option<AbsVal>,
+        sym: Option<String>,
+        is_mktemp: bool,
+    ) {
         if name == "TMPDIR" {
             self.tmpdir_tainted = value.is_none();
         }
         match value {
             Some(v) => {
                 self.vars.insert(name.to_owned(), v);
+                self.sym_vars.remove(name);
                 if is_mktemp {
                     self.recent_mktemp_vars.push(name.to_owned());
                 }
             }
             None => {
                 self.vars.remove(name);
+                match sym {
+                    Some(text) if !text.is_empty() => {
+                        self.sym_vars.insert(name.to_owned(), text);
+                    }
+                    _ => {
+                        self.sym_vars.remove(name);
+                    }
+                }
             }
         }
+    }
+
+    /// 记录当前函数调用帧中首次声明为 `local`（或前导临时覆盖）的变量原值，供返回时恢复。
+    fn mark_local(&mut self, name: &str) {
+        if let Some(scope) = self.local_scopes.last_mut()
+            && !scope.contains_key(name)
+        {
+            scope.insert(name.to_owned(), self.vars.get(name).cloned());
+        }
+        if let Some(sym_scope) = self.local_sym_scopes.last_mut()
+            && !sym_scope.contains_key(name)
+        {
+            sym_scope.insert(name.to_owned(), self.sym_vars.get(name).cloned());
+        }
+    }
+
+    /// 匹配直接调用已登记的 shell 函数（跳过 `command`/`builtin`/`env`/`sudo` 等不查函数的包装器，允许前导 `time`）。
+    fn match_user_function_call<'b>(
+        &self,
+        words: &'b [&'b ast::Word],
+    ) -> Option<(usize, &'b [&'b ast::Word])> {
+        if self.funcs.is_empty() || words.is_empty() {
+            return None;
+        }
+        let mut idx = 0;
+        while idx < words.len() {
+            let tok = self.resolve_word_static(words[idx])?;
+            if tok == "time" {
+                idx += 1;
+                while idx < words.len()
+                    && self
+                        .resolve_word_static(words[idx])
+                        .is_some_and(|w| w.starts_with('-'))
+                {
+                    idx += 1;
+                }
+                continue;
+            }
+            // 特殊/声明内建不被同名普通函数抢占
+            if matches!(
+                tok.as_str(),
+                "export"
+                    | "local"
+                    | "readonly"
+                    | "declare"
+                    | "set"
+                    | "unset"
+                    | "shift"
+                    | "return"
+                    | "exit"
+                    | "eval"
+                    | "exec"
+                    | "command"
+                    | "builtin"
+            ) {
+                return None;
+            }
+            let &func_idx = self.funcs.get(&tok)?;
+            return Some((func_idx, &words[idx + 1..]));
+        }
+        None
+    }
+
+    /// 收集函数调用前导的临时环境变量赋值（如 `BASE=/tmp/a my_fn arg1`）。
+    fn collect_prefix_bindings(
+        &self,
+        simple: &ast::SimpleCommand,
+    ) -> Vec<(String, Option<AbsVal>, Option<String>)> {
+        let mut out = Vec::new();
+        let Some(prefix) = &simple.prefix else {
+            return out;
+        };
+        for item in &prefix.0 {
+            if let CommandPrefixOrSuffixItem::AssignmentWord(assign, _) = item
+                && let ast::AssignmentName::VariableName(name) = &assign.name
+            {
+                let (val, sym) = match &assign.value {
+                    ast::AssignmentValue::Scalar(w) => {
+                        let (v, _) = self.resolve_assignment_word(w, !self.errexit);
+                        let s = if v.is_none() {
+                            self.render_symbolic_word(w)
+                        } else {
+                            None
+                        };
+                        (v, s)
+                    }
+                    ast::AssignmentValue::Array(_) => (None, None),
+                };
+                out.push((name.clone(), val, sym));
+            }
+        }
+        out
+    }
+
+    /// 根据调用点实参列表构造被调函数的位置参数帧。
+    fn build_positional_args(&self, call_args: &[&ast::Word]) -> PositionalArgs {
+        let mut args: Vec<Option<AbsVal>> = Vec::new();
+        let mut sym_args: Vec<Option<String>> = Vec::new();
+        let mut exact_len = true;
+
+        for &arg in call_args {
+            if let Some(concat) = self.match_all_positional_word(arg) {
+                if concat {
+                    // `"$*"`：合并为单个参数
+                    if let Some(vals) = self.positional.all_values()
+                        && vals.iter().all(|v| matches!(v, ResolvedPath::Exact(_)))
+                    {
+                        let joined = vals
+                            .into_iter()
+                            .filter_map(|v| match v {
+                                ResolvedPath::Exact(s) => Some(s),
+                                ResolvedPath::Bounded(_) => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        args.push(Some(AbsVal::exact_str(joined)));
+                        sym_args.push(None);
+                    } else {
+                        args.push(None);
+                        sym_args.push(self.render_symbolic_word(arg));
+                    }
+                } else {
+                    // `"$@"` / `$@`：转发调用者的全部位置参数
+                    match &self.positional {
+                        PositionalArgs::Unknown => {
+                            exact_len = false;
+                            break;
+                        }
+                        PositionalArgs::Known {
+                            args: cur_args,
+                            sym_args: cur_syms,
+                            exact_len: cur_exact,
+                        } => {
+                            args.extend(cur_args.iter().cloned());
+                            sym_args.extend(cur_syms.iter().cloned());
+                            if !*cur_exact {
+                                exact_len = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // 未加引号的通配符在运行时会按匹配文件数展开为 0..N 个参数，导致后续参数位置不确定。
+            if self.word_has_unquoted_glob(arg) {
+                exact_len = false;
+                break;
+            }
+
+            // 未加引号的花括号展开（如 `fn {a,b}`）拆成多个独立位置参数。
+            if self.word_has_unquoted_brace(arg) {
+                if let Some(expanded) = self.expand_word_candidates(arg, true) {
+                    if expanded.len() > 1 {
+                        // 仅当不含多值变量（单值展开下长度严格等于 1）时，花括号展开才对应独立实参。
+                        if self
+                            .expand_word_candidates(arg, false)
+                            .is_some_and(|single| single.len() == 1)
+                        {
+                            for item in expanded {
+                                args.push(Some(AbsVal::Single(item)));
+                                sym_args.push(None);
+                            }
+                            continue;
+                        }
+                        exact_len = false;
+                        break;
+                    }
+                } else {
+                    exact_len = false;
+                    break;
+                }
+            }
+
+            let val = self
+                .expand_word_candidates(arg, false)
+                .and_then(AbsVal::from_values);
+            let sym = if val.is_none() {
+                self.render_symbolic_word(arg)
+            } else {
+                None
+            };
+            args.push(val);
+            sym_args.push(sym);
+        }
+
+        PositionalArgs::Known {
+            args,
+            sym_args,
+            exact_len,
+        }
+    }
+
+    fn invoke_function(
+        &mut self,
+        func_idx: usize,
+        callee_positional: PositionalArgs,
+        prefix_bindings: Vec<(String, Option<AbsVal>, Option<String>)>,
+    ) {
+        if self.func_call_depth >= MAX_FUNC_CALL_DEPTH || self.func_call_count >= MAX_FUNC_CALLS {
+            // 超限时强制保留兜底扫描，避免递归或大规模调用截断导致漏报
+            self.func_defs[func_idx].needs_fallback = true;
+            return;
+        }
+        let def = self.func_defs[func_idx].def;
+        self.func_defs[func_idx].needs_fallback = false;
+        self.func_call_count += 1;
+        self.func_call_depth += 1;
+
+        let saved_positional = std::mem::replace(&mut self.positional, callee_positional);
+        let saved_tmpdir_tainted = self.tmpdir_tainted;
+        self.local_scopes.push(HashMap::new());
+        self.local_sym_scopes.push(HashMap::new());
+
+        for (name, val, sym) in prefix_bindings {
+            self.mark_local(&name);
+            self.apply_var_binding(&name, val, sym, false);
+        }
+
+        self.walk_compound(&def.body.0);
+        if self.reject.is_none()
+            && let Some(redirects) = &def.body.1
+        {
+            for r in &redirects.0 {
+                self.walk_redirect(r);
+            }
+        }
+
+        if let Some(scope) = self.local_scopes.pop() {
+            for (name, old_val) in scope {
+                if name == "TMPDIR" {
+                    self.tmpdir_tainted = saved_tmpdir_tainted;
+                }
+                match old_val {
+                    Some(v) => {
+                        self.vars.insert(name, v);
+                    }
+                    None => {
+                        self.vars.remove(&name);
+                    }
+                }
+            }
+        }
+        if let Some(sym_scope) = self.local_sym_scopes.pop() {
+            for (name, old_sym) in sym_scope {
+                match old_sym {
+                    Some(s) => {
+                        self.sym_vars.insert(name, s);
+                    }
+                    None => {
+                        self.sym_vars.remove(&name);
+                    }
+                }
+            }
+        }
+        self.positional = saved_positional;
+        self.func_call_depth -= 1;
+    }
+
+    /// 对脚本中从未直接调用（或曾因超限截断）的函数定义，在隔离环境下以未知位置参数做兜底扫描，
+    /// 防止 `trap cleanup EXIT` 或动态间接调用绕过护栏。
+    fn inspect_uncalled_functions(&mut self) {
+        let len = self.func_defs.len();
+        for idx in 0..len {
+            if !self.func_defs[idx].needs_fallback {
+                continue;
+            }
+            let def = self.func_defs[idx].def;
+            let saved_vars = self.vars.clone();
+            let saved_sym_vars = self.sym_vars.clone();
+            let saved_cwds = self.cwds.clone();
+            let saved_positional =
+                std::mem::replace(&mut self.positional, PositionalArgs::Unknown);
+            let saved_errexit = std::mem::replace(&mut self.errexit, false);
+            let saved_tmpdir_tainted = self.tmpdir_tainted;
+            self.local_scopes.push(HashMap::new());
+            self.local_sym_scopes.push(HashMap::new());
+            self.func_call_depth += 1;
+
+            self.walk_compound(&def.body.0);
+            if self.reject.is_none()
+                && let Some(redirects) = &def.body.1
+            {
+                for r in &redirects.0 {
+                    self.walk_redirect(r);
+                }
+            }
+
+            self.func_call_depth -= 1;
+            self.local_scopes.pop();
+            self.local_sym_scopes.pop();
+            self.vars = saved_vars;
+            self.sym_vars = saved_sym_vars;
+            self.cwds = saved_cwds;
+            self.positional = saved_positional;
+            self.errexit = saved_errexit;
+            self.tmpdir_tainted = saved_tmpdir_tainted;
+
+            if self.reject.is_some() {
+                return;
+            }
+        }
+    }
+
+    fn handle_shift_builtin(&mut self, args: &[&ast::Word]) {
+        let n = match args.first() {
+            None => 1usize,
+            Some(word) => match self
+                .resolve_word_static(word)
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                Some(count) => count,
+                None => {
+                    self.positional = PositionalArgs::Unknown;
+                    return;
+                }
+            },
+        };
+        self.positional.shift(n);
     }
 
     /// 解析赋值右侧词：优先识别 `$(mktemp ...)` / `` `mktemp ...` ``，其余走有限静态/受界候选展开。
@@ -1402,6 +2117,11 @@ impl<'a> Walker<'a> {
                 continue;
             };
             if tok == "--" {
+                self.positional = if idx + 1 < args.len() {
+                    self.build_positional_args(&args[idx + 1..])
+                } else {
+                    PositionalArgs::empty()
+                };
                 break;
             }
             if tok == "-o" {
@@ -1446,6 +2166,7 @@ impl<'a> Walker<'a> {
                 continue;
             }
             self.vars.remove(&tok);
+            self.sym_vars.remove(&tok);
             if tok == "TMPDIR" {
                 // `unset TMPDIR` 后 POSIX `mktemp` 回退到 `/tmp`；非 POSIX 工作区则保守标为受污染。
                 self.tmpdir_tainted = false;
@@ -1872,19 +2593,47 @@ impl<'a> Walker<'a> {
                 }
             }
             WordPiece::ParameterExpansion(expr) => {
-                let name = bare_param_name(expr)?;
-                let val = self.vars.get(name)?.exact()?;
-                out.push_str(val);
+                let word::ParameterExpr::Parameter {
+                    parameter,
+                    indirect: false,
+                } = expr
+                else {
+                    return None;
+                };
+                match parameter {
+                    word::Parameter::Named(name) => {
+                        let val = self.vars.get(name)?.exact()?;
+                        out.push_str(val);
+                    }
+                    word::Parameter::Positional(n) => {
+                        let val = self.positional.get_exact(*n)?;
+                        out.push_str(val);
+                    }
+                    word::Parameter::Special(word::SpecialParameter::PositionalParameterCount) => {
+                        let count = self.positional.len_exact()?;
+                        out.push_str(&count.to_string());
+                    }
+                    _ => return None,
+                }
             }
             _ => return None,
         }
         Some(())
     }
 
-    /// 展开 `for x in ...` 列表中的静态词（支持花括号展开与变量引用）。
+    /// 展开 `for x in ...` 列表中的静态词（支持花括号展开、变量引用与 `"$@"` 转发）。
     fn resolve_for_values(&self, words: &[ast::Word]) -> Option<AbsVal> {
         let mut all = Vec::new();
         for word in words {
+            if let Some(false) = self.match_all_positional_word(word) {
+                for item in self.positional.all_values()? {
+                    all.push(item);
+                    if all.len() > MAX_STATIC_SET_LEN {
+                        return None;
+                    }
+                }
+                continue;
+            }
             let expanded = self.expand_word_candidates(word, true)?;
             for item in expanded {
                 all.push(item);
@@ -1953,100 +2702,104 @@ impl<'a> Walker<'a> {
         }
     }
 
+    fn lookup_param_values(&self, parameter: &word::Parameter) -> Option<Vec<ResolvedPath>> {
+        match parameter {
+            word::Parameter::Named(name) => self.vars.get(name).map(|v| v.as_slice().to_vec()),
+            word::Parameter::Positional(n) => self.positional.get(*n),
+            word::Parameter::Special(word::SpecialParameter::PositionalParameterCount) => self
+                .positional
+                .len_exact()
+                .map(|n| vec![ResolvedPath::Exact(n.to_string())]),
+            _ => None,
+        }
+    }
+
     fn eval_param_candidates(&self, expr: &word::ParameterExpr) -> Option<Vec<ResolvedPath>> {
         match expr {
             word::ParameterExpr::Parameter {
-                parameter: word::Parameter::Named(name),
+                parameter,
                 indirect: false,
-            } => self.vars.get(name).map(|v| v.as_slice().to_vec()),
-            word::ParameterExpr::IndicateErrorIfNullOrUnset {
-                parameter: word::Parameter::Named(name),
-                ..
-            } => {
-                let abs = self.vars.get(name)?;
-                let mut out = Vec::with_capacity(abs.as_slice().len());
-                for item in abs.as_slice() {
+            } => self.lookup_param_values(parameter),
+            word::ParameterExpr::IndicateErrorIfNullOrUnset { parameter, .. } => {
+                let items = self.lookup_param_values(parameter)?;
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
                     match item {
                         ResolvedPath::Exact(s) if s.is_empty() => {}
-                        ResolvedPath::Exact(s) => out.push(ResolvedPath::Exact(s.clone())),
-                        ResolvedPath::Bounded(b) => {
-                            let mut non_empty = b.clone();
-                            non_empty.maybe_empty = false;
-                            out.push(ResolvedPath::Bounded(non_empty));
+                        ResolvedPath::Exact(s) => out.push(ResolvedPath::Exact(s)),
+                        ResolvedPath::Bounded(mut b) => {
+                            b.maybe_empty = false;
+                            out.push(ResolvedPath::Bounded(b));
                         }
                     }
                 }
                 (!out.is_empty()).then_some(out)
             }
             word::ParameterExpr::UseDefaultValues {
-                parameter: word::Parameter::Named(name),
+                parameter,
                 default_value,
                 ..
             } => {
-                let abs = self.vars.get(name)?;
+                let items = self.lookup_param_values(parameter)?;
                 let def = default_value.as_deref().unwrap_or_default();
-                let mut out = Vec::with_capacity(abs.as_slice().len());
-                for val in abs.as_slice() {
+                let mut out = Vec::with_capacity(items.len());
+                for val in items {
                     match val {
                         ResolvedPath::Exact(s) if s.is_empty() => {
                             out.push(ResolvedPath::Exact(def.to_owned()));
                         }
-                        ResolvedPath::Exact(s) => out.push(ResolvedPath::Exact(s.clone())),
+                        ResolvedPath::Exact(s) => out.push(ResolvedPath::Exact(s)),
                         ResolvedPath::Bounded(b) => {
                             if b.maybe_empty {
                                 out.push(ResolvedPath::Exact(def.to_owned()));
                             }
-                            out.push(ResolvedPath::Bounded(b.clone()));
+                            out.push(ResolvedPath::Bounded(b));
                         }
                     }
                 }
                 Some(out)
             }
             word::ParameterExpr::RemoveSmallestSuffixPattern {
-                parameter: word::Parameter::Named(name),
-                pattern,
-                ..
+                parameter, pattern, ..
             }
             | word::ParameterExpr::RemoveLargestSuffixPattern {
-                parameter: word::Parameter::Named(name),
-                pattern,
-                ..
+                parameter, pattern, ..
             } => {
-                let abs = self.vars.get(name)?;
+                let items = self.lookup_param_values(parameter)?;
                 let pat = pattern.as_deref().unwrap_or_default();
                 if pat.contains(['*', '?', '[']) {
                     return None;
                 }
-                let mut out = Vec::with_capacity(abs.as_slice().len());
-                for item in abs.as_slice() {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
                     let ResolvedPath::Exact(v) = item else {
                         return None;
                     };
-                    out.push(ResolvedPath::Exact(v.strip_suffix(pat).unwrap_or(v).to_owned()));
+                    out.push(ResolvedPath::Exact(
+                        v.strip_suffix(pat).unwrap_or(&v).to_owned(),
+                    ));
                 }
                 Some(out)
             }
             word::ParameterExpr::RemoveSmallestPrefixPattern {
-                parameter: word::Parameter::Named(name),
-                pattern,
-                ..
+                parameter, pattern, ..
             }
             | word::ParameterExpr::RemoveLargestPrefixPattern {
-                parameter: word::Parameter::Named(name),
-                pattern,
-                ..
+                parameter, pattern, ..
             } => {
-                let abs = self.vars.get(name)?;
+                let items = self.lookup_param_values(parameter)?;
                 let pat = pattern.as_deref().unwrap_or_default();
                 if pat.contains(['*', '?', '[']) {
                     return None;
                 }
-                let mut out = Vec::with_capacity(abs.as_slice().len());
-                for item in abs.as_slice() {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
                     let ResolvedPath::Exact(v) = item else {
                         return None;
                     };
-                    out.push(ResolvedPath::Exact(v.strip_prefix(pat).unwrap_or(v).to_owned()));
+                    out.push(ResolvedPath::Exact(
+                        v.strip_prefix(pat).unwrap_or(&v).to_owned(),
+                    ));
                 }
                 Some(out)
             }
@@ -2055,7 +2808,7 @@ impl<'a> Walker<'a> {
     }
 
     /// 供路径分级器使用：优先将变量与花括号展开为有限静态/受界路径集，
-    /// 若含真动态表达或超出组合上限则退化为单条带占位符的动态路径（`dynamic = true`）。
+    /// 若含真动态表达或超出组合上限则退化为单条带符号化展示的动态路径（`dynamic = true`）。
     fn resolve_word_for_paths(&self, word: &ast::Word) -> Vec<PathEval> {
         if let Some(candidates) = self.expand_word_candidates(word, true)
             && !candidates.is_empty()
@@ -2065,32 +2818,74 @@ impl<'a> Walker<'a> {
                 .map(|c| match c {
                     ResolvedPath::Exact(text) => PathEval::Exact {
                         text,
+                        display: None,
                         dynamic: false,
                     },
                     ResolvedPath::Bounded(b) => PathEval::Bounded(b),
                 })
                 .collect();
         }
-        let (text, dynamic) = self.resolve_word_for_path(word);
-        vec![PathEval::Exact { text, dynamic }]
+        let (text, display, dynamic) = self.resolve_word_for_path_with_display(word);
+        vec![PathEval::Exact {
+            text,
+            display,
+            dynamic,
+        }]
     }
 
-    /// 供路径分级器使用：尽量解析静态部分与变量表，无法解析的片段保留原文并标 `dynamic = true`。
+    /// 供路径分级器使用：尽量解析静态部分与变量表，无法解析的片段保留符号化表达式并标 `dynamic = true`。
     fn resolve_word_for_path(&self, word: &ast::Word) -> (String, bool) {
+        let (text, _, dynamic) = self.resolve_word_for_path_with_display(word);
+        (text, dynamic)
+    }
+
+    fn resolve_word_for_path_with_display(
+        &self,
+        word: &ast::Word,
+    ) -> (String, Option<String>, bool) {
         if let Some(v) = self.resolve_word_static(word) {
-            return (v, false);
+            return (v, None, false);
         }
         let Ok(pieces) = word::parse(&word.value, self.options) else {
-            return (word.value.clone(), true);
+            return (word.value.clone(), None, true);
         };
         let mut out = String::new();
         let mut dynamic = false;
-        self.render_path_pieces(&pieces, &mut out, &mut dynamic);
-        (out, dynamic)
+        self.render_path_pieces(&word.value, &pieces, &mut out, &mut dynamic);
+        let display = if dynamic
+            && let Some(label) = extract_single_bare_param_label(&pieces)
+            && !out.is_empty()
+            && out != format!("${label}")
+            && out != format!("${{{label}}}")
+        {
+            Some(format!("${label} (= {out})"))
+        } else {
+            None
+        };
+        (out, display, dynamic)
+    }
+
+    /// 为静态未知变量构造面向弹窗的符号化展开模板（截断过长文本以保持提示简洁）。
+    fn render_symbolic_word(&self, word: &ast::Word) -> Option<String> {
+        let pieces = word::parse(&word.value, self.options).ok()?;
+        let mut out = String::new();
+        let mut dynamic = false;
+        self.render_path_pieces(&word.value, &pieces, &mut out, &mut dynamic);
+        let trimmed = out.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.chars().count() > MAX_SYM_LEN {
+            let truncated: String = trimmed.chars().take(MAX_SYM_LEN).collect();
+            Some(format!("{truncated}…"))
+        } else {
+            Some(trimmed.to_owned())
+        }
     }
 
     fn render_path_pieces(
         &self,
+        raw_word: &str,
         pieces: &[WordPieceWithSource],
         out: &mut String,
         dynamic: &mut bool,
@@ -2102,7 +2897,7 @@ impl<'a> Walker<'a> {
                 | WordPiece::EscapeSequence(t) => out.push_str(t),
                 WordPiece::DoubleQuotedSequence(inner)
                 | WordPiece::GettextDoubleQuotedSequence(inner) => {
-                    self.render_path_pieces(inner, out, dynamic);
+                    self.render_path_pieces(raw_word, inner, out, dynamic);
                 }
                 WordPiece::TildeExpansion(tilde) => {
                     append_tilde(tilde, out);
@@ -2111,18 +2906,71 @@ impl<'a> Walker<'a> {
                     }
                 }
                 WordPiece::ParameterExpansion(expr) => {
-                    if let Some(name) = bare_param_name(expr)
-                        && let Some(val) = self.vars.get(name).and_then(AbsVal::exact)
+                    if let word::ParameterExpr::Parameter {
+                        parameter,
+                        indirect: false,
+                    } = expr
                     {
-                        out.push_str(val);
-                    } else if let Some(name) = bare_param_name(expr) {
-                        out.push('$');
-                        out.push_str(name);
-                        *dynamic = true;
+                        match parameter {
+                            word::Parameter::Named(name) => {
+                                if let Some(val) = self.vars.get(name) {
+                                    if let Some(exact) = val.exact() {
+                                        out.push_str(exact);
+                                    } else if let AbsVal::Single(ResolvedPath::Bounded(b)) = val {
+                                        out.push_str(&b.display_string());
+                                        *dynamic = true;
+                                    } else {
+                                        push_raw_or_var(raw_word, p, name, out);
+                                        *dynamic = true;
+                                    }
+                                } else if let Some(sym) = self.sym_vars.get(name) {
+                                    out.push_str(sym);
+                                    *dynamic = true;
+                                } else {
+                                    push_raw_or_var(raw_word, p, name, out);
+                                    *dynamic = true;
+                                }
+                                continue;
+                            }
+                            word::Parameter::Positional(n) => {
+                                if let Some(exact) = self.positional.get_exact(*n) {
+                                    out.push_str(exact);
+                                } else if let Some(sym) = self.positional.get_sym(*n) {
+                                    out.push_str(sym);
+                                    *dynamic = true;
+                                } else {
+                                    push_raw_or_var(raw_word, p, &n.to_string(), out);
+                                    *dynamic = true;
+                                }
+                                continue;
+                            }
+                            word::Parameter::Special(
+                                word::SpecialParameter::PositionalParameterCount,
+                            ) => {
+                                if let Some(count) = self.positional.len_exact() {
+                                    out.push_str(&count.to_string());
+                                } else {
+                                    out.push_str("$#");
+                                    *dynamic = true;
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(raw) = raw_word.get(p.start_index..p.end_index)
+                        && !raw.is_empty()
+                    {
+                        out.push_str(raw);
                     } else {
                         out.push_str("$?");
-                        *dynamic = true;
                     }
+                    *dynamic = true;
+                }
+                WordPiece::CommandSubstitution(cmd)
+                | WordPiece::BackquotedCommandSubstitution(cmd) => {
+                    out.push_str(&compact_cmd_subst(cmd));
+                    *dynamic = true;
                 }
                 _ => {
                     out.push_str("$(...)");
@@ -2130,6 +2978,30 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+    }
+
+    /// 识别整词恰好为 `$@` / `"$@"`（返回 `Some(false)`）或 `"$*"` / `$*`（返回 `Some(true)`）。
+    fn match_all_positional_word(&self, word: &ast::Word) -> Option<bool> {
+        let pieces = word::parse(&word.value, self.options).ok()?;
+        extract_all_positional_piece(&pieces)
+    }
+
+    fn word_has_unquoted_glob(&self, word: &ast::Word) -> bool {
+        let Ok(pieces) = word::parse(&word.value, self.options) else {
+            return false;
+        };
+        pieces
+            .iter()
+            .any(|p| matches!(&p.piece, WordPiece::Text(t) if t.contains(['*', '?', '['])))
+    }
+
+    fn word_has_unquoted_brace(&self, word: &ast::Word) -> bool {
+        let Ok(pieces) = word::parse(&word.value, self.options) else {
+            return false;
+        };
+        pieces
+            .iter()
+            .any(|p| matches!(&p.piece, WordPiece::Text(t) if t.contains('{') && t.contains('}')))
     }
 
     fn join_static_args(&self, args: &[&ast::Word]) -> Option<String> {
@@ -2230,16 +3102,107 @@ fn append_tilde(tilde: &word::TildeExpr, out: &mut String) {
     }
 }
 
-/// 从简单变量展开提取变量名（不含 `${var:-...}` 等带运算符的复杂展开）。
-fn bare_param_name(expr: &word::ParameterExpr) -> Option<&str> {
-    let word::ParameterExpr::Parameter {
-        parameter: word::Parameter::Named(name),
-        indirect: false,
-    } = expr
-    else {
+fn collapse_resolved_for_trap(
+    items: &[ResolvedPath],
+    label: &str,
+    unguarded_var: &mut Option<String>,
+) -> Vec<String> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            ResolvedPath::Exact(v) => {
+                if v.is_empty() && unguarded_var.is_none() {
+                    *unguarded_var = Some(label.to_owned());
+                }
+                out.push(v.clone());
+            }
+            ResolvedPath::Bounded(b) => {
+                if b.maybe_empty {
+                    if unguarded_var.is_none() {
+                        *unguarded_var = Some(label.to_owned());
+                    }
+                    out.push(String::new());
+                } else {
+                    out.push(b.probe_path());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn push_raw_or_var(raw_word: &str, piece: &WordPieceWithSource, label: &str, out: &mut String) {
+    if let Some(raw) = raw_word.get(piece.start_index..piece.end_index)
+        && !raw.is_empty()
+    {
+        out.push_str(raw);
+    } else {
+        out.push('$');
+        out.push_str(label);
+    }
+}
+
+fn compact_cmd_subst(cmd: &str) -> String {
+    let mut compact = String::new();
+    let mut prev_ws = true;
+    for ch in cmd.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                compact.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            compact.push(ch);
+            prev_ws = false;
+        }
+        if compact.chars().count() > MAX_CMD_SUBST_PREVIEW {
+            return "$(...)".to_owned();
+        }
+    }
+    if compact.is_empty() {
+        "$(...)".to_owned()
+    } else {
+        format!("$({compact})")
+    }
+}
+
+fn extract_single_bare_param_label(pieces: &[WordPieceWithSource]) -> Option<String> {
+    if pieces.len() != 1 {
         return None;
-    };
-    Some(name.as_str())
+    }
+    match &pieces[0].piece {
+        WordPiece::DoubleQuotedSequence(inner) | WordPiece::GettextDoubleQuotedSequence(inner) => {
+            extract_single_bare_param_label(inner)
+        }
+        WordPiece::ParameterExpansion(word::ParameterExpr::Parameter {
+            parameter,
+            indirect: false,
+        }) => match parameter {
+            word::Parameter::Named(name) => Some(name.clone()),
+            word::Parameter::Positional(n) => Some(n.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn extract_all_positional_piece(pieces: &[WordPieceWithSource]) -> Option<bool> {
+    if pieces.len() != 1 {
+        return None;
+    }
+    match &pieces[0].piece {
+        WordPiece::DoubleQuotedSequence(inner) | WordPiece::GettextDoubleQuotedSequence(inner) => {
+            extract_all_positional_piece(inner)
+        }
+        WordPiece::ParameterExpansion(word::ParameterExpr::Parameter {
+            parameter:
+                word::Parameter::Special(word::SpecialParameter::AllPositionalParameters {
+                    concatenate,
+                }),
+            indirect: false,
+        }) => Some(*concatenate),
+        _ => None,
+    }
 }
 
 fn cartesian_concat(prefixes: &[String], suffixes: &[String]) -> Option<Vec<String>> {
