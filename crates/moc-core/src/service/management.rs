@@ -410,7 +410,7 @@ pub(super) async fn manage(
                 // 指令文件按会话缓存：保存配置后必须让缓存失效，否则已有会话还用旧开关。
                 let runtimes: Vec<_> = inner.runtimes.lock().await.values().cloned().collect();
                 for runtime in runtimes {
-                    *runtime.context_files.lock().await = None;
+                    runtime.invalidate_context_files().await;
                 }
             }
 

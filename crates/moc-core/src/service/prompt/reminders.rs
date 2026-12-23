@@ -314,10 +314,11 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             body,
         });
     }
+    let now_local = first_turn.then(crate::system_prompt::reminder::local_time);
     {
         let mut reminder_state = runtime.reminders.lock().await;
-        if first_turn {
-            reminder_state.render(&crate::system_prompt::reminder::local_time());
+        if let Some(now_local) = now_local.as_deref() {
+            reminder_state.render(now_local);
         }
         // 已注入过的本地时间每轮都作为候选：压缩清空去重表后要补回历史。
         if let Some(text) = reminder_state.last_text() {

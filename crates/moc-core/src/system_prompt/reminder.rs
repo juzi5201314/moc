@@ -7,7 +7,6 @@
 //! 后台任务完成通过会话 notice 告知模型（见 `tools/job.rs`），这里不重复。
 
 use std::collections::BTreeMap;
-use std::process::Command;
 
 use moc_llm::Message;
 use moc_protocol::ReminderItem;
@@ -234,25 +233,7 @@ impl ReminderState {
 
 /// 本机本地时区的当前时间；`ReminderState` 只在日期变化时注入。
 pub fn local_time() -> String {
-    #[cfg(unix)]
-    let output = Command::new("date")
-        .args(["+%Y-%m-%d %H:%M (%:z)"])
-        .output();
-    #[cfg(windows)]
-    let output = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-Date -Format 'yyyy-MM-dd HH:mm (zzz)'",
-        ])
-        .output();
-    output
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .filter(|output| !output.is_empty())
-        .unwrap_or_else(|| "time unavailable".into())
+    chrono::Local::now().format("%Y-%m-%d %H:%M (%:z)").to_string()
 }
 
 #[cfg(test)]
@@ -275,6 +256,38 @@ mod tests {
                 .unwrap()
                 .contains("Current local time")
         );
+    }
+
+    #[test]
+    fn local_time_matches_expected_format_and_dedups_same_day() {
+        let now = local_time();
+        // 严格匹配 "YYYY-MM-DD HH:MM (+HH:MM)" 或 "YYYY-MM-DD HH:MM (-HH:MM)"（固定 25 字节）。
+        let bytes = now.as_bytes();
+        assert_eq!(bytes.len(), 25, "时间格式长度不符: {now:?}");
+        assert!(bytes[0..4].iter().all(u8::is_ascii_digit), "年份不符: {now:?}");
+        assert_eq!(bytes[4], b'-');
+        assert!(bytes[5..7].iter().all(u8::is_ascii_digit), "月份不符: {now:?}");
+        assert_eq!(bytes[7], b'-');
+        assert!(bytes[8..10].iter().all(u8::is_ascii_digit), "日期不符: {now:?}");
+        assert_eq!(bytes[10], b' ');
+        assert!(bytes[11..13].iter().all(u8::is_ascii_digit), "小时不符: {now:?}");
+        assert_eq!(bytes[13], b':');
+        assert!(bytes[14..16].iter().all(u8::is_ascii_digit), "分钟不符: {now:?}");
+        assert_eq!(&bytes[16..18], b" (");
+        assert!(bytes[18] == b'+' || bytes[18] == b'-', "时区符号不符: {now:?}");
+        assert!(bytes[19..21].iter().all(u8::is_ascii_digit), "时区小时不符: {now:?}");
+        assert_eq!(bytes[21], b':');
+        assert!(bytes[22..24].iter().all(u8::is_ascii_digit), "时区分钟不符: {now:?}");
+        assert_eq!(bytes[24], b')');
+
+        // 可被 chrono 按相同格式解析回原值，且 ReminderState 按前 10 字符日期切片去重。
+        let parsed = chrono::DateTime::parse_from_str(&now, "%Y-%m-%d %H:%M (%:z)")
+            .expect("应能按目标格式解析");
+        assert_eq!(parsed.format("%Y-%m-%d %H:%M (%:z)").to_string(), now);
+
+        let mut state = ReminderState::default();
+        assert!(state.render(&now).is_some());
+        assert!(state.render(&now).is_none(), "同日二次渲染应去重");
     }
 
     fn known_of(items: Vec<ReminderItem>) -> BTreeMap<String, String> {

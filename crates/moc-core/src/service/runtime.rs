@@ -32,7 +32,7 @@ impl SessionRuntime {
             swarm: Default::default(),
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
-            context_files: Mutex::new(None),
+            context_files: Mutex::new(super::ContextFilesCache::default()),
             reminders: tokio::sync::Mutex::new(
                 crate::system_prompt::reminder::ReminderState::default(),
             ),
@@ -52,6 +52,78 @@ impl SessionRuntime {
             sandbox_scratch: scratch,
             last_control_caps: parking_lot::Mutex::new(None),
             pending_suspend: parking_lot::Mutex::new(None),
+        }
+    }
+
+    /// 清空会话指令文件缓存并递增版本号，使在途的无锁加载结果无法写回覆盖。
+    pub(crate) async fn invalidate_context_files(&self) {
+        self.context_files.lock().await.invalidate();
+    }
+
+    /// 无锁加载并缓存指令文件：未命中时记录版本号并立即释放异步锁，将阻塞磁盘读取卸载到
+    /// `tokio::task::spawn_blocking`；写回前校验版本号，避免并发失效后被过期结果覆盖。
+    pub(crate) async fn get_or_load_context_files<P, F>(
+        &self,
+        take_warning: bool,
+        prepare_load: P,
+    ) -> super::CachedContextFiles
+    where
+        P: FnOnce() -> Option<F>,
+        F: FnOnce() -> crate::system_prompt::context_files::ContextFilesReport + Send + 'static,
+    {
+        let observed_version = {
+            let mut cache = self.context_files.lock().await;
+            if let Some(cached) = cache.entry_mut() {
+                let warning = if take_warning {
+                    cached.warning.take()
+                } else {
+                    cached.warning.clone()
+                };
+                return super::CachedContextFiles {
+                    files: Arc::clone(&cached.files),
+                    warning,
+                };
+            }
+            cache.version()
+        };
+
+        let report = if let Some(load) = prepare_load() {
+            tokio::task::spawn_blocking(load).await.unwrap_or_default()
+        } else {
+            crate::system_prompt::context_files::ContextFilesReport::default()
+        };
+
+        let files = Arc::new(report.files);
+        let stored_warning = if take_warning {
+            None
+        } else {
+            report.warning.clone()
+        };
+
+        let mut cache = self.context_files.lock().await;
+        if cache.version() == observed_version {
+            if let Some(cached) = cache.entry_mut() {
+                let warning = if take_warning {
+                    cached.warning.take().or(report.warning)
+                } else {
+                    cached.warning.clone().or(report.warning)
+                };
+                return super::CachedContextFiles {
+                    files: Arc::clone(&cached.files),
+                    warning,
+                };
+            }
+            cache.store_if_version(
+                observed_version,
+                super::CachedContextFiles {
+                    files: Arc::clone(&files),
+                    warning: stored_warning,
+                },
+            );
+        }
+        super::CachedContextFiles {
+            files,
+            warning: report.warning,
         }
     }
 
@@ -1464,42 +1536,24 @@ impl CoreInner {
         take_warning: bool,
     ) -> super::CachedContextFiles {
         let runtime = self.runtime(session_id).await;
-        let mut slot = runtime.context_files.lock().await;
-        if let Some(cached) = slot.as_mut() {
-            let warning = if take_warning {
-                cached.warning.take()
-            } else {
-                cached.warning.clone()
-            };
-            return super::CachedContextFiles {
-                files: Arc::clone(&cached.files),
-                warning,
-            };
-        }
-        let config = self.project_config(cwd).expect("project config is loaded");
-        let report = if config.context_files.enabled {
-            crate::system_prompt::context_files::load_context_files_report(
-                cwd,
-                &config.home,
-                &config.context_files,
-            )
-        } else {
-            crate::system_prompt::context_files::ContextFilesReport::default()
-        };
-        let files = Arc::new(report.files);
-        let stored_warning = if take_warning {
-            None
-        } else {
-            report.warning.clone()
-        };
-        *slot = Some(super::CachedContextFiles {
-            files: Arc::clone(&files),
-            warning: stored_warning,
-        });
-        super::CachedContextFiles {
-            files,
-            warning: report.warning,
-        }
+        runtime
+            .get_or_load_context_files(take_warning, || {
+                let config = self.project_config(cwd).expect("project config is loaded");
+                if !config.context_files.enabled {
+                    return None;
+                }
+                let cwd_owned = cwd.to_owned();
+                let home = config.home.clone();
+                let context_config = config.context_files.clone();
+                Some(move || {
+                    crate::system_prompt::context_files::load_context_files_report(
+                        &cwd_owned,
+                        &home,
+                        &context_config,
+                    )
+                })
+            })
+            .await
     }
 
     pub(crate) async fn project_context_files(
@@ -1631,5 +1685,99 @@ mod tests {
         assert!(swarm_keeps_runtime_alive(&runtime));
         drop(guard);
         assert!(!swarm_keeps_runtime_alive(&runtime));
+    }
+
+    #[tokio::test]
+    async fn context_files_load_releases_lock_and_drops_stale_writeback_on_invalidation() {
+        use crate::system_prompt::context_files::{
+            ContextFile, ContextFileScope, ContextFilesReport,
+        };
+        use std::path::PathBuf;
+        use std::sync::mpsc;
+
+        let runtime = Arc::new(SessionRuntime::new(&SandboxSupport::full_only()));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<std::thread::ThreadId>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let caller_thread = std::thread::current().id();
+
+        let loader_runtime = Arc::clone(&runtime);
+        let load_task = tokio::spawn(async move {
+            loader_runtime
+                .get_or_load_context_files(true, || {
+                    Some(move || {
+                        let _ = started_tx.send(std::thread::current().id());
+                        let _ = release_rx.recv();
+                        ContextFilesReport {
+                            files: vec![ContextFile {
+                                path: PathBuf::from("/tmp/v1/AGENTS.md"),
+                                content: "stale v1 rules".into(),
+                                scope: ContextFileScope::Project,
+                            }],
+                            warning: Some("stale warning".into()),
+                        }
+                    })
+                })
+                .await
+        });
+
+        let blocking_thread = tokio::time::timeout(std::time::Duration::from_secs(5), started_rx)
+            .await
+            .expect("加载任务应启动")
+            .expect("应收到阻塞线程 ID");
+        assert_ne!(
+            blocking_thread, caller_thread,
+            "磁盘加载应运行在 spawn_blocking 线程池而非 Tokio 工作线程"
+        );
+
+        // 加载阻塞期间异步锁必须已释放，并发失效调用不得被阻塞。
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            runtime.invalidate_context_files(),
+        )
+        .await
+        .expect("加载期间触发失效不应被锁阻塞");
+
+        release_tx.send(()).expect("放行首次加载");
+        let stale = load_task.await.expect("首次加载任务应完成");
+        assert_eq!(stale.files.len(), 1);
+        assert_eq!(stale.files[0].content, "stale v1 rules");
+
+        // 过期结果不得写回缓存槽位。
+        assert!(
+            runtime.context_files.lock().await.entry_mut().is_none(),
+            "并发失效后过期加载结果不得写回缓存"
+        );
+
+        // 后续调用应重新加载新版本并写入缓存，且 warning 仅在 take_warning=true 时一次性消费。
+        let fresh = runtime
+            .get_or_load_context_files(false, || {
+                Some(|| ContextFilesReport {
+                    files: vec![ContextFile {
+                        path: PathBuf::from("/tmp/v2/AGENTS.md"),
+                        content: "fresh v2 rules".into(),
+                        scope: ContextFileScope::Project,
+                    }],
+                    warning: Some("fresh warning".into()),
+                })
+            })
+            .await;
+        assert_eq!(fresh.files[0].content, "fresh v2 rules");
+        assert_eq!(fresh.warning.as_deref(), Some("fresh warning"));
+
+        // 命中缓存并一次性消费 warning，不会再次触发 loader。
+        let consumed = runtime
+            .get_or_load_context_files(true, || -> Option<fn() -> ContextFilesReport> {
+                panic!("缓存命中时不应重新加载")
+            })
+            .await;
+        assert_eq!(consumed.files[0].content, "fresh v2 rules");
+        assert_eq!(consumed.warning.as_deref(), Some("fresh warning"));
+
+        let after_consumed = runtime
+            .get_or_load_context_files(true, || -> Option<fn() -> ContextFilesReport> {
+                panic!("缓存命中时不应重新加载")
+            })
+            .await;
+        assert_eq!(after_consumed.warning, None);
     }
 }

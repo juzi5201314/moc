@@ -27,6 +27,39 @@ pub(crate) struct CachedContextFiles {
     pub warning: Option<String>,
 }
 
+/// 会话期指令文件缓存槽位：带单调版本号，防止并发失效后被旧的无锁加载结果覆盖。
+#[derive(Default)]
+pub(crate) struct ContextFilesCache {
+    version: u64,
+    entry: Option<CachedContextFiles>,
+}
+
+impl ContextFilesCache {
+    /// 清空缓存并递增版本号，使在途的无锁加载结果无法写回覆盖。
+    pub fn invalidate(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        self.entry = None;
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn entry_mut(&mut self) -> Option<&mut CachedContextFiles> {
+        self.entry.as_mut()
+    }
+
+    /// 仅在版本号未变化时写入缓存，返回是否实际写入。
+    pub fn store_if_version(&mut self, expected_version: u64, value: CachedContextFiles) -> bool {
+        if self.version == expected_version {
+            self.entry = Some(value);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// 单轮提示以 `FINISH_SUSPENDED` 结束时的结构化元信息，供子代理收尾与自动恢复监督器消费。
 #[derive(Debug, Clone)]
 pub(crate) struct SuspendExecutionMeta {
@@ -46,7 +79,7 @@ pub(crate) struct SessionRuntime {
     pub swarm: std::sync::OnceLock<Arc<Mutex<crate::swarm::Store>>>,
     pub anchors: Arc<crate::hashline::AnchorStore>,
     pub jobs: Arc<JobManager>,
-    pub context_files: Mutex<Option<CachedContextFiles>>,
+    pub context_files: Mutex<ContextFilesCache>,
     pub reminders: tokio::sync::Mutex<crate::system_prompt::reminder::ReminderState>,
     pub loaded_skills: Arc<RwLock<crate::skills::LoadedSkills>>,
     pub steering: Mutex<management::Steering>,
@@ -257,7 +290,7 @@ pub(crate) mod browser_api;
 mod config_api;
 mod debug_info;
 pub(crate) mod export;
-mod git;
+pub(crate) mod git;
 mod inspect;
 mod mcp_api;
 mod plugin_api;

@@ -144,33 +144,7 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn git_root(cwd: &Path) -> Option<PathBuf> {
-    match std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
-        .output()
-    {
-        Ok(output) if output.status.success() => String::from_utf8(output.stdout)
-            .ok()
-            .map(|path| PathBuf::from(path.trim())),
-        // git 可执行且明确判定不在仓库内时直接返回 None，避免把残留的空 `.git/` 目录误判为仓库根。
-        Ok(_) => None,
-        // 环境缺少 git 可执行文件时，退回本地 `.git` 标记探测。
-        Err(_) => enclosing_repository(cwd),
-    }
-}
-
-/// git 不可用时，向上查找有效 `.git` 标记（worktree/submodule 文件，或含 `HEAD` 的目录）；
-/// 找不到仓库就返回 `None`，不能退到文件系统根，否则 `/` 下的 AGENTS.md 会被当成项目指令。
-fn enclosing_repository(cwd: &Path) -> Option<PathBuf> {
-    let mut current = Some(cwd);
-    while let Some(directory) = current {
-        let dot_git = directory.join(".git");
-        if dot_git.is_file() || dot_git.join("HEAD").is_file() {
-            return Some(directory.to_owned());
-        }
-        current = directory.parent();
-    }
-    None
+    crate::service::git::discover_git_root_preserving_prefix(cwd)
 }
 
 fn push_file(
@@ -638,20 +612,78 @@ mod tests {
             None,
             "非 Git 目录不得把 / 当作仓库根"
         );
-        // 残留的空 `.git/` 目录不是有效仓库，git 与无 git 回落均不得误判。
+        // 残留的空 `.git/` 目录不是有效仓库，不得误判。
         let empty_marker = directory.path().join("empty");
         fs::create_dir_all(empty_marker.join(".git")).expect("空 .git 目录");
         assert_eq!(git_root(&empty_marker), None);
-        assert_eq!(enclosing_repository(&empty_marker), None);
+        assert_eq!(
+            crate::service::git::find_repo_root_fast(&empty_marker),
+            None
+        );
 
         let repository = directory.path().join("repo");
         make_git_repo(&repository);
         assert_eq!(git_root(&repository), Some(repository.clone()));
+    }
+
+    #[test]
+    fn repository_discovery_supports_linked_worktree_and_rejects_invalid_gitfiles() {
+        let directory = tempfile::tempdir().expect("临时目录");
+
+        // 1. 合法 linked worktree（绝对与相对 gitdir: 指向含 HEAD 的元数据目录）。
+        let main_repo = directory.path().join("main");
+        make_git_repo(&main_repo);
+        let wt_meta = main_repo.join(".git/worktrees/feature");
+        fs::create_dir_all(&wt_meta).expect("worktree 元数据目录");
+        fs::write(wt_meta.join("HEAD"), "ref: refs/heads/feature\n").expect("worktree HEAD");
+
+        let wt_abs = directory.path().join("wt-abs");
+        let wt_abs_sub = wt_abs.join("crates/app");
+        fs::create_dir_all(&wt_abs_sub).expect("worktree 子目录");
+        fs::write(wt_abs.join(".git"), format!("gitdir: {}\n", wt_meta.display()))
+            .expect("绝对 gitdir 文件");
+        assert_eq!(git_root(&wt_abs), Some(wt_abs.clone()));
+        assert_eq!(git_root(&wt_abs_sub), Some(wt_abs.clone()));
+
+        let wt_rel = directory.path().join("wt-rel");
+        let wt_rel_sub = wt_rel.join("nested");
+        fs::create_dir_all(&wt_rel_sub).expect("相对 worktree 子目录");
+        fs::write(
+            wt_rel.join(".git"),
+            "gitdir: ../main/.git/worktrees/feature\n",
+        )
+        .expect("相对 gitdir 文件");
+        assert_eq!(git_root(&wt_rel_sub), Some(wt_rel.clone()));
         assert_eq!(
-            enclosing_repository(&repository),
-            Some(repository.clone()),
-            "没有可用 git 命令时按有效 .git 标记向上查找"
+            crate::service::git::find_repo_root_fast(&wt_rel_sub),
+            Some(fs::canonicalize(&wt_rel).unwrap_or(wt_rel))
         );
+
+        // 2. 无效 `.git` 文件（缺少 gitdir: 前缀、指向不存在目录、或目标缺少 HEAD）均不得误判。
+        let bogus_file = directory.path().join("bogus-file");
+        fs::create_dir_all(&bogus_file).expect("bogus 目录");
+        fs::write(bogus_file.join(".git"), "not a gitdir pointer\n").expect("无效 .git 文件");
+        assert_eq!(git_root(&bogus_file), None);
+
+        let missing_target = directory.path().join("missing-target");
+        fs::create_dir_all(&missing_target).expect("missing target 目录");
+        fs::write(
+            missing_target.join(".git"),
+            "gitdir: ../does-not-exist/.git\n",
+        )
+        .expect("悬空 gitdir 文件");
+        assert_eq!(git_root(&missing_target), None);
+
+        let empty_gitdir = directory.path().join("empty-gitdir-target");
+        fs::create_dir_all(&empty_gitdir).expect("空目标目录");
+        let dangling_wt = directory.path().join("dangling-wt");
+        fs::create_dir_all(&dangling_wt).expect("缺 HEAD 的 worktree 目录");
+        fs::write(
+            dangling_wt.join(".git"),
+            format!("gitdir: {}\n", empty_gitdir.display()),
+        )
+        .expect("指向无 HEAD 目录的 gitdir 文件");
+        assert_eq!(git_root(&dangling_wt), None);
     }
 
     #[test]
