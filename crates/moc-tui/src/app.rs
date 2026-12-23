@@ -209,6 +209,8 @@ pub struct App {
     pub prompt_revision: u64,
     /// 当前资源补全请求的 prefix。
     pub completion_prefix: Option<String>,
+    /// 进行中的异步资源补全任务句柄；新请求或输入变化时主动取消前序任务。
+    pub completion_task: Option<tokio::task::JoinHandle<()>>,
     /// 引用控件的 `resource/inspect` 校验缓存（按会话隔离、TTL 复验）。
     pub refs: crate::refs::RefCache,
     /// 打开的模态；更换时统一使用 `set_modal` / `take_modal`。
@@ -622,6 +624,7 @@ impl App {
             completion: None,
             prompt_revision: 0,
             completion_prefix: None,
+            completion_task: None,
             refs: crate::refs::RefCache::default(),
             modal: None,
             modal_drawn: false,

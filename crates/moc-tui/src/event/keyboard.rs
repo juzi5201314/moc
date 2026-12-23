@@ -105,7 +105,7 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
                 }
                 // 光标移动后同步刷新斜杠/参数补全状态，避免停留在旧光标对应的过期菜单。
                 app.completion = crate::widgets::completion::CompletionState::derive(app);
-                app.completion_prefix = None;
+                app.cancel_resource_completion();
             }
         }
         Event::Mouse(mouse) => {

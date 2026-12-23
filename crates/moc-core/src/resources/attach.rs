@@ -9,6 +9,8 @@
 //! 是 read 格式的注入内容。按路径引用的文件（[`wrap_reference`]）与图片标签
 //! （[`wrap_image_label`]）共用同一外壳，只给路径/序号，不注入内容。
 
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::path::Path;
 
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
@@ -45,9 +47,71 @@ pub(crate) fn inspect(cwd: &Path, token: &str) -> Option<super::ResourceRef> {
 }
 
 /// 遍历收集的条目数上限；超出即停，保证补全始终快速返回。
-const WALK_ENTRY_LIMIT: usize = 40_000;
+pub(crate) const WALK_ENTRY_LIMIT: usize = 40_000;
 /// `@` 前缀返回的候选条数上限。
 const MATCH_LIMIT: usize = 20;
+
+/// 无查询时的 Top-K 堆项：堆顶维护当前 Top-K 中最劣项（目录在前、短路径优先、字典序优先）。
+#[derive(Eq, PartialEq)]
+struct EmptyTopItem<'a> {
+    path: &'a str,
+    is_dir: bool,
+}
+
+impl Ord for EmptyTopItem<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .is_dir
+            .cmp(&self.is_dir)
+            .then_with(|| self.path.len().cmp(&other.path.len()))
+            .then_with(|| self.path.cmp(other.path))
+    }
+}
+
+impl PartialOrd for EmptyTopItem<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// 模糊打分时的 Top-K 堆项：堆顶维护当前 Top-K 中最劣项（高分优先、短路径优先、字典序优先）。
+#[derive(Eq, PartialEq)]
+struct ScoredTopItem<'a> {
+    score: u32,
+    path: &'a str,
+    is_dir: bool,
+    base: usize,
+    base_hit: bool,
+}
+
+impl Ord for ScoredTopItem<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .score
+            .cmp(&self.score)
+            .then_with(|| self.path.len().cmp(&other.path.len()))
+            .then_with(|| self.path.cmp(other.path))
+    }
+}
+
+impl PartialOrd for ScoredTopItem<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn push_top_k<T: Ord>(heap: &mut BinaryHeap<T>, item: T, limit: usize) {
+    if limit == 0 {
+        return;
+    }
+    if heap.len() < limit {
+        heap.push(item);
+    } else if let Some(mut worst) = heap.peek_mut()
+        && item < *worst
+    {
+        *worst = item;
+    }
+}
 
 /// `@` 前缀补全：`query` 不含开头的 `@`；`kind` 为 `file` / `dir` 时只返回该类。
 ///
@@ -62,23 +126,40 @@ pub(crate) fn file_candidates(
     if query.starts_with('@') {
         return Vec::new();
     }
-    let entries = workspace_entries(cwd)
-        .into_iter()
+    let entries = workspace_entries(cwd);
+    file_candidates_from_entries(&entries, query, kind)
+}
+
+/// 基于已索引的 `(相对路径, 是否目录)` 切片执行 Top-K 模糊匹配与高亮计算。
+pub(crate) fn file_candidates_from_entries(
+    entries: &[(String, bool)],
+    query: &str,
+    kind: Option<&str>,
+) -> Vec<ResourceCandidate> {
+    // `@@` 是字面 `@` 的转义，不补全。
+    if query.starts_with('@') {
+        return Vec::new();
+    }
+    let filtered = entries
+        .iter()
         .filter(|(_, is_dir)| kind.is_none_or(|kind| (kind == "dir") == *is_dir));
     if query.is_empty() {
-        // 无查询：目录在前、浅层优先，便于逐级往下补。
-        let mut entries: Vec<_> = entries.collect();
-        entries.sort_by(|left, right| {
-            right
-                .1
-                .cmp(&left.1)
-                .then_with(|| left.0.len().cmp(&right.0.len()))
-                .then_with(|| left.0.cmp(&right.0))
-        });
-        entries.truncate(MATCH_LIMIT);
-        return entries
+        // 无查询：目录在前、浅层优先，仅维护 MATCH_LIMIT 大小的 Top-K 堆。
+        let mut top: BinaryHeap<EmptyTopItem<'_>> = BinaryHeap::with_capacity(MATCH_LIMIT);
+        for (path, is_dir) in filtered {
+            push_top_k(
+                &mut top,
+                EmptyTopItem {
+                    path: path.as_str(),
+                    is_dir: *is_dir,
+                },
+                MATCH_LIMIT,
+            );
+        }
+        return top
+            .into_sorted_vec()
             .into_iter()
-            .map(|(path, is_dir)| candidate(path, is_dir, Vec::new()))
+            .map(|item| candidate(item.path.to_owned(), item.is_dir, Vec::new()))
             .collect();
     }
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
@@ -90,10 +171,9 @@ pub(crate) fn file_candidates(
         false,
     );
     let mut buffer = Vec::new();
-    // (得分, 路径, 是否目录, basename 起始字节, basename 是否命中)
-    let mut scored: Vec<(u32, String, bool, usize, bool)> = Vec::new();
-    for (path, is_dir) in entries {
-        let Some(path_score) = atom.score(Utf32Str::new(&path, &mut buffer), &mut matcher) else {
+    let mut top: BinaryHeap<ScoredTopItem<'_>> = BinaryHeap::with_capacity(MATCH_LIMIT);
+    for (path, is_dir) in filtered {
+        let Some(path_score) = atom.score(Utf32Str::new(path, &mut buffer), &mut matcher) else {
             continue;
         };
         let base = path
@@ -101,25 +181,30 @@ pub(crate) fn file_candidates(
             .map_or(0, |slash| slash + 1);
         let base_score = atom.score(Utf32Str::new(&path[base..], &mut buffer), &mut matcher);
         let score = u32::from(path_score) + u32::from(base_score.unwrap_or(0));
-        scored.push((score, path, is_dir, base, base_score.is_some()));
+        push_top_k(
+            &mut top,
+            ScoredTopItem {
+                score,
+                path: path.as_str(),
+                is_dir: *is_dir,
+                base,
+                base_hit: base_score.is_some(),
+            },
+            MATCH_LIMIT,
+        );
     }
-    scored.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.len().cmp(&right.1.len()))
-            .then_with(|| left.1.cmp(&right.1))
-    });
-    scored.truncate(MATCH_LIMIT);
-    scored
+    top.into_sorted_vec()
         .into_iter()
-        .map(|(_, path, is_dir, base, base_hit)| {
+        .map(|item| {
             // 高亮优先落在 basename 上；下标按字符计，basename 命中时整体平移到 basename 起点。
             let mut matches = Vec::new();
-            let (haystack, offset) = if base_hit {
-                (&path[base..], path[..base].chars().count() as u32)
+            let (haystack, offset) = if item.base_hit {
+                (
+                    &item.path[item.base..],
+                    item.path[..item.base].chars().count() as u32,
+                )
             } else {
-                (path.as_str(), 0)
+                (item.path, 0)
             };
             atom.indices(
                 Utf32Str::new(haystack, &mut buffer),
@@ -129,7 +214,7 @@ pub(crate) fn file_candidates(
             matches.sort_unstable();
             matches.dedup();
             matches.iter_mut().for_each(|index| *index += offset);
-            candidate(path, is_dir, matches)
+            candidate(item.path.to_owned(), item.is_dir, matches)
         })
         .collect()
 }
@@ -174,4 +259,76 @@ fn workspace_entries(cwd: &Path) -> Vec<(String, bool)> {
         }
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 校验 Top-K 选择在无查询与模糊查询两种路径下均与全量排序截断结果完全一致。
+    #[test]
+    fn top_k_matches_full_sort_for_empty_and_fuzzy_queries() {
+        let mut entries = Vec::new();
+        for i in 0..60 {
+            entries.push((format!("dir_{i:02}"), true));
+            entries.push((format!("dir_{i:02}/file_{i:02}.rs"), false));
+            entries.push((format!("crates/mod_{i:02}/src/lib_{i:02}.rs"), false));
+        }
+        entries.push(("a".into(), true));
+        entries.push(("src/main.rs".into(), false));
+        entries.push(("rs.rs".into(), false));
+
+        // 1. 空查询：目录优先、短路径优先、字典序优先，最多 20 条。
+        let top_empty = file_candidates_from_entries(&entries, "", None);
+        assert_eq!(top_empty.len(), MATCH_LIMIT);
+        let mut expected_empty = entries.clone();
+        expected_empty.sort_by(|left, right| {
+            right
+                .1
+                .cmp(&left.1)
+                .then_with(|| left.0.len().cmp(&right.0.len()))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        expected_empty.truncate(MATCH_LIMIT);
+        let expected_empty_labels: Vec<_> = expected_empty.into_iter().map(|(p, _)| p).collect();
+        let actual_empty_labels: Vec<_> = top_empty.into_iter().map(|c| c.label).collect();
+        assert_eq!(actual_empty_labels, expected_empty_labels);
+
+        // 2. 模糊查询：与全量打分排序截断结果完全一致。
+        let top_fuzzy = file_candidates_from_entries(&entries, "rs", None);
+        assert_eq!(top_fuzzy.len(), MATCH_LIMIT);
+        let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+        let atom = Atom::new(
+            "rs",
+            CaseMatching::Smart,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+            false,
+        );
+        let mut buffer = Vec::new();
+        let mut expected_scored: Vec<(u32, String)> = entries
+            .iter()
+            .filter_map(|(path, _)| {
+                let path_score = atom.score(Utf32Str::new(path, &mut buffer), &mut matcher)?;
+                let base = path
+                    .rfind(std::path::is_separator)
+                    .map_or(0, |slash| slash + 1);
+                let base_score =
+                    atom.score(Utf32Str::new(&path[base..], &mut buffer), &mut matcher);
+                let score = u32::from(path_score) + u32::from(base_score.unwrap_or(0));
+                Some((score, path.clone()))
+            })
+            .collect();
+        expected_scored.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.len().cmp(&right.1.len()))
+                .then_with(|| left.1.cmp(&right.1))
+        });
+        expected_scored.truncate(MATCH_LIMIT);
+        let expected_fuzzy_labels: Vec<_> = expected_scored.into_iter().map(|(_, p)| p).collect();
+        let actual_fuzzy_labels: Vec<_> = top_fuzzy.into_iter().map(|c| c.label).collect();
+        assert_eq!(actual_fuzzy_labels, expected_fuzzy_labels);
+    }
 }

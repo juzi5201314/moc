@@ -449,6 +449,10 @@ impl Core {
         );
         let report_sink = crate::tools::report::ReportSink::new(&resolved.home);
         let pricing = crate::pricing::PricingService::load(&resolved.home);
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let workspace_files = Arc::new(crate::resources::workspace_index::WorkspaceFileIndex::new(
+            shutdown.child_token(),
+        ));
         let inner = Arc::new(CoreInner {
             config: RwLock::new(resolved),
             boot: config.clone(),
@@ -478,6 +482,7 @@ impl Core {
             mcp_status_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             mcp_watchers: Mutex::new(tokio::task::JoinSet::new()),
             skill_indexes: RwLock::new(HashMap::new()),
+            workspace_files,
             plugin_hosts: Mutex::new(HashMap::new()),
             ptc_host: Mutex::new(None),
             agents: Mutex::new(crate::agents::AgentRegistry::default()),
@@ -485,7 +490,7 @@ impl Core {
             agent_presets: crate::agents::PresetRegistry::with_builtins(),
             agent_tasks: Mutex::new(tokio::task::JoinSet::new()),
             prompts: Mutex::new(tokio::task::JoinSet::new()),
-            shutdown: tokio_util::sync::CancellationToken::new(),
+            shutdown,
             hibernating: std::sync::atomic::AtomicBool::new(false),
             hibernating_sessions: RwLock::new(std::collections::HashSet::new()),
             user_cancelled_sessions: RwLock::new(std::collections::HashSet::new()),
@@ -681,6 +686,7 @@ impl Core {
             host.shutdown().await;
         }
         self.inner.browser.shutdown().await;
+        self.inner.workspace_files.shutdown().await;
         self.inner.report_sink.shutdown().await;
         self.inner.runtimes.lock().await.clear();
         self.inner.session_hubs.lock().clear();

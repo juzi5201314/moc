@@ -118,7 +118,7 @@ pub(super) fn handle_modal_key(
         let inserted = format!("model://{selector}");
         app.prompt.replace_range(range, &inserted, true);
         app.completion = None;
-        app.completion_prefix = None;
+        app.cancel_resource_completion();
         app.prompt_changed();
     }
     if let Some((id, selector)) = session_apply {

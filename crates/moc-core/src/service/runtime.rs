@@ -1125,6 +1125,7 @@ impl CoreInner {
                     }
                 }
             }
+            self.workspace_files.evict(&stale_cwds);
             for manager in managers_to_shutdown {
                 manager.shutdown().await;
             }

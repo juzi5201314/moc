@@ -2,6 +2,7 @@
 
 pub(crate) mod history;
 mod uri;
+pub(crate) mod workspace_index;
 
 pub use uri::{InternalUri, ResourceScheme};
 

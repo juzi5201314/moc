@@ -52,32 +52,31 @@ pub(super) fn try_open_model_uri_picker(app: &mut App, any_suffix: bool) -> bool
         return false;
     }
     app.completion = None;
-    app.completion_prefix = None;
+    app.cancel_resource_completion();
     app.open_model_uri_picker(range, query.to_owned());
     true
 }
 
 pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedConnection) {
+    // 新请求触发前先取消前序未完成的补全任务，避免连续按键在后端堆积并发请求。
+    app.cancel_resource_completion();
     if let Some((prefix, _range)) = resource_prefix(&app.prompt)
         && prefix.starts_with("model://")
     {
         app.completion = None;
-        app.completion_prefix = None;
         return;
     }
     let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
-        app.completion_prefix = None;
         return;
     };
     let Some((prefix, _range)) = resource_prefix(&app.prompt) else {
-        app.completion_prefix = None;
         return;
     };
     let revision = app.prompt_revision;
     app.completion_prefix = Some(prefix.clone());
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    app.completion_task = Some(tokio::spawn(async move {
         let result = client
             .call::<ResourceComplete>(ResourceCompleteParams {
                 session_id: Some(session_id.clone()),
@@ -94,7 +93,7 @@ pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedCo
             prefix,
             result,
         });
-    });
+    }));
 }
 
 /// 斜杠与资源补全菜单的鼠标处理：命中条目即选中并确认，点到外部关闭菜单。
@@ -297,8 +296,44 @@ pub(super) fn accept_completion(
     if chosen.value == "model://" {
         let end = completion.replace_range.start + chosen.value.len();
         app.completion = None;
-        app.completion_prefix = None;
+        app.cancel_resource_completion();
         app.open_model_uri_picker(completion.replace_range.start..end, String::new());
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancel_resource_completion_aborts_in_flight_task() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(crate::theme::Theme::global(), tx);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+        struct DropGuard(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        app.completion_prefix = Some("@src".into());
+        app.completion_task = Some(tokio::spawn(async move {
+            let _guard = DropGuard(Some(dropped_tx));
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        }));
+        started_rx.await.expect("task started");
+
+        app.cancel_resource_completion();
+        assert!(app.completion_prefix.is_none());
+        assert!(app.completion_task.is_none());
+        tokio::time::timeout(std::time::Duration::from_secs(1), dropped_rx)
+            .await
+            .expect("cancelled task should drop promptly")
+            .expect("drop guard fired");
+    }
 }
