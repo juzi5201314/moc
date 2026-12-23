@@ -51,6 +51,13 @@ impl Watch {
 }
 
 impl State {
+    pub(super) fn has_deliverable_mail(&self) -> bool {
+        self.mail.keys().any(|name| {
+            self.member(name)
+                .is_ok_and(|m| !m.suspended && m.status != SwarmStatus::Stopped)
+        })
+    }
+
     pub(super) fn monitor_enabled(&self) -> bool {
         self.view.summary.phase == SwarmPhase::Running
             && !self.view.summary.paused
@@ -142,7 +149,7 @@ async fn tick(
     {
         return Ok(false);
     }
-    if !tx.store.running.is_empty() || !tx.state.mail.is_empty() {
+    if !tx.store.running.is_empty() || tx.state.has_deliverable_mail() {
         return Ok(true);
     }
     let mut ids = Vec::new();
@@ -242,5 +249,27 @@ mod tests {
         assert!(!state.monitor_enabled());
         state.view.members[2].status = SwarmStatus::Killed;
         assert!(state.monitor_enabled());
+    }
+
+    #[test]
+    fn has_deliverable_mail_ignores_stopped_and_suspended_members() {
+        let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
+        let mut worker = state.view.members[0].clone();
+        worker.name = "deploy".into();
+        worker.kind = Some(SwarmKind::Execute);
+        worker.status = SwarmStatus::Stopped;
+        worker.suspended = false;
+        state.view.members.push(worker);
+        state
+            .mail
+            .insert("deploy".into(), super::super::journal::Delivery::Board);
+        assert!(!state.has_deliverable_mail());
+
+        state.member_mut("deploy").unwrap().status = SwarmStatus::Waiting;
+        state.member_mut("deploy").unwrap().suspended = true;
+        assert!(!state.has_deliverable_mail());
+
+        state.member_mut("deploy").unwrap().suspended = false;
+        assert!(state.has_deliverable_mail());
     }
 }

@@ -144,7 +144,9 @@ function AttentionSection({
   const rootId = board.summary.root_id;
   const canMutate = !readOnly && !paused;
   const waiting = board.members.filter(
-    (m) => m.status !== "killed" && (m.reason || m.proposed_model || m.suspended),
+    (m) =>
+      m.status !== "killed" &&
+      (m.reason || m.proposed_model || m.suspended || (m.status === "stopped" && !m.done)),
   );
 
   if (!waiting.length) return null;
@@ -366,24 +368,36 @@ function LiveIndicator({
   phase,
   paused,
   version,
+  working,
+  interrupted,
+  stopped,
 }: {
   phase: SwarmBoard["summary"]["phase"];
   paused: boolean;
   version: number;
+  working: number;
+  interrupted: number;
+  stopped: number;
 }) {
   const t = useT();
-  const isLive = phase === "running" && !paused;
+  const hasIssue = interrupted > 0 || stopped > 0;
+  const isLive = phase === "running" && !paused && !hasIssue && working > 0;
   const isPlanning = phase === "planning" && !paused;
+  const issueLabel = interrupted > 0 ? t("sw.interruptions", { n: interrupted }) : t("sw.stopped");
   const label = isLive
     ? t("sw.latest")
     : paused
       ? t("sw.paused")
-      : phase === "complete"
-        ? t("sw.done")
-        : t(`sw.${phase}`);
+      : phase === "running"
+        ? hasIssue
+          ? issueLabel
+          : t("sw.waiting")
+        : phase === "complete" && hasIssue
+          ? `${t("sw.complete")} · ${issueLabel}`
+          : t(`sw.${phase}`);
   const dotColor = isLive
     ? "bg-success"
-    : paused || phase === "pending"
+    : paused || phase === "pending" || hasIssue
       ? "bg-warn"
       : isPlanning
         ? "bg-brand"
@@ -443,6 +457,9 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
   const props = { board, readOnly: readOnly || paused, busy, commit, jump };
   const [selectSignal, setSelectSignal] = useState(0);
   const interrupted = board.members.filter((m) => m.suspended && m.status !== "killed").length;
+  const stopped = board.members.filter(
+    (m) => m.status === "stopped" && !m.suspended && !m.done && m.kind !== "monitor",
+  ).length;
   const activeCount = board.members.filter((m) => m.status !== "killed").length;
   const showAction = !readOnly && summary.phase !== "pending" && (paused || interrupted > 0);
   const openRecovery = useCallback(() => {
@@ -498,7 +515,14 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
                 </Button>
               )}
 
-              <LiveIndicator phase={summary.phase} paused={paused} version={summary.version} />
+              <LiveIndicator
+                phase={summary.phase}
+                paused={paused}
+                version={summary.version}
+                working={summary.pulse?.working ?? 0}
+                interrupted={interrupted}
+                stopped={stopped}
+              />
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

@@ -375,10 +375,24 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
     assert!(state.view.warnings.is_empty());
 
     state.view.summary.phase = SwarmPhase::Complete;
+    state.member_mut("ui-hud").unwrap().reason = Some("HTTP 400 turn limit".into());
     state.refresh_pulse();
-    assert_eq!(state.member("ui-hud").unwrap().status, SwarmStatus::Stopped);
+    let hud = state.member("ui-hud").unwrap();
+    assert_eq!(hud.status, SwarmStatus::Stopped);
+    assert!(hud.suspended, "未完工的停机/失败成员在 Complete 下不得静默洗白");
+    assert_eq!(hud.reason.as_deref(), Some("HTTP 400 turn limit"));
+    assert_eq!(state.view.summary.pulse.interrupted, 1);
     state.recompute_warnings();
     assert!(state.view.warnings.is_empty());
+
+    // 若该成员已标记 done，Complete 阶段允许收起其挂起态与原因。
+    state.member_mut("ui-hud").unwrap().done = true;
+    state.refresh_pulse();
+    let hud = state.member("ui-hud").unwrap();
+    assert!(!hud.suspended);
+    assert_eq!(hud.reason, None);
+    assert_eq!(state.view.summary.pulse.interrupted, 0);
+    state.member_mut("ui-hud").unwrap().done = false;
 
     // 若人工恢复为 Waiting，重叠告警重新出现。
     state.view.summary.phase = SwarmPhase::Running;
@@ -1372,5 +1386,187 @@ async fn coordinator_mention_resets_done_and_status_reports_slots() {
     assert_eq!(after_kill["slots"], json!({"used": 1, "max": 4}));
     assert_eq!(after_kill["total"], 4);
     drop(reopened);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n[swarm]\nmax_members=4\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let inner = &core.inner;
+    let cfg = inner.project_config(tmp.path()).unwrap();
+    let root = inner
+        .sessions
+        .create(
+            tmp.path(),
+            "demo/main:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let record = inner.sessions.get(&root).await.unwrap();
+    inner
+        .sessions
+        .ensure_write_lease(&root, &record, "webui")
+        .await
+        .unwrap();
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("deploy", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    // 解除布防避免 commit 后真实 kick 访问无效端口。
+    tx.store.disarm();
+    let child_id = tx
+        .state
+        .member("deploy")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
+    tx.state.member_mut(COORDINATOR).unwrap().status = SwarmStatus::Waiting;
+    tx.state.member_mut("deploy").unwrap().status = SwarmStatus::Working;
+    tx.state.mail.clear();
+    tx.commit().await.unwrap();
+
+    // 单独以非 fresh 事务登记运行预留（真实路径里 launch 与 dispatch 均在 start 提交后的事务中执行）。
+    let mut running_tx = Tx::open(inner, &root).await.unwrap();
+    running_tx
+        .state
+        .mail
+        .insert("deploy".into(), super::journal::Delivery::Board);
+    running_tx.store.running.insert(child_id.clone());
+    running_tx.commit().await.unwrap();
+
+    let child_record = inner.sessions.get(&child_id).await.unwrap();
+    inner.agents.lock().await.items.insert(
+        child_id.clone(),
+        crate::agents::AgentRuntime {
+            info: moc_protocol::methods::AgentInfo {
+                id: child_id.clone(),
+                parent_id: root.clone(),
+                title: "deploy".into(),
+                model: "demo/main:off".into(),
+                cwd: tmp.path().to_string_lossy().into_owned(),
+                preset: Some("swarm-execute".into()),
+                status: moc_protocol::methods::AgentStatus::Failed,
+                created_at_ms: 1,
+                updated_at_ms: 2,
+                last_message: Some("HTTP 400 turn limit reached".into()),
+                suspend_reason: None,
+                auto_recovering: false,
+                retry_at_ms: None,
+            },
+            cancel: tokio_util::sync::CancellationToken::new(),
+            notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            message: None,
+            finish_reason: None,
+            yielded: None,
+            structured: None,
+            awaited: false,
+            user_cancelled: false,
+            activity: None,
+            active_tools: std::collections::BTreeMap::new(),
+            last_progress: None,
+        },
+    );
+
+    after_child(inner, &root, &child_id, &child_record)
+        .await
+        .unwrap();
+
+    let mut reopened = Tx::open(inner, &root).await.unwrap();
+    let deploy = reopened.state.member("deploy").unwrap();
+    assert_eq!(deploy.status, SwarmStatus::Stopped);
+    assert!(deploy.suspended);
+    assert_eq!(deploy.reason.as_deref(), Some("HTTP 400 turn limit reached"));
+    assert!(!reopened.state.mail.contains_key("deploy"));
+    let Some(super::journal::Delivery::Task(note)) = reopened.state.mail.get(COORDINATOR) else {
+        panic!("工蜂失败后应向协调者投递 Task 唤醒通知");
+    };
+    assert!(note.contains("@deploy"));
+    assert!(note.contains("HTTP 400 turn limit reached"));
+    assert!(reopened.store.posts.iter().any(|p| {
+        p.message.control
+            && p.message.author == "deploy"
+            && p.message.text.contains("failed: HTTP 400 turn limit reached")
+    }));
+
+    // 模拟历史快照被洗白（Complete 或旧版缺陷导致 suspended=false, reason=None, status=Waiting）。
+    {
+        let deploy = reopened.state.member_mut("deploy").unwrap();
+        deploy.status = SwarmStatus::Waiting;
+        deploy.suspended = false;
+        deploy.reason = None;
+    }
+    reopened.state.refresh_pulse();
+    assert_eq!(reopened.state.view.summary.pulse.interrupted, 0);
+
+    super::api::reconcile_members(inner, &mut reopened.state).await;
+    let reconciled = reopened.state.member("deploy").unwrap();
+    assert_eq!(reconciled.status, SwarmStatus::Stopped);
+    assert!(reconciled.suspended);
+    assert_eq!(
+        reconciled.reason.as_deref(),
+        Some("HTTP 400 turn limit reached")
+    );
+    assert_eq!(reopened.state.view.summary.pulse.interrupted, 1);
+
+    // Complete 阶段整群恢复不得自动拉起遗留的未完工失败工蜂。
+    reopened.state.view.summary.phase = SwarmPhase::Complete;
+    reopened.state.mail.clear();
+    reopened.state.refresh_pulse();
+    assert!(reopened.state.member("deploy").unwrap().suspended);
+    assert_eq!(reopened.state.view.summary.pulse.interrupted, 1);
+    reopened.state.view.summary.paused = true;
+    reopened.commit().await.unwrap();
+    let resumed = resume(
+        inner,
+        &root,
+        &ClientCapabilitySnapshot {
+            frontend: "webui".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(resumed.agents, 0);
+    let after_resume = Tx::open(inner, &root).await.unwrap();
+    assert!(after_resume.state.member("deploy").unwrap().suspended);
+    assert!(!after_resume.state.mail.contains_key("deploy"));
+    drop(after_resume);
     core.shutdown().await;
 }

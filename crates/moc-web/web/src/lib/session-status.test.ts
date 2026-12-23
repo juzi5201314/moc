@@ -286,7 +286,7 @@ describe("resolveSessionStatus", () => {
       category: "idle",
       tone: "brand",
       isRunning: false,
-      label: "Swarm · 0/5 working",
+      label: "Swarm · waiting",
     });
     expect(summarizeStatuses([resting], t)).toMatchObject({ running: 0, lead: null });
 

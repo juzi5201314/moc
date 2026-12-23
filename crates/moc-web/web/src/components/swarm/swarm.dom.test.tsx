@@ -1178,3 +1178,71 @@ it("Threads 优先使用 group_summaries、组内状态置顶折叠已完成项�
   expect(within(threadsSection).getByText("Bootstrap core state")).toBeTruthy();
   expect(within(threadsSection).getByText("Task d1")).toBeTruthy();
 });
+
+it("无 suspended 的 stopped 工蜂在总览与状态点中不再伪装成 Not started / Live / Done", async () => {
+  useI18n.setState({ locale: "zh" });
+  const stoppedBoard: SwarmBoard = {
+    ...board,
+    summary: {
+      ...summary,
+      phase: "running",
+      paused: false,
+      pulse: { members: 3, working: 0, queued: 0, interrupted: 0 },
+    },
+    members: [
+      { ...board.members[0], status: "waiting" },
+      {
+        ...author,
+        name: "deploy",
+        session_id: "s-deploy",
+        group: "本机部署",
+        task_title: "提交快照并替换本机服务",
+        status: "stopped",
+        suspended: false,
+        done: false,
+        reason: null,
+        last_post: { seq: 127, text: "已发现上层卸载问题" },
+      },
+      {
+        ...author,
+        name: "frontend",
+        session_id: "s-fe",
+        group: "前端",
+        status: "waiting",
+        done: true,
+      },
+    ],
+  };
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({ board: stoppedBoard, read_only: false });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  // 右上状态指示器显示 Stopped，不冒充 Live 或 Waiting。
+  expect((await view.findByRole("status")).textContent).toBe("Stopped");
+  // Attention 区块显式列出无 reason 的 stopped 未完工成员。
+  const attention = view.getByRole("region", { name: "Attention" });
+  expect(within(attention).getByText("@deploy")).toBeTruthy();
+  // Thread 卡片显示 Stopped，绝不误显为 Not started。
+  const threads = view.getByRole("region", { name: "Threads" });
+  expect(within(threads).getByText("Stopped")).toBeTruthy();
+  expect(within(threads).queryByText("Not started")).toBeNull();
+  // 蜜蜂姿态不再是休眠 parked（无 zZ），而是 error 告警。
+  const deployBee = view.getByRole("button", { name: "@deploy · Stopped" }).querySelector("svg");
+  expect(deployBee?.getAttribute("data-pose")).toBe("error");
+
+  // 若 phase 已切至 Complete 且仍有未完工 stopped 成员，状态点保留告警后缀而不纯绿显示 Done。
+  cleanup();
+  call.mockResolvedValue({
+    board: { ...stoppedBoard, summary: { ...stoppedBoard.summary, phase: "complete" } },
+    read_only: false,
+  });
+  const doneView = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+  expect((await doneView.findByRole("status")).textContent).toBe("Done · Stopped");
+});

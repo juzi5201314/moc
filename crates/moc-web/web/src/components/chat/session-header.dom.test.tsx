@@ -177,3 +177,66 @@ it("未挂载 TooltipProvider 时 HeaderTooltip 安全降级直接渲染子元�
   expect(ui.getByText("short-model")).toBeTruthy();
   expect(ui.queryByRole("tooltip")).toBeNull();
 });
+
+it("蜂群顶栏胶囊在空闲、完成与存在中断成员时展示准确状态文案", () => {
+  const setSwarmState = (
+    phase: "running" | "complete",
+    pulse: { members: number; working: number; queued: number; interrupted: number },
+  ) => {
+    const rootView = createView(ROOT_SESSION);
+    rootView.swarm = {
+      swarm_id: "sw-1",
+      root_id: ROOT_SESSION.id,
+      title: "Verify RimWorld mods",
+      phase,
+      paused: false,
+      automatic: true,
+      head: 42,
+      revision: 1,
+      version: 1,
+      pulse,
+    };
+    rootView.agents = {
+      "ag-1": makeAgent("ag-1", LONG_AGENT_TITLE, "failed"),
+    };
+    useTranscript.setState({
+      bySession: {
+        [ROOT_SESSION.id]: rootView,
+        "ag-1": createView({
+          ...ROOT_SESSION,
+          id: "ag-1",
+          parent_session_id: ROOT_SESSION.id,
+          title: LONG_AGENT_TITLE,
+        }),
+      },
+    });
+  };
+
+  setSwarmState("running", { members: 14, working: 0, queued: 0, interrupted: 0 });
+  const ui = render(
+    <TooltipProvider delayDuration={0}>
+      <SubagentFocusHeader rootSessionId={ROOT_SESSION.id} stack={["ag-1"]} />
+    </TooltipProvider>,
+  );
+  expect(ui.getByRole("button", { name: /Swarm · Waiting/ })).toBeTruthy();
+  expect(ui.queryByText(/0\/14 working/)).toBeNull();
+
+  cleanup();
+  setSwarmState("complete", { members: 14, working: 0, queued: 0, interrupted: 0 });
+  const doneUi = render(
+    <TooltipProvider delayDuration={0}>
+      <SubagentFocusHeader rootSessionId={ROOT_SESSION.id} stack={["ag-1"]} />
+    </TooltipProvider>,
+  );
+  expect(doneUi.getByRole("button", { name: /Swarm · Done/ })).toBeTruthy();
+  expect(doneUi.queryByText(/Accepted · resting/)).toBeNull();
+
+  cleanup();
+  setSwarmState("complete", { members: 14, working: 0, queued: 0, interrupted: 1 });
+  const warnUi = render(
+    <TooltipProvider delayDuration={0}>
+      <SubagentFocusHeader rootSessionId={ROOT_SESSION.id} stack={["ag-1"]} />
+    </TooltipProvider>,
+  );
+  expect(warnUi.getByRole("button", { name: /Swarm · 1 interrupted/ })).toBeTruthy();
+});

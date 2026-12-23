@@ -297,6 +297,7 @@ pub(crate) async fn view(
     }
     let mut wake_by_member = wake_summaries(&tx.store.posts, &tx.state.view.members, &last_by_author);
     drop(tx.store);
+    reconcile_members(inner, &mut tx.state).await;
     for m in &mut tx.state.view.members {
         if (m.status == SwarmStatus::Working || m.kind.is_none())
             && let Some(id) = &m.session_id
@@ -327,6 +328,8 @@ pub(crate) async fn view(
                 scheduler::stats(m, &state);
             }
         }
+    }
+    for m in &mut tx.state.view.members {
         if let Some(id) = &m.session_id
             && inner
                 .session_hub_if_present(id)
@@ -339,6 +342,55 @@ pub(crate) async fn view(
         read_only,
         board: Some(tx.state.view),
     })
+}
+
+/// 只读对账未完工活跃工蜂的真实运行态：若子代理已 `Failed` 而名册未反映（如历史快照被洗白），
+/// 补齐 `Stopped`、`suspended` 与脱敏原因并刷新脉搏计数。
+pub(super) async fn reconcile_members(inner: &Arc<CoreInner>, state: &mut State) {
+    let mut pulse_dirty = false;
+    for m in &mut state.view.members {
+        if let Some(id) = &m.session_id
+            && m.kind.is_some_and(|k| !k.auxiliary())
+            && active(m)
+            && !m.done
+        {
+            let agent_failed = {
+                let agents = inner.agents.lock().await;
+                agents.items.get(id).and_then(|rt| {
+                    (rt.info.status == moc_protocol::methods::AgentStatus::Failed)
+                        .then(|| rt.info.last_message.clone())
+                })
+            };
+            if let Some(last_message) = agent_failed {
+                if m.status != SwarmStatus::Stopped || !m.suspended || m.reason.is_none() {
+                    m.status = SwarmStatus::Stopped;
+                    m.suspended = true;
+                    if m.reason.is_none() {
+                        m.reason = last_message
+                            .as_deref()
+                            .map(crate::service::export::redact);
+                    }
+                    pulse_dirty = true;
+                }
+            } else if m.status != SwarmStatus::Working
+                && !m.suspended
+                && let Ok(record) = inner.sessions.get(id).await
+            {
+                let session_state = record.state.lock().await;
+                if matches!(
+                    session_state.last_finish_reason.as_ref(),
+                    Some(moc_llm::FinishReason::Other(kind)) if kind == "error"
+                ) {
+                    m.status = SwarmStatus::Stopped;
+                    m.suspended = true;
+                    pulse_dirty = true;
+                }
+            }
+        }
+    }
+    if pulse_dirty {
+        state.refresh_pulse();
+    }
 }
 
 /// 兼容历史日志快照：从最早证据起回填存活工蜂的已完成态，并识别协调者定向点名重置。

@@ -345,7 +345,34 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                 return Err(invalid("Split this post into shorter messages."));
             }
             let seq = tx.post(&actor, args["channel"].as_str(), text.into(), shot, false)?;
-            json!({"seq":seq, "recipients":tx.posts.last().map(|p| &p.message.recipients)})
+            let recipients = tx
+                .posts
+                .last()
+                .map(|p| p.message.recipients.clone())
+                .unwrap_or_default();
+            let unavailable: Vec<String> = recipients
+                .iter()
+                .filter_map(|name| {
+                    let m = tx.state.member(name).ok()?;
+                    if m.kind.is_some_and(|k| !k.auxiliary())
+                        && (m.status == moc_protocol::methods::SwarmStatus::Stopped || m.suspended)
+                    {
+                        let state = if m.status == moc_protocol::methods::SwarmStatus::Stopped {
+                            "stopped"
+                        } else {
+                            "suspended"
+                        };
+                        Some(format!("{name} ({state})"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if unavailable.is_empty() {
+                json!({"seq": seq, "recipients": recipients})
+            } else {
+                json!({"seq": seq, "recipients": recipients, "unavailable": unavailable})
+            }
         }
         _ => match action {
             "status" => return Ok(output(tx.status(offset, limit), false)),

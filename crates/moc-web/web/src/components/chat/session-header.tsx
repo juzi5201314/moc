@@ -133,8 +133,11 @@ function SwarmButton({
   let detail = t(`sw.${phase}`);
   if (pulse?.interrupted) detail = t("sw.interruptions", { n: pulse.interrupted });
   else if (paused) detail = t("sw.paused");
-  else if (phase === "running" && pulse?.members) {
-    detail = t("sw.working_count", { working: pulse.working, members: pulse.members });
+  else if (phase === "running") {
+    detail =
+      (pulse?.working ?? 0) > 0 && pulse?.members
+        ? t("sw.working_count", { working: pulse.working, members: pulse.members })
+        : t("sw.waiting");
   }
   const summary = `${t("sw.open")} · ${label} · ${detail} · #${swarm.head}`;
   const showDetailClass =

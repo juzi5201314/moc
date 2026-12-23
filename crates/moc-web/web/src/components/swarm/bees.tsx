@@ -49,7 +49,7 @@ export function memberBeePose(
   m: Pick<SwarmMember, "status" | "suspended" | "reason" | "done">,
 ): BeePose {
   if (m.status === "killed") return "landed";
-  if (m.suspended) return "error";
+  if (m.suspended || (m.status === "stopped" && !m.done)) return "error";
   if (m.reason === "waiting_for_user") return "wait";
   if (m.status === "working") return "working";
   if (m.done) return "landed";
