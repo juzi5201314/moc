@@ -4,6 +4,7 @@ use super::CoreServer;
 use super::context;
 use super::history;
 use super::mode;
+use super::operation::{OperationAdmission, OperationContext, OperationGuard};
 use crate::CoreConfig;
 use crate::config::ResolvedConfig;
 use crate::config::resolve_models;
@@ -57,7 +58,10 @@ impl CoreServer {
 }
 
 impl moc_shared::host::CoreServerOps for CoreServer {
-    fn connect(&self, capacity: usize) -> (tokio::io::DuplexStream, moc_protocol::ServerConnection) {
+    fn connect(
+        &self,
+        capacity: usize,
+    ) -> (tokio::io::DuplexStream, moc_protocol::ServerConnection) {
         CoreServer::connect(self, capacity)
     }
 
@@ -132,7 +136,10 @@ impl moc_shared::host::WebHost for Core {
         Box::pin(Core::stop_browser_agent(self, session_id))
     }
 
-    fn root_session_id<'a>(&'a self, session_id: &'a str) -> moc_shared::host::BoxFuture<'a, String> {
+    fn root_session_id<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, String> {
         Box::pin(Core::root_session_id(self, session_id))
     }
 
@@ -156,7 +163,10 @@ impl moc_shared::host::WebHost for Core {
             .collect()
     }
 
-    fn resolve_image_model(&self, selector: &str) -> Result<moc_shared::host::WebImageModel, String> {
+    fn resolve_image_model(
+        &self,
+        selector: &str,
+    ) -> Result<moc_shared::host::WebImageModel, String> {
         self.config_snapshot()
             .resolve_image_model(selector)
             .map(|m| moc_shared::host::WebImageModel {
@@ -713,6 +723,75 @@ impl Core {
         runtime.anchors.flush().await?;
         Ok(output)
     }
+    /// 为已授权的会话 RPC 完成槽位准入、能力快照/记录并构造连接无关的 `OperationContext`。
+    pub(super) async fn admit_operation_context(
+        &self,
+        ctx: &RequestContext,
+        session_id: &str,
+        admission: OperationAdmission,
+    ) -> Result<(OperationGuard, OperationContext), RpcError> {
+        let (guard, remember_control_caps) = match admission {
+            OperationAdmission::Main => {
+                let guard = match ctx.take_admitted() {
+                    Some(admitted) => OperationGuard::from_admitted(admitted),
+                    None => self
+                        .inner
+                        .operations
+                        .try_admit_main_internal(session_id.to_owned(), &self.inner.shutdown)?,
+                };
+                (guard, true)
+            }
+            OperationAdmission::Btw { request_id } => {
+                let guard = match ctx.take_admitted() {
+                    Some(admitted) => OperationGuard::from_admitted(admitted),
+                    None => self.inner.operations.try_admit_btw_internal(
+                        session_id.to_owned(),
+                        request_id,
+                        &self.inner.shutdown,
+                    )?,
+                };
+                (guard, false)
+            }
+        };
+        let caps = self
+            .inner
+            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
+        if remember_control_caps {
+            self.inner
+                .remember_control_capabilities(session_id, caps.clone())
+                .await;
+        }
+        let hub = self.inner.session_hub(session_id);
+        let op = OperationContext::new(
+            guard.operation_id.clone(),
+            session_id.to_owned(),
+            guard.cancel.clone(),
+            caps,
+            hub,
+        );
+        Ok((guard, op))
+    }
+
+    /// 统一完成操作准入、上下文构造，并将操作 future 挂入 `Core::run_operation` 托管执行。
+    pub(super) async fn run_admitted_operation<T, F, Fut>(
+        &self,
+        ctx: &RequestContext,
+        session_id: &str,
+        admission: OperationAdmission,
+        run: F,
+    ) -> Result<T, RpcError>
+    where
+        T: Send + 'static,
+        F: FnOnce(OperationContext, OperationGuard) -> Fut,
+        Fut: Future<Output = Result<T, RpcError>> + Send + 'static,
+    {
+        let (guard, op) = self
+            .admit_operation_context(ctx, session_id, admission)
+            .await?;
+        let cancel = guard.cancel.clone();
+        self.run_operation(cancel, run(op, guard)).await
+    }
+
     /// 把 Core 托管的长操作挂在 `CoreInner.prompts` 上运行：
     /// 发起 RPC 的连接断开只会丢弃结果接收端，操作本身继续完成直至终态或显式取消 / `Core::shutdown`。
     pub(super) async fn run_operation<T: Send + 'static>(
@@ -743,5 +822,528 @@ impl Core {
             });
         }
         receiver.await.map_err(protocol_to_rpc)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moc_protocol::methods::{
+        ClientCapabilities, ClientInfo, InitializeParams, InitializeResult, ServerCapabilities,
+        ServerInfo, SessionList, SessionListParams, SessionListResult,
+    };
+    use moc_protocol::{
+        Admission, AdmittedOperation, AgentService, ClientBuilder, Method, Server, transport,
+    };
+
+    struct CaptureService {
+        admitted: Arc<parking_lot::Mutex<Option<AdmittedOperation>>>,
+        captured: Arc<parking_lot::Mutex<Option<RequestContext>>>,
+    }
+
+    impl AgentService for CaptureService {
+        fn admit_operation(
+            &self,
+            _connection_id: u64,
+            method: &str,
+            _params: Option<&serde_json::Value>,
+        ) -> Admission {
+            if method == SessionList::NAME
+                && let Some(op) = self.admitted.lock().take()
+            {
+                return Admission::Admitted(op);
+            }
+            Admission::NotOperation
+        }
+
+        async fn initialize(
+            &self,
+            ctx: RequestContext,
+            params: InitializeParams,
+        ) -> Result<InitializeResult, RpcError> {
+            *self.captured.lock() = Some(ctx);
+            Ok(InitializeResult {
+                protocol_version: params.protocol_version,
+                server: ServerInfo {
+                    name: "capture".into(),
+                    version: "0".into(),
+                },
+                capabilities: ServerCapabilities::default(),
+                tips: Vec::new(),
+            })
+        }
+
+        async fn session_list(
+            &self,
+            ctx: RequestContext,
+            _params: SessionListParams,
+        ) -> Result<SessionListResult, RpcError> {
+            *self.captured.lock() = Some(ctx);
+            Ok(SessionListResult {
+                sessions: Vec::new(),
+                statuses: Default::default(),
+            })
+        }
+
+        async fn config_get(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::ConfigGetParams,
+        ) -> Result<moc_protocol::methods::ConfigGetResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn plugin_list(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::PluginListParams,
+        ) -> Result<moc_protocol::methods::PluginListResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn plugin_run_command(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::PluginRunCommandParams,
+        ) -> Result<moc_protocol::methods::PluginRunCommandResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_new(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::SessionNewParams,
+        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_load(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::SessionLoadParams,
+        ) -> Result<moc_protocol::SessionLoadResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_unload(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionUnloadParams,
+        ) -> Result<moc_protocol::Empty, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_rename(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionRenameParams,
+        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_regenerate_title(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionRegenerateTitleParams,
+        ) -> Result<moc_protocol::Empty, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_delete(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionDeleteParams,
+        ) -> Result<moc_protocol::Empty, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_unlock(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionUnlockParams,
+        ) -> Result<moc_protocol::Empty, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_set_engine(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionSetEngineParams,
+        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_set_autonomy(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionSetAutonomyParams,
+        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_plan_mode(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionPlanModeParams,
+        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_set_grill(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionSetGrillParams,
+        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_set_permission(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionSetPermissionParams,
+        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_set_model(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionSetModelParams,
+        ) -> Result<moc_protocol::methods::SessionSetModelResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_set_fast_mode(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionSetFastModeParams,
+        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_goal(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionGoalParams,
+        ) -> Result<moc_protocol::methods::SessionGoalResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_plan_approve(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionPlanApproveParams,
+        ) -> Result<moc_protocol::methods::SessionPlanApproveResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_plan_revise(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionPlanReviseParams,
+        ) -> Result<moc_protocol::methods::SessionPlanReviseResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_plan_diff(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionPlanDiffParams,
+        ) -> Result<moc_protocol::methods::SessionPlanDiffResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_compact(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionCompactParams,
+        ) -> Result<moc_protocol::methods::CompactResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_context(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionContextParams,
+        ) -> Result<moc_protocol::ContextUsageResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_context_content(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionContextContentParams,
+        ) -> Result<moc_protocol::ContextContentResult, RpcError> {
+            unreachable!()
+        }
+
+        async fn session_prompt(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::PromptParams,
+        ) -> Result<moc_protocol::PromptResult, RpcError> {
+            unreachable!()
+        }
+    }
+
+    fn test_core() -> (tempfile::TempDir, Core) {
+        let root = tempfile::tempdir().expect("临时目录");
+        let home = root.path().join("home");
+        let cwd = root.path().join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let core = Core::new_with_sandbox_support(
+            CoreConfig {
+                home,
+                cwd,
+                session_dir: Some(root.path().join("sessions")),
+                ..Default::default()
+            },
+            crate::sandbox::SandboxSupport::full_only(),
+        )
+        .expect("创建测试 Core");
+        (root, (*core).clone())
+    }
+
+    async fn make_request_context(
+        frontend: &str,
+        admitted: Option<AdmittedOperation>,
+    ) -> RequestContext {
+        let captured = Arc::new(parking_lot::Mutex::new(None));
+        let service = CaptureService {
+            admitted: Arc::new(parking_lot::Mutex::new(admitted)),
+            captured: Arc::clone(&captured),
+        };
+        let server = Server::new(service);
+        let (server_side, client_side) = transport::duplex(16384);
+        let conn = server.spawn(server_side);
+        let (client, _) = ClientBuilder::new(ClientInfo {
+            name: "test-client".into(),
+            version: "1".into(),
+            frontend: frontend.into(),
+        })
+        .connect(client_side)
+        .await
+        .expect("连接测试服务");
+        if captured.lock().is_some() {
+            let _ = client
+                .call::<SessionList>(SessionListParams::default())
+                .await
+                .expect("调用 session/list 捕获上下文");
+        }
+        let ctx = captured.lock().take().expect("应捕获 RequestContext");
+        drop(client);
+        server.shutdown();
+        drop(conn);
+        ctx
+    }
+
+    #[tokio::test]
+    async fn run_admitted_main_records_capabilities_and_holds_guard_until_done() {
+        let (_dir, core) = test_core();
+        let ctx = make_request_context("webui", None).await;
+        core.inner.capabilities.write().insert(
+            ctx.connection_id(),
+            ClientCapabilities {
+                ask_requests: true,
+                permission_requests: true,
+                ..Default::default()
+            },
+        );
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let core_for_task = core.clone();
+        let ctx_for_task = ctx.clone();
+
+        let task = tokio::spawn(async move {
+            core_for_task
+                .run_admitted_operation(
+                    &ctx_for_task,
+                    "ses_main",
+                    OperationAdmission::Main,
+                    |op, guard| async move {
+                        let _guard = guard;
+                        let _ = entered_tx.send(op.capabilities.clone());
+                        let _ = release_rx.await;
+                        Ok("ok")
+                    },
+                )
+                .await
+        });
+
+        let caps = entered_rx.await.expect("操作应已启动");
+        assert!(caps.ask_requests);
+        assert!(caps.permission_requests);
+        assert!(caps.web_widgets);
+        assert_eq!(caps.frontend, "webui");
+
+        let remembered = core
+            .inner
+            .runtime("ses_main")
+            .await
+            .last_control_caps
+            .lock()
+            .clone();
+        assert_eq!(remembered, Some(caps));
+
+        // 守卫仍由运行中的任务持有，同会话主操作应被拒绝为 SessionBusy。
+        let busy_err = core
+            .admit_operation_context(&ctx, "ses_main", OperationAdmission::Main)
+            .await
+            .err()
+            .expect("运行中时应报 SessionBusy");
+        assert_eq!(busy_err.code, RpcErrorCode::SessionBusy.code());
+
+        let _ = release_tx.send(());
+        let outcome = task.await.expect("任务不 panic").expect("主操作应成功");
+        assert_eq!(outcome, "ok");
+
+        // 操作完成后守卫已释放，可再次准入。
+        let (guard, _op) = core
+            .admit_operation_context(&ctx, "ses_main", OperationAdmission::Main)
+            .await
+            .expect("完成后应释放主操作槽");
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn run_admitted_btw_skips_control_capability_recording_and_releases_slot() {
+        let (_dir, core) = test_core();
+        let ctx = make_request_context("webui", None).await;
+        core.inner.capabilities.write().insert(
+            ctx.connection_id(),
+            ClientCapabilities {
+                ask_requests: true,
+                ..Default::default()
+            },
+        );
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let core_for_task = core.clone();
+        let ctx_for_task = ctx.clone();
+
+        let task = tokio::spawn(async move {
+            core_for_task
+                .run_admitted_operation(
+                    &ctx_for_task,
+                    "ses_btw",
+                    OperationAdmission::Btw { request_id: 42 },
+                    |op, guard| async move {
+                        let _guard = guard;
+                        let _ = entered_tx.send(op.capabilities.clone());
+                        let _ = release_rx.await;
+                        Ok(42u64)
+                    },
+                )
+                .await
+        });
+
+        let caps = entered_rx.await.expect("btw 操作应已启动");
+        assert!(caps.ask_requests);
+        assert!(caps.web_widgets);
+
+        // Btw 绝不记录 control 能力快照。
+        let remembered = core
+            .inner
+            .runtime("ses_btw")
+            .await
+            .last_control_caps
+            .lock()
+            .clone();
+        assert_eq!(remembered, None);
+
+        // 同会话并发 Btw 应报 SessionBusy，但主通道不受阻塞。
+        let btw_busy = core
+            .admit_operation_context(&ctx, "ses_btw", OperationAdmission::Btw { request_id: 43 })
+            .await
+            .err()
+            .expect("并发 btw 应报 SessionBusy");
+        assert_eq!(btw_busy.code, RpcErrorCode::SessionBusy.code());
+
+        let (main_guard, _main_op) = core
+            .admit_operation_context(&ctx, "ses_btw", OperationAdmission::Main)
+            .await
+            .expect("btw 不应阻塞主通道");
+        drop(main_guard);
+
+        let _ = release_tx.send(());
+        let outcome = task.await.expect("任务不 panic").expect("btw 应成功");
+        assert_eq!(outcome, 42);
+
+        // Btw 完成后槽位释放。
+        let (btw_guard, _btw_op) = core
+            .admit_operation_context(&ctx, "ses_btw", OperationAdmission::Btw { request_id: 43 })
+            .await
+            .expect("btw 完成后应释放槽位");
+        drop(btw_guard);
+    }
+
+    #[tokio::test]
+    async fn admit_reuses_preadmitted_guard_and_propagates_shutdown_cancellation() {
+        let (_dir, core) = test_core();
+        let pre_guard = core
+            .inner
+            .operations
+            .try_admit_main_internal("ses_pre".into(), &core.inner.shutdown)
+            .expect("预准入成功");
+        let expected_id = pre_guard.operation_id.clone();
+
+        let ctx = make_request_context("tui", Some(pre_guard.into_admitted())).await;
+        let (guard, op) = core
+            .admit_operation_context(&ctx, "ses_pre", OperationAdmission::Main)
+            .await
+            .expect("应复用预准入守卫");
+        assert_eq!(guard.operation_id, expected_id);
+        assert_eq!(op.operation_id, expected_id);
+        drop(guard);
+
+        // 关闭后准入应返回 RequestCancelled。
+        core.inner.shutdown.cancel();
+        let cancelled = core
+            .admit_operation_context(&ctx, "ses_pre", OperationAdmission::Main)
+            .await
+            .err()
+            .expect("关闭后应拒绝准入");
+        assert_eq!(cancelled.code, RpcErrorCode::RequestCancelled.code());
+    }
+
+    #[tokio::test]
+    async fn run_admitted_operation_cancels_on_shutdown_and_releases_guard() {
+        let (_dir, core) = test_core();
+        let ctx = make_request_context("tui", None).await;
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let core_for_task = core.clone();
+        let ctx_for_task = ctx.clone();
+
+        let task = tokio::spawn(async move {
+            core_for_task
+                .run_admitted_operation(
+                    &ctx_for_task,
+                    "ses_shutdown",
+                    OperationAdmission::Main,
+                    |op, guard| async move {
+                        let _guard = guard;
+                        let _ = entered_tx.send(());
+                        op.cancel.cancelled().await;
+                        Err::<(), RpcError>(RpcError::of(RpcErrorCode::RequestCancelled))
+                    },
+                )
+                .await
+        });
+
+        entered_rx.await.expect("操作应已启动");
+        core.inner.shutdown.cancel();
+
+        let err = task
+            .await
+            .expect("任务不 panic")
+            .expect_err("关闭应取消运行中操作");
+        assert_eq!(err.code, RpcErrorCode::RequestCancelled.code());
+        assert!(
+            !core.inner.operations.is_session_busy("ses_shutdown"),
+            "取消结束后应释放主操作槽"
+        );
     }
 }

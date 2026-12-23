@@ -61,6 +61,70 @@ use moc_protocol::methods::SessionUsageParams;
 use moc_protocol::methods::prompt::PromptMode;
 use std::io::Write;
 
+/// 判断内置命令是否在行式 REPL 中具有真实处理器分支（与 `run_command` 的 match 保持同步）。
+#[cfg(test)]
+const fn is_supported_in_repl(id: CommandId) -> bool {
+    match id {
+        CommandId::Quit
+        | CommandId::Pause
+        | CommandId::Cancel
+        | CommandId::Help
+        | CommandId::Features
+        | CommandId::Mcp
+        | CommandId::Plugins
+        | CommandId::New
+        | CommandId::Sessions
+        | CommandId::Engine
+        | CommandId::ClmExperimental
+        | CommandId::Autonomy
+        | CommandId::Permission
+        | CommandId::Plan
+        | CommandId::Goal
+        | CommandId::Ask
+        | CommandId::Approve
+        | CommandId::CompactSkills
+        | CommandId::Compact
+        | CommandId::Usage
+        | CommandId::Export
+        | CommandId::DebugInfo
+        | CommandId::Session
+        | CommandId::Model
+        | CommandId::Retry
+        | CommandId::Agents => true,
+        CommandId::Btw
+        | CommandId::Close
+        | CommandId::Config
+        | CommandId::ConfirmPlan
+        | CommandId::Context
+        | CommandId::Doctor
+        | CommandId::Grill
+        | CommandId::Jobs
+        | CommandId::Monitor
+        | CommandId::Resume
+        | CommandId::Settings
+        | CommandId::Swarm
+        | CommandId::Tools => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moc_protocol::commands::BuiltinCommandId;
+
+    #[test]
+    fn projected_cli_commands_all_have_repl_handlers() {
+        for &id in BuiltinCommandId::ALL {
+            let projected = crate::commands::commands().iter().any(|spec| spec.id == id);
+            assert_eq!(
+                projected,
+                is_supported_in_repl(id),
+                "CLI 投影与 REPL 处理器分支不一致：{id:?}"
+            );
+        }
+    }
+}
+
 pub(super) async fn run_command(
     client: &ClientHandle,
     registry: &Registry,
@@ -526,6 +590,19 @@ pub(super) async fn run_command(
                 );
             }
         }
+        CommandId::Btw
+        | CommandId::Close
+        | CommandId::Config
+        | CommandId::ConfirmPlan
+        | CommandId::Context
+        | CommandId::Doctor
+        | CommandId::Grill
+        | CommandId::Jobs
+        | CommandId::Monitor
+        | CommandId::Resume
+        | CommandId::Settings
+        | CommandId::Swarm
+        | CommandId::Tools => print_unknown_command(spec.name),
     }
     Ok(CommandResult::Continue)
 }
