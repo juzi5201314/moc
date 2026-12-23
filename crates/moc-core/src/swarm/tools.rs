@@ -151,7 +151,7 @@ impl Tool for BoardTool {
             _ => (
                 json!({
                     "since": num_prop("Highest sequence number you have actually read (never the board head if unread posts remain)."),
-                    "mentions_only": bool_prop("Wake only on @mentions (default true); set false to wake on any visible post.")
+                    "mentions_only": bool_prop("Wake only on @mentions (default true); keep false while waiting on a peer update that may not @mention you, and read unread posts before switching back to true.")
                 }),
                 vec![],
             ),

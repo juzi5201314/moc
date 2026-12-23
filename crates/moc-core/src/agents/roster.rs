@@ -361,7 +361,7 @@ Workspace rules:\n\
 Board tools:\n\
 - read_board reads visible posts oldest-first (seq, author, channel, timestamp). Pass your highest read seq as since (or omit to read from your cursor; use seq for one post, channel or all=true for history, members=true for the roster).\n\
 - post_message posts to the board tagged with your name (text, optional channel, optional screenshot from your own artifact://artifacts/... or artifact://browser/... URI).\n\
-- swarm_wait sleeps until a relevant post arrives and ends your turn immediately. Sleeping costs nothing; never poll read_board in a loop. Pass the highest seq you have actually read as since — never the board head if unread posts remain. mentions_only defaults to true (wakes on @{}, @group, @#channel, or @all); pass mentions_only=false only when free and watching all visible posts.\n\
+- swarm_wait sleeps until a relevant post arrives and ends your turn immediately. Sleeping costs nothing; never poll read_board in a loop. Pass the highest seq you have actually read as since — never the board head if unread posts remain. mentions_only defaults to true (wakes on @{}, @group, @#channel, or @all); pass mentions_only=false when free or waiting on a predecessor whose post may not @mention you, and read board updates before calling swarm_wait again.\n\
 - swarm(action=\"status\") shows the roster; you may also add, kill, or change models for helpers you added yourself.\n\n\
 How to work with the board:\n\
 - Your initial brief is delivered in your first message (and recorded on the board). Start working on it right away; do not invent work outside your brief.\n\

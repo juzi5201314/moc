@@ -415,6 +415,92 @@ fn evidence_tag_truncation_recent_and_warning_recompute() {
     assert!(state.view.warnings.is_empty());
 }
 
+#[tokio::test]
+async fn wait_refuses_switching_to_mentions_only_before_reading_visible_update() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n",
+    )
+    .unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let inner = &core.inner;
+    let cfg = inner.project_config(tmp.path()).unwrap();
+    let root = inner
+        .sessions
+        .create(
+            tmp.path(),
+            "demo/main:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let record = inner.sessions.get(&root).await.unwrap();
+    inner
+        .sessions
+        .ensure_write_lease(&root, &record, "webui")
+        .await
+        .unwrap();
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("merge121", None, "main"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("pr122", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.store.disarm();
+    tx.state.mail.clear();
+    tx.commit().await.unwrap();
+
+    // 先以 mentions_only=false 停泊等待，再由其他成员发一条不 @merge121 的可见新帖。
+    let mut tx = Tx::open(inner, &root).await.unwrap();
+    let start = tx.state.view.summary.head;
+    assert_eq!(tx.wait("merge121", Some(start), false).unwrap(), None);
+    let seq = tx
+        .post("pr122", None, "@coordinator [review] PR #122 ready".into(), None, false)
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = Tx::open(inner, &root).await.unwrap();
+    // 未读该帖前直接切回 mentions_only=true，必须先返回该未读 seq 而不是静默跳过。
+    assert_eq!(tx.wait("merge121", Some(start), true).unwrap(), Some(seq));
+    let page = tx.messages(&SwarmMessagesParams { seq: Some(seq), ..Default::default() }, Some("merge121"), 4096);
+    tx.mark_read("merge121", &page.messages).unwrap();
+    assert_eq!(tx.wait("merge121", Some(seq), true).unwrap(), None);
+    assert!(tx.state.member("merge121").unwrap().mentions_only);
+    drop(tx);
+    core.shutdown().await;
+}
+
 #[test]
 fn legacy_narrator_config_member_and_snapshot_load_compatibly() {
     // 1. 旧配置文件中残留 swarm.models.narrator 时应静默忽略而不报错。

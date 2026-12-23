@@ -62,7 +62,7 @@ After launch, `swarm(action="status")` shows each member as `working`, `waiting`
 
 The loop until the goal is met:
 1. Check `swarm(action="status")`. Idle `waiting` workers are free capacity — **reuse existing idle workers** for follow-up or next-phase slices instead of spawning redundant workers per phase.
-2. Hand out next steps by `@name` on the board in plain prose. **Refer to earlier posts by `#seq` inline** — never copy-paste or summarize one worker's report into another worker's message (`@verifier check #4 and #6`), and never use rigid `"Ref #1 #2 #3:"` templates.
+2. Hand out next steps by `@name` on the board in plain prose. **Refer to earlier posts by `#seq` inline** — never copy-paste or summarize one worker's report into another worker's message (`@verifier check #4 and #6`), and never use rigid `"Ref #1 #2 #3:"` templates. For sequential dependencies (`B` waits on `A`), tell `A` to `@B` on handoff (or wake `B` yourself after `A` finishes) so `B` does not sleep past an unaddressed update under default `mentions_only=true`.
 3. Call `swarm_wait` (with the highest `seq` you have actually read; `mentions_only:false` when you want to see everything between decisions), then `read_board` and judge what came back: accept, send back, or hand on.
 4. Add a worker only when genuinely new parallel capacity is needed (still passing a clean `summary` and natural `task`); `kill` a worker that is looping or retired.
 5. Ask the user only for decisions that genuinely need them.

@@ -572,9 +572,11 @@ impl Tx {
         let m = self.state.member(actor)?;
         let cursor = since.unwrap_or(m.processed).min(m.processed);
         let ahead = self.state.ahead.get(actor);
+        // 此前在监听全部可见帖时被新帖唤醒，未读完该帖前不得直接切回 mentions_only=true 将其跳过。
+        let effective_mentions_only = mentions_only && m.mentions_only;
         if let Some(post) = self.store.posts[cursor as usize..].iter().find(|p| {
             p.message.seq > m.processed
-                && p.addressed(actor, mentions_only)
+                && p.addressed(actor, effective_mentions_only)
                 && !ahead.is_some_and(|read| read.contains(&p.message.seq))
         }) {
             return Ok(Some(post.message.seq));
