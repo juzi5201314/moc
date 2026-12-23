@@ -631,7 +631,7 @@ async fn engine_menu_switches_the_session_engine() {
 #[tokio::test]
 async fn every_slash_command_has_an_execution_branch() {
     let (core, connection, mut app) = setup_test_app().await;
-    for spec in crate::commands::COMMANDS {
+    for spec in crate::commands::commands() {
         // 逐条重置：模态、设置页、提示、退出标记与忙标记都不该影响下一条
         app.modal = None;
         app.settings = None;

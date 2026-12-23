@@ -575,6 +575,9 @@ pub(super) fn dispatch_command(
         }
         CommandId::Resume => open_session_picker(app, connection),
         CommandId::Features => show_features(app),
+        CommandId::Sessions | CommandId::Cancel | CommandId::Approve | CommandId::Settings => {
+            app.set_notice(t!("tui.cmd.unknown_fmt", name = format!("/{}", id.name())));
+        }
     }
 }
 
