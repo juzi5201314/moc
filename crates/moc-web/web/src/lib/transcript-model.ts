@@ -1728,11 +1728,23 @@ function clearTrailingTurnErrors(view: SessionView): void {
   }
 }
 
-/** 当前末尾轮次（最后一条用户消息/命令之后）是否已有错误通知块。 */
+/** 当前末尾轮次最近一段工作之后是否已有终态错误通知块。 */
 function hasTrailingTurnError(blocks: readonly Block[]): boolean {
   for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index];
-    if (block.kind === "user" || block.kind === "bash") return false;
+    if (
+      block.kind === "user" ||
+      block.kind === "bash" ||
+      block.kind === "tool" ||
+      block.kind === "reasoning" ||
+      block.kind === "swarm-wake" ||
+      block.kind === "goal-round" ||
+      block.kind === "history-work" ||
+      block.kind === "plan" ||
+      (block.kind === "text" && block.text.trim().length > 0)
+    ) {
+      return false;
+    }
     if (block.kind === "status" && block.tone === "error") return true;
   }
   return false;
@@ -3063,6 +3075,19 @@ export function hydrateLiveOperation(
   view.live = null;
   view.rewindable = null;
   view.compactingId = null;
+  // 重连/切标签水合已启动的 prompt/retry 时，与实时 prompt_started 保持同一口径：
+  // 清除同轮历史中上一回失败遗留的终态错误与错误尾注，避免恢复后旧报错再次冒出。
+  if (
+    op &&
+    (op.kind === "prompt" || op.kind === "retry") &&
+    (op.prompt_id ||
+      op.pending_text ||
+      op.pending_reasoning ||
+      op.pending_blocks?.length ||
+      op.active_tools?.length)
+  ) {
+    clearTrailingTurnErrors(view);
+  }
   rebuildViewIndexes(view);
   if (!op) {
     view.running = false;

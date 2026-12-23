@@ -1633,6 +1633,7 @@ function elementEstimate(element: ReactElement): number {
     block?: { text?: unknown };
   };
   if (element.type === WorkFold) return 32;
+  if (element.type === NoticeRow) return 28;
   if (element.type === ActivityGroup) return 28 * Math.max(1, props.blocks?.length ?? 0);
   const text = typeof props.children === "string" ? props.children : props.block?.text;
   // 正文按每行约 80 字符、行高 24px 估算。
@@ -1846,7 +1847,7 @@ function AssistantTurn({
     typeof finish === "object" &&
     (finish.Other === "error" || finish.Other === "suspended" || finish.Other === "compacted");
   const errorNotice = segments.findLast(
-    (segment) => segment.kind === "notice" && segment.block.tone === "error",
+    (segment) => segment.kind === "notice" && !segment.inline && segment.block.tone === "error",
   );
   const hasErrorNotice = Boolean(errorNotice);
   // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白（本地 Note 不算模型输出）。

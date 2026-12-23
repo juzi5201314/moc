@@ -3,7 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { BRIEF_BODY_ROWS } from "@/lib/tool-view";
-import { applyUpdate, createView, entriesToBlocks } from "@/lib/transcript-model";
+import {
+  applyUpdate,
+  createView,
+  entriesToBlocks,
+  hydrateLiveOperation,
+} from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type { JobInfo, SessionInfo, TranscriptEntry } from "@/protocol/types";
 import * as actions from "@/store/actions";
@@ -2912,5 +2917,174 @@ it("超长单行或多行首行报错自动裁切摘要并在可滚动详情卡�
   } finally {
     thread.unmount();
     useTranscript.getState().drop(view.info.id);
+  }
+});
+
+it("历史终态错误在恢复运行或重连后不再滞留底部，工作流中途告警在原位滚动并随 Worked 折叠", async () => {
+  useI18n.setState({ locale: "zh" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const sessionInfo: SessionInfo = { ...info, id: "recovered-error-session" };
+  const entries: TranscriptEntry[] = [
+    { id: "u1", at_ms: 1000, message: { role: "User", content: [{ Text: "批量评审合并" }] } },
+    {
+      id: "a1",
+      at_ms: 2000,
+      message: {
+        role: "Assistant",
+        content: [
+          { ToolCall: { id: "c-before", name: "read", arguments: '{"path":"before.rs"}' } },
+        ],
+      },
+    },
+    {
+      id: "r1",
+      at_ms: 2100,
+      message: {
+        role: "Tool",
+        content: [{ ToolResult: { tool_call_id: "c-before", content: "ok", is_error: false } }],
+      },
+    },
+    {
+      id: "end-err",
+      at_ms: 3000,
+      message: { role: "Custom", content: [] },
+      finish_reason: { Other: "error" },
+      error: "HTTP 400 请求参数错误 · 当前会话模型已回复 105 轮，达到上限",
+    },
+    {
+      id: "cmp",
+      at_ms: 4000,
+      message: { role: "Custom", content: [] },
+      compaction: { method: "soft", tokens_before: 180_000, tokens_after: 30_000, full: true },
+    },
+    {
+      id: "a2",
+      at_ms: 5000,
+      message: {
+        role: "Assistant",
+        content: [
+          {
+            ToolCall: {
+              id: "c-after",
+              name: "read",
+              arguments: '{"path":"segment-0000.md"}',
+            },
+          },
+        ],
+      },
+    },
+    {
+      id: "r2",
+      at_ms: 5100,
+      message: {
+        role: "Tool",
+        content: [{ ToolResult: { tool_call_id: "c-after", content: "ok", is_error: false } }],
+      },
+    },
+  ];
+
+  // 1. 恢复运行期间重连水合：历史 PromptEnd 错误不再滞留于 Working 下方。
+  const view = createView(sessionInfo);
+  view.blocks = entriesToBlocks(entries);
+  hydrateLiveOperation(view, {
+    operation_id: "op-resume",
+    kind: "retry",
+    phase: "running",
+    prompt_id: "p2",
+    started_at_ms: 4500,
+  });
+  useTranscript.setState({ bySession: { [sessionInfo.id]: view } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={sessionInfo.id} />
+    </TooltipProvider>,
+  );
+  try {
+    await act(async () => {});
+    expect(thread.getByRole("button", { name: /^Working/ })).toBeTruthy();
+    expect(thread.getByRole("button", { name: /Read segment-0000\.md/ })).toBeTruthy();
+    expect(thread.queryByText(/当前会话模型已回复 105 轮/)).toBeNull();
+
+    // 2. 运行中插入一条非致命告警并继续跑后续工具：告警留在 Working 内原位、位于后续工具之前，不卡在底部。
+    await act(async () => {
+      useTranscript.getState().mutate(sessionInfo.id, (current) => {
+        applyUpdate(
+          current,
+          {
+            type: "guard_notice",
+            prompt_id: "p2",
+            message: "检测到工具调用循环，已提示切换思路",
+            terminal: false,
+            transient: false,
+          },
+          5500,
+        );
+        applyUpdate(
+          current,
+          {
+            type: "tool_started",
+            prompt_id: "p2",
+            tool_call_id: "c-later",
+            name: "read",
+            arguments: '{"path":"after-warn.rs"}',
+          },
+          6000,
+        );
+      });
+    });
+    const foldButton = thread.getByRole("button", { name: /Reading after-warn\.rs/ });
+    const warnEl = thread.getByText("检测到工具调用循环，已提示切换思路");
+    const laterToolButton = thread.getByRole("button", { name: /Read after-warn\.rs/ });
+    expect(foldButton.parentElement?.parentElement?.contains(warnEl)).toBe(true);
+    expect(
+      warnEl.compareDocumentPosition(laterToolButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // 3. 轮次正常收尾（含冷回放重构建）：旧错误不回弹、中途告警收进 Worked、不误显 Retry。
+    await act(async () => {
+      useTranscript.getState().mutate(sessionInfo.id, (current) => {
+        current.running = false;
+        current.live = null;
+        current.blocks = [
+          ...entriesToBlocks(entries),
+          { kind: "status", id: "mid-err", tone: "error", text: "上下文压缩失败: timeout" },
+          {
+            kind: "tool",
+            id: "t-final",
+            toolCallId: "c-final",
+            name: "read",
+            arguments: '{"path":"final.rs"}',
+            status: "completed",
+            isError: false,
+            images: [],
+            children: [],
+            awaitingPermission: false,
+            atMs: 6500,
+          },
+          { kind: "text", id: "ans", text: "全部处理完成", startMs: 7000, endMs: 7100 },
+          { kind: "footer", id: "f-ok", finishReason: "Stop", atMs: 7100 },
+        ];
+      });
+    });
+    await waitFor(() => {
+      expect(thread.getByText("全部处理完成")).toBeTruthy();
+      expect(thread.queryByText(/当前会话模型已回复 105 轮/)).toBeNull();
+      expect(thread.queryByText(/上下文压缩失败/)).toBeNull();
+      expect(thread.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+    // 展开 Worked 可按原位查看中途压缩失败记录，但不出现已被恢复取代的历史 105 轮错误。
+    fireEvent.click(thread.getByRole("button", { name: /^Worked/ }));
+    expect(thread.getByText(/上下文压缩失败/)).toBeTruthy();
+    expect(thread.queryByText(/当前会话模型已回复 105 轮/)).toBeNull();
+  } finally {
+    thread.unmount();
+    useTranscript.getState().drop(sessionInfo.id);
   }
 });
