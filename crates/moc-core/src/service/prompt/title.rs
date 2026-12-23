@@ -2055,7 +2055,7 @@ fn append_segment_with_space(out: &mut String, seg: &str) {
     out.push_str(seg);
 }
 
-/// 不超过 `index` 的最大合法 UTF-8 字符边界（兼容 Rust 1.88 MSRV）。
+/// 不超过 `index` 的最大合法 UTF-8 字符边界（兼容 Rust 1.89 MSRV）。
 fn floor_char_boundary(s: &str, index: usize) -> usize {
     let mut i = index.min(s.len());
     while i > 0 && !s.is_char_boundary(i) {
@@ -2064,7 +2064,7 @@ fn floor_char_boundary(s: &str, index: usize) -> usize {
     i
 }
 
-/// 不小于 `index` 的最小合法 UTF-8 字符边界（兼容 Rust 1.88 MSRV）。
+/// 不小于 `index` 的最小合法 UTF-8 字符边界（兼容 Rust 1.89 MSRV）。
 fn ceil_char_boundary(s: &str, index: usize) -> usize {
     let mut i = index.min(s.len());
     while i < s.len() && !s.is_char_boundary(i) {
