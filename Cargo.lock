@@ -2811,6 +2811,7 @@ dependencies = [
  "regex-syntax",
  "reqwest",
  "roxmltree 0.21.1",
+ "ryu",
  "serde",
  "serde-saphyr",
  "serde_json",

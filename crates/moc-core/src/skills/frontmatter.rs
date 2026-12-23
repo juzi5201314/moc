@@ -7,6 +7,10 @@ use moc_i18n::t;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde_saphyr::{
+    DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy, Options, Tagged,
+    from_str_with_options,
+};
 
 /// frontmatter 结构。`name` / `description` 的必填性由上层校验。
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -83,7 +87,19 @@ impl<'de> Deserialize<'de> for MetadataScalar {
             }
 
             fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
-                Ok(MetadataScalar(Some(value.to_string())))
+                // 复现旧 serde_yaml::Number 的显示：非有限值用规范文本，有限值用 ryu 最短表示。
+                let text = if value.is_nan() {
+                    ".nan".to_owned()
+                } else if value.is_infinite() {
+                    if value.is_sign_negative() {
+                        "-.inf".to_owned()
+                    } else {
+                        ".inf".to_owned()
+                    }
+                } else {
+                    ryu::Buffer::new().format_finite(value).to_owned()
+                };
+                Ok(MetadataScalar(Some(text)))
             }
 
             fn visit_char<E>(self, value: char) -> Result<Self::Value, E> {
@@ -139,14 +155,24 @@ impl<'de> Deserialize<'de> for MetadataScalar {
 
 /// 规范要求 metadata 是 string→string 映射；YAML 来源里标量会被字符串化，
 /// 复合值（列表/嵌套映射）与 null 丢弃该键而不让整个 frontmatter 失败。
+/// 本地 `!tag` 值在旧实现中落为 `serde_yaml::Value::Tagged` 被丢弃，标准 tag
+///（`!!str` / `!!binary` 等）与 verbatim tag 仍按普通值读取。
 fn stringify_metadata<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let raw: BTreeMap<String, MetadataScalar> = BTreeMap::deserialize(deserializer)?;
+    let raw: BTreeMap<String, Tagged<MetadataScalar>> = BTreeMap::deserialize(deserializer)?;
     Ok(raw
         .into_iter()
-        .filter_map(|(key, value)| value.0.map(|text| (key, text)))
+        .filter_map(|(key, Tagged(value, tag))| {
+            if tag
+                .as_deref()
+                .is_some_and(|tag| tag.starts_with('!') && !tag.starts_with("!!"))
+            {
+                return None;
+            }
+            value.0.map(|text| (key, text))
+        })
         .collect())
 }
 
@@ -213,13 +239,34 @@ pub fn parse(text: &str) -> Result<ParsedSkill, FrontmatterError> {
             ));
         }
     };
-    let frontmatter: SkillFrontmatter = serde_saphyr::from_str(yaml).map_err(|error| {
-        FrontmatterError(t!("core.err.frontmatter_yaml", error = error).into_owned())
-    })?;
+    let frontmatter: SkillFrontmatter = from_str_with_options(yaml, frontmatter_options())
+        .map_err(|error| {
+            FrontmatterError(t!("core.err.frontmatter_yaml", error = error).into_owned())
+        })?;
     Ok(ParsedSkill {
         frontmatter,
         body: body.to_owned(),
     })
+}
+
+/// 对齐旧 serde_yaml 0.9 的宽松解析：社区 frontmatter 大量使用未加引号的
+/// YAML 1.1 布尔、前导零/下划线数字与非有限浮点，差异会改变元数据文本或
+/// 令整个技能被跳过。
+fn frontmatter_options() -> Options {
+    let mut options = Options::default();
+    options.duplicate_keys = DuplicateKeyPolicy::PassThrough;
+    options.merge_keys = MergeKeyPolicy::AsOrdinary;
+    options.strict_booleans = true;
+    options.leading_zero_numbers_as_strings = true;
+    options.allow_numeric_underscores = false;
+    options.lowercase_radix_prefixes_only = true;
+    // 非有限浮点交给 visit_f64 按旧 Number 规则字符串化；`globs` 等未标记类型仍拒绝它们。
+    options.non_finite_float_policy = NonFiniteFloatPolicy::PassThrough;
+    options.ignore_binary_tag_for_string = true;
+    // 仅让省略值（`metadata:`）可当作空映射；显式 `null`/`~` 对 map 仍报错，
+    // `Option` 与隐式类型推断中的 null 语义不变。
+    options.null_as_string = true;
+    options
 }
 
 impl SkillFrontmatter {
@@ -318,5 +365,100 @@ mod tests {
             parsed_many.frontmatter.glob_list(),
             vec!["*.rs".to_owned(), "Cargo.toml".to_owned()]
         );
+    }
+
+    #[test]
+    fn empty_metadata_is_map_but_explicit_null_is_rejected() {
+        let empty =
+            "---\nname: empty-meta\ndescription: 空 metadata\nmetadata:\nlicense: MIT\n---\n正文";
+        let parsed = parse(empty).unwrap();
+        assert!(parsed.frontmatter.metadata.is_empty());
+
+        let explicit = "---\nname: null-meta\ndescription: 显式 null\nmetadata: null\n---\n正文";
+        assert!(parse(explicit).is_err());
+        let tilde = "---\nname: tilde-meta\ndescription: 显式 null\nmetadata: ~\n---\n正文";
+        assert!(parse(tilde).is_err());
+    }
+
+    #[test]
+    fn preserves_legacy_scalar_metadata_formatting() {
+        let text = "---\nname: legacy-scalars\ndescription: 标量兼容\nmetadata:\n  yes_like: yes\n  no_like: no\n  on_like: on\n  off_like: off\n  y_like: y\n  n_like: n\n  leading_zero: 010\n  underscore: 1_000\n  upper_hex: 0XFF\n  lower_hex: 0xFF\n  ratio: 1.0\n  thousand: 1e3\n  large: 1e21\n  pos_inf: .inf\n  neg_inf: -.inf\n  nan_val: .nan\n  binary_val: !!binary 5L2g5aW9\n  custom_tag: !vendor tagged\n  <<: literal-merge\n---\n正文";
+        let parsed = parse(text).unwrap();
+        let meta = &parsed.frontmatter.metadata;
+        let expected = [
+            ("yes_like", "yes"),
+            ("no_like", "no"),
+            ("on_like", "on"),
+            ("off_like", "off"),
+            ("y_like", "y"),
+            ("n_like", "n"),
+            ("leading_zero", "010"),
+            ("underscore", "1_000"),
+            ("upper_hex", "0XFF"),
+            ("lower_hex", "255"),
+            ("ratio", "1.0"),
+            ("thousand", "1000.0"),
+            ("large", "1e21"),
+            ("pos_inf", ".inf"),
+            ("neg_inf", "-.inf"),
+            ("nan_val", ".nan"),
+            ("binary_val", "5L2g5aW9"),
+            ("<<", "literal-merge"),
+        ];
+        for (key, value) in expected {
+            assert_eq!(
+                meta.get(key).map(String::as_str),
+                Some(value),
+                "metadata.{key}"
+            );
+        }
+        assert!(!meta.contains_key("custom_tag"));
+    }
+
+    #[test]
+    fn preserves_legacy_globs_and_paths_strings() {
+        for (key, value) in [
+            ("globs", "yes"),
+            ("paths", "on"),
+            ("globs", "010"),
+            ("paths", "1_000"),
+            ("globs", "0XFF"),
+        ] {
+            let text = format!(
+                "---\nname: glob-compat\ndescription: glob 兼容\n{key}: {value}\n---\n正文"
+            );
+            let parsed = parse(&text).unwrap();
+            assert_eq!(
+                parsed.frontmatter.glob_list(),
+                vec![value.to_owned()],
+                "{key}: {value}"
+            );
+        }
+
+        let bool_glob = "---\nname: bad-glob\ndescription: 布尔不可作 glob\nglobs: true\n---\n正文";
+        assert!(parse(bool_glob).is_err());
+        let non_finite_glob =
+            "---\nname: bad-glob\ndescription: 非有限浮点不可作 glob\nglobs: .inf\n---\n正文";
+        assert!(parse(non_finite_glob).is_err());
+        let legacy_bool =
+            "---\nname: bad-enabled\ndescription: yes 不是布尔\nenabled: yes\n---\n正文";
+        assert!(parse(legacy_bool).is_err());
+    }
+
+    #[test]
+    fn passes_through_duplicate_keys_like_serde_yaml() {
+        let text = "---\nname: dup-keys\ndescription: 重复键\nunknown-vendor: first\nunknown-vendor: second\nmetadata:\n  author: first\n  author: second\n---\n正文";
+        let parsed = parse(text).unwrap();
+        assert_eq!(
+            parsed
+                .frontmatter
+                .metadata
+                .get("author")
+                .map(String::as_str),
+            Some("second")
+        );
+
+        let duplicate_field = "---\nname: first\nname: second\ndescription: 重复字段\n---\n正文";
+        assert!(parse(duplicate_field).is_err());
     }
 }

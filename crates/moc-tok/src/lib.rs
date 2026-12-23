@@ -200,7 +200,7 @@ impl Encoding {
     }
 }
 
-/// 不超过 `index` 的最大合法 UTF-8 字符边界（兼容 Rust 1.88 MSRV）。
+/// 不超过 `index` 的最大合法 UTF-8 字符边界（兼容 Rust 1.89 MSRV）。
 #[inline]
 pub(crate) fn floor_char_boundary(s: &str, index: usize) -> usize {
     if index >= s.len() {

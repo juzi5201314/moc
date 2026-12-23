@@ -60,7 +60,7 @@ moc update v0.1.0-rc.1      # 安装指定版本（支持降级）
 
 ### 从源码构建
 
-需要 Rust 1.88+、Node.js ≥ 22 与 `pnpm`（编译期自动构建内嵌 Web 前端）：
+需要 Rust 1.89+、Node.js ≥ 22 与 `pnpm`（编译期自动构建内嵌 Web 前端）：
 
 ```bash
 cargo build --release
