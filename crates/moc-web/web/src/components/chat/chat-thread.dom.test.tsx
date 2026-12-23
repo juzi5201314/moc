@@ -2111,7 +2111,8 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
       text: "Context 已裁剪",
       compaction: {
         phase: "done",
-        method: "shake",
+        // 复用上一份 soft 摘要载体时，真实步骤名以 stages[0].method 为准。
+        method: "soft",
         tokensBefore: 54_000,
         tokensAfter: 44_000,
         durationMs: 43,
@@ -2131,14 +2132,27 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
         kind: "debug-info",
         data: {
           text: "Tool Usage\nedit: 10 calls",
-          compactions: 2,
+          compactions: 3,
           compaction_history: [
             { method: "soft", tokens_before: 120_000, tokens_after: 24_000, duration_ms: null },
             {
-              method: "shake",
+              method: "soft",
               tokens_before: 269_340,
               tokens_after: 163_047,
               duration_ms: 391,
+              full: false,
+              stages: [{ method: "shake", tokens_before: 269_340, tokens_after: 163_047 }],
+            },
+            {
+              method: "soft",
+              tokens_before: 180_000,
+              tokens_after: 40_000,
+              duration_ms: 4_200,
+              full: true,
+              stages: [
+                { method: "shake", tokens_before: 180_000, tokens_after: 110_000 },
+                { method: "soft", tokens_before: 110_000, tokens_after: 40_000 },
+              ],
             },
           ],
           tools: [
@@ -2178,6 +2192,14 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
   const tip = thread.getByRole("tooltip").textContent ?? "";
   expect(tip).toContain("shake120k→100k−20k");
   expect(tip).toContain("soft100k→24k−76k");
+  // 单阶段裁剪即使复用了 soft 载体，浮层仍应展示实际步骤名 shake。
+  fireEvent.blur(trigger as HTMLElement);
+  const trimTrigger = thread.getByText("上下文已裁剪").closest("[data-slot=tooltip-trigger]");
+  expect(trimTrigger?.getAttribute("tabindex")).toBe("0");
+  fireEvent.focus(trimTrigger as HTMLElement);
+  await waitFor(() =>
+    expect(thread.getByRole("tooltip").textContent).toBe("shake · 54,000 → 44,000 tokens · 43ms"),
+  );
   expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
   // `/debuginfo` 结构化表展示工具、成功率与压缩数，且无非零 Denied 时不显示 Denied 列。
   expect(thread.getByText("/debuginfo")).toBeTruthy();
@@ -2185,7 +2207,7 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
   expect(thread.getAllByText("70.0%").length).toBeGreaterThanOrEqual(1);
   expect(thread.queryByText("Denied")).toBeNull();
   // 明细来自命令快照，即使对应的压缩条未加载，也保持顺序、精确数值与旧记录缺省耗时。
-  fireEvent.blur(trigger as HTMLElement);
+  fireEvent.blur(trimTrigger as HTMLElement);
   const historyTrigger = thread.getByText("Compactions").closest("[data-slot=tooltip-trigger]");
   expect(historyTrigger?.getAttribute("tabindex")).toBe("0");
   fireEvent.focus(historyTrigger as HTMLElement);
@@ -2194,6 +2216,7 @@ it("本地命令 Note 支持结构化视图与折叠，上一轮 Retry 常显、
     expect(Array.from(rows, (row) => row.textContent)).toEqual([
       "soft · 120,000 → 24,000 tokens",
       "shake · 269,340 → 163,047 tokens · 391ms",
+      "shake → soft · 180,000 → 40,000 tokens · 4.2s",
     ]);
   });
   fireEvent.blur(historyTrigger as HTMLElement);
