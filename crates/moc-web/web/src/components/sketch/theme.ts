@@ -14,26 +14,10 @@ export const SKETCH_STYLE_PRESETS: readonly SketchStylePreset[] = [
 
 export type SketchTone = "neutral" | "blue" | "green" | "amber" | "violet" | "rose" | "cyan";
 
-export const SKETCH_TONES: readonly SketchTone[] = [
-  "neutral",
-  "blue",
-  "green",
-  "amber",
-  "violet",
-  "rose",
-  "cyan",
-] as const;
-
 export function fromWebSketchStyle(style: WebSketchStyle | undefined): SketchStylePreset {
   if (style === "clean") return "clean";
   if (style === "blueprint") return "blueprint";
   return "hand-drawn";
-}
-
-export function toWebSketchStyle(style: SketchStylePreset): WebSketchStyle {
-  if (style === "clean") return "clean";
-  if (style === "blueprint") return "blueprint";
-  return "hand_drawn";
 }
 
 export function normalizeSketchStyle(raw: unknown): SketchStylePreset | undefined {

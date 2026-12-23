@@ -27,15 +27,6 @@ export type SketchTool =
 
 export type BrushKind = "pen" | "highlighter";
 export type BoxShapeKind = "rect" | "ellipse" | "diamond" | "cylinder" | "pill";
-export type ShapeKind =
-  | "rect"
-  | "ellipse"
-  | "diamond"
-  | "cylinder"
-  | "frame"
-  | "arrow"
-  | "line"
-  | "callout";
 export type FillMode = "none" | "translucent" | "solid" | "hachure" | "cross-hatch";
 export type StrokeStyle = "solid" | "dashed" | "dotted";
 export type CornerStyle = "round" | "sharp";

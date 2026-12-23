@@ -9,9 +9,7 @@ import type {
   CommandExecutionKind,
   CommandParamMeta,
   ContextContentSection,
-  DynamicSource,
   FinishReason,
-  ParamChoiceMeta,
   ParamKind,
   SessionConflictTag,
   SessionRequirementTag,
@@ -26,8 +24,6 @@ export const PROTOCOL_VERSION = "2.0";
 // ---------- /commands.json（HTTP 面，不走 RPC，不进 schema；参数类型复用 schema 生成物） ----------
 
 export type CommandParamKind = ParamKind;
-export type CommandDynamicSource = DynamicSource;
-export type CommandParamChoiceMeta = ParamChoiceMeta;
 
 /** `/commands.json` 返回的内置斜杠命令元数据（core 命令注册表的可序列化视图）。 */
 export type CommandMeta = {
