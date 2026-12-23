@@ -5,7 +5,7 @@ use super::errors::write_lease_error;
 use super::goal_with_armed;
 use super::history;
 use super::mode;
-use super::operation::{OperationContext, OperationGuard};
+use super::operation::{OperationAdmission, OperationContext};
 use super::plugin_events;
 use super::prompt;
 use crate::error::CoreError;
@@ -644,163 +644,148 @@ pub(super) async fn session_reask(
 ) -> Result<SessionLoadResult, RpcError> {
     core.inner
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-    let mut guard = match ctx.take_admitted() {
-        Some(admitted) => OperationGuard::from_admitted(admitted),
-        None => core.inner.operations.try_admit_main_internal(
-            params.session_id.clone(),
-            OperationKind::Reask,
-            &core.inner.shutdown,
-        )?,
-    };
-    let caps = core
-        .inner
-        .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-    core.inner
-        .remember_control_capabilities(&params.session_id, caps.clone())
-        .await;
-    let hub = core.inner.session_hub(&params.session_id);
-    let op = OperationContext::new(
-        guard.operation_id.clone(),
-        params.session_id.clone(),
-        guard.cancel.clone(),
-        caps,
-        hub,
-    );
-    let cancel = guard.cancel.clone();
+    let session_id = params.session_id.clone();
     let core_cloned = core.clone();
-    core.run_operation(cancel, async move {
-        let inner = Arc::clone(&core_cloned.inner);
-        let record = inner
-            .sessions
-            .get(&params.session_id)
-            .await
-            .map_err(to_rpc)?;
-        let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
-        inner
-            .sessions
-            .ensure_write_lease(&params.session_id, &record, &op.capabilities.frontend)
-            .await
-            .map_err(|error| write_lease_error(&core_cloned, &params.session_id, &record, error))?;
-        crate::swarm::stop_runtime(&inner, &params.session_id).await;
-        op.emit(SessionUpdate::OperationStarted {
-            operation_id: op.operation_id.clone(),
-            kind: OperationKind::Reask,
-            prompt_id: None,
-            started_at_ms: now_ms(),
-        });
-        let reask_res = prompt::run_reask(
-            &inner,
-            &op,
-            &params.session_id,
-            &record,
-            &params.tool_call_id,
-        )
-        .await;
-        if let Err(error) = reask_res {
+    core.run_admitted_operation(
+        &ctx,
+        &session_id,
+        OperationAdmission::Main(OperationKind::Reask),
+        |op, mut guard| async move {
+            let inner = Arc::clone(&core_cloned.inner);
+            let record = inner
+                .sessions
+                .get(&params.session_id)
+                .await
+                .map_err(to_rpc)?;
+            let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
+            inner
+                .sessions
+                .ensure_write_lease(&params.session_id, &record, &op.capabilities.frontend)
+                .await
+                .map_err(|error| {
+                    write_lease_error(&core_cloned, &params.session_id, &record, error)
+                })?;
+            crate::swarm::stop_runtime(&inner, &params.session_id).await;
+            op.emit(SessionUpdate::OperationStarted {
+                operation_id: op.operation_id.clone(),
+                kind: OperationKind::Reask,
+                prompt_id: None,
+                started_at_ms: now_ms(),
+            });
+            let reask_res = prompt::run_reask(
+                &inner,
+                &op,
+                &params.session_id,
+                &record,
+                &params.tool_call_id,
+            )
+            .await;
+            if let Err(error) = reask_res {
+                op.emit(SessionUpdate::OperationFinished {
+                    outcome: OperationOutcomeSummary {
+                        operation_id: op.operation_id.clone(),
+                        kind: OperationKind::Reask,
+                        phase: if op.cancel.is_cancelled() {
+                            OperationPhase::Cancelled
+                        } else {
+                            OperationPhase::Failed
+                        },
+                        prompt_id: None,
+                        finish_reason: None,
+                        error: Some(error.message.clone()),
+                        finished_at_ms: now_ms(),
+                    },
+                });
+                return Err(error);
+            }
+            // 与 rewind 相同：截断标记的孤儿子代理还在跑的要停掉。
+            core_cloned.stop_orphaned_agents(&params.session_id).await;
+            let mut loaded = inner
+                .sessions
+                .load_projected(
+                    &params.session_id,
+                    params.max_entries,
+                    params.omit_auxiliary,
+                )
+                .await
+                .map_err(to_rpc)?;
+            inner
+                .sessions
+                .display_load(
+                    &mut loaded,
+                    &op.capabilities.frontend,
+                    params.max_entries,
+                    params.omit_auxiliary,
+                )
+                .await
+                .map_err(to_rpc)?;
+            loaded.session.lock = None;
+            loaded.session.permission = inner.effective_permission(loaded.session.permission);
+            inner
+                .runtime(&params.session_id)
+                .await
+                .goal_armed
+                .set(false);
+            if loaded.goal.is_some() {
+                loaded.goal = goal_with_armed(&inner, &params.session_id, &record).await;
+            }
+            let cancelled = op.cancel.is_cancelled();
             op.emit(SessionUpdate::OperationFinished {
                 outcome: OperationOutcomeSummary {
                     operation_id: op.operation_id.clone(),
                     kind: OperationKind::Reask,
-                    phase: if op.cancel.is_cancelled() {
+                    phase: if cancelled {
                         OperationPhase::Cancelled
                     } else {
-                        OperationPhase::Failed
+                        OperationPhase::Completed
                     },
                     prompt_id: None,
                     finish_reason: None,
-                    error: Some(error.message.clone()),
+                    error: None,
                     finished_at_ms: now_ms(),
                 },
             });
-            return Err(error);
-        }
-        // 与 rewind 相同：截断标记的孤儿子代理还在跑的要停掉。
-        core_cloned.stop_orphaned_agents(&params.session_id).await;
-        let mut loaded = inner
-            .sessions
-            .load_projected(
-                &params.session_id,
-                params.max_entries,
-                params.omit_auxiliary,
-            )
-            .await
-            .map_err(to_rpc)?;
-        inner
-            .sessions
-            .display_load(
-                &mut loaded,
-                &op.capabilities.frontend,
-                params.max_entries,
-                params.omit_auxiliary,
-            )
-            .await
-            .map_err(to_rpc)?;
-        loaded.session.lock = None;
-        loaded.session.permission = inner.effective_permission(loaded.session.permission);
-        inner
-            .runtime(&params.session_id)
-            .await
-            .goal_armed
-            .set(false);
-        if loaded.goal.is_some() {
-            loaded.goal = goal_with_armed(&inner, &params.session_id, &record).await;
-        }
-        let cancelled = op.cancel.is_cancelled();
-        op.emit(SessionUpdate::OperationFinished {
-            outcome: OperationOutcomeSummary {
-                operation_id: op.operation_id.clone(),
-                kind: OperationKind::Reask,
-                phase: if cancelled {
-                    OperationPhase::Cancelled
-                } else {
-                    OperationPhase::Completed
-                },
-                prompt_id: None,
-                finish_reason: None,
-                error: None,
-                finished_at_ms: now_ms(),
-            },
-        });
-        if params.auto_retry && !cancelled {
-            if let Ok(next_guard) = inner.operations.handoff_main_op(
-                params.session_id.clone(),
-                &mut guard,
-                OperationKind::Retry,
-                &inner.shutdown,
-            ) {
-                let effective_caps = inner
-                    .effective_session_capabilities(&params.session_id, &op.capabilities)
-                    .await;
-                let next_op = OperationContext::new(
-                    next_guard.operation_id.clone(),
+            if params.auto_retry && !cancelled {
+                if let Ok(next_guard) = inner.operations.handoff_main_op(
                     params.session_id.clone(),
-                    next_guard.cancel.clone(),
-                    effective_caps,
-                    Arc::clone(&op.events),
-                );
-                super::CoreInner::spawn_detached_prompt(
-                    &inner,
-                    next_op,
-                    next_guard,
-                    PromptParams {
-                        session_id: params.session_id,
-                        input: Vec::new(),
-                        mode: None,
-                        enter_plan: false,
-                        grill: None,
-                        agent_message: None,
-                        goal_round: None,
-                        max_turns: None,
-                    },
-                    record,
-                    prompt_lock,
-                    prompt::PromptRun::Retry,
-                )
-                .await;
+                    &mut guard,
+                    OperationKind::Retry,
+                    &inner.shutdown,
+                ) {
+                    let effective_caps = inner
+                        .effective_session_capabilities(&params.session_id, &op.capabilities)
+                        .await;
+                    let next_op = OperationContext::new(
+                        next_guard.operation_id.clone(),
+                        params.session_id.clone(),
+                        next_guard.cancel.clone(),
+                        effective_caps,
+                        Arc::clone(&op.events),
+                    );
+                    super::CoreInner::spawn_detached_prompt(
+                        &inner,
+                        next_op,
+                        next_guard,
+                        PromptParams {
+                            session_id: params.session_id,
+                            input: Vec::new(),
+                            mode: None,
+                            enter_plan: false,
+                            grill: None,
+                            agent_message: None,
+                            goal_round: None,
+                            max_turns: None,
+                        },
+                        record,
+                        prompt_lock,
+                        prompt::PromptRun::Retry,
+                    )
+                    .await;
+                }
             }
-        }
-        Ok(loaded)
-    })
+            Ok(loaded)
+        },
+    )
     .await
 }
 
@@ -1077,32 +1062,15 @@ pub(super) async fn session_plan_approve(
 ) -> Result<SessionPlanApproveResult, RpcError> {
     core.inner
         .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
-    let guard = match ctx.take_admitted() {
-        Some(admitted) => OperationGuard::from_admitted(admitted),
-        None => core.inner.operations.try_admit_main_internal(
-            params.session_id.clone(),
-            OperationKind::PlanApprove,
-            &core.inner.shutdown,
-        )?,
-    };
-    let caps = core
-        .inner
-        .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-    core.inner
-        .remember_control_capabilities(&params.session_id, caps.clone())
-        .await;
-    let hub = core.inner.session_hub(&params.session_id);
-    let op = OperationContext::new(
-        guard.operation_id.clone(),
-        params.session_id.clone(),
-        guard.cancel.clone(),
-        caps,
-        hub,
-    );
-    let cancel = guard.cancel.clone();
+    let session_id = params.session_id.clone();
     let inner = Arc::clone(&core.inner);
-    core.run_operation(cancel, mode::run_plan_approve(inner, op, guard, params))
-        .await
+    core.run_admitted_operation(
+        &ctx,
+        &session_id,
+        OperationAdmission::Main(OperationKind::PlanApprove),
+        |op, guard| mode::run_plan_approve(inner, op, guard, params),
+    )
+    .await
 }
 
 #[cfg(test)]
