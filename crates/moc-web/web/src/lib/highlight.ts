@@ -103,10 +103,20 @@ const TOKEN_CACHE_MAX_ENTRIES = 128;
 const TOKEN_CACHE_ITEM_MAX_CHARS = 32 * 1024;
 const tokens = new ByteCache<TokensResult>(2 * 1024 * 1024, TOKEN_CACHE_MAX_ENTRIES);
 
+/** 判断语言是否已完成加载并可直接同步 token 化。 */
+export function isLangReady(name: string): boolean {
+  return Boolean(core && readyLangs.has(name));
+}
+
 /** 同步 token 化：core 与语言均已就绪才返回，否则 null（经 ensureLang 加载后用 callback 回补）。 */
-export function tokenize(code: string, name: string): TokensResult | null {
+export function tokenize(
+  code: string,
+  name: string,
+  options?: { cache?: boolean },
+): TokensResult | null {
   if (!core || !readyLangs.has(name)) return null;
-  const key = code.length <= TOKEN_CACHE_ITEM_MAX_CHARS ? `${name}\0${code}` : null;
+  const useCache = options?.cache !== false && code.length <= TOKEN_CACHE_ITEM_MAX_CHARS;
+  const key = useCache ? `${name}\0${code}` : null;
   const hit = key && tokens.get(key);
   if (hit) return hit;
   const result = core.codeToTokens(code, {

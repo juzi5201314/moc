@@ -309,20 +309,82 @@ function RowHeader({
 
 // ---------- 思考 ----------
 
+/** 简略档流式思考仅展示末尾 4 行；超过阈值后只解析有界尾段，避免长思维链每帧 O(L²) 重解析 Markdown。 */
+const THINKING_TAIL_MAX_CHARS = 1200;
+const THINKING_TAIL_KEEP_CHARS = 900;
+
 /**
- * 简略档流式中的思考：整段 Markdown 照常渲染（不截断源文本，免得切坏语法），
+ * 截取流式思考末尾有界片段并补齐被截断的顶层代码围栏，保证视觉只露出最后几行时
+ * Markdown 解析开销严格 O(1) 且不破坏语法结构。
+ */
+export function tailThinkingMarkdown(text: string): string {
+  if (text.length <= THINKING_TAIL_MAX_CHARS) return text;
+  const approxStart = Math.max(0, text.length - THINKING_TAIL_KEEP_CHARS);
+  // 优先对齐到段落空行，其次对齐到换行边界，避免从行内语法中间截断。
+  let start = approxStart;
+  const para = text.indexOf("\n\n", approxStart);
+  if (para >= 0 && para - approxStart <= 280 && text.length - (para + 2) >= 240) {
+    start = para + 2;
+  } else {
+    const nl = text.indexOf("\n", approxStart);
+    if (nl >= 0 && nl - approxStart <= 200 && text.length - (nl + 1) >= 240) {
+      start = nl + 1;
+    }
+  }
+  if (start <= 0) return text;
+
+  // 检查被丢弃前缀中的代码围栏奇偶性：若截断点落在未闭合代码围栏内，在开头补一行起始围栏。
+  let openFence: string | null = null;
+  let openFenceLen = 0;
+  let lineStart = 0;
+  while (lineStart < start) {
+    const lineEnd = text.indexOf("\n", lineStart);
+    const end = lineEnd < 0 || lineEnd > start ? start : lineEnd;
+    const line = text.slice(lineStart, end);
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (match) {
+      const marker = match[1];
+      if (!openFence) {
+        if (!(marker[0] === "`" && match[2].includes("`"))) {
+          openFence = line.trimStart();
+          openFenceLen = marker.length;
+        }
+      } else if (
+        marker[0] === openFence[0] &&
+        marker.length >= openFenceLen &&
+        match[2].trim() === ""
+      ) {
+        openFence = null;
+        openFenceLen = 0;
+      }
+    }
+    if (lineEnd < 0) break;
+    lineStart = lineEnd + 1;
+  }
+
+  const tail = text.slice(start);
+  return openFence ? `${openFence}\n${tail}` : tail;
+}
+
+/**
+ * 简略档流式中的思考：按有界尾段渲染 Markdown，
  * 视口只留末尾 {@link BRIEF_THINKING_ROWS} 行并贴底；内容溢出时顶部渐隐。
  */
 function ThinkingTail({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [clipped, setClipped] = useState(false);
+  const displayText = useMemo(() => tailThinkingMarkdown(text), [text]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 流式正文每次增长都要重新贴底
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    node.scrollTop = node.scrollHeight;
-    setClipped(node.scrollHeight > node.clientHeight + 1);
-  }, [text]);
+    const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    if (maxTop > 0 && Math.abs(node.scrollTop - maxTop) > 1) {
+      node.scrollTop = maxTop;
+    }
+    const nextClipped = maxTop > 1;
+    setClipped((prev) => (prev === nextClipped ? prev : nextClipped));
+  }, [displayText]);
   return (
     <div
       ref={ref}
@@ -332,7 +394,7 @@ function ThinkingTail({ text }: { text: string }) {
       )}
       style={{ maxHeight: `calc(${BRIEF_THINKING_ROWS} * 1.5 * var(--font-size-prose-sm))` }}
     >
-      <ThinkingProse text={text} animating />
+      <ThinkingProse text={displayText} animating />
     </div>
   );
 }

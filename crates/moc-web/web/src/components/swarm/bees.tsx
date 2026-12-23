@@ -156,20 +156,8 @@ export function BeeSprite({
   const asleep = pose === "parked";
   const errored = pose === "error";
 
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 28 24"
-      width={w}
-      height={h}
-      aria-hidden="true"
-      data-pose={pose}
-      className={cn(
-        "moc-bee-sprite inline-block shrink-0 select-none overflow-visible text-foreground",
-        bob && "moc-bee-bob",
-        className,
-      )}
-    >
+  const bodyContent = (
+    <>
       <defs>
         <clipPath id={clipId}>
           <ellipse cx={BODY_CX} cy={BODY_CY} rx={BODY_RX} ry={BODY_RY} />
@@ -184,21 +172,6 @@ export function BeeSprite({
         strokeWidth="1.5"
         strokeLinecap="round"
       />
-
-      {/* 后翅（仅飞行姿态显示） */}
-      {flying && (
-        <g className="moc-bee-wing-back">
-          <ellipse
-            cx="17.8"
-            cy="7.5"
-            rx="2.5"
-            ry="3.9"
-            transform="rotate(26 17.8 7.5)"
-            className="fill-white/60 stroke-foreground/35 dark:fill-white/25 dark:stroke-white/40"
-            strokeWidth="1.25"
-          />
-        </g>
-      )}
 
       {/* 身体底色 + 裁切条纹 + 顶部柔高光 */}
       <ellipse cx={BODY_CX} cy={BODY_CY} rx={BODY_RX} ry={BODY_RY} fill={body} />
@@ -248,20 +221,8 @@ export function BeeSprite({
         />
       )}
 
-      {/* 前翅（飞行振翅 / 停落收翅） */}
-      {flying ? (
-        <g className="moc-bee-wing-front">
-          <ellipse
-            cx="14.5"
-            cy="6.6"
-            rx="2.8"
-            ry="4.4"
-            transform="rotate(11 14.5 6.6)"
-            className="fill-white/80 stroke-foreground/42 dark:fill-white/35 dark:stroke-white/48"
-            strokeWidth="1.3"
-          />
-        </g>
-      ) : (
+      {/* 静止态收翅 */}
+      {!flying && (
         <ellipse
           cx="16.6"
           cy="9.0"
@@ -291,6 +252,88 @@ export function BeeSprite({
           <circle cx="4.0" cy="8.7" r="0.9" fill="var(--warn)" />
         </>
       )}
+    </>
+  );
+
+  // 飞行态将前后翅拆为独立 HTML 级 <svg> 叠加层，使旋转 transform 完全走 GPU Compositor，
+  // 避免单张 SVG 内部 <g> 动画触发 144Hz 主线程光栅化重绘。
+  if (flying) {
+    return (
+      <span
+        aria-hidden="true"
+        data-pose={pose}
+        style={{ width: w, height: h }}
+        className={cn(
+          "moc-bee-sprite relative inline-block shrink-0 select-none overflow-visible text-foreground",
+          bob && "moc-bee-bob",
+          className,
+        )}
+      >
+        <svg
+          aria-hidden="true"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 28 24"
+          width={w}
+          height={h}
+          className="moc-bee-wing-back pointer-events-none absolute inset-0 overflow-visible"
+        >
+          <ellipse
+            cx="17.8"
+            cy="7.5"
+            rx="2.5"
+            ry="3.9"
+            transform="rotate(26 17.8 7.5)"
+            className="fill-white/60 stroke-foreground/35 dark:fill-white/25 dark:stroke-white/40"
+            strokeWidth="1.25"
+          />
+        </svg>
+        <svg
+          aria-hidden="true"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 28 24"
+          width={w}
+          height={h}
+          className="pointer-events-none absolute inset-0 overflow-visible"
+        >
+          {bodyContent}
+        </svg>
+        <svg
+          aria-hidden="true"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 28 24"
+          width={w}
+          height={h}
+          className="moc-bee-wing-front pointer-events-none absolute inset-0 overflow-visible"
+        >
+          <ellipse
+            cx="14.5"
+            cy="6.6"
+            rx="2.8"
+            ry="4.4"
+            transform="rotate(11 14.5 6.6)"
+            className="fill-white/80 stroke-foreground/42 dark:fill-white/35 dark:stroke-white/48"
+            strokeWidth="1.3"
+          />
+        </svg>
+      </span>
+    );
+  }
+
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 28 24"
+      width={w}
+      height={h}
+      aria-hidden="true"
+      data-pose={pose}
+      className={cn(
+        "moc-bee-sprite inline-block shrink-0 select-none overflow-visible text-foreground",
+        bob && "moc-bee-bob",
+        className,
+      )}
+    >
+      {bodyContent}
     </svg>
   );
 }

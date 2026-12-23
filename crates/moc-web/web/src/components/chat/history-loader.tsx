@@ -1,7 +1,7 @@
 import { Loader2Icon } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
-import { useStickToBottomContext } from "use-stick-to-bottom";
+import { useStickToBottomContext } from "@/components/ai-elements/conversation";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { loadOlder } from "@/store/lifecycle";

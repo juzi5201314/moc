@@ -28,7 +28,6 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
-import { type StickToBottomContext, useStickToBottomContext } from "use-stick-to-bottom";
 import { useShallow } from "zustand/react/shallow";
 import {
   Attachment,
@@ -40,6 +39,8 @@ import {
   Conversation,
   ConversationContent,
   ConversationScrollButton,
+  type StickToBottomContext,
+  useStickToBottomContext,
 } from "@/components/ai-elements/conversation";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WIDGET_INTERACTIVE_GROW_EVENT } from "@/components/ai-elements/widget-card";

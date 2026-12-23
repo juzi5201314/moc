@@ -186,9 +186,11 @@ function findClose(
 
 /** 顶层闭合的 svg 围栏换成一行图；引号、列表和未闭合围栏不动。 */
 export function liftSvgFences(markdown: string, tokens: FigureTokens): string {
-  const normalized = markdown.replace(/\r\n/g, "\n");
+  const normalized = markdown.includes("\r") ? markdown.replace(/\r\n/g, "\n") : markdown;
   // 只有这些标签可能被提升或清理；普通正文与不含图形标签的围栏保持原文。
-  if (!/<(?:svg\b|\/?(?:image|use)\b)/i.test(normalized)) return normalized;
+  if (!normalized.includes("<") || !/<(?:svg\b|\/?(?:image|use)\b)/i.test(normalized)) {
+    return normalized;
+  }
   const out: string[] = [];
   let proseStart = 0;
   let start = 0;

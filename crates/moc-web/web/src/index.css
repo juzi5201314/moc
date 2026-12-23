@@ -429,6 +429,7 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-spin,
   .animate-pulse,
+  .animate-ping,
   .animate-in,
   .animate-out,
   .moc-fade-in,
@@ -968,33 +969,32 @@
   );
 }
 
-/* 进行中标题扫光：由 CSS 关键帧替代 motion.create，零 JS 帧调度且原生响应 reduced-motion。 */
+/* 进行中标题柔和呼吸：纯 GPU opacity 合成，零主线程 Paint/Raster，原生响应 reduced-motion。 */
 @keyframes moc-shimmer {
-  from {
-    background-position: 100% center;
+  0%,
+  100% {
+    opacity: 1;
   }
-  to {
-    background-position: 0% center;
+  50% {
+    opacity: 0.45;
   }
 }
 
 .moc-shimmer {
-  background-image:
-    var(--bg), linear-gradient(var(--color-muted-foreground), var(--color-muted-foreground));
-  background-position: 100% center;
-  animation: moc-shimmer var(--moc-shimmer-duration, 2s) linear infinite;
+  animation: moc-shimmer var(--moc-shimmer-duration, 2s) ease-in-out infinite;
+  will-change: opacity;
+  contain: layout style;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .moc-shimmer {
     animation: none;
-    background-image: none;
-    color: var(--color-muted-foreground);
-    -webkit-text-fill-color: currentColor;
+    will-change: auto;
+    opacity: 1;
   }
 }
 
-/* Swarm 矢量蜜蜂振翅、轻浮与蜂巢等待虚线动效（严格响应 reduced-motion）。 */
+/* Swarm 矢量蜜蜂振翅、轻浮与蜂巢等待静态虚线（严格走 GPU transform 合成并响应 reduced-motion）。 */
 @keyframes moc-bee-wing-front {
   0%,
   100% {
@@ -1025,16 +1025,11 @@
   }
 }
 
-@keyframes moc-hive-march {
-  to {
-    stroke-dashoffset: -8;
-  }
-}
-
 .moc-bee-wing-front,
 .moc-bee-wing-back {
-  transform-box: view-box;
-  transform-origin: 13.8px 10.3px;
+  /* 精确映射 28×24 视口中的翅根支点 (13.8, 10.3)，配合独立 <svg> 盒走 GPU 合成。 */
+  transform-origin: 49.286% 42.917%;
+  will-change: transform;
 }
 .moc-bee-sprite[data-pose="working"] .moc-bee-wing-front {
   animation: moc-bee-wing-front 0.24s ease-in-out infinite;
@@ -1050,10 +1045,11 @@
 }
 .moc-bee-bob {
   animation: moc-bee-bob 1.3s ease-in-out infinite;
+  will-change: transform;
 }
+/* 中断等待虚线保持静态：避免非合成 stroke-dashoffset 在停止/中断态以 144Hz 持续重绘整张蜂巢 SVG。 */
 .moc-hive-wait-line {
   stroke-dasharray: 4 4;
-  animation: moc-hive-march 1s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1061,10 +1057,24 @@
   .moc-bee-sprite[data-pose="working"] .moc-bee-wing-back,
   .moc-bee-sprite[data-pose="wait"] .moc-bee-wing-front,
   .moc-bee-sprite[data-pose="wait"] .moc-bee-wing-back,
-  .moc-bee-bob,
-  .moc-hive-wait-line {
+  .moc-bee-bob {
     animation: none;
+    will-change: auto;
   }
+}
+
+/* 活跃微件合成层隔离：防止侧栏/状态点无限动画脏化整个滚动容器图层。 */
+.animate-spin,
+.motion-safe\:animate-spin {
+  will-change: transform;
+}
+.animate-pulse,
+.motion-safe\:animate-pulse {
+  will-change: opacity;
+}
+.animate-ping,
+.motion-safe\:animate-ping {
+  will-change: transform, opacity;
 }
 
 /* 浏览器工作台：AI 伴随光标平滑滑行、点击波纹、地址栏加载流光与画布边缘提示。 */
@@ -1106,6 +1116,7 @@
 
 .moc-browser-loading-bar {
   animation: moc-browser-loading 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1116,5 +1127,25 @@
   .moc-browser-ripple-delayed,
   .moc-browser-loading-bar {
     animation: none;
+    will-change: auto;
   }
+}
+
+/* 窗口失焦或页签不可见时暂停全站无限装饰动画并释放合成层，消除后台 144Hz GPU 帧提交。 */
+:root[data-window-inactive="true"]
+  :is(
+    .animate-spin,
+    .motion-safe\:animate-spin,
+    .animate-pulse,
+    .motion-safe\:animate-pulse,
+    .animate-ping,
+    .motion-safe\:animate-ping,
+    .moc-shimmer,
+    .moc-bee-wing-front,
+    .moc-bee-wing-back,
+    .moc-bee-bob,
+    .moc-browser-loading-bar
+  ) {
+  animation-play-state: paused;
+  will-change: auto;
 }

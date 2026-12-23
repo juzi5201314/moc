@@ -803,3 +803,50 @@ it("直接 setState({ ...state, bySession }) 展开旧切片时仍同步 streamB
   expect(useTranscript.getState().metaBySession[info.id]).toBeUndefined();
   expect(useTranscript.getState().streamBySession[info.id]).toBeUndefined();
 });
+
+it("窗口失焦时增量合批降频至 250ms、重获焦点立即冲刷，且稳态文本/思考快路径同步工件标题", () => {
+  vi.useFakeTimers();
+  useTranscript.getState().ensureView(info);
+  send({ type: "prompt_started", prompt_id: "p-bg", model: "m", at_ms: 100 });
+  // 首块先通过常规路径创建，随后稳态追加命中零 Immer 快路径。
+  send({ type: "assistant_delta", prompt_id: "p-bg", delta: { type: "text", delta: "开头 " } });
+  vi.advanceTimersByTime(16);
+
+  const initialMeta = useTranscript.getState().metaBySession;
+  try {
+    window.dispatchEvent(new Event("blur"));
+    send({
+      type: "assistant_delta",
+      prompt_id: "p-bg",
+      delta: { type: "text", delta: "后台[设计图](artifact://artifacts/spec.md)" },
+    });
+
+    // 16ms 与 200ms 都不触发冲刷（降频为 250ms）。
+    vi.advanceTimersByTime(16);
+    const midBlock = useTranscript
+      .getState()
+      .bySession[info.id]?.blocks.find((b) => b.kind === "text");
+    expect(midBlock?.kind === "text" ? midBlock.text : "").toBe("开头 ");
+
+    vi.advanceTimersByTime(184);
+    const stillMid = useTranscript
+      .getState()
+      .bySession[info.id]?.blocks.find((b) => b.kind === "text");
+    expect(stillMid?.kind === "text" ? stillMid.text : "").toBe("开头 ");
+
+    // 切回前台焦点时立即冲刷缓冲增量，不等剩余定时器。
+    window.dispatchEvent(new Event("focus"));
+    const state = useTranscript.getState();
+    const flushed = state.bySession[info.id]?.blocks.find((b) => b.kind === "text");
+    expect(flushed?.kind === "text" ? flushed.text : "").toBe(
+      "开头 后台[设计图](artifact://artifacts/spec.md)",
+    );
+    expect(state.metaBySession).toBe(initialMeta);
+    expect(state.artifactTitles[info.id]?.["artifact://artifacts/spec.md"]?.linkLabel).toBe(
+      "设计图",
+    );
+  } finally {
+    window.dispatchEvent(new Event("focus"));
+    vi.useRealTimers();
+  }
+});
