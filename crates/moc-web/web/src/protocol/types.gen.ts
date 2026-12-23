@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 9b67bf006d2df918
+// schema sha256: de9755a42979145c
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -8848,6 +8848,10 @@ export interface SwarmControlParams {
 export interface SwarmMessage {
   at_ms: number;
   author: string;
+  /**
+   * 是否为成员启动时的自动简报帖；历史日志未记录该字段时默认为 `false`。
+   */
+  brief?: boolean;
   broadcast: boolean;
   channel: string;
   control: boolean;

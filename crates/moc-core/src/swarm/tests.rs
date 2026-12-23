@@ -1570,3 +1570,866 @@ async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_sta
     drop(after_resume);
     core.shutdown().await;
 }
+
+async fn test_harness(
+    config_toml: &str,
+    frontend: &str,
+) -> (
+    tempfile::TempDir,
+    std::sync::Arc<crate::Core>,
+    std::sync::Arc<crate::ResolvedConfig>,
+    String,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.toml"), config_toml).unwrap();
+    let core = crate::Core::new_with_sandbox_support(
+        crate::CoreConfig {
+            home,
+            cwd: tmp.path().into(),
+            session_dir: Some(tmp.path().join("sessions")),
+            ..Default::default()
+        },
+        crate::sandbox::SandboxSupport::full_only(),
+    )
+    .unwrap();
+    let cfg = core.inner.project_config(tmp.path()).unwrap();
+    let root = core
+        .inner
+        .sessions
+        .create(
+            tmp.path(),
+            "demo/main:off",
+            SessionEngine::Standard,
+            SessionPermission::Full,
+            None,
+            SessionOrigin::root(),
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let record = core.inner.sessions.get(&root).await.unwrap();
+    core.inner
+        .sessions
+        .ensure_write_lease(&root, &record, frontend)
+        .await
+        .unwrap();
+    (tmp, core, cfg, root)
+}
+
+async fn test_tool_ctx(
+    core: &std::sync::Arc<crate::Core>,
+    session_id: &str,
+    cfg: &std::sync::Arc<crate::ResolvedConfig>,
+    frontend: &str,
+    call_id: &str,
+    nested: bool,
+) -> crate::tools::ToolCtx {
+    let record = core.inner.sessions.get(session_id).await.unwrap();
+    let cwd = std::path::PathBuf::from(record.state.lock().await.session.cwd.clone());
+    let runtime = core.inner.runtime(session_id).await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mcp = moc_mcp::McpManager::new(Vec::new(), cancel.child_token());
+    let catalog = std::sync::Arc::new(
+        crate::tools::catalog::ToolCatalog::new(
+            &core.inner.tools,
+            &moc_mcp::McpSnapshot::default(),
+            std::sync::Arc::clone(&mcp),
+            Vec::new(),
+            crate::tools::ToolScope::top(),
+        )
+        .unwrap(),
+    );
+    let op = crate::service::operation::OperationContext::new(
+        format!("op_{call_id}"),
+        session_id.into(),
+        cancel.clone(),
+        ClientCapabilitySnapshot {
+            frontend: frontend.into(),
+            ..Default::default()
+        },
+        core.inner.session_hub(session_id),
+    );
+    let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    crate::tools::ToolCtx {
+        session_id: session_id.into(),
+        prompt_id: "p_test".into(),
+        cwd,
+        paths: record.paths.clone(),
+        config: std::sync::Arc::clone(cfg),
+        state: std::sync::Arc::clone(&record.state),
+        anchors: std::sync::Arc::clone(&runtime.anchors),
+        op,
+        sessions: std::sync::Arc::clone(&core.inner.sessions),
+        core: std::sync::Arc::clone(&core.inner),
+        catalog,
+        engine: SessionEngine::Standard,
+        mode: crate::service::mode::Mode::Default,
+        permission: SessionPermission::Full,
+        allow_agents: false,
+        subagent: false,
+        user_initiated: true,
+        goal_round: None,
+        nested,
+        cancel: cancel.clone(),
+        guard: crate::service::prompt::guard::PromptGuard::new(cancel.child_token(), None),
+        jobs: std::sync::Arc::clone(&runtime.jobs),
+        mcp,
+        skills: std::sync::Arc::new(crate::skills::SkillIndex::default()),
+        plugins,
+        model: "demo/main:off".into(),
+        accepts_image: false,
+        tool_call_id: call_id.into(),
+        loaded_skills: std::sync::Arc::clone(&runtime.loaded_skills),
+        sandbox_support: core.inner.sandbox_support.clone(),
+        sandbox_grants: std::sync::Arc::clone(&runtime.sandbox_grants),
+        call_grants: crate::sandbox::SandboxGrants::default(),
+        sandbox_scratch: runtime.sandbox_scratch.clone(),
+    }
+}
+
+fn swarm_test_config(extra: &str) -> String {
+    format!(
+        "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n{extra}"
+    )
+}
+
+#[tokio::test]
+async fn exact_kill_batch_kill_and_orphaned_helpers() {
+    use crate::tools::Tool;
+    let (_tmp, core, cfg, root) =
+        test_harness(&swarm_test_config("[swarm]\nmax_members=8\n"), "webui").await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 8)),
+    )
+    .await
+    .unwrap();
+    for name in ["worker", "worker-1", "deploy", "deploy-2", "viewer", "shard-1", "shard-2"] {
+        tx.state
+            .add(COORDINATOR, assignment(name, None, "main"), &cfg)
+            .unwrap();
+    }
+    let mut helper = assignment("helper", None, "main");
+    helper.channels = None;
+    tx.state.add("viewer", helper, &cfg).unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.mail.clear();
+
+    let status_of = |s: &State, name: &str| {
+        s.view.members.iter().find(|m| m.name == name).unwrap().status
+    };
+
+    // kill_exact 严格匹配同名成员，不误杀 worker-1。
+    assert_eq!(tx.state.kill_exact(COORDINATOR, "worker").unwrap().len(), 1);
+    assert_eq!(status_of(&tx.state, "worker"), SwarmStatus::Killed);
+    assert_eq!(status_of(&tx.state, "worker-1"), SwarmStatus::Waiting);
+
+    // 退役 deploy 后，再次按 "deploy" kill 不得误伤存活的 deploy-2。
+    tx.state.kill_exact(COORDINATOR, "deploy").unwrap();
+    assert!(tx.state.kill_exact(COORDINATOR, "deploy").is_err());
+    assert!(tx.state.kill_with_orphans(COORDINATOR, "deploy").is_err());
+    assert_eq!(status_of(&tx.state, "deploy-2"), SwarmStatus::Waiting);
+
+    // batch_kill 同样按精确名匹配；不存在同名成员时 kill_with_orphans 仍允许展开分片前缀。
+    assert!(tx.batch_kill(&["worker-1".into(), "deploy-2".into()]).is_ok());
+    assert_eq!(status_of(&tx.state, "worker-1"), SwarmStatus::Killed);
+    assert_eq!(status_of(&tx.state, "deploy-2"), SwarmStatus::Killed);
+    assert_eq!(tx.state.kill_with_orphans(COORDINATOR, "shard").unwrap().0.len(), 2);
+    assert_eq!(status_of(&tx.state, "shard-1"), SwarmStatus::Killed);
+    assert_eq!(status_of(&tx.state, "shard-2"), SwarmStatus::Killed);
+    tx.commit().await.unwrap();
+
+    // 通过 swarm(action="kill") 移除招募者 viewer，返回 orphaned_helpers 且保留 helper 存活。
+    let ctx = test_tool_ctx(&core, &root, &cfg, "webui", "kill_viewer", false).await;
+    let out = BoardTool("swarm")
+        .run(&ctx, json!({"action": "kill", "name": "viewer"}))
+        .await
+        .unwrap();
+    let val = out.structured_content.unwrap();
+    assert_eq!(val["removed"], "viewer");
+    assert_eq!(val["orphaned_helpers"], json!(["helper"]));
+    let reopened = Tx::open(inner, &root).await.unwrap();
+    assert_eq!(status_of(&reopened.state, "viewer"), SwarmStatus::Killed);
+    assert_eq!(status_of(&reopened.state, "helper"), SwarmStatus::Waiting);
+    drop(reopened);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn addresses_skip_code_spans_and_done_allows_killed_mentions() {
+    let (_tmp, core, cfg, root) =
+        test_harness(&swarm_test_config("[swarm]\nmax_members=6\n"), "webui").await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 6)),
+    )
+    .await
+    .unwrap();
+    for name in ["alpha", "dead", "deploy", "deploy-2"] {
+        tx.state
+            .add(COORDINATOR, assignment(name, None, "main"), &cfg)
+            .unwrap();
+    }
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.store.disarm();
+    tx.state.mail.clear();
+    tx.state.kill_exact(COORDINATOR, "dead").unwrap();
+    tx.state.kill_exact(COORDINATOR, "deploy").unwrap();
+
+    for skipped in [
+        "```rust\n@alpha\n```",
+        "~~~\n@alpha\n~~~",
+        "   ```\n@alpha\n   ```",
+        "````\n```\n@alpha\n```\n````",
+        "retired `@alpha`",
+        "keep ``foo `@alpha` bar`` literal",
+    ] {
+        tx.post(COORDINATOR, None, skipped.into(), None, false).unwrap();
+        assert!(
+            tx.posts.last().unwrap().message.recipients.is_empty(),
+            "代码块/行内反引号内不应唤醒: {skipped}"
+        );
+    }
+    assert!(!tx.state.mail.contains_key("alpha"));
+
+    for matched in [
+        "unclosed `oops @alpha",
+        "`oops\n\n@alpha `",
+        "```info` @alpha",
+    ] {
+        tx.post(COORDINATOR, None, matched.into(), None, false).unwrap();
+        assert_eq!(
+            tx.posts.last().unwrap().message.recipients,
+            vec!["alpha"],
+            "未闭合或非法信息串不得吞噬正文点名: {matched}"
+        );
+    }
+
+    // 提及已退役 dead 且仍有存活分片 deploy-2：@deploy 会命中 deploy-2，不能结束；@ghost 未知也不能结束。
+    tx.post(COORDINATOR, None, "[done] @alpha".into(), None, false).unwrap();
+    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Running);
+    tx.post(COORDINATOR, None, "[done] @ghost".into(), None, false).unwrap();
+    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Running);
+    tx.post(COORDINATOR, None, "[done] retired @deploy".into(), None, false)
+        .unwrap();
+    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Running);
+
+    // 仅引用行内反引号与已 Killed 成员时，协调者 [done] 正常收官。
+    tx.post(
+        COORDINATOR,
+        None,
+        "[done] `@alpha` finished; @dead retired".into(),
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Complete);
+    tx.commit().await.unwrap();
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn broadcast_skips_idle_done_workers_and_api_start_preserves_done_and_approval() {
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=true\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("done-w", None, "main"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("open-w", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.mail.clear();
+
+    tx.post("done-w", None, "@coordinator [done] finished".into(), None, false)
+        .unwrap();
+    assert!(tx.state.member("done-w").unwrap().done);
+    let unread_before = tx.state.member("done-w").unwrap().unread;
+
+    // @all 跳过空闲已完成工蜂的唤醒，但仍计未读且唤醒未完工工蜂。
+    tx.post(COORDINATOR, None, "@all sync".into(), None, false).unwrap();
+    assert_eq!(tx.state.member("done-w").unwrap().unread, unread_before + 1);
+    assert!(!tx.state.mail.contains_key("done-w"));
+    assert!(tx.state.mail.contains_key("open-w"));
+
+    // 显式 @all @done-w 仍可唤醒（按 3f7e8007 规则，含 @all 广播时不重置 done）；
+    // 随后单独定向 @done-w 会重置 done=false。
+    tx.post(COORDINATOR, None, "@all @done-w follow up".into(), None, false)
+        .unwrap();
+    assert!(tx.state.mail.contains_key("done-w"));
+    assert!(tx.state.member("done-w").unwrap().done);
+    tx.post(COORDINATOR, None, "@done-w follow up".into(), None, false)
+        .unwrap();
+    assert!(!tx.state.member("done-w").unwrap().done);
+
+    tx.post("done-w", None, "@coordinator [done] re-done".into(), None, false)
+        .unwrap();
+    tx.post(COORDINATOR, None, "[done] all complete".into(), None, false)
+        .unwrap();
+    assert_eq!(tx.state.view.summary.phase, SwarmPhase::Complete);
+    tx.commit().await.unwrap();
+
+    // 复用 Complete 蜂群时尊重 require_approval=true（回到 Planning）且不抹除 done-w.done。
+    let op = crate::service::operation::OperationContext::new(
+        "op_restart".into(),
+        root.clone(),
+        tokio_util::sync::CancellationToken::new(),
+        ClientCapabilitySnapshot {
+            frontend: "webui".into(),
+            ..Default::default()
+        },
+        inner.session_hub(&root),
+    );
+    super::api::start(inner, &op, "Round 2".into(), &cfg).await.unwrap();
+    let mut reopened = Tx::open(inner, &root).await.unwrap();
+    assert_eq!(reopened.state.view.summary.phase, SwarmPhase::Planning);
+    assert!(reopened.state.member("done-w").unwrap().done);
+
+    // 若已在 Running 态且 require_approval=true，复用时不得降级为 Planning。
+    reopened.state.view.summary.phase = SwarmPhase::Running;
+    reopened.state.mail.clear();
+    reopened.commit().await.unwrap();
+    super::api::start(inner, &op, "Round 2b".into(), &cfg).await.unwrap();
+    let mut running = Tx::open(inner, &root).await.unwrap();
+    assert_eq!(running.state.view.summary.phase, SwarmPhase::Running);
+    assert!(running.state.member("done-w").unwrap().done);
+
+    // require_approval=false 复用 Complete 蜂群时直接进 Running，仍保留旧成员 done。
+    running.state.view.summary.phase = SwarmPhase::Complete;
+    running.state.mail.clear();
+    running.commit().await.unwrap();
+    let mut no_approval = (*cfg).clone();
+    no_approval.swarm.require_approval = false;
+    super::api::start(inner, &op, "Round 3".into(), &no_approval)
+        .await
+        .unwrap();
+    let final_tx = Tx::open(inner, &root).await.unwrap();
+    assert_eq!(final_tx.state.view.summary.phase, SwarmPhase::Running);
+    assert!(final_tx.state.member("done-w").unwrap().done);
+    drop(final_tx);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() {
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=true\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    let mut first = assignment("early", None, "main");
+    first.group_summary = Some("Old group summary".into());
+    tx.state.add(COORDINATOR, first, &cfg).unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("noise", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.store.disarm();
+    tx.state.mail.clear();
+
+    // launch 自动简报帖置 brief=true；无 Write scope 兜底特征也能被 is_brief_post 识别。
+    let brief_msg = &tx.posts.iter().find(|p| p.message.brief).unwrap().message;
+    assert!(super::board::is_brief_post(brief_msg));
+    let mut legacy = brief_msg.clone();
+    legacy.brief = false;
+    legacy.text = "@early task\nWrite scope: src/lib.rs".into();
+    assert!(super::board::is_brief_post(&legacy));
+
+    // early 在早期发 [done]，随后追加 70 条证据帖顶掉 view.decisions 前 64 条上限。
+    tx.post("early", None, "@coordinator [done] early win".into(), None, false)
+        .unwrap();
+    // 协调者带 brief=true 的简报即使含 @early 也不应重置其 done。
+    tx.post(COORDINATOR, None, "@early new brief".into(), None, true)
+        .unwrap();
+    assert!(tx.posts.last().unwrap().message.brief);
+    for i in 0..70 {
+        tx.post("noise", None, format!("[review] check #{i}"), None, false)
+            .unwrap();
+    }
+    assert_eq!(tx.state.view.decisions.len(), 64);
+    assert!(tx.state.view.decisions[0].seq > 3);
+    tx.commit().await.unwrap();
+
+    // 回填必须从 posts[0] 扫起，而非受限于 view.decisions 的 64 条窗口。
+    let mut reopened = Tx::open(inner, &root).await.unwrap();
+    reopened.state.member_mut("early").unwrap().done = false;
+    super::api::backfill_done(&mut reopened.state, &reopened.store.posts);
+    assert!(reopened.state.member("early").unwrap().done);
+
+    // 准备 Pending + 未启动草稿 + 协调者挂起原因 + group_summaries，验证 Revise 清理逻辑。
+    reopened.state.add(COORDINATOR, assignment("draft-w", None, "main"), &cfg).unwrap();
+    reopened
+        .state
+        .overrides
+        .insert("draft-w".into(), "demo/main:off".into());
+    reopened.state.view.summary.phase = SwarmPhase::Pending;
+    {
+        let lead = reopened.state.member_mut(COORDINATOR).unwrap();
+        lead.status = SwarmStatus::Stopped;
+        lead.suspended = true;
+        lead.reason = Some("old crash".into());
+    }
+    reopened.store.disarm();
+    reopened.commit().await.unwrap();
+
+    let server = core.server(moc_protocol::ServerOptions::default());
+    let (server_side, client_side) = moc_protocol::transport::duplex(65536);
+    let conn = server.spawn(server_side);
+    let (client, _) = moc_protocol::client::ClientBuilder::new(moc_protocol::methods::ClientInfo {
+        name: "verifier".into(),
+        version: "1".into(),
+        frontend: "webui".into(),
+    })
+    .connect(client_side)
+    .await
+    .unwrap();
+    client
+        .call::<moc_protocol::methods::SessionAttach>(moc_protocol::methods::SessionAttachParams {
+            session_id: root.clone(),
+            mode: moc_protocol::methods::SessionAttachMode::Control,
+            fallback_observe: false,
+            include_history: false,
+            max_entries: None,
+            max_message_bytes: None,
+            redo_page: None,
+            plan_page: None,
+            full_messages: false,
+            chat_preview: false,
+            include_side_data: false,
+        })
+        .await
+        .unwrap();
+    let cur = Tx::open(inner, &root).await.unwrap().state.view.summary.clone();
+    let board = client
+        .call::<moc_protocol::methods::SwarmControl>(moc_protocol::methods::SwarmControlParams {
+            session_id: root.clone(),
+            swarm_id: cur.swarm_id,
+            version: cur.version,
+            action: moc_protocol::methods::SwarmAction::Revise {
+                feedback: "drop draft".into(),
+            },
+        })
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    assert_eq!(board.summary.phase, SwarmPhase::Planning);
+    assert!(board.group_summaries.is_empty());
+    let lead = board.members.iter().find(|m| m.name == COORDINATOR).unwrap();
+    assert_eq!(lead.status, SwarmStatus::Waiting);
+    assert!(!lead.suspended);
+    assert_eq!(lead.reason, None);
+    assert!(board.members.iter().any(|m| m.name == "early"));
+    assert!(!board.members.iter().any(|m| m.name == "draft-w"));
+    let after = Tx::open(inner, &root).await.unwrap();
+    assert!(!after.state.overrides.contains_key("draft-w"));
+    drop(after);
+    drop(client);
+    conn.close();
+    conn.wait().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn oversized_post_read_board_truncates_and_advances_cursor() {
+    use crate::tools::Tool;
+    let (_tmp, core, cfg, root) =
+        test_harness(&swarm_test_config("[swarm]\nmax_members=4\n"), "webui").await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("writer", None, "main"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("reader", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.mail.clear();
+
+    let reader_id = tx.state.member("reader").unwrap().session_id.clone().unwrap();
+    let big_text = "中".repeat(400);
+    let big_seq = tx.post("writer", None, big_text.clone(), None, false).unwrap();
+    let next_seq = tx.post("writer", None, "after big".into(), None, false).unwrap();
+    tx.commit().await.unwrap();
+
+    // nested PTC 预算 (2400 - 256) / 3 = 714，msg_budget = 202，足以触发单帖截断与 UTF-8 二分边界。
+    let mut small_cfg = (*cfg).clone();
+    small_cfg.tools.ptc.max_result_bytes = 2400;
+    let small_cfg = std::sync::Arc::new(small_cfg);
+    let ctx = test_tool_ctx(&core, &reader_id, &small_cfg, "webui", "rb_big", true).await;
+    let out = BoardTool("read_board").run(&ctx, json!({})).await.unwrap();
+    let val = out.structured_content.unwrap();
+    assert_eq!(val["truncated"], true);
+    assert_eq!(val["more"], true);
+    assert_eq!(val["processed"], big_seq);
+    let msg = &val["messages"][0];
+    assert_eq!(msg["seq"], big_seq);
+    assert!(
+        msg["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("[truncated: original {} bytes]", big_text.len()))
+    );
+
+    // 游标已推进，下一轮 read_board 可正常读出后续消息而不死锁。
+    let ctx2 = test_tool_ctx(&core, &reader_id, &small_cfg, "webui", "rb_next", true).await;
+    let out2 = BoardTool("read_board").run(&ctx2, json!({})).await.unwrap();
+    let val2 = out2.structured_content.unwrap();
+    assert_eq!(val2["messages"][0]["seq"], next_seq);
+    assert_eq!(val2["messages"][0]["text"], "after big");
+    assert_eq!(val2["processed"], next_seq);
+    assert!(val2.get("truncated").is_none());
+
+    // 极小预算（msg_budget == 0）也应安全退化为短截断提示。
+    let mut tiny_cfg = (*cfg).clone();
+    tiny_cfg.tools.ptc.max_result_bytes = 1600;
+    let tiny_cfg = std::sync::Arc::new(tiny_cfg);
+    let ctx3 = test_tool_ctx(&core, &reader_id, &tiny_cfg, "webui", "rb_tiny", true).await;
+    let out3 = BoardTool("read_board")
+        .run(&ctx3, json!({"seq": big_seq, "all": true}))
+        .await
+        .unwrap();
+    let val3 = out3.structured_content.unwrap();
+    assert_eq!(val3["truncated"], true);
+    assert_eq!(
+        val3["messages"][0]["text"],
+        format!("[truncated: original {} bytes]", big_text.len())
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn mutating_swarm_actions_bump_version_and_post_message_reports_still_active() {
+    use crate::tools::Tool;
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=6\nrequire_approval=true\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 6)),
+    )
+    .await
+    .unwrap();
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.commit().await.unwrap();
+
+    let version_of = async || Tx::open(inner, &root).await.unwrap().state.view.summary.version;
+    let mut v = version_of().await;
+
+    // Planning 期：status/models/channel(list) 不递增；title/add/channel(create)/kill/submit 均递增。
+    let ctx_ro = test_tool_ctx(&core, &root, &cfg, "webui", "ro1", false).await;
+    BoardTool("swarm").run(&ctx_ro, json!({"action": "status"})).await.unwrap();
+    BoardTool("swarm").run(&ctx_ro, json!({"action": "models"})).await.unwrap();
+    BoardTool("swarm")
+        .run(&ctx_ro, json!({"action": "channel", "op": "list"}))
+        .await
+        .unwrap();
+    assert_eq!(version_of().await, v);
+
+    for (cid, args) in [
+        ("t1", json!({"action": "title", "title": "New Title"})),
+        (
+            "a1",
+            json!({"action": "add", "name": "draft", "kind": "execute", "group": "g", "task": "tmp"}),
+        ),
+        ("c1", json!({"action": "channel", "op": "create", "channel": "ops"})),
+        ("k1", json!({"action": "kill", "name": "draft"})),
+        (
+            "a2",
+            json!({"action": "add", "name": "busy", "kind": "execute", "group": "g", "task": "work"}),
+        ),
+        (
+            "a3",
+            json!({"action": "add", "name": "queued", "kind": "execute", "group": "g", "task": "wait"}),
+        ),
+        (
+            "a4",
+            json!({"action": "add", "name": "stopped", "kind": "execute", "group": "g", "task": "halt"}),
+        ),
+        ("s1", json!({"action": "submit"})),
+    ] {
+        let ctx = test_tool_ctx(&core, &root, &cfg, "webui", cid, false).await;
+        BoardTool("swarm").run(&ctx, args).await.unwrap();
+        let next = version_of().await;
+        assert!(next > v, "{cid} 应递增 summary.version ({v} -> {next})");
+        v = next;
+    }
+
+    // 启动进入 Running，测试运行期 channel(archive)、resume、kill 均递增 version。
+    let mut tx = Tx::open(inner, &root).await.unwrap();
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
+    tx.state.mail.clear();
+    {
+        let stopped = tx.state.member_mut("stopped").unwrap();
+        stopped.status = SwarmStatus::Stopped;
+        stopped.suspended = true;
+    }
+    tx.commit().await.unwrap();
+    v = version_of().await;
+
+    for (cid, args) in [
+        ("c2", json!({"action": "channel", "op": "archive", "channel": "ops"})),
+        ("r1", json!({"action": "resume", "name": "stopped"})),
+        ("k2", json!({"action": "kill", "name": "stopped"})),
+    ] {
+        let ctx = test_tool_ctx(&core, &root, &cfg, "webui", cid, false).await;
+        BoardTool("swarm").run(&ctx, args).await.unwrap();
+        let next = version_of().await;
+        assert!(next > v, "{cid} 应递增 summary.version ({v} -> {next})");
+        v = next;
+    }
+
+    // 协调者发 [done] 时若仍有 Working 或含可投递邮件的非辅助工蜂，响应应返回 still_active。
+    let mut tx = Tx::open(inner, &root).await.unwrap();
+    tx.state.member_mut("busy").unwrap().status = SwarmStatus::Working;
+    tx.state
+        .mail
+        .insert("queued".into(), super::journal::Delivery::Board);
+    tx.commit().await.unwrap();
+
+    let ctx_done = test_tool_ctx(&core, &root, &cfg, "webui", "done_post", false).await;
+    let out = BoardTool("post_message")
+        .run(&ctx_done, json!({"text": "[done] wrap up"}))
+        .await
+        .unwrap();
+    let val = out.structured_content.unwrap();
+    assert_eq!(val["still_active"], json!(["busy", "queued"]));
+    assert_eq!(
+        Tx::open(inner, &root).await.unwrap().state.view.summary.phase,
+        SwarmPhase::Complete
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn scheduler_dispatch_skips_stale_mail_key_without_aborting_others() {
+    let (_tmp, core, cfg, root) =
+        test_harness(&swarm_test_config("[swarm]\nmax_members=4\n"), "webui").await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("live", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    let swarm_id = tx.state.view.summary.swarm_id.clone();
+    tx.state.mail.clear();
+    tx.state
+        .mail
+        .insert("ghost".into(), super::journal::Delivery::Board);
+    tx.state
+        .delivering
+        .insert("ghost".into(), (0, super::journal::Delivery::Board));
+    // live 无待处理后台任务，dispatch 应跳过 ghost 并继续清理 live 的过期 Job 投递。
+    tx.state
+        .mail
+        .insert("live".into(), super::journal::Delivery::Job);
+    tx.store.disarm();
+    tx.commit().await.unwrap();
+
+    let mut tx = Tx::open(inner, &root).await.unwrap();
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.state.view.summary.phase = SwarmPhase::Complete;
+    drop(tx);
+    super::scheduler::dispatch(inner, &root, &swarm_id)
+        .await
+        .unwrap();
+
+    let reopened = Tx::open(inner, &root).await.unwrap();
+    assert!(!reopened.state.mail.contains_key("ghost"));
+    assert!(!reopened.state.delivering.contains_key("ghost"));
+    assert!(!reopened.state.mail.contains_key("live"));
+    drop(reopened);
+    core.shutdown().await;
+}
+
+#[test]
+fn monitor_launch_error_disables_watch_and_escalation_replaces_brief() {
+    let mut mail = std::collections::BTreeMap::new();
+    mail.insert("monitor".into(), super::journal::Delivery::Brief);
+    super::monitor::queue_monitor_mail(&mut mail, "monitor".into(), true, true);
+    match mail.get("monitor") {
+        Some(super::journal::Delivery::Task(text)) => {
+            assert!(text.contains("unanswered") && text.contains("escalate"));
+        }
+        _ => panic!("待升级告警应覆盖通用 Brief"),
+    }
+
+    let mut mail = std::collections::BTreeMap::new();
+    mail.insert("monitor".into(), super::journal::Delivery::Brief);
+    super::monitor::queue_monitor_mail(&mut mail, "monitor".into(), true, false);
+    assert!(matches!(
+        mail.get("monitor"),
+        Some(super::journal::Delivery::Brief)
+    ));
+
+    let mut mail = std::collections::BTreeMap::new();
+    super::monitor::queue_monitor_mail(&mut mail, "monitor".into(), false, false);
+    assert!(matches!(
+        mail.get("monitor"),
+        Some(super::journal::Delivery::Task(text)) if text.contains("possible stall")
+    ));
+
+    let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
+    state.view.summary.phase = SwarmPhase::Running;
+    assert!(state.monitor_enabled());
+    super::monitor::disable_on_launch_error(&mut state, &invalid("monitor config missing"));
+    assert!(
+        state
+            .view
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("Stall monitor launch failed:")
+                && e.contains("monitor config missing"))
+    );
+    assert!(!state.monitor_enabled());
+}
+
+#[tokio::test]
+async fn refresh_draft_ignores_stale_browser_draft_while_add_submit_launch_enforce() {
+    use crate::tools::Tool;
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=true\n[tools.browser]\nenabled=true\n"),
+        "webui",
+    )
+    .await;
+    let mut cfg = (*cfg).clone();
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    let browser: Assignment = serde_json::from_value(json!({
+        "name": "browser-1",
+        "kind": "browser",
+        "group": "ui",
+        "task": "check page"
+    }))
+    .unwrap();
+    tx.state.add(COORDINATOR, browser, &cfg).unwrap();
+
+    // 规划途中关闭 browser 工具：refresh_draft 与新增非 browser 成员均不得被旧草稿阻断。
+    cfg.tools.browser.enabled = false;
+    tx.state.refresh_draft(&cfg).unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("exec-1", None, "main"), &cfg)
+        .unwrap();
+
+    let browser2: Assignment = serde_json::from_value(json!({
+        "name": "browser-2",
+        "kind": "browser",
+        "group": "ui",
+        "task": "check again"
+    }))
+    .unwrap();
+    assert!(tx.state.add(COORDINATOR, browser2, &cfg).is_err());
+
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    assert!(tx.launch(Some(false)).await.is_err());
+    tx.commit().await.unwrap();
+
+    let cfg = std::sync::Arc::new(cfg);
+    let ctx = test_tool_ctx(&core, &root, &cfg, "webui", "submit_browser", false).await;
+    let err = BoardTool("swarm")
+        .run(&ctx, json!({"action": "submit"}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("Browser tools are disabled."));
+    core.shutdown().await;
+}

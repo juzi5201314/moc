@@ -61,11 +61,17 @@ pub(crate) async fn start(
         tx.state.view.goal_summary = None;
         tx.state.view.group_summaries.clear();
         tx.state.view.summary.version += 1;
-        tx.state.view.summary.phase = SwarmPhase::Running;
+        // 复用已完成蜂群时仍须尊重 require_approval；若已在 Running 态则不降级为 Planning，以免锁定正在运行的工蜂协作。
+        tx.state.view.summary.phase = if !config.swarm.require_approval
+            || tx.state.view.summary.phase == SwarmPhase::Running
+        {
+            SwarmPhase::Running
+        } else {
+            SwarmPhase::Planning
+        };
         tx.state.view.decisions.clear();
-        for m in &mut tx.state.view.members {
-            m.done = false;
-        }
+        // 不重置已有成员的 done：避免已完工且无关的旧角色被重新计入写入冲突告警；
+        // 若确需复用同职责成员，协调者定向 @点名时 board::post 会重置其 done。
         tx.state.watch = Default::default();
         tx.state.member_mut(COORDINATOR)?.model = model;
         tx
@@ -244,7 +250,7 @@ pub(crate) async fn view(
                 .filter(|p| p.message.seq == ev.seq)
             {
                 let m = &post.message;
-                if !m.control && !is_brief_post(&m.text) && leading_evidence_tag(&m.text).is_some()
+                if !m.control && !is_brief_post(m) && leading_evidence_tag(&m.text).is_some()
                 {
                     refreshed.push(moc_protocol::methods::SwarmEvidence {
                         seq: m.seq,
@@ -393,11 +399,9 @@ pub(super) async fn reconcile_members(inner: &Arc<CoreInner>, state: &mut State)
     }
 }
 
-/// 兼容历史日志快照：从最早证据起回填存活工蜂的已完成态，并识别协调者定向点名重置。
+/// 兼容历史日志快照：从最早帖子起回填存活工蜂的已完成态，并识别协调者定向点名重置，
+/// 避免被 `view.decisions` 的 64 条展示上限截断。
 pub(super) fn backfill_done(state: &mut State, posts: &[super::board::Post]) {
-    let Some(first_seq) = state.view.decisions.first().map(|ev| ev.seq) else {
-        return;
-    };
     if !state
         .view
         .members
@@ -406,11 +410,10 @@ pub(super) fn backfill_done(state: &mut State, posts: &[super::board::Post]) {
     {
         return;
     }
-    let start_idx = first_seq.saturating_sub(1) as usize;
     let mut done_by_member = std::collections::HashMap::<&str, bool>::new();
-    for post in posts.get(start_idx..).into_iter().flatten() {
+    for post in posts {
         let m = &post.message;
-        if m.control || is_brief_post(&m.text) {
+        if m.control || is_brief_post(m) {
             continue;
         }
         if m.author == COORDINATOR && !m.broadcast {
@@ -669,10 +672,23 @@ pub(crate) async fn control(
         }
         SwarmAction::Revise { feedback } if pending => {
             tx.state.view.summary.phase = SwarmPhase::Planning;
-            tx.state.member_mut(COORDINATOR).map_err(to_rpc)?.status = SwarmStatus::Waiting;
-            tx.state.view.members.truncate(1);
+            let lead = tx.state.member_mut(COORDINATOR).map_err(to_rpc)?;
+            lead.status = SwarmStatus::Waiting;
+            lead.suspended = false;
+            lead.reason = None;
+            let mut dropped = Vec::new();
+            tx.state.view.members.retain(|m| {
+                let keep = m.kind.is_none() || m.session_id.is_some();
+                if !keep {
+                    dropped.push(m.name.clone());
+                }
+                keep
+            });
+            for name in dropped {
+                tx.state.overrides.remove(&name);
+            }
+            tx.state.view.group_summaries.clear();
             tx.state.view.warnings.clear();
-            tx.state.overrides.clear();
             tx.store.submitted_by = None;
             tx.state.mail.insert(
                 COORDINATOR.into(),
@@ -757,7 +773,7 @@ pub(crate) async fn control(
             }
         }
         SwarmAction::Kill { name } if !pending => {
-            stop = tx.state.kill(COORDINATOR, &name).map_err(to_rpc)?;
+            stop = tx.state.kill_exact(COORDINATOR, &name).map_err(to_rpc)?;
             tx.control_post(COORDINATOR, format!("kill {name}"));
         }
         _ => return Err(to_rpc(stale())),

@@ -14076,6 +14076,11 @@
         "author": {
           "type": "string"
         },
+        "brief": {
+          "default": false,
+          "description": "是否为成员启动时的自动简报帖；历史日志未记录该字段时默认为 `false`。",
+          "type": "boolean"
+        },
         "broadcast": {
           "type": "boolean"
         },

@@ -187,7 +187,7 @@ impl Tx {
         }
         let mut stop = Vec::new();
         for name in names {
-            stop.extend(self.state.kill(COORDINATOR, name)?);
+            stop.extend(self.state.kill_exact(COORDINATOR, name)?);
         }
         Ok(stop)
     }

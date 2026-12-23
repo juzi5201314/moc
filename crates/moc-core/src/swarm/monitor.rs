@@ -48,6 +48,11 @@ impl Watch {
     fn dormant(&self) -> bool {
         self.unchanged >= 5 && (!self.pending_alert || self.attempts >= 3)
     }
+
+    pub(super) fn disable(&mut self) {
+        self.unchanged = 5;
+        self.attempts = 3;
+    }
 }
 
 impl State {
@@ -134,6 +139,34 @@ impl Tx {
     }
 }
 
+pub(super) fn queue_monitor_mail(
+    mail: &mut std::collections::BTreeMap<String, Delivery>,
+    name: String,
+    launched: bool,
+    pending_alert: bool,
+) {
+    let task = if pending_alert {
+        "The earlier nudge appears unanswered. Verify and escalate only to @coordinator."
+    } else {
+        "Check the board for a possible stall and cite #seq if action is needed."
+    };
+    if launched && pending_alert {
+        // 新启动监控员时替换 launch 写入的通用简报，避免待升级告警被吞掉。
+        mail.insert(name, Delivery::Task(task.into()));
+    } else {
+        mail.entry(name)
+            .or_insert_with(|| Delivery::Task(task.into()));
+    }
+}
+
+pub(super) fn disable_on_launch_error(state: &mut State, error: &CoreError) {
+    state.view.error = Some(format!(
+        "Stall monitor launch failed: {}",
+        crate::service::export::redact(&error.to_string())
+    ));
+    state.watch.disable();
+}
+
 async fn tick(
     inner: &Arc<CoreInner>,
     root: &str,
@@ -175,21 +208,43 @@ async fn tick(
         return Ok(true);
     }
     if tx.state.watch.check() {
-        let cwd = tx.record.state.lock().await.session.cwd.clone();
-        let config = inner.project_config(std::path::Path::new(&cwd))?;
-        let name = tx.state.auxiliary(SwarmKind::Monitor, &config)?;
-        if tx.state.member(&name)?.session_id.is_none() {
-            tx.launch(None).await?;
+        let draft = tx.state.clone();
+        let prepare: Result<(String, bool), CoreError> = async {
+            let cwd = tx.record.state.lock().await.session.cwd.clone();
+            let config = inner.project_config(std::path::Path::new(&cwd))?;
+            let name = tx.state.auxiliary(SwarmKind::Monitor, &config)?;
+            let launched = tx.state.member(&name)?.session_id.is_none();
+            if launched {
+                tx.launch(None).await?;
+            }
+            Ok((name, launched))
         }
-        let task = if tx.state.watch.pending_alert {
-            "The earlier nudge appears unanswered. Verify and escalate only to @coordinator."
-        } else {
-            "Check the board for a possible stall and cite #seq if action is needed."
-        };
-        tx.state
-            .mail
-            .entry(name)
-            .or_insert_with(|| Delivery::Task(task.into()));
+        .await;
+        match prepare {
+            Ok((name, launched)) => {
+                queue_monitor_mail(
+                    &mut tx.state.mail,
+                    name,
+                    launched,
+                    tx.state.watch.pending_alert,
+                );
+            }
+            Err(error) => {
+                if cancel.is_cancelled()
+                    || inner.is_hibernating(root)
+                    || inner.shutdown.is_cancelled()
+                {
+                    return Ok(false);
+                }
+                tracing::warn!(%root, %error, "蜂群停滞监控启动失败，已停表");
+                tx.state = draft;
+                tx.posts.clear();
+                disable_on_launch_error(&mut tx.state, &error);
+                tx.store.timer = None;
+                tx.commit().await?;
+                return Ok(false);
+            }
+        }
     }
     let keep = !tx.state.watch.dormant();
     if !keep {

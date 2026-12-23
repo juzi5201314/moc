@@ -191,6 +191,56 @@ fn output(value: Value, end: bool) -> ToolOutcome {
     result
 }
 
+fn serialized_len(msg: &moc_protocol::methods::SwarmMessage, buf: &mut Vec<u8>) -> usize {
+    buf.clear();
+    serde_json::to_writer(&mut *buf, msg).map_or(usize::MAX, |()| buf.len() + 1)
+}
+
+fn truncate_message_to_budget(
+    msg: &mut moc_protocol::methods::SwarmMessage,
+    orig_bytes: usize,
+    budget: usize,
+) {
+    let original = std::mem::take(&mut msg.text);
+    let notice = format!("\n\n[truncated: original {orig_bytes} bytes]");
+    let mut buf = Vec::new();
+    msg.text.clone_from(&notice);
+    if serialized_len(msg, &mut buf) > budget {
+        msg.text = format!("[truncated: original {orig_bytes} bytes]");
+        return;
+    }
+    let mut lo = 0usize;
+    let mut hi = original.len();
+    let mut best = 0usize;
+    while lo <= hi {
+        let mut mid = lo + (hi - lo) / 2;
+        while mid > 0 && !original.is_char_boundary(mid) {
+            mid -= 1;
+        }
+        msg.text.clear();
+        msg.text.push_str(&original[..mid]);
+        msg.text.push_str(&notice);
+        if serialized_len(msg, &mut buf) <= budget {
+            best = mid;
+            if mid == original.len() {
+                break;
+            }
+            let mut next = mid + 1;
+            while next < original.len() && !original.is_char_boundary(next) {
+                next += 1;
+            }
+            lo = next;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    msg.text.clear();
+    msg.text.push_str(&original[..best]);
+    msg.text.push_str(&notice);
+}
+
 pub(super) fn parse_assignment(args: &Value) -> Result<super::roster::Assignment, CoreError> {
     if args.get("channel").is_some_and(|v| !v.is_null()) {
         return Err(invalid(
@@ -297,27 +347,39 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
         "read_board" => {
             let channel = args["channel"].as_str().map(str::to_lowercase);
             let explicit = args["all"] == true || channel.is_some();
-            let q = SwarmMessagesParams {
+            let mut q = SwarmMessagesParams {
                 since: Some(since.unwrap_or(if explicit { 0 } else { processed })),
                 seq: args["seq"].as_u64(),
                 channel,
                 limit: Some(limit),
                 ..Default::default()
             };
-            let page = tx.messages(
-                &q,
-                (!explicit).then_some(actor.as_str()),
-                budget.saturating_sub(512),
-            );
+            let msg_budget = budget.saturating_sub(512);
+            let mut page = tx.messages(&q, (!explicit).then_some(actor.as_str()), msg_budget);
+            let mut truncated = false;
             if page.messages.is_empty() && page.more {
-                return Err(invalid(
-                    "Next post exceeds the current output budget; it remains unread.",
-                ));
+                // 单条帖子超出当前输出预算（例如 PTC 折算或 JSON 转义膨胀）时，截断正文并推进游标，避免永久死锁。
+                q.limit = Some(1);
+                let single = tx.messages(&q, (!explicit).then_some(actor.as_str()), usize::MAX);
+                if let Some(mut msg) = single.messages.into_iter().next() {
+                    let orig_bytes = msg.text.len();
+                    truncate_message_to_budget(&mut msg, orig_bytes, msg_budget);
+                    page.messages.push(msg);
+                    page.more = single.more;
+                    truncated = true;
+                } else {
+                    return Err(invalid(
+                        "Next post exceeds the current output budget; it remains unread.",
+                    ));
+                }
             }
             tx.mark_read(&actor, &page.messages)?;
-            let result = json!({"messages":page.messages,"more":page.more,"head":page.summary.head,
+            let mut result = json!({"messages":page.messages,"more":page.more,"head":page.summary.head,
                 "processed":tx.state.member(&actor)?.processed, "unread":tx.state.member(&actor)?.unread});
-            if result.to_string().len() > budget {
+            if truncated {
+                result["truncated"] = json!(true);
+            }
+            if !truncated && result.to_string().len() > budget {
                 return Err(invalid("Reduce the page limit."));
             }
             result
@@ -344,6 +406,11 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             if text.len() > (budget / 2).min(16_384) {
                 return Err(invalid("Split this post into shorter messages."));
             }
+            let pending_workers = if actor == COORDINATOR && text.trim_start().starts_with("[done]") {
+                tx.state.still_active_workers()
+            } else {
+                Vec::new()
+            };
             let seq = tx.post(&actor, args["channel"].as_str(), text.into(), shot, false)?;
             let recipients = tx
                 .posts
@@ -368,11 +435,14 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                     }
                 })
                 .collect();
-            if unavailable.is_empty() {
-                json!({"seq": seq, "recipients": recipients})
-            } else {
-                json!({"seq": seq, "recipients": recipients, "unavailable": unavailable})
+            let mut result = json!({"seq": seq, "recipients": recipients});
+            if !unavailable.is_empty() {
+                result["unavailable"] = json!(unavailable);
             }
+            if tx.state.view.summary.phase == SwarmPhase::Complete && !pending_workers.is_empty() {
+                result["still_active"] = json!(pending_workers);
+            }
+            result
         }
         _ => match action {
             "status" => return Ok(output(tx.status(offset, limit), false)),
@@ -406,6 +476,7 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                         }
                     }
                 }
+                tx.state.view.summary.version += 1;
                 json!({
                     "title": tx.state.view.summary.title,
                     "summary": tx.state.view.goal_summary,
@@ -415,7 +486,9 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             "add" => {
                 let a = parse_assignment(&args)?;
                 tx.state.add(&actor, a, &ctx.config)?;
-                if phase != SwarmPhase::Planning {
+                if phase == SwarmPhase::Planning {
+                    tx.state.view.summary.version += 1;
+                } else {
                     tx.launch(None).await?;
                 }
                 tx.status(offset, limit)
@@ -423,6 +496,14 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             "submit" => {
                 if tx.state.view.members.len() < 2 {
                     return Err(invalid("Draft the first assignments before submitting."));
+                }
+                if tx.state.view.members.iter().any(|m| {
+                    super::board::active(m)
+                        && m.session_id.is_none()
+                        && m.kind == Some(SwarmKind::Browser)
+                }) && !ctx.config.tools.browser.enabled
+                {
+                    return Err(invalid("Browser tools are disabled."));
                 }
                 tx.state.view.summary.phase = SwarmPhase::Pending;
                 tx.state.view.summary.version += 1;
@@ -436,12 +517,19 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                     return Ok(output(json!(tx.state.view.channels), false));
                 }
                 tx.channel(&actor, op, &string("channel")?.to_lowercase(), &name)?;
+                tx.state.view.summary.version += 1;
                 json!(tx.state.view.channels)
             }
             "kill" => {
-                stop = tx.state.kill(&actor, &name)?;
+                let (ids, orphaned_helpers) = tx.state.kill_with_orphans(&actor, &name)?;
+                stop = ids;
+                tx.state.view.summary.version += 1;
                 tx.control_post(&actor, format!("kill {name}"));
-                json!({"removed":name})
+                if orphaned_helpers.is_empty() {
+                    json!({"removed": name})
+                } else {
+                    json!({"removed": name, "orphaned_helpers": orphaned_helpers})
+                }
             }
             "resume" => {
                 let target = args["name"]
@@ -450,6 +538,7 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
                     .filter(|s| !s.is_empty())
                     .map(str::to_lowercase);
                 let resumed = tx.resume_members(target.as_deref()).await?;
+                tx.state.view.summary.version += 1;
                 tx.control_post(&actor, format!("resume {}", resumed.join(", ")));
                 json!({"resumed": resumed})
             }

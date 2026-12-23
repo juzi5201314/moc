@@ -26,7 +26,7 @@ pub(crate) fn kick(inner: &Arc<CoreInner>, root: &str, group: &str) {
     });
 }
 
-async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(), CoreError> {
+pub(super) async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(), CoreError> {
     if inner.shutdown.is_cancelled() || inner.is_hibernating(root) {
         return Ok(());
     }
@@ -48,7 +48,13 @@ async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) -> Result<(),
     }
     let mut changed = false;
     for (name, delivery) in tx.state.mail.clone() {
-        let m = tx.state.member(&name)?;
+        let Ok(m) = tx.state.member(&name) else {
+            // 已退役或不存在的残留邮箱项直接清理，避免中止其余成员投递。
+            tx.state.mail.remove(&name);
+            tx.state.delivering.remove(&name);
+            changed = true;
+            continue;
+        };
         let Some(id) = m.session_id.clone() else {
             continue;
         };
