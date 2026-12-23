@@ -4,6 +4,168 @@
 use moc_llm::StreamEvent;
 use moc_protocol::TextSpan;
 use moc_protocol::methods::{AssistantDelta, SessionUpdate};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// 后端流式文本/思考增量合批窗口：保持首包零延迟的同时，将逐 token 高频事件合并为 ≤42Hz 帧，
+/// 显著降低 `SessionEventHub` 锁争用、JSON 序列化、WebSocket 帧数与前端解析压力。
+pub(super) const DELTA_BATCH_INTERVAL: Duration = Duration::from_millis(24);
+/// 单批合流字节上限，达到后立即下发避免大块输出积压。
+const DELTA_BATCH_MAX_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeltaKind {
+    Text,
+    Reasoning,
+}
+
+struct PendingDelta {
+    kind: DeltaKind,
+    index: usize,
+    buf: String,
+    deadline: Instant,
+}
+
+/// 服务端流式增量合批器：
+/// - 首条非空正文/思考立即透传，保持 TTFT 零额外延迟；
+/// - 后续同 `(kind, index)` 增量在 `DELTA_BATCH_INTERVAL` / `DELTA_BATCH_MAX_BYTES` 内合并；
+/// - 通道切换、索引变化、`Usage`、工具预览、流结束或取消前严格先 flush，保证事件序与 `seq` 连续。
+#[derive(Default)]
+pub(super) struct DeltaBatcher {
+    pending: Option<PendingDelta>,
+    emitted_any: bool,
+}
+
+impl DeltaBatcher {
+    /// 返回当前待发缓冲的刷新截止时刻；无待发内容时为 `None`，避免空闲定时唤醒。
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.pending.as_ref().map(|p| p.deadline)
+    }
+
+    /// 接入上游事件：按顺序合并文本/思考增量，或立即冲刷后转发 `Usage`。
+    pub(super) fn push(
+        &mut self,
+        op: &crate::service::operation::OperationContext,
+        prompt_id: &str,
+        response_id: &str,
+        event: StreamEvent,
+    ) {
+        self.push_with(Instant::now(), event, |update| {
+            let _ = op.emit(update);
+        }, prompt_id, response_id);
+    }
+
+    pub(super) fn flush(
+        &mut self,
+        op: &crate::service::operation::OperationContext,
+        prompt_id: &str,
+        response_id: &str,
+    ) {
+        self.flush_with(prompt_id, response_id, |update| {
+            let _ = op.emit(update);
+        });
+    }
+
+    /// 丢弃尚未下发的增量（用于思维链循环重定向丢弃整段流时）。
+    pub(super) fn clear(&mut self) {
+        self.pending = None;
+    }
+
+    fn push_with(
+        &mut self,
+        now: Instant,
+        event: StreamEvent,
+        mut emit: impl FnMut(SessionUpdate),
+        prompt_id: &str,
+        response_id: &str,
+    ) {
+        let (kind, index, text) = match event {
+            StreamEvent::TextDelta { index, text } => (DeltaKind::Text, index, text),
+            StreamEvent::ReasoningDelta { index, text } => (DeltaKind::Reasoning, index, text),
+            StreamEvent::Usage(usage) => {
+                self.flush_with(prompt_id, response_id, &mut emit);
+                emit(SessionUpdate::AssistantDelta {
+                    prompt_id: prompt_id.to_owned(),
+                    delta: AssistantDelta::Usage { usage },
+                    block_id: None,
+                });
+                return;
+            }
+            _ => return,
+        };
+        if text.is_empty() {
+            return;
+        }
+        // 首包直接透传，保证首字延迟不受合批影响。
+        if !self.emitted_any {
+            self.emitted_any = true;
+            emit(build_delta_update(prompt_id, response_id, kind, index, text));
+            return;
+        }
+        if let Some(pending) = &mut self.pending {
+            if pending.kind == kind && pending.index == index {
+                pending.buf.push_str(&text);
+                if pending.buf.len() >= DELTA_BATCH_MAX_BYTES || now >= pending.deadline {
+                    self.flush_with(prompt_id, response_id, emit);
+                }
+                return;
+            }
+            // 通道或块索引变化：先按序冲刷旧块，再立刻发出新块首片保持边界响应灵敏。
+            self.flush_with(prompt_id, response_id, &mut emit);
+            emit(build_delta_update(prompt_id, response_id, kind, index, text));
+            return;
+        }
+        if text.len() >= DELTA_BATCH_MAX_BYTES {
+            emit(build_delta_update(prompt_id, response_id, kind, index, text));
+            return;
+        }
+        self.pending = Some(PendingDelta {
+            kind,
+            index,
+            buf: text,
+            deadline: now + DELTA_BATCH_INTERVAL,
+        });
+    }
+
+    fn flush_with(
+        &mut self,
+        prompt_id: &str,
+        response_id: &str,
+        mut emit: impl FnMut(SessionUpdate),
+    ) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if pending.buf.is_empty() {
+            return;
+        }
+        emit(build_delta_update(
+            prompt_id,
+            response_id,
+            pending.kind,
+            pending.index,
+            pending.buf,
+        ));
+    }
+}
+
+fn build_delta_update(
+    prompt_id: &str,
+    response_id: &str,
+    kind: DeltaKind,
+    index: usize,
+    text: String,
+) -> SessionUpdate {
+    let (delta, suffix) = match kind {
+        DeltaKind::Text => (AssistantDelta::Text { delta: text }, "text"),
+        DeltaKind::Reasoning => (AssistantDelta::Reasoning { delta: text }, "reasoning"),
+    };
+    SessionUpdate::AssistantDelta {
+        prompt_id: prompt_id.to_owned(),
+        delta,
+        block_id: Some(format!("{response_id}:{suffix}:{index}")),
+    }
+}
 
 /// 本次生成中各正文块的流式时间窗，随响应落库供前端划分工作段。
 ///
@@ -203,5 +365,118 @@ mod tests {
             1_350,
         );
         assert_eq!(timing.into_duration_ms(2_000), Some(1_250));
+    }
+
+    #[test]
+    fn delta_batcher_passes_first_token_immediately_and_coalesces_same_block() {
+        let mut batcher = DeltaBatcher::default();
+        let mut emitted = Vec::new();
+        let t0 = Instant::now();
+
+        // 首包立即直发（TTFT 零等待）
+        batcher.push_with(t0, text(0, "hel"), |u| emitted.push(u), "p1", "r1");
+        assert_eq!(emitted.len(), 1);
+        assert!(batcher.deadline().is_none());
+
+        // 同块连续增量在窗口内合并
+        batcher.push_with(
+            t0 + Duration::from_millis(5),
+            text(0, "lo "),
+            |u| emitted.push(u),
+            "p1",
+            "r1",
+        );
+        batcher.push_with(
+            t0 + Duration::from_millis(10),
+            text(0, "world"),
+            |u| emitted.push(u),
+            "p1",
+            "r1",
+        );
+        assert_eq!(emitted.len(), 1);
+        assert!(batcher.deadline().is_some());
+
+        // 切通道时先按序冲刷旧块，再立发新通道首片
+        batcher.push_with(
+            t0 + Duration::from_millis(12),
+            StreamEvent::ReasoningDelta {
+                index: 1,
+                text: "think".into(),
+            },
+            |u| emitted.push(u),
+            "p1",
+            "r1",
+        );
+        assert_eq!(emitted.len(), 3);
+        match &emitted[1] {
+            SessionUpdate::AssistantDelta {
+                delta: AssistantDelta::Text { delta },
+                block_id,
+                ..
+            } => {
+                assert_eq!(delta, "lo world");
+                assert_eq!(block_id.as_deref(), Some("r1:text:0"));
+            }
+            other => panic!("预期合并后的文本增量，实际为 {other:?}"),
+        }
+        match &emitted[2] {
+            SessionUpdate::AssistantDelta {
+                delta: AssistantDelta::Reasoning { delta },
+                block_id,
+                ..
+            } => {
+                assert_eq!(delta, "think");
+                assert_eq!(block_id.as_deref(), Some("r1:reasoning:1"));
+            }
+            other => panic!("预期新通道思考首片，实际为 {other:?}"),
+        }
+
+        // Usage 前必须先冲刷挂起增量
+        batcher.push_with(
+            t0 + Duration::from_millis(15),
+            StreamEvent::ReasoningDelta {
+                index: 1,
+                text: " more".into(),
+            },
+            |u| emitted.push(u),
+            "p1",
+            "r1",
+        );
+        batcher.push_with(
+            t0 + Duration::from_millis(16),
+            StreamEvent::Usage(moc_llm::Usage::default()),
+            |u| emitted.push(u),
+            "p1",
+            "r1",
+        );
+        assert_eq!(emitted.len(), 5);
+        assert!(matches!(
+            emitted[3],
+            SessionUpdate::AssistantDelta {
+                delta: AssistantDelta::Reasoning { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            emitted[4],
+            SessionUpdate::AssistantDelta {
+                delta: AssistantDelta::Usage { .. },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn delta_batcher_flushes_when_max_bytes_exceeded() {
+        let mut batcher = DeltaBatcher::default();
+        let mut emitted = Vec::new();
+        let t0 = Instant::now();
+        batcher.push_with(t0, text(0, "a"), |u| emitted.push(u), "p1", "r1");
+        let chunk = "x".repeat(DELTA_BATCH_MAX_BYTES / 2 + 16);
+        batcher.push_with(t0, text(0, &chunk), |u| emitted.push(u), "p1", "r1");
+        assert_eq!(emitted.len(), 1);
+        batcher.push_with(t0, text(0, &chunk), |u| emitted.push(u), "p1", "r1");
+        assert_eq!(emitted.len(), 2);
+        assert!(batcher.deadline().is_none());
     }
 }

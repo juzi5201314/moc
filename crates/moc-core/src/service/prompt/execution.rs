@@ -14,7 +14,7 @@ use super::request::build_request;
 use super::request::upstream_mismatches;
 use super::retry::has_visible_output;
 use super::retry::has_visible_reasoning;
-use super::stream::forward_event;
+use super::stream::DeltaBatcher;
 use super::tools::NOT_EXECUTED;
 use super::tools::execute_tool_batch;
 use super::tools::persist_tool_result;
@@ -953,18 +953,33 @@ pub(super) async fn run_prompt_locked(
                 let mut preview_identities = Vec::new();
                 let mut text_spans = super::stream::TextSpans::default();
                 let mut reasoning_timing = super::stream::ReasoningTiming::default();
+                let mut delta_batcher = DeltaBatcher::default();
                 let response: Result<_, StreamRecovery> = loop {
+                    let delta_sleep = async {
+                        match delta_batcher.deadline() {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => {
+                            delta_batcher.flush(op, &prompt_id, &response_id);
                             interrupted = true;
                             break Ok(if guard.violation().is_some() { stream.discard(guard.reason()) } else { stream.interrupt() });
                         }
+                        _ = delta_sleep => {
+                            delta_batcher.flush(op, &prompt_id, &response_id);
+                        }
                         _ = preview_tick.tick() => {
-                            previews.flush(op, &prompt_id);
+                            if previews.has_dirty() {
+                                delta_batcher.flush(op, &prompt_id, &response_id);
+                                previews.flush(op, &prompt_id);
+                            }
                         }
                         event = stream.next_event() => {
                             if guard.violation().is_some() {
+                                delta_batcher.flush(op, &prompt_id, &response_id);
                                 interrupted = true;
                                 break Ok(stream.discard(guard.reason()));
                             }
@@ -985,7 +1000,8 @@ pub(super) async fn run_prompt_locked(
                                     let now = crate::session::store::now_ms();
                                     text_spans.observe(&event, now);
                                     reasoning_timing.observe(&event, now);
-                                    if previews.apply(&event) {
+                                    if previews.apply(&event) && previews.has_dirty() {
+                                        delta_batcher.flush(op, &prompt_id, &response_id);
                                         previews.flush(op, &prompt_id);
                                     }
                                     if model.thinking_level == crate::ThinkingLevel::Persistent
@@ -994,6 +1010,7 @@ pub(super) async fn run_prompt_locked(
                                         && let Some(deadline) = moc_llm::ReasoningItem::deadline(item)
                                         && persistent_deadline.as_deref() != Some(deadline)
                                     {
+                                        delta_batcher.flush(op, &prompt_id, &response_id);
                                         persistent_deadline = Some(deadline.to_owned());
                                         op.emit(SessionUpdate::PersistentDeadline {
                                             prompt_id: prompt_id.clone(),
@@ -1008,7 +1025,7 @@ pub(super) async fn run_prompt_locked(
                                     }
                                     // 直到整轮结束才能区分并行工具调用与抢先给出的最终答复。
                                     if !parallel || matches!(event, moc_llm::StreamEvent::Usage(_)) {
-                                        forward_event(op, &prompt_id, &response_id, event);
+                                        delta_batcher.push(op, &prompt_id, &response_id, event);
                                     }
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation)))
@@ -1017,6 +1034,7 @@ pub(super) async fn run_prompt_locked(
                                 {
                                     // 重复的思维链不会自己停下来：丢弃这次流、写一条纠偏提醒，
                                     // 然后重新请求。提醒落库后模型在新的请求里就能看到它。
+                                    delta_batcher.clear();
                                     thinking_redirects += 1;
                                     thinking_redirect = Some(violation.detail);
                                     let _ = stream.discard(FinishReason::Cancelled);
@@ -1024,12 +1042,14 @@ pub(super) async fn run_prompt_locked(
                                     continue 'turns;
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation))) => {
+                                    delta_batcher.flush(op, &prompt_id, &response_id);
                                     guard.stop(violation);
                                     interrupted = true;
                                     break Ok(stream.discard(guard.reason()));
                                 }
                                 Some(Err(error)) if error.is_capacity_error()
                                     && project_config.compaction.enabled && stream_overflows < 2 => {
+                                    delta_batcher.clear();
                                     let _ = stream.interrupt();
                                     break Err(StreamRecovery::Overflow);
                                 }
@@ -1039,14 +1059,17 @@ pub(super) async fn run_prompt_locked(
                                     }) && first_token_ms.is_none()
                                         && stream_signature_recoveries < 1 =>
                                 {
+                                    delta_batcher.clear();
                                     let _ = stream.interrupt();
                                     break Err(StreamRecovery::StripReasoning(error));
                                 }
                                 Some(Err(error)) => {
+                                    delta_batcher.flush(op, &prompt_id, &response_id);
                                     let failed = stream.discard(FinishReason::Cancelled);
                                     break Err(StreamRecovery::Retry(error, failed.usage));
                                 }
                                 None => {
+                                    delta_batcher.flush(op, &prompt_id, &response_id);
                                     let failed_usage = stream.usage();
                                     preview_identities = stream.tool_call_identities();
                                     match stream.finish().await {

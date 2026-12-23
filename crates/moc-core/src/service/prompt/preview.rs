@@ -75,6 +75,10 @@ impl Previews {
         block.last.is_none()
     }
 
+    pub(super) fn has_dirty(&self) -> bool {
+        self.blocks.values().any(|block| block.dirty)
+    }
+
     pub(super) fn flush(&mut self, op: &OperationContext, prompt: &str) {
         for block in self.blocks.values_mut().filter(|block| block.dirty) {
             block.dirty = false;

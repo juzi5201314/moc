@@ -675,6 +675,45 @@ pub(crate) fn context_measurement_for_turn(
     )
 }
 
+/// 当存在匹配当前模型的有效上游锚点、词表家族一致、未发生浏览器旧视图折叠且合成消息版本未变时，
+/// 走 O(tail) 增量快路径直接返回 `(ContextMeasurement, local_history_tokens)`，跳过全量历史克隆与扫描。
+pub(crate) fn try_fast_anchored_measurement(
+    state: &crate::session::state::SessionState,
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
+    counter: TokenCounter,
+    browser_compacted: bool,
+) -> Option<(ContextMeasurement, u64)> {
+    if browser_compacted || state.transcript_token_encoding != counter.encoding {
+        return None;
+    }
+    let anchor = valid_anchor(state, model)?;
+    if anchor.synthetic_rev != state.synthetic_rev {
+        return None;
+    }
+    let (Some(est), Some(_)) = (anchor.estimated_input_tokens, anchor.fixed_tokens) else {
+        return None;
+    };
+    let (total_tokens, tail_raw, fixed_delta_raw) =
+        anchored_total_tokens(state, anchor, fixed_tokens, counter);
+    let anchor_output_local = entry_tokens_for(state, anchor.transcript_len - 1, counter);
+    let local_adjusted = i128::from(est)
+        + i128::from(anchor_output_local)
+        + i128::from(tail_raw)
+        + i128::from(fixed_delta_raw)
+        - i128::from(anchor.rewritten_tokens_removed);
+    let local_total_tokens = local_adjusted.max(0) as u64;
+    let history_tokens = local_total_tokens.saturating_sub(fixed_tokens);
+    Some((
+        ContextMeasurement {
+            total_tokens,
+            local_total_tokens,
+            anchored: true,
+        },
+        history_tokens,
+    ))
+}
+
 fn context_measurement_inner(
     state: &crate::session::state::SessionState,
     history_messages: &[Message],
@@ -685,27 +724,10 @@ fn context_measurement_inner(
     let counter = model
         .map(TokenCounter::for_model)
         .unwrap_or_else(|| TokenCounter::for_selector(&state.model));
-    // 锚点有效、词表家族一致、未发生浏览器旧视图折叠、合成消息版本未变且锚点记录了本地基线时，
-    // 直接按 O(tail) 增量计算 `total_tokens` 与 `local_total_tokens`，跳过全量历史扫描。
-    if !browser_compacted
-        && state.transcript_token_encoding == counter.encoding
-        && let Some(anchor) = valid_anchor(state, model)
-        && anchor.synthetic_rev == state.synthetic_rev
-        && let (Some(est), Some(_)) = (anchor.estimated_input_tokens, anchor.fixed_tokens)
+    if let Some((measurement, _)) =
+        try_fast_anchored_measurement(state, fixed_tokens, model, counter, browser_compacted)
     {
-        let (total_tokens, tail_raw, fixed_delta_raw) =
-            anchored_total_tokens(state, anchor, fixed_tokens, counter);
-        let anchor_output_local = entry_tokens_for(state, anchor.transcript_len - 1, counter);
-        let local_adjusted = i128::from(est)
-            + i128::from(anchor_output_local)
-            + i128::from(tail_raw)
-            + i128::from(fixed_delta_raw)
-            - i128::from(anchor.rewritten_tokens_removed);
-        return ContextMeasurement {
-            total_tokens,
-            local_total_tokens: local_adjusted.max(0) as u64,
-            anchored: true,
-        };
+        return measurement;
     }
     let history_tokens = cached_messages_tokens_with(state, history_messages, counter);
     context_measurement_from_local(state, history_tokens, fixed_tokens, model, counter)
