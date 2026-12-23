@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: b64a863f8f2cafe6
+// schema sha256: 7f92f6d6255b4183
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -8655,6 +8655,13 @@ export interface SkillInfo {
   path: string;
   source: string;
 }
+/**
+ * skill 目录索引变化通知；客户端据此刷新列表与补全数据。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillsChanged".
+ */
+export interface SkillsChanged {}
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillsCompactParams".

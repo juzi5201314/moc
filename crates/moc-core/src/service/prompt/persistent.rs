@@ -43,7 +43,11 @@ impl CodexTurn {
     }
 
     pub(super) fn time(self) -> String {
-        format!("Current UTC time: {}. Finish by {}.", now(), self.deadline())
+        format!(
+            "Current UTC time: {}. Finish by {}.",
+            now(),
+            self.deadline()
+        )
     }
 }
 

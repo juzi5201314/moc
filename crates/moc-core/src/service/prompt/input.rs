@@ -160,7 +160,9 @@ pub(super) async fn prepare(
                 ));
             }
             // 用户显式恢复或重试时解除当前供应商的配额/鉴权熔断与共享冷却，允许立即探活。
-            inner.provider_gate(&model.provider_id).clear_recovery_block();
+            inner
+                .provider_gate(&model.provider_id)
+                .clear_recovery_block();
             match trim_failed_tail(inner, &params.session_id, record).await? {
                 RetryTrim::Nothing => {}
                 RetryTrim::Dropped => {
@@ -232,9 +234,13 @@ pub(super) async fn prepare(
             }
             // 顶层会话恢复活跃目标的武装位。
             if !state_snapshot.session.is_subagent() {
-                let has_active_goal = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
-                    goal.phase == moc_protocol::methods::GoalPhase::Active
-                });
+                let has_active_goal = record
+                    .state
+                    .lock()
+                    .await
+                    .goal
+                    .as_ref()
+                    .is_some_and(|goal| goal.phase == moc_protocol::methods::GoalPhase::Active);
                 if has_active_goal {
                     inner.runtime(&params.session_id).await.goal_armed.set(true);
                 }

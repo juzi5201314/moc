@@ -8,6 +8,7 @@ import { t } from "@/lib/i18n";
 import { ErrorCode, RpcError } from "./errors";
 import {
   BTW_UPDATE_TYPES,
+  type EmptyParams,
   type InitializeResult,
   type McpStatusSnapshot,
   PROTOCOL_VERSION,
@@ -43,6 +44,7 @@ type NotificationMap = {
   "session/status_updated": SessionStatusSummary;
   "session/subscription_lagged": SessionSubscriptionLaggedParams;
   "skills/progress": SkillsCompactSnapshot;
+  "skills/changed": EmptyParams;
   "web/state_updated": WebStateDocument;
   "mcp/status_updated": McpStatusSnapshot;
   "pricing/updated": PricingCatalogStatus;

@@ -1261,7 +1261,9 @@ impl AgentService for Core {
                     .sessions
                     .ensure_write_lease(&session_id, &record, &op.capabilities.frontend)
                     .await
-                    .map_err(|error| write_lease_error(&core_cloned, &session_id, &record, error))?;
+                    .map_err(|error| {
+                        write_lease_error(&core_cloned, &session_id, &record, error)
+                    })?;
                 let noop = {
                     let state = record.state.lock().await;
                     state.summary.is_none()

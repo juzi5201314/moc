@@ -13188,6 +13188,10 @@
       ],
       "type": "object"
     },
+    "SkillsChanged": {
+      "description": "skill 目录索引变化通知；客户端据此刷新列表与补全数据。",
+      "type": "object"
+    },
     "SkillsCompactAction": {
       "enum": [
         "missing",
@@ -16865,6 +16869,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "SessionUpdateMethod"
+      },
+      "skills/changed": {
+        "params": {
+          "$ref": "#/$defs/SkillsChanged"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "SkillsChangedMethod"
       },
       "skills/progress": {
         "params": {

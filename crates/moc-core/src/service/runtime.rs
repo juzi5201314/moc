@@ -134,7 +134,6 @@ pub(crate) struct BuiltinSkillFlags {
 }
 
 impl CoreInner {
-
     /// 获取或创建会话的有序事件中心；卸载后重新创建时保证 `epoch` 严格递增。
     pub(crate) fn session_hub(&self, session_id: &str) -> Arc<SessionEventHub> {
         let mut hubs = self.session_hubs.lock();
@@ -321,10 +320,7 @@ impl CoreInner {
     }
 
     /// 获取或创建指定供应商的自适应并发门控器。
-    pub(crate) fn provider_gate(
-        &self,
-        provider_id: &str,
-    ) -> Arc<crate::concurrency::ProviderGate> {
+    pub(crate) fn provider_gate(&self, provider_id: &str) -> Arc<crate::concurrency::ProviderGate> {
         if let Some(gate) = self.provider_gates.read().get(provider_id).cloned() {
             return gate;
         }
@@ -975,9 +971,9 @@ impl CoreInner {
                             .list()
                             .iter()
                             .any(|job| job.status == moc_protocol::methods::JobStatus::Running)
-                        || self
-                            .session_hub_if_present(id)
-                            .is_some_and(|hub| hub.has_subscribers() || hub.has_pending_interactions())
+                        || self.session_hub_if_present(id).is_some_and(|hub| {
+                            hub.has_subscribers() || hub.has_pending_interactions()
+                        })
                     {
                         None
                     } else {
@@ -1057,7 +1053,8 @@ impl CoreInner {
             } else {
                 IDLE_SESSION_TTL_MS
             };
-            let over_budget = remaining_count > MAX_IDLE_SESSIONS || remaining_bytes > MAX_IDLE_BYTES;
+            let over_budget =
+                remaining_count > MAX_IDLE_SESSIONS || remaining_bytes > MAX_IDLE_BYTES;
             let expired = idle_ms >= ttl_ms && (is_subagent || remaining_count > 1);
             if over_budget || expired {
                 if self.try_evict_idle_session(&id, &record, &protected).await {
@@ -1296,13 +1293,10 @@ impl CoreInner {
             .tools
             .catalog(&snapshot, manager, plugins, scope)
             .map_err(|err| CoreError::Tool(err.to_string()))?;
-        Ok(crate::tools::declarations::render_signatures(
-            &catalog,
-            engine,
-            ask_supported,
-            config,
+        Ok(
+            crate::tools::declarations::render_signatures(&catalog, engine, ask_supported, config)
+                .unwrap_or_default(),
         )
-        .unwrap_or_default())
     }
 
     /// 获取该项目的插件宿主：没有就发现并加载，目录内容变了就重建。
@@ -1375,6 +1369,7 @@ impl CoreInner {
         cwd: &Path,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let config = self.project_config(cwd)?;
+        self.watch_skill_dirs(cwd, &config);
         let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         if let Some(index) = self.skill_indexes.read().get(&key).cloned() {
             return Ok(index);
@@ -1389,6 +1384,77 @@ impl CoreInner {
         let index = Arc::new(discovered);
         self.skill_indexes.write().insert(key, Arc::clone(&index));
         Ok(index)
+    }
+
+    fn watch_skill_dirs(&self, cwd: &Path, config: &crate::config::ResolvedConfig) {
+        use notify::Watcher;
+        let project_root =
+            crate::system_prompt::context_files::git_root(cwd).unwrap_or_else(|| cwd.to_owned());
+        let mut roots = Vec::new();
+        if config.skills.moc_project {
+            roots.push(project_root.join(".moc/skills"));
+        }
+        if config.skills.agents_project {
+            roots.push(project_root.join(".agents/skills"));
+        }
+        roots.extend(
+            config
+                .skills
+                .dirs
+                .iter()
+                .map(|dir| crate::config::expand_user_path(dir)),
+        );
+        if config.skills.moc_user {
+            roots.push(config.home.join("skills"));
+        }
+        if config.skills.agents_user {
+            if let Some(home) = config.user_home.as_deref() {
+                roots.push(home.join(".agents/skills"));
+            }
+        }
+        let mut watched = self.skill_watch_roots.lock();
+        let mut watcher = self.skill_watcher.lock();
+        for root in roots.into_iter().filter(|root| root.is_dir()) {
+            let key = std::fs::canonicalize(&root).unwrap_or(root);
+            if watched.contains(&key) {
+                continue;
+            }
+            if watcher.is_none() {
+                let skill_indexes = Arc::clone(&self.skill_indexes);
+                let global_sinks = Arc::clone(&self.global_sinks);
+                match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    match event {
+                        Ok(event) if !event.paths.is_empty() => {}
+                        Ok(_) => return,
+                        Err(error) => {
+                            tracing::warn!(%error, "技能目录监听失败");
+                            return;
+                        }
+                    }
+                    skill_indexes.write().clear();
+                    let sinks = global_sinks.lock();
+                    for sink in sinks.values() {
+                        let _ = sink.try_notify::<moc_protocol::methods::SkillsChangedMethod>(
+                            moc_protocol::methods::SkillsChanged {},
+                        );
+                    }
+                }) {
+                    Ok(created) => *watcher = Some(created),
+                    Err(error) => {
+                        tracing::warn!(%error, "创建技能目录监听器失败");
+                        return;
+                    }
+                }
+            }
+            if let Some(watcher) = watcher.as_mut() {
+                match watcher.watch(&key, notify::RecursiveMode::Recursive) {
+                    Ok(()) => {
+                        watched.insert(key);
+                    }
+                    Err(error) => tracing::warn!(path = %key.display(), %error, "监听技能目录失败"),
+                }
+            }
+        }
     }
 
     pub(crate) fn builtin_skill_flags_for_caps(

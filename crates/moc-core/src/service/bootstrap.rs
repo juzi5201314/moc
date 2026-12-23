@@ -57,7 +57,10 @@ impl CoreServer {
 }
 
 impl moc_shared::host::CoreServerOps for CoreServer {
-    fn connect(&self, capacity: usize) -> (tokio::io::DuplexStream, moc_protocol::ServerConnection) {
+    fn connect(
+        &self,
+        capacity: usize,
+    ) -> (tokio::io::DuplexStream, moc_protocol::ServerConnection) {
         CoreServer::connect(self, capacity)
     }
 
@@ -132,7 +135,10 @@ impl moc_shared::host::WebHost for Core {
         Box::pin(Core::stop_browser_agent(self, session_id))
     }
 
-    fn root_session_id<'a>(&'a self, session_id: &'a str) -> moc_shared::host::BoxFuture<'a, String> {
+    fn root_session_id<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> moc_shared::host::BoxFuture<'a, String> {
         Box::pin(Core::root_session_id(self, session_id))
     }
 
@@ -156,7 +162,10 @@ impl moc_shared::host::WebHost for Core {
             .collect()
     }
 
-    fn resolve_image_model(&self, selector: &str) -> Result<moc_shared::host::WebImageModel, String> {
+    fn resolve_image_model(
+        &self,
+        selector: &str,
+    ) -> Result<moc_shared::host::WebImageModel, String> {
         self.config_snapshot()
             .resolve_image_model(selector)
             .map(|m| moc_shared::host::WebImageModel {
@@ -467,7 +476,9 @@ impl Core {
             mcp_config_errors: RwLock::new(HashMap::new()),
             mcp_status_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             mcp_watchers: Mutex::new(tokio::task::JoinSet::new()),
-            skill_indexes: RwLock::new(HashMap::new()),
+            skill_indexes: Arc::new(RwLock::new(HashMap::new())),
+            skill_watch_roots: parking_lot::Mutex::new(std::collections::HashSet::new()),
+            skill_watcher: parking_lot::Mutex::new(None),
             plugin_hosts: Mutex::new(HashMap::new()),
             ptc_host: Mutex::new(None),
             agents: Mutex::new(crate::agents::AgentRegistry::default()),

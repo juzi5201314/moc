@@ -156,11 +156,7 @@ pub fn emit_grill_change(inner: &CoreInner, session_id: &str, intensity: GrillIn
 }
 
 /// 推送访谈决策面包屑列表更新。
-pub fn emit_grill_decisions(
-    inner: &CoreInner,
-    session_id: &str,
-    decisions: Vec<GrillDecision>,
-) {
+pub fn emit_grill_decisions(inner: &CoreInner, session_id: &str, decisions: Vec<GrillDecision>) {
     inner.publish_session_update(
         session_id,
         None,

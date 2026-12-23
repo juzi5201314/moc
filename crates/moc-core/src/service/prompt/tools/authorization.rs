@@ -384,10 +384,7 @@ async fn authorize_image_gen(
     }
     let mut allowed = AllowedExecution::current(ctx);
     if !ask_reads.is_empty() {
-        let path_list: Vec<String> = ask_reads
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
+        let path_list: Vec<String> = ask_reads.iter().map(|p| p.display().to_string()).collect();
         let details = moc_protocol::methods::PermissionDetails {
             heading: Some(t!("core.err.sandbox_read_heading").into_owned()),
             paths: path_list.clone(),
@@ -427,10 +424,7 @@ async fn authorize_image_gen(
         }
     }
     if !ask_writes.is_empty() {
-        let path_list: Vec<String> = ask_writes
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
+        let path_list: Vec<String> = ask_writes.iter().map(|p| p.display().to_string()).collect();
         let paths = path_list.join("\n");
         let title = t!("core.err.perm_write_title", paths = path_list.join(", ")).into_owned();
         let body = t!(

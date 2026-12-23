@@ -402,10 +402,7 @@ mod tests {
             },
         ];
         reconcile_sections(&mut sections, 12_345);
-        assert_eq!(
-            sections.iter().map(|s| s.tokens).sum::<u64>(),
-            12_345
-        );
+        assert_eq!(sections.iter().map(|s| s.tokens).sum::<u64>(), 12_345);
         assert_eq!(sections[1].tokens, 0, "空分类对齐后仍应为 0");
     }
 }

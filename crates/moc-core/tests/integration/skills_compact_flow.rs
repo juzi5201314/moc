@@ -67,6 +67,56 @@ fn answer(request: &wiremock::Request) -> ResponseTemplate {
 }
 
 #[tokio::test]
+async fn skill_directory_changes_invalidate_cached_index() {
+    let harness = Harness::new("http://127.0.0.1:1", "openai_chat", CONFIG).await;
+    let _initial = skill(&harness, "first", "Initial skill");
+    let listed = harness
+        .client
+        .call::<moc_protocol::SkillsList>(moc_protocol::SkillsListParams {
+            session_id: None,
+            cwd: Some(
+                harness
+                    .root
+                    .path()
+                    .join("work")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed.skills.len(), 1);
+
+    let _added = skill(&harness, "second", "Added while running");
+    let refreshed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let listed = harness
+                .client
+                .call::<moc_protocol::SkillsList>(moc_protocol::SkillsListParams {
+                    session_id: None,
+                    cwd: Some(
+                        harness
+                            .root
+                            .path()
+                            .join("work")
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                })
+                .await
+                .unwrap();
+            if listed.skills.len() == 2 {
+                break listed;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("技能索引应在文件系统事件后刷新");
+    assert!(refreshed.skills.iter().any(|item| item.name == "second"));
+    harness.close().await;
+}
+#[tokio::test]
 async fn skills_compaction_is_incremental_isolated_and_does_not_persist_a_draft() {
     let upstream = MockServer::builder().start().await;
     Mock::given(method("POST"))

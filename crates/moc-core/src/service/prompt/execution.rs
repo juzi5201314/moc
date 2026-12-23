@@ -24,11 +24,11 @@ use super::warnings::emit_request_retry;
 use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
-use crate::service::{CallOutcome, CallPhase};
 use crate::service::CoreInner;
 use crate::service::flush_plugin_notices;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
+use crate::service::{CallOutcome, CallPhase};
 use crate::session::entries::FailurePhase;
 use crate::session::store::now_ms;
 use crate::system_prompt::build;
@@ -880,12 +880,9 @@ pub(super) async fn run_prompt_locked(
                                     "{error}; overflow recovery did not create enough context space"
                                 );
                                 emit_fatal(op, &prompt_id, &message);
-                                let mut failure = PromptError::model(
-                                    error,
-                                    FailurePhase::Compaction,
-                                    attempts,
-                                )
-                                .mark_notified();
+                                let mut failure =
+                                    PromptError::model(error, FailurePhase::Compaction, attempts)
+                                        .mark_notified();
                                 failure.rpc.message = message;
                                 return Err(failure);
                             }
@@ -903,9 +900,8 @@ pub(super) async fn run_prompt_locked(
                                     final_reason = FinishReason::Cancelled;
                                     break 'turns;
                                 }
-                                let message = format!(
-                                    "{error}; overflow recovery failed: {compact_error}"
-                                );
+                                let message =
+                                    format!("{error}; overflow recovery failed: {compact_error}");
                                 emit_fatal(op, &prompt_id, &message);
                                 let mut failure =
                                     PromptError::compaction(compact_error).mark_notified();
