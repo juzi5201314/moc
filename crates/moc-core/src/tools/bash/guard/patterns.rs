@@ -54,6 +54,7 @@ const STDIN_EVAL_VERBS: &[&str] = &[
 /// 参数含可执行代码、但 stdin 仅作数据处理的动词（basename，小写）。
 const ARG_ONLY_EVAL_VERBS: &[&str] = &[
     "eval",
+    "trap",
     "su",
     "ssh",
     "mosh",
@@ -182,10 +183,23 @@ fn compiled_matchers(patterns: &[String]) -> Result<Arc<Vec<grep_regex::RegexMat
 }
 
 /// 返回命中的首条规则序号与源码字节范围；非执行型命令的引号字面量与注释不算命中。
+#[cfg(test)]
 pub(crate) fn match_rule(
     patterns: &[String],
     command: &str,
     shell_kind: Option<ShellKind>,
+) -> Result<Option<PatternMatch>, ToolError> {
+    match_rule_with_suppressed(patterns, command, shell_kind, &[])
+}
+
+/// 返回命中的首条规则序号与源码字节范围；
+/// 仅当命中 `BashConfig::DEFAULT_RM_DENY_PATTERNS` 且匹配起点落入 `suppressed_rm_spans`
+/// （顶层 AST 已完整审查的 `rm` 字节跨度）时跳过该次命中并继续向后扫描，绝不压制用户自定义规则。
+pub(super) fn match_rule_with_suppressed(
+    patterns: &[String],
+    command: &str,
+    shell_kind: Option<ShellKind>,
+    suppressed_rm_spans: &[(usize, usize)],
 ) -> Result<Option<PatternMatch>, ToolError> {
     if patterns.is_empty() {
         return Ok(None);
@@ -198,19 +212,37 @@ pub(crate) fn match_rule(
         _ => posix_literal_spans(command),
     };
     for (index, matcher) in matchers.iter().enumerate() {
+        let is_default_rm = !suppressed_rm_spans.is_empty()
+            && crate::config::BashConfig::DEFAULT_RM_DENY_PATTERNS
+                .contains(&patterns[index].as_str());
         let mut offset = 0usize;
         while let Some(matched) = matcher.find_at(command.as_bytes(), offset).unwrap_or(None) {
             let quoted = literals.iter().any(|(start, end)| {
                 matched.start() >= start.saturating_sub(1) && matched.end() <= end + 1
             });
-            if !quoted {
+            let suppressed = is_default_rm
+                && suppressed_rm_spans
+                    .iter()
+                    .any(|&(start, end)| start <= matched.start() && matched.start() < end);
+            if !quoted && !suppressed {
                 return Ok(Some(PatternMatch {
                     index,
                     start: matched.start(),
                     end: matched.end(),
                 }));
             }
-            offset = matched.end().max(matched.start() + 1);
+            if suppressed {
+                let step = command
+                    .get(matched.start()..)
+                    .and_then(|s| s.chars().next())
+                    .map_or(1, char::len_utf8);
+                offset = matched.start() + step;
+            } else {
+                offset = matched.end().max(matched.start() + 1);
+            }
+            if offset > command.len() {
+                break;
+            }
         }
     }
     Ok(None)

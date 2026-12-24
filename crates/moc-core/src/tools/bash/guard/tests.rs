@@ -8,17 +8,19 @@ fn defaults() -> Vec<String> {
     crate::config::BashConfig::default().deny_patterns
 }
 
-fn eval_in(
+fn eval_in_env(
     command: &str,
     shell_kind: Option<ShellKind>,
     workspace: &str,
     cwd: &str,
     patterns: &[String],
+    env: Option<&std::collections::BTreeMap<String, String>>,
 ) -> GuardVerdict {
     let ctx = GuardContext {
         shell_kind,
         workspace: Path::new(workspace),
         cwd: Path::new(cwd),
+        env,
         safety_guard: true,
         deny_patterns: patterns,
         grants: &[],
@@ -28,6 +30,16 @@ fn eval_in(
         sandbox_writable_dirs: &[],
     };
     evaluate(command, &ctx).expect("规则评估不应报错")
+}
+
+fn eval_in(
+    command: &str,
+    shell_kind: Option<ShellKind>,
+    workspace: &str,
+    cwd: &str,
+    patterns: &[String],
+) -> GuardVerdict {
+    eval_in_env(command, shell_kind, workspace, cwd, patterns, None)
 }
 
 fn pattern_hit(patterns: &[String], command: &str, shell: Option<ShellKind>) -> bool {
@@ -43,18 +55,25 @@ fn invalid_pattern_reports_config_error() {
 
 #[test]
 fn pattern_finding_highlights_rm_flags_and_explains_recursive_force() {
+    let patterns = defaults();
     for flags in ["-rf", "-fr", "-r  -f", "--recursive\t--force"] {
-        // 复现 trap 内的删除命令与后续 /dev/null 被同一条正则跨行匹配的情况。
-        let command = format!(
-            "set -eu\nrepro_dir=$(mktemp -d /tmp/moc-check.XXXXXX)\ntrap 'rm {flags} -- \"$repro_dir\"' EXIT\ngit -C \"$repro_dir\" -c core.hooksPath=/dev/null status"
-        );
-        let GuardVerdict::Confirm(finding) = eval_in(
-            &command,
-            Some(ShellKind::Bash),
-            "/work/proj",
-            "/work/proj",
-            &defaults(),
-        ) else {
+        // 关闭语义层以直接验证默认 rm 正则命中含 /dev/null 尾部时的截断高亮与原因文案。
+        let command = format!("rm {flags} -- \"$repro_dir\" /dev/null");
+        let ctx = GuardContext {
+            shell_kind: Some(ShellKind::Bash),
+            workspace: Path::new("/work/proj"),
+            cwd: Path::new("/work/proj"),
+            env: None,
+            safety_guard: false,
+            deny_patterns: &patterns,
+            grants: &[],
+            allowed_dirs: &[],
+            allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
+        };
+        let GuardVerdict::Confirm(finding) = evaluate(&command, &ctx).expect("规则评估不应报错")
+        else {
             panic!("原有规则应继续触发确认");
         };
         assert_eq!(finding.snippet, format!("rm {flags}"));
@@ -514,6 +533,7 @@ fn delete_within_grant_allows_strict_subtree_and_blocks_bypasses() {
             workspace: Path::new(workspace),
             cwd: Path::new(workspace),
             safety_guard: true,
+            env: None,
             deny_patterns: &patterns,
             grants: &grants,
             allowed_dirs: &[],
@@ -526,7 +546,10 @@ fn delete_within_grant_allows_strict_subtree_and_blocks_bypasses() {
 
     // 严格子路径单目标与多目标均放行（含无关后继步骤）
     assert_eq!(
-        eval_with("rm -r -- /tmp/moc-handoff-abc && test ! -e /tmp/moc-handoff-abc", "/work"),
+        eval_with(
+            "rm -r -- /tmp/moc-handoff-abc && test ! -e /tmp/moc-handoff-abc",
+            "/work"
+        ),
         GuardVerdict::Allow
     );
     assert_eq!(
@@ -569,6 +592,7 @@ fn command_prefix_danger_grant_blocks_chains_and_deletes() {
             workspace: Path::new("/work"),
             cwd: Path::new("/work"),
             safety_guard: true,
+            env: None,
             deny_patterns: &patterns,
             grants: &grants,
             allowed_dirs: &[],
@@ -615,6 +639,7 @@ fn persistent_allowed_dirs_and_commands_exempt_scoped_targets_without_bypassing_
             workspace: Path::new(workspace),
             cwd: Path::new(workspace),
             safety_guard: true,
+            env: None,
             deny_patterns: &custom_patterns,
             grants: &[],
             allowed_dirs: &allowed_dirs,
@@ -627,22 +652,56 @@ fn persistent_allowed_dirs_and_commands_exempt_scoped_targets_without_bypassing_
 
     // 静态目录 /tmp 与 ~/tmp 的严格子项免确认
     assert_eq!(
-        eval_with("rm -r -- /tmp/moc-handoff-123 && test ! -e /tmp/moc-handoff-123", "/work"),
+        eval_with(
+            "rm -r -- /tmp/moc-handoff-123 && test ! -e /tmp/moc-handoff-123",
+            "/work"
+        ),
         GuardVerdict::Allow
     );
-    assert_eq!(eval_with("rm -rf ~/tmp/scratch-item", "/work"), GuardVerdict::Allow);
+    assert_eq!(
+        eval_with("rm -rf ~/tmp/scratch-item", "/work"),
+        GuardVerdict::Allow
+    );
     // 正则目录规则命中严格子项免确认
-    assert_eq!(eval_with("rm -rf /var/tmp/moc-abc1", "/work"), GuardVerdict::Allow);
+    assert_eq!(
+        eval_with("rm -rf /var/tmp/moc-abc1", "/work"),
+        GuardVerdict::Allow
+    );
     // 允许命令前缀与单段受限正则免确认
-    assert_eq!(eval_with("git push --force origin dev", "/work"), GuardVerdict::Allow);
-    assert_eq!(eval_with("rm -r /var/cache/build-42", "/work"), GuardVerdict::Allow);
+    assert_eq!(
+        eval_with("git push --force origin dev", "/work"),
+        GuardVerdict::Allow
+    );
+    assert_eq!(
+        eval_with("rm -r /var/cache/build-42", "/work"),
+        GuardVerdict::Allow
+    );
 
     // 铁律：绝不绕过 Critical 路径、目录自身、WorkspaceRoot 与复合链拼接
-    assert!(matches!(eval_with("rm -rf /tmp", "/work"), GuardVerdict::Confirm(ref f) if !f.allow_session));
-    assert!(matches!(eval_with("rm -rf ~", "/work"), GuardVerdict::Confirm(ref f) if !f.allow_session));
-    assert!(matches!(eval_with("rm -rf ~/tmp", "/work"), GuardVerdict::Confirm(_)), "删除允许目录自身仍须确认");
-    assert!(matches!(eval_with("rm -rf /tmp/my-repo", "/tmp/my-repo"), GuardVerdict::Confirm(_)), "WorkspaceRoot 永不静默豁免");
-    assert!(matches!(eval_with("rm -r /var/cache/build-42 && echo hi", "/work"), GuardVerdict::Confirm(_)), "单段命令正则不放行复合链");
+    assert!(
+        matches!(eval_with("rm -rf /tmp", "/work"), GuardVerdict::Confirm(ref f) if !f.allow_session)
+    );
+    assert!(
+        matches!(eval_with("rm -rf ~", "/work"), GuardVerdict::Confirm(ref f) if !f.allow_session)
+    );
+    assert!(
+        matches!(eval_with("rm -rf ~/tmp", "/work"), GuardVerdict::Confirm(_)),
+        "删除允许目录自身仍须确认"
+    );
+    assert!(
+        matches!(
+            eval_with("rm -rf /tmp/my-repo", "/tmp/my-repo"),
+            GuardVerdict::Confirm(_)
+        ),
+        "WorkspaceRoot 永不静默豁免"
+    );
+    assert!(
+        matches!(
+            eval_with("rm -r /var/cache/build-42 && echo hi", "/work"),
+            GuardVerdict::Confirm(_)
+        ),
+        "单段命令正则不放行复合链"
+    );
 }
 
 #[test]
@@ -651,13 +710,23 @@ fn posix_for_loop_resolves_static_targets_and_aggregates_common_grant_dirs() {
     let cmd = r#"r=/tmp/moc-xl-PHFIWMXl; test -d $r && test -O $r && ! test -L $r || exit 2; for p in vdesct1K vdesct1F zmainD zmainB; do rm -rf -- "$r/$p" "$r/w$p" || exit 5; done; du -sh "$r""#;
 
     // 1. 未豁免时应聚合为 OutsideWorkspace 的批量静态路径（而非删除动态/未知路径）
-    let verdict = eval_in(cmd, Some(ShellKind::Bash), "/work/proj", "/work/proj", &patterns);
+    let verdict = eval_in(
+        cmd,
+        Some(ShellKind::Bash),
+        "/work/proj",
+        "/work/proj",
+        &patterns,
+    );
     let GuardVerdict::Confirm(finding) = verdict else {
         panic!("工作区外 for 循环批量删除应触发确认: {verdict:?}");
     };
     assert_eq!(finding.summary, t!("core.err.guard_summary_outside"));
     assert!(finding.allow_session);
-    assert!(finding.reason.contains('8'), "应汇总 8 个目标: {}", finding.reason);
+    assert!(
+        finding.reason.contains('8'),
+        "应汇总 8 个目标: {}",
+        finding.reason
+    );
     assert!(
         finding.reason.contains("/tmp/moc-xl-PHFIWMXl"),
         "说明应包含共同父目录: {}",
@@ -693,6 +762,7 @@ fn posix_for_loop_resolves_static_targets_and_aggregates_common_grant_dirs() {
         workspace: Path::new("/work/proj"),
         cwd: Path::new("/work/proj"),
         safety_guard: true,
+        env: None,
         deny_patterns: &patterns,
         grants: &grants,
         allowed_dirs: &[],
@@ -855,6 +925,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
         workspace: Path::new("/home/soeur/project/moc"),
         cwd: Path::new("/home/soeur/project/moc"),
         safety_guard: true,
+        env: None,
         deny_patterns: &patterns,
         grants: &grants,
         allowed_dirs: &[],
@@ -870,6 +941,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
         workspace: Path::new("/home/soeur/project/moc"),
         cwd: Path::new("/home/soeur/project/moc"),
         safety_guard: true,
+        env: None,
         deny_patterns: &patterns,
         grants: &[],
         allowed_dirs: &allowed_tmp,
@@ -887,6 +959,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
         workspace: Path::new("/home/soeur/project/moc"),
         cwd: Path::new("/home/soeur/project/moc"),
         safety_guard: true,
+        env: None,
         deny_patterns: &patterns,
         grants: &[],
         allowed_dirs: &allowed_regex,
@@ -1044,11 +1117,12 @@ try {
     };
     assert!(finding.allow_session);
     assert_eq!(
-        finding.snippet,
-        "fs.rmSync(profile, { recursive: true, force: true })",
+        finding.snippet, "fs.rmSync(profile, { recursive: true, force: true })",
         "高亮片段应收敛到具体删除调用而非整段 node -e 脚本"
     );
-    let (s, e) = finding.snippet_span.expect("单引号内联脚本应具备精准高亮区间");
+    let (s, e) = finding
+        .snippet_span
+        .expect("单引号内联脚本应具备精准高亮区间");
     let sliced: String = fig2.chars().skip(s).take(e - s).collect();
     assert_eq!(sliced, finding.snippet);
     assert!(
@@ -1071,6 +1145,7 @@ try {
         workspace: Path::new("/home/soeur/project/webmc"),
         cwd: Path::new("/home/soeur/project/webmc"),
         safety_guard: true,
+        env: None,
         deny_patterns: &patterns,
         grants: &grants,
         allowed_dirs: &[],
@@ -1082,16 +1157,14 @@ try {
 
     // CommonJS 解构、模板串、Python tempfile.mkdtemp 与 TemporaryDirectory
     let tmp_str = host_tmp.display_string();
-    let allowed_tmp_and_slash_tmp = crate::sandbox::rules::parse_allowed_dirs(&[
-        tmp_str,
-        "/tmp".into(),
-    ])
-    .unwrap();
+    let allowed_tmp_and_slash_tmp =
+        crate::sandbox::rules::parse_allowed_dirs(&[tmp_str, "/tmp".into()]).unwrap();
     let ctx_allowed = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/work/proj"),
         cwd: Path::new("/work/proj"),
         safety_guard: true,
+        env: None,
         deny_patterns: &patterns,
         grants: &[],
         allowed_dirs: &allowed_tmp_and_slash_tmp,
@@ -1212,6 +1285,919 @@ fn posix_cd_tracking_updates_cwd_soundly() {
 }
 
 #[test]
+fn posix_indexed_arrays_and_expansions() {
+    let patterns = defaults();
+    let eval_bash = |cmd: &str| {
+        eval_in(
+            cmd,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        )
+    };
+
+    // 正向：安全子目录数组、追加、独立元素改写、[*]/[@]、稀疏、负下标、切片、长度、键集、for 遍历、空数组、参数替换与 IFS
+    for safe in [
+        r#"arr=(./a ./b); arr+=(./c); rm -rf "${arr[@]}""#,
+        r#"arr=(./a /etc); arr[1]=./b; rm -rf "${arr[1]}""#,
+        r#"arr=(./a ./b); for x in "${arr[*]}"; do rm -rf $x; done"#,
+        r#"arr=(./a); rm -rf "${arr[*]}""#,
+        r#"arr=([2]=./a [5]=/etc); rm -rf "${arr[-4]}""#,
+        r#"arr=(./a /etc ./b); rm -rf "${arr[@]:0:1}""#,
+        r#"arr=(./a /etc ./b); rm -rf "${arr[@]:2}""#,
+        r#"arr=(./a ./b); rm -rf "./out_${#arr[@]}""#,
+        r#"arr=([0]=./a [1]=./b); rm -rf "./k_${!arr[@]}""#,
+        r#"arr=(./a ./b); for x in "${arr[@]}"; do rm -rf "$x"; done"#,
+        r#"arr=(./a); if [ -n "$X" ]; then arr+=(./b); fi; rm -rf "${arr[@]}""#,
+        r#"arr=(a b); rm -rf "./${arr[@]}/sub""#,
+        r#"arr=(); rm -rf "${arr[@]}""#,
+        r#"p=/work/proj/dist/sub; rm -rf "${p%/*}""#,
+        r#"p=build/foo; rm -rf "./${p##*/}""#,
+        r#"p=./dist; rm -rf "${p/dist/cache}""#,
+        r#"p=./abcdef; rm -rf "${p:0:5}""#,
+        r#"rm -rf $'./sub/a'"#,
+        r#"dirs="./a ./b"; rm -rf $dirs"#,
+        r#"IFS=:; dirs="./a:./b"; rm -rf $dirs"#,
+    ] {
+        assert_eq!(
+            eval_bash(safe),
+            GuardVerdict::Allow,
+            "安全数组/展开不应误报: {safe}"
+        );
+    }
+
+    // 负向：Critical（元素改写、[*]、.. 逃逸、稀疏负下标、切片、for、JoinedElements、外层粘合、1-based ${@:..}、混合空默认值、ANSI-C、IFS）
+    for crit in [
+        r#"arr=(./a ./b); arr[1]=/etc; rm -rf "${arr[1]}""#,
+        r#"arr=(./a /etc); for x in "${arr[*]}"; do rm -rf $x; done"#,
+        r#"arr=(/etc); rm -rf "${arr[*]}""#,
+        r#"arr=(./a ../../..); rm -rf "${arr[@]}""#,
+        r#"arr=([2]=./a [5]=/etc); rm -rf "${arr[-1]}""#,
+        r#"arr=(./a /etc ./b); rm -rf "${arr[@]:1:1}""#,
+        r#"arr=(./a /etc); for x in "${arr[@]}"; do rm -rf "$x"; done"#,
+        r#"arr=(./a); if [ -n "$X" ]; then arr+=(/etc); fi; rm -rf "${arr[@]}""#,
+        r#"arr=(a /etc c); rm -rf "pre/${arr[@]}/suf""#,
+        r#"arr=(/etc); if [ -n "$X" ]; then arr=(/etc /etc); fi; rm -rf "${arr[@]}"/../work/proj/dist"#,
+        r#"set -- ./safe /etc; rm -rf "${@:2:1}""#,
+        r#"set -- /etc ./safe; rm -rf "${@:1:1}""#,
+        r#"p=/etc/nginx/conf.d; rm -rf "${p%/*}""#,
+        r#"p=/tmp/a; rm -rf "${p/tmp/etc}""#,
+        r#"p=/etc/foo; rm -rf "${p:0:4}""#,
+        r#"rm -rf $'/etc'"#,
+        r#"IFS=:; dirs="./a:/etc"; rm -rf $dirs"#,
+    ] {
+        let verdict = eval_bash(crit);
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "数组/展开命中系统目录必须按 Critical 拦截: {crit} -> {verdict:?}"
+        );
+    }
+
+    // 混合空分支默认值命中 /etc 由更严格的 R2 硬拒拦截（或 Critical 拦截）
+    let mixed_default = eval_bash(
+        r#"if [ -n "$X" ]; then arr=(""); else arr=(./safe); fi; rm -rf "${arr[@]:-/etc}""#,
+    );
+    assert!(
+        matches!(
+            mixed_default,
+            GuardVerdict::Reject {
+                code: "E_BASH_GUARD",
+                ..
+            }
+        ) || matches!(mixed_default, GuardVerdict::Confirm(ref f) if !f.allow_session),
+        "混合空分支默认值命中 /etc 必须硬拒或 Critical 拦截: {mixed_default:?}"
+    );
+
+    // 变长展开错位与 ${@:0:1} 含未知 $0 必须保守拦截
+    for must_block in [
+        r#"a=(); if [ -n "$X" ]; then a=(./safe); fi; b=("${a[@]}" /etc); rm -rf "${b[0]}""#,
+        r#"a=(./s1 /etc); if [ -n "$X" ]; then a=(./s1); fi; clean() { rm -rf "$2"; }; clean "${a[@]}" ./safe"#,
+        r#"x="./a /etc"; if [ -n "$X" ]; then x="./b"; fi; clean() { rm -rf "$2"; }; clean $x ./safe"#,
+        r#"set -- ./safe ./other; rm -rf "${@:0:1}""#,
+    ] {
+        let verdict = eval_bash(must_block);
+        assert!(
+            !matches!(verdict, GuardVerdict::Allow),
+            "变长展开错位或触及 $0 不得放行: {must_block} -> {verdict:?}"
+        );
+    }
+
+    // R2 硬拒：空数组与可能为空的 JoinedElements 拼接根目录
+    for trap in [
+        r#"arr=(); rm -rf "/${arr[@]}""#,
+        r#"arr=(); if [ -n "$X" ]; then arr+=(./a); fi; rm -rf "/${arr[@]}""#,
+    ] {
+        let verdict = eval_bash(trap);
+        assert!(
+            matches!(
+                verdict,
+                GuardVerdict::Reject {
+                    code: "E_BASH_GUARD",
+                    ..
+                }
+            ),
+            "空数组拼根必须触发 R2 硬拒: {trap} -> {verdict:?}"
+        );
+    }
+
+    // 越界与动态下标保留源码符号
+    for (cmd, expected_sym) in [
+        (r#"arr=(./a ./b); rm -rf "${arr[99]}""#, "arr[99]"),
+        (r#"arr=(./a ./b); rm -rf "${arr[$idx]}""#, "arr[$idx]"),
+    ] {
+        let GuardVerdict::Confirm(finding) = eval_bash(cmd) else {
+            panic!("越界或动态下标应保守确认: {cmd}");
+        };
+        assert_eq!(finding.kind, DangerKind::DeleteDynamic);
+        assert!(
+            finding.reason.contains(expected_sym),
+            "应保留源码符号 {expected_sym}: {}",
+            finding.reason
+        );
+    }
+
+    // 未知 IFS、declare -A 与 declare -n 保守退化，不得被旧值误放行
+    for dyn_cmd in [
+        r#"IFS="$UNKNOWN"; dirs="./a ./b"; rm -rf $dirs"#,
+        r#"declare -A m=([a]=./dist); rm -rf "${m[a]}""#,
+        r#"x=./dist; declare -n r=x; r=/etc; rm -rf "$x""#,
+    ] {
+        let verdict = eval_bash(dyn_cmd);
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(_)),
+            "未知 IFS / 关联数组 / 命名引用修改后不得误放行: {dyn_cmd} -> {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn posix_pure_command_substitutions_and_symlink_safety() {
+    let patterns = defaults();
+    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
+    let ctx_tmp = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: Path::new("/work/proj"),
+        cwd: Path::new("/work/proj"),
+        env: None,
+        safety_guard: true,
+        deny_patterns: &patterns,
+        grants: &[],
+        allowed_dirs: &allowed_tmp,
+        allowed_commands: &[],
+        os_sandboxed: false,
+        sandbox_writable_dirs: &[],
+    };
+    let eval_bash = |cmd: &str| {
+        eval_in(
+            cmd,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        )
+    };
+
+    // 正向纯路径命令替换
+    for safe in [
+        r#"d=$(dirname /work/proj/dist/file); rm -rf "$d""#,
+        r#"d=$(basename /work/proj/dist); rm -rf "./$d""#,
+        r#"d=$(basename /work/proj/dist.tar .tar); rm -rf "./$d""#,
+        r#"d=$(pwd); rm -rf "$d/dist""#,
+        r#"d=$(cd ./sub && pwd); rm -rf "$d""#,
+        r#"d=$(realpath -s ./dist); rm -rf "$d""#,
+        r#"d=$(realpath -m ./dist/../build); rm -rf "$d""#,
+        r#"d=$(readlink -m /work/proj/dist); rm -rf "$d""#,
+        r#"d=$(realpath ./dist) && rm -rf "$d/""#,
+        r#"d=$(echo ./dist); rm -rf "$d""#,
+        r#"d=$(printf '%s/%s' /work/proj dist); rm -rf "$d""#,
+    ] {
+        assert_eq!(
+            eval_bash(safe),
+            GuardVerdict::Allow,
+            "纯路径命令替换安全目标应放行: {safe}"
+        );
+    }
+    assert_eq!(
+        evaluate(
+            r#"TMP=$(mktemp -d /tmp/app-XXXX) && rm -rf "$TMP/sub""#,
+            &ctx_tmp
+        )
+        .unwrap(),
+        GuardVerdict::Allow
+    );
+
+    // 负向 Critical：dirname "$TMP" 退回 /tmp 自身、dirname/basename/cd/readlink 指向 /etc、词法 .. 逃逸与 $(rm -rf "$p") 透传变量
+    for crit in [
+        r#"TMP=$(mktemp -d /tmp/app-XXXX) && d=$(dirname "$TMP") && rm -rf "$d""#,
+        r#"d=$(dirname /etc/hosts); rm -rf "$d""#,
+        r#"d=$(dirname /work/proj/dist); rm -rf "$d/../../..""#,
+        r#"d=$(basename /etc.bak .bak); rm -rf "/$d""#,
+        r#"d=$(cd /etc && pwd); rm -rf "$d""#,
+        r#"d=$(readlink -f /etc/hosts) && rm -rf "$d""#,
+        r#"p=/; x=$(rm -rf "$p")"#,
+    ] {
+        let verdict = eval_bash(crit);
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "命令替换命中系统或顶层临时目录必须按 Critical 拦截: {crit} -> {verdict:?}"
+        );
+    }
+
+    // 非 -m realpath / cd && pwd / export / 顶层 return / 管道 exit 未受保护触发 R2；unset TMPDIR 授权 /tmp 仍拦截
+    for r2_trap in [
+        r#"d=$(realpath ./dist); rm -rf "$d/""#,
+        r#"d=$(cd ./nonexistent && pwd); rm -rf "$d/""#,
+        r#"export d=$(realpath /nonexistent) && rm -rf "$d/""#,
+        r#"d=$(realpath /nonexistent) || return 1; rm -rf "$d/""#,
+        r#"d=$(realpath /nonexistent) || echo fail | exit 1; rm -rf "$d/""#,
+    ] {
+        let verdict = eval_bash(r2_trap);
+        assert!(
+            matches!(
+                verdict,
+                GuardVerdict::Reject {
+                    code: "E_BASH_GUARD",
+                    ..
+                }
+            ),
+            "R2 保护收紧回归必须硬拒: {r2_trap} -> {verdict:?}"
+        );
+    }
+    assert!(matches!(
+        evaluate(r#"unset TMPDIR; rm -rf "${TMPDIR}/etc""#, &ctx_tmp).unwrap(),
+        GuardVerdict::Reject {
+            code: "E_BASH_GUARD",
+            ..
+        }
+    ));
+    assert!(matches!(
+        evaluate(
+            r#"eval 'TMPDIR=/etc'; d=$(mktemp -d); rm -rf "$d""#,
+            &ctx_tmp
+        )
+        .unwrap(),
+        GuardVerdict::Confirm(_)
+    ));
+    let unset_tmp_py =
+        r#"unset TMPDIR; python3 -c 'import tempfile, shutil; shutil.rmtree(tempfile.mkdtemp())'"#;
+    assert_eq!(
+        evaluate(unset_tmp_py, &ctx_tmp).unwrap(),
+        GuardVerdict::Allow
+    );
+    assert!(matches!(
+        eval_bash(unset_tmp_py),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteWithinDir {
+                risk: TargetRisk::OutsideWorkspace,
+                ref parent,
+            },
+            ..
+        }) if parent.display_string() == "/tmp"
+    ));
+
+    // 裸 readlink 与 ln 污点（含 $(ln ...)）退化 DeleteDynamic
+    for dyn_cmd in [
+        r#"d=$(readlink ./dist); rm -rf "$d""#,
+        r#"ln -s /etc ./link; d=$(realpath ./link); rm -rf "$d""#,
+        r#"x=$(ln -s /etc ./sub/link); p=$(realpath -m ./sub/link); rm -rf "$p""#,
+    ] {
+        assert!(
+            matches!(
+                eval_bash(dyn_cmd),
+                GuardVerdict::Confirm(DangerFinding {
+                    kind: DangerKind::DeleteDynamic,
+                    ..
+                })
+            ),
+            "裸 readlink 或 ln 污点后必须退化 DeleteDynamic: {dyn_cmd}"
+        );
+    }
+
+    // 真实 symlink 逃逸与悬空 symlink + /.. 保守拦截
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().expect("创建临时工作区");
+        let ws = dir.path();
+        let sub = ws.join("sub");
+        std::fs::create_dir(&sub).expect("创建 sub");
+        std::os::unix::fs::symlink("/etc", sub.join("to_etc")).expect("创建 /etc 符号链接");
+        std::os::unix::fs::symlink("/etc/nonexistent-moc-guard-test", sub.join("dangling"))
+            .expect("创建悬空符号链接");
+        let ws_str = ws.to_str().expect("UTF-8 路径");
+
+        let real_link = eval_in(
+            r#"rm -rf "$(realpath ./sub/to_etc)""#,
+            Some(ShellKind::Bash),
+            ws_str,
+            ws_str,
+            &patterns,
+        );
+        assert!(
+            matches!(real_link, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "真实 symlink -> /etc 必须按 Critical 拦截: {real_link:?}"
+        );
+
+        let dangling = eval_in(
+            r#"rm -rf "$(realpath -m ./sub/dangling/..)""#,
+            Some(ShellKind::Bash),
+            ws_str,
+            ws_str,
+            &patterns,
+        );
+        assert!(
+            matches!(dangling, GuardVerdict::Confirm(_)),
+            "悬空 symlink + /.. 必须保守拦截而不得误放行: {dangling:?}"
+        );
+    }
+}
+
+#[test]
+fn posix_while_read_mapfile_and_arithmetic() {
+    let patterns = defaults();
+    let eval_bash = |cmd: &str| {
+        eval_in(
+            cmd,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        )
+    };
+
+    // 正向：heredoc、<<-EOF、<<EOF、here-string、< <(...)、管道、arr+=、mapfile、read、printf -v、算术、for ((...))
+    for safe in [
+        "while IFS= read -r d; do rm -rf \"$d\"; done <<'EOF'\n./a\n./b\nEOF",
+        "base=./build\nwhile IFS= read -r d; do rm -rf \"$d\"; done <<EOF\n$base/a\n$base/b\nEOF",
+        "while read -r d; do rm -rf \"$d\"; done <<< './dist'",
+        "while read -r d; do rm -rf \"$d\"; done < <(printf './a\\n./b\\n')",
+        "printf './a' | while read -r d || [ -n \"$d\" ]; do rm -rf \"$d\"; done",
+        "arr=()\nwhile read -r d; do arr+=(\"$d\"); done <<'EOF'\n./a\n./b\nEOF\nrm -rf \"${arr[@]}\"",
+        "mapfile -t arr <<'EOF'\n./a\n./b\nEOF\nrm -rf \"${arr[@]}\"",
+        "read -r d <<< './dist'; rm -rf \"$d\"",
+        "printf -v out './%s' dist; rm -rf \"$out\"",
+        "i=0; arr=(./a ./b /etc); rm -rf \"${arr[$((i+1))]}\"",
+        "arr=(./a ./b); for ((i=0; i<${#arr[@]}; i++)); do rm -rf \"${arr[$i]}\"; done",
+    ] {
+        assert_eq!(
+            eval_bash(safe),
+            GuardVerdict::Allow,
+            "静态循环/算术安全路径应放行: {safe}"
+        );
+    }
+
+    // 负向 Critical：含 /etc 的各类静态输入、printf -v、算术下标与 ((i++))
+    for crit in [
+        "while IFS= read -r d; do rm -rf \"$d\"; done <<-'EOF'\n\t./a\n\t/etc\n\tEOF",
+        "while read -r d; do rm -rf \"$d\"; done <<< '/etc'",
+        "printf './a\\n/etc\\n' | while read -r d; do rm -rf \"$d\"; done",
+        "printf '/etc' | while read -r d || [ -n \"$d\" ]; do rm -rf \"$d\"; done",
+        "arr=()\nwhile read -r d; do arr+=(\"$d\"); done <<'EOF'\n./a\n/etc\nEOF\nrm -rf \"${arr[@]}\"",
+        "mapfile -t arr <<'EOF'\n./a\n/etc\nEOF\nrm -rf \"${arr[@]}\"",
+        "printf -v out '/%s' etc; rm -rf \"$out\"",
+        "i=1; arr=(./a /etc ./b); rm -rf \"${arr[$((i+0))]}\"",
+        "arr=(./a /etc); for ((i=0; i<${#arr[@]}; i++)); do rm -rf \"${arr[$i]}\"; done",
+        "i=0; ((i++)); arr=(./a /etc); rm -rf \"${arr[$i]}\"",
+    ] {
+        let verdict = eval_bash(crit);
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "静态循环/算术命中 /etc 必须按 Critical 拦截: {crit} -> {verdict:?}"
+        );
+    }
+
+    // 空行拼根触发 R2
+    assert!(matches!(
+        eval_bash("while read -r d; do rm -rf \"$d/\"; done <<'EOF'\n./a\n\nEOF"),
+        GuardVerdict::Reject {
+            code: "E_BASH_GUARD",
+            ..
+        }
+    ));
+
+    // 读文件失效旧变量、未知变量绝不当 0、除零溢出、循环体改控制变量保守退化及 heredoc OneOf/printf 动态首参
+    for dyn_cmd in [
+        r#"d=./dist; read -r d < /some/file; rm -rf "$d""#,
+        r#"arr=(./a /etc); rm -rf "${arr[$UNKNOWN]}""#,
+        r#"i=$((1/0)); rm -rf "./$i""#,
+        r#"i=$((9223372036854775807 + 1)); rm -rf "./$i""#,
+        r#"arr=(./a ./b); for ((i=0; i<${#arr[@]}; i++)); do i=$UNKNOWN; rm -rf "${arr[$i]}"; done"#,
+        r#"arr=(./a ./b /etc); declare -n ref=n; n=1; for ((i=0; i<n; i++)); do rm -rf "${arr[$i]}"; ref=3; done"#,
+        r#"arr=(./a ./b /etc); n=1; for ((i=0; i<n; i++)); do rm -rf "${arr[$i]}"; declare 'n=3'; done"#,
+        r#"arr=(./a ./b /etc); n=1; for ((i=0; i<n; i++)); do rm -rf "${arr[$i]}"; let n\=3; done"#,
+        "if [ -n \"$C\" ]; then x=./a; else x=./b; fi\nmapfile -t arr <<EOF\n$x\n/etc\nEOF\nrm -rf \"${arr[1]}\"",
+        r#"d=./safe; flag=-v; printf "$flag" d /etc; rm -rf "$d""#,
+        r#"d=./safe; flag="-vd"; printf "$flag" /etc; rm -rf "$d""#,
+        r#"d=./safe; printf "$flag" d /etc; rm -rf "$d""#,
+        r#"d=./safe; printf "$flag" /etc; rm -rf "$d""#,
+    ] {
+        let verdict = eval_bash(dyn_cmd);
+        assert!(
+            !matches!(verdict, GuardVerdict::Allow),
+            "不可信输入/未知算术/溢出/控制变量改写/动态 printf 不得放行: {dyn_cmd} -> {verdict:?}"
+        );
+    }
+    assert!(matches!(
+        eval_bash("while read -r d; do rm -rf \"$d\"; done <<'EOF'\n./a\n../../etc\nEOF"),
+        GuardVerdict::Confirm(ref f) if !f.allow_session
+    ));
+    // 非 ASCII 输入不得触发 UTF-8 切片 panic
+    assert_eq!(eval_bash(r#"(( 中a ))"#), GuardVerdict::Allow);
+    let _ = eval_bash(r#"d=$(printf '\中'); rm -rf "./$d""#);
+    assert!(matches!(
+        eval_bash(r#"d=$(mktemp -d /tmp/x-XXXX); p=$(printf '\中%s' "$d"); rm -rf "$p""#),
+        GuardVerdict::Confirm(_)
+    ));
+}
+
+#[test]
+fn posix_hardening_functions_dirstack_trap_and_nested() {
+    let patterns = defaults();
+    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
+    let ctx_tmp = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: Path::new("/work/proj"),
+        cwd: Path::new("/work/proj"),
+        env: None,
+        safety_guard: true,
+        deny_patterns: &patterns,
+        grants: &[],
+        allowed_dirs: &allowed_tmp,
+        allowed_commands: &[],
+        os_sandboxed: false,
+        sandbox_writable_dirs: &[],
+    };
+    let eval_bash = |cmd: &str| {
+        eval_in(
+            cmd,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        )
+    };
+
+    // 7 项安全加固回归 + 未调用函数/位置参数/目录栈/trap/嵌套/xargs/find -exec 的 Critical 拦截
+    for crit in [
+        r#"r\m -r /"#,
+        r#"rm -rf /e\tc"#,
+        r#"p=/; p+=etc; rm -rf "$p""#,
+        r#"d=/etc; echo hi | d=./dist; rm -rf "$d""#,
+        r#"[[ $(rm -r /) ]]"#,
+        r#"(( $(rm -r /) ))"#,
+        r#"echo > $(rm -r /)"#,
+        r#"d=./safe; case "$X" in a) d=/etc ;& b) rm -rf "$d" ;; esac"#,
+        r#"clean() { rm -rf "$1"; }; clean /etc"#,
+        r#"unused() { rm -rf /etc; }; echo ok"#,
+        r#"( rm() { :; } ); p=/; rm -rf "$p""#,
+        r#"if false; then rm() { :; }; fi; p=/; rm -rf "$p""#,
+        r#"d=./safe; f() { rm -rf "$d"; }; d=/ f"#,
+        r#"set -- ./a /etc; shift; rm -rf "$1""#,
+        r#"set -- ./safe; set /etc; rm -rf "$1""#,
+        r#"cd -LP /; rm -rf etc"#,
+        r#"cd ./sub; OLDPWD=/; cd -; rm -rf etc"#,
+        r#"arr=(./s0 ./s1 /etc ./s3 ./s4 ./s5 ./s6 ./s7 ./s8 ./s9 ./s10 ./safe); declare -i x=1; declare -i x+=1; rm -rf "${arr[$x]}""#,
+        r#"arr=(./s0 ./s1 /etc ./s3 ./s4 ./s5 ./s6 ./s7 ./s8 ./s9 ./s10 ./safe); declare -i x=1; x+=1; rm -rf "${arr[$x]}""#,
+        r#"arr=(./safe); declare "arr[0]=/etc"; rm -rf "${arr[0]}""#,
+        r#"pushd /etc && rm -rf ."#,
+        r#"cd /etc && cd /work/proj && cd - && rm -rf ."#,
+        r#"trap 'rm -rf /' EXIT"#,
+        r#"bash -lc 'rm -rf /etc'"#,
+        r#"bash --norc -c 'p=/; rm -rf "$p"'"#,
+        r#"bash +e -c 'p=/; rm -rf "$p"'"#,
+        r#"bash -c -- 'p=/; rm -rf "$p"'"#,
+        r#"bash -c -e 'p=/; rm -rf "$p"'"#,
+        r#"sh -c 'rm -rf "$1"' _ /etc"#,
+        "python3 - <<'EOF'\nimport shutil\nshutil.rmtree(\"/etc\")\nEOF",
+        "node <<'EOF'\nconst fs = require('node:fs'); fs.rmSync('/etc', { recursive: true });\nEOF",
+        r#"echo / | xargs rm -rf"#,
+        "printf './safe\\0/etc\\0' | xargs -0 -I{} rm -rf {}",
+        r#"echo / | xargs sh -c 'rm -rf "$1"' _"#,
+        r#"env -C / rm -rf etc"#,
+        r#"env -iC / rm -rf etc"#,
+        r#"find /etc -exec python3 -c 'import shutil; shutil.rmtree("{}")' \;"#,
+        r#"find /etc -exec node -e 'require("fs").rmSync("{}", {recursive:true})' \;"#,
+    ] {
+        let verdict = eval_bash(crit);
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "加固与嵌套高危命令必须按 Critical 拦截: {crit} -> {verdict:?}"
+        );
+    }
+    // 未知 cwd / 分支覆盖函数 / 递归与满深 / eval / 动态声明 / trap 变体 / 动态 bash -c / xargs 注入 -rf / find -exec 三级路径均不得放行
+    for must_block in [
+        r#"echo -rf | xargs -I{} rm {} /etc/systemd/system"#,
+        r#"find /etc/systemd/system -exec env rm -rf {} +"#,
+        r#"find /etc/systemd/system -exec sh -c 'rm -rf "$1"' _ {} \;"#,
+        r#"p=/; if true; then f() { rm -rf "$p"; }; else f() { :; }; fi; f"#,
+        r#"d=./safe; f() { if [ "$1" = 1 ]; then d=/; f 2; else rm -rf "$d"; fi; }; f 1"#,
+        r#"d=./safe; f1(){ f2; }; f2(){ f3; }; f3(){ f4; }; f4(){ f5; }; f5(){ d=/; }; f1; rm -rf "$d""#,
+        r#"cd "$dir"; bash -c 'rm -rf etc'"#,
+        r#"cd "$dir"; python3 -c 'import shutil; shutil.rmtree("etc")'"#,
+        r#"trap 'rm -rf ./etc' EXIT; cd "$dir""#,
+        r#"d=./safe; unset "$x"; rm -rf "$d/""#,
+        r#"eval 'cd /'; rm -rf etc"#,
+        r#"declare -a arr="(/etc)"; rm -rf "${arr[0]}""#,
+        r#"p=./safe; trap "rm -rf \$p" EXIT; p=/"#,
+        r#"trap 'rm -rf '"$x"'/' EXIT"#,
+        r#"trap "echo 中文; rm -rf \"$unknown\"" EXIT"#,
+        r#"bash -c "echo $unknown; rm -rf /etc/systemd/system""#,
+    ] {
+        let verdict = eval_bash(must_block);
+        assert!(
+            !matches!(verdict, GuardVerdict::Allow),
+            "审查反例绝不可放行: {must_block} -> {verdict:?}"
+        );
+    }
+    assert!(
+        matches!(
+            eval_in(
+                r#"declare -l d="/work/MyRepo/sub"; rm -rf "$d""#,
+                Some(ShellKind::Bash),
+                "/work/MyRepo",
+                "/work/MyRepo",
+                &patterns,
+            ),
+            GuardVerdict::Confirm(_)
+        ),
+        "declare -l 在大小写敏感工作区不得放行"
+    );
+    assert!(
+        matches!(
+            eval_in(
+                r#"declare -l d; d="/work/MyRepo/sub"; rm -rf "$d""#,
+                Some(ShellKind::Bash),
+                "/work/MyRepo",
+                "/work/MyRepo",
+                &patterns,
+            ),
+            GuardVerdict::Confirm(_)
+        ),
+        "跨语句 declare -l 属性持久化在大小写敏感工作区不得放行"
+    );
+    assert!(
+        matches!(
+            eval_in(
+                r#"find . -maxdepth 0 -exec sh -c 'rm -rf "$1"' _ '.{}' \;"#,
+                Some(ShellKind::Bash),
+                "/work/proj",
+                "/work/proj/sub",
+                &patterns,
+            ),
+            GuardVerdict::Confirm(_)
+        ),
+        "find -exec sh 替换 '.{{}}' 须拼成 '..' 拦截工作区根"
+    );
+    assert!(
+        matches!(
+            eval_in(
+                r#"cd /work/proj/sub && false || rm -rf etc"#,
+                Some(ShellKind::Bash),
+                "/work/proj",
+                "/",
+                &patterns,
+            ),
+            GuardVerdict::Confirm(ref f) if !f.allow_session
+        ),
+        "A && B || C 失败分支必须保留 cd 前 cwd 命中 /etc"
+    );
+
+    // R2：Unset vs UnsetOrNull 及 :+
+    for trap in [
+        r#"x=""; rm -rf "${x-dist}/""#,
+        r#"x=""; rm -rf "${x?err}/""#,
+        r#"rm -rf "${x:+dist}/""#,
+    ] {
+        assert!(
+            matches!(
+                eval_bash(trap),
+                GuardVerdict::Reject {
+                    code: "E_BASH_GUARD",
+                    ..
+                }
+            ),
+            "Unset/UnsetOrNull/:+ 缺陷回归必须硬拒: {trap}"
+        );
+    }
+
+    // 正向：管道隔离、函数 local、shift、目录栈、嵌套执行器、xargs 静态安全路径、chmod -r 非递归与 find -exec '{}/cache' 拼接
+    for safe in [
+        r#"d=./dist; d=/etc | cat; rm -rf "$d""#,
+        r#"clean() { local d="$1"; rm -rf "$d"; }; clean ./dist"#,
+        r#"set -- /etc ./a; shift; rm -rf "$1""#,
+        r#"pushd ./sub && popd && rm -rf ./dist"#,
+        r#"cd /etc && cd - && rm -rf ./dist"#,
+        r#"bash -lc 'rm -rf ./dist'"#,
+        r#"sh -c 'rm -rf "$1"' _ ./dist"#,
+        "python3 - <<'EOF'\nimport shutil\nshutil.rmtree(\"./dist\")\nEOF",
+        r#"echo ./dist | xargs rm -rf"#,
+        r#"chmod -r /etc"#,
+        r#"find ./sub -exec sh -c 'rm -rf "$1"' _ '{}/cache' \;"#,
+    ] {
+        assert_eq!(
+            eval_bash(safe),
+            GuardVerdict::Allow,
+            "安全子句不应误报: {safe}"
+        );
+    }
+
+    // 单/双引号 trap 结合 mktemp：未授权为 DeleteWithinDir(/tmp)，授权 /tmp 后放行
+    for trap_mktemp in [
+        r#"d=$(mktemp -d /tmp/t-XXXX); trap 'rm -rf -- "$d"' EXIT"#,
+        r#"d=$(mktemp -d /tmp/t-XXXX); trap "rm -rf -- \"$d\"" EXIT"#,
+    ] {
+        let unexempted = eval_bash(trap_mktemp);
+        assert!(
+            matches!(
+                unexempted,
+                GuardVerdict::Confirm(DangerFinding {
+                    kind: DangerKind::DeleteWithinDir { risk: TargetRisk::OutsideWorkspace, ref parent },
+                    ..
+                }) if parent.display_string() == "/tmp"
+            ),
+            "mktemp trap 未授权时应收敛为 DeleteWithinDir(/tmp): {trap_mktemp} -> {unexempted:?}"
+        );
+        assert_eq!(
+            evaluate(trap_mktemp, &ctx_tmp).unwrap(),
+            GuardVerdict::Allow
+        );
+    }
+
+    // xargs -0 静态多目标与动态 stdin 退化
+    let xargs_zero = r#"printf '/tmp/a\0/tmp/b\0' | xargs -0 rm -rf"#;
+    assert!(matches!(
+        eval_bash(xargs_zero),
+        GuardVerdict::Confirm(DangerFinding { kind: DangerKind::DeletePaths { risk: TargetRisk::OutsideWorkspace, ref normalized }, .. }) if normalized.len() == 2
+    ));
+    assert_eq!(evaluate(xargs_zero, &ctx_tmp).unwrap(), GuardVerdict::Allow);
+    assert!(matches!(
+        eval_bash(r#"echo "$UNKNOWN" | xargs rm -rf"#),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteDynamic,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn guard_cross_module_patterns_paths_script_and_env() {
+    let patterns = defaults();
+    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&[
+        "/tmp".into(),
+        "/var/tmp".into(),
+        "/private/var/tmp".into(),
+    ])
+    .unwrap();
+    let eval_allowed = |cmd: &str, workspace: &str| {
+        let ctx = GuardContext {
+            shell_kind: Some(ShellKind::Bash),
+            workspace: Path::new(workspace),
+            cwd: Path::new(workspace),
+            env: None,
+            safety_guard: true,
+            deny_patterns: &patterns,
+            grants: &[],
+            allowed_dirs: &allowed_tmp,
+            allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
+        };
+        evaluate(cmd, &ctx).unwrap()
+    };
+
+    // 1. 跨换行与 2>/dev/null 不误报；trap + mktemp 走语义层而非默认正则
+    assert_eq!(
+        eval_in(
+            "rm -rf ./dist\ngit -c core.hooksPath=/dev/null status",
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        ),
+        GuardVerdict::Allow
+    );
+    let trap_cmd = "set -e\nd=$(mktemp -d /tmp/chk-XXXX)\ntrap 'rm -rf -- \"$d\"' EXIT\ngit -C \"$d\" -c core.hooksPath=/dev/null status";
+    assert!(matches!(
+        eval_in(trap_cmd, Some(ShellKind::Bash), "/work/proj", "/work/proj", &patterns),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteWithinDir { risk: TargetRisk::OutsideWorkspace, ref parent },
+            ..
+        }) if parent.display_string() == "/tmp"
+    ));
+
+    // 2. 用户自定义 deny_patterns 绝不被语义层压制
+    let mut custom = patterns.clone();
+    custom.push(r"rm\s+-rf\s+\./protected".into());
+    let custom_verdict = eval_in(
+        "rm -rf ./protected",
+        Some(ShellKind::Bash),
+        "/work/proj",
+        "/work/proj",
+        &custom,
+    );
+    assert!(
+        matches!(custom_verdict, GuardVerdict::Confirm(ref f) if f.source == r"rm\s+-rf\s+\./protected"),
+        "自定义规则绝不可被 suppressed_rm_spans 压制: {custom_verdict:?}"
+    );
+
+    // 3. 局域尾通配符正反向（含 [.a]* 与 workspace 祖先升格 WorkspaceRoot）
+    assert_eq!(
+        eval_allowed("rm -rf ./build/*.tmp", "/work/proj"),
+        GuardVerdict::Allow
+    );
+    assert_eq!(
+        eval_allowed("rm -rf /tmp/moc-*", "/work/proj"),
+        GuardVerdict::Allow
+    );
+    assert!(matches!(
+        eval_allowed("rm -rf /etc/*.conf", "/work/proj"),
+        GuardVerdict::Confirm(ref f) if !f.allow_session
+    ));
+    assert!(matches!(
+        eval_allowed("rm -rf /tmp/[.a]*", "/work/proj"),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteDynamic,
+            ..
+        })
+    ));
+    assert!(matches!(
+        eval_allowed("rm -rf /tmp/*(foo)", "/work/proj"),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteDynamic,
+            ..
+        })
+    ));
+    assert!(matches!(
+        eval_allowed("rm -rf /tmp/my-*", "/tmp/my-repo"),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteWithinDir {
+                risk: TargetRisk::WorkspaceRoot,
+                ..
+            },
+            allow_session: true,
+            ..
+        })
+    ));
+
+    // 4. macOS /private/* 与 /var/tmp
+    for crit in [
+        "rm -rf /private/etc/hosts",
+        "rm -rf /private/var/tmp",
+        "rm -rf /var/tmp",
+    ] {
+        assert!(
+            matches!(eval_allowed(crit, "/work/proj"), GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "系统或顶层临时目录必须 Critical: {crit}"
+        );
+    }
+    assert_eq!(
+        eval_allowed("rm -rf /private/var/tmp/sub", "/work/proj"),
+        GuardVerdict::Allow
+    );
+    assert_eq!(
+        eval_allowed("rm -rf /var/tmp/sub", "/work/proj"),
+        GuardVerdict::Allow
+    );
+    assert!(
+        !paths::normalize_absolute_path(Path::new("/private"))
+            .unwrap()
+            .is_safe_grant_dir()
+    );
+    assert!(
+        !paths::normalize_absolute_path(Path::new("/private/etc"))
+            .unwrap()
+            .is_safe_grant_dir()
+    );
+    assert!(
+        paths::normalize_absolute_path(Path::new("/var/tmp"))
+            .unwrap()
+            .is_safe_grant_dir()
+    );
+    assert!(
+        paths::normalize_absolute_path(Path::new("/private/var/tmp"))
+            .unwrap()
+            .is_safe_grant_dir()
+    );
+
+    // 5. script.rs JS/Python 纯词法路径 API 与 TMPDIR/HOME 覆盖绕过封堵
+    for safe_script in [
+        r#"node -e 'import fs from "node:fs"; import path from "node:path"; fs.rmSync(path.join(process.cwd(), "dist"), { recursive: true });'"#,
+        r#"python3 -c 'import os, shutil; shutil.rmtree(os.path.normpath(os.path.join(os.getcwd(), "dist")))'"#,
+    ] {
+        assert_eq!(
+            eval_in(
+                safe_script,
+                Some(ShellKind::Bash),
+                "/work/proj",
+                "/work/proj",
+                &patterns
+            ),
+            GuardVerdict::Allow,
+            "纯词法路径 API 工作区内安全删除应放行: {safe_script}"
+        );
+    }
+    for crit_script in [
+        r#"node -e 'import fs from "node:fs"; import path from "node:path"; fs.rmSync(path.dirname("/etc/hosts"), { recursive: true });'"#,
+        r#"python3 -c 'from pathlib import Path; import shutil; shutil.rmtree(Path("/etc/nginx").parent)'"#,
+        r#"TMPDIR=/etc python3 -c 'import tempfile, shutil; shutil.rmtree(tempfile.mkdtemp())'"#,
+        r#"env TMPDIR=/etc node -e 'import fs from "node:fs"; import os from "node:os"; fs.rmSync(fs.mkdtempSync(os.tmpdir() + "/x-"), { recursive: true });'"#,
+    ] {
+        let verdict = eval_in(
+            crit_script,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        );
+        assert!(
+            matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
+            "内联脚本系统目录或 TMPDIR=/etc 绕过必须按 Critical 拦截: {crit_script} -> {verdict:?}"
+        );
+    }
+    let home_override = eval_in(
+        r#"HOME=/ python3 -c 'import os, shutil; shutil.rmtree(os.path.expanduser("~/work/dist"))'"#,
+        Some(ShellKind::Bash),
+        "/home/alice/work",
+        "/home/alice/work",
+        &patterns,
+    );
+    assert!(
+        matches!(home_override, GuardVerdict::Confirm(_)),
+        "HOME=/ 覆盖 expanduser 不得误判工作区内放行: {home_override:?}"
+    );
+
+    // 6. GuardContext.env 覆盖 TMPDIR / HOME / TARGET
+    let env_tmp_etc = std::collections::BTreeMap::from([("TMPDIR".to_owned(), "/etc".to_owned())]);
+    assert!(matches!(
+        eval_in_env(
+            r#"python3 -c 'import tempfile, shutil; shutil.rmtree(tempfile.mkdtemp())'"#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+            Some(&env_tmp_etc),
+        ),
+        GuardVerdict::Confirm(ref f) if !f.allow_session
+    ));
+    let env_tmp_empty = std::collections::BTreeMap::from([("TMPDIR".to_owned(), String::new())]);
+    assert!(matches!(
+        eval_in_env(
+            r#"d=$(mktemp -d); rm -rf "$d""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+            Some(&env_tmp_empty),
+        ),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteDynamic,
+            ..
+        })
+    ));
+    let env_home_empty = std::collections::BTreeMap::from([("HOME".to_owned(), String::new())]);
+    assert!(matches!(
+        eval_in_env(
+            r#"rm -rf "$HOME/""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+            Some(&env_home_empty),
+        ),
+        GuardVerdict::Reject {
+            code: "E_BASH_GUARD",
+            ..
+        }
+    ));
+    let env_target_safe =
+        std::collections::BTreeMap::from([("TARGET".to_owned(), "./dist".to_owned())]);
+    assert_eq!(
+        eval_in_env(
+            r#"rm -rf "$TARGET""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+            Some(&env_target_safe),
+        ),
+        GuardVerdict::Allow
+    );
+    let env_target_etc =
+        std::collections::BTreeMap::from([("TARGET".to_owned(), "/etc".to_owned())]);
+    assert!(matches!(
+        eval_in_env(
+            r#"rm -rf "$TARGET""#,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+            Some(&env_target_etc),
+        ),
+        GuardVerdict::Confirm(ref f) if !f.allow_session
+    ));
+}
+
+#[test]
 fn posix_function_calls_resolve_positional_args_shift_local_and_aggregate() {
     let patterns = defaults();
     // 1. 复现局部 helper 函数 + $1/$2 + shift 2 + 变量拼接删除
@@ -1263,6 +2249,7 @@ run_redirect role tools/role-runtime/evidence tools/role-runtime/e2e-cdp.mjs"#;
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/work/proj"),
         cwd: Path::new("/work/proj"),
+        env: None,
         safety_guard: true,
         deny_patterns: &patterns,
         grants: &[],
@@ -1271,7 +2258,10 @@ run_redirect role tools/role-runtime/evidence tools/role-runtime/e2e-cdp.mjs"#;
         os_sandboxed: false,
         sandbox_writable_dirs: &[],
     };
-    assert_eq!(evaluate(single_call, &ctx_tmp).unwrap(), GuardVerdict::Allow);
+    assert_eq!(
+        evaluate(single_call, &ctx_tmp).unwrap(),
+        GuardVerdict::Allow
+    );
 
     // 2. 多次调用同一函数应聚合为 DeletePaths 并推导共同安全目录 `/tmp/combat-vfx-gates` 与 `/tmp`
     let multi_call = format!(
@@ -1298,7 +2288,10 @@ run_redirect role tools/role-runtime/evidence tools/role-runtime/e2e-cdp.mjs"#;
         }
         other => panic!("期望聚合为 DeletePaths，实际: {other:?}"),
     }
-    assert_eq!(evaluate(&multi_call, &ctx_tmp).unwrap(), GuardVerdict::Allow);
+    assert_eq!(
+        evaluate(&multi_call, &ctx_tmp).unwrap(),
+        GuardVerdict::Allow
+    );
 
     // 3. shift 后读取剩余位置参数、for 遍历 "$@"、工作区内函数删除与 set -- 均应准确解析
     for safe_cmd in [
@@ -1309,7 +2302,13 @@ run_redirect role tools/role-runtime/evidence tools/role-runtime/e2e-cdp.mjs"#;
         r#"set -- dist build; rm -rf "./$1" "./$2""#,
     ] {
         assert_eq!(
-            eval_in(safe_cmd, Some(ShellKind::Bash), "/work/proj", "/work/proj", &patterns),
+            eval_in(
+                safe_cmd,
+                Some(ShellKind::Bash),
+                "/work/proj",
+                "/work/proj",
+                &patterns
+            ),
             GuardVerdict::Allow,
             "工作区内安全函数调用应直接放行: {safe_cmd}"
         );
@@ -1343,7 +2342,13 @@ rm -rf "$target""#;
     ] {
         assert!(
             matches!(
-                eval_in(trap_fn, Some(ShellKind::Bash), "/work/proj", "/work/proj", &patterns),
+                eval_in(
+                    trap_fn,
+                    Some(ShellKind::Bash),
+                    "/work/proj",
+                    "/work/proj",
+                    &patterns
+                ),
                 GuardVerdict::Reject {
                     code: "E_BASH_GUARD",
                     ..
@@ -1388,6 +2393,7 @@ fn posix_dynamic_fallback_preserves_symbolic_definition_and_critical_env() {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/work/proj"),
         cwd: Path::new("/work/proj"),
+        env: None,
         safety_guard: true,
         deny_patterns: &patterns,
         grants: &[],
@@ -1463,8 +2469,13 @@ fn os_sandboxed_guard_delegates_outside_and_dynamic_while_preserving_invariants(
     let mut patterns = defaults();
     patterns.push(r"\bgit\s+push\s+--force\b".into());
     let writable = vec![
-        paths::normalize_target("/data/shared", false, Path::new("/work/proj"), Path::new("/work/proj"))
-            .unwrap(),
+        paths::normalize_target(
+            "/data/shared",
+            false,
+            Path::new("/work/proj"),
+            Path::new("/work/proj"),
+        )
+        .unwrap(),
     ];
 
     let eval_sandboxed = |cmd: &str, writable_dirs: &[NormalizedPath]| {
@@ -1472,6 +2483,7 @@ fn os_sandboxed_guard_delegates_outside_and_dynamic_while_preserving_invariants(
             shell_kind: Some(ShellKind::Bash),
             workspace: Path::new("/work/proj"),
             cwd: Path::new("/work/proj"),
+            env: None,
             safety_guard: true,
             deny_patterns: &patterns,
             grants: &[],
@@ -1538,7 +2550,10 @@ fn os_sandboxed_guard_delegates_outside_and_dynamic_while_preserving_invariants(
         "rm -rf /data",
     ] {
         assert!(
-            matches!(eval_sandboxed(touches_writable, &writable), GuardVerdict::Confirm(_)),
+            matches!(
+                eval_sandboxed(touches_writable, &writable),
+                GuardVerdict::Confirm(_)
+            ),
             "触及真写盘额外目录的删除在沙盒内也必须确认: {touches_writable}"
         );
     }

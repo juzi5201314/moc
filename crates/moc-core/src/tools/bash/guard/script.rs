@@ -86,6 +86,7 @@ enum ModuleKind {
     Os,
     OsPath,
     Path,
+    Process,
     Shutil,
     Tempfile,
     Pathlib,
@@ -96,11 +97,22 @@ enum ModuleKind {
 enum BuiltinFn {
     FsMkdtemp,
     OsTmpdir,
+    Cwd,
     PathJoin,
     PathResolve,
+    PathDirname,
+    PathBasename,
+    PathNormalize,
+    PathExpandUser,
     PyMkdtemp,
     PyPath,
     DeleteCall(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PyPathMethod {
+    JoinPath,
+    ExpandUser,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +121,10 @@ enum ScriptVal {
     Bounded(BoundedTempPath),
     Module(ModuleKind),
     BuiltinFn(BuiltinFn),
+    BoundMethod {
+        receiver: Box<ResolvedPath>,
+        kind: PyPathMethod,
+    },
     Unknown,
 }
 
@@ -142,6 +158,15 @@ impl BindingSafety {
     }
 }
 
+/// 传给内联脚本分析器的外部环境变量覆盖状态。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct InlineScriptEnv<'a> {
+    /// `None` 表示沿用宿主临时目录；`Some(Some(p))` 表示静态覆盖 `TMPDIR`；`Some(None)` 表示 `TMPDIR` 已污染/为空/未知。
+    pub(super) tmpdir: Option<Option<&'a paths::NormalizedPath>>,
+    /// `None` 表示沿用宿主 `HOME`；`Some(Some(p))` 表示静态覆盖 `HOME`；`Some(None)` 表示 `HOME` 已污染/为空/未知。
+    pub(super) home: Option<Option<&'a paths::NormalizedPath>>,
+}
+
 /// 分析内联脚本中的全部递归删除调用，返回所有非工作区安全目标对应的 `DangerFinding`。
 pub(super) fn inspect_inline_script(
     runner: &str,
@@ -151,6 +176,30 @@ pub(super) fn inspect_inline_script(
     script_source: Option<ScriptSourceSpan>,
     workspace: &Path,
     cwd: &Path,
+) -> Vec<DangerFinding> {
+    inspect_inline_script_with_env(
+        runner,
+        code,
+        fallback_snippet,
+        fallback_span,
+        script_source,
+        workspace,
+        Some(cwd),
+        InlineScriptEnv::default(),
+    )
+}
+
+/// 同 [`inspect_inline_script`]，支持未知 `cwd`（`None`）并透传外部 `TMPDIR` / `HOME` 覆盖状态。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn inspect_inline_script_with_env(
+    runner: &str,
+    code: &str,
+    fallback_snippet: &str,
+    fallback_span: Option<(usize, usize)>,
+    script_source: Option<ScriptSourceSpan>,
+    workspace: &Path,
+    cwd: Option<&Path>,
+    script_env: InlineScriptEnv<'_>,
 ) -> Vec<DangerFinding> {
     let lang = ScriptLang::from_runner(runner);
     let tokens = tokenize(code, lang);
@@ -169,6 +218,7 @@ pub(super) fn inspect_inline_script(
         script_source,
         workspace,
         cwd,
+        script_env,
     };
     walk_tokens(&tokens, &safety, &mut env, &ctx, &mut findings);
     findings
@@ -182,7 +232,8 @@ struct WalkCtx<'a> {
     fallback_span: Option<(usize, usize)>,
     script_source: Option<ScriptSourceSpan>,
     workspace: &'a Path,
-    cwd: &'a Path,
+    cwd: Option<&'a Path>,
+    script_env: InlineScriptEnv<'a>,
 }
 
 fn walk_tokens(
@@ -221,7 +272,8 @@ fn walk_tokens(
         }
 
         // 3. JS `const`/`let`/`var` 声明绑定
-        if ctx.lang == ScriptLang::Js && matches!(ident_str(&tokens[i]), Some("const" | "let" | "var"))
+        if ctx.lang == ScriptLang::Js
+            && matches!(ident_str(&tokens[i]), Some("const" | "let" | "var"))
         {
             let next = parse_js_var_decl(tokens, i, safety, env, ctx, findings);
             i = next.max(i + 1);
@@ -244,6 +296,7 @@ fn walk_tokens(
                     ctx.lang,
                     ctx.workspace,
                     ctx.cwd,
+                    ctx.script_env,
                     0,
                 );
                 if !matches!(val, ScriptVal::Unknown) {
@@ -261,7 +314,15 @@ fn walk_tokens(
             let arg_val = if first_arg_tokens.is_empty() {
                 ScriptVal::Unknown
             } else {
-                eval_expr(first_arg_tokens, env, ctx.lang, ctx.workspace, ctx.cwd, 0)
+                eval_expr(
+                    first_arg_tokens,
+                    env,
+                    ctx.lang,
+                    ctx.workspace,
+                    ctx.cwd,
+                    ctx.script_env,
+                    0,
+                )
             };
             if let Some(finding) = build_delete_finding(
                 ctx.runner,
@@ -275,6 +336,7 @@ fn walk_tokens(
                 ctx.script_source,
                 ctx.workspace,
                 ctx.cwd,
+                ctx.script_env,
             ) {
                 findings.push(finding);
             }
@@ -291,6 +353,7 @@ fn initial_env(lang: ScriptLang, safety: &BindingSafety) -> HashMap<String, Scri
             ("fs", ScriptVal::Module(ModuleKind::Fs)),
             ("os", ScriptVal::Module(ModuleKind::Os)),
             ("path", ScriptVal::Module(ModuleKind::Path)),
+            ("process", ScriptVal::Module(ModuleKind::Process)),
         ],
         ScriptLang::Python => &[
             ("shutil", ScriptVal::Module(ModuleKind::Shutil)),
@@ -394,10 +457,17 @@ fn build_delete_finding(
     fallback_span: Option<(usize, usize)>,
     script_source: Option<ScriptSourceSpan>,
     workspace: &Path,
-    cwd: &Path,
+    cwd: Option<&Path>,
+    script_env: InlineScriptEnv<'_>,
 ) -> Option<DangerFinding> {
-    let (snippet, snippet_span) =
-        resolve_call_snippet(code, call_start, call_end, fallback_snippet, fallback_span, script_source);
+    let (snippet, snippet_span) = resolve_call_snippet(
+        code,
+        call_start,
+        call_end,
+        fallback_snippet,
+        fallback_span,
+        script_source,
+    );
 
     let (risk, target, kind) = match arg_val.into_resolved_path() {
         Some(ResolvedPath::Bounded(bounded)) => {
@@ -416,20 +486,43 @@ fn build_delete_finding(
             )
         }
         Some(ResolvedPath::Exact(target)) => {
-            let risk = paths::classify_target(&target, false, workspace, cwd);
-            if risk == TargetRisk::SafeInWorkspace {
-                return None;
+            if paths::is_critical_path_literal(&target) {
+                let kind = match resolve_cwd_for_path(&target, cwd, workspace)
+                    .and_then(|c| paths::normalize_target(&target, false, workspace, c))
+                {
+                    Some(normalized) => DangerKind::DeletePath {
+                        risk: TargetRisk::Critical,
+                        normalized,
+                        path_span: None,
+                        prefix_highlightable: false,
+                    },
+                    None => DangerKind::DeleteDynamic,
+                };
+                (TargetRisk::Critical, target, kind)
+            } else if target.trim().starts_with('~') && (cwd.is_none() || script_env.home.is_some())
+            {
+                // 字面 `~/...` 在脚本 API 中不会由 shell 展开；外部 `HOME` 已覆盖/污染或 `cwd` 未知时，
+                // 退化为动态拦截，避免回退宿主 `home_dir()` 误放行。
+                (TargetRisk::Dynamic, target, DangerKind::DeleteDynamic)
+            } else if let Some(effective_cwd) = resolve_cwd_for_path(&target, cwd, workspace) {
+                let risk = paths::classify_target(&target, false, workspace, effective_cwd);
+                if risk == TargetRisk::SafeInWorkspace {
+                    return None;
+                }
+                let kind = match paths::normalize_target(&target, false, workspace, effective_cwd) {
+                    Some(normalized) => DangerKind::DeletePath {
+                        risk,
+                        normalized,
+                        path_span: None,
+                        prefix_highlightable: false,
+                    },
+                    None => DangerKind::DeleteDynamic,
+                };
+                (risk, target, kind)
+            } else {
+                // `cwd` 未知且目标为相对路径：绝不回退 `workspace`，按 `DeleteDynamic` 拦截。
+                (TargetRisk::Dynamic, target, DangerKind::DeleteDynamic)
             }
-            let kind = match paths::normalize_target(&target, false, workspace, cwd) {
-                Some(normalized) => DangerKind::DeletePath {
-                    risk,
-                    normalized,
-                    path_span: None,
-                    prefix_highlightable: false,
-                },
-                None => DangerKind::DeleteDynamic,
-            };
-            (risk, target, kind)
         }
         None => (
             TargetRisk::Dynamic,
@@ -643,8 +736,7 @@ fn prescan_bindings(tokens: &[Token], lang: ScriptLang) -> BindingSafety {
                 let mut p = i + 1;
                 let mut depth = 0usize;
                 while p < tokens.len()
-                    && !(depth == 0
-                        && matches!(tokens[p].kind, TokKind::Colon | TokKind::Newline))
+                    && !(depth == 0 && matches!(tokens[p].kind, TokKind::Colon | TokKind::Newline))
                 {
                     match tokens[p].kind {
                         TokKind::LParen | TokKind::LBracket | TokKind::LBrace => depth += 1,
@@ -678,7 +770,11 @@ fn prescan_bindings(tokens: &[Token], lang: ScriptLang) -> BindingSafety {
                             }
                             *safety.assigned_counts.entry(name.clone()).or_insert(0) += 1;
                         }
-                        TokKind::Comma | TokKind::LParen | TokKind::RParen | TokKind::LBracket | TokKind::RBracket => {}
+                        TokKind::Comma
+                        | TokKind::LParen
+                        | TokKind::RParen
+                        | TokKind::LBracket
+                        | TokKind::RBracket => {}
                         _ => break,
                     }
                 }
@@ -752,11 +848,7 @@ fn mark_js_for_vars_disallowed(
     }
 }
 
-fn prescan_js_import(
-    tokens: &[Token],
-    start: usize,
-    counts: &mut HashMap<String, usize>,
-) -> usize {
+fn prescan_js_import(tokens: &[Token], start: usize, counts: &mut HashMap<String, usize>) -> usize {
     let end = find_stmt_end(tokens, start + 1, ScriptLang::Js);
     let mut i = start + 1;
     while i < end {
@@ -795,11 +887,7 @@ fn prescan_js_import(
     end
 }
 
-fn prescan_py_import(
-    tokens: &[Token],
-    start: usize,
-    counts: &mut HashMap<String, usize>,
-) -> usize {
+fn prescan_py_import(tokens: &[Token], start: usize, counts: &mut HashMap<String, usize>) -> usize {
     let end = find_stmt_end(tokens, start + 1, ScriptLang::Python);
     let is_from = is_ident(&tokens[start], "from");
     let mut i = start + 1;
@@ -958,6 +1046,7 @@ fn parse_py_with(
             ctx.lang,
             ctx.workspace,
             ctx.cwd,
+            ctx.script_env,
             0,
         );
         if !matches!(val, ScriptVal::Unknown) {
@@ -994,6 +1083,7 @@ fn parse_js_var_decl(
                             ctx.lang,
                             ctx.workspace,
                             ctx.cwd,
+                            ctx.script_env,
                             0,
                         );
                         if !matches!(val, ScriptVal::Unknown) {
@@ -1020,6 +1110,7 @@ fn parse_js_var_decl(
                         ctx.lang,
                         ctx.workspace,
                         ctx.cwd,
+                        ctx.script_env,
                         0,
                     ) {
                         for part in split_top_level_args(&tokens[i + 1..close]) {
@@ -1069,7 +1160,8 @@ fn eval_expr(
     env: &HashMap<String, ScriptVal>,
     lang: ScriptLang,
     workspace: &Path,
-    cwd: &Path,
+    cwd: Option<&Path>,
+    script_env: InlineScriptEnv<'_>,
     depth: usize,
 ) -> ScriptVal {
     if depth > MAX_EXPR_DEPTH {
@@ -1080,7 +1172,15 @@ fn eval_expr(
         return ScriptVal::Unknown;
     }
     if lang == ScriptLang::Js && is_ident(&tokens[0], "await") {
-        return eval_expr(&tokens[1..], env, lang, workspace, cwd, depth + 1);
+        return eval_expr(
+            &tokens[1..],
+            env,
+            lang,
+            workspace,
+            cwd,
+            script_env,
+            depth + 1,
+        );
     }
 
     // 1. 顶层 `+` 字符串拼接
@@ -1088,7 +1188,7 @@ fn eval_expr(
     if plus_parts.len() >= 2 {
         let mut acc: Option<ResolvedPath> = None;
         for part in plus_parts {
-            let val = eval_expr(part, env, lang, workspace, cwd, depth + 1);
+            let val = eval_expr(part, env, lang, workspace, cwd, script_env, depth + 1);
             let Some(rhs) = val.into_resolved_path() else {
                 return ScriptVal::Unknown;
             };
@@ -1113,7 +1213,7 @@ fn eval_expr(
         if slash_parts.len() >= 2 {
             let mut vals = Vec::with_capacity(slash_parts.len());
             for part in slash_parts {
-                let val = eval_expr(part, env, lang, workspace, cwd, depth + 1);
+                let val = eval_expr(part, env, lang, workspace, cwd, script_env, depth + 1);
                 let Some(rp) = val.into_resolved_path() else {
                     return ScriptVal::Unknown;
                 };
@@ -1134,6 +1234,7 @@ fn eval_expr(
             lang,
             workspace,
             cwd,
+            script_env,
             depth + 1,
         );
     }
@@ -1142,20 +1243,21 @@ fn eval_expr(
     let (mut cur, mut idx) = match &tokens[0].kind {
         TokKind::Str(s) => (ScriptVal::Exact(s.clone()), 1),
         TokKind::Template(segs) => {
-            let val = eval_template(segs, env, lang, workspace, cwd, depth + 1);
+            let val = eval_template(segs, env, lang, workspace, cwd, script_env, depth + 1);
             (val, 1)
         }
         TokKind::Ident(name) => {
             // 特判顶层 `require("...")`、`str(x)`、`String(x)`
             if tokens.len() >= 2 && tokens[1].kind == TokKind::LParen {
-                if let Some(close) = find_matching_delim(tokens, 1, TokKind::LParen, TokKind::RParen)
+                if let Some(close) =
+                    find_matching_delim(tokens, 1, TokKind::LParen, TokKind::RParen)
                 {
                     let args_slice = &tokens[2..close];
                     if lang == ScriptLang::Js && name == "require" {
                         let args = split_top_level_args(args_slice);
                         let val = if args.len() == 1
                             && let ScriptVal::Exact(spec) =
-                                eval_expr(args[0], env, lang, workspace, cwd, depth + 1)
+                                eval_expr(args[0], env, lang, workspace, cwd, script_env, depth + 1)
                             && let Some(m) = js_module_from_spec(&spec)
                         {
                             ScriptVal::Module(m)
@@ -1168,7 +1270,7 @@ fn eval_expr(
                     {
                         let args = split_top_level_args(args_slice);
                         let val = if args.len() == 1 {
-                            eval_expr(args[0], env, lang, workspace, cwd, depth + 1)
+                            eval_expr(args[0], env, lang, workspace, cwd, script_env, depth + 1)
                         } else {
                             ScriptVal::Unknown
                         };
@@ -1199,20 +1301,68 @@ fn eval_expr(
                     ScriptVal::Module(module) => {
                         resolve_module_export(module, prop).unwrap_or(ScriptVal::Unknown)
                     }
+                    ScriptVal::BuiltinFn(BuiltinFn::PyPath)
+                        if lang == ScriptLang::Python && prop == "cwd" =>
+                    {
+                        ScriptVal::BuiltinFn(BuiltinFn::Cwd)
+                    }
+                    // Python `Path` 纯词法属性/方法；严禁在此建模会跟随符号链接的 `Path.resolve()`。
+                    ScriptVal::Exact(s) if lang == ScriptLang::Python => {
+                        resolve_py_path_member(ResolvedPath::Exact(s), prop)
+                    }
+                    ScriptVal::Bounded(b) if lang == ScriptLang::Python => {
+                        resolve_py_path_member(ResolvedPath::Bounded(b), prop)
+                    }
                     _ => ScriptVal::Unknown,
                 };
                 idx += 2;
             }
             TokKind::LParen => {
-                let Some(close) = find_matching_delim(tokens, idx, TokKind::LParen, TokKind::RParen)
+                let Some(close) =
+                    find_matching_delim(tokens, idx, TokKind::LParen, TokKind::RParen)
                 else {
                     return ScriptVal::Unknown;
                 };
                 let args = split_top_level_args(&tokens[idx + 1..close]);
                 cur = match cur {
-                    ScriptVal::BuiltinFn(func) => {
-                        eval_builtin_call(func, &args, env, lang, workspace, cwd, depth + 1)
-                    }
+                    ScriptVal::BuiltinFn(func) => eval_builtin_call(
+                        func,
+                        &args,
+                        env,
+                        lang,
+                        workspace,
+                        cwd,
+                        script_env,
+                        depth + 1,
+                    ),
+                    ScriptVal::BoundMethod { receiver, kind } => match kind {
+                        PyPathMethod::JoinPath => {
+                            let mut vals = Vec::with_capacity(args.len() + 1);
+                            vals.push(*receiver);
+                            for arg in &args {
+                                let val = eval_expr(
+                                    arg,
+                                    env,
+                                    lang,
+                                    workspace,
+                                    cwd,
+                                    script_env,
+                                    depth + 1,
+                                );
+                                let Some(rp) = val.into_resolved_path() else {
+                                    return ScriptVal::Unknown;
+                                };
+                                vals.push(rp);
+                            }
+                            join_path_values(vals, ScriptLang::Python)
+                        }
+                        PyPathMethod::ExpandUser => {
+                            if !args.is_empty() {
+                                return ScriptVal::Unknown;
+                            }
+                            eval_expanduser_resolved(*receiver, script_env.home)
+                        }
+                    },
                     _ => ScriptVal::Unknown,
                 };
                 idx = close + 1;
@@ -1224,12 +1374,29 @@ fn eval_expr(
     cur
 }
 
+fn resolve_py_path_member(rp: ResolvedPath, prop: &str) -> ScriptVal {
+    match prop {
+        "parent" => eval_dirname_resolved(rp, true, false),
+        "name" => eval_basename_resolved(rp, None, true),
+        "joinpath" => ScriptVal::BoundMethod {
+            receiver: Box::new(rp),
+            kind: PyPathMethod::JoinPath,
+        },
+        "expanduser" => ScriptVal::BoundMethod {
+            receiver: Box::new(rp),
+            kind: PyPathMethod::ExpandUser,
+        },
+        _ => ScriptVal::Unknown,
+    }
+}
+
 fn eval_template(
     segs: &[TemplateSeg],
     env: &HashMap<String, ScriptVal>,
     lang: ScriptLang,
     workspace: &Path,
-    cwd: &Path,
+    cwd: Option<&Path>,
+    script_env: InlineScriptEnv<'_>,
     depth: usize,
 ) -> ScriptVal {
     if depth > MAX_EXPR_DEPTH {
@@ -1241,7 +1408,15 @@ fn eval_template(
             TemplateSeg::Lit(s) => ResolvedPath::Exact(s.clone()),
             TemplateSeg::Expr(src) => {
                 let inner_tokens = tokenize(src, lang);
-                let val = eval_expr(&inner_tokens, env, lang, workspace, cwd, depth + 1);
+                let val = eval_expr(
+                    &inner_tokens,
+                    env,
+                    lang,
+                    workspace,
+                    cwd,
+                    script_env,
+                    depth + 1,
+                );
                 let Some(rp) = val.into_resolved_path() else {
                     return ScriptVal::Unknown;
                 };
@@ -1259,13 +1434,39 @@ fn eval_template(
     }
 }
 
+fn resolve_tmpdir(tmpdir: Option<Option<&paths::NormalizedPath>>) -> Option<paths::NormalizedPath> {
+    match tmpdir {
+        None => paths::host_temp_dir(),
+        Some(Some(p)) => Some(p.clone()),
+        Some(None) => None,
+    }
+}
+
+/// 严格判断路径文本是否自带绝对根（排除 `~` 前缀，因脚本 API 不做 shell 波浪号展开）。
+fn is_absolute_no_tilde(s: &str) -> bool {
+    let trimmed = s.trim();
+    !trimmed.starts_with('~') && paths::is_absolute_or_tilde(trimmed)
+}
+
+/// 当 `cwd` 未知时，仅对严格绝对路径回传占位 `workspace`（下游 `parse_absolute` 不会读取 `cwd`），
+/// 相对路径与波浪号路径返回 `None` 避免静默回退 `workspace`。
+fn resolve_cwd_for_path<'a>(
+    raw: &str,
+    cwd: Option<&'a Path>,
+    workspace: &'a Path,
+) -> Option<&'a Path> {
+    cwd.or_else(|| is_absolute_no_tilde(raw).then_some(workspace))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn eval_builtin_call(
     func: BuiltinFn,
     args: &[&[Token]],
     env: &HashMap<String, ScriptVal>,
     lang: ScriptLang,
     workspace: &Path,
-    cwd: &Path,
+    cwd: Option<&Path>,
+    script_env: InlineScriptEnv<'_>,
     depth: usize,
 ) -> ScriptVal {
     match func {
@@ -1273,8 +1474,15 @@ fn eval_builtin_call(
             if !args.is_empty() {
                 return ScriptVal::Unknown;
             }
-            paths::host_temp_dir()
+            resolve_tmpdir(script_env.tmpdir)
                 .map(|p| ScriptVal::Exact(p.display_string()))
+                .unwrap_or(ScriptVal::Unknown)
+        }
+        BuiltinFn::Cwd => {
+            if !args.is_empty() {
+                return ScriptVal::Unknown;
+            }
+            cwd.map(|c| ScriptVal::Exact(c.to_string_lossy().into_owned()))
                 .unwrap_or(ScriptVal::Unknown)
         }
         BuiltinFn::PathJoin | BuiltinFn::PyPath => {
@@ -1283,7 +1491,7 @@ fn eval_builtin_call(
             }
             let mut vals = Vec::with_capacity(args.len());
             for arg in args {
-                let val = eval_expr(arg, env, lang, workspace, cwd, depth + 1);
+                let val = eval_expr(arg, env, lang, workspace, cwd, script_env, depth + 1);
                 let Some(rp) = val.into_resolved_path() else {
                     return ScriptVal::Unknown;
                 };
@@ -1292,13 +1500,16 @@ fn eval_builtin_call(
             join_path_values(vals, lang)
         }
         BuiltinFn::PathResolve => {
-            let mut cur_exact: Option<String> = Some(cwd.to_string_lossy().into_owned());
+            if lang == ScriptLang::Python && args.len() != 1 {
+                return ScriptVal::Unknown;
+            }
+            let mut cur_exact: Option<String> = cwd.map(|c| c.to_string_lossy().into_owned());
             let mut cur_bounded: Option<BoundedTempPath> = None;
             for arg in args {
-                let val = eval_expr(arg, env, lang, workspace, cwd, depth + 1);
+                let val = eval_expr(arg, env, lang, workspace, cwd, script_env, depth + 1);
                 match val.into_resolved_path() {
                     Some(ResolvedPath::Exact(s)) => {
-                        if paths::is_absolute_or_tilde(&s) {
+                        if is_absolute_no_tilde(&s) {
                             cur_bounded = None;
                             cur_exact = Some(s);
                         } else if let Some(b) = cur_bounded.take() {
@@ -1310,9 +1521,11 @@ fn eval_builtin_call(
                         } else if let Some(base) = cur_exact.take() {
                             cur_exact = Some(join_two_exact_paths(&base, &s, false));
                         }
+                        // `cwd` 未知且入参为相对路径时保持 `cur_exact = None`；
+                        // 若后续 JS 参数为绝对路径仍可重置，否则最终保守返回 `ScriptVal::Unknown`。
                     }
                     Some(ResolvedPath::Bounded(b)) => {
-                        // `BoundedTempPath` 始终带绝对 `parent`，在 `path.resolve` 中重置前序路径
+                        // `BoundedTempPath` 始终带绝对 `parent`，在 `path.resolve` / `abspath` 中重置前序路径
                         cur_exact = None;
                         cur_bounded = Some(b);
                     }
@@ -1327,15 +1540,76 @@ fn eval_builtin_call(
                 ScriptVal::Unknown
             }
         }
+        BuiltinFn::PathDirname => {
+            if args.len() != 1 {
+                return ScriptVal::Unknown;
+            }
+            let Some(rp) = eval_expr(args[0], env, lang, workspace, cwd, script_env, depth + 1)
+                .into_resolved_path()
+            else {
+                return ScriptVal::Unknown;
+            };
+            eval_dirname_resolved(rp, lang == ScriptLang::Js, lang == ScriptLang::Python)
+        }
+        BuiltinFn::PathBasename => {
+            if args.is_empty() || args.len() > 2 || (lang == ScriptLang::Python && args.len() != 1)
+            {
+                return ScriptVal::Unknown;
+            }
+            let Some(rp) = eval_expr(args[0], env, lang, workspace, cwd, script_env, depth + 1)
+                .into_resolved_path()
+            else {
+                return ScriptVal::Unknown;
+            };
+            let ext = if args.len() == 2 {
+                match eval_expr(args[1], env, lang, workspace, cwd, script_env, depth + 1) {
+                    ScriptVal::Exact(s) => Some(s),
+                    _ => return ScriptVal::Unknown,
+                }
+            } else {
+                None
+            };
+            eval_basename_resolved(rp, ext.as_deref(), lang == ScriptLang::Js)
+        }
+        BuiltinFn::PathNormalize => {
+            if args.len() != 1 {
+                return ScriptVal::Unknown;
+            }
+            let Some(rp) = eval_expr(args[0], env, lang, workspace, cwd, script_env, depth + 1)
+                .into_resolved_path()
+            else {
+                return ScriptVal::Unknown;
+            };
+            eval_normalize_resolved(rp, lang == ScriptLang::Js)
+        }
+        BuiltinFn::PathExpandUser => {
+            if args.len() != 1 {
+                return ScriptVal::Unknown;
+            }
+            let Some(rp) = eval_expr(args[0], env, lang, workspace, cwd, script_env, depth + 1)
+                .into_resolved_path()
+            else {
+                return ScriptVal::Unknown;
+            };
+            eval_expanduser_resolved(rp, script_env.home)
+        }
         BuiltinFn::FsMkdtemp => {
             let Some(first) = args.first() else {
                 return ScriptVal::Unknown;
             };
-            match eval_expr(first, env, lang, workspace, cwd, depth + 1).into_resolved_path() {
+            match eval_expr(first, env, lang, workspace, cwd, script_env, depth + 1)
+                .into_resolved_path()
+            {
                 Some(ResolvedPath::Exact(prefix)) => {
-                    let Some((parent, hint)) =
-                        paths::resolve_mktemp_parent_and_hint(&prefix, true, workspace, cwd)
-                    else {
+                    let Some(effective_cwd) = resolve_cwd_for_path(&prefix, cwd, workspace) else {
+                        return ScriptVal::Unknown;
+                    };
+                    let Some((parent, hint)) = paths::resolve_mktemp_parent_and_hint(
+                        &prefix,
+                        true,
+                        workspace,
+                        effective_cwd,
+                    ) else {
                         return ScriptVal::Unknown;
                     };
                     ScriptVal::Bounded(BoundedTempPath::new(parent, hint, false))
@@ -1375,26 +1649,29 @@ fn eval_builtin_call(
             }
 
             let parent = match dir_arg {
-                None => paths::host_temp_dir(),
+                None => resolve_tmpdir(script_env.tmpdir),
                 Some(toks) if toks.len() == 1 && is_ident(&toks[0], "None") => {
-                    paths::host_temp_dir()
+                    resolve_tmpdir(script_env.tmpdir)
                 }
-                Some(toks) => match eval_expr(toks, env, lang, workspace, cwd, depth + 1)
-                    .into_resolved_path()
-                {
-                    Some(ResolvedPath::Exact(dir)) => {
-                        paths::normalize_target(&dir, false, workspace, cwd)
+                Some(toks) => {
+                    match eval_expr(toks, env, lang, workspace, cwd, script_env, depth + 1)
+                        .into_resolved_path()
+                    {
+                        Some(ResolvedPath::Exact(dir)) => {
+                            resolve_cwd_for_path(&dir, cwd, workspace)
+                                .and_then(|c| paths::normalize_target(&dir, false, workspace, c))
+                        }
+                        Some(ResolvedPath::Bounded(b)) => Some(b.parent),
+                        None => None,
                     }
-                    Some(ResolvedPath::Bounded(b)) => Some(b.parent),
-                    None => None,
-                },
+                }
             };
             let Some(parent) = parent else {
                 return ScriptVal::Unknown;
             };
             let hint = match prefix_arg {
                 Some(toks) if !(toks.len() == 1 && is_ident(&toks[0], "None")) => {
-                    match eval_expr(toks, env, lang, workspace, cwd, depth + 1) {
+                    match eval_expr(toks, env, lang, workspace, cwd, script_env, depth + 1) {
                         ScriptVal::Exact(p) if !p.contains(['/', '\\']) => p,
                         _ => String::new(),
                     }
@@ -1405,6 +1682,263 @@ fn eval_builtin_call(
         }
         BuiltinFn::DeleteCall(_) => ScriptVal::Unknown,
     }
+}
+
+fn eval_dirname_resolved(
+    rp: ResolvedPath,
+    strip_trailing_sep: bool,
+    empty_if_no_sep: bool,
+) -> ScriptVal {
+    match rp {
+        ResolvedPath::Bounded(mut b) => {
+            if b.has_trailing_glob {
+                b.has_trailing_glob = false;
+                b.trailing_sep = false;
+                b.maybe_empty = false;
+                return ScriptVal::Bounded(b);
+            }
+            if b.trailing_sep && !strip_trailing_sep {
+                b.trailing_sep = false;
+                b.maybe_empty = false;
+                return ScriptVal::Bounded(b);
+            }
+            if b.tail_segments.pop().is_some() {
+                b.trailing_sep = false;
+                b.maybe_empty = false;
+                return ScriptVal::Bounded(b);
+            }
+            // 剥离随机临时目录段后，精确落回已知父目录（如 `/tmp`）。
+            ScriptVal::Exact(b.parent.display_string())
+        }
+        ResolvedPath::Exact(s) => {
+            if s.is_empty() {
+                return ScriptVal::Unknown;
+            }
+            let (root, rest) = split_lexical_root(&s);
+            let trimmed_rest = if strip_trailing_sep {
+                rest.trim_end_matches(['/', '\\'])
+            } else {
+                rest
+            };
+            if trimmed_rest.is_empty() {
+                return if !root.is_empty() {
+                    ScriptVal::Exact(root)
+                } else {
+                    ScriptVal::Exact(if empty_if_no_sep { "" } else { "." }.to_owned())
+                };
+            }
+            match trimmed_rest.rfind(['/', '\\']) {
+                Some(idx) => {
+                    let head = trimmed_rest[..idx].trim_end_matches(['/', '\\']);
+                    if head.is_empty() {
+                        ScriptVal::Exact(if root.is_empty() {
+                            trimmed_rest[..=idx].to_owned()
+                        } else {
+                            root
+                        })
+                    } else {
+                        ScriptVal::Exact(format!("{root}{head}"))
+                    }
+                }
+                None => {
+                    if !root.is_empty() {
+                        ScriptVal::Exact(root)
+                    } else {
+                        ScriptVal::Exact(if empty_if_no_sep { "" } else { "." }.to_owned())
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn eval_basename_resolved(
+    rp: ResolvedPath,
+    ext: Option<&str>,
+    strip_trailing_sep: bool,
+) -> ScriptVal {
+    match rp {
+        ResolvedPath::Bounded(b) => {
+            if b.has_trailing_glob || (b.trailing_sep && !strip_trailing_sep) {
+                return ScriptVal::Unknown;
+            }
+            let Some(last) = b.tail_segments.last() else {
+                // 未追加子段时末段是随机临时名，无法静态确定。
+                return ScriptVal::Unknown;
+            };
+            ScriptVal::Exact(strip_optional_ext(last, ext))
+        }
+        ResolvedPath::Exact(s) => {
+            if s.is_empty() {
+                return ScriptVal::Exact(String::new());
+            }
+            if !strip_trailing_sep && s.ends_with(['/', '\\']) {
+                return ScriptVal::Exact(String::new());
+            }
+            let (_, rest) = split_lexical_root(&s);
+            let trimmed = rest.trim_end_matches(['/', '\\']);
+            let name = match trimmed.rfind(['/', '\\']) {
+                Some(idx) => &trimmed[idx + 1..],
+                None => trimmed,
+            };
+            ScriptVal::Exact(strip_optional_ext(name, ext))
+        }
+    }
+}
+
+fn strip_optional_ext(name: &str, ext: Option<&str>) -> String {
+    if let Some(suffix) = ext
+        && !suffix.is_empty()
+        && let Some(stripped) = name.strip_suffix(suffix)
+    {
+        return stripped.to_owned();
+    }
+    name.to_owned()
+}
+
+fn eval_normalize_resolved(rp: ResolvedPath, keep_trailing_sep: bool) -> ScriptVal {
+    match rp {
+        ResolvedPath::Bounded(b) => ScriptVal::Bounded(b),
+        ResolvedPath::Exact(s) => {
+            if s.is_empty() {
+                return ScriptVal::Exact(".".to_owned());
+            }
+            let ends_with_sep = s.ends_with(['/', '\\']);
+            let (root, rest) = split_lexical_root(&s);
+            let sep = if root.contains('\\') || (s.contains('\\') && !s.contains('/')) {
+                '\\'
+            } else {
+                '/'
+            };
+            let mut segments: Vec<&str> = Vec::new();
+            let mut escaped_root = false;
+            for part in rest.split(['/', '\\']) {
+                match part {
+                    "" | "." => {}
+                    ".." => {
+                        if root.is_empty() {
+                            if segments.last().is_some_and(|&prev| prev != "..") {
+                                segments.pop();
+                            } else {
+                                segments.push("..");
+                            }
+                        } else if segments.pop().is_none() {
+                            escaped_root = true;
+                        }
+                    }
+                    seg => segments.push(seg),
+                }
+            }
+            if escaped_root {
+                // 绝不静默钳位绝对路径越根，交由 classify_target 判为 Critical。
+                return ScriptVal::Exact("/..".to_owned());
+            }
+            let mut out = if root.is_empty() && segments.is_empty() {
+                ".".to_owned()
+            } else {
+                format!("{root}{}", segments.join(&sep.to_string()))
+            };
+            if keep_trailing_sep && ends_with_sep && !out.ends_with(['/', '\\']) {
+                out.push(sep);
+            }
+            ScriptVal::Exact(out)
+        }
+    }
+}
+
+fn resolve_home(home: Option<Option<&paths::NormalizedPath>>) -> Option<String> {
+    match home {
+        None => crate::paths::home_dir().map(|p| p.to_string_lossy().into_owned()),
+        Some(Some(p)) => Some(p.display_string()),
+        Some(None) => None,
+    }
+}
+
+fn eval_expanduser_resolved(
+    rp: ResolvedPath,
+    home: Option<Option<&paths::NormalizedPath>>,
+) -> ScriptVal {
+    match rp {
+        ResolvedPath::Bounded(b) => ScriptVal::Bounded(b),
+        ResolvedPath::Exact(s) => {
+            if s == "~" {
+                return match resolve_home(home) {
+                    Some(h) => ScriptVal::Exact(h),
+                    None => match home {
+                        // `HOME` 已被污染/动态覆盖/清空：保守退化为动态未知，避免回退误放行。
+                        Some(None) => ScriptVal::Unknown,
+                        // 沿用宿主环境但宿主无 `HOME`：保留 `~` 命中 Critical。
+                        _ => ScriptVal::Exact(s),
+                    },
+                };
+            }
+            if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+                return match resolve_home(home) {
+                    Some(h) => ScriptVal::Exact(join_two_exact_paths(&h, rest, false)),
+                    None => match home {
+                        Some(None) => ScriptVal::Unknown,
+                        _ => ScriptVal::Exact(s),
+                    },
+                };
+            }
+            if s.starts_with('~') {
+                return if s.contains(['/', '\\']) {
+                    ScriptVal::Unknown
+                } else {
+                    ScriptVal::Exact(s)
+                };
+            }
+            ScriptVal::Exact(s)
+        }
+    }
+}
+
+/// 拆分纯词法根前缀（POSIX `/`、Windows 盘符根 `C:\`、UNC `\\server\share\`、当前盘根 `\`）。
+fn split_lexical_root(s: &str) -> (String, &str) {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+    {
+        let sep = bytes[2] as char;
+        let rest = s[3..].trim_start_matches(['/', '\\']);
+        return (format!("{}:{sep}", bytes[0] as char), rest);
+    }
+    if let Some(after_unc) = s.strip_prefix(r"\\") {
+        let mut cursor = 0usize;
+        let mut parts_found = 0usize;
+        let ab = after_unc.as_bytes();
+        while parts_found < 2 && cursor < ab.len() {
+            while cursor < ab.len() && matches!(ab[cursor], b'\\' | b'/') {
+                cursor += 1;
+            }
+            let start = cursor;
+            while cursor < ab.len() && !matches!(ab[cursor], b'\\' | b'/') {
+                cursor += 1;
+            }
+            if cursor > start {
+                parts_found += 1;
+            }
+        }
+        if parts_found == 2 {
+            let root_body = after_unc[..cursor].replace('/', "\\");
+            let rest = after_unc[cursor..].trim_start_matches(['/', '\\']);
+            let root = if rest.is_empty() && !after_unc[cursor..].starts_with(['/', '\\']) {
+                format!(r"\\{root_body}")
+            } else {
+                format!(r"\\{root_body}\")
+            };
+            return (root, rest);
+        }
+    }
+    if s.starts_with('\\') {
+        return ("\\".to_owned(), s.trim_start_matches(['/', '\\']));
+    }
+    if s.starts_with('/') {
+        return ("/".to_owned(), s.trim_start_matches('/'));
+    }
+    (String::new(), s)
 }
 
 fn concat_script_paths(lhs: ResolvedPath, rhs: ResolvedPath) -> Option<ResolvedPath> {
@@ -1433,7 +1967,7 @@ fn join_path_values(vals: Vec<ResolvedPath>, lang: ScriptLang) -> ScriptVal {
                 ResolvedPath::Exact(join_two_exact_paths(&base, &seg, reset_on_abs))
             }
             (ResolvedPath::Bounded(b), ResolvedPath::Exact(seg)) => {
-                if reset_on_abs && paths::is_absolute_or_tilde(&seg) {
+                if reset_on_abs && is_absolute_no_tilde(&seg) {
                     ResolvedPath::Exact(seg)
                 } else {
                     match b.join_segment(&seg) {
@@ -1459,7 +1993,7 @@ fn join_two_exact_paths(base: &str, seg: &str, reset_on_abs: bool) -> String {
     if base.is_empty() {
         return seg.to_owned();
     }
-    if reset_on_abs && paths::is_absolute_or_tilde(seg) {
+    if reset_on_abs && is_absolute_no_tilde(seg) {
         return seg.to_owned();
     }
     let mut out = String::with_capacity(base.len() + seg.len() + 1);
@@ -1488,6 +2022,7 @@ fn js_module_from_spec(spec: &str) -> Option<ModuleKind> {
         "fs/promises" => Some(ModuleKind::FsPromises),
         "os" => Some(ModuleKind::Os),
         "path" | "path/posix" | "path/win32" => Some(ModuleKind::Path),
+        "process" => Some(ModuleKind::Process),
         _ => None,
     }
 }
@@ -1517,11 +2052,26 @@ fn resolve_module_export(module: ModuleKind, name: &str) -> Option<ScriptVal> {
             Some(ScriptVal::BuiltinFn(BuiltinFn::DeleteCall("rmdirSync(")))
         }
         (ModuleKind::Os, "tmpdir") => Some(ScriptVal::BuiltinFn(BuiltinFn::OsTmpdir)),
+        (ModuleKind::Os, "getcwd") | (ModuleKind::Process, "cwd") => {
+            Some(ScriptVal::BuiltinFn(BuiltinFn::Cwd))
+        }
         (ModuleKind::Os, "path") => Some(ScriptVal::Module(ModuleKind::OsPath)),
         (ModuleKind::Path | ModuleKind::OsPath, "join") => {
             Some(ScriptVal::BuiltinFn(BuiltinFn::PathJoin))
         }
-        (ModuleKind::Path, "resolve") => Some(ScriptVal::BuiltinFn(BuiltinFn::PathResolve)),
+        (ModuleKind::Path, "resolve") | (ModuleKind::OsPath, "abspath") => {
+            Some(ScriptVal::BuiltinFn(BuiltinFn::PathResolve))
+        }
+        (ModuleKind::Path | ModuleKind::OsPath, "dirname") => {
+            Some(ScriptVal::BuiltinFn(BuiltinFn::PathDirname))
+        }
+        (ModuleKind::Path | ModuleKind::OsPath, "basename") => {
+            Some(ScriptVal::BuiltinFn(BuiltinFn::PathBasename))
+        }
+        (ModuleKind::Path, "normalize") | (ModuleKind::OsPath, "normpath") => {
+            Some(ScriptVal::BuiltinFn(BuiltinFn::PathNormalize))
+        }
+        (ModuleKind::OsPath, "expanduser") => Some(ScriptVal::BuiltinFn(BuiltinFn::PathExpandUser)),
         (ModuleKind::Shutil, "rmtree") => {
             Some(ScriptVal::BuiltinFn(BuiltinFn::DeleteCall("rmtree(")))
         }
@@ -1583,9 +2133,7 @@ fn tokenize(code: &str, lang: ScriptLang) -> Vec<Token> {
                 }
             }
             // Python 带前缀字面串：`r'...'`、`f"..."`、`rf"..."`、`b'...'`、`u'...'`
-            b'r' | b'R' | b'f' | b'F' | b'b' | b'B' | b'u' | b'U'
-                if lang == ScriptLang::Python =>
-            {
+            b'r' | b'R' | b'f' | b'F' | b'b' | b'B' | b'u' | b'U' if lang == ScriptLang::Python => {
                 if let Some((tok, next)) = try_lex_py_prefixed_string(code, i) {
                     out.push(tok);
                     i = next;
@@ -1742,9 +2290,7 @@ fn tokenize(code: &str, lang: ScriptLang) -> Vec<Token> {
                 });
                 i = end;
             }
-            b'?' | b'|' | b'&'
-                if i + 2 < len && bytes[i + 1] == b && bytes[i + 2] == b'=' =>
-            {
+            b'?' | b'|' | b'&' if i + 2 < len && bytes[i + 1] == b && bytes[i + 2] == b'=' => {
                 out.push(Token {
                     kind: TokKind::CompoundEq,
                     start: i,
@@ -2001,7 +2547,9 @@ fn is_ident_start(b: u8) -> bool {
 
 fn scan_ident_end(bytes: &[u8], start: usize) -> usize {
     let mut i = start + 1;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$') {
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+    {
         i += 1;
     }
     i

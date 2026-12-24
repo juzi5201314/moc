@@ -4,6 +4,7 @@
 //! 2. 第二层（`GuardVerdict::Confirm`）：跨平台语义破坏性分析（PowerShell/Cmd/POSIX/Git Bash/内联脚本）
 //!    与自定义 `deny_patterns` 正则规则，按目标路径分级给出人类可读风险摘要与精准片段。
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use moc_i18n::t;
@@ -148,6 +149,7 @@ pub(crate) struct GuardContext<'a> {
     pub(crate) shell_kind: Option<ShellKind>,
     pub(crate) workspace: &'a Path,
     pub(crate) cwd: &'a Path,
+    pub(crate) env: Option<&'a BTreeMap<String, String>>,
     pub(crate) safety_guard: bool,
     pub(crate) deny_patterns: &'a [String],
     pub(crate) grants: &'a [DangerousGrant],
@@ -214,7 +216,10 @@ impl DangerFinding {
         }
     }
 
-    pub(super) fn encoded_powershell(snippet: String, snippet_span: Option<(usize, usize)>) -> Self {
+    pub(super) fn encoded_powershell(
+        snippet: String,
+        snippet_span: Option<(usize, usize)>,
+    ) -> Self {
         Self {
             summary: t!("core.err.guard_summary_encoded_ps").into_owned(),
             snippet,
@@ -239,13 +244,19 @@ pub(super) enum GuardOutcome {
 pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, ToolError> {
     let mut findings: Vec<DangerFinding> = Vec::new();
 
+    let mut suppressed_rm_spans: Vec<(usize, usize)> = Vec::new();
     if ctx.safety_guard {
         let outcome = match ctx.shell_kind {
             Some(ShellKind::PowerShell) => {
                 windows::inspect_powershell(command, ctx.workspace, ctx.cwd, 0)
             }
             Some(ShellKind::Cmd) => windows::inspect_cmd(command, ctx.workspace, ctx.cwd, 0),
-            _ => posix::inspect_posix(command, ctx.workspace, ctx.cwd, 0),
+            _ => {
+                let result =
+                    posix::inspect_posix_detailed(command, ctx.workspace, ctx.cwd, ctx.env, 0);
+                suppressed_rm_spans = result.inspected_rm_spans;
+                result.outcome
+            }
         };
         match outcome {
             GuardOutcome::Reject { code, message } => {
@@ -257,7 +268,12 @@ pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVer
     }
 
     let mut pattern_finding: Option<DangerFinding> = None;
-    if let Some(matched) = patterns::match_rule(ctx.deny_patterns, command, ctx.shell_kind)? {
+    if let Some(matched) = patterns::match_rule_with_suppressed(
+        ctx.deny_patterns,
+        command,
+        ctx.shell_kind,
+        &suppressed_rm_spans,
+    )? {
         let pattern = &ctx.deny_patterns[matched.index];
         let matched_text = &command[matched.start..matched.end];
         let rm_prefix = patterns::recursive_force_prefix(matched_text);
@@ -303,7 +319,8 @@ pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVer
     if let Some(finding) = pattern_finding {
         // 如果语义层已捕获该删除命令并全部放行，避免默认的 `rm -rf` 通用正则重复弹窗；
         // 自定义规则或非删除类正则仍需独立接受豁免校验。
-        let superseded_by_semantic = had_semantic && matches!(finding.kind, DangerKind::DeleteDynamic);
+        let superseded_by_semantic =
+            had_semantic && matches!(finding.kind, DangerKind::DeleteDynamic);
         if !superseded_by_semantic && !is_finding_exempted(&finding, command, ctx) {
             return Ok(GuardVerdict::Confirm(finding));
         }
@@ -372,6 +389,9 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
             } | DangerKind::DeletePaths {
                 risk: TargetRisk::WorkspaceRoot,
                 ..
+            } | DangerKind::DeleteWithinDir {
+                risk: TargetRisk::WorkspaceRoot,
+                ..
             }
         );
         if !is_workspace_root
@@ -404,7 +424,10 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
             DangerKind::DeletePaths {
                 risk: TargetRisk::OutsideWorkspace,
                 normalized,
-            } => !normalized.is_empty() && normalized.iter().all(|p| p.is_same_or_descendant(allowed)),
+            } => {
+                !normalized.is_empty()
+                    && normalized.iter().all(|p| p.is_same_or_descendant(allowed))
+            }
             DangerKind::DeleteWithinDir {
                 risk: TargetRisk::OutsideWorkspace,
                 parent,
@@ -590,7 +613,11 @@ pub(super) fn byte_span_to_char_span(
     start: usize,
     end: usize,
 ) -> Option<(usize, usize)> {
-    if start > end || end > source.len() || !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+    if start > end
+        || end > source.len()
+        || !source.is_char_boundary(start)
+        || !source.is_char_boundary(end)
+    {
         return None;
     }
     let char_start = source[..start].chars().count();
@@ -674,11 +701,32 @@ pub(super) fn finding_for_within_dir(
     source: &'static str,
     is_delete: bool,
 ) -> DangerFinding {
-    let target = bounded.display_string();
+    finding_for_local_glob(
+        risk,
+        &bounded.parent,
+        &bounded.display_string(),
+        snippet,
+        snippet_span,
+        source,
+        is_delete,
+    )
+}
+
+/// 为「已知父目录下的局域尾通配符或受界子路径」构造一致的 `DangerFinding`（复用既有 i18n key）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finding_for_local_glob(
+    risk: TargetRisk,
+    parent: &NormalizedPath,
+    display: &str,
+    snippet: &str,
+    snippet_span: Option<(usize, usize)>,
+    source: &'static str,
+    is_delete: bool,
+) -> DangerFinding {
     let kind = if is_delete {
         DangerKind::DeleteWithinDir {
             risk,
-            parent: bounded.parent.clone(),
+            parent: parent.clone(),
         }
     } else {
         DangerKind::Other
@@ -688,7 +736,7 @@ pub(super) fn finding_for_within_dir(
             summary: t!("core.err.guard_summary_root").into_owned(),
             snippet: snippet.to_owned(),
             snippet_span,
-            reason: t!("core.err.guard_reason_root", target = target).into_owned(),
+            reason: t!("core.err.guard_reason_root", target = display).into_owned(),
             source: source.to_owned(),
             allow_session: false,
             kind,
@@ -697,7 +745,7 @@ pub(super) fn finding_for_within_dir(
             summary: t!("core.err.guard_summary_outside").into_owned(),
             snippet: snippet.to_owned(),
             snippet_span,
-            reason: t!("core.err.guard_reason_outside", target = target).into_owned(),
+            reason: t!("core.err.guard_reason_outside", target = display).into_owned(),
             source: source.to_owned(),
             allow_session: true,
             kind,
@@ -706,7 +754,7 @@ pub(super) fn finding_for_within_dir(
             summary: t!("core.err.guard_summary_workspace_root").into_owned(),
             snippet: snippet.to_owned(),
             snippet_span,
-            reason: t!("core.err.guard_reason_workspace_root", target = target).into_owned(),
+            reason: t!("core.err.guard_reason_workspace_root", target = display).into_owned(),
             source: source.to_owned(),
             allow_session: true,
             kind,
@@ -715,7 +763,7 @@ pub(super) fn finding_for_within_dir(
             summary: t!("core.err.guard_summary_dynamic").into_owned(),
             snippet: snippet.to_owned(),
             snippet_span,
-            reason: t!("core.err.guard_reason_dynamic", target = target).into_owned(),
+            reason: t!("core.err.guard_reason_dynamic", target = display).into_owned(),
             source: source.to_owned(),
             allow_session: true,
             kind: DangerKind::DeleteDynamic,
