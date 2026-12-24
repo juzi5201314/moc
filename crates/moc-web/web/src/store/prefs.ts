@@ -195,7 +195,7 @@ function fromWire(state: WebState): Prefs {
     widgets: state.widgets ?? true,
     sketches: state.sketches ?? true,
     sketchStyle,
-    visualBoost: state.visual_boost ?? false,
+    visualBoost: state.visual_boost ?? true,
     contextIndicator: CONTEXT_INDICATORS.includes(state.context_indicator as WebContextIndicator)
       ? (state.context_indicator as WebContextIndicator)
       : "zones",
@@ -385,7 +385,7 @@ export const usePrefs = create<PrefsStore>()((set, get) => ({
   widgets: true,
   sketches: true,
   sketchStyle: "hand_drawn",
-  visualBoost: false,
+  visualBoost: true,
   contextIndicator: "zones",
   workspaces: [],
 

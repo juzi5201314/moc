@@ -33,7 +33,7 @@ moc web 已启动：http://127.0.0.1:7432/
 - **工作流明细**：普通历史轮次完成后折成摘要，计划与子代理交付保持常显。展开长工作流时只读取可见区附近的活动页，复制含中间正文的整轮回复时按顺序补齐；遇到超长历史分段时按条目游标翻页，支持 `Load older` 与 `Retry`。
 - **嵌入式交互组件**：模型可通过内置 `generative-ui` 技能生成 ```` ```widget ```` 交互页面（或写入会话工件在侧栏预览），支持流式预览、源码切换、重置、复制、导出 `.html`、全屏查看与深浅主题联动，报错时可一键回填让助手修复。可在 `Settings → General → Appearance` 开关 **Interactive Widgets**（保存于 `~/.moc/web.toml`，默认开启）。
 - **双向协作矢量画板**：模型可通过内置 `vector-sketch` 技能绘制架构图、流程图、线框图与截图批注（支持 `elkjs` 自动排版与深浅色板），提供 **Hand-drawn（默认）** / **Clean** / **Blueprint** 三种风格。点击「Edit in Sketch」可二次编辑，每次保存生成新的递增版本（`-v1.json` → `-v2.json`）并将渲染图与 JSON URI 附回输入框。可在 `Settings → General → Appearance` 开关 **Vector Sketches** 或切换默认风格（保存于 `~/.moc/web.toml`）。
-- **可视化倾向增强（Visual Boost）**：在 `Settings → General → Appearance` 开启 **Visual Boost**（默认关闭，仅对 WebUI 顶层会话生效，保存于 `~/.moc/web.toml`）后，会在系统提示词中追加可视化倾向提醒，按生成与表达复杂度从低到高引导模型优先选用 Mermaid 图表、矢量画板或 HTML 交互组件。
+- **可视化倾向增强（Visual Boost）**：在 `Settings → General → Appearance` 开关 **Visual Boost**（默认开启，仅对 WebUI 顶层会话生效，保存于 `~/.moc/web.toml`），会在系统提示词中追加可视化倾向提醒，按生成与表达复杂度从低到高引导模型优先选用 Mermaid 图表、矢量画板或 HTML 交互组件。
 - **右侧检查面板**：采用侧边资源管理器（**Files** / **Changes**）加多标签工作台布局，支持上下分屏、固定标签与拖拽重排：
   - **Files**：浏览或编辑工作区文件、拖拽上传、删除到回收站，并查看会话空间内的 `Plans`、`Artifacts`、`Widgets`、`Sketches`、`Images` 与 `Skills`（`Outputs`、`Jobs`、`Browser`、`History`、`Tools` 等内部运行空间默认收于底部 `Internal` 折叠组）。
   - **Changes / Diff**：汇总会话文件改动并打开单文件差异标签。

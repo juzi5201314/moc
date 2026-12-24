@@ -158,7 +158,7 @@ impl Default for WebState {
             widgets: true,
             sketches: true,
             sketch_style: WebSketchStyle::HandDrawn,
-            visual_boost: false,
+            visual_boost: true,
             context_indicator: WebContextIndicator::Zones,
             workspaces: Vec::new(),
         }
