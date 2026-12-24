@@ -11,7 +11,7 @@
 //! - **服务端通知（S→C）**：[`update::SessionUpdateMethod`]（含 [`update::SessionUpdate::BtwEvent`]
 //!   以及权限确认/提问事件，后者由 [`lifecycle::SessionInteractionReply`] 结算）、
 //!   [`lifecycle::SessionSubscriptionLagged`]、[`lifecycle::SessionStatusUpdated`]、
-//!   [`management::PricingUpdated`]、[`mcp::McpStatusUpdated`]、[`skills::SkillsProgress`]、
+//!   [`management::PricingUpdated`]、[`mcp::McpStatusUpdated`]、[`skills::SkillsProgress`] / [`skills::SkillsChanged`]、
 //!   [`web::WebStateUpdated`]。
 //!
 //! 方向隔离是强制的：服务端收到非客户端请求方法（如 `session/update`）或未知方法名，
@@ -86,11 +86,13 @@ pub use diff::{
     build_hunks_from_changes,
 };
 pub use fs::{
-    FS_LIST_DIR_MAX_ENTRIES, FS_READ_FILE_DEFAULT_MAX_BYTES, FS_READ_FILE_MAX_BYTES, FsCreateDir,
-    FsCreateDirParams, FsCreateDirResult, FsCreateFile, FsCreateFileParams, FsCreateFileResult,
-    FsDelete, FsDeleteParams, FsDirEntry, FsEntryKind, FsFileEncoding, FsListDir, FsListDirParams,
-    FsListDirResult, FsReadFile, FsReadFileParams, FsReadFileResult, FsRename, FsRenameParams,
-    FsRenameResult, FsWriteFile, FsWriteFileParams, FsWriteFileResult,
+    FS_BATCH_MAX_ITEMS, FS_LIST_DIR_MAX_ENTRIES, FS_READ_FILE_DEFAULT_MAX_BYTES,
+    FS_READ_FILE_MAX_BYTES, FsCreateDir, FsCreateDirParams, FsCreateDirResult, FsCreateFile,
+    FsCreateFileParams, FsCreateFileResult, FsDelete, FsDeleteParams, FsDirEntry, FsEntryKind,
+    FsFileEncoding, FsListDir, FsListDirBatchItem, FsListDirParams, FsListDirResult, FsListDirs,
+    FsListDirsParams, FsListDirsResult, FsReadFile, FsReadFileParams, FsReadFileResult, FsRename,
+    FsRenameParams, FsRenameResult, FsStat, FsStatItem, FsStatParams, FsStatResult, FsWriteFile,
+    FsWriteFileParams, FsWriteFileResult,
 };
 pub use history::{
     ChatHistoryPreview, HistoryChildChange, HistoryChildGroup, HistoryChildPreview,
@@ -116,8 +118,8 @@ pub use lifecycle::{
     SessionDetach, SessionDetachParams, SessionInteractionReply, SessionInteractionReplyParams,
     SessionInteractionReplyResult, SessionOutcomeStatus, SessionRunState, SessionSnapshot,
     SessionStatusSummary, SessionStatusUpdated, SessionSubscriptionLagged,
-    SessionSubscriptionLaggedParams, SessionSwarmStatus, SessionWaitingKind,
-    SkillsCompactSnapshot, SkillsCompactStatePhase,
+    SessionSubscriptionLaggedParams, SessionSwarmStatus, SessionWaitingKind, SkillsCompactSnapshot,
+    SkillsCompactStatePhase,
 };
 pub use management::{
     CatalogModel, ChoiceOption, ConfigAction, ConfigField, ConfigManage, ConfigReply, ConfigScope,
@@ -133,8 +135,8 @@ pub use mcp::{
 pub use permission::{
     PermissionDetails, PermissionOption, PermissionOptionKind, PermissionRequestParams,
     PermissionResult, PermissionScope, PermissionSpanTarget, PermissionTextSpan, command_options,
-    command_options_with_scopes, dangerous_options, dangerous_options_with_scopes,
-    default_options, path_options, path_options_with_scopes,
+    command_options_with_scopes, dangerous_options, dangerous_options_with_scopes, default_options,
+    path_options, path_options_with_scopes,
 };
 pub use plan::{
     GrillDecision, GrillIntensity, PlanAction, PlanAnnotation, PlanInfo, PlanStatus,
@@ -155,37 +157,38 @@ pub use prompt::{
 };
 pub use resources::{
     ResourceCandidate, ResourceComplete, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspect, ResourceInspectParams, ResourceInspectResult, ResourceList, ResourceListEntry,
-    ResourceListParams, ResourceListResult, ResourceRead, ResourceReadParams, ResourceReadResult,
-    ResourceRefInfo, ResourceWrite, ResourceWriteParams, ResourceWriteResult,
+    ResourceInspect, ResourceInspectParams, ResourceInspectResult, ResourceList,
+    ResourceListBatch, ResourceListBatchItem, ResourceListBatchParams, ResourceListBatchResult,
+    ResourceListEntry, ResourceListParams, ResourceListResult, ResourceRead, ResourceReadParams,
+    ResourceReadResult, ResourceRefInfo, ResourceWrite, ResourceWriteParams, ResourceWriteResult,
 };
 pub use session::ContextCompaction;
 pub use session::{
     CompactResult, CompactStage, ContextContentResult, ContextContentSection, ContextReadResult,
     ContextUsageResult, ContextUsageSection, FailureCategory, FailurePhase, GoalAction,
     GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, ModelSwitchOverflow, ModelUsageSummary,
-    PromptFailure, ReminderItem, ReminderStamp, ResponseMeta,
-    SessionAutonomy, SessionCompact, SessionCompactParams, SessionContext, SessionContextClose,
-    SessionContextCloseParams, SessionContextContent, SessionContextContentParams,
-    SessionContextParams, SessionContextRead, SessionContextReadParams, SessionDelete,
-    SessionDeleteParams, SessionEngine, SessionGoal, SessionGoalParams, SessionGoalResult,
-    SessionInfo, SessionList, SessionListParams, SessionListResult, SessionLoad, SessionLoadPage,
-    SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
-    SessionLockInfo, SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPermission,
-    SessionReask, SessionReaskParams, SessionRedo, SessionRedoParams, SessionRegenerateTitle,
-    SessionRegenerateTitleParams, SessionRename, SessionRenameParams, SessionRewind,
-    SessionRewindParams, SessionSearch, SessionSearchHit, SessionSearchMatch, SessionSearchParams,
-    SessionSearchResult, SessionSetAutonomy, SessionSetAutonomyParams, SessionSetEngine,
-    SessionSetEngineParams, SessionSetFastMode, SessionSetFastModeParams, SessionSetModel,
-    SessionSetModelParams, SessionSetModelResult, SessionSetPermission, SessionSetPermissionParams,
-    SessionTools, SessionToolsParams, SessionUnload, SessionUnloadParams, SessionUnlock,
-    SessionUnlockParams, SessionUsage, SessionUsageParams, SessionUsageResult, TextSpan,
-    ToolExecution, ToolStatus, TranscriptChildCall, TranscriptEntry, UsageSource,
+    PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SessionAutonomy, SessionCompact,
+    SessionCompactParams, SessionContext, SessionContextClose, SessionContextCloseParams,
+    SessionContextContent, SessionContextContentParams, SessionContextParams, SessionContextRead,
+    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionEngine, SessionGoal,
+    SessionGoalParams, SessionGoalResult, SessionInfo, SessionList, SessionListParams,
+    SessionListResult, SessionLoad, SessionLoadPage, SessionLoadPageParams, SessionLoadPageResult,
+    SessionLoadParams, SessionLoadResult, SessionLockInfo, SessionModelOverflowAction, SessionNew,
+    SessionNewParams, SessionPermission, SessionReask, SessionReaskParams, SessionRedo,
+    SessionRedoParams, SessionRegenerateTitle, SessionRegenerateTitleParams, SessionRename,
+    SessionRenameParams, SessionRewind, SessionRewindParams, SessionSearch, SessionSearchHit,
+    SessionSearchMatch, SessionSearchParams, SessionSearchResult, SessionSetAutonomy,
+    SessionSetAutonomyParams, SessionSetEngine, SessionSetEngineParams, SessionSetFastMode,
+    SessionSetFastModeParams, SessionSetModel, SessionSetModelParams, SessionSetModelResult,
+    SessionSetPermission, SessionSetPermissionParams, SessionTools, SessionToolsParams,
+    SessionUnload, SessionUnloadParams, SessionUnlock, SessionUnlockParams, SessionUsage,
+    SessionUsageParams, SessionUsageResult, TextSpan, ToolExecution, ToolStatus,
+    TranscriptChildCall, TranscriptEntry, UsageSource,
 };
 pub use skills::{
-    SkillInfo, SkillsCancel, SkillsCompact, SkillsCompactAction, SkillsCompactParams,
-    SkillsCompactResult, SkillsList, SkillsListParams, SkillsListResult, SkillsProgress,
-    SkillsProgressParams,
+    SkillInfo, SkillsCancel, SkillsChanged, SkillsChangedMethod, SkillsCompact,
+    SkillsCompactAction, SkillsCompactParams, SkillsCompactResult, SkillsList, SkillsListParams,
+    SkillsListResult, SkillsProgress, SkillsProgressParams,
 };
 pub use swarm::*;
 pub use todo::{TodoItem, TodoPhase, TodoStatus, parse_todos, render_todos};
@@ -357,6 +360,7 @@ mod tests {
                 "session/status_updated",
             ),
             (<SkillsProgress as Method>::NAME, "skills/progress"),
+            (<SkillsChangedMethod as Method>::NAME, "skills/changed"),
             (<WebStateUpdated as Method>::NAME, "web/state_updated"),
             (<McpStatusUpdated as Method>::NAME, "mcp/status_updated"),
             (<PricingUpdated as Method>::NAME, "pricing/updated"),
@@ -409,6 +413,7 @@ mod tests {
         server_notification::<SessionSubscriptionLagged>();
         server_notification::<SessionStatusUpdated>();
         server_notification::<SkillsProgress>();
+        server_notification::<SkillsChangedMethod>();
         server_notification::<WebStateUpdated>();
         server_notification::<PricingUpdated>();
         client::<McpList>();

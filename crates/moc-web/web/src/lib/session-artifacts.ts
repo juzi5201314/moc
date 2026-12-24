@@ -11,7 +11,7 @@ import type { MsgKey } from "@/lib/i18n";
 import { PLAN_STATUS_META } from "@/lib/plan-annotation";
 import type { Block } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
-import type { PlanInfo, ResourceListEntry, ResourceListResult } from "@/protocol/types";
+import type { PlanInfo, ResourceListBatchResult, ResourceListEntry } from "@/protocol/types";
 import { useComposer } from "@/store/composer";
 import { requestComposerFocus } from "@/store/ui";
 
@@ -49,35 +49,16 @@ export function artifactSubtypeLabel(subtype: ArtifactSubtype, t: Translate): st
   }
 }
 
-/** 仅列举面向用户的 4 类会话交付物目录（不含 outputs / jobs / browser）。 */
-export async function fetchSessionUserArtifacts(sessionId: string): Promise<RawResourceArtifact[]> {
-  const [artList, widgetList, sketchList, imageList] = await Promise.all([
-    rpc
-      .call<ResourceListResult>("resource/list", {
-        session_id: sessionId,
-        uri: "artifact://artifacts",
-      })
-      .catch(() => null),
-    rpc
-      .call<ResourceListResult>("resource/list", {
-        session_id: sessionId,
-        uri: "artifact://widgets",
-      })
-      .catch(() => null),
-    rpc
-      .call<ResourceListResult>("resource/list", {
-        session_id: sessionId,
-        uri: "artifact://sketches",
-      })
-      .catch(() => null),
-    rpc
-      .call<ResourceListResult>("resource/list", {
-        session_id: sessionId,
-        uri: "artifact://images",
-      })
-      .catch(() => null),
-  ]);
+const USER_ARTIFACT_URIS = [
+  "artifact://artifacts",
+  "artifact://widgets",
+  "artifact://sketches",
+  "artifact://images",
+] as const;
 
+function collectUserArtifacts(
+  results: ReadonlyArray<ResourceListEntry[] | undefined>,
+): RawResourceArtifact[] {
   const out: RawResourceArtifact[] = [];
   const push = (
     entries: ResourceListEntry[] | undefined,
@@ -94,22 +75,42 @@ export async function fetchSessionUserArtifacts(sessionId: string): Promise<RawR
       });
     }
   };
-  push(artList?.entries, "artifact");
-  push(widgetList?.entries, "widget");
-  push(sketchList?.entries, "sketch");
-  push(imageList?.entries, "artifact");
+  push(results[0], "artifact");
+  push(results[1], "widget");
+  push(results[2], "sketch");
+  push(results[3], "artifact");
   return out;
 }
 
-/** 列举磁盘上的计划文件（补充不在当前视图快照中的计划，例如历史计划）。 */
-export async function fetchSessionPlanFiles(sessionId: string): Promise<ResourceListEntry[]> {
-  const result = await rpc
-    .call<ResourceListResult>("resource/list", {
+/** 仅列举面向用户的 4 类会话交付物目录（单次批量 RPC，不含 outputs / jobs / browser）。 */
+export async function fetchSessionUserArtifacts(sessionId: string): Promise<RawResourceArtifact[]> {
+  const reply = await rpc
+    .call<ResourceListBatchResult>("resource/list_batch", {
       session_id: sessionId,
-      uri: "local://",
+      uris: [...USER_ARTIFACT_URIS],
     })
     .catch(() => null);
-  return (result?.entries ?? []).filter((entry) => entry.kind === "file");
+  if (!reply) return [];
+  return collectUserArtifacts(reply.items.map((item) => item.result?.entries));
+}
+
+/** 单次批量列举磁盘计划文件与 4 类会话交付物目录。 */
+export async function fetchSessionArtifactsAndPlans(sessionId: string): Promise<{
+  planFiles: ResourceListEntry[];
+  artifacts: RawResourceArtifact[];
+}> {
+  const reply = await rpc
+    .call<ResourceListBatchResult>("resource/list_batch", {
+      session_id: sessionId,
+      uris: ["local://", ...USER_ARTIFACT_URIS],
+    })
+    .catch(() => null);
+  if (!reply) return { planFiles: [], artifacts: [] };
+  const planFiles = (reply.items[0]?.result?.entries ?? []).filter(
+    (entry) => entry.kind === "file",
+  );
+  const artifacts = collectUserArtifacts(reply.items.slice(1).map((item) => item.result?.entries));
+  return { planFiles, artifacts };
 }
 
 /** 合并会话视图里的结构化计划与磁盘计划文件，优先展示自然语言标题与审阅状态。 */

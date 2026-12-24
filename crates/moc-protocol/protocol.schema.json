@@ -2229,6 +2229,13 @@
         "method": {
           "type": "string"
         },
+        "model": {
+          "description": "本次生成摘要实际使用的模型选择器；无操作、纯裁剪（未复用摘要）或旧服务端没有此字段。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "stages": {
           "description": "逐阶段 token 变化；无操作与旧服务端没有此字段。",
           "items": {
@@ -2309,6 +2316,13 @@
         },
         "method": {
           "type": "string"
+        },
+        "model": {
+          "description": "本次摘要使用的模型选择器；旧日志或纯本地裁剪未记录时省略。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "stages": {
           "description": "逐阶段 token 变化；旧日志没有此字段。",
@@ -3378,6 +3392,11 @@
           "const": "mcp_server",
           "description": "当前工作区的 MCP 服务列表。",
           "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "已配置的模型与思考等级选择器（只读，不修改会话模型与模型记忆）。",
+          "type": "string"
         }
       ]
     },
@@ -3823,6 +3842,36 @@
       ],
       "type": "string"
     },
+    "FsListDirBatchItem": {
+      "additionalProperties": false,
+      "description": "`fs/list_dirs` 的单项结果；`result` 与 `error` 互斥。",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "回显请求路径。",
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FsListDirResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "FsListDirParams": {
       "additionalProperties": false,
       "description": "`fs/list_dir` 的参数。",
@@ -3885,6 +3934,50 @@
         "path",
         "entries",
         "truncated"
+      ],
+      "type": "object"
+    },
+    "FsListDirsParams": {
+      "additionalProperties": false,
+      "description": "`fs/list_dirs` 的参数。",
+      "properties": {
+        "include_files": {
+          "default": false,
+          "description": "是否同时列出文件（目录在前、文件在后）。",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "待列举目录路径（绝对路径或以 `~` 开头），上限 [`FS_BATCH_MAX_ITEMS`]。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "show_hidden": {
+          "default": false,
+          "description": "是否包含以 `.` 开头的条目。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "type": "object"
+    },
+    "FsListDirsResult": {
+      "additionalProperties": false,
+      "description": "`fs/list_dirs` 的结果。",
+      "properties": {
+        "items": {
+          "description": "与请求 `paths` 顺序逐项对齐。",
+          "items": {
+            "$ref": "#/$defs/FsListDirBatchItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -3988,6 +4081,79 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "FsStatItem": {
+      "additionalProperties": false,
+      "description": "`fs/stat` 的单项结果。",
+      "properties": {
+        "error": {
+          "description": "失败原因；不存在或无权限时填充。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modified_ms": {
+          "description": "修改时间（epoch 毫秒）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "回显请求路径。",
+          "type": "string"
+        },
+        "size": {
+          "description": "文件大小（仅成功时有值）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FsStatParams": {
+      "additionalProperties": false,
+      "description": "`fs/stat` 的参数。",
+      "properties": {
+        "paths": {
+          "description": "待探测路径（绝对路径或以 `~` 开头），上限 [`FS_BATCH_MAX_ITEMS`]。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "type": "object"
+    },
+    "FsStatResult": {
+      "additionalProperties": false,
+      "description": "`fs/stat` 的结果。",
+      "properties": {
+        "items": {
+          "description": "与请求 `paths` 顺序逐项对齐。",
+          "items": {
+            "$ref": "#/$defs/FsStatItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -8069,6 +8235,10 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "swarm_paused": {
+          "description": "运行中的蜂群是否因暂停或进程重启而解除调度与监控布防（无挂起工蜂时仍需提示恢复）。",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -8264,6 +8434,71 @@
       },
       "required": [
         "refs"
+      ],
+      "type": "object"
+    },
+    "ResourceListBatchItem": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceListResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uri": {
+          "description": "回显请求的 URI。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "type": "object"
+    },
+    "ResourceListBatchParams": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "uris": {
+          "description": "要列举的 URI 列表，上限 [`crate::methods::fs::FS_BATCH_MAX_ITEMS`]。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_id",
+        "uris"
+      ],
+      "type": "object"
+    },
+    "ResourceListBatchResult": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "description": "与请求 `uris` 顺序逐项对齐。",
+          "items": {
+            "$ref": "#/$defs/ResourceListBatchItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -8887,7 +9122,8 @@
       "additionalProperties": false,
       "description": "`session/compact` 的参数。",
       "properties": {
-        "instructions": {
+        "model": {
+          "description": "可选：仅用于本次压缩的模型选择器（`<provider>/<model>[:<level>]`，支持省略或携带 `model://` 前缀）；\n缺省使用会话当前模型。压缩完成后会话继续使用原模型。",
           "type": [
             "string",
             "null"
@@ -11347,6 +11583,33 @@
           "type": "object"
         },
         {
+          "description": "蜂群成员瞬时实时活动变化（仅更新展示短语，不触发全量 `swarm/view` 重拉）。",
+          "properties": {
+            "activity": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "member": {
+              "type": "string"
+            },
+            "swarm_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "swarm_activity_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "swarm_id",
+            "member"
+          ],
+          "type": "object"
+        },
+        {
           "description": "蜂群调度器向成员写入了一条系统唤醒消息（`Role::Custom` + 结构化元信息）。\n\n前端据此渲染为紧凑活动行，而不是用户消息气泡。",
           "properties": {
             "at_ms": {
@@ -12461,6 +12724,13 @@
             "method": {
               "type": "string"
             },
+            "model": {
+              "description": "本次摘要使用的模型选择器；纯本地裁剪或旧服务端省略。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stages": {
               "description": "逐阶段 token 变化；旧服务端与无操作的压缩省略。",
               "items": {
@@ -13186,6 +13456,10 @@
         "model_invocable",
         "loaded"
       ],
+      "type": "object"
+    },
+    "SkillsChanged": {
+      "description": "skill 目录索引变化通知；客户端据此刷新列表与补全数据。",
       "type": "object"
     },
     "SkillsCompactAction": {
@@ -14040,6 +14314,11 @@
         },
         "author": {
           "type": "string"
+        },
+        "brief": {
+          "default": false,
+          "description": "是否为成员启动时的自动简报帖；历史日志未记录该字段时默认为 `false`。",
+          "type": "boolean"
         },
         "broadcast": {
           "type": "boolean"
@@ -16105,6 +16384,15 @@
         },
         "type": "FsListDir"
       },
+      "fs/list_dirs": {
+        "params": {
+          "$ref": "#/$defs/FsListDirsParams"
+        },
+        "result": {
+          "$ref": "#/$defs/FsListDirsResult"
+        },
+        "type": "FsListDirs"
+      },
       "fs/read_file": {
         "params": {
           "$ref": "#/$defs/FsReadFileParams"
@@ -16122,6 +16410,15 @@
           "$ref": "#/$defs/FsRenameResult"
         },
         "type": "FsRename"
+      },
+      "fs/stat": {
+        "params": {
+          "$ref": "#/$defs/FsStatParams"
+        },
+        "result": {
+          "$ref": "#/$defs/FsStatResult"
+        },
+        "type": "FsStat"
       },
       "fs/write_file": {
         "params": {
@@ -16257,6 +16554,15 @@
           "$ref": "#/$defs/ResourceListResult"
         },
         "type": "ResourceList"
+      },
+      "resource/list_batch": {
+        "params": {
+          "$ref": "#/$defs/ResourceListBatchParams"
+        },
+        "result": {
+          "$ref": "#/$defs/ResourceListBatchResult"
+        },
+        "type": "ResourceListBatch"
       },
       "resource/read": {
         "params": {
@@ -16865,6 +17171,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "SessionUpdateMethod"
+      },
+      "skills/changed": {
+        "params": {
+          "$ref": "#/$defs/SkillsChanged"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "SkillsChangedMethod"
       },
       "skills/progress": {
         "params": {

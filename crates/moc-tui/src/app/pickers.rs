@@ -51,11 +51,30 @@ impl App {
         replace_range: std::ops::Range<usize>,
         initial_query: String,
     ) {
-        self.open_model_picker_for(
-            String::new(),
-            &[],
+        self.open_readonly_model_picker(
             crate::modal::ModelTarget::ModelUri { replace_range },
+            initial_query,
         );
+    }
+
+    /// 打开 `/compact` 只读压缩模型选择器：继承当前排序与记忆等级，不修改任何记忆或会话模型。
+    pub(crate) fn open_compact_model_picker(
+        &mut self,
+        replace_range: std::ops::Range<usize>,
+        initial_query: String,
+    ) {
+        self.open_readonly_model_picker(
+            crate::modal::ModelTarget::CompactModel { replace_range },
+            initial_query,
+        );
+    }
+
+    fn open_readonly_model_picker(
+        &mut self,
+        target: crate::modal::ModelTarget,
+        initial_query: String,
+    ) {
+        self.open_model_picker_for(String::new(), &[], target);
         if let Some(Modal::Model {
             entries,
             picker,

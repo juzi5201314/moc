@@ -85,6 +85,8 @@ pub enum ArgCompletion {
 pub enum DynamicArg {
     /// 沙盒权限模式（按平台能力过滤）。
     SandboxMode,
+    /// 可用模型选择器（含思考等级与模型选择器入口）。
+    Model,
 }
 
 /// 参数填写形态：驱动前端的二级菜单、参数补全、命令胶囊收拢与输入引导。
@@ -115,6 +117,8 @@ pub enum DynamicSource {
     SandboxMode,
     /// 当前工作区的 MCP 服务列表。
     McpServer,
+    /// 已配置的模型与思考等级选择器（只读，不修改会话模型与模型记忆）。
+    Model,
 }
 
 /// 命令（或子命令）的执行语义分类：前后端补全、禁态提示与服务端并发/互斥治理共用同一词表。
@@ -1386,10 +1390,13 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         flag: None,
         frontends: &[
             FrontendCommandOverride::new(FrontendTarget::Tui, 21, "tui.commands.compact.desc")
-                .usage("tui.commands.compact.usage"),
+                .usage("tui.commands.compact.usage")
+                .args(ArgCompletion::Dynamic(DynamicArg::Model)),
             FrontendCommandOverride::new(FrontendTarget::Web, 17, "web.commands.compact.desc")
-                .usage("web.commands.compact.usage"),
-            FrontendCommandOverride::new(FrontendTarget::Cli, 18, "cli.commands.compact.desc"),
+                .usage("web.commands.compact.usage")
+                .args(ArgCompletion::Dynamic(DynamicArg::Model)),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 18, "cli.commands.compact.desc")
+                .usage("[model]"),
         ],
     },
     BuiltinCommandEntry {

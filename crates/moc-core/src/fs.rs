@@ -447,6 +447,16 @@ pub(crate) struct FileContent {
     pub truncated: bool,
 }
 
+/// 读取路径元信息（不打开或读取文件正文），供批量变更探测使用。
+pub(crate) fn stat_path(raw: &str) -> Result<(u64, Option<u64>), FileIoError> {
+    let target = expand(raw)?;
+    let metadata = std::fs::metadata(&target).map_err(|source| FileIoError::Io {
+        path: target,
+        source,
+    })?;
+    Ok((metadata.len(), modified_ms(&metadata)))
+}
+
 /// 按字符串路径读取（展开 `~`）；`resource/read` 等已定位路径的调用方用 [`read_path`]。
 pub(crate) fn read_file(raw: &str, max_bytes: Option<u64>) -> Result<FileContent, FileIoError> {
     read_path(&expand(raw)?, max_bytes)

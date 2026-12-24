@@ -27,6 +27,7 @@ import {
   type UserAttachment,
 } from "@/lib/transcript-model";
 import { invalidateGitBranch } from "@/lib/use-git-branch";
+import { isWindowActive, subscribeWindowActivity } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import { ErrorCode, RpcError } from "@/protocol/errors";
 import type {
@@ -592,6 +593,21 @@ const pendingUpdates: PendingUpdate[] = [];
 let deltaTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingChars = 0;
 const MAX_BATCHED_UPDATES = 64;
+/** 前台保持单帧 16ms 合批；窗口失焦/后台时降频至 250ms（4Hz），切回前台立刻冲刷。 */
+const DELTA_FLUSH_ACTIVE_MS = 16;
+const DELTA_FLUSH_INACTIVE_MS = 250;
+
+function deltaFlushIntervalMs(): number {
+  return isWindowActive() ? DELTA_FLUSH_ACTIVE_MS : DELTA_FLUSH_INACTIVE_MS;
+}
+
+if (typeof window !== "undefined") {
+  subscribeWindowActivity((active) => {
+    if (active && pendingUpdates.length > 0) {
+      flushDeltas();
+    }
+  });
+}
 
 function isBatchedNestedUpdate(update: SessionUpdate): boolean {
   return (
@@ -601,6 +617,204 @@ function isBatchedNestedUpdate(update: SessionUpdate): boolean {
   );
 }
 
+/**
+ * 稳态流式 `assistant_delta`（文本/思考追加到已有活动块）与已有非 `execute` `tool_preview` 块更新的零 Immer 快路径：
+ * 直接浅克隆 `bySession` / `view` / `blocks` 与单个受影响块并同步 `streamBySession`，
+ * 跳过高频 Immer Proxy 构建与 patch 树分配；任一前提不满足时返回 null 回退 `withBlockChanges`。
+ */
+function tryFastFlushDeltas(
+  state: TranscriptState,
+  pending: readonly PendingUpdate[],
+): TranscriptState | null {
+  type FastOp =
+    | {
+        sessionId: string;
+        kind: "text" | "reasoning";
+        blockIndex: number;
+        delta: string;
+        at: number;
+      }
+    | {
+        sessionId: string;
+        kind: "tool_preview";
+        blockIndex: number;
+        previewId: string;
+        name: string | undefined;
+        preview: Extract<SessionUpdate, { type: "tool_preview" }>["preview"];
+      };
+  let ops: FastOp[] | null = null;
+
+  for (let i = 0; i < pending.length; i++) {
+    const { params, at } = pending[i];
+    const update = params.update;
+    const view = state.bySession[params.session_id];
+    if (!view) continue;
+
+    if (update.type === "tool_preview") {
+      const live = view.live;
+      if (!live || live.promptId !== update.prompt_id) return null;
+      if (view.hasProviderWaitNotice || view.hasTransientNotice) return null;
+      if (live.providerWait !== undefined || live.retryWait !== undefined) return null;
+      const path = view.activeToolPaths[update.preview_id];
+      if (path?.length !== 1) return null;
+      const idx = path[0];
+      const block = view.blocks[idx];
+      if (block?.kind !== "tool" || block.toolCallId !== update.preview_id) return null;
+      const effectiveName = update.name ?? block.name;
+      // `execute` 预览需要同步嵌套子调用树，回退常规路径处理。
+      if (effectiveName === "execute") return null;
+      if (!ops) ops = [];
+      ops.push({
+        sessionId: params.session_id,
+        kind: "tool_preview",
+        blockIndex: idx,
+        previewId: update.preview_id,
+        name: update.name ?? undefined,
+        preview: update.preview,
+      });
+      continue;
+    }
+
+    if (update.type !== "assistant_delta") return null;
+    const delta = update.delta;
+    if (delta.type !== "text" && delta.type !== "reasoning") return null;
+    if (delta.type === "text" && !delta.delta) continue;
+
+    const live = view.live;
+    if (!live || live.promptId !== update.prompt_id) return null;
+    if (view.hasProviderWaitNotice || view.hasTransientNotice) return null;
+    if (live.providerWait !== undefined || live.retryWait !== undefined) return null;
+
+    const sourceId = update.block_id ?? undefined;
+    if (delta.type === "reasoning") {
+      const idx = live.reasoningIndex;
+      if (!live.reasoningId || idx === undefined) return null;
+      const block = view.blocks[idx];
+      if (
+        block?.kind !== "reasoning" ||
+        block.id !== live.reasoningId ||
+        block.durationMs !== undefined
+      ) {
+        return null;
+      }
+      if (sourceId !== undefined && sourceId !== live.reasoningSourceId) return null;
+      if (!ops) ops = [];
+      ops.push({
+        sessionId: params.session_id,
+        kind: "reasoning",
+        blockIndex: idx,
+        delta: delta.delta,
+        at,
+      });
+    } else {
+      if (live.reasoningId !== undefined) return null;
+      const idx = live.textIndex;
+      if (!live.textId || idx === undefined) return null;
+      const block = view.blocks[idx];
+      if (block?.kind !== "text" || block.id !== live.textId) return null;
+      if (sourceId !== undefined && block.sourceId !== sourceId) return null;
+      if (!ops) ops = [];
+      ops.push({
+        sessionId: params.session_id,
+        kind: "text",
+        blockIndex: idx,
+        delta: delta.delta,
+        at,
+      });
+    }
+  }
+
+  if (!ops) return state;
+
+  const bySession = { ...state.bySession };
+  const streamBySession = { ...state.streamBySession };
+  let artifactTitles = state.artifactTitles;
+  let titlesCloned = false;
+
+  // 按会话汇总变更（常见仅 1–2 个会话），同一会话内按顺序叠写浅克隆后的 blocks。
+  const touched = new Map<
+    string,
+    {
+      prevView: SessionView;
+      blocks: SessionView["blocks"];
+      minIndex: number;
+      touchedIndices: Set<number>;
+      checkArtifacts: boolean;
+    }
+  >();
+
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    let entry = touched.get(op.sessionId);
+    if (!entry) {
+      const prevView = state.bySession[op.sessionId];
+      entry = {
+        prevView,
+        blocks: prevView.blocks.slice(),
+        minIndex: op.blockIndex,
+        touchedIndices: new Set<number>([op.blockIndex]),
+        checkArtifacts: state.artifactTitles[op.sessionId] === undefined,
+      };
+      touched.set(op.sessionId, entry);
+    } else {
+      if (op.blockIndex < entry.minIndex) entry.minIndex = op.blockIndex;
+      entry.touchedIndices.add(op.blockIndex);
+    }
+
+    const current = entry.blocks[op.blockIndex];
+    if (op.kind === "reasoning" && current.kind === "reasoning") {
+      entry.blocks[op.blockIndex] = { ...current, text: current.text + op.delta };
+    } else if (op.kind === "text" && current.kind === "text") {
+      const nextText = current.text + op.delta;
+      if (
+        !entry.checkArtifacts &&
+        (nextText.includes("artifact://") || current.text.includes("artifact://"))
+      ) {
+        entry.checkArtifacts = true;
+      }
+      entry.blocks[op.blockIndex] = { ...current, text: nextText, endMs: op.at };
+    } else if (op.kind === "tool_preview" && current.kind === "tool") {
+      entry.blocks[op.blockIndex] = {
+        ...current,
+        sourceId: op.previewId,
+        name: op.name ?? current.name,
+        status: "generating",
+        preview: op.preview,
+      };
+    }
+  }
+
+  for (const [sessionId, entry] of touched) {
+    const nextView: SessionView = { ...entry.prevView, blocks: entry.blocks };
+    recordBlockChange(entry.prevView.blocks, entry.blocks, entry.minIndex);
+    bySession[sessionId] = nextView;
+    streamBySession[sessionId] = pickStreaming(nextView);
+
+    if (entry.checkArtifacts) {
+      const prevMap = artifactTitles[sessionId];
+      const nextMap = updateSessionArtifactTitles(prevMap, entry.prevView.blocks, entry.blocks, {
+        fullReplace: false,
+        minIndex: entry.minIndex,
+        touchedIndices: entry.touchedIndices,
+      });
+      if (nextMap !== prevMap) {
+        if (!titlesCloned) {
+          artifactTitles = { ...artifactTitles };
+          titlesCloned = true;
+        }
+        artifactTitles[sessionId] = nextMap;
+      }
+    }
+  }
+
+  const next: TranscriptState =
+    artifactTitles === state.artifactTitles
+      ? { ...state, bySession, streamBySession }
+      : { ...state, bySession, streamBySession, artifactTitles };
+  syncedStates.add(next);
+  return next;
+}
+
 /** 合并同帧增量与高频嵌套子工具事件；顶层工具、结束、回退与快照提交之前必须落地。 */
 export function flushDeltas(): void {
   if (deltaTimer !== undefined) clearTimeout(deltaTimer);
@@ -608,14 +822,16 @@ export function flushDeltas(): void {
   if (pendingUpdates.length === 0) return;
   const pending = pendingUpdates.splice(0, pendingUpdates.length);
   pendingChars = 0;
-  useTranscript.setState(
-    withBlockChanges((state: TranscriptState) => {
+  useTranscript.setState((state) => {
+    const fast = tryFastFlushDeltas(state, pending);
+    if (fast !== null) return fast;
+    return withBlockChanges((draft: TranscriptState) => {
       for (const { params, at } of pending) {
-        const view = state.bySession[params.session_id];
+        const view = draft.bySession[params.session_id];
         if (view) applyUpdate(view, params.update, at);
       }
-    }),
-  );
+    })(state);
+  });
 }
 
 /** 丢弃指定会话尚未落地的缓冲更新（应用新快照前调用，防止旧流增量污染新快照）。 */
@@ -802,6 +1018,10 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
   if (mayChangeGitBranch(update)) {
     invalidateGitBranch(sessionCwd(sessionId));
   }
+  if (update.type === "swarm_activity_changed") {
+    // 瞬时活动增量由 Swarm 看板 `useBoard` 原地修补，避免冲刷流式缓冲或触发整棵 transcript Immer 拷贝。
+    return;
+  }
   if (update.type === "assistant_delta" && update.delta.type !== "usage") {
     if (!useTranscript.getState().bySession[sessionId]) return;
     const previous = pendingUpdates.findLast((entry) => entry.params.session_id === sessionId);
@@ -823,7 +1043,29 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
     }
     pendingChars += update.delta.delta.length;
     if (pendingChars >= 64 * 1024 || pendingUpdates.length >= MAX_BATCHED_UPDATES) flushDeltas();
-    else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, 16);
+    else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, deltaFlushIntervalMs());
+    return;
+  }
+  if (update.type === "tool_preview") {
+    if (!useTranscript.getState().bySession[sessionId]) return;
+    const lastForSession = pendingUpdates.findLast(
+      (entry) => entry.params.session_id === sessionId,
+    );
+    if (lastForSession?.params.update.type === "assistant_delta") flushDeltas();
+    const existingIndex = pendingUpdates.findLastIndex(
+      (entry) =>
+        entry.params.session_id === sessionId &&
+        entry.params.update.type === "tool_preview" &&
+        entry.params.update.preview_id === update.preview_id,
+    );
+    if (existingIndex >= 0) {
+      // 同帧/失焦窗口内同一预览块仅保留最新快照，直接覆盖旧帧消除重复重绘。
+      pendingUpdates[existingIndex] = { params, at: Date.now() };
+    } else {
+      pendingUpdates.push({ params, at: Date.now() });
+    }
+    if (pendingUpdates.length >= MAX_BATCHED_UPDATES) flushDeltas();
+    else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, deltaFlushIntervalMs());
     return;
   }
   if (isBatchedNestedUpdate(update)) {
@@ -834,7 +1076,7 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
     if (lastForSession?.params.update.type === "assistant_delta") flushDeltas();
     pendingUpdates.push({ params, at: Date.now() });
     if (pendingUpdates.length >= MAX_BATCHED_UPDATES) flushDeltas();
-    else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, 16);
+    else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, deltaFlushIntervalMs());
     return;
   }
   flushDeltas();

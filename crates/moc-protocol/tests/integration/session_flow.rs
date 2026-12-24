@@ -115,7 +115,7 @@ async fn new_session_methods_are_dispatched_to_core() {
     let error = handle
         .call::<SessionCompact>(SessionCompactParams {
             session_id: "ses_1".to_owned(),
-            instructions: None,
+            model: None,
         })
         .await
         .expect_err("脚本 core 不实现压缩");
@@ -319,7 +319,7 @@ async fn same_session_second_prompt_is_busy_and_other_sessions_run_concurrently(
     let compact_busy = handle
         .call::<SessionCompact>(SessionCompactParams {
             session_id: "ses_1".to_owned(),
-            instructions: None,
+            model: None,
         })
         .await
         .expect_err("活动提示期间拒绝压缩");

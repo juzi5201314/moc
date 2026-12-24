@@ -308,7 +308,7 @@ async fn model_switch_confirmation_queues_messages_until_switch_settles() {
 #[tokio::test]
 async fn manual_compaction_queues_messages_until_settled() {
     let mut h = SlowCompactionHarness::new().await;
-    execute_command(&mut h.app, &h.connection, "/compact 保留当前任务".into());
+    execute_command(&mut h.app, &h.connection, "/compact".into());
     assert!(
         h.app.inflight_session_ops.contains(&h.session),
         "手动压缩在飞时应标记会话忙"
@@ -598,6 +598,94 @@ async fn model_uri_picker_inserts_selector_without_mutating_memory() {
         app.session.as_ref().map(|s| s.model.clone()),
         before_session_model
     );
+
+    connection.shutdown().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn compact_model_completion_and_picker_insert_selector_without_mutating_memory() {
+    let (core, connection, mut app) = setup_test_app().await;
+    app.models = vec![
+        moc_protocol::ModelInfo {
+            id: "test/a".into(),
+            display_name: "A".into(),
+            thinking_levels: Some(vec!["low".into(), "high".into()]),
+            context_window: None,
+            max_output_tokens: None,
+            pricing: None,
+            pricing_origin: None,
+            auto_pricing: None,
+            auto_pricing_origin: None,
+            inputs: Vec::new(),
+            fast_mode: false,
+        },
+        moc_protocol::ModelInfo {
+            id: "test/b".into(),
+            display_name: "B".into(),
+            thinking_levels: Some(vec!["off".into(), "medium".into(), "high".into()]),
+            context_window: None,
+            max_output_tokens: None,
+            pricing: None,
+            pricing_origin: None,
+            auto_pricing: None,
+            auto_pricing_origin: None,
+            inputs: Vec::new(),
+            fast_mode: false,
+        },
+    ];
+    app.recent_models = crate::model_history::RecentModels::from_selectors(&["test/a:high".into()]);
+    app.model_levels.insert("test/b".into(), "medium".into());
+    let before_levels = app.model_levels.clone();
+    let before_session_model = app.session.as_ref().map(|s| s.model.clone());
+
+    // 1. `/compact ` 留空态：`allow_none = true`，首项为 `model://` 打开模型选择器，直接 Tab 弹出只读选择器。
+    app.prompt.text = "/compact ".into();
+    app.prompt.cursor = app.prompt.text.len();
+    app.prompt_changed();
+    let comp = app.completion.as_ref().expect("/compact 应给出模型补全");
+    assert!(comp.allow_none);
+    assert_eq!(comp.selected, None);
+    assert_eq!(comp.candidates[0].value, "model://");
+    assert_eq!(comp.candidates[1].value, "test/a");
+
+    assert!(super::super::completion::handle_completion_key(
+        &mut app,
+        Some(&connection),
+        KeyModifiers::NONE,
+        KeyCode::Tab,
+    ));
+    assert!(matches!(
+        app.modal,
+        Some(Modal::Model {
+            target: crate::modal::ModelTarget::CompactModel { .. },
+            ..
+        })
+    ));
+
+    // 在模型选择器里搜索 test/b、切思考等级到 off 后回车：插回纯 selector（无 model:// 前缀），不改记忆。
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Char('b'));
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Tab);
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Up);
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
+    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
+
+    assert!(app.modal.is_none());
+    assert_eq!(app.prompt.text, "/compact test/b:off");
+    assert!(app.completion.is_none(), "完整 selector 落定后不残留补全菜单");
+    assert_eq!(app.model_levels, before_levels);
+    assert_eq!(
+        app.session.as_ref().map(|s| s.model.clone()),
+        before_session_model
+    );
+
+    // 2. 直接输入 `/compact test/b:m` 支持思考等级内联补全。
+    app.prompt.text = "/compact test/b:m".into();
+    app.prompt.cursor = app.prompt.text.len();
+    app.prompt_changed();
+    let level_comp = app.completion.as_ref().expect("应补全思考等级");
+    assert_eq!(level_comp.candidates.len(), 1);
+    assert_eq!(level_comp.candidates[0].value, "test/b:medium");
 
     connection.shutdown().await;
     core.shutdown().await;

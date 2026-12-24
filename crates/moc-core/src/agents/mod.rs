@@ -54,6 +54,8 @@ pub(crate) struct AgentRuntime {
     pub active_tools: BTreeMap<String, AgentToolActivity>,
     /// 最近一次实际观察到的工具开始或完成事件。
     pub last_progress: Option<AgentProgressState>,
+    /// 最近一次广播给蜂群根看板的活动短语（用于过滤无可见变化的重复推送）。
+    pub last_swarm_activity: Option<Option<String>>,
 }
 
 pub(crate) struct AgentToolActivity {

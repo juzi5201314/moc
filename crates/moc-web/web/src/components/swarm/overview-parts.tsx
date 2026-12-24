@@ -9,14 +9,14 @@ import {
   CircleDashedIcon,
   Loader2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { FoldPanel } from "@/components/common/motion";
 import { DiffStat, relativeToCwd } from "@/components/panels/diff-file";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { SwarmBoard, SwarmMember } from "@/protocol/types";
+import type { SwarmMember } from "@/protocol/types";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { BeeChip, BeeTile, MiniSwarmTile, memberBeePose } from "./bees";
 import { type MemberState, memberState } from "./data";
@@ -350,7 +350,7 @@ type TaskVisual = "working" | "done" | "blocked" | "queued";
 
 export function taskVisualOf(st: MemberState): TaskVisual {
   if (st === "done") return "done";
-  if (st === "interrupted" || st === "user") return "blocked";
+  if (st === "interrupted" || st === "user" || st === "stopped") return "blocked";
   if (st === "working") return "working";
   return "queued";
 }
@@ -464,13 +464,23 @@ export function memberLiveNote(m: SwarmMember, cwd?: string): string {
 
 // ---------- Overview 四张核心卡片 ----------
 
-export function GoalCard({ board, jump }: { board: SwarmBoard; jump: (seq: number) => void }) {
+export const GoalCard = memo(function GoalCard({
+  title: rawTitle,
+  goal,
+  goalSummary,
+  jump,
+}: {
+  title: string;
+  goal: string;
+  goalSummary?: string | null;
+  jump: (seq: number) => void;
+}) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
   const [collapsible, setCollapsible] = useState(false);
-  const title = board.summary.title.trim();
-  const summary = board.goal_summary?.trim();
-  const rawGoal = board.goal.trim();
+  const title = rawTitle.trim();
+  const summary = goalSummary?.trim();
+  const rawGoal = goal.trim();
   // 若目标本身简短（单行 ≤80 字）且已配副标题，直接作为 Goal 主标题；避免与顶栏标题完全重复。
   const shortRawGoal = Boolean(rawGoal && !rawGoal.includes("\n") && rawGoal.length <= 80);
   const headline = summary && shortRawGoal ? rawGoal : title || rawGoal;
@@ -516,7 +526,7 @@ export function GoalCard({ board, jump }: { board: SwarmBoard; jump: (seq: numbe
       ) : null}
     </section>
   );
-}
+});
 
 export function RunningCard({
   members,
@@ -734,6 +744,7 @@ export type ThreadGroup = {
   doneCount: number;
   workingCount: number;
   warnCount: number;
+  stoppedCount: number;
   queuedCount: number;
   state: "warn" | "moving" | "queued" | "done";
 };
@@ -772,13 +783,17 @@ export function buildThreads(
     let doneCount = 0;
     let workingCount = 0;
     let warnCount = 0;
+    let stoppedCount = 0;
     let queuedCount = 0;
     for (const m of list) {
-      const visual = taskVisualOf(memberState(m));
+      const st = memberState(m);
+      const visual = taskVisualOf(st);
       if (visual === "done") doneCount++;
       else if (visual === "working") workingCount++;
-      else if (visual === "blocked") warnCount++;
-      else queuedCount++;
+      else if (visual === "blocked") {
+        warnCount++;
+        if (st === "stopped") stoppedCount++;
+      } else queuedCount++;
     }
     const state: ThreadGroup["state"] =
       warnCount > 0
@@ -791,7 +806,17 @@ export function buildThreads(
               ? "moving"
               : "queued";
     const summary = groupSummaries?.[name]?.trim() || undefined;
-    return { name, summary, list, doneCount, workingCount, warnCount, queuedCount, state };
+    return {
+      name,
+      summary,
+      list,
+      doneCount,
+      workingCount,
+      warnCount,
+      stoppedCount,
+      queuedCount,
+      state,
+    };
   }).sort((a, b) => priority[a.state] - priority[b.state]);
 }
 
@@ -848,7 +873,9 @@ export function ThreadCard({
 
   const statusLabel =
     thread.state === "warn"
-      ? t("sw.interrupted")
+      ? thread.warnCount > 0 && thread.stoppedCount === thread.warnCount
+        ? t("sw.stopped")
+        : t("sw.interrupted")
       : thread.state === "moving"
         ? t("sw.moving")
         : thread.state === "done"
@@ -1115,7 +1142,11 @@ export function TeamFilterBar({
           const st = memberState(m);
           const isSel = selected === m.name;
           const dot =
-            st === "interrupted" || st === "user" ? "warn" : st === "working" ? "working" : null;
+            st === "interrupted" || st === "user" || st === "stopped"
+              ? "warn"
+              : st === "working"
+                ? "working"
+                : null;
           return (
             <button
               key={m.name}

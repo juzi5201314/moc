@@ -456,6 +456,9 @@ pub struct RecoverableWorkSummary {
     /// 是否存在处于活跃态但暂停续跑的会话目标。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub active_goal: bool,
+    /// 运行中的蜂群是否因暂停或进程重启而解除调度与监控布防（无挂起工蜂时仍需提示恢复）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub swarm_paused: bool,
     /// 主导挂起原因（用于向用户说明为何停在此处）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<SuspendReasonKind>,

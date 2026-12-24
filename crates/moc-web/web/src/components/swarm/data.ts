@@ -1,5 +1,6 @@
 // 会话摘要的顺序和断线补齐由 Zustand transcript 统一处理。只在查看看板时拉投影与所需页面。
 import { useEffect, useRef, useState } from "react";
+import { isWindowActive, subscribeWindowActivity } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import type {
   SwarmAction,
@@ -12,7 +13,7 @@ import type {
   SwarmSummary,
   SwarmViewResult,
 } from "@/protocol/types";
-import { useSubscriptions } from "@/store/subscriptions";
+import { subscribeSessionUpdate, useSubscriptions } from "@/store/subscriptions";
 import { useTranscript } from "@/store/transcript";
 
 export type BoardProps = {
@@ -62,6 +63,11 @@ export function queryBoard(
   });
 }
 
+function summaryFetchKey(summary: SwarmSummary | null | undefined): string {
+  if (!summary) return "";
+  return `${summary.swarm_id}:${summary.revision}:${summary.version}:${summary.head}:${summary.phase}:${summary.paused ? 1 : 0}:${summary.automatic ? 1 : 0}:${summary.pulse?.members ?? 0}:${summary.pulse?.working ?? 0}:${summary.pulse?.queued ?? 0}:${summary.pulse?.interrupted ?? 0}`;
+}
+
 export function useBoard(sessionId: string) {
   const summary = useTranscript((s) => s.bySession[sessionId]?.swarm);
   const observing = useTranscript((s) => s.bySession[sessionId]?.readOnly);
@@ -70,12 +76,68 @@ export function useBoard(sessionId: string) {
   const [data, setData] = useState<SwarmViewResult>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [wakeTick, setWakeTick] = useState(0);
   const submitting = useRef(false);
+  const loadedRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  const lastFetchedRef = useRef<{ sessionId: string; key: string; retry: AbortController } | null>(
+    null,
+  );
+  loadedRef.current = Boolean(data);
+
+  // 窗口失焦期间推迟背景重拉，回到前台瞬间一次性补齐最新看板。
   useEffect(() => {
+    return subscribeWindowActivity((active) => {
+      if (active && pendingRefreshRef.current) {
+        pendingRefreshRef.current = false;
+        setWakeTick((n) => n + 1);
+      }
+    });
+  }, []);
+
+  // 成员瞬时活动增量直接原地修补，零 `swarm/view` RPC 往返。
+  useEffect(() => {
+    if (sessionId === "draft-session") return;
+    return subscribeSessionUpdate(({ session_id: targetId, update }) => {
+      if (targetId !== sessionId || update.type !== "swarm_activity_changed") return;
+      const nextActivity = update.activity ?? null;
+      setData((prev) => {
+        const board = prev?.board;
+        if (!board || board.summary.swarm_id !== update.swarm_id) return prev;
+        const idx = board.members.findIndex((m) => m.name === update.member);
+        if (idx < 0) return prev;
+        const member = board.members[idx];
+        if ((member.activity ?? null) === nextActivity) return prev;
+        const members = board.members.slice();
+        members[idx] = { ...member, activity: nextActivity };
+        return { ...prev, board: { ...board, members } };
+      });
+    });
+  }, [sessionId]);
+
+  const fetchKey = summaryFetchKey(summary);
+
+  useEffect(() => {
+    void wakeTick;
     if (sessionId === "draft-session" || syncing || busy) return;
+    const prev = lastFetchedRef.current;
+    if (prev && prev.sessionId === sessionId && prev.key === fetchKey && prev.retry === retry) {
+      return;
+    }
+    if (
+      loadedRef.current &&
+      prev?.sessionId === sessionId &&
+      prev.retry === retry &&
+      !isWindowActive()
+    ) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+    pendingRefreshRef.current = false;
     let current = true;
     // 相同微任务内的多条名册增量只取一次，旧响应不可覆盖重连或分支切换后的快照。
     const handle = setTimeout(() => {
+      lastFetchedRef.current = { sessionId, key: fetchKey, retry };
       rpc
         .call<SwarmViewResult>("swarm/view", { session_id: sessionId })
         .then((result) => {
@@ -90,6 +152,7 @@ export function useBoard(sessionId: string) {
           setData(result);
         })
         .catch((err) => {
+          if (lastFetchedRef.current?.key === fetchKey) lastFetchedRef.current = null;
           if (current && !retry.signal.aborted) setError(errorText(err));
         });
     }, 0);
@@ -97,7 +160,7 @@ export function useBoard(sessionId: string) {
       current = false;
       clearTimeout(handle);
     };
-  }, [sessionId, summary, syncing, busy, retry]);
+  }, [sessionId, fetchKey, summary, syncing, busy, retry, wakeTick]);
   const board = data?.board;
   const readOnly = Boolean(
     observing || syncing || data?.read_only || board?.summary.phase === "off",
@@ -155,7 +218,7 @@ export async function historyAfter(summary: Watermark, since: number, signal: Ab
     if (
       !next ||
       next <= cursor ||
-      page.messages[0].seq !== cursor + 1 ||
+      page.messages[0].seq <= cursor ||
       page.summary.swarm_id !== summary.swarm_id
     ) {
       throw new Error(`Swarm #${cursor + 1}`);

@@ -1105,6 +1105,7 @@ const GROUP_TITLES: Record<string, MsgKey> = {
   tools: "sg.tools",
   "compaction.threshold": "sg.compaction_threshold",
   "compaction.shake": "sg.compaction_shake",
+  "compaction.shake.target": "sg.compaction_shake_target",
   limits: "sg.limits",
   "tools.bash": "sg.tools_bash",
   "tools.bash.limits": "sg.tools_bash_limits",

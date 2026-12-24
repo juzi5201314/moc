@@ -61,11 +61,17 @@ pub(crate) async fn start(
         tx.state.view.goal_summary = None;
         tx.state.view.group_summaries.clear();
         tx.state.view.summary.version += 1;
-        tx.state.view.summary.phase = SwarmPhase::Running;
+        // 复用已完成蜂群时仍须尊重 require_approval；若已在 Running 态则不降级为 Planning，以免锁定正在运行的工蜂协作。
+        tx.state.view.summary.phase = if !config.swarm.require_approval
+            || tx.state.view.summary.phase == SwarmPhase::Running
+        {
+            SwarmPhase::Running
+        } else {
+            SwarmPhase::Planning
+        };
         tx.state.view.decisions.clear();
-        for m in &mut tx.state.view.members {
-            m.done = false;
-        }
+        // 不重置已有成员的 done：避免已完工且无关的旧角色被重新计入写入冲突告警；
+        // 若确需复用同职责成员，协调者定向 @点名时 board::post 会重置其 done。
         tx.state.watch = Default::default();
         tx.state.member_mut(COORDINATOR)?.model = model;
         tx
@@ -79,16 +85,16 @@ pub(crate) async fn start(
     tx.commit().await
 }
 
-/// 只查看会话时投影可恢复摘要，绝不布防。
-pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSummary>, u32) {
+/// 只查看会话时投影可恢复摘要，绝不布防。返回 `(summary, 挂起工蜂数, 仅调度暂停)`。
+pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSummary>, u32, bool) {
     let Some(mut summary) = summary(inner, sid).await else {
-        return (None, 0);
+        return (None, 0, false);
     };
     if summary.phase == SwarmPhase::Off || summary.root_id != sid {
-        return (Some(summary), 0);
+        return (Some(summary), 0, false);
     }
     let Ok(mut tx) = Tx::open(inner, sid).await else {
-        return (Some(summary), 0);
+        return (Some(summary), 0, false);
     };
     tx.project_recovery();
     summary = tx.state.view.summary.clone();
@@ -99,7 +105,8 @@ pub(crate) async fn attach(inner: &Arc<CoreInner>, sid: &str) -> (Option<SwarmSu
         .iter()
         .filter(|m| active(m) && m.kind.is_some() && m.suspended)
         .count() as u32;
-    (Some(summary), count)
+    let paused_only = summary.phase == SwarmPhase::Running && summary.paused && count == 0;
+    (Some(summary), count, paused_only)
 }
 
 pub(crate) async fn summary(inner: &CoreInner, sid: &str) -> Option<SwarmSummary> {
@@ -121,18 +128,69 @@ pub(crate) async fn summary(inner: &CoreInner, sid: &str) -> Option<SwarmSummary
         .then(|| commit.summary.clone())
 }
 
-/// 活动是瞬时投影。用同一修订号通知正在浏览的根看板刷新，不为每次工具调用追加快照。
+/// 活动是瞬时投影：仅在实际展示短语发生变化时推送轻量增量，不再触发整板 `swarm/view` 重拉。
 pub(crate) async fn activity_changed(inner: &CoreInner, sid: &str) {
-    if let Some(summary) = summary(inner, sid).await
-        && summary.phase == SwarmPhase::Running
-    {
-        let root = summary.root_id.clone();
-        inner.publish_session_update(
-            &root,
-            None,
-            moc_protocol::methods::SessionUpdate::SwarmChanged { summary },
-        );
+    let Ok(record) = inner.sessions.get(sid).await else {
+        return;
+    };
+    let (parent, swarm_id, member_name) = {
+        let state = record.state.lock().await;
+        let Some(parent) = state.session.parent_session_id.clone() else {
+            return;
+        };
+        let Some(member) = state.swarm_member() else {
+            return;
+        };
+        (parent, member.swarm_id.clone(), member.name.clone())
+    };
+    let active_swarm = {
+        let Ok(root) = inner.sessions.get(&parent).await else {
+            return;
+        };
+        let state = root.state.lock().await;
+        state.swarm.as_ref().is_some_and(|commit| {
+            commit.summary.swarm_id == swarm_id
+                && commit.summary.phase == SwarmPhase::Running
+                && commit.sessions.iter().any(|id| id == sid)
+        })
+    };
+    if !active_swarm {
+        return;
     }
+    let next_activity = {
+        let mut agents = inner.agents.lock().await;
+        let Some(rt) = agents
+            .items
+            .get_mut(sid)
+            .filter(|rt| crate::agents::live(rt.info.status))
+        else {
+            return;
+        };
+        let live = rt
+            .active_tools
+            .values()
+            .max_by_key(|a| a.started_at)
+            .and_then(|a| format_swarm_activity(&a.summary))
+            .or_else(|| {
+                rt.last_progress
+                    .as_ref()
+                    .and_then(|p| format_swarm_activity(&p.summary))
+            });
+        if rt.last_swarm_activity.as_ref() == Some(&live) {
+            return;
+        }
+        rt.last_swarm_activity = Some(live.clone());
+        live
+    };
+    inner.publish_session_update(
+        &parent,
+        None,
+        moc_protocol::methods::SessionUpdate::SwarmActivityChanged {
+            swarm_id,
+            member: member_name,
+            activity: next_activity,
+        },
+    );
 }
 
 /// 只读检查不会进入提示生命周期。历史成员不可继续发现该角色的工具或内置技能。
@@ -236,14 +294,9 @@ pub(crate) async fn view(
     if !tx.state.view.decisions.is_empty() {
         let mut refreshed = Vec::with_capacity(tx.state.view.decisions.len());
         for ev in &tx.state.view.decisions {
-            if let Some(post) = tx
-                .store
-                .posts
-                .get(ev.seq.saturating_sub(1) as usize)
-                .filter(|p| p.message.seq == ev.seq)
-            {
+            if let Some(post) = tx.store.post_by_seq(ev.seq) {
                 let m = &post.message;
-                if !m.control && !is_brief_post(&m.text) && leading_evidence_tag(&m.text).is_some()
+                if !m.control && !is_brief_post(m) && leading_evidence_tag(&m.text).is_some()
                 {
                     refreshed.push(moc_protocol::methods::SwarmEvidence {
                         seq: m.seq,
@@ -256,36 +309,7 @@ pub(crate) async fn view(
         }
         tx.state.view.decisions = refreshed;
     }
-    if let Some(first_seq) = tx.state.view.decisions.first().map(|ev| ev.seq)
-        && tx.state.view.members.iter().any(|m| {
-            active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && !m.done
-        })
-    {
-        let start_idx = first_seq.saturating_sub(1) as usize;
-        let mut done_by_member = std::collections::HashMap::<&str, bool>::new();
-        for post in tx.store.posts.get(start_idx..).into_iter().flatten() {
-            let m = &post.message;
-            if m.control || is_brief_post(&m.text) {
-                continue;
-            }
-            if let Some(tag) = leading_evidence_tag(&m.text) {
-                if tag == "[done]" {
-                    done_by_member.insert(m.author.as_str(), true);
-                } else if matches!(tag, "[blocked]" | "[risk]") {
-                    done_by_member.insert(m.author.as_str(), false);
-                }
-            }
-        }
-        for m in &mut tx.state.view.members {
-            if active(m)
-                && m.kind.is_some_and(|k| !k.auxiliary())
-                && !m.done
-                && done_by_member.get(m.name.as_str()).copied().unwrap_or(false)
-            {
-                m.done = true;
-            }
-        }
-    }
+    backfill_done(&mut tx.state, &tx.store.posts);
     tx.state.recompute_warnings();
     tx.state.view.recent = tx
         .store
@@ -325,6 +349,7 @@ pub(crate) async fn view(
     }
     let mut wake_by_member = wake_summaries(&tx.store.posts, &tx.state.view.members, &last_by_author);
     drop(tx.store);
+    reconcile_members(inner, &mut tx.state).await;
     for m in &mut tx.state.view.members {
         if (m.status == SwarmStatus::Working || m.kind.is_none())
             && let Some(id) = &m.session_id
@@ -355,6 +380,11 @@ pub(crate) async fn view(
                 scheduler::stats(m, &state);
             }
         }
+    }
+    for m in &mut tx.state.view.members {
+        if m.status == SwarmStatus::Killed && m.brief.chars().count() > 240 {
+            m.brief = super::board::truncate_clean(&m.brief, 240);
+        }
         if let Some(id) = &m.session_id
             && inner
                 .session_hub_if_present(id)
@@ -367,6 +397,99 @@ pub(crate) async fn view(
         read_only,
         board: Some(tx.state.view),
     })
+}
+
+/// 只读对账未完工活跃工蜂的真实运行态：若子代理已 `Failed` 而名册未反映（如历史快照被洗白），
+/// 补齐 `Stopped`、`suspended` 与脱敏原因并刷新脉搏计数。
+pub(super) async fn reconcile_members(inner: &Arc<CoreInner>, state: &mut State) {
+    let mut pulse_dirty = false;
+    for m in &mut state.view.members {
+        if let Some(id) = &m.session_id
+            && m.kind.is_some_and(|k| !k.auxiliary())
+            && active(m)
+            && !m.done
+        {
+            let agent_failed = {
+                let agents = inner.agents.lock().await;
+                agents.items.get(id).and_then(|rt| {
+                    (rt.info.status == moc_protocol::methods::AgentStatus::Failed)
+                        .then(|| rt.info.last_message.clone())
+                })
+            };
+            if let Some(last_message) = agent_failed {
+                if m.status != SwarmStatus::Stopped || !m.suspended || m.reason.is_none() {
+                    m.status = SwarmStatus::Stopped;
+                    m.suspended = true;
+                    if m.reason.is_none() {
+                        m.reason = last_message
+                            .as_deref()
+                            .map(crate::service::export::redact);
+                    }
+                    pulse_dirty = true;
+                }
+            } else if m.status != SwarmStatus::Working
+                && !m.suspended
+                && let Ok(record) = inner.sessions.get(id).await
+            {
+                let session_state = record.state.lock().await;
+                if matches!(
+                    session_state.last_finish_reason.as_ref(),
+                    Some(moc_llm::FinishReason::Other(kind)) if kind == "error"
+                ) {
+                    m.status = SwarmStatus::Stopped;
+                    m.suspended = true;
+                    pulse_dirty = true;
+                }
+            }
+        }
+    }
+    if pulse_dirty {
+        state.refresh_pulse();
+    }
+}
+
+/// 兼容历史日志快照：从最早帖子起回填存活工蜂的已完成态，并识别协调者定向点名重置，
+/// 避免被 `view.decisions` 的 64 条展示上限截断。
+pub(super) fn backfill_done(state: &mut State, posts: &[super::board::Post]) {
+    if !state
+        .view
+        .members
+        .iter()
+        .any(|m| active(m) && m.kind.is_some_and(|k| !k.auxiliary()) && !m.done)
+    {
+        return;
+    }
+    let mut done_by_member = std::collections::HashMap::<&str, bool>::new();
+    for post in posts {
+        let m = &post.message;
+        if m.control || is_brief_post(m) {
+            continue;
+        }
+        if m.author == COORDINATOR && !m.broadcast {
+            for recipient in &m.recipients {
+                done_by_member.insert(recipient.as_str(), false);
+            }
+        }
+        if let Some(tag) = leading_evidence_tag(&m.text) {
+            if tag == "[done]" {
+                done_by_member.insert(m.author.as_str(), true);
+            } else if matches!(tag, "[blocked]" | "[risk]") {
+                done_by_member.insert(m.author.as_str(), false);
+            }
+        }
+    }
+    for m in &mut state.view.members {
+        if active(m)
+            && m.kind.is_some_and(|k| !k.auxiliary())
+            && !m.done
+            && done_by_member
+                .get(m.name.as_str())
+                .copied()
+                .unwrap_or(false)
+        {
+            m.done = true;
+        }
+    }
 }
 
 /// 将子代理工具进度摘要整理为自然可读的蜂群实时活动短语，屏蔽已无意义的 `swarm_wait`。
@@ -493,21 +616,15 @@ pub(crate) async fn screenshot_path(
     swarm_id: &str,
     seq: u64,
 ) -> Result<std::path::PathBuf, CoreError> {
-    let index = seq
-        .checked_sub(1)
-        .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(stale)?;
+    if seq == 0 {
+        return Err(stale());
+    }
     let summary = summary(inner, session_id).await.ok_or_else(stale)?;
     let tx = Tx::open(inner, &summary.root_id).await?;
     if swarm_id != summary.swarm_id || tx.state.view.summary.swarm_id != swarm_id {
         return Err(stale());
     }
-    let post = tx
-        .store
-        .posts
-        .get(index)
-        .filter(|p| p.message.seq == seq)
-        .ok_or_else(stale)?;
+    let post = tx.store.post_by_seq(seq).ok_or_else(stale)?;
     let uri = post
         .message
         .screenshot
@@ -598,10 +715,23 @@ pub(crate) async fn control(
         }
         SwarmAction::Revise { feedback } if pending => {
             tx.state.view.summary.phase = SwarmPhase::Planning;
-            tx.state.member_mut(COORDINATOR).map_err(to_rpc)?.status = SwarmStatus::Waiting;
-            tx.state.view.members.truncate(1);
+            let lead = tx.state.member_mut(COORDINATOR).map_err(to_rpc)?;
+            lead.status = SwarmStatus::Waiting;
+            lead.suspended = false;
+            lead.reason = None;
+            let mut dropped = Vec::new();
+            tx.state.view.members.retain(|m| {
+                let keep = m.kind.is_none() || m.session_id.is_some();
+                if !keep {
+                    dropped.push(m.name.clone());
+                }
+                keep
+            });
+            for name in dropped {
+                tx.state.overrides.remove(&name);
+            }
+            tx.state.view.group_summaries.clear();
             tx.state.view.warnings.clear();
-            tx.state.overrides.clear();
             tx.store.submitted_by = None;
             tx.state.mail.insert(
                 COORDINATOR.into(),
@@ -686,7 +816,7 @@ pub(crate) async fn control(
             }
         }
         SwarmAction::Kill { name } if !pending => {
-            stop = tx.state.kill(COORDINATOR, &name).map_err(to_rpc)?;
+            stop = tx.state.kill_exact(COORDINATOR, &name).map_err(to_rpc)?;
             tx.control_post(COORDINATOR, format!("kill {name}"));
         }
         _ => return Err(to_rpc(stale())),

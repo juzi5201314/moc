@@ -69,10 +69,8 @@ pub(super) async fn run(
             .await;
         let skills = {
             let state = record.state.lock().await;
-            let flags = inner.builtin_skill_flags_for_caps(
-                &effective_caps,
-                state.session.is_subagent(),
-            );
+            let flags =
+                inner.builtin_skill_flags_for_caps(&effective_caps, state.session.is_subagent());
             inner.session_skills(&cwd, flags).map_err(to_rpc)?
         };
         let outcome = crate::tools::bash::run_manual(
@@ -149,9 +147,11 @@ pub(super) async fn run(
             diff: None,
         });
         let state = record.state.lock().await.metadata();
-        if let Some(host) =
-            crate::service::plugin_events::host_for(&inner, std::path::Path::new(&state.session.cwd))
-                .await
+        if let Some(host) = crate::service::plugin_events::host_for(
+            &inner,
+            std::path::Path::new(&state.session.cwd),
+        )
+        .await
         {
             let context = crate::service::plugin_events::context(
                 &session_id,

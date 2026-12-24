@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { useT } from "@/lib/i18n";
 import { fetchProcStats, type ProcSample, type ProcStats } from "@/lib/web-api";
+import { isWindowActive, subscribeWindowActivity } from "@/lib/window-activity";
 import { useUi } from "@/store/ui";
 
 function formatBytes(bytes: number): string {
@@ -124,6 +125,7 @@ export function MonitorDialog() {
   useEffect(() => {
     if (!open) return;
     let alive = true;
+    let timer: ReturnType<typeof setInterval> | null = null;
     const load = () =>
       fetchProcStats()
         .then((result) => {
@@ -135,11 +137,27 @@ export function MonitorDialog() {
         .catch((failure: unknown) => {
           if (alive) setError(failure instanceof Error ? failure.message : String(failure));
         });
-    void load();
-    const timer = setInterval(load, 2000);
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const start = () => {
+      stop();
+      void load();
+      timer = setInterval(load, 2000);
+    };
+    const unsubscribe = subscribeWindowActivity((active) => {
+      if (active) start();
+      else stop();
+    });
+    if (isWindowActive()) start();
+    else void load();
     return () => {
       alive = false;
-      clearInterval(timer);
+      unsubscribe();
+      stop();
     };
   }, [open]);
 

@@ -126,7 +126,6 @@ pub fn command_accepts_body(id: CommandId) -> bool {
             | CommandId::Swarm
             | CommandId::Ask
             | CommandId::Btw
-            | CommandId::Compact
     )
 }
 
@@ -230,6 +229,9 @@ fn arg_candidates(
     if !command_visible(app, spec, false) {
         return None;
     }
+    if matches!(spec.args, ArgCompletion::Dynamic(DynamicArg::Model)) {
+        return model_arg_candidates(app, args);
+    }
     let raw_values: Vec<String> = match &spec.args {
         ArgCompletion::None => return None,
         ArgCompletion::Choices(choices) => choices
@@ -287,7 +289,143 @@ fn dynamic_args(app: &App, kind: DynamicArg) -> Vec<String> {
             .map(|mode| mode.as_str().to_owned())
             .chain(std::iter::once("clear".to_owned()))
             .collect(),
+        DynamicArg::Model => Vec::new(),
     }
+}
+
+/// `/compact [model]` 的动态参数补全：
+/// - 留空时首项提供 `model://` 触发只读模型选择器（按 `Tab` 立即打开，直接回车用当前模型）；
+/// - 其余项按最近使用序与目录序列出可用模型 ID，选中不补空格方便紧接输入 `:level`；
+/// - 键入 `<provider>/<model>:` 时自动补全该模型支持的思考等级（含 `off`）。
+fn model_arg_candidates(app: &App, args: &str) -> Option<(Vec<CompletionCandidate>, bool)> {
+    if app.models.is_empty() || args.contains(char::is_whitespace) || args.starts_with("model://") {
+        return None;
+    }
+    // 1. `<provider>/<model>:[level_prefix]`：补全该模型的思考等级（优先匹配最长模型 ID，兼容含冒号的模型名）。
+    if let Some((model, level_query)) = app
+        .models
+        .iter()
+        .filter_map(|model| {
+            args.strip_prefix(&model.id)
+                .and_then(|rest| rest.strip_prefix(':'))
+                .map(|query| (model, query))
+        })
+        .max_by_key(|(model, _)| model.id.len())
+    {
+        let mut levels = model.thinking_levels.clone().unwrap_or_default();
+        if !levels.is_empty() && !levels.iter().any(|level| level == "off") {
+            levels.insert(0, "off".to_owned());
+        }
+        if levels.is_empty() {
+            return None;
+        }
+        let prefix_chars = model.id.chars().count() + 1;
+        let description = t!("tui.complete.model_level_fmt", model = model.id.as_str()).into_owned();
+        let mut ranked: Vec<((u8, u32, usize), CompletionCandidate)> = levels
+            .into_iter()
+            .enumerate()
+            .filter_map(|(order, level)| {
+                let matched = match_command_text(&level, level_query)?;
+                let value = format!("{}:{level}", model.id);
+                Some((
+                    (matched.tier, matched.secondary, order),
+                    CompletionCandidate {
+                        label: value.clone(),
+                        value,
+                        description: description.clone(),
+                        append_space: false,
+                        source: CompletionSource::Slash,
+                        label_matches: matched
+                            .indices
+                            .into_iter()
+                            .map(|idx| idx + prefix_chars)
+                            .collect(),
+                        description_matches: Vec::new(),
+                    },
+                ))
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        if ranked.len() == 1 && ranked[0].1.value == args {
+            return None;
+        }
+        return Some((
+            ranked.into_iter().map(|(_, candidate)| candidate).collect(),
+            false,
+        ));
+    }
+
+    // 2. 模型 ID 补全 + 只读模型选择器入口（`model://`）。
+    let mut ordered: Vec<(usize, &moc_protocol::ModelInfo)> = app
+        .models
+        .iter()
+        .enumerate()
+        .map(|(idx, model)| (idx, model))
+        .collect();
+    ordered.sort_by_key(|(idx, model)| {
+        (
+            app.recent_models.rank(&model.id).unwrap_or(usize::MAX),
+            *idx,
+        )
+    });
+
+    if args.is_empty() {
+        let mut candidates = Vec::with_capacity(ordered.len() + 1);
+        candidates.push(CompletionCandidate {
+            value: "model://".into(),
+            label: "model://".into(),
+            description: t!("tui.complete.open_model_picker").into_owned(),
+            append_space: false,
+            source: CompletionSource::Slash,
+            label_matches: Vec::new(),
+            description_matches: Vec::new(),
+        });
+        for (_, model) in ordered {
+            let desc = match app.model_levels.get(&model.id) {
+                Some(level) => format!("{} · {level}", model.display_name),
+                None => model.display_name.clone(),
+            };
+            candidates.push(CompletionCandidate {
+                value: model.id.clone(),
+                label: model.id.clone(),
+                description: desc,
+                append_space: false,
+                source: CompletionSource::Slash,
+                label_matches: Vec::new(),
+                description_matches: Vec::new(),
+            });
+        }
+        return Some((candidates, true));
+    }
+
+    let mut ranked: Vec<((u8, u32, usize), CompletionCandidate)> = ordered
+        .into_iter()
+        .enumerate()
+        .filter_map(|(order, (_, model))| {
+            let matched = match_command_text(&model.id, args)?;
+            let desc = match app.model_levels.get(&model.id) {
+                Some(level) => format!("{} · {level}", model.display_name),
+                None => model.display_name.clone(),
+            };
+            Some((
+                (matched.tier, matched.secondary, order),
+                CompletionCandidate {
+                    label: model.id.clone(),
+                    value: model.id.clone(),
+                    description: desc,
+                    append_space: false,
+                    source: CompletionSource::Slash,
+                    label_matches: matched.indices,
+                    description_matches: Vec::new(),
+                },
+            ))
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    Some((
+        ranked.into_iter().map(|(_, candidate)| candidate).collect(),
+        false,
+    ))
 }
 
 impl CompletionCandidate {

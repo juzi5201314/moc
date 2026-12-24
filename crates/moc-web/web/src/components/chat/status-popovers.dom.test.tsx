@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { createView } from "@/lib/transcript-model";
-import type { ContextUsageResult, SessionInfo } from "@/protocol/types";
+import type { ContextUsageResult, ModelInfo, SessionInfo } from "@/protocol/types";
+import { useConnection } from "@/store/connection";
 import { usePrefs } from "@/store/prefs";
 import { useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
@@ -47,7 +48,13 @@ const CONTEXT: ContextUsageResult = {
 };
 
 const initialUi = useUi.getState();
+const initialConnection = useConnection.getState();
 const initialLocale = useI18n.getState().locale;
+
+const MODELS: ModelInfo[] = [
+  { id: "p/m", display_name: "p/m", thinking_levels: ["low", "high"] },
+  { id: "c/fast", display_name: "c/fast", thinking_levels: ["off", "low", "medium"] },
+];
 
 function renderRing(sessionId = "s1", context = CONTEXT) {
   return render(
@@ -57,7 +64,14 @@ function renderRing(sessionId = "s1", context = CONTEXT) {
   );
 }
 
+const scrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+
 beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -66,8 +80,25 @@ beforeEach(() => {
       disconnect() {}
     },
   );
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
   useI18n.setState({ locale: "zh" });
   useUi.setState(initialUi);
+  useConnection.setState({
+    ...initialConnection,
+    config: {
+      cwd: "/repo",
+      default_model: "p/m",
+      models: MODELS,
+      agents: [],
+      recent_models: [],
+      pinned_models: [],
+      model_levels: { "c/fast": "medium" },
+      features: {},
+    },
+  });
   useTranscript.setState({ bySession: { s1: createView(SESSION) } });
   triggerSessionCompact.mockClear();
   refreshContext.mockClear();
@@ -77,8 +108,12 @@ afterEach(() => {
   cleanup();
   usePrefs.setState({ contextIndicator: "zones" });
   useUi.setState(initialUi);
+  useConnection.setState(initialConnection);
   useI18n.setState({ locale: initialLocale });
   useTranscript.setState({ bySession: {} });
+  if (scrollIntoView)
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", scrollIntoView);
+  else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   vi.unstubAllGlobals();
 });
 
@@ -138,14 +173,17 @@ it("展示 Messages 与 Overhead 分组（含子项占比），点击 Compact…
   expect(ui.getByRole("button", { name: "Details" })).toBeTruthy();
   expect(triggerSessionCompact).not.toHaveBeenCalled();
 
-  // 再次进入确认态、输入聚焦说明后确认。
+  // 再次进入确认态、在只读模型选择器中指定独立压缩模型后确认。
   fireEvent.click(ui.getByRole("button", { name: "Compact…" }));
-  const input = ui.getByRole("textbox", { name: "压缩聚焦说明" });
-  fireEvent.change(input, { target: { value: "保留接口约定" } });
+  const modelTrigger = ui.getByRole("button", { name: "压缩模型" });
+  expect(modelTrigger.textContent).toContain("Current model (m)");
+  fireEvent.click(modelTrigger);
+  fireEvent.click(ui.getByText("fast"));
+  expect(modelTrigger.textContent).toContain("fast · medium");
   fireEvent.click(ui.getByRole("button", { name: "Compact" }));
 
   expect(triggerSessionCompact).toHaveBeenCalledTimes(1);
-  expect(triggerSessionCompact).toHaveBeenCalledWith("s1", "保留接口约定");
+  expect(triggerSessionCompact).toHaveBeenCalledWith("s1", "c/fast:medium");
   await waitFor(() => expect(ui.queryByText("Compact context")).toBeNull());
 });
 

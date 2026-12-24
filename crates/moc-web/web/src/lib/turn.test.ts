@@ -413,4 +413,119 @@ describe("turnDurationMs", () => {
     ]);
     expect(workDurationMs(retriedTurn, undefined)).toBe(1_800_000);
   });
+
+  it("同轮失败恢复后清除过时终态错误，工作流中途的非致命告警随工作段原位折叠", () => {
+    const group = createTurnGrouper();
+    const compaction: Block = {
+      kind: "status",
+      id: "cmp",
+      tone: "info",
+      text: "上下文已压缩",
+      compaction: { phase: "done", method: "soft", tokensBefore: 100_000, tokensAfter: 20_000 },
+    };
+    const staleErr: Block = {
+      kind: "status",
+      id: "err-105",
+      entryId: "end1",
+      tone: "error",
+      text: "HTTP 400 当前会话模型已回复 105 轮，达到上限",
+    };
+    const errFooter: Block = {
+      kind: "footer",
+      id: "f-err",
+      finishReason: { Other: "error" },
+      atMs: 2000,
+    };
+
+    // 1. 失败后仅执行了压缩（尚未续跑）或收到异步代理结果：旧错误与终态仍常显供重试。
+    const beforeResume: Block[] = [
+      userBlock("u1"),
+      tool("read", { id: "t1", atMs: 1000 }),
+      staleErr,
+      errFooter,
+      compaction,
+      {
+        kind: "agent-result",
+        id: "ar1",
+        entryId: "ar1",
+        meta: { agent_id: "w1", title: "worker-1", status: "completed" },
+        body: "done",
+        atMs: 2500,
+      },
+    ];
+    const idleTurns = groupTurns(beforeResume);
+    expect(idleTurns[0]?.footer).toEqual(errFooter);
+    const idleNotice = idleTurns[0]?.segments.find((segment) => segment.kind === "notice");
+    expect(idleNotice && pinnedSegment(idleNotice)).toBe(true);
+
+    // 2. 同轮续跑（如蜂群唤醒/新工具）：清掉旧错误尾注与对应终态错误，合并相邻活动段，增量分组完全一致。
+    const resumed: Block[] = [
+      ...beforeResume,
+      {
+        kind: "swarm-wake",
+        id: "w1",
+        entryId: "w1",
+        swarmId: "sw1",
+        wakeKind: "board",
+        head: 12,
+        body: "wake",
+        atMs: 3000,
+      },
+      tool("bash", { id: "t2", atMs: 3500 }),
+    ];
+    for (let end = 1; end <= resumed.length; end++) {
+      expect(group(resumed.slice(0, end))).toEqual(groupTurns(resumed.slice(0, end)));
+    }
+    const resumedTurn = group(resumed)[0];
+    expect(resumedTurn?.footer).toBeUndefined();
+    expect(resumedTurn?.segments.some((segment) => segment.kind === "notice")).toBe(false);
+    expect(resumedTurn?.activity.some((block) => block.id === "err-105")).toBe(false);
+    expect(resumedTurn?.segments.map((segment) => segment.kind)).toEqual([
+      "activity",
+      "compaction",
+      "activity",
+    ]);
+
+    // 3. 运行中非致命告警/中途压缩失败（无终态尾注）后面继续跑工具：标记 inline 随工作段原位收纳，活跃等待提示仍常显。
+    const midWarn: Block = { kind: "status", id: "warn-1", tone: "warn", text: "上下文文件已截断" };
+    const midCompactErr: Block = {
+      kind: "status",
+      id: "cmp-err",
+      tone: "error",
+      text: "上下文压缩失败: timeout",
+    };
+    const activeRetry: Block = {
+      kind: "status",
+      id: "retry-1",
+      tone: "warn",
+      text: "10.0s 后重试",
+      retryWait: { promptId: "p1", startedAt: 4000, deadline: 14_000 },
+    };
+    const midStream: Block[] = [
+      userBlock("u2"),
+      tool("read", { id: "m1", atMs: 1000 }),
+      midWarn,
+      midCompactErr,
+      tool("edit", { id: "m2", atMs: 2000 }),
+      activeRetry,
+    ];
+    const midTurn = firstTurn(midStream);
+    expect(midTurn.segments.map((segment) => segment.kind)).toEqual([
+      "activity",
+      "notice",
+      "notice",
+      "activity",
+      "notice",
+    ]);
+    const notices = midTurn.segments.filter((segment) => segment.kind === "notice");
+    expect(notices.map((segment) => pinnedSegment(segment))).toEqual([false, false, true]);
+    const parts = workParts(midTurn);
+    expect(parts).toHaveLength(1);
+    expect(parts[0]?.kind === "work" && parts[0].blocks.map((block) => block.id)).toEqual([
+      "m1",
+      "warn-1",
+      "cmp-err",
+      "m2",
+    ]);
+  });
 });

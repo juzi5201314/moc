@@ -290,6 +290,12 @@ pub(super) fn accept_completion(
     {
         return false;
     }
+    if chosen.source == CompletionSource::Slash && chosen.value == "model://" {
+        app.completion = None;
+        app.completion_prefix = None;
+        app.open_compact_model_picker(completion.replace_range, String::new());
+        return true;
+    }
     app.prompt
         .replace_range(completion.replace_range.clone(), &chosen.value, chosen.append_space);
     app.prompt_changed();

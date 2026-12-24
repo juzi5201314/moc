@@ -30,6 +30,7 @@ import {
   subagentStatusDot,
 } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import type { AgentInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
@@ -139,13 +140,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
 
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const autoRecovering = isSubagentAutoRecovering(agentInfo);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!autoRecovering) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [autoRecovering]);
+  const nowMs = useWindowAwareNow(autoRecovering);
   const swarm = Boolean(meta?.swarm || agentInfo?.preset?.startsWith("swarm-"));
   const canStop = !swarm && isSubagentStoppable(agentInfo?.status, meta?.running);
   const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, meta?.running);

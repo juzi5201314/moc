@@ -238,8 +238,12 @@ export function splitMessageParts(
 ): MessagePart[] {
   const allowWidgets = Boolean(options.allowWidgets);
   const allowSketches = Boolean(options.allowSketches);
-  const normalized = markdown.replace(/\r\n/g, "\n");
+  const normalized = markdown.includes("\r") ? markdown.replace(/\r\n/g, "\n") : markdown;
   if (!allowWidgets && !allowSketches) {
+    return [{ kind: "markdown", text: normalized }];
+  }
+  // 流式热路径快筛：不含围栏定界符时直接跳过多行正则扫描。
+  if (!normalized.includes("```") && !normalized.includes("~~~")) {
     return [{ kind: "markdown", text: normalized }];
   }
   const hasCandidate =

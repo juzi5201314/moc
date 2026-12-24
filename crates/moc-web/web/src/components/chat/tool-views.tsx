@@ -49,6 +49,7 @@ import {
 import type { ToolBlock } from "@/lib/transcript-model";
 import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import type { AgentMessageReceipt, AgentStatus, ToolDiff } from "@/protocol/types";
 
 export function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -424,13 +425,7 @@ function AgentStatusRows({
   const hasCountdown = rows.some(
     (row) => row.status === "suspended" && row.autoRecovering && row.retryAtMs,
   );
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!hasCountdown) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [hasCountdown]);
+  const nowMs = useWindowAwareNow(hasCountdown);
 
   if (rows.length === 0) return null;
   const shown = level === "full" ? rows : rows.slice(0, BRIEF_BODY_ROWS);

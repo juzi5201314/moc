@@ -77,6 +77,11 @@ never = { zh = "Never", en = "Never" }
 percent = { zh = "Percent (%)", en = "Percent (%)" }
 tokens = { zh = "Tokens", en = "Tokens" }
 
+[core.config.opt.shake_target_mode]
+net_percent = { zh = "Net (%)", en = "Net (%)" }
+percent = { zh = "Percent (%)", en = "Percent (%)" }
+tokens = { zh = "Tokens", en = "Tokens" }
+
 [core.config.opt.compaction_method]
 moc = { zh = "Moc", en = "Moc" }
 grok_build = { zh = "Grok Build", en = "Grok Build" }
@@ -336,6 +341,10 @@ desc = { zh = "所有插件向 System Prompt 注入文本的总字符上限。",
 label = { zh = "Enable Compaction", en = "Enable Compaction" }
 desc = { zh = "允许手动与自动压缩对话上下文。", en = "Allow manual and automatic context compaction." }
 
+[core.config.fields.compaction_shake_enabled]
+label = { zh = "Enable Shake", en = "Enable Shake" }
+desc = { zh = "压缩前先执行本地裁剪；关闭后跳过裁剪，直接由模型生成摘要。", en = "Run local pruning before compaction; when off, skip pruning and summarize directly with the model." }
+
 [core.config.fields.sandbox_default_mode]
 label = { zh = "Default Mode", en = "Default Mode" }
 desc = { zh = "新会话的初始隔离级别。", en = "Initial isolation level for new sessions." }
@@ -544,6 +553,14 @@ desc = { zh = "按上下文占用百分比或固定 token 阈值触发压缩。"
 [core.config.fields.compaction_threshold_value]
 label = { zh = "Trigger Threshold", en = "Trigger Threshold" }
 desc = { zh = "百分比模式填 1–100，固定模式填 token 数。", en = "1–100 in percentage mode; token count in fixed mode." }
+
+[core.config.fields.compaction_shake_target_mode]
+label = { zh = "Target Mode", en = "Target Mode" }
+desc = { zh = "按扣除固定开销后可用净历史的百分比、上下文窗口百分比或固定 token 数决定纯 shake 是否直接结束。", en = "Stop after shake alone using a percentage of net headroom (minus fixed tokens), a percentage of the context window, or a fixed token count." }
+
+[core.config.fields.compaction_shake_target_value]
+label = { zh = "Target Limit", en = "Target Limit" }
+desc = { zh = "百分比模式填 1–100，固定模式填 token 数；实际放行上限仍不超过触发线与窗口较小值的一半。", en = "1–100 in percentage modes; token count in fixed mode. Effective cap never exceeds half of min(threshold, context window)." }
 
 [core.config.fields.web_fetch_enabled]
 label = { zh = "Enable", en = "Enable" }
@@ -1420,6 +1437,7 @@ plugin_table_required = { zh = "插件 `%{plugin}` 的配置必须是 TOML 表",
 features_controlled_by = { zh = "features.%{key} 由 %{path} 控制，请直接配置该项", en = "features.%{key} is controlled by %{path}; configure it there directly" }
 features_unknown_key = { zh = "features.%{key} 不是已知特性开关（可用键：%{keys}）", en = "features.%{key} is not a known feature flag (available: %{keys})" }
 compaction_threshold_invalid = { zh = "压缩阈值无效：百分比须为 1–100，token 数须大于 0", en = "Invalid compaction threshold: percentage must be 1–100 and token count must be > 0" }
+shake_target_invalid = { zh = "shake 目标阈值无效：百分比须为 1–100，token 数须大于 0", en = "Invalid shake target: percentage must be 1–100 and token count must be > 0" }
 skills_budget_percent_invalid = { zh = "Skill 目录预算比例须为 0–100", en = "Skills catalog budget percentage must be 0–100" }
 limits_positive = { zh = "limits 的 connect_deadline_secs 与 request_warn_secs 必须大于 0", en = "limits.connect_deadline_secs and limits.request_warn_secs must be greater than 0" }
 limits_max_days = { zh = "limits.connect_deadline_secs 不得超过 7 天", en = "limits.connect_deadline_secs must not exceed 7 days" }
@@ -1520,6 +1538,8 @@ model_unknown_model = { zh = "模型选择器 `%{selector}` 引用了不存在�
 provider_disabled = { zh = "模型选择器 `%{selector}` 所属供应商 `%{provider}` 已停用", en = "Provider `%{provider}` referenced by `%{selector}` is disabled" }
 model_disabled = { zh = "模型选择器 `%{selector}` 中的模型 `%{model}` 已停用", en = "Model `%{model}` referenced by `%{selector}` is disabled" }
 model_is_image_gen = { zh = "模型 `%{selector}` 已标记为 Image Gen，仅可在 Image Playground 中使用", en = "Model `%{selector}` is marked as Image Gen and can only be used in Image Playground" }
+compact_model_no_fusion = { zh = "手动压缩模型不支持 Fusion 组合（`%{selector}`），请指定单个模型 `provider/model[:level]`", en = "Manual compaction model does not support Fusion (`%{selector}`); specify a single `provider/model[:level]`" }
+compact_model_no_text = { zh = "压缩模型 `%{selector}` 不支持文本输入", en = "Compaction model `%{selector}` does not support text input" }
 model_no_image_input = { zh = "当前模型不支持图片输入，请切换到支持图片的模型或移除图片后重试。", en = "The current model does not support image input. Switch to a model that supports images or remove the images and try again." }
 model_unsupported_level = { zh = "模型 %{selector} 不支持思考等级 %{level}；请在 Thinking Levels 中调整", en = "Model %{selector} does not support thinking level %{level}; adjust in Thinking Levels" }
 image_model_unknown_provider = { zh = "生图模型 `%{selector}` 引用了不存在的供应商 `%{provider}`", en = "Image model `%{selector}` references unknown provider `%{provider}`" }
@@ -1560,6 +1580,7 @@ paused_notice = { zh = "会话及活跃后台任务已休眠保存进度；随�
 escalated_suspend_notice = { zh = "上游故障超时，子代理已暂停并保留进度；排查后用 `/retry` 恢复", en = "Upstream failures exceeded the auto-resume window; subagents paused with progress saved — run `/retry` later" }
 resumed_background_summary = { zh = "已恢复 %{agents} 个挂起的子代理", en = "Resumed %{agents} suspended subagents" }
 resumed_work = { zh = "已恢复挂起的工作", en = "Resumed pending work" }
+resumed_swarm = { zh = "已恢复蜂群调度与监控", en = "Resumed swarm scheduler and monitor" }
 archived_actor_no_prompt = { zh = "该已归档子代理仅可查看历史，无法继续执行。", en = "This archived subagent is history-only and cannot run again." }
 
 frontmatter_invalid = { zh = "SKILL.md frontmatter 无效：%{detail}", en = "Invalid SKILL.md frontmatter: %{detail}" }

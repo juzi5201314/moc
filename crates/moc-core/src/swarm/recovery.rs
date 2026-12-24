@@ -25,15 +25,17 @@ impl State {
                 continue;
             }
             pulse.members += 1;
-            // 已验收的任务不能被整群恢复重新拉起；协调者的最终汇报仍可续接。
+            // 已验收的任务不能被整群恢复重新拉起；未完工的已停止/失败成员须保留中断态与原因，避免静默洗白。
             if m.suspended && phase == SwarmPhase::Complete && m.kind.is_some() {
-                m.suspended = false;
-                if m.status == SwarmStatus::Working {
-                    m.status = SwarmStatus::Waiting;
-                }
-                m.reason = None;
                 self.delivering.remove(&m.name);
                 self.mail.remove(&m.name);
+                if m.status != SwarmStatus::Stopped || m.done {
+                    m.suspended = false;
+                    if m.status == SwarmStatus::Working {
+                        m.status = SwarmStatus::Waiting;
+                    }
+                    m.reason = None;
+                }
             }
             if m.suspended {
                 pulse.interrupted += 1;
@@ -68,6 +70,10 @@ impl Tx {
                 } else if m.suspended {
                     view.summary.paused = true;
                 }
+            }
+            // Running 态重启后即使无在途工蜂，内存中的调度与监控也已失效，须提示显式重新布防。
+            if view.summary.phase == SwarmPhase::Running && self.store.live.is_none() {
+                view.summary.paused = true;
             }
         }
         self.state.refresh_pulse();
@@ -181,7 +187,7 @@ impl Tx {
         }
         let mut stop = Vec::new();
         for name in names {
-            stop.extend(self.state.kill(COORDINATOR, name)?);
+            stop.extend(self.state.kill_exact(COORDINATOR, name)?);
         }
         Ok(stop)
     }
@@ -191,9 +197,11 @@ impl Tx {
     async fn restore(&mut self, selection: Option<&HashSet<&str>>) -> Result<usize, CoreError> {
         let mut count = 0;
         let mut providers = HashSet::new();
+        let complete = self.state.view.summary.phase == SwarmPhase::Complete;
         for m in &mut self.state.view.members {
             if !m.suspended
                 || !active(m)
+                || (selection.is_none() && complete && m.kind.is_some())
                 || selection.is_some_and(|set| !set.contains(m.name.as_str()))
             {
                 continue;

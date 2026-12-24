@@ -72,8 +72,16 @@ fn push_dir_persist_pair<G: Clone>(
     let compact = compact_path_label(dir_display);
     let summary = Some(dir_wildcard_display(dir_display));
     for (cfg_scope, suffix, key) in [
-        (ConfigScope::Project, "project", "protocol.perm.always_dir_project"),
-        (ConfigScope::Global, "global", "protocol.perm.always_dir_global"),
+        (
+            ConfigScope::Project,
+            "project",
+            "protocol.perm.always_dir_project",
+        ),
+        (
+            ConfigScope::Global,
+            "global",
+            "protocol.perm.always_dir_global",
+        ),
     ] {
         out.push(PlannedScope {
             scope: PermissionScope {
@@ -108,8 +116,16 @@ fn push_command_persist_pair<G: Clone>(
 ) {
     let compact = compact_inline(rule_text, MAX_LABEL_TOKEN_CHARS);
     for (cfg_scope, suffix, key) in [
-        (ConfigScope::Project, "project", "protocol.perm.always_prefix_project"),
-        (ConfigScope::Global, "global", "protocol.perm.always_prefix_global"),
+        (
+            ConfigScope::Project,
+            "project",
+            "protocol.perm.always_prefix_project",
+        ),
+        (
+            ConfigScope::Global,
+            "global",
+            "protocol.perm.always_prefix_global",
+        ),
     ] {
         out.push(PlannedScope {
             scope: PermissionScope {
@@ -157,7 +173,11 @@ pub(super) fn plan_dangerous_scopes(
         DangerKind::DeletePaths {
             risk: TargetRisk::OutsideWorkspace,
             normalized,
-        } => plan_delete_dir_scopes(command, finding.snippet_span, common_safe_grant_dirs(normalized)),
+        } => plan_delete_dir_scopes(
+            command,
+            finding.snippet_span,
+            common_safe_grant_dirs(normalized),
+        ),
         DangerKind::DeleteWithinDir {
             risk: TargetRisk::OutsideWorkspace,
             parent,
@@ -234,7 +254,13 @@ fn plan_delete_path_scopes(
         persist: None,
     }];
 
-    let mut persist_entries: Vec<(String, String, Option<PermissionSpanTarget>, Option<PermissionTextSpan>, DangerousGrant)> = Vec::new();
+    let mut persist_entries: Vec<(
+        String,
+        String,
+        Option<PermissionSpanTarget>,
+        Option<PermissionTextSpan>,
+        DangerousGrant,
+    )> = Vec::new();
 
     for dir in normalized.ancestor_grant_dirs() {
         let depth = dir.segments().len();
@@ -382,9 +408,7 @@ fn plan_non_delete_danger_scopes(
 }
 
 /// 规划普通 Bash 沙盒升级的授权范围（单段简单非删除命令支持逐 token 缩放与持久化）。
-pub(super) fn plan_bash_escalation_scopes(
-    command: &str,
-) -> Vec<PlannedScope<CommandPattern>> {
+pub(super) fn plan_bash_escalation_scopes(command: &str) -> Vec<PlannedScope<CommandPattern>> {
     let exact_grant = || CommandPattern::Exact(command.trim_start().to_owned());
     let Some(tokens) = simple_command_tokens(command) else {
         return vec![PlannedScope {
@@ -507,8 +531,13 @@ fn build_token_scopes<G: Clone>(
         persist: None,
     }];
 
-    let mut persist_entries: Vec<(String, String, Option<String>, Option<PermissionTextSpan>, G)> =
-        Vec::new();
+    let mut persist_entries: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<PermissionTextSpan>,
+        G,
+    )> = Vec::new();
     if allow_persist {
         persist_entries.push((
             "allow_session".to_owned(),
@@ -661,7 +690,14 @@ pub(super) fn plan_path_scopes(targets: &[PathBuf]) -> Vec<PlannedScope<Vec<Path
         }
 
         for (scope_id, dir_display, span_target, highlight, grant) in persist_entries {
-            push_dir_persist_pair(&mut out, &scope_id, &dir_display, span_target, highlight, grant);
+            push_dir_persist_pair(
+                &mut out,
+                &scope_id,
+                &dir_display,
+                span_target,
+                highlight,
+                grant,
+            );
         }
         return out;
     }
@@ -827,6 +863,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中工作区外删除确认");
@@ -834,7 +872,11 @@ mod tests {
         let planned = plan_dangerous_scopes(command, &finding);
         let session: Vec<_> = planned.iter().filter(|p| p.persist.is_none()).collect();
         let persisted: Vec<_> = planned.iter().filter(|p| p.persist.is_some()).collect();
-        assert_eq!(session.len(), 2, "仅精确目标与 /tmp 两档，不放宽到 / 或 rm *");
+        assert_eq!(
+            session.len(),
+            2,
+            "仅精确目标与 /tmp 两档，不放宽到 / 或 rm *"
+        );
         assert_eq!(persisted.len(), 2, "应为 /tmp 提供项目/全局两项永久允许");
 
         let exact = session[0];
@@ -853,11 +895,17 @@ mod tests {
         assert_eq!(dir.scope.id, "allow_session_dir:1");
         assert!(matches!(dir.grant, DangerousGrant::DeleteWithin(_)));
         assert_eq!(dir.scope.label, "Allow deleting in /tmp/* for session");
-        assert_eq!(slice_span(command, dir.scope.highlight), Some("rm -r -- /tmp"));
+        assert_eq!(
+            slice_span(command, dir.scope.highlight),
+            Some("rm -r -- /tmp")
+        );
         assert_eq!(slice_span(command, dir.scope.trigger), Some("/tmp"));
 
         assert_eq!(persisted[0].scope.persist, Some(ConfigScope::Project));
-        assert_eq!(persisted[0].scope.for_scope_id.as_deref(), Some("allow_session_dir:1"));
+        assert_eq!(
+            persisted[0].scope.for_scope_id.as_deref(),
+            Some("allow_session_dir:1")
+        );
         assert_eq!(persisted[0].scope.persist_rule.as_deref(), Some("/tmp"));
         assert_eq!(persisted[1].scope.persist, Some(ConfigScope::Global));
 
@@ -881,6 +929,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中批量工作区外删除确认");
@@ -889,7 +939,11 @@ mod tests {
         let session: Vec<_> = planned.iter().filter(|p| p.persist.is_none()).collect();
         let persisted: Vec<_> = planned.iter().filter(|p| p.persist.is_some()).collect();
 
-        assert_eq!(session.len(), 3, "应提供两级共同安全父目录 + 整条命令精确授权");
+        assert_eq!(
+            session.len(),
+            3,
+            "应提供两级共同安全父目录 + 整条命令精确授权"
+        );
         assert_eq!(session[0].scope.id, "allow_session_dir:2");
         assert_eq!(
             session[0].scope.summary.as_deref(),
@@ -915,6 +969,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中 mktemp 工作区外删除确认");
@@ -951,13 +1007,19 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("应命中 PowerShell 工作区外删除");
         };
         let planned = plan_dangerous_scopes(command, &finding);
         let session: Vec<_> = planned.iter().filter(|p| p.persist.is_none()).collect();
-        assert_eq!(session.len(), 3, "out / build / temp 三级目录，不放宽到 C:\\");
+        assert_eq!(
+            session.len(),
+            3,
+            "out / build / temp 三级目录，不放宽到 C:\\"
+        );
         assert_eq!(
             slice_span(command, session[2].scope.trigger),
             Some(r"C:\temp")
@@ -982,6 +1044,8 @@ mod tests {
             grants: &[],
             allowed_dirs: &[],
             allowed_commands: &[],
+            os_sandboxed: false,
+            sandbox_writable_dirs: &[],
         };
         let GuardVerdict::Confirm(finding) = evaluate(command, &ctx).unwrap() else {
             panic!("自定义非删除正则应命中");
@@ -1020,7 +1084,11 @@ mod tests {
         );
 
         let del_esc = plan_bash_escalation_scopes("rm -r /tmp/foo");
-        assert_eq!(del_esc.len(), 1, "普通沙盒升级也不放宽删除命令为 rm * 或持久化");
+        assert_eq!(
+            del_esc.len(),
+            1,
+            "普通沙盒升级也不放宽删除命令为 rm * 或持久化"
+        );
     }
 
     #[test]

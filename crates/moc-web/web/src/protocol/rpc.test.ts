@@ -338,4 +338,41 @@ describe("RpcClient", () => {
       vi.useRealTimers();
     }
   });
+
+  it("ServerBusy 自动按退避重试直至成功，断线时清理挂起定时器", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, socket } = await connected();
+      const promise = client.call<{ ok: boolean }>("fs/list_dirs", { paths: ["/w"] });
+      const req = socket.last();
+      socket.receive({
+        jsonrpc: "2.0",
+        id: req.id,
+        error: { code: ErrorCode.ServerBusy, message: "busy" },
+      });
+      const sentBefore = socket.sent.length;
+      vi.advanceTimersByTime(149);
+      expect(socket.sent.length).toBe(sentBefore);
+      vi.advanceTimersByTime(1);
+      expect(socket.sent.length).toBe(sentBefore + 1);
+      socket.receive({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: { ok: true },
+      });
+      await expect(promise).resolves.toEqual({ ok: true });
+
+      const cancelled = client.call("fs/list_dirs", { paths: ["/w2"] });
+      const req2 = socket.last();
+      socket.receive({
+        jsonrpc: "2.0",
+        id: req2.id,
+        error: { code: ErrorCode.ServerBusy, message: "busy" },
+      });
+      socket.close();
+      await expect(cancelled).rejects.toMatchObject({ code: ErrorCode.ConnectionClosed });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

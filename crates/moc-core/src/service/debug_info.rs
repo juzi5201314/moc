@@ -296,6 +296,7 @@ mod tests {
         let history = [
             CompactionInfo {
                 method: "soft".into(),
+                model: None,
                 tokens_before: 120_000,
                 tokens_after: 24_000,
                 duration_ms: None,
@@ -304,6 +305,7 @@ mod tests {
             },
             CompactionInfo {
                 method: "shake".into(),
+                model: None,
                 tokens_before: 269_340,
                 tokens_after: 163_047,
                 duration_ms: Some(391),

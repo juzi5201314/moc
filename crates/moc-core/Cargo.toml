@@ -31,7 +31,6 @@ grep-matcher.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
 ignore.workspace = true
-notify.workspace = true
 nucleo-matcher.workspace = true
 libc.workspace = true
 memchr.workspace = true
@@ -63,6 +62,7 @@ aho-corasick = "1"
 xxhash-rust.workspace = true
 brush-parser.workspace = true
 jsonschema = { version = "0.60.2", default-features = false }
+notify.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

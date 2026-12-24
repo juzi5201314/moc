@@ -128,6 +128,21 @@ impl Method for SkillsProgress {
 }
 impl ServerNotification for SkillsProgress {}
 
+/// skill 目录索引变化通知；客户端据此刷新列表与补全数据。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SkillsChanged {}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SkillsChangedMethod;
+impl Method for SkillsChangedMethod {
+    const NAME: &'static str = "skills/changed";
+    type Params = SkillsChanged;
+    type Result = super::Empty;
+    crate::method::json_codec!();
+}
+impl ServerNotification for SkillsChangedMethod {}
+
 #[cfg(test)]
 mod tests {
     use super::SkillsCompactAction;

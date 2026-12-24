@@ -144,7 +144,9 @@ function AttentionSection({
   const rootId = board.summary.root_id;
   const canMutate = !readOnly && !paused;
   const waiting = board.members.filter(
-    (m) => m.status !== "killed" && (m.reason || m.proposed_model || m.suspended),
+    (m) =>
+      m.status !== "killed" &&
+      (m.reason || m.proposed_model || m.suspended || (m.status === "stopped" && !m.done)),
   );
 
   if (!waiting.length) return null;
@@ -320,7 +322,14 @@ function Overview(props: BoardProps & { paused?: boolean; onRecover: () => void 
           <OverlapWarningsAlert warnings={board.warnings} members={board.members} />
         )}
 
-        {(board.summary.title || board.goal) && <GoalCard board={board} jump={jump} />}
+        {(board.summary.title || board.goal) && (
+          <GoalCard
+            title={board.summary.title}
+            goal={board.goal}
+            goalSummary={board.goal_summary}
+            jump={jump}
+          />
+        )}
 
         {board.summary.phase === "planning" && allWorkers.length === 0 && (
           <div className="rounded-xl bg-code px-4 py-3.5">
@@ -346,7 +355,14 @@ function Overview(props: BoardProps & { paused?: boolean; onRecover: () => void 
           />
         )}
 
-        {board.summary.head > 0 && <ScreenshotTimeline board={board} jump={jump} />}
+        {board.summary.head > 0 && (
+          <ScreenshotTimeline
+            rootId={board.summary.root_id}
+            swarmId={board.summary.swarm_id}
+            head={board.summary.head}
+            jump={jump}
+          />
+        )}
 
         <ThreadsSection threads={threads} rootId={board.summary.root_id} cwd={cwd} />
 
@@ -366,24 +382,36 @@ function LiveIndicator({
   phase,
   paused,
   version,
+  working,
+  interrupted,
+  stopped,
 }: {
   phase: SwarmBoard["summary"]["phase"];
   paused: boolean;
   version: number;
+  working: number;
+  interrupted: number;
+  stopped: number;
 }) {
   const t = useT();
-  const isLive = phase === "running" && !paused;
+  const hasIssue = interrupted > 0 || stopped > 0;
+  const isLive = phase === "running" && !paused && !hasIssue && working > 0;
   const isPlanning = phase === "planning" && !paused;
+  const issueLabel = interrupted > 0 ? t("sw.interruptions", { n: interrupted }) : t("sw.stopped");
   const label = isLive
     ? t("sw.latest")
     : paused
       ? t("sw.paused")
-      : phase === "complete"
-        ? t("sw.done")
-        : t(`sw.${phase}`);
+      : phase === "running"
+        ? hasIssue
+          ? issueLabel
+          : t("sw.waiting")
+        : phase === "complete" && hasIssue
+          ? `${t("sw.complete")} · ${issueLabel}`
+          : t(`sw.${phase}`);
   const dotColor = isLive
     ? "bg-success"
-    : paused || phase === "pending"
+    : paused || phase === "pending" || hasIssue
       ? "bg-warn"
       : isPlanning
         ? "bg-brand"
@@ -443,6 +471,9 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
   const props = { board, readOnly: readOnly || paused, busy, commit, jump };
   const [selectSignal, setSelectSignal] = useState(0);
   const interrupted = board.members.filter((m) => m.suspended && m.status !== "killed").length;
+  const stopped = board.members.filter(
+    (m) => m.status === "stopped" && !m.suspended && !m.done && m.kind !== "monitor",
+  ).length;
   const activeCount = board.members.filter((m) => m.status !== "killed").length;
   const showAction = !readOnly && summary.phase !== "pending" && (paused || interrupted > 0);
   const openRecovery = useCallback(() => {
@@ -498,7 +529,14 @@ function BoardView({ board, readOnly, busy, commit }: Omit<BoardProps, "jump">) 
                 </Button>
               )}
 
-              <LiveIndicator phase={summary.phase} paused={paused} version={summary.version} />
+              <LiveIndicator
+                phase={summary.phase}
+                paused={paused}
+                version={summary.version}
+                working={summary.pulse?.working ?? 0}
+                interrupted={interrupted}
+                stopped={stopped}
+              />
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

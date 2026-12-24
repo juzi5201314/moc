@@ -87,6 +87,7 @@ pub(crate) async fn compact(
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
     let SoftInput {
         sampler,
+        session_model,
         op,
         state,
         messages,
@@ -95,7 +96,7 @@ pub(crate) async fn compact(
         budget,
     } = input;
     let inner = sampler.inner;
-    let model = sampler.model;
+    let summary_model = sampler.model;
     let config = sampler.config;
     let CompactionBudget {
         tokens_before,
@@ -109,12 +110,16 @@ pub(crate) async fn compact(
     let mut history: Vec<Message> = Vec::new();
     let mut history_tokens: Vec<u64> = Vec::new();
     let mut bash_flags: Vec<bool> = Vec::new();
-    let counter = super::TokenCounter::for_model(model);
+    let session_counter = super::TokenCounter::for_model(session_model);
+    let summary_counter = super::TokenCounter::for_model(summary_model);
     let visible = || super::replay::context_entries(state, visible_start..state.transcript.len());
     for (index, entry) in visible() {
         let message = entry.context_message().expect("已筛选模型可见的记录");
-        history.push(super::replay::repair_tool_history(message, Some(model)));
-        history_tokens.push(super::entry_tokens_for(state, index, counter));
+        history.push(super::replay::repair_tool_history(
+            message,
+            Some(session_model),
+        ));
+        history_tokens.push(super::entry_tokens_for(state, index, session_counter));
         bash_flags.push(entry.bash.is_some());
     }
     if history.is_empty() && state.summary.is_none() {
@@ -136,7 +141,7 @@ pub(crate) async fn compact(
     // 它优先于任何旧的 Approved 计划。
     let plan = plan.or_else(|| digest::approved_plan(state));
     let jobs = inner.runtime(&state.session.id).await.jobs.background();
-    let evidence = digest::Evidence::for_checkpoint(state, counter);
+    let evidence = digest::Evidence::for_checkpoint(state, session_counter);
     let kept_entry = visible().nth(start);
     let first_kept = kept_entry.map(|(_, entry)| entry.id.clone());
     let context_start = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
@@ -169,7 +174,7 @@ pub(crate) async fn compact(
     let mut view = SummaryView::new(messages);
     let repeated_payload_projection = instructions.is_none()
         && tokens_before.saturating_sub(fixed_tokens) >= super::sparse::MIN_HISTORY
-        && view.condense(state, counter);
+        && view.condense(state, summary_counter);
     let mut best: Option<Candidate> = None;
     let mut repair: Option<Repair> = None;
     let mut accepted: Option<Candidate> = None;
@@ -190,7 +195,7 @@ pub(crate) async fn compact(
                 state,
                 &op.cancel,
                 &prompt,
-                model.max_output_tokens.min(SUMMARY_MAX_OUTPUT_TOKENS),
+                summary_model.max_output_tokens.min(SUMMARY_MAX_OUTPUT_TOKENS),
             )
             .instrument(tracing::info_span!("moc 摘要采样", session = %state.session.id, attempt))
             .await?;
@@ -311,9 +316,11 @@ pub(crate) async fn compact(
     snapshot.summary_reminder = super::checkpoint::snapshot(inner, state, "soft", archive).await?;
     let writes = super::tail::projected_writes(&snapshot, true);
     snapshot.set_projected_writes(writes);
-    let replayed = super::replay::model_messages(&snapshot, None, Some(model));
+    let replayed = super::replay::model_messages(&snapshot, None, Some(session_model));
     let tokens_after = fixed_tokens.saturating_add(super::cached_messages_tokens_with(
-        &snapshot, &replayed, counter,
+        &snapshot,
+        &replayed,
+        session_counter,
     ));
     tracing::info!(session = %state.session.id, attempts, selected_attempt, requests = view.requests,
         repairs = attempts - 1, fallback = selected_attempt.is_none(), anchor_count = anchors.len(), required_count = required.len(),
@@ -327,7 +334,7 @@ pub(crate) async fn compact(
         super::Checkpoint {
             started_at: budget.started_at,
             method,
-            model: Some(model.selector.clone()),
+            model: Some(summary_model.selector.clone()),
             summary,
             reminder: snapshot.summary_reminder,
             first_kept_id: first_kept,

@@ -376,8 +376,10 @@ async fn ping_does_not_touch_service() {
 #[tokio::test]
 async fn in_flight_limit_returns_server_busy() {
     let service = ScriptedService::new();
-    let gate = Arc::new(Notify::new());
-    service.prompt_mode(PromptMode::Gated(Arc::clone(&gate)));
+    let prompt_gate = Arc::new(Notify::new());
+    let list_gate = Arc::new(Notify::new());
+    service.prompt_mode(PromptMode::Gated(Arc::clone(&prompt_gate)));
+    service.with(|state| state.list_gate = Some(Arc::clone(&list_gate)));
     let options = ServerOptions {
         max_in_flight: 1,
         ..ServerOptions::default()
@@ -385,7 +387,7 @@ async fn in_flight_limit_returns_server_busy() {
     let (_server, _connection, mut peer) = raw_pair(service.clone(), options);
     handshake(&mut peer).await;
 
-    // 先挂住一次提示
+    // 长驻提示不占用常规短请求槽位
     peer.send(&request(
         2,
         "session/prompt",
@@ -394,16 +396,29 @@ async fn in_flight_limit_returns_server_busy() {
     .await;
     wait_until(|| service.state().running_prompts == 1).await;
 
-    // 许可用尽：不排队，直接拒绝
+    // 常规短请求仍可占满 max_in_flight = 1
     peer.send(&request(3, "session/list", json!({}))).await;
-    assert_eq!(peer.recv_err(3).await, RpcErrorCode::ServerBusy.code());
+    wait_until(|| service.state().running_lists == 1).await;
 
-    // 释放后连接照常可用（这一次提示要过权限询问，对端自动放行）
-    gate.notify_waiters();
+    // 常规槽位已满：新的常规请求立即回 ServerBusy，不排队
+    peer.send(&request(4, "config/get", json!({}))).await;
+    assert_eq!(peer.recv_err(4).await, RpcErrorCode::ServerBusy.code());
+
+    // 控制通道（如 ping / session/cancel）不受常规槽位阻塞
+    peer.send(&request(5, "ping", json!({}))).await;
+    peer.recv_ok(5).await;
+
+    // 释放常规请求后可继续发起新的常规请求
+    list_gate.notify_waiters();
+    peer.recv_ok(3).await;
+    service.with(|state| state.list_gate = None);
+    peer.send(&request(6, "session/list", json!({}))).await;
+    peer.recv_ok(6).await;
+
+    // 挂住的提示正常完成（过一次自动权限询问）
+    prompt_gate.notify_waiters();
     let (response, _) = support::recv_with_auto_permission(&mut peer, 2, "allow_once").await;
     assert!(response.payload.is_ok(), "挂住的提示应当正常完成");
-    peer.send(&request(4, "session/list", json!({}))).await;
-    peer.recv_ok(4).await;
 }
 
 #[tokio::test]

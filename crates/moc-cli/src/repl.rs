@@ -811,6 +811,9 @@ pub(super) async fn attach_repl_session(
         if summary.active_goal {
             parts.push(t!("cli.repl.recoverable_goal").into_owned());
         }
+        if summary.swarm_paused {
+            parts.push(t!("cli.repl.recoverable_swarm").into_owned());
+        }
         if !parts.is_empty() {
             eprintln!(
                 "{}",

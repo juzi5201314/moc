@@ -690,6 +690,7 @@ impl Entry {
                 tokens_before,
                 tokens_after,
                 duration_ms,
+                model,
                 full,
                 stages,
                 ..
@@ -702,6 +703,11 @@ impl Entry {
                 },
                 compaction: Some(moc_protocol::methods::session::CompactionInfo {
                     method: method.clone(),
+                    model: if *full == Some(false) {
+                        None
+                    } else {
+                        model.clone()
+                    },
                     tokens_before: *tokens_before,
                     tokens_after: *tokens_after,
                     duration_ms: *duration_ms,

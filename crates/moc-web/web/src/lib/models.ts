@@ -60,6 +60,27 @@ export function modelName(id: string): string {
   return index > 0 ? id.slice(index + 1) : id;
 }
 
+/** 手动压缩模型选择器中表示「沿用当前会话模型」的哨兵值（不写入命令行或 RPC）。 */
+export const COMPACT_CURRENT_MODEL = "__current__";
+
+/** 判断输入片段是否已是一个完整、合法且已配置的非 Fusion 模型选择器（兼容可选 `model://` 前缀）。 */
+export function isCompleteModelSelector(raw: string, models: ModelInfo[]): boolean {
+  const normalized = raw.startsWith("model://") ? raw.slice("model://".length) : raw;
+  if (!normalized || normalized.endsWith(":") || parseFusion(normalized)) return false;
+  const parsed = parseSelector(normalized, models);
+  if (!parsed.model) return false;
+  if (!parsed.level) return true;
+  return parsed.level === "off" || Boolean(parsed.model.thinking_levels?.includes(parsed.level));
+}
+
+/** 格式化紧凑模型标签（如 `claude-sonnet-4-6 · medium`；Fusion 取实际发请求的 lead 侧）。 */
+export function formatModelLabel(selector: string | undefined, models: ModelInfo[]): string {
+  if (!selector) return "";
+  const parsed = parseSelector(leadSelector(selector), models);
+  const name = modelName(parsed.id);
+  return parsed.level && parsed.level !== "off" ? `${name} · ${parsed.level}` : name;
+}
+
 /** 按供应商分组，组内保持 core 给出的顺序。 */
 export function groupByProvider(models: ModelInfo[]): [string, ModelInfo[]][] {
   const groups = new Map<string, ModelInfo[]>();

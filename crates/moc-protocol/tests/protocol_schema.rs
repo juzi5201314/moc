@@ -99,6 +99,8 @@ fn register_all(
     client::<ConfigGet>(generator, client_map);
     // fs.rs
     client::<FsListDir>(generator, client_map);
+    client::<FsListDirs>(generator, client_map);
+    client::<FsStat>(generator, client_map);
     client::<FsCreateDir>(generator, client_map);
     client::<FsReadFile>(generator, client_map);
     client::<FsWriteFile>(generator, client_map);
@@ -153,6 +155,7 @@ fn register_all(
     client::<ResourceComplete>(generator, client_map);
     client::<ResourceInspect>(generator, client_map);
     client::<ResourceList>(generator, client_map);
+    client::<ResourceListBatch>(generator, client_map);
     client::<ResourceRead>(generator, client_map);
     client::<ResourceWrite>(generator, client_map);
     // skills.rs
@@ -160,6 +163,7 @@ fn register_all(
     client::<SkillsCompact>(generator, client_map);
     client::<SkillsCancel>(generator, client_map);
     server_notification::<SkillsProgress>(generator, server_ntf);
+    server_notification::<SkillsChangedMethod>(generator, server_ntf);
     // session.rs
     client::<SessionNew>(generator, client_map);
     client::<SessionList>(generator, client_map);

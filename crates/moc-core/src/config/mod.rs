@@ -36,7 +36,7 @@ pub use schema::{
     BashConfig, BrowserProfileMode, BrowserToolConfig, CompactionConfig, CompactionMethod,
     CompactionThreshold, ContextFilesConfig, EditConfig, FeaturesConfig, FindConfig, GitConfig,
     GrepConfig, HOST_PLUGIN_KEYS, JobConfig, JobOverflow, LimitsConfig, OnDenied, OutputConfig,
-    PluginsConfig, PtcConfig, ReadConfig, RetentionConfig, ShakeConfig, SkillsConfig,
+    PluginsConfig, PtcConfig, ReadConfig, RetentionConfig, ShakeConfig, ShakeTarget, SkillsConfig,
     SystemPromptConfig, TodoConfig, ToolsConfig, WebFetchConfig, WorkspaceConfig,
     WriteConfig, is_plugin_key,
 };

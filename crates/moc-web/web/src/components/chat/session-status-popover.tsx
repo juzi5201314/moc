@@ -189,6 +189,8 @@ function SessionStatusBody({
   const models = useConnection(selectModels);
   const features = useConnection(selectFeatures);
   const revision = useTranscript((state) => state.bySession[sessionId]?.context);
+  const skillsRevision = useConnection((state) => state.skillsRevision);
+  const skillsKey = useMemo(() => [revision, skillsRevision], [revision, skillsRevision]);
   const isDraft = sessionId === "draft-session";
   const skills = useFetch(
     sessionId,
@@ -196,7 +198,7 @@ function SessionStatusBody({
       features?.skills === false
         ? Promise.resolve({ skills: [] })
         : rpc.call<SkillsListResult>("skills/list", isDraft ? { cwd } : { session_id: sessionId }),
-    revision,
+    skillsKey,
   );
 
   if (kind === "usage") {

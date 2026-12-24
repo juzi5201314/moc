@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: b64a863f8f2cafe6
+// schema sha256: d3e08d50f20fa465
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -485,7 +485,7 @@ export type SessionRequirementTag =
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "DynamicSource".
  */
-export type DynamicSource = "sandbox_mode" | "mcp_server";
+export type DynamicSource = "sandbox_mode" | "mcp_server" | "model";
 /**
  * 参数填写形态：驱动前端的二级菜单、参数补全、命令胶囊收拢与输入引导。
  *
@@ -1231,6 +1231,12 @@ export type SessionUpdate =
       type: "swarm_changed";
     }
   | {
+      activity?: string | null;
+      member: string;
+      swarm_id: string;
+      type: "swarm_activity_changed";
+    }
+  | {
       at_ms: number;
       body: string;
       entry_id: string;
@@ -1649,6 +1655,10 @@ export type SessionUpdate =
        */
       full: boolean;
       method: string;
+      /**
+       * 本次摘要使用的模型选择器；纯本地裁剪或旧服务端省略。
+       */
+      model?: string | null;
       /**
        * 逐阶段 token 变化；旧服务端与无操作的压缩省略。
        */
@@ -3224,6 +3234,10 @@ export interface CompactResult {
   full: boolean;
   method: string;
   /**
+   * 本次生成摘要实际使用的模型选择器；无操作、纯裁剪（未复用摘要）或旧服务端没有此字段。
+   */
+  model?: string | null;
+  /**
    * 逐阶段 token 变化；无操作与旧服务端没有此字段。
    */
   stages?: CompactStage[];
@@ -3264,6 +3278,10 @@ export interface CompactionInfo {
    */
   full?: boolean | null;
   method: string;
+  /**
+   * 本次摘要使用的模型选择器；旧日志或纯本地裁剪未记录时省略。
+   */
+  model?: string | null;
   /**
    * 逐阶段 token 变化；旧日志没有此字段。
    */
@@ -3922,24 +3940,18 @@ export interface FsDirEntry {
   symlink?: boolean;
 }
 /**
- * `fs/list_dir` 的参数。
+ * `fs/list_dirs` 的单项结果；`result` 与 `error` 互斥。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "FsListDirParams".
+ * via the `definition` "FsListDirBatchItem".
  */
-export interface FsListDirParams {
+export interface FsListDirBatchItem {
+  error?: string | null;
   /**
-   * 是否同时列出文件（目录在前、文件在后）。
+   * 回显请求路径。
    */
-  include_files?: boolean;
-  /**
-   * 绝对路径或以 `~` 开头；`None` 取 core 的当前目录。
-   */
-  path?: string | null;
-  /**
-   * 是否包含以 `.` 开头的目录。
-   */
-  show_hidden?: boolean;
+  path: string;
+  result?: FsListDirResult | null;
 }
 /**
  * `fs/list_dir` 的结果。
@@ -3968,6 +3980,58 @@ export interface FsListDirResult {
    * 超过 [`FS_LIST_DIR_MAX_ENTRIES`] 被截断。
    */
   truncated: boolean;
+}
+/**
+ * `fs/list_dir` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FsListDirParams".
+ */
+export interface FsListDirParams {
+  /**
+   * 是否同时列出文件（目录在前、文件在后）。
+   */
+  include_files?: boolean;
+  /**
+   * 绝对路径或以 `~` 开头；`None` 取 core 的当前目录。
+   */
+  path?: string | null;
+  /**
+   * 是否包含以 `.` 开头的目录。
+   */
+  show_hidden?: boolean;
+}
+/**
+ * `fs/list_dirs` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FsListDirsParams".
+ */
+export interface FsListDirsParams {
+  /**
+   * 是否同时列出文件（目录在前、文件在后）。
+   */
+  include_files?: boolean;
+  /**
+   * 待列举目录路径（绝对路径或以 `~` 开头），上限 [`FS_BATCH_MAX_ITEMS`]。
+   */
+  paths: string[];
+  /**
+   * 是否包含以 `.` 开头的条目。
+   */
+  show_hidden?: boolean;
+}
+/**
+ * `fs/list_dirs` 的结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FsListDirsResult".
+ */
+export interface FsListDirsResult {
+  /**
+   * 与请求 `paths` 顺序逐项对齐。
+   */
+  items: FsListDirBatchItem[];
 }
 /**
  * `fs/read_file` 的参数。
@@ -4045,6 +4109,54 @@ export interface FsRenameResult {
    * 目标的规范化绝对路径。
    */
   path: string;
+}
+/**
+ * `fs/stat` 的单项结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FsStatItem".
+ */
+export interface FsStatItem {
+  /**
+   * 失败原因；不存在或无权限时填充。
+   */
+  error?: string | null;
+  /**
+   * 修改时间（epoch 毫秒）。
+   */
+  modified_ms?: number | null;
+  /**
+   * 回显请求路径。
+   */
+  path: string;
+  /**
+   * 文件大小（仅成功时有值）。
+   */
+  size?: number | null;
+}
+/**
+ * `fs/stat` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FsStatParams".
+ */
+export interface FsStatParams {
+  /**
+   * 待探测路径（绝对路径或以 `~` 开头），上限 [`FS_BATCH_MAX_ITEMS`]。
+   */
+  paths: string[];
+}
+/**
+ * `fs/stat` 的结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FsStatResult".
+ */
+export interface FsStatResult {
+  /**
+   * 与请求 `paths` 顺序逐项对齐。
+   */
+  items: FsStatItem[];
 }
 /**
  * `fs/write_file` 的参数。
@@ -5820,6 +5932,10 @@ export interface RecoverableWorkSummary {
    * 可恢复挂起或崩溃中断的子代理数量。
    */
   suspended_agents?: number;
+  /**
+   * 运行中的蜂群是否因暂停或进程重启而解除调度与监控布防（无挂起工蜂时仍需提示恢复）。
+   */
+  swarm_paused?: boolean;
 }
 /**
  * 前滚候选列表的独立分页；正文保持完整，超预算的单条候选独占一页。
@@ -5919,6 +6035,30 @@ export interface ResourceRefInfo {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceListBatchItem".
+ */
+export interface ResourceListBatchItem {
+  error?: string | null;
+  result?: ResourceListResult | null;
+  /**
+   * 回显请求的 URI。
+   */
+  uri: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceListResult".
+ */
+export interface ResourceListResult {
+  entries: ResourceListEntry[];
+  truncated: boolean;
+  /**
+   * 回显请求的 URI。
+   */
+  uri: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ResourceListEntry".
  */
 export interface ResourceListEntry {
@@ -5950,24 +6090,33 @@ export interface ResourceListEntry {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceListBatchParams".
+ */
+export interface ResourceListBatchParams {
+  session_id: string;
+  /**
+   * 要列举的 URI 列表，上限 [`crate::methods::fs::FS_BATCH_MAX_ITEMS`]。
+   */
+  uris: string[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ResourceListBatchResult".
+ */
+export interface ResourceListBatchResult {
+  /**
+   * 与请求 `uris` 顺序逐项对齐。
+   */
+  items: ResourceListBatchItem[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ResourceListParams".
  */
 export interface ResourceListParams {
   session_id: string;
   /**
    * 要列举的 URI；`""` 是根（列出各命名空间入口）。
-   */
-  uri: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ResourceListResult".
- */
-export interface ResourceListResult {
-  entries: ResourceListEntry[];
-  truncated: boolean;
-  /**
-   * 回显请求的 URI。
    */
   uri: string;
 }
@@ -6414,7 +6563,11 @@ export interface SessionCancelResult {
  * via the `definition` "SessionCompactParams".
  */
 export interface SessionCompactParams {
-  instructions?: string | null;
+  /**
+   * 可选：仅用于本次压缩的模型选择器（`<provider>/<model>[:<level>]`，支持省略或携带 `model://` 前缀）；
+   * 缺省使用会话当前模型。压缩完成后会话继续使用原模型。
+   */
+  model?: string | null;
   session_id: string;
 }
 /**
@@ -7953,6 +8106,12 @@ export interface SessionUpdateParams {
         type: "swarm_changed";
       }
     | {
+        activity?: string | null;
+        member: string;
+        swarm_id: string;
+        type: "swarm_activity_changed";
+      }
+    | {
         at_ms: number;
         body: string;
         entry_id: string;
@@ -8372,6 +8531,10 @@ export interface SessionUpdateParams {
         full: boolean;
         method: string;
         /**
+         * 本次摘要使用的模型选择器；纯本地裁剪或旧服务端省略。
+         */
+        model?: string | null;
+        /**
          * 逐阶段 token 变化；旧服务端与无操作的压缩省略。
          */
         stages?: CompactStage[];
@@ -8656,6 +8819,13 @@ export interface SkillInfo {
   source: string;
 }
 /**
+ * skill 目录索引变化通知；客户端据此刷新列表与补全数据。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillsChanged".
+ */
+export interface SkillsChanged {}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SkillsCompactParams".
  */
@@ -8817,6 +8987,10 @@ export interface SwarmControlParams {
 export interface SwarmMessage {
   at_ms: number;
   author: string;
+  /**
+   * 是否为成员启动时的自动简报帖；历史日志未记录该字段时默认为 `false`。
+   */
+  brief?: boolean;
   broadcast: boolean;
   channel: string;
   control: boolean;

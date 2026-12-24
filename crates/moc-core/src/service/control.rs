@@ -146,10 +146,7 @@ impl SessionControlSnapshot {
     ///
     /// 活跃蜂群期间屏蔽历史 `Paused`/`Blocked` 目标的提醒，避免向被禁用 `*_goal` 工具的协调者发出矛盾指引。
     pub(crate) fn should_inject_goal_reminder(&self) -> bool {
-        !self.is_subagent
-            && !self.swarm_member
-            && !self.swarm_active()
-            && self.goal_phase.is_some()
+        !self.is_subagent && !self.swarm_member && !self.swarm_active() && self.goal_phase.is_some()
     }
 }
 

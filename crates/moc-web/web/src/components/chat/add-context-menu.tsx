@@ -36,8 +36,7 @@ import { useT } from "@/lib/i18n";
 import {
   buildSessionArtifacts,
   buildSessionPlans,
-  fetchSessionPlanFiles,
-  fetchSessionUserArtifacts,
+  fetchSessionArtifactsAndPlans,
   type RawResourceArtifact,
   type SessionArtifactItem,
 } from "@/lib/session-artifacts";
@@ -123,10 +122,7 @@ export function AddContextMenu({
     setMenuOpen(open);
     const seq = ++request.current;
     if (!open || !sessionId) return;
-    const [nextPlanFiles, artifacts] = await Promise.all([
-      fetchSessionPlanFiles(sessionId),
-      fetchSessionUserArtifacts(sessionId),
-    ]);
+    const { planFiles: nextPlanFiles, artifacts } = await fetchSessionArtifactsAndPlans(sessionId);
     if (seq !== request.current) return;
     setPlanFiles(nextPlanFiles);
     setArtifactEntries(artifacts);

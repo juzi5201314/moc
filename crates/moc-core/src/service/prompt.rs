@@ -21,7 +21,7 @@ pub(crate) use preview::script_calls;
 mod reminders;
 pub(crate) mod request;
 mod stream;
-pub(super) mod title;
+pub(crate) mod title;
 pub(crate) mod tools;
 
 mod retry;
@@ -146,7 +146,11 @@ pub(crate) async fn run_retry(
             op_ctx.emit(moc_protocol::methods::SessionUpdate::GuardNotice {
                 prompt_id: prompt_id.clone(),
                 message: if visible == 0 {
-                    moc_i18n::t!("core.err.resumed_work").into_owned()
+                    if resumed_swarm.resumed && resumed_agents.is_empty() {
+                        moc_i18n::t!("core.err.resumed_swarm").into_owned()
+                    } else {
+                        moc_i18n::t!("core.err.resumed_work").into_owned()
+                    }
                 } else {
                     moc_i18n::t!("core.err.resumed_background_summary", agents = visible)
                         .into_owned()

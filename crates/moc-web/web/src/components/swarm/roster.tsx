@@ -423,7 +423,7 @@ function CleanMemberRow({
   const isCoord = !m.kind;
   const st = memberState(m);
   const isWorking = st === "working";
-  const isWarn = st === "interrupted" || st === "user";
+  const isWarn = st === "interrupted" || st === "user" || st === "stopped";
   const isRetired = st === "killed";
   const taskTitle = memberTaskTitle(m, 96);
 

@@ -675,6 +675,45 @@ pub(crate) fn context_measurement_for_turn(
     )
 }
 
+/// 当存在匹配当前模型的有效上游锚点、词表家族一致、未发生浏览器旧视图折叠且合成消息版本未变时，
+/// 走 O(tail) 增量快路径直接返回 `(ContextMeasurement, local_history_tokens)`，跳过全量历史克隆与扫描。
+pub(crate) fn try_fast_anchored_measurement(
+    state: &crate::session::state::SessionState,
+    fixed_tokens: u64,
+    model: Option<&crate::ResolvedModel>,
+    counter: TokenCounter,
+    browser_compacted: bool,
+) -> Option<(ContextMeasurement, u64)> {
+    if browser_compacted || state.transcript_token_encoding != counter.encoding {
+        return None;
+    }
+    let anchor = valid_anchor(state, model)?;
+    if anchor.synthetic_rev != state.synthetic_rev {
+        return None;
+    }
+    let (Some(est), Some(_)) = (anchor.estimated_input_tokens, anchor.fixed_tokens) else {
+        return None;
+    };
+    let (total_tokens, tail_raw, fixed_delta_raw) =
+        anchored_total_tokens(state, anchor, fixed_tokens, counter);
+    let anchor_output_local = entry_tokens_for(state, anchor.transcript_len - 1, counter);
+    let local_adjusted = i128::from(est)
+        + i128::from(anchor_output_local)
+        + i128::from(tail_raw)
+        + i128::from(fixed_delta_raw)
+        - i128::from(anchor.rewritten_tokens_removed);
+    let local_total_tokens = local_adjusted.max(0) as u64;
+    let history_tokens = local_total_tokens.saturating_sub(fixed_tokens);
+    Some((
+        ContextMeasurement {
+            total_tokens,
+            local_total_tokens,
+            anchored: true,
+        },
+        history_tokens,
+    ))
+}
+
 fn context_measurement_inner(
     state: &crate::session::state::SessionState,
     history_messages: &[Message],
@@ -685,27 +724,10 @@ fn context_measurement_inner(
     let counter = model
         .map(TokenCounter::for_model)
         .unwrap_or_else(|| TokenCounter::for_selector(&state.model));
-    // 锚点有效、词表家族一致、未发生浏览器旧视图折叠、合成消息版本未变且锚点记录了本地基线时，
-    // 直接按 O(tail) 增量计算 `total_tokens` 与 `local_total_tokens`，跳过全量历史扫描。
-    if !browser_compacted
-        && state.transcript_token_encoding == counter.encoding
-        && let Some(anchor) = valid_anchor(state, model)
-        && anchor.synthetic_rev == state.synthetic_rev
-        && let (Some(est), Some(_)) = (anchor.estimated_input_tokens, anchor.fixed_tokens)
+    if let Some((measurement, _)) =
+        try_fast_anchored_measurement(state, fixed_tokens, model, counter, browser_compacted)
     {
-        let (total_tokens, tail_raw, fixed_delta_raw) =
-            anchored_total_tokens(state, anchor, fixed_tokens, counter);
-        let anchor_output_local = entry_tokens_for(state, anchor.transcript_len - 1, counter);
-        let local_adjusted = i128::from(est)
-            + i128::from(anchor_output_local)
-            + i128::from(tail_raw)
-            + i128::from(fixed_delta_raw)
-            - i128::from(anchor.rewritten_tokens_removed);
-        return ContextMeasurement {
-            total_tokens,
-            local_total_tokens: local_adjusted.max(0) as u64,
-            anchored: true,
-        };
+        return measurement;
     }
     let history_tokens = cached_messages_tokens_with(state, history_messages, counter);
     context_measurement_from_local(state, history_tokens, fixed_tokens, model, counter)
@@ -782,7 +804,7 @@ pub(crate) fn recovery_band(config: &ResolvedConfig, context_window: u64) -> u64
     threshold(config, context_window).saturating_mul(RECOVERY_BAND_PERCENT) / 100
 }
 
-/// 只裁剪就结束时，至少留出半个可用窗口。提前手动压缩还应收回热区外至少一半的占用。
+/// 只裁剪就结束时，至少收回热区外至少一半的占用，且不超过配置的 `shake.target` 与可用额度一半中的较小值。
 fn local_target(config: &ResolvedConfig, context_window: u64, budget: &CompactionBudget) -> u64 {
     let capacity = threshold(config, context_window).min(context_window);
     let hot = config
@@ -791,7 +813,19 @@ fn local_target(config: &ResolvedConfig, context_window: u64, budget: &Compactio
         .max(config.compaction.protect_recent_tool_tokens);
     let floor = budget.fixed_tokens.saturating_add(u64::from(hot));
     let target = floor.saturating_add(budget.tokens_before.saturating_sub(floor) / 2);
-    target.min(capacity / 2)
+    let limit = match config.compaction.shake.target {
+        crate::config::ShakeTarget::NetPercent(percent) => {
+            let net = capacity.saturating_sub(budget.fixed_tokens);
+            budget
+                .fixed_tokens
+                .saturating_add(net.saturating_mul(percent) / 100)
+        }
+        crate::config::ShakeTarget::Percent(percent) => {
+            context_window.saturating_mul(percent) / 100
+        }
+        crate::config::ShakeTarget::Tokens(tokens) => tokens,
+    };
+    target.min(limit).min(capacity / 2)
 }
 
 /// 按压缩原因决定压缩后占用必须低于多少。
@@ -805,7 +839,78 @@ fn required_tokens(config: &ResolvedConfig, context_window: u64, reason: Compact
     }
 }
 
-/// 按配置依次尝试各压缩方法；用户给的压缩指令只交给摘要模型。
+/// 解析并校验手动压缩指定的模型选择器：允许省略或携带 `model://` 前缀，
+/// 拒绝多词输入、Fusion 组合、已停用/生图或不支持文本输入的模型。
+pub(crate) fn resolve_compaction_model(
+    config: &ResolvedConfig,
+    raw: &str,
+) -> Result<crate::ResolvedModel, CoreError> {
+    let trimmed = raw.trim();
+    let selector = trimmed.strip_prefix("model://").unwrap_or(trimmed);
+    if selector.is_empty() || selector.chars().any(char::is_whitespace) {
+        return Err(CoreError::Config(
+            moc_i18n::t!("core.err.model_fmt_bad", value = raw).into_owned(),
+        ));
+    }
+    if crate::config::model::is_fusion_selector(selector) {
+        return Err(CoreError::Config(
+            moc_i18n::t!("core.err.compact_model_no_fusion", selector = selector).into_owned(),
+        ));
+    }
+    let model = config.resolve_model(selector)?;
+    if !model.capabilities.text {
+        return Err(CoreError::Config(
+            moc_i18n::t!("core.err.compact_model_no_text", selector = selector).into_owned(),
+        ));
+    }
+    Ok(model)
+}
+
+/// 跨模型压缩时，将源会话历史安全转换为摘要模型可编码的临时视图（不改动原会话日志）：
+/// - 剥离源模型产生的全部思维链块与不透明签名/密文，避免跨供应商/跨模型编码报错或上游 400；
+/// - 若摘要模型不支持图片输入，将历史图片与工具返回图片替换为文本占位符；
+/// - 对剥离后仍保留有效内容的助手消息重新执行 `repair_tool_history`，满足摘要模型自身协议占位要求。
+fn sanitize_cross_model_messages(
+    messages: Vec<Message>,
+    target: &crate::ResolvedModel,
+) -> Vec<Message> {
+    let strip_images = !target.capabilities.image;
+    let mut sanitized = Vec::with_capacity(messages.len());
+    for mut message in messages {
+        let is_assistant = message.role == moc_llm::Role::Assistant;
+        let had_reasoning = is_assistant
+            && message
+                .content
+                .with_parts(|parts| parts.iter().any(|p| matches!(p, ContentPart::Reasoning(_))));
+        let had_images = strip_images && message.content.has_images();
+        if !had_reasoning && !had_images {
+            sanitized.push(message);
+            continue;
+        }
+        message.content.retain_mut(|part| match part {
+            ContentPart::Reasoning(_) if is_assistant => false,
+            ContentPart::Image { .. } if strip_images => {
+                *part = ContentPart::Text("[image omitted]".into());
+                true
+            }
+            ContentPart::ToolResult(result) if strip_images && !result.images.is_empty() => {
+                result.images.clear();
+                true
+            }
+            _ => true,
+        });
+        if is_assistant {
+            if !replay::has_substantive_content(&message) {
+                continue;
+            }
+            message = replay::repair_tool_history(message, Some(target));
+        }
+        sanitized.push(message);
+    }
+    sanitized
+}
+
+/// 按配置依次尝试各压缩方法；可选指定仅用于本次摘要的模型（不影响会话当前模型）。
 pub(crate) async fn manual(
     inner: &CoreInner,
     op: &OperationContext,
@@ -844,30 +949,57 @@ pub(crate) async fn compact(
             "NotSupported: compaction is disabled".into(),
         ));
     }
-    let model = config
-        .resolve_model(model_selector.unwrap_or(&state.model))?
+    let session_model = config
+        .resolve_model(&state.model)?
         .with_fast_mode(state.session.fast_mode);
-    let measured = model_context(inner, &op.capabilities, &state, &config, &model).await?;
-    let sampler = sample::Sampler::new(
-        inner,
-        &config,
-        session_id,
-        &model,
-        sample::PromptSkeleton {
-            system: &measured.system,
-            static_prefix: &measured.static_prefix,
-            tools: &measured.tools,
-        },
-    );
+    let override_model = match model_selector {
+        Some(selector) => Some(
+            resolve_compaction_model(&config, selector)?
+                .with_fast_mode(state.session.fast_mode),
+        ),
+        None => None,
+    };
+    let summary_model = override_model.as_ref().unwrap_or(&session_model);
+    let session_measured =
+        model_context(inner, &op.capabilities, &state, &config, &session_model).await?;
+    let same_underlying_model = summary_model.id == session_model.id;
+    let cross_model_view = if same_underlying_model {
+        None
+    } else {
+        let measured =
+            model_context(inner, &op.capabilities, &state, &config, summary_model).await?;
+        let messages = sanitize_cross_model_messages(measured.messages, summary_model);
+        Some((measured.system, measured.static_prefix, measured.tools, messages))
+    };
+    let (skeleton, summary_messages) = match &cross_model_view {
+        Some((system, static_prefix, tools, messages)) => (
+            sample::PromptSkeleton {
+                system,
+                static_prefix,
+                tools,
+            },
+            messages.as_slice(),
+        ),
+        None => (
+            sample::PromptSkeleton {
+                system: &session_measured.system,
+                static_prefix: &session_measured.static_prefix,
+                tools: &session_measured.tools,
+            },
+            session_measured.messages.as_slice(),
+        ),
+    };
+    let sampler = sample::Sampler::new(inner, &config, session_id, summary_model, skeleton);
     run(
         SoftInput {
             sampler: &sampler,
+            session_model: &session_model,
             op,
             state: &state,
-            messages: &measured.messages,
+            messages: summary_messages,
             instructions,
             plan,
-            budget: CompactionBudget::new(measured.tokens, measured.fixed_tokens),
+            budget: CompactionBudget::new(session_measured.tokens, session_measured.fixed_tokens),
         },
         reason,
     )
@@ -911,6 +1043,7 @@ pub(crate) async fn compact_turn(
     run(
         SoftInput {
             sampler,
+            session_model: sampler.model,
             op,
             state: &state,
             messages,
@@ -926,6 +1059,7 @@ pub(crate) async fn compact_turn(
 async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactReport, CoreError> {
     let SoftInput {
         sampler,
+        session_model,
         op,
         state,
         instructions,
@@ -934,7 +1068,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
     let sample::Sampler {
         inner,
         config,
-        model,
+        model: summary_model,
         session_id,
         ..
     } = *sampler;
@@ -944,7 +1078,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
         ));
     }
     let compact_started = input.budget.started_at;
-    let required_tokens = required_tokens(config, model.context_window, reason);
+    let required_tokens = required_tokens(config, session_model.context_window, reason);
     let reason_name = match reason {
         CompactReason::Threshold => "threshold",
         CompactReason::Overflow => "overflow",
@@ -961,7 +1095,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
         state.engine,
         crate::service::mode::Mode::effective(state.plan_active, None),
         state.permission,
-        &model.selector,
+        &session_model.selector,
         state.session.is_subagent(),
     );
     if let Some(host) = &plugin_host {
@@ -970,7 +1104,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
             &plugin_context,
             reason_name,
             instructions,
-            Some(&model.selector),
+            Some(&summary_model.selector),
         )
         .await;
     }
@@ -980,10 +1114,15 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
         let budget = &input.budget;
         let mut pending_shake = None;
         let mut summary_budget = budget.clone();
-        if instructions.is_none() && config.compaction.method == CompactionMethod::Moc {
-            let target = local_target(config, model.context_window, budget);
-            match shake::prune_session(inner, session_id, config, model, budget).await {
-                Ok(pruned) if pruned.tokens_after <= target => {
+        if instructions.is_none()
+            && config.compaction.method == CompactionMethod::Moc
+            && config.compaction.shake.enabled
+        {
+            // 手动压缩始终走完摘要全流程；仅自动压缩在 shake 腾出足够空间时提前结束。
+            let target = (reason != CompactReason::Manual)
+                .then(|| local_target(config, session_model.context_window, budget));
+            match shake::prune_session(inner, session_id, config, session_model, budget).await {
+                Ok(pruned) if target.is_some_and(|limit| pruned.tokens_after <= limit) => {
                     let result = pruned.commit(inner, budget).await?;
                     return Ok(CompactReport {
                         created_headroom: true,
@@ -1063,6 +1202,7 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
                 entry_id: report.result.entry_id.clone(),
                 duration_ms: report.result.duration_ms,
                 method: report.result.method.clone(),
+                model: report.result.model.clone(),
                 tokens_before: report.result.tokens_before,
                 tokens_after: report.result.tokens_after,
                 full: report.result.full,
@@ -1114,10 +1254,13 @@ async fn run(input: SoftInput<'_>, reason: CompactReason) -> Result<CompactRepor
 
 /// 各摘要算法的公共输入；具体实现决定历史保留方式与提示词。
 pub(crate) struct SoftInput<'a> {
+    /// 负责执行本次摘要请求的采样器（可能使用用户指定的独立压缩模型）。
     pub sampler: &'a sample::Sampler<'a>,
+    /// 会话当前使用的主模型：容量预算、尾段保留与压缩前后 token 统计均以其为准。
+    pub session_model: &'a crate::ResolvedModel,
     pub op: &'a OperationContext,
     pub state: &'a crate::session::state::SessionState,
-    /// 本次裁剪前主模型的有效上下文（指令消息已在 sampler 中）。
+    /// 本次裁剪前交给摘要模型的有效上下文（指令消息已在 sampler 中）。
     pub messages: &'a [Message],
     pub instructions: Option<&'a str>,
     /// 审批执行时传入的待执行计划 markdown；`None` 时使用已批准计划。
@@ -1179,6 +1322,7 @@ pub(crate) async fn record_compaction(
     inner.reset_loaded_skills(session_id).await;
     let summary_chars = summary.chars().count().min(u32::MAX as usize) as u32;
     let duration_ms = Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+    let summary_model = full.then(|| model.clone()).flatten();
     let entry = inner
         .sessions
         .append(
@@ -1205,6 +1349,7 @@ pub(crate) async fn record_compaction(
         entry_id: Some(entry.id().to_owned()),
         duration_ms,
         method,
+        model: summary_model,
         tokens_before,
         tokens_after,
         full,
@@ -1267,6 +1412,42 @@ mod tests {
     }
 
     #[test]
+    fn local_target_respects_shake_target_and_half_cap() {
+        let budget = |tokens_before, fixed_tokens| CompactionBudget {
+            tokens_before,
+            fixed_tokens,
+            started_at: std::time::Instant::now(),
+            stages: Vec::new(),
+        };
+        let default = test_config();
+        assert!(default.compaction.shake.enabled);
+        let disabled = config_with("\n[compaction.shake]\nenabled = false\n");
+        assert!(!disabled.compaction.shake.enabled);
+        // 默认 net_percent = 17：300k/20k 固定 → 59,950；500k/20k 固定 → 88,850；固定开销过大时仍被 cap/2 封顶。
+        assert_eq!(local_target(&default, 300_000, &budget(260_000, 20_000)), 59_950);
+        assert_eq!(local_target(&default, 500_000, &budget(430_000, 20_000)), 88_850);
+        assert_eq!(local_target(&default, 100_000, &budget(90_000, 60_000)), 42_500);
+
+        let percent = config_with("\n[compaction.shake]\ntarget = { mode = 'percent', value = 20 }\n");
+        assert_eq!(local_target(&percent, 300_000, &budget(260_000, 20_000)), 60_000);
+        let wide_percent =
+            config_with("\n[compaction.shake]\ntarget = { mode = 'percent', value = 60 }\n");
+        assert_eq!(
+            local_target(&wide_percent, 300_000, &budget(260_000, 20_000)),
+            127_500
+        );
+
+        let tokens = config_with("\n[compaction.shake]\ntarget = { mode = 'tokens', value = 55000 }\n");
+        assert_eq!(local_target(&tokens, 300_000, &budget(260_000, 20_000)), 55_000);
+        let wide_tokens =
+            config_with("\n[compaction.shake]\ntarget = { mode = 'tokens', value = 200000 }\n");
+        assert_eq!(
+            local_target(&wide_tokens, 300_000, &budget(260_000, 20_000)),
+            127_500
+        );
+    }
+
+    #[test]
     fn config_rejects_malformed_thresholds() {
         for suffix in [
             "\n[compaction]\nthreshold = { mode = 'tokens', value = 0 }\n",
@@ -1274,6 +1455,12 @@ mod tests {
             "\n[compaction]\nthreshold = { mode = 'percent', value = 0 }\n",
             "\n[compaction]\nthreshold = { mode = 'percent', value = 101 }\n",
             "\n[compaction]\nthreshold_tokens = 100\n",
+            "\n[compaction.shake]\ntarget = { mode = 'net_percent', value = 0 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'net_percent', value = 101 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'percent', value = 0 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'percent', value = 101 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'tokens', value = 0 }\n",
+            "\n[compaction.shake]\ntarget = { mode = 'tokens', value = -1 }\n",
         ] {
             assert!(
                 load_config(&format!("{MODEL_BASE}{suffix}")).is_err(),

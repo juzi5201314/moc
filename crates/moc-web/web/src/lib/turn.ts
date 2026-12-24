@@ -21,7 +21,7 @@ export type Segment =
   | { kind: "text"; id: string; block: TextBlock }
   | { kind: "yield"; id: string; block: ToolBlock }
   | { kind: "plan"; id: string; block: PlanBlock }
-  | { kind: "notice"; id: string; block: StatusBlock }
+  | { kind: "notice"; id: string; block: StatusBlock; inline?: boolean }
   | { kind: "compaction"; id: string; block: StatusBlock }
   | { kind: "note"; id: string; block: NoteBlock }
   | { kind: "job-notice"; id: string; blocks: Extract<Block, { kind: "job-notice" }>[] };
@@ -100,10 +100,28 @@ function pushSegment(turn: Turn, block: Block): void {
   else turn.segments.push({ kind: "activity", id: block.id, blocks: [block] });
 }
 
+/** 判断块是否代表同轮内产生的新进展（用于淘汰过时终态并把前序告警收入工作流原位）。 */
+function isResumeWorkBlock(block: Block): boolean {
+  if (block.kind === "text") return block.text.trim().length > 0;
+  return (
+    block.kind === "tool" ||
+    block.kind === "reasoning" ||
+    block.kind === "swarm-wake" ||
+    block.kind === "goal-round" ||
+    block.kind === "history-work" ||
+    block.kind === "plan"
+  );
+}
+
+function isLiveWaitNotice(block: StatusBlock): boolean {
+  return Boolean(block.retryWait || block.providerWait || block.transient);
+}
+
 function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
   const turns: Turn[] = [];
   const starts: number[] = [];
   let current: Turn | null = null;
+  let hasTrailingNotice = false;
 
   for (let offset = begin; offset < end; offset++) {
     const block = blocks[offset];
@@ -111,6 +129,7 @@ function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
       current = { id: block.id, user: block, activity: [], texts: [], segments: [] };
       turns.push(current);
       starts.push(offset);
+      hasTrailingNotice = false;
       continue;
     }
     if (block.kind === "note") {
@@ -129,6 +148,7 @@ function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
         turns.push({ id: block.id, note: block, activity: [], texts: [], segments: [] });
         starts.push(offset);
         current = null;
+        hasTrailingNotice = false;
       }
       continue;
     }
@@ -136,24 +156,62 @@ function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
       current = { id: block.id, activity: [], texts: [], segments: [] };
       turns.push(current);
       starts.push(offset);
+      hasTrailingNotice = false;
     }
     if (block.kind === "footer") {
       current.footer = block;
       continue;
     }
     if (block.kind === "job-notice" && !jobNeedsAttention(block.job)) continue;
-    // 同轮内若在过时的终态尾注后继续产生新的模型输出/工具调用（如续跑重试），清掉旧尾注。
-    if (
-      block.kind === "text" ||
-      block.kind === "tool" ||
-      block.kind === "reasoning" ||
-      block.kind === "swarm-wake"
-    ) {
-      current.footer = undefined;
+    // 同轮内继续产生新的模型输出/工具调用（如重试、蜂群唤醒或非致命告警后继续执行）：
+    // 1. 若存在过时的终态尾注，一并清掉该次失败遗留的终态错误；
+    // 2. 其余非等待态告警改为内联随工作流原位滚动与折叠，不再钉在底部。
+    if (isResumeWorkBlock(block)) {
+      if (current.footer) {
+        current.footer = undefined;
+        if (hasTrailingNotice) {
+          const supersededIds = new Set<string>();
+          for (const segment of current.segments) {
+            if (segment.kind === "notice" && !segment.inline && segment.block.tone === "error") {
+              supersededIds.add(segment.id);
+            }
+          }
+          if (supersededIds.size > 0) {
+            const nextSegments: Segment[] = [];
+            for (const segment of current.segments) {
+              if (supersededIds.has(segment.id)) continue;
+              const prev = nextSegments.at(-1);
+              if (segment.kind === "activity" && prev?.kind === "activity") {
+                prev.blocks.push(...segment.blocks);
+              } else {
+                nextSegments.push(segment);
+              }
+            }
+            current.segments = nextSegments;
+            current.activity = current.activity.filter((item) => !supersededIds.has(item.id));
+          }
+        }
+      }
+      if (hasTrailingNotice) {
+        for (const segment of current.segments) {
+          if (segment.kind === "notice" && !segment.inline && !isLiveWaitNotice(segment.block)) {
+            segment.inline = true;
+          }
+        }
+        hasTrailingNotice = false;
+      }
     }
     if (block.kind === "text") current.texts.push(block);
     else current.activity.push(block);
     pushSegment(current, block);
+    if (
+      block.kind === "status" &&
+      !block.compaction &&
+      block.tone !== "info" &&
+      !isLiveWaitNotice(block)
+    ) {
+      hasTrailingNotice = true;
+    }
   }
 
   return { turns, starts };
@@ -451,14 +509,10 @@ export function workDurationMs(turn: Turn, final: TextBlock | undefined): number
   return turnDurationMs(turn);
 }
 
-/** 常显片段含子代理交付卡、计划卡、会话告警与本地命令 Note；压缩与后台任务异常随工作流折叠。 */
+/** 常显片段含子代理交付卡、计划卡、末尾或活跃会话告警与本地命令 Note；已有后续工作推进的告警、压缩与后台任务异常随工作流折叠。 */
 export function pinnedSegment(segment: Segment): boolean {
-  return (
-    segment.kind === "yield" ||
-    segment.kind === "plan" ||
-    segment.kind === "notice" ||
-    segment.kind === "note"
-  );
+  if (segment.kind === "notice") return !segment.inline;
+  return segment.kind === "yield" || segment.kind === "plan" || segment.kind === "note";
 }
 
 /** 「工作了」段：两段正文之间的全部活动与常显片段。 */
@@ -512,7 +566,11 @@ export function workParts(turn: Turn): TurnPart[] {
     run.segments.push(segment);
     if (segment.kind === "activity" || segment.kind === "job-notice") {
       run.blocks.push(...segment.blocks);
-    } else if (segment.kind === "compaction" || segment.kind === "history-work") {
+    } else if (
+      segment.kind === "compaction" ||
+      segment.kind === "history-work" ||
+      (segment.kind === "notice" && segment.inline)
+    ) {
       run.blocks.push(segment.block);
     }
   }
