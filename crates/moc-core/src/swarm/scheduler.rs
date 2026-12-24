@@ -513,7 +513,7 @@ pub(crate) async fn after_child(
         let runtime = agents.items.get(id).ok_or_else(stale)?;
         (runtime.info.status, runtime.info.last_message.clone())
     };
-    let (keep_paused, next_reason) = {
+    let (keep_paused, next_reason, suspend_kind) = {
         let state = record.state.lock().await;
         let m = tx.state.member_mut(actor)?;
         stats(m, &state);
@@ -536,7 +536,11 @@ pub(crate) async fn after_child(
         } else {
             None
         };
-        (keep_paused, m.reason.clone())
+        (
+            keep_paused,
+            m.reason.clone(),
+            state.last_suspend.as_ref().map(|s| s.reason),
+        )
     };
     let stopped_unpaused = matches!(status, AgentStatus::Stopped | AgentStatus::Failed) && !keep_paused;
     if stopped_unpaused {
@@ -558,8 +562,12 @@ pub(crate) async fn after_child(
         // 批量暂停与本轮正常收尾竞态时保留挂起态，同时清掉已完成的投递标记避免恢复时重复续跑。
         tx.state.delivering.remove(actor);
     }
+    // 配额/鉴权等 Escalated 挂起保留现场等待人工换模与显式恢复，避免自动唤醒协调者撞上同一限制或抢占会话锁。
+    let manual_escalation = status == AgentStatus::Suspended
+        && suspend_kind == Some(moc_protocol::methods::SuspendReasonKind::Escalated);
     let notify_coordinator = is_worker
         && !keep_paused
+        && !manual_escalation
         && matches!(
             status,
             AgentStatus::Failed | AgentStatus::Stopped | AgentStatus::Suspended
