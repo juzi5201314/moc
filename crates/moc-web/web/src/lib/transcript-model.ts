@@ -3051,15 +3051,33 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "goal_changed":
       view.goal = update.goal ?? null;
       break;
-    case "swarm_changed":
+    case "swarm_changed": {
+      const prev = view.swarm;
+      const next = update.summary;
       if (
-        !view.swarm ||
-        view.swarm.swarm_id !== update.summary.swarm_id ||
-        // 工具开始和结束只刷新临时活动，不另写持久修订。
-        view.swarm.revision <= update.summary.revision
+        prev &&
+        prev.swarm_id === next.swarm_id &&
+        prev.root_id === next.root_id &&
+        prev.title === next.title &&
+        prev.phase === next.phase &&
+        prev.revision === next.revision &&
+        prev.version === next.version &&
+        prev.head === next.head &&
+        prev.paused === next.paused &&
+        prev.automatic === next.automatic &&
+        (prev.pulse?.members ?? 0) === (next.pulse?.members ?? 0) &&
+        (prev.pulse?.working ?? 0) === (next.pulse?.working ?? 0) &&
+        (prev.pulse?.queued ?? 0) === (next.pulse?.queued ?? 0) &&
+        (prev.pulse?.interrupted ?? 0) === (next.pulse?.interrupted ?? 0)
       ) {
-        view.swarm = update.summary;
+        break;
       }
+      if (!prev || prev.swarm_id !== next.swarm_id || prev.revision <= next.revision) {
+        view.swarm = next;
+      }
+      break;
+    }
+    case "swarm_activity_changed":
       break;
     default:
       break;

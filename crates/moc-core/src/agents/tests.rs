@@ -73,6 +73,7 @@ fn running_agent(notify: Arc<Notify>) -> AgentRuntime {
         activity: None,
         active_tools: BTreeMap::new(),
         last_progress: None,
+        last_swarm_activity: None,
     }
 }
 

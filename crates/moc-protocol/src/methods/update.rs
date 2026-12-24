@@ -167,6 +167,13 @@ pub struct ToolPreviewResolution {
 pub enum SessionUpdate {
     /// 增量只传可比较的版本和水位，按需补读名册、消息。
     SwarmChanged { summary: super::SwarmSummary },
+    /// 蜂群成员瞬时实时活动变化（仅更新展示短语，不触发全量 `swarm/view` 重拉）。
+    SwarmActivityChanged {
+        swarm_id: String,
+        member: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
+    },
     /// 蜂群调度器向成员写入了一条系统唤醒消息（`Role::Custom` + 结构化元信息）。
     ///
     /// 前端据此渲染为紧凑活动行，而不是用户消息气泡。

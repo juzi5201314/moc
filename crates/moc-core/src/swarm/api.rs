@@ -128,18 +128,69 @@ pub(crate) async fn summary(inner: &CoreInner, sid: &str) -> Option<SwarmSummary
         .then(|| commit.summary.clone())
 }
 
-/// 活动是瞬时投影。用同一修订号通知正在浏览的根看板刷新，不为每次工具调用追加快照。
+/// 活动是瞬时投影：仅在实际展示短语发生变化时推送轻量增量，不再触发整板 `swarm/view` 重拉。
 pub(crate) async fn activity_changed(inner: &CoreInner, sid: &str) {
-    if let Some(summary) = summary(inner, sid).await
-        && summary.phase == SwarmPhase::Running
-    {
-        let root = summary.root_id.clone();
-        inner.publish_session_update(
-            &root,
-            None,
-            moc_protocol::methods::SessionUpdate::SwarmChanged { summary },
-        );
+    let Ok(record) = inner.sessions.get(sid).await else {
+        return;
+    };
+    let (parent, swarm_id, member_name) = {
+        let state = record.state.lock().await;
+        let Some(parent) = state.session.parent_session_id.clone() else {
+            return;
+        };
+        let Some(member) = state.swarm_member() else {
+            return;
+        };
+        (parent, member.swarm_id.clone(), member.name.clone())
+    };
+    let active_swarm = {
+        let Ok(root) = inner.sessions.get(&parent).await else {
+            return;
+        };
+        let state = root.state.lock().await;
+        state.swarm.as_ref().is_some_and(|commit| {
+            commit.summary.swarm_id == swarm_id
+                && commit.summary.phase == SwarmPhase::Running
+                && commit.sessions.iter().any(|id| id == sid)
+        })
+    };
+    if !active_swarm {
+        return;
     }
+    let next_activity = {
+        let mut agents = inner.agents.lock().await;
+        let Some(rt) = agents
+            .items
+            .get_mut(sid)
+            .filter(|rt| crate::agents::live(rt.info.status))
+        else {
+            return;
+        };
+        let live = rt
+            .active_tools
+            .values()
+            .max_by_key(|a| a.started_at)
+            .and_then(|a| format_swarm_activity(&a.summary))
+            .or_else(|| {
+                rt.last_progress
+                    .as_ref()
+                    .and_then(|p| format_swarm_activity(&p.summary))
+            });
+        if rt.last_swarm_activity.as_ref() == Some(&live) {
+            return;
+        }
+        rt.last_swarm_activity = Some(live.clone());
+        live
+    };
+    inner.publish_session_update(
+        &parent,
+        None,
+        moc_protocol::methods::SessionUpdate::SwarmActivityChanged {
+            swarm_id,
+            member: member_name,
+            activity: next_activity,
+        },
+    );
 }
 
 /// 只读检查不会进入提示生命周期。历史成员不可继续发现该角色的工具或内置技能。
@@ -331,6 +382,9 @@ pub(crate) async fn view(
         }
     }
     for m in &mut tx.state.view.members {
+        if m.status == SwarmStatus::Killed && m.brief.chars().count() > 240 {
+            m.brief = super::board::truncate_clean(&m.brief, 240);
+        }
         if let Some(id) = &m.session_id
             && inner
                 .session_hub_if_present(id)

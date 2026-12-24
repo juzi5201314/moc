@@ -191,6 +191,17 @@ pub(super) fn apply_update_and_refresh(
         }
         return;
     }
+    if let SessionUpdate::SwarmActivityChanged {
+        swarm_id,
+        member,
+        activity,
+    } = update
+    {
+        if is_current {
+            super::swarm::activity_changed(app, &swarm_id, &member, activity);
+        }
+        return;
+    }
     // 旁路问答事件不区分是否当前会话：切走后仍需更新在飞 flight 与取消握手。
     if let SessionUpdate::BtwEvent {
         operation_id,
@@ -424,7 +435,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
     use crate::transcript::Block;
     match update {
         SessionUpdate::AgentStarted { .. } | SessionUpdate::AgentStatusChanged { .. } => {}
-        SessionUpdate::SwarmChanged { .. } => {}
+        SessionUpdate::SwarmChanged { .. } | SessionUpdate::SwarmActivityChanged { .. } => {}
         // 在主循环的 apply_update_and_refresh 里单独处理（需要会话上下文）。
         SessionUpdate::SteeringApplied { .. } => {}
         SessionUpdate::AgentMessage { meta, body } => {

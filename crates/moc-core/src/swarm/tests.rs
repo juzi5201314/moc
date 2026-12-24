@@ -1501,6 +1501,7 @@ async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_sta
             activity: None,
             active_tools: std::collections::BTreeMap::new(),
             last_progress: None,
+            last_swarm_activity: None,
         },
     );
 
@@ -2431,5 +2432,141 @@ async fn refresh_draft_ignores_stale_browser_draft_while_add_submit_launch_enfor
         .await
         .unwrap_err();
     assert!(err.message.contains("Browser tools are disabled."));
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn activity_changed_emits_lightweight_delta_and_deduplicates_unchanged_activity() {
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=false\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Activity test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("worker-a", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.store.disarm();
+    tx.state.mail.clear();
+    let swarm_id = tx.state.view.summary.swarm_id.clone();
+    let child_id = tx
+        .state
+        .member("worker-a")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // 通过真实内存双工连接以 observe 模式订阅根会话，捕获后续活动更新。
+    let server = moc_protocol::Server::new((*core).clone());
+    let (server_side, client_side) = moc_protocol::transport::duplex(65536);
+    let connection = server.spawn(server_side);
+    let received = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let sink_buf = std::sync::Arc::clone(&received);
+    let (client, _) = moc_protocol::ClientBuilder::new(moc_protocol::methods::ClientInfo {
+        name: "swarm-activity-test".into(),
+        version: "1".into(),
+        frontend: "webui".into(),
+    })
+    .on_notification::<moc_protocol::methods::SessionUpdateMethod, _, _>(move |params, _| {
+        sink_buf.lock().push(params.update);
+        std::future::ready(())
+    })
+    .connect(client_side)
+    .await
+    .unwrap();
+    client
+        .call::<moc_protocol::methods::SessionAttach>(moc_protocol::methods::SessionAttachParams {
+            session_id: root.clone(),
+            mode: moc_protocol::methods::SessionAttachMode::Observe,
+            fallback_observe: true,
+            include_history: false,
+            max_entries: None,
+            max_message_bytes: None,
+            redo_page: None,
+            plan_page: None,
+            full_messages: false,
+            chat_preview: false,
+            include_side_data: false,
+        })
+        .await
+        .unwrap();
+
+    inner.agents.lock().await.items.insert(
+        child_id.clone(),
+        crate::agents::AgentRuntime {
+            info: moc_protocol::methods::AgentInfo {
+                id: child_id.clone(),
+                parent_id: root.clone(),
+                title: "worker-a".into(),
+                model: "demo/main:off".into(),
+                cwd: "/tmp".into(),
+                preset: Some("swarm-execute".into()),
+                status: moc_protocol::methods::AgentStatus::Running,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                last_message: None,
+                suspend_reason: None,
+                auto_recovering: false,
+                retry_at_ms: None,
+            },
+            cancel: tokio_util::sync::CancellationToken::new(),
+            notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            message: None,
+            finish_reason: None,
+            yielded: None,
+            structured: None,
+            awaited: false,
+            user_cancelled: false,
+            activity: None,
+            active_tools: std::collections::BTreeMap::new(),
+            last_progress: Some(crate::agents::AgentProgressState {
+                event: moc_protocol::methods::AgentProgressEvent::ToolStarted,
+                summary: "read src/lib.rs".into(),
+                at: tokio::time::Instant::now(),
+            }),
+            last_swarm_activity: None,
+        },
+    );
+
+    // 首次活动变化应发 SwarmActivityChanged（而非触发整板重拉的 SwarmChanged）。
+    super::activity_changed(inner, &child_id).await;
+    // 连续相同展示短语（例如单工具结束回落至同一 last_progress）必须去重静音。
+    super::activity_changed(inner, &child_id).await;
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    let got = received.lock().clone();
+    assert_eq!(got.len(), 1, "重复活动短语不应重复广播: {got:?}");
+    match &got[0] {
+        moc_protocol::methods::SessionUpdate::SwarmActivityChanged {
+            swarm_id: got_swarm,
+            member,
+            activity,
+        } => {
+            assert_eq!(got_swarm, &swarm_id);
+            assert_eq!(member, "worker-a");
+            assert_eq!(activity.as_deref(), Some("Read lib.rs"));
+        }
+        other => panic!("期望 SwarmActivityChanged，实际收到: {other:?}"),
+    }
+
+    drop(client);
+    connection.close();
+    connection.wait().await;
     core.shutdown().await;
 }

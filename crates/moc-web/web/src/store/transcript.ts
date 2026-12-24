@@ -976,6 +976,10 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
   if (mayChangeGitBranch(update)) {
     invalidateGitBranch(sessionCwd(sessionId));
   }
+  if (update.type === "swarm_activity_changed") {
+    // 瞬时活动增量由 Swarm 看板 `useBoard` 原地修补，避免冲刷流式缓冲或触发整棵 transcript Immer 拷贝。
+    return;
+  }
   if (update.type === "assistant_delta" && update.delta.type !== "usage") {
     if (!useTranscript.getState().bySession[sessionId]) return;
     const previous = pendingUpdates.findLast((entry) => entry.params.session_id === sessionId);

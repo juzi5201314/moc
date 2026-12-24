@@ -1286,6 +1286,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::PromptRewound { .. } => "prompt_rewound",
         SessionUpdate::GoalChanged { .. } => "goal_changed",
         SessionUpdate::SwarmChanged { .. } => "swarm_changed",
+        SessionUpdate::SwarmActivityChanged { .. } => "swarm_activity_changed",
         SessionUpdate::SwarmWake { .. } => "swarm_wake",
         SessionUpdate::GoalRoundMessage { .. } => "goal_round_message",
         SessionUpdate::BrowserStateChanged { .. } => "browser_state_changed",

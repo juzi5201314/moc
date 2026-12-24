@@ -11371,6 +11371,33 @@
           "type": "object"
         },
         {
+          "description": "蜂群成员瞬时实时活动变化（仅更新展示短语，不触发全量 `swarm/view` 重拉）。",
+          "properties": {
+            "activity": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "member": {
+              "type": "string"
+            },
+            "swarm_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "swarm_activity_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "swarm_id",
+            "member"
+          ],
+          "type": "object"
+        },
+        {
           "description": "蜂群调度器向成员写入了一条系统唤醒消息（`Role::Custom` + 结构化元信息）。\n\n前端据此渲染为紧凑活动行，而不是用户消息气泡。",
           "properties": {
             "at_ms": {

@@ -1576,6 +1576,11 @@ fn estimate_update_bytes(update: &SessionUpdate) -> usize {
         },
         SessionUpdate::JobOutput { tail, .. } => BASE + tail.len(),
         SessionUpdate::SwarmWake { body, .. } => BASE + body.len(),
+        SessionUpdate::SwarmActivityChanged {
+            swarm_id,
+            member,
+            activity,
+        } => BASE + swarm_id.len() + member.len() + activity.as_deref().map_or(0, str::len),
         SessionUpdate::PlanSubmitted { plan } | SessionUpdate::PlanUpdated { plan } => {
             BASE + plan.markdown.len()
         }

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: de9755a42979145c
+// schema sha256: f988a37c83919f77
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1229,6 +1229,12 @@ export type SessionUpdate =
   | {
       summary: SwarmSummary;
       type: "swarm_changed";
+    }
+  | {
+      activity?: string | null;
+      member: string;
+      swarm_id: string;
+      type: "swarm_activity_changed";
     }
   | {
       at_ms: number;
@@ -7971,6 +7977,12 @@ export interface SessionUpdateParams {
     | {
         summary: SwarmSummary;
         type: "swarm_changed";
+      }
+    | {
+        activity?: string | null;
+        member: string;
+        swarm_id: string;
+        type: "swarm_activity_changed";
       }
     | {
         at_ms: number;
