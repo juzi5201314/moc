@@ -89,6 +89,7 @@ import { useRefInfo } from "@/lib/ref-inspect";
 import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
 import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
+import { shouldAutoPersistSketch } from "@/lib/sketch-uri";
 import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
@@ -1407,16 +1408,21 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     });
   };
 
-  /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处；真实会话内同步保存不可变版本。 */
+  /** 提交草图结果：支持原地替换已有图片（保持 `#N` 不断链）或作为新附件插入光标处；仅对可持久化的矢量画板自动保存不可变版本。 */
   const applySketchResult = async (
     result: SketchResult,
     replaceTarget?: { id: string; sketchUri?: string },
     targetKey = draftKey,
+    autoPersist = true,
   ) => {
     const source: ImageSource = {
       Base64: { media_type: result.mediaType, data: result.base64 },
     };
-    const canPersist = !isDraft && targetKey === sessionId && result.document.elements.length > 0;
+    const canPersist =
+      autoPersist &&
+      !isDraft &&
+      targetKey === sessionId &&
+      shouldAutoPersistSketch(result.document, replaceTarget?.sketchUri);
     let savedUri: string | null = null;
     if (canPersist) {
       try {
@@ -1440,12 +1446,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         sketch: result.document,
         sketchUri: savedUri ?? replaceTarget.sketchUri,
       });
-      if (savedUri) {
+      // 仅在正文已引用旧画板 URI 时原地递增，避免强行插入用户原本没有或已删除的 artifact 引用。
+      if (savedUri && replaceTarget.sketchUri) {
         const curText = useComposer.getState().drafts[targetKey]?.text ?? "";
-        if (replaceTarget.sketchUri && curText.includes(replaceTarget.sketchUri)) {
+        if (curText.includes(replaceTarget.sketchUri)) {
           composer.setText(targetKey, curText.replace(replaceTarget.sketchUri, savedUri));
-        } else {
-          insertRef(savedUri, targetKey);
         }
       }
     } else {
@@ -1499,7 +1504,12 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       defaultName: image.name,
       allowReplace: !image.comment,
       onConfirm: (result) =>
-        applySketchResult(result, { id: image.id, sketchUri: image.sketchUri }, targetKey),
+        applySketchResult(
+          result,
+          { id: image.id, sketchUri: image.sketchUri },
+          targetKey,
+          Boolean(image.sketch),
+        ),
       onSaveVersion: realSession
         ? async (result) => {
             const uri = await persistSketchSnapshot(realSession, result.document, {
