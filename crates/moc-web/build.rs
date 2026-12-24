@@ -121,7 +121,7 @@ fn main() {
 
     let mut packed = Vec::new();
     let mut source = String::from("static ASSETS: &[Asset] = &[\n");
-    for ((url, _, body), compressed) in assets.iter().zip(compressed_slots.into_iter()) {
+    for ((url, _, body), compressed) in assets.iter().zip(compressed_slots) {
         let (stored, encoded) = match compressed {
             Some(ref data) if data.len() < body.len() => (data.as_slice(), true),
             _ => (body.as_slice(), false),
@@ -169,10 +169,12 @@ fn is_text_asset(path: &Path) -> bool {
 }
 
 fn compress_brotli(path: &Path, body: &[u8], quality: u32) -> Vec<u8> {
-    let mut params = brotli::enc::BrotliEncoderParams::default();
-    params.quality = quality as i32;
-    params.lgwin = BROTLI_LG_WINDOW as i32;
-    params.size_hint = body.len();
+    let mut params = brotli::enc::BrotliEncoderParams {
+        quality: quality as i32,
+        lgwin: BROTLI_LG_WINDOW as i32,
+        size_hint: body.len(),
+        ..Default::default()
+    };
     if is_text_asset(path) {
         params.mode = brotli::enc::backward_references::BrotliEncoderMode::BROTLI_MODE_TEXT;
     }
@@ -226,7 +228,7 @@ fn compress_parallel(assets: &[(String, PathBuf, Vec<u8>)], quality: u32) -> Vec
         }
     });
 
-    for (dst, src) in results.iter_mut().zip(results_mutex.into_iter()) {
+    for (dst, src) in results.iter_mut().zip(results_mutex) {
         *dst = src.into_inner().expect("锁未中毒");
     }
     results

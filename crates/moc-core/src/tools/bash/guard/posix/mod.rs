@@ -1998,9 +1998,7 @@ impl<'a> Walker<'a> {
             if tok == "time" {
                 idx += 1;
                 while idx < words.len() {
-                    let Some(opt) = self.resolve_word_static(words[idx]) else {
-                        return None;
-                    };
+                    let opt = self.resolve_word_static(words[idx])?;
                     if opt == "--" {
                         idx += 1;
                         break;

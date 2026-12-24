@@ -121,12 +121,11 @@ pub(super) fn hover(panel: &mut SettingsPanel, pointer: ratatui::layout::Positio
         }
     } else if panel.provider_page() {
         // 供应商页仅由 `paint_hover` 绘制背景高亮，避免鼠标划过侧栏时偷走键盘焦点。
-    } else if matches!(panel.view, View::Fields) {
-        if let Some(Hit::Row(index)) = hit
-            && index < panel.rows.len()
-        {
-            panel.selected = index;
-        }
+    } else if matches!(panel.view, View::Fields)
+        && let Some(Hit::Row(index)) = hit
+        && index < panel.rows.len()
+    {
+        panel.selected = index;
     }
 }
 

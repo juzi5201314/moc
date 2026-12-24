@@ -982,12 +982,11 @@ impl BrowserSession {
                         && (frame_id.is_none()
                             || tab.main_frame_id.is_none()
                             || tab.main_frame_id.as_deref() == frame_id)
+                        && (!tab.is_loading || tab.load_error.is_some())
                     {
-                        if !tab.is_loading || tab.load_error.is_some() {
-                            tab.is_loading = true;
-                            tab.load_error = None;
-                            changed = true;
-                        }
+                        tab.is_loading = true;
+                        tab.load_error = None;
+                        changed = true;
                     }
                 }
                 if changed {
@@ -3158,10 +3157,11 @@ impl BrowserSession {
             params["nativeVirtualKeyCode"] = json!(vk);
         }
         // 为常见 Ctrl/Meta 剪贴板/全选快捷键补全 CDP commands，确保 Headless Chromium 正确响应
-        if matches!(cdp_type, "keyDown" | "rawKeyDown") && (modifiers == 2 || modifiers == 4) {
-            if let Some(cmd) = shortcut_edit_command(&ev.key) {
-                params["commands"] = json!([cmd]);
-            }
+        if matches!(cdp_type, "keyDown" | "rawKeyDown")
+            && (modifiers == 2 || modifiers == 4)
+            && let Some(cmd) = shortcut_edit_command(&ev.key)
+        {
+            params["commands"] = json!([cmd]);
         }
         self.cdp
             .call_session(&tab.cdp_session_id, "Input.dispatchKeyEvent", params)
@@ -4193,7 +4193,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(&params, true, op != "hover", true, true),
+                        ActionabilityOptions::from_params(params, true, op != "hover", true, true),
                         cancel,
                         deadline,
                     )
@@ -4237,7 +4237,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        ActionabilityOptions::from_params(params, true, true, true, true),
                         cancel,
                         deadline,
                     )
@@ -4306,7 +4306,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        ActionabilityOptions::from_params(params, true, true, true, true),
                         cancel,
                         deadline,
                     )
@@ -4340,7 +4340,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        ActionabilityOptions::from_params(params, true, true, true, true),
                         cancel,
                         deadline,
                     )
@@ -4370,7 +4370,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(&params, true, true, false, true),
+                        ActionabilityOptions::from_params(params, true, true, false, true),
                         cancel,
                         deadline,
                     )
@@ -4408,7 +4408,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        ActionabilityOptions::from_params(params, true, true, true, true),
                         cancel,
                         deadline,
                     )
@@ -4494,7 +4494,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(&params, false, true, false, false),
+                        ActionabilityOptions::from_params(params, false, true, false, false),
                         cancel,
                         deadline,
                     )
@@ -4574,7 +4574,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         chain,
-                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        ActionabilityOptions::from_params(params, true, true, true, true),
                         cancel,
                         deadline,
                     )
@@ -4648,7 +4648,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         src_chain,
-                        ActionabilityOptions::from_params(&params, true, true, true, true),
+                        ActionabilityOptions::from_params(params, true, true, true, true),
                         cancel,
                         deadline,
                     )
@@ -4657,7 +4657,7 @@ impl BrowserSession {
                     .resolve_actionable_target(
                         &tab.target_id,
                         dst_chain,
-                        ActionabilityOptions::from_params(&params, true, true, false, true),
+                        ActionabilityOptions::from_params(params, true, true, false, true),
                         cancel,
                         deadline,
                     )

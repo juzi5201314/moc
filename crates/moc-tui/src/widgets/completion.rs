@@ -356,12 +356,8 @@ fn model_arg_candidates(app: &App, args: &str) -> Option<(Vec<CompletionCandidat
     }
 
     // 2. 模型 ID 补全 + 只读模型选择器入口（`model://`）。
-    let mut ordered: Vec<(usize, &moc_protocol::ModelInfo)> = app
-        .models
-        .iter()
-        .enumerate()
-        .map(|(idx, model)| (idx, model))
-        .collect();
+    let mut ordered: Vec<(usize, &moc_protocol::ModelInfo)> =
+        app.models.iter().enumerate().collect();
     ordered.sort_by_key(|(idx, model)| {
         (
             app.recent_models.rank(&model.id).unwrap_or(usize::MAX),
@@ -580,7 +576,7 @@ impl CompletionState {
         let leading_ws = before.len() - before.trim_start_matches([' ', '\t']).len();
         let after_leading = &before[leading_ws..];
         let query = after_leading.strip_prefix('/')?;
-        let (name, args_with_sep) = query.split_once(|ch: char| ch == ' ' || ch == '\t')?;
+        let (name, args_with_sep) = query.split_once([' ', '\t'])?;
         let sep_len = args_with_sep.len() - args_with_sep.trim_start_matches([' ', '\t']).len();
         let args = &args_with_sep[sep_len..];
         let replace_start = leading_ws + 1 + name.len() + 1 + sep_len;

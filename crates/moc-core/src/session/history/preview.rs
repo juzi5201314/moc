@@ -257,10 +257,10 @@ fn arguments_preview(arguments: &str) -> String {
     // 保住短参数（路径、计数、动作等）；大正文、脚本和批量参数只在详情中返回。
     let mut remaining = ARGUMENT_BYTES.saturating_sub(2);
     object.retain(|key, value| {
-        if let serde_json::Value::String(text) = value {
-            if text.len() > 1024 {
-                *text = truncate_text(text, 1024).0;
-            }
+        if let serde_json::Value::String(text) = value
+            && text.len() > 1024
+        {
+            *text = truncate_text(text, 1024).0;
         }
         let size = serialized_bytes(key) + serialized_bytes(value) + 2;
         if size > remaining {

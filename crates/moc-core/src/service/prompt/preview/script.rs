@@ -1756,7 +1756,7 @@ fn is_json_number(raw: &str) -> bool {
     !raw.is_empty() && !raw.contains('_') && raw.parse::<f64>().is_ok()
 }
 
-fn encode_json_char<'a>(c: char, buf: &'a mut [u8; 6]) -> &'a str {
+fn encode_json_char(c: char, buf: &mut [u8; 6]) -> &str {
     match c {
         '"' => "\\\"",
         '\\' => "\\\\",

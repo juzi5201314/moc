@@ -1016,19 +1016,21 @@ async fn ptc_todo_stall_reminder_counts_nested_calls_and_lists_open_tasks() {
     let result = harness.prompt(&session, "检查 PTC todo 停滞提醒").await;
     assert_eq!(result.message.text(), "全部检查完成");
 
-    let requests = captured.lock().unwrap();
-    assert_eq!(requests.len(), 4, "应有 4 轮模型请求");
-    let turn1_body = requests[1].to_string();
-    assert!(
-        turn1_body.contains(
-            "2 todos open:\\n- [/] first step\\n- [ ] second step\\nMark any finished tasks done now."
-        ),
-        "PTC 第 1 轮必须注入含未完成原文的停滞提醒：{turn1_body}"
-    );
-    let turn3_body = requests[3].to_string();
-    assert!(
-        !turn3_body.contains("1 todo open:"),
-        "脚本内 todo done 清零后只再读了 2 次（<3），不应误触发提醒：{turn3_body}"
-    );
+    {
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 4, "应有 4 轮模型请求");
+        let turn1_body = requests[1].to_string();
+        assert!(
+            turn1_body.contains(
+                "2 todos open:\\n- [/] first step\\n- [ ] second step\\nMark any finished tasks done now."
+            ),
+            "PTC 第 1 轮必须注入含未完成原文的停滞提醒：{turn1_body}"
+        );
+        let turn3_body = requests[3].to_string();
+        assert!(
+            !turn3_body.contains("1 todo open:"),
+            "脚本内 todo done 清零后只再读了 2 次（<3），不应误触发提醒：{turn3_body}"
+        );
+    }
     harness.close().await;
 }

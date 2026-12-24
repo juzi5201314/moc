@@ -25,7 +25,7 @@ pub(in super::super) fn encode_inspected(
     cfg: &LlmConfig,
     req: &ChatRequest,
     stream: bool,
-    mut sources: Option<&mut Vec<RequestSource>>,
+    sources: Option<&mut Vec<RequestSource>>,
 ) -> Result<EncodedRequest<Value>, LlmError> {
     let plan = echo::plan(cfg, req);
     let include_call_ids = !matches!(cfg.endpoint, EndpointStyle::VertexAi { .. });
@@ -36,7 +36,7 @@ pub(in super::super) fn encode_inspected(
         plan,
         include_call_ids,
         allow_signature_bypass,
-        sources.as_deref_mut(),
+        sources,
     )?;
 
     let mut body = cfg.extra_body.clone();

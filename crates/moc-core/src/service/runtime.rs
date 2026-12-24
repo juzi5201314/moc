@@ -1407,10 +1407,10 @@ impl CoreInner {
         if config.skills.moc_user {
             roots.push(config.home.join("skills"));
         }
-        if config.skills.agents_user {
-            if let Some(home) = config.user_home.as_deref() {
-                roots.push(home.join(".agents/skills"));
-            }
+        if config.skills.agents_user
+            && let Some(home) = config.user_home.as_deref()
+        {
+            roots.push(home.join(".agents/skills"));
         }
         let mut watched = self.skill_watch_roots.lock();
         let mut watcher = self.skill_watcher.lock();

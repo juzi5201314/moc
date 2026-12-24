@@ -36,6 +36,7 @@ pub fn load(home: &Path) -> Result<WebStateDocument, CoreError> {
 /// 解析状态文件：
 /// - 旧版的 `expand_thinking = bool` 换算成 `thinking_detail`（展开 → `full`，折叠 → `brief`）；
 /// - 已移除的 `diff_mode` 直接丢弃（界面固定为统一 diff）；
+///
 /// 下次保存时自然写成新格式。
 fn parse(text: &str) -> Result<WebState, toml::de::Error> {
     let mut table: toml::Table = toml::from_str(text)?;

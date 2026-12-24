@@ -185,12 +185,16 @@ mod tests {
             store.record_served(
                 directory.path().join(format!("file-{index}")),
                 &snapshot,
-                &[0..1],
+                std::slice::from_ref(&(0..1)),
             );
         }
         store.flush().await.unwrap();
 
-        store.record_served(directory.path().join("new-file"), &snapshot, &[0..1]);
+        store.record_served(
+            directory.path().join("new-file"),
+            &snapshot,
+            std::slice::from_ref(&(0..1)),
+        );
         assert_eq!(store.files.read().len(), MAX_FILES);
         store.flush().await.unwrap();
 

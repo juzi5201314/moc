@@ -2,6 +2,7 @@
 //! - `<swarm_id>.state.{0,1}.zst`：双槽乒乓 zstd 压缩的最新状态快照（先写对侧槽再提交根会话，崩坏时旧槽完好）；
 //! - `<swarm_id>.base.{0,1}.zst`：滚动压缩后的最近帖子与幂等键基线（受帖数与字节双上限约束）；
 //! - `<swarm_id>.jsonl`：仅追加本代际内的轻量 `Delta`（不含 `State`），空提交零写入；超阈值自动滚转并截断清零。
+//!
 //! 同时完整兼容读取历史单文件 `Delta\nState\n` 日志，并在下次提交时自动滚转瘦身。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};

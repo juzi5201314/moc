@@ -220,11 +220,8 @@ impl AgentService for Core {
         let controlled_sessions: Vec<String> = {
             let hubs = self.inner.session_hubs.lock();
             hubs.iter()
-                .filter_map(|(sid, hub)| {
-                    hub.active_control_connections()
-                        .contains(&conn_id)
-                        .then(|| sid.clone())
-                })
+                .filter(|(_, hub)| hub.active_control_connections().contains(&conn_id))
+                .map(|(sid, _)| sid.clone())
                 .collect()
         };
         for sid in controlled_sessions {

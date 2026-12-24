@@ -1904,30 +1904,29 @@ fn replayed_output_tokens_for(
     };
     let keeps_block = echoes_reasoning
         && message.content.with_parts(|parts| {
-            parts.iter().any(|part| match (model.llm.protocol, part) {
-                (
-                    moc_llm::Protocol::OpenAiChat,
-                    moc_llm::ContentPart::Reasoning(moc_llm::ReasoningBlock::Text { .. }),
-                ) => true,
-                (
-                    moc_llm::Protocol::AnthropicMessages,
-                    moc_llm::ContentPart::Reasoning(
-                        moc_llm::ReasoningBlock::Text { .. }
-                        | moc_llm::ReasoningBlock::Redacted { .. },
-                    ),
-                ) => true,
-                (
-                    moc_llm::Protocol::OpenAiResponses,
-                    moc_llm::ContentPart::Reasoning(moc_llm::ReasoningBlock::Item(_)),
-                ) => true,
-                (
-                    moc_llm::Protocol::GeminiGenerateContent,
-                    moc_llm::ContentPart::Reasoning(
-                        moc_llm::ReasoningBlock::Text { .. }
-                        | moc_llm::ReasoningBlock::ThoughtSignature { .. },
-                    ),
-                ) => true,
-                _ => false,
+            parts.iter().any(|part| {
+                matches!(
+                    (model.llm.protocol, part),
+                    (
+                        moc_llm::Protocol::OpenAiChat,
+                        moc_llm::ContentPart::Reasoning(moc_llm::ReasoningBlock::Text { .. }),
+                    ) | (
+                        moc_llm::Protocol::AnthropicMessages,
+                        moc_llm::ContentPart::Reasoning(
+                            moc_llm::ReasoningBlock::Text { .. }
+                                | moc_llm::ReasoningBlock::Redacted { .. },
+                        ),
+                    ) | (
+                        moc_llm::Protocol::OpenAiResponses,
+                        moc_llm::ContentPart::Reasoning(moc_llm::ReasoningBlock::Item(_)),
+                    ) | (
+                        moc_llm::Protocol::GeminiGenerateContent,
+                        moc_llm::ContentPart::Reasoning(
+                            moc_llm::ReasoningBlock::Text { .. }
+                                | moc_llm::ReasoningBlock::ThoughtSignature { .. },
+                        ),
+                    )
+                )
             })
         });
     if keeps_block {

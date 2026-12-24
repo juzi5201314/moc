@@ -1006,10 +1006,10 @@ mod tests {
                 .lock()
                 .expect("master 锁")
                 .process_group_leader();
-            if let Some(pgid) = pgid {
-                if pgid != shell_pid {
-                    break pgid;
-                }
+            if let Some(pgid) = pgid
+                && pgid != shell_pid
+            {
+                break pgid;
             }
             assert!(
                 std::time::Instant::now() < switch_deadline,

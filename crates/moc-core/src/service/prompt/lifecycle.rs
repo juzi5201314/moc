@@ -518,40 +518,42 @@ pub(crate) async fn run_prompt_with_lock(
     }
 
     // 优先级 2：后台任务完成唤醒。
-    if finished_normally && !is_subagent && runtime.jobs.wants_wake() {
-        if let Ok(next_guard) = inner.operations.handoff_main_op(
+    if finished_normally
+        && !is_subagent
+        && runtime.jobs.wants_wake()
+        && let Ok(next_guard) = inner.operations.handoff_main_op(
             session_id.clone(),
             &mut op_guard,
             &inner.shutdown,
-        ) {
-            let next_op = OperationContext::new(
-                next_guard.operation_id.clone(),
-                session_id.clone(),
-                next_guard.cancel.clone(),
-                effective_caps.clone(),
-                Arc::clone(&op_ctx.events),
-            );
-            CoreInner::spawn_detached_prompt(
-                &inner,
-                next_op,
-                next_guard,
-                PromptParams {
-                    session_id,
-                    input: Vec::new(),
-                    mode: None,
-                    enter_plan: false,
-                    grill: None,
-                    agent_message: None,
-                    goal_round: None,
-                    max_turns: None,
-                },
-                record,
-                prompt_lock,
-                PromptRun::Wake,
-            )
-            .await;
-            return result;
-        }
+        )
+    {
+        let next_op = OperationContext::new(
+            next_guard.operation_id.clone(),
+            session_id.clone(),
+            next_guard.cancel.clone(),
+            effective_caps.clone(),
+            Arc::clone(&op_ctx.events),
+        );
+        CoreInner::spawn_detached_prompt(
+            &inner,
+            next_op,
+            next_guard,
+            PromptParams {
+                session_id,
+                input: Vec::new(),
+                mode: None,
+                enter_plan: false,
+                grill: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            },
+            record,
+            prompt_lock,
+            PromptRun::Wake,
+        )
+        .await;
+        return result;
     }
 
     // 优先级 3：目标自动续跑（受统一控制面门控与控制端排队让位约束）。

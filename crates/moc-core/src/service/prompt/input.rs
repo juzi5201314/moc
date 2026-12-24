@@ -57,24 +57,24 @@ pub(super) async fn prepare(
                 };
                 crate::service::control::check_action(&snapshot, action)
                     .map_err(crate::service::control::ControlConflict::into_rpc)?;
-                if let Some(intensity) = params.grill {
-                    if intensity.is_active() {
-                        if params.mode.is_some() {
-                            return Err(
-                                crate::service::control::ControlConflict::PromptModeConflict
-                                    .into_rpc(),
-                            );
-                        }
-                        crate::service::control::check_action(
-                            &snapshot,
-                            crate::service::control::SessionAction::Grill { intensity },
-                        )
-                        .map_err(crate::service::control::ControlConflict::into_rpc)?;
-                        if !params.enter_plan && !state.plan_active {
-                            return Err(crate::service::invalid_params(
-                                moc_i18n::t!("core.mode.grill_requires_plan").into_owned(),
-                            ));
-                        }
+                if let Some(intensity) = params.grill
+                    && intensity.is_active()
+                {
+                    if params.mode.is_some() {
+                        return Err(
+                            crate::service::control::ControlConflict::PromptModeConflict
+                                .into_rpc(),
+                        );
+                    }
+                    crate::service::control::check_action(
+                        &snapshot,
+                        crate::service::control::SessionAction::Grill { intensity },
+                    )
+                    .map_err(crate::service::control::ControlConflict::into_rpc)?;
+                    if !params.enter_plan && !state.plan_active {
+                        return Err(crate::service::invalid_params(
+                            moc_i18n::t!("core.mode.grill_requires_plan").into_owned(),
+                        ));
                     }
                 }
             }

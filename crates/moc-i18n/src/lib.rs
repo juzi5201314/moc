@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn catalog_is_sorted_non_empty_and_resolves_both_locales() {
-        assert!(ENTRY_COUNT > 0);
+        const { assert!(ENTRY_COUNT > 0) };
         assert_eq!(OFFSETS.len(), ENTRY_COUNT * 3 + 1);
         assert!((0..ENTRY_COUNT - 1).all(|i| key_at(i) < key_at(i + 1)));
         let zh = try_translate("zh", "core.err.cancelled").expect("存在中文键");

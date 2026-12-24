@@ -415,14 +415,6 @@ impl PositionalArgs {
         }
     }
 
-    pub(super) fn get_exact(&self, one_based: u32) -> Option<&str> {
-        match self.lookup(one_based) {
-            PositionalLookup::Set(v) => v.exact(),
-            PositionalLookup::KnownUnset => Some(""),
-            PositionalLookup::Unknown => None,
-        }
-    }
-
     pub(super) fn get_sym(&self, one_based: u32) -> Option<&str> {
         if one_based == 0 {
             return None;

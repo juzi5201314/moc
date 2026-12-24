@@ -390,7 +390,7 @@ pub(super) fn stats(
     m.steps = usage.values().map(|u| u.calls).sum();
     m.tokens = usage
         .values()
-        .map(|u| u64::from(u.usage.input_tokens) + u64::from(u.usage.output_tokens))
+        .map(|u| u.usage.input_tokens + u.usage.output_tokens)
         .sum();
 }
 

@@ -76,7 +76,7 @@ impl TokenCounter {
         self.encoding.count(text)
     }
 
-    pub fn prefix_within_tokens<'a>(self, text: &'a str, budget: u64) -> &'a str {
+    pub fn prefix_within_tokens(self, text: &str, budget: u64) -> &str {
         self.encoding.prefix_within_tokens(text, budget)
     }
 

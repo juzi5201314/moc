@@ -846,7 +846,7 @@ mod tests {
 
     use super::*;
 
-    fn slice_span<'a>(text: &'a str, span: Option<PermissionTextSpan>) -> Option<&'a str> {
+    fn slice_span(text: &str, span: Option<PermissionTextSpan>) -> Option<&str> {
         let span = span?;
         slice_by_char_span(text, span.start, span.end)
     }

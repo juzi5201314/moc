@@ -743,12 +743,14 @@ pub(super) async fn session_reask(
                     finished_at_ms: now_ms(),
                 },
             });
-            if params.auto_retry && !cancelled {
-                if let Ok(next_guard) = inner.operations.handoff_main_op(
+            if params.auto_retry
+                && !cancelled
+                && let Ok(next_guard) = inner.operations.handoff_main_op(
                     params.session_id.clone(),
                     &mut guard,
                     &inner.shutdown,
-                ) {
+                )
+            {
                     let effective_caps = inner
                         .effective_session_capabilities(&params.session_id, &op.capabilities)
                         .await;
@@ -775,10 +777,9 @@ pub(super) async fn session_reask(
                         },
                         record,
                         prompt_lock,
-                        prompt::PromptRun::Retry,
-                    )
-                    .await;
-                }
+                    prompt::PromptRun::Retry,
+                )
+                .await;
             }
             Ok(loaded)
         },

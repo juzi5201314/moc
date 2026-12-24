@@ -490,10 +490,9 @@ async fn fusion_cancel_stops_a_background_sidekick() {
         loop {
             if let moc_protocol::methods::SessionUpdate::AgentStarted { agent } =
                 events.recv().await.expect("事件流开启")
+                && agent.preset.as_deref() == Some("sidekick")
             {
-                if agent.preset.as_deref() == Some("sidekick") {
-                    break agent.id;
-                }
+                break agent.id;
             }
         }
     })
@@ -518,10 +517,10 @@ async fn fusion_cancel_stops_a_background_sidekick() {
                 status,
                 ..
             } = events.recv().await.expect("事件流开启")
+                && agent_id == sidekick_id
+                && status == AgentStatus::Stopped
             {
-                if agent_id == sidekick_id && status == AgentStatus::Stopped {
-                    break;
-                }
+                break;
             }
         }
     })

@@ -1149,7 +1149,6 @@ mod tests {
             ClientCapabilities {
                 ask_requests: true,
                 permission_requests: true,
-                ..Default::default()
             },
         );
 

@@ -116,7 +116,7 @@ impl Encoding {
     ///
     /// 采用倍增探测上界 + 字符边界二分查找：当对大段文本只保留少量 token 时，
     /// 不会扫描超出 `~2 × 目标字节` 之后的尾部内容。
-    pub fn prefix_within_tokens<'a>(self, text: &'a str, token_budget: u64) -> &'a str {
+    pub fn prefix_within_tokens(self, text: &str, token_budget: u64) -> &str {
         if text.is_empty() || token_budget == 0 {
             return "";
         }
@@ -159,7 +159,7 @@ impl Encoding {
     }
 
     /// 返回 `text` 中按 UTF-8 字符边界截断、token 数不超过 `token_budget` 的最长后缀。
-    pub fn suffix_within_tokens<'a>(self, text: &'a str, token_budget: u64) -> &'a str {
+    pub fn suffix_within_tokens(self, text: &str, token_budget: u64) -> &str {
         if text.is_empty() || token_budget == 0 {
             return "";
         }

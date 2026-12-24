@@ -17,9 +17,9 @@ impl Entry {
     #[inline(never)]
     pub(crate) fn write_json_to(
         &self,
-        mut writer: &mut dyn std::io::Write,
+        writer: &mut dyn std::io::Write,
     ) -> serde_json::Result<()> {
-        serde_json::to_writer(&mut writer, self)
+        serde_json::to_writer(writer, self)
     }
 
     // 固定 JSON 编码的实例化位置，复用 write_json_to 的单一 Serde 单态化。

@@ -182,17 +182,19 @@ impl Walker<'_> {
                         idx += 1;
                         continue;
                     }
-                    if next.starts_with('-') && !next.starts_with("--") && next.len() > 1 {
-                        if let Some(step) = self.consume_env_short_flags(
+                    if next.starts_with('-')
+                        && !next.starts_with("--")
+                        && next.len() > 1
+                        && let Some(step) = self.consume_env_short_flags(
                             &next,
                             words.get(idx + 1).copied(),
                             None,
                             None,
                             &mut chdir,
-                        ) {
-                            idx += step;
-                            continue;
-                        }
+                        )
+                    {
+                        idx += step;
+                        continue;
                     }
                     if next.contains('=') && !next.starts_with('-') {
                         idx += 1;
@@ -210,15 +212,17 @@ impl Walker<'_> {
                         idx += 1;
                         continue;
                     }
-                    if next.starts_with('-') && !next.starts_with("--") && next.len() > 1 {
-                        if let Some(step) = self.consume_sudo_short_flags(
+                    if next.starts_with('-')
+                        && !next.starts_with("--")
+                        && next.len() > 1
+                        && let Some(step) = self.consume_sudo_short_flags(
                             &next,
                             words.get(idx + 1).copied(),
                             &mut chdir,
-                        ) {
-                            idx += step;
-                            continue;
-                        }
+                        )
+                    {
+                        idx += step;
+                        continue;
                     }
                 }
                 if next.starts_with('-') {
@@ -1898,7 +1902,7 @@ impl Walker<'_> {
         let base_args: Vec<ShellArg<'_>> = target_args.iter().map(|&w| ShellArg::Word(w)).collect();
         if matches!(target_verb, "sh" | "bash" | "zsh" | "dash" | "ksh") {
             match parsed_items {
-                Some(items) if items.is_empty() => {
+                Some([]) => {
                     if !no_run_if_empty {
                         self.dispatch_nested_runner_args(
                             target_verb,
@@ -2879,10 +2883,9 @@ impl Walker<'_> {
         if !resolved.contains("{}") {
             return ShellArg::Word(w);
         }
-        let replacement = match placeholder_abs.and_then(AbsVal::exact) {
-            Some(s) => s,
-            None => "$__xargs_item__",
-        };
+        let replacement = placeholder_abs
+            .and_then(AbsVal::exact)
+            .unwrap_or("$__xargs_item__");
         ShellArg::Text(resolved.replace("{}", replacement))
     }
 
@@ -3331,10 +3334,8 @@ fn is_recursive_flag(flag: &str, is_rm: bool) -> bool {
 fn parse_shell_short_flags(tok: &str) -> Option<(bool, bool, usize)> {
     let (is_plus, flags) = if let Some(rest) = tok.strip_prefix('+') {
         (true, rest)
-    } else if let Some(rest) = tok.strip_prefix('-') {
-        (false, rest)
     } else {
-        return None;
+        (false, tok.strip_prefix('-')?)
     };
     if flags.is_empty() || flags.starts_with('-') || flags.starts_with('+') {
         return None;

@@ -542,7 +542,7 @@ async fn list_branches(
         })
         .unwrap_or_default();
     // 远程名按长度降序匹配，避免某个远程名是另一个的前缀时切错。
-    remote_names.sort_by(|left, right| right.len().cmp(&left.len()));
+    remote_names.sort_by_key(|name| std::cmp::Reverse(name.len()));
 
     let mut remote = Vec::new();
     if let Ok(output) = remote_out
@@ -935,7 +935,7 @@ pub(super) async fn git_switch(
                     .collect()
             })
             .unwrap_or_default();
-        remotes.sort_by(|left, right| right.len().cmp(&left.len()));
+        remotes.sort_by_key(|name| std::cmp::Reverse(name.len()));
         let (_, branch_name) = split_remote_branch(target, &remotes);
         if branch_name.is_empty() || branch_name.starts_with('-') {
             return blocked(

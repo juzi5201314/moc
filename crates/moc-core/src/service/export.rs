@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn download_budget_counts_json_escaping_and_preserves_empty_content() {
         assert_eq!(MAX_DOWNLOAD_BYTES, 8 * 1024 * 1024);
-        assert!(MAX_DOWNLOAD_BYTES < moc_protocol::DEFAULT_MAX_FRAME_BYTES);
+        const { assert!(MAX_DOWNLOAD_BYTES < moc_protocol::DEFAULT_MAX_FRAME_BYTES) };
         let limit = 1024;
         assert_eq!(
             download_content_with_limit(String::new(), limit),

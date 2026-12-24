@@ -1040,12 +1040,10 @@ async fn background_pipes_and_pty_reap_killed_jobs_and_keep_logs() {
         let mut reaped = std::collections::HashSet::new();
         while reaped.len() < 2 {
             if let SessionUpdate::JobFinished { job } = events.recv().await.expect("事件流开启")
+                && job.status == JobStatus::Killed
+                && matches!(job.job_id.as_str(), "job_1" | "job_2")
             {
-                if job.status == JobStatus::Killed
-                    && matches!(job.job_id.as_str(), "job_1" | "job_2")
-                {
-                    reaped.insert(job.job_id.clone());
-                }
+                reaped.insert(job.job_id.clone());
             }
         }
     })

@@ -337,7 +337,7 @@ async fn unified_display_preserves_operations_without_exposing_the_handoff() {
         })
         .await
         .unwrap();
-    assert_eq!(jobs.jobs, [job.clone()]);
+    assert_eq!(jobs.jobs, std::slice::from_ref(&job));
     let log_params = ResourceReadParams {
         session_id: parent.clone(),
         uri: job.log_uri,
