@@ -1422,21 +1422,36 @@ impl CoreInner {
             if watcher.is_none() {
                 let skill_indexes = Arc::clone(&self.skill_indexes);
                 let global_sinks = Arc::clone(&self.global_sinks);
+                let runtime_handle = tokio::runtime::Handle::try_current().ok();
+                let pending_notify = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                    match event {
-                        Ok(event) if !event.paths.is_empty() => {}
-                        Ok(_) => return,
+                    let event = match event {
+                        Ok(event) => event,
                         Err(error) => {
                             tracing::warn!(%error, "技能目录监听失败");
                             return;
                         }
+                    };
+                    if !is_skill_mutation_event(&event) {
+                        return;
                     }
                     skill_indexes.write().clear();
-                    let sinks = global_sinks.lock();
-                    for sink in sinks.values() {
-                        let _ = sink.try_notify::<moc_protocol::methods::SkillsChangedMethod>(
-                            moc_protocol::methods::SkillsChanged {},
-                        );
+                    if pending_notify.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        return;
+                    }
+                    if let Some(handle) = &runtime_handle {
+                        let skill_indexes = Arc::clone(&skill_indexes);
+                        let global_sinks = Arc::clone(&global_sinks);
+                        let pending_notify = Arc::clone(&pending_notify);
+                        handle.spawn(async move {
+                            tokio::time::sleep(SKILL_WATCH_DEBOUNCE).await;
+                            pending_notify.store(false, std::sync::atomic::Ordering::Release);
+                            skill_indexes.write().clear();
+                            broadcast_skills_changed(&global_sinks);
+                        });
+                    } else {
+                        pending_notify.store(false, std::sync::atomic::Ordering::Release);
+                        broadcast_skills_changed(&global_sinks);
                     }
                 }) {
                     Ok(created) => *watcher = Some(created),
@@ -1668,6 +1683,35 @@ async fn broadcast_mcp_status(
     }
 }
 
+/// 技能目录变更通知防抖窗口：合并一次保存/拷贝产生的连续文件事件。
+const SKILL_WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// 只将真实增删改视为技能目录变更；忽略 Linux inotify 的只读 `IN_OPEN`/`IN_CLOSE_NOWRITE`
+/// 及 `atime` 更新，防止 `project_skills()` 扫描读取本身反向清空索引缓存并引发广播风暴。
+fn is_skill_mutation_event(event: &notify::Event) -> bool {
+    use notify::event::{EventKind, MetadataKind, ModifyKind};
+    if event.paths.is_empty() {
+        return false;
+    }
+    match event.kind {
+        EventKind::Create(_) | EventKind::Remove(_) => true,
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)) => false,
+        EventKind::Modify(_) => true,
+        EventKind::Access(_) | EventKind::Any | EventKind::Other => false,
+    }
+}
+
+fn broadcast_skills_changed(
+    global_sinks: &parking_lot::Mutex<std::collections::HashMap<u64, moc_protocol::UpdateSink>>,
+) {
+    let sinks = global_sinks.lock();
+    for sink in sinks.values() {
+        let _ = sink.try_notify::<moc_protocol::methods::SkillsChangedMethod>(
+            moc_protocol::methods::SkillsChanged {},
+        );
+    }
+}
+
 /// 非阻塞判断蜂群运行时是否仍处于活跃或布防态；锁被在途事务持有时保守视为活跃，避免误回收或死锁。
 fn swarm_keeps_runtime_alive(runtime: &SessionRuntime) -> bool {
     let Some(store) = runtime.swarm.get() else {
@@ -1697,5 +1741,38 @@ mod tests {
         assert!(swarm_keeps_runtime_alive(&runtime));
         drop(guard);
         assert!(!swarm_keeps_runtime_alive(&runtime));
+    }
+
+    #[test]
+    fn skill_mutation_filter_ignores_read_only_access_events() {
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, EventKind, MetadataKind, ModifyKind,
+            RemoveKind,
+        };
+        let path = std::path::PathBuf::from("/tmp/skills/demo/SKILL.md");
+        let make = |kind| notify::Event::new(kind).add_path(path.clone());
+
+        assert!(!is_skill_mutation_event(&make(EventKind::Access(
+            AccessKind::Open(AccessMode::Read)
+        ))));
+        assert!(!is_skill_mutation_event(&make(EventKind::Access(
+            AccessKind::Close(AccessMode::Read)
+        ))));
+        assert!(!is_skill_mutation_event(&make(EventKind::Modify(
+            ModifyKind::Metadata(MetadataKind::AccessTime)
+        ))));
+        assert!(!is_skill_mutation_event(&notify::Event::new(
+            EventKind::Create(CreateKind::File)
+        )));
+
+        assert!(is_skill_mutation_event(&make(EventKind::Create(
+            CreateKind::File
+        ))));
+        assert!(is_skill_mutation_event(&make(EventKind::Modify(
+            ModifyKind::Data(DataChange::Content)
+        ))));
+        assert!(is_skill_mutation_event(&make(EventKind::Remove(
+            RemoveKind::File
+        ))));
     }
 }
