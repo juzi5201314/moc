@@ -14,6 +14,7 @@
 use crate::features::FeatureFlag;
 use crate::methods::{PluginCommandInfo, PluginInfo};
 use std::borrow::Cow;
+use std::sync::LazyLock;
 
 /// 命令来源（Gemini 七类来源的子集；新增注册方时扩展成员）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +70,7 @@ impl CommandGroup {
 }
 
 /// 参数补全策略（命令名之后的 args 段）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgCompletion {
     /// 无参数或自由文本（不补全）。
     None,
@@ -522,6 +523,1213 @@ pub struct CommandSpec<I> {
     pub args: ArgCompletion,
     /// 依赖的特性 flag；flag 关闭时命令不出现在补全，执行得到明确提示。
     pub flag: Option<FeatureFlag>,
+}
+
+/// 全工作区共享的内置斜杠命令标识（覆盖 TUI、WebUI 与 CLI 全部 39 条内置命令）。
+///
+/// 各前端以 `type CommandId = BuiltinCommandId;` 复用同一枚举，并通过
+/// [`builtin_commands`] 按 [`FrontendTarget`] 投影各自活跃的 [`CommandSpec`] 切片。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltinCommandId {
+    Agents,
+    Approve,
+    Ask,
+    Autonomy,
+    Btw,
+    Cancel,
+    ClmExperimental,
+    Close,
+    Compact,
+    CompactSkills,
+    Config,
+    ConfirmPlan,
+    Context,
+    DebugInfo,
+    Doctor,
+    Engine,
+    Export,
+    Features,
+    Goal,
+    Grill,
+    Help,
+    Jobs,
+    Mcp,
+    Model,
+    Monitor,
+    New,
+    Pause,
+    Permission,
+    Plan,
+    Plugins,
+    Quit,
+    Resume,
+    Retry,
+    Session,
+    Sessions,
+    Settings,
+    Swarm,
+    Tools,
+    Usage,
+}
+
+impl BuiltinCommandId {
+    /// 全部内置命令变体清单（用于目录完备性与前端投影测试）。
+    pub const ALL: &'static [Self] = &[
+        Self::Agents,
+        Self::Approve,
+        Self::Ask,
+        Self::Autonomy,
+        Self::Btw,
+        Self::Cancel,
+        Self::ClmExperimental,
+        Self::Close,
+        Self::Compact,
+        Self::CompactSkills,
+        Self::Config,
+        Self::ConfirmPlan,
+        Self::Context,
+        Self::DebugInfo,
+        Self::Doctor,
+        Self::Engine,
+        Self::Export,
+        Self::Features,
+        Self::Goal,
+        Self::Grill,
+        Self::Help,
+        Self::Jobs,
+        Self::Mcp,
+        Self::Model,
+        Self::Monitor,
+        Self::New,
+        Self::Pause,
+        Self::Permission,
+        Self::Plan,
+        Self::Plugins,
+        Self::Quit,
+        Self::Resume,
+        Self::Retry,
+        Self::Session,
+        Self::Sessions,
+        Self::Settings,
+        Self::Swarm,
+        Self::Tools,
+        Self::Usage,
+    ];
+
+    /// 命令规范主名（不含前导 `/`）。
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Agents => "agents",
+            Self::Approve => "approve",
+            Self::Ask => "ask",
+            Self::Autonomy => "autonomy",
+            Self::Btw => "btw",
+            Self::Cancel => "cancel",
+            Self::ClmExperimental => "clm-experimental",
+            Self::Close => "close",
+            Self::Compact => "compact",
+            Self::CompactSkills => "compact-skills",
+            Self::Config => "config",
+            Self::ConfirmPlan => "confirm-plan",
+            Self::Context => "context",
+            Self::DebugInfo => "debuginfo",
+            Self::Doctor => "doctor",
+            Self::Engine => "engine",
+            Self::Export => "export",
+            Self::Features => "features",
+            Self::Goal => "goal",
+            Self::Grill => "grill",
+            Self::Help => "help",
+            Self::Jobs => "jobs",
+            Self::Mcp => "mcp",
+            Self::Model => "model",
+            Self::Monitor => "monitor",
+            Self::New => "new",
+            Self::Pause => "pause",
+            Self::Permission => "permission",
+            Self::Plan => "plan",
+            Self::Plugins => "plugins",
+            Self::Quit => "quit",
+            Self::Resume => "resume",
+            Self::Retry => "retry",
+            Self::Session => "session",
+            Self::Sessions => "sessions",
+            Self::Settings => "settings",
+            Self::Swarm => "swarm",
+            Self::Tools => "tools",
+            Self::Usage => "usage",
+        }
+    }
+}
+
+/// 自主程度命令的取值（与 `SessionAutonomy` 的 serde 名一致）。
+pub const AUTONOMY_CHOICES: &[&str] = &["default", "dont_ask", "unattended"];
+
+/// CLI 引擎命令的取值（`parse_engine` 接受的别名另行处理）。
+const ENGINE_CHOICES: &[&str] = &["standard", "ptc", "clm"];
+
+/// CLI 权限命令的静态取值。
+const CLI_PERMISSION_CHOICES: &[&str] = &["full", "yolo", "workspace", "workspace-only", "clear"];
+
+/// 内置命令目录投影目标前端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrontendTarget {
+    Tui,
+    Web,
+    Cli,
+}
+
+/// 单条内置命令在指定前端上的覆盖声明：未覆盖字段继承 [`BuiltinCommandEntry`] 基础值。
+#[derive(Debug, Clone, Copy)]
+pub struct FrontendCommandOverride {
+    pub target: FrontendTarget,
+    /// 在目标前端投影切片中的顺序键（升序排列，保证各前端补全、帮助与 `/commands.json` 顺序稳定）。
+    pub order: u16,
+    /// 目标前端专属的描述 locale key。
+    pub description: &'static str,
+    pub usage: Option<&'static str>,
+    pub needs_session: Option<bool>,
+    pub args: Option<ArgCompletion>,
+    pub conflicts: Option<&'static [SessionConflictTag]>,
+    pub requires: Option<&'static [SessionRequirementTag]>,
+}
+
+impl FrontendCommandOverride {
+    pub const fn new(target: FrontendTarget, order: u16, description: &'static str) -> Self {
+        Self {
+            target,
+            order,
+            description,
+            usage: None,
+            needs_session: None,
+            args: None,
+            conflicts: None,
+            requires: None,
+        }
+    }
+
+    pub const fn usage(mut self, usage: &'static str) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    pub const fn needs_session(mut self, needs_session: bool) -> Self {
+        self.needs_session = Some(needs_session);
+        self
+    }
+
+    pub const fn args(mut self, args: ArgCompletion) -> Self {
+        self.args = Some(args);
+        self
+    }
+
+    pub const fn conflicts(mut self, conflicts: &'static [SessionConflictTag]) -> Self {
+        self.conflicts = Some(conflicts);
+        self
+    }
+
+    pub const fn requires(mut self, requires: &'static [SessionRequirementTag]) -> Self {
+        self.requires = Some(requires);
+        self
+    }
+}
+
+/// 协议层规范内置命令条目：声明共享基础元数据及各前端归属与覆盖项。
+pub struct BuiltinCommandEntry {
+    pub id: BuiltinCommandId,
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub usage: &'static str,
+    pub group: CommandGroup,
+    pub execution: CommandExecutionKind,
+    pub needs_session: bool,
+    pub available_during_task: bool,
+    pub available_in_side: bool,
+    pub conflicts: &'static [SessionConflictTag],
+    pub requires: &'static [SessionRequirementTag],
+    pub reject_nested_command: bool,
+    pub hidden: bool,
+    pub args: ArgCompletion,
+    pub flag: Option<FeatureFlag>,
+    pub frontends: &'static [FrontendCommandOverride],
+}
+
+impl BuiltinCommandEntry {
+    fn project(&self, target: FrontendTarget) -> Option<(u16, CommandSpec<BuiltinCommandId>)> {
+        let ov = self.frontends.iter().find(|entry| entry.target == target)?;
+        Some((
+            ov.order,
+            CommandSpec {
+                id: self.id,
+                name: self.name,
+                aliases: self.aliases,
+                usage: ov.usage.unwrap_or(self.usage),
+                description: ov.description,
+                group: self.group,
+                execution: self.execution,
+                needs_session: ov.needs_session.unwrap_or(self.needs_session),
+                available_during_task: self.available_during_task,
+                available_in_side: self.available_in_side,
+                conflicts: ov.conflicts.unwrap_or(self.conflicts),
+                requires: ov.requires.unwrap_or(self.requires),
+                reject_nested_command: self.reject_nested_command,
+                hidden: self.hidden,
+                args: ov.args.unwrap_or(self.args),
+                flag: self.flag,
+            },
+        ))
+    }
+}
+
+/// 单一规范内置斜杠命令目录：全部 39 条内置命令在此声明一次，各前端经 [`builtin_commands`] 投影。
+pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Export,
+        name: "export",
+        aliases: &[],
+        usage: "[path]",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 0, "tui.commands.export.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 0, "web.commands.export.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 0, "cli.commands.export.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::DebugInfo,
+        name: "debuginfo",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Ui,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 1, "tui.commands.debuginfo.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 1, "web.commands.debuginfo.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 1, "cli.commands.debuginfo.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Session,
+        name: "session",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 2, "tui.commands.session.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 2, "web.commands.session.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 2, "cli.commands.session.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::New,
+        name: "new",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: false,
+        available_during_task: true,
+        // 聚焦栈挂在会话树上：新建会直接换掉当前会话，旁支里禁用。
+        available_in_side: false,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 3, "tui.commands.new.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 3, "web.commands.new.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 3, "cli.commands.new.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Sessions,
+        name: "sessions",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[FrontendCommandOverride::new(
+            FrontendTarget::Cli,
+            4,
+            "cli.commands.sessions.desc",
+        )],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Resume,
+        name: "resume",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: false,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 4, "tui.commands.resume.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 4, "web.commands.resume.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Pause,
+        name: "pause",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: false,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[SessionRequirementTag::ActiveWork],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 5, "tui.commands.pause.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 5, "web.commands.pause.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 5, "cli.commands.pause.desc")
+                .requires(&[]),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Cancel,
+        name: "cancel",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[FrontendCommandOverride::new(
+            FrontendTarget::Cli,
+            6,
+            "cli.commands.cancel.desc",
+        )],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Close,
+        name: "close",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 6, "tui.commands.close.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 6, "web.commands.close.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Quit,
+        name: "quit",
+        aliases: &["exit"],
+        usage: "",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 7, "tui.commands.quit.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 7, "cli.commands.quit.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Plan,
+        name: "plan",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ConfigMutation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::SwarmActive,
+            SessionConflictTag::GoalActive,
+        ],
+        requires: &[],
+        reject_nested_command: true,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 8, "tui.commands.plan.desc")
+                .usage("tui.commands.plan.usage"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 7, "web.commands.plan.desc")
+                .usage("web.commands.plan.usage")
+                .needs_session(false),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 12, "cli.commands.plan.desc")
+                .usage("cli.commands.plan.usage"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Grill,
+        name: "grill",
+        aliases: &["grill-me"],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ConfigMutation,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: false,
+        conflicts: &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::SwarmActive,
+            SessionConflictTag::GoalActive,
+        ],
+        requires: &[],
+        reject_nested_command: true,
+        hidden: false,
+        args: ArgCompletion::Choices(&["quick", "balanced", "deep", "off"]),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 9, "tui.commands.grill.desc")
+                .usage("tui.commands.grill.usage"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 8, "web.commands.grill.desc")
+                .usage("web.commands.grill.usage")
+                .needs_session(false),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Goal,
+        name: "goal",
+        aliases: &[],
+        usage: "[<objective>|edit <objective>|pause|resume|clear]",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: false,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: true,
+        hidden: false,
+        args: ArgCompletion::Choices(&["edit", "pause", "resume", "clear"]),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 10, "tui.commands.goal.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 10, "web.commands.goal.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 13, "cli.commands.goal.desc")
+                .conflicts(&[]),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Swarm,
+        name: "swarm",
+        aliases: &[],
+        usage: "[<task>|off]",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: true,
+        hidden: false,
+        args: ArgCompletion::Choices(&["off"]),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 11, "tui.commands.swarm.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 11, "web.commands.swarm.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::ConfirmPlan,
+        name: "confirm-plan",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::SwarmActive,
+        ],
+        requires: &[SessionRequirementTag::PlanActive],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 12, "tui.commands.confirm_plan.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 9, "web.commands.confirm_plan.desc")
+                .requires(&[SessionRequirementTag::PlanPresent]),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Approve,
+        name: "approve",
+        aliases: &[],
+        usage: "cli.commands.approve.usage",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::SwarmActive,
+        ],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(&["execute", "compact", "new", "reject"]),
+        flag: None,
+        frontends: &[FrontendCommandOverride::new(
+            FrontendTarget::Cli,
+            14,
+            "cli.commands.approve.desc",
+        )],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Model,
+        name: "model",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ConfigMutation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 13, "tui.commands.model.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 18, "web.commands.model.desc")
+                .needs_session(false),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 20, "cli.commands.model.desc")
+                .usage("<selector>"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Engine,
+        name: "engine",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ConfigMutation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::EngineLocked,
+        ],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 14, "tui.commands.engine.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 19, "web.commands.engine.desc")
+                .needs_session(false),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 8, "cli.commands.engine.desc")
+                .usage("<standard|ptc|clm>")
+                .args(ArgCompletion::Choices(ENGINE_CHOICES)),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::ClmExperimental,
+        name: "clm-experimental",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ConfigMutation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[
+            SessionConflictTag::SwarmMember,
+            SessionConflictTag::EngineLocked,
+        ],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: Some(FeatureFlag::Clm),
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 15, "tui.commands.clm.desc"),
+            FrontendCommandOverride::new(
+                FrontendTarget::Web,
+                20,
+                "web.commands.clm_experimental.desc",
+            )
+            .needs_session(false),
+            FrontendCommandOverride::new(
+                FrontendTarget::Cli,
+                9,
+                "cli.commands.clm_experimental.desc",
+            ),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Autonomy,
+        name: "autonomy",
+        aliases: &[],
+        usage: "[default|dont_ask|unattended]",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ConfigMutation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(AUTONOMY_CHOICES),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 16, "tui.commands.autonomy.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 12, "web.commands.autonomy.desc")
+                .needs_session(false),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 10, "cli.commands.autonomy.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Permission,
+        name: "permission",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::ConfigMutation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Dynamic(DynamicArg::SandboxMode),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 17, "tui.commands.permission.desc")
+                .usage("tui.commands.permission.usage"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 13, "web.commands.permission.desc")
+                .usage("web.commands.permission.usage")
+                .needs_session(false),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 11, "cli.commands.permission.desc")
+                .usage("<full|yolo|workspace|workspace-only|clear>")
+                .args(ArgCompletion::Choices(CLI_PERMISSION_CHOICES)),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Ask,
+        name: "ask",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Mode,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: true,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 18, "tui.commands.ask.desc")
+                .usage("tui.commands.ask.usage"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 14, "web.commands.ask.desc")
+                .usage("web.commands.ask.usage")
+                .needs_session(false),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 15, "cli.commands.ask.desc")
+                .usage("cli.commands.ask.usage"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Retry,
+        name: "retry",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: true,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 19, "tui.commands.retry.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 15, "web.commands.retry.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 16, "cli.commands.retry.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::CompactSkills,
+        name: "compact-skills",
+        aliases: &[],
+        usage: "[compact | force | cleanup [all]]",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: false,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(&["compact", "force", "cleanup", "cleanup all"]),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(
+                FrontendTarget::Tui,
+                20,
+                "tui.commands.compact_skills.desc",
+            ),
+            FrontendCommandOverride::new(
+                FrontendTarget::Web,
+                16,
+                "web.commands.compact_skills.desc",
+            ),
+            FrontendCommandOverride::new(
+                FrontendTarget::Cli,
+                17,
+                "cli.commands.compact_skills.desc",
+            ),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Compact,
+        name: "compact",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: true,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 21, "tui.commands.compact.desc")
+                .usage("tui.commands.compact.usage")
+                .args(ArgCompletion::Dynamic(DynamicArg::Model)),
+            FrontendCommandOverride::new(FrontendTarget::Web, 17, "web.commands.compact.desc")
+                .usage("web.commands.compact.usage")
+                .args(ArgCompletion::Dynamic(DynamicArg::Model)),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 18, "cli.commands.compact.desc")
+                .usage("[model]"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Tools,
+        name: "tools",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 22, "tui.commands.tools.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 22, "web.commands.tools.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Context,
+        name: "context",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 23, "tui.commands.context.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 23, "web.commands.context.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Usage,
+        name: "usage",
+        aliases: &[],
+        usage: "[pricing|refresh [source]]",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(&["pricing", "refresh"]),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 24, "tui.commands.usage.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 24, "web.commands.usage.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 19, "cli.commands.usage.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Agents,
+        name: "agents",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Agents,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 25, "tui.commands.agents.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 26, "web.commands.agents.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 21, "cli.commands.agents.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Jobs,
+        name: "jobs",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Agents,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 26, "tui.commands.jobs.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 27, "web.commands.jobs.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Mcp,
+        name: "mcp",
+        aliases: &[],
+        usage: "[reconnect [server]]",
+        group: CommandGroup::Plugins,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(&["reconnect"]),
+        flag: Some(FeatureFlag::Mcp),
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 27, "tui.commands.mcp.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 28, "web.commands.mcp.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 22, "cli.commands.mcp.desc")
+                .needs_session(true),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Plugins,
+        name: "plugins",
+        aliases: &[],
+        usage: "[reload]",
+        group: CommandGroup::Plugins,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(&["reload"]),
+        flag: Some(FeatureFlag::Plugins),
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 28, "tui.commands.plugins.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 29, "web.commands.plugins.desc")
+                .needs_session(false),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 23, "cli.commands.plugins.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Btw,
+        name: "btw",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Ui,
+        execution: CommandExecutionKind::SideChannel,
+        needs_session: true,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 29, "tui.commands.btw.desc")
+                .usage("tui.commands.btw.usage"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 21, "web.commands.btw.desc")
+                .usage("web.commands.btw.usage"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Config,
+        name: "config",
+        aliases: &["settings"],
+        usage: "",
+        group: CommandGroup::Ui,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[FrontendCommandOverride::new(
+            FrontendTarget::Tui,
+            30,
+            "tui.commands.config.desc",
+        )],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Settings,
+        name: "settings",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Ui,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[FrontendCommandOverride::new(
+            FrontendTarget::Web,
+            25,
+            "web.commands.settings.desc",
+        )],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Features,
+        name: "features",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Ui,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 31, "tui.commands.features.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 30, "web.commands.features.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 25, "cli.commands.features.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Help,
+        name: "help",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Ui,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 32, "tui.commands.help.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 31, "web.commands.help.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 24, "cli.commands.help.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Doctor,
+        name: "doctor",
+        aliases: &[],
+        usage: "",
+        group: CommandGroup::Ui,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 33, "tui.commands.doctor.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 32, "web.commands.doctor.desc"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Monitor,
+        name: "monitor",
+        aliases: &["top"],
+        usage: "",
+        group: CommandGroup::Ui,
+        execution: CommandExecutionKind::ReadOnly,
+        needs_session: false,
+        available_during_task: true,
+        available_in_side: true,
+        conflicts: &[],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 34, "tui.commands.monitor.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 33, "web.commands.monitor.desc"),
+        ],
+    },
+];
+
+fn project_commands(target: FrontendTarget) -> Box<[CommandSpec<BuiltinCommandId>]> {
+    let mut projected: Vec<(u16, CommandSpec<BuiltinCommandId>)> = BUILTIN_COMMANDS
+        .iter()
+        .filter_map(|entry| entry.project(target))
+        .collect();
+    projected.sort_by_key(|(order, _)| *order);
+    projected.into_iter().map(|(_, spec)| spec).collect()
+}
+
+static TUI_COMMANDS: LazyLock<Box<[CommandSpec<BuiltinCommandId>]>> =
+    LazyLock::new(|| project_commands(FrontendTarget::Tui));
+static WEB_COMMANDS: LazyLock<Box<[CommandSpec<BuiltinCommandId>]>> =
+    LazyLock::new(|| project_commands(FrontendTarget::Web));
+static CLI_COMMANDS: LazyLock<Box<[CommandSpec<BuiltinCommandId>]>> =
+    LazyLock::new(|| project_commands(FrontendTarget::Cli));
+
+/// 按前端目标投影对应的内置命令静态切片。
+pub fn builtin_commands(target: FrontendTarget) -> &'static [CommandSpec<BuiltinCommandId>] {
+    match target {
+        FrontendTarget::Tui => &TUI_COMMANDS,
+        FrontendTarget::Web => &WEB_COMMANDS,
+        FrontendTarget::Cli => &CLI_COMMANDS,
+    }
 }
 
 /// `usage` 可能是 locale key 也可能是字面值：命中 catalog 取当前 locale 文案，否则原样。
@@ -1471,5 +2679,169 @@ mod tests {
         registry.set_plugins(&[broken]);
         assert!(registry.plugins().is_empty());
         assert!(registry.resolve("oops").is_none());
+    }
+
+    #[test]
+    fn builtin_catalog_covers_all_variants_and_unique_frontend_orders() {
+        assert_eq!(BuiltinCommandId::ALL.len(), 39);
+        assert_eq!(BUILTIN_COMMANDS.len(), BuiltinCommandId::ALL.len());
+
+        let mut seen_ids = std::collections::HashSet::new();
+        for entry in BUILTIN_COMMANDS {
+            assert!(
+                seen_ids.insert(entry.id),
+                "目录中存在重复 BuiltinCommandId: {:?}",
+                entry.id
+            );
+            assert_eq!(entry.name, entry.id.name());
+            assert!(
+                !entry.frontends.is_empty(),
+                "命令 /{} 未声明任何目标前端",
+                entry.name
+            );
+            let mut seen_targets = std::collections::HashSet::new();
+            for ov in entry.frontends {
+                assert!(
+                    seen_targets.insert(ov.target),
+                    "命令 /{} 重复声明前端 {:?}",
+                    entry.name,
+                    ov.target
+                );
+            }
+        }
+        for &id in BuiltinCommandId::ALL {
+            assert!(
+                seen_ids.contains(&id),
+                "BuiltinCommandId::{id:?} 缺失目录条目"
+            );
+        }
+
+        for (target, expected_len) in [
+            (FrontendTarget::Tui, 35),
+            (FrontendTarget::Web, 34),
+            (FrontendTarget::Cli, 26),
+        ] {
+            let mut orders: Vec<u16> = BUILTIN_COMMANDS
+                .iter()
+                .filter_map(|entry| {
+                    entry
+                        .frontends
+                        .iter()
+                        .find(|ov| ov.target == target)
+                        .map(|ov| ov.order)
+                })
+                .collect();
+            assert_eq!(orders.len(), expected_len, "前端 {target:?} 命令数量不符");
+            orders.sort_unstable();
+            orders.dedup();
+            assert_eq!(
+                orders.len(),
+                expected_len,
+                "前端 {target:?} 存在重复的 order 键"
+            );
+
+            let specs = builtin_commands(target);
+            assert_eq!(specs.len(), expected_len);
+            let mut names: Vec<&str> = specs
+                .iter()
+                .flat_map(|spec| std::iter::once(spec.name).chain(spec.aliases.iter().copied()))
+                .collect();
+            let total_names = names.len();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(
+                names.len(),
+                total_names,
+                "前端 {target:?} 存在重复命令名或别名"
+            );
+        }
+    }
+
+    #[test]
+    fn builtin_catalog_preserves_frontend_overrides() {
+        let find = |target, id| {
+            builtin_commands(target)
+                .iter()
+                .find(|spec| spec.id == id)
+                .expect("命令应存在于投影中")
+        };
+
+        // confirm-plan：TUI 要求 PlanActive，Web 要求 PlanPresent。
+        assert_eq!(
+            find(FrontendTarget::Tui, BuiltinCommandId::ConfirmPlan).requires,
+            &[SessionRequirementTag::PlanActive]
+        );
+        assert_eq!(
+            find(FrontendTarget::Web, BuiltinCommandId::ConfirmPlan).requires,
+            &[SessionRequirementTag::PlanPresent]
+        );
+
+        // pause：TUI/Web 要求 ActiveWork，CLI 不设 requires。
+        assert_eq!(
+            find(FrontendTarget::Tui, BuiltinCommandId::Pause).requires,
+            &[SessionRequirementTag::ActiveWork]
+        );
+        assert_eq!(
+            find(FrontendTarget::Web, BuiltinCommandId::Pause).requires,
+            &[SessionRequirementTag::ActiveWork]
+        );
+        assert!(find(FrontendTarget::Cli, BuiltinCommandId::Pause).requires.is_empty());
+
+        // goal：TUI/Web 声明 SwarmMember 冲突，CLI 为空。
+        assert_eq!(
+            find(FrontendTarget::Tui, BuiltinCommandId::Goal).conflicts,
+            &[SessionConflictTag::SwarmMember]
+        );
+        assert_eq!(
+            find(FrontendTarget::Web, BuiltinCommandId::Goal).conflicts,
+            &[SessionConflictTag::SwarmMember]
+        );
+        assert!(find(FrontendTarget::Cli, BuiltinCommandId::Goal).conflicts.is_empty());
+
+        // Web 草稿会话允许的命令 needs_session = false。
+        for id in [
+            BuiltinCommandId::Plan,
+            BuiltinCommandId::Grill,
+            BuiltinCommandId::Autonomy,
+            BuiltinCommandId::Permission,
+            BuiltinCommandId::Ask,
+            BuiltinCommandId::Model,
+            BuiltinCommandId::Engine,
+            BuiltinCommandId::ClmExperimental,
+            BuiltinCommandId::Plugins,
+        ] {
+            assert!(
+                !find(FrontendTarget::Web, id).needs_session,
+                "Web 命令 {id:?} 应保持 needs_session = false"
+            );
+        }
+
+        // clm-experimental 保留各前端精确 locale key。
+        assert_eq!(
+            find(FrontendTarget::Tui, BuiltinCommandId::ClmExperimental).description,
+            "tui.commands.clm.desc"
+        );
+        assert_eq!(
+            find(FrontendTarget::Web, BuiltinCommandId::ClmExperimental).description,
+            "web.commands.clm_experimental.desc"
+        );
+        assert_eq!(
+            find(FrontendTarget::Cli, BuiltinCommandId::ClmExperimental).description,
+            "cli.commands.clm_experimental.desc"
+        );
+
+        // CLI 专属 ArgCompletion::Choices 与 usage。
+        let cli_perm = find(FrontendTarget::Cli, BuiltinCommandId::Permission);
+        assert_eq!(cli_perm.usage, "<full|yolo|workspace|workspace-only|clear>");
+        assert_eq!(
+            cli_perm.args,
+            ArgCompletion::Choices(&["full", "yolo", "workspace", "workspace-only", "clear"])
+        );
+        let cli_engine = find(FrontendTarget::Cli, BuiltinCommandId::Engine);
+        assert_eq!(cli_engine.usage, "<standard|ptc|clm>");
+        assert_eq!(
+            cli_engine.args,
+            ArgCompletion::Choices(&["standard", "ptc", "clm"])
+        );
     }
 }

@@ -56,7 +56,7 @@ fn checkpoint(state: &mut SessionState, kept: Option<String>) {
 }
 
 #[test]
-fn cancelled_and_failed_requests_are_superseded_only_by_new_user_input() {
+fn only_errored_requests_are_superseded_while_cancelled_requests_remain_visible() {
     use moc_llm::FinishReason;
     let mut state = state();
     let terminal = |reason| EntryPayload::Message {
@@ -66,15 +66,15 @@ fn cancelled_and_failed_requests_are_superseded_only_by_new_user_input() {
         agent: None,
         goal: None,
     };
-    user(&mut state, "首问取消");
-    append(&mut state, terminal(FinishReason::Cancelled));
+    user(&mut state, "首问出错");
+    append(&mut state, terminal(FinishReason::Other("error".into())));
     checkpoint(&mut state, None);
     let boundary = state.compact_end;
     assert!(
         task_message(&state, boundary)
             .unwrap()
             .text()
-            .contains("首问取消")
+            .contains("首问出错")
     );
     user(&mut state, "旧请求失败");
     append(&mut state, terminal(FinishReason::Other("error".into())));
@@ -88,7 +88,7 @@ fn cancelled_and_failed_requests_are_superseded_only_by_new_user_input() {
         .iter()
         .map(Message::text)
         .collect();
-    assert!(!text.contains("首问取消") && !text.contains("旧请求失败"));
+    assert!(!text.contains("首问出错") && !text.contains("旧请求失败"));
     assert_eq!(text.matches("当前请求").count(), 1);
     assert_eq!(
         state
@@ -97,6 +97,27 @@ fn cancelled_and_failed_requests_are_superseded_only_by_new_user_input() {
             .filter(|entry| entry.message.role == Role::User)
             .count(),
         3
+    );
+
+    // 取消或中断且尚未产生输出的消息在后续新输入到达后仍须保留给模型。
+    let mut cancelled = super::tests::state();
+    user(&mut cancelled, "消息1：构建镜像");
+    append(&mut cancelled, terminal(FinishReason::Cancelled));
+    user(&mut cancelled, "消息2：顺便中断");
+    append(&mut cancelled, terminal(FinishReason::Interrupted));
+    user(&mut cancelled, "消息3：还有push");
+    let cancelled = SessionState::from_entries(cancelled.log_entries()).unwrap();
+    let visible: Vec<String> = replay::model_messages(&cancelled, None, None)
+        .iter()
+        .map(Message::text)
+        .collect();
+    assert_eq!(
+        visible,
+        vec![
+            "消息1：构建镜像".to_owned(),
+            "消息2：顺便中断".to_owned(),
+            "消息3：还有push".to_owned(),
+        ]
     );
 }
 

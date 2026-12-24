@@ -491,6 +491,136 @@ async fn retry_keeps_completed_history_but_not_superseded_unanswered_prompts() {
     h.close().await;
 }
 
+/// 消息1在尚未产出任何模型内容时被取消（无论是等待响应头阶段还是已建立空 SSE 流），
+/// 紧接着发送消息2时，模型请求必须按顺序同时看见消息1与消息2，且不得夹入空 assistant 消息。
+#[tokio::test]
+async fn cancelled_prompt_without_output_stays_in_context_for_followup_prompt() {
+    for open_empty_stream in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (first_received_tx, first_received) = tokio::sync::oneshot::channel();
+        let (second_body_tx, second_body) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let _ = crate::support::steering::request(&mut first).await;
+            if open_empty_stream {
+                first
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let chunk = "data: {\"id\":\"partial_call\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"git\"}}]},\"finish_reason\":null}]}\n\n";
+                first
+                    .write_all(format!("{:x}\r\n{chunk}\r\n", chunk.len()).as_bytes())
+                    .await
+                    .unwrap();
+                first.flush().await.unwrap();
+            }
+            let _ = first_received_tx.send(());
+
+            let (mut second, _) = listener.accept().await.unwrap();
+            let body = crate::support::steering::request(&mut second).await;
+            let _ = second_body_tx.send(body);
+            let stream = text_stream("收到两条消息");
+            second
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{stream}",
+                        stream.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let _ = first;
+        });
+
+        let h = Harness::new(&url, "openai_chat", "[compaction]\nenabled=false").await;
+        let id = h.session(SessionEngine::Standard).await;
+        let mut events = h.events.subscribe();
+        let client = h.client.clone();
+        let sid = id.clone();
+        let first_prompt = tokio::spawn(async move {
+            client
+                .call::<SessionPrompt>(PromptParams {
+                    session_id: sid,
+                    input: vec![InputPart::Text {
+                        text: "提交，构建出tar.gz的docker镜像".into(),
+                    }],
+                    mode: None,
+                    enter_plan: false,
+                    grill: None,
+                    agent_message: None,
+                    goal_round: None,
+                    max_turns: None,
+                })
+                .await
+        });
+
+        first_received.await.unwrap();
+        if open_empty_stream {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if matches!(
+                        events.recv().await.unwrap(),
+                        SessionUpdate::GenerationStarted { .. }
+                    ) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("空流分支应先进入 GenerationStarted");
+        }
+        h.client
+            .call::<SessionCancel>(SessionCancelParams {
+                session_id: id.clone(),
+                operation_id: None,
+            })
+            .await
+            .unwrap();
+        let cancelled = first_prompt.await.unwrap().expect("取消应正常收尾");
+        assert_eq!(cancelled.finish_reason, FinishReason::Cancelled);
+
+        let followup = h.prompt(&id, "还有push").await;
+        assert_eq!(followup.message.text(), "收到两条消息");
+
+        let body = second_body.await.unwrap();
+        let conversation: Vec<(String, Value)> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| {
+                message["role"] != "system"
+                    && message["role"] != "developer"
+                    && !message["content"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("<system-reminder>"))
+            })
+            .map(|message| {
+                (
+                    message["role"].as_str().unwrap().to_owned(),
+                    message["content"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            conversation,
+            vec![
+                (
+                    "user".to_owned(),
+                    Value::String("提交，构建出tar.gz的docker镜像".into())
+                ),
+                ("user".to_owned(), Value::String("还有push".into())),
+            ],
+            "open_empty_stream={open_empty_stream} 时两条用户消息都必须送达模型且不夹空 assistant"
+        );
+        server.await.unwrap();
+        h.close().await;
+    }
+}
+
 /// 正常结束的回合没有可重试的内容：`session/retry` 必须在任何模型请求
 /// 之前就拒绝（InvalidParams）。
 #[tokio::test]

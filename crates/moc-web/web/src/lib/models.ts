@@ -30,9 +30,6 @@ export function parseSelector(selector: string, models: ModelInfo[]): ParsedSele
     : { id: selector };
 }
 
-/** `fusion` 别名：展开为 `[models.fusion]` 配置的组合。 */
-export const FUSION_ALIAS = "fusion";
-
 /** 规范 Fusion selector（`fusion:<lead>+<sidekick>`）的两侧；非法形式返回 null。 */
 export function parseFusion(selector: string): { lead: string; sidekick: string } | null {
   if (!selector.startsWith("fusion:")) return null;

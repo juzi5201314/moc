@@ -303,8 +303,6 @@ export type Block =
       atMs: number;
     };
 
-export type BlockKind = Block["kind"];
-
 export type LiveTurn = {
   promptId: string;
   model: string;

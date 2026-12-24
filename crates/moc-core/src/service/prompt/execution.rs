@@ -1319,8 +1319,10 @@ pub(super) async fn run_prompt_locked(
                     .await;
                     break 'turns;
                 }
-                // 未复核的候选答复不写入历史、CLM 或缓存锚点，但与正常响应一样计费。
-                if !discard_answer {
+                let empty_interrupted = interrupted && response.message.content.is_empty();
+                // 未复核的候选答复以及尚未产生任何内容即被取消的响应不写入历史、CLM 或缓存锚点，
+                // 避免在相邻用户消息间夹入空 assistant 记录，但仍正常计费并由外层记录终态。
+                if !discard_answer && !empty_interrupted {
                     if parallel {
                         super::stream::forward_deferred(op, &prompt_id, &response_id, &response);
                     }
@@ -1451,7 +1453,9 @@ pub(super) async fn run_prompt_locked(
                     join_sidekick = true;
                     continue 'turns;
                 }
-                if engine == moc_protocol::methods::SessionEngine::ClmExperimental {
+                if !empty_interrupted
+                    && engine == moc_protocol::methods::SessionEngine::ClmExperimental
+                {
                     crate::tools::clm::append_message(
                         &inner.sessions,
                         &record.state,

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use moc_protocol::methods::{OperationKind, SessionUpdate};
+use moc_protocol::methods::SessionUpdate;
 use moc_protocol::{Admission, AdmittedOperation, RpcError, RpcErrorCode};
 use parking_lot::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
@@ -33,6 +33,13 @@ impl Default for ClientCapabilitySnapshot {
             web_widgets: false,
         }
     }
+}
+
+/// Core 托管操作的准入通道类型：主会话单飞槽位或旁路问答槽位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OperationAdmission {
+    Main,
+    Btw { request_id: u64 },
 }
 
 /// Core 内部操作执行上下文：完全解耦于发起连接的 `RequestContext` 与 `UpdateSink`。
@@ -95,8 +102,6 @@ impl OperationContext {
 
 struct ActiveMainOp {
     operation_id: String,
-    #[allow(dead_code)]
-    kind: OperationKind,
     cancel: CancellationToken,
     // 只有确实存在待交付消息时才分配通道，槽位释放或交接都会关闭旧发送端。
     released: Option<tokio::sync::watch::Sender<()>>,
@@ -175,10 +180,9 @@ impl OperationRegistry {
     pub(crate) fn admit_main_rpc(
         self: &Arc<Self>,
         session_id: String,
-        kind: OperationKind,
         shutdown: &CancellationToken,
     ) -> Admission {
-        match self.try_admit_main_internal(session_id, kind, shutdown) {
+        match self.try_admit_main_internal(session_id, shutdown) {
             Ok(guard) => Admission::Admitted(guard.into_admitted()),
             Err(error) if error.code == RpcErrorCode::SessionBusy.code() => Admission::Busy,
             Err(_) => Admission::NotOperation,
@@ -189,17 +193,15 @@ impl OperationRegistry {
     pub(crate) fn try_admit_main_internal(
         self: &Arc<Self>,
         session_id: String,
-        kind: OperationKind,
         shutdown: &CancellationToken,
     ) -> Result<OperationGuard, RpcError> {
-        self.try_admit_main_with_cancel(session_id, kind, shutdown.child_token(), shutdown)
+        self.try_admit_main_with_cancel(session_id, shutdown.child_token(), shutdown)
     }
 
     /// 同步准入主会话操作并绑定调用方提供的取消令牌（供子代理复用父级 取消树）。
     pub(crate) fn try_admit_main_with_cancel(
         self: &Arc<Self>,
         session_id: String,
-        kind: OperationKind,
         cancel: CancellationToken,
         shutdown: &CancellationToken,
     ) -> Result<OperationGuard, RpcError> {
@@ -222,7 +224,6 @@ impl OperationRegistry {
             session_id.clone(),
             ActiveMainOp {
                 operation_id: operation_id.clone(),
-                kind,
                 cancel: cancel.clone(),
                 released: None,
             },
@@ -244,7 +245,6 @@ impl OperationRegistry {
         self: &Arc<Self>,
         session_id: String,
         old_guard: &mut OperationGuard,
-        new_kind: OperationKind,
         shutdown: &CancellationToken,
     ) -> Result<OperationGuard, RpcError> {
         if shutdown.is_cancelled() {
@@ -258,7 +258,6 @@ impl OperationRegistry {
                 session_id.clone(),
                 ActiveMainOp {
                     operation_id: operation_id.clone(),
-                    kind: new_kind,
                     cancel: cancel.clone(),
                     released: None,
                 },
@@ -354,7 +353,6 @@ impl OperationRegistry {
                 sid.clone(),
                 ActiveMainOp {
                     operation_id: operation_id.clone(),
-                    kind: OperationKind::SkillsCompact,
                     cancel: cancel.clone(),
                     released: None,
                 },

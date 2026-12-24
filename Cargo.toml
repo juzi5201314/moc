@@ -8,7 +8,7 @@ tokio = { version = "1.53.1", features = ["full"] }
 # 统一 workspace 共享 feature 集合（与 moc-acp/axum 对齐），避免切换 -p / --workspace 触发全链重编。
 serde = { version = "1.0", features = ["serde_derive", "rc"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
-serde_yaml = "0.9"
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 semver = "1"
 sha2 = "0.10"
 # TLS 走 rustls + ring，免除 aws-lc-sys 的数百个 C/ASM 文件编译与 nasm 系统依赖。

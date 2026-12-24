@@ -47,11 +47,10 @@ pub(crate) async fn wake_for_jobs(
     if !runtime.jobs.wants_wake() {
         return;
     }
-    let Ok(guard) = inner.operations.try_admit_main_internal(
-        session_id.clone(),
-        OperationKind::Prompt,
-        &inner.shutdown,
-    ) else {
+    let Ok(guard) = inner
+        .operations
+        .try_admit_main_internal(session_id.clone(), &inner.shutdown)
+    else {
         return;
     };
     let Ok(prompt_lock) = record.try_prompt_lock() else {
@@ -468,7 +467,6 @@ pub(crate) async fn run_prompt_with_lock(
             && let Ok(next_guard) = inner.operations.handoff_main_op(
                 session_id.clone(),
                 &mut op_guard,
-                OperationKind::PlanApprove,
                 &inner.shutdown,
             )
         {
@@ -524,7 +522,6 @@ pub(crate) async fn run_prompt_with_lock(
         if let Ok(next_guard) = inner.operations.handoff_main_op(
             session_id.clone(),
             &mut op_guard,
-            OperationKind::Prompt,
             &inner.shutdown,
         ) {
             let next_op = OperationContext::new(
@@ -582,7 +579,6 @@ pub(crate) async fn run_prompt_with_lock(
             && let Ok(next_guard) = inner.operations.handoff_main_op(
                 session_id.clone(),
                 &mut op_guard,
-                OperationKind::Prompt,
                 &inner.shutdown,
             )
         {

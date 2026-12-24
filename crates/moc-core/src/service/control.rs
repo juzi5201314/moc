@@ -2,7 +2,7 @@
 //!
 //! 将原先分散在 `swarm`、`goal`、`mode`、`protocol`、`reminders` 与 `lifecycle` 中的
 //! 模式互斥、成员锁与自动续跑条件收口到本模块：
-//! - **顶层编排所有权（[`ControlOwner`]）**：活跃 `Swarm`、持久 `Plan` 与活跃 `Goal`
+//! - **顶层编排所有权**：活跃 `Swarm`、持久 `Plan` 与活跃 `Goal`
 //!   三者互斥；蜂群成员子会话拒绝一切直接外部控制。
 //! - **动作准入矩阵（[`check_action`]）**：所有会改写会话状态或切换模式的 RPC 与工具
 //!   入口映射为 [`SessionAction`]，经过同一张纯函数表裁决。
@@ -14,29 +14,12 @@ use std::sync::Arc;
 
 use moc_i18n::t;
 use moc_protocol::RpcError;
-use moc_protocol::commands::SessionConflictState;
 use moc_protocol::methods::{GoalPhase, GrillIntensity, PlanStatus, SwarmPhase};
 
 use super::operation::ClientCapabilitySnapshot;
 use super::{CoreInner, invalid_params, to_rpc};
 use crate::CoreError;
 use crate::session::state::SessionState;
-
-/// 会话当前的顶层编排控制权归属。
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ControlOwner {
-    /// 常规单会话（无强编排独占）。
-    Standard,
-    /// 蜂群根协调者（`Planning` / `Pending` / `Running`）。
-    SwarmCoordinator(SwarmPhase),
-    /// 蜂群成员子会话（只受蜂群调度器驱动）。
-    SwarmMember,
-    /// 持久只读计划态（`plan_active == true`）。
-    Plan,
-    /// 持久目标自驱态（`goal.phase == Active`）。
-    Goal,
-}
 
 /// 仅对顶层会话开放且彼此存在强互斥关系的重型能力标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,56 +130,6 @@ impl SessionControlSnapshot {
     /// 是否存在活跃 Goal（`Paused`/`Blocked`/`Complete` 不占控制权）。
     pub(crate) fn goal_active(&self) -> bool {
         self.goal_phase == Some(GoalPhase::Active)
-    }
-
-    /// 投影当前顶层编排所有权。
-    #[allow(dead_code)]
-    pub(crate) fn owner(&self) -> ControlOwner {
-        if self.swarm_member {
-            ControlOwner::SwarmMember
-        } else if let Some(phase) = self.swarm_phase {
-            ControlOwner::SwarmCoordinator(phase)
-        } else if self.plan_active {
-            ControlOwner::Plan
-        } else if self.goal_active() {
-            ControlOwner::Goal
-        } else {
-            ControlOwner::Standard
-        }
-    }
-
-    /// 投影为与协议层共享的冲突与前提状态。
-    #[allow(dead_code)]
-    pub(crate) fn conflict_state(&self) -> SessionConflictState {
-        let swarm_stale = matches!(
-            self.swarm_phase,
-            Some(SwarmPhase::Pending | SwarmPhase::Planning)
-        ) || self.swarm_paused;
-        let goal_exists = self.goal_phase.is_some();
-        let goal_unfinished = self
-            .goal_phase
-            .is_some_and(|phase| phase != GoalPhase::Complete);
-        let goal_resumable = matches!(
-            self.goal_phase,
-            Some(GoalPhase::Paused | GoalPhase::Blocked)
-        );
-        SessionConflictState {
-            has_session: true,
-            swarm_active: self.swarm_active(),
-            swarm_present: self.swarm_active(),
-            swarm_member: self.swarm_member,
-            swarm_stale,
-            plan_active: self.plan_active,
-            plan_present: self.has_submitted_plan,
-            grill_active: false,
-            goal_exists,
-            goal_active: self.goal_active(),
-            goal_unfinished,
-            goal_resumable,
-            fusion_pending: self.pending_sidekick,
-            engine_locked: false,
-            active_work: false,
-        }
     }
 
     /// 纵深防御续跑门控：仅顶层非蜂群、非 Plan、无待审计划且 Goal 为 `Active` 时允许自动续跑。
@@ -434,55 +367,6 @@ mod tests {
 
     fn standard() -> SessionControlSnapshot {
         SessionControlSnapshot::default()
-    }
-
-    #[test]
-    fn control_owner_reflects_exclusive_modes() {
-        assert_eq!(standard().owner(), ControlOwner::Standard);
-        assert_eq!(
-            SessionControlSnapshot {
-                swarm_member: true,
-                is_subagent: true,
-                ..standard()
-            }
-            .owner(),
-            ControlOwner::SwarmMember
-        );
-        assert_eq!(
-            SessionControlSnapshot {
-                swarm_phase: Some(SwarmPhase::Running),
-                ..standard()
-            }
-            .owner(),
-            ControlOwner::SwarmCoordinator(SwarmPhase::Running)
-        );
-        assert_eq!(
-            SessionControlSnapshot {
-                plan_active: true,
-                ..standard()
-            }
-            .owner(),
-            ControlOwner::Plan
-        );
-        assert_eq!(
-            SessionControlSnapshot {
-                goal_phase: Some(GoalPhase::Active),
-                ..standard()
-            }
-            .owner(),
-            ControlOwner::Goal
-        );
-        // 暂停/阻塞/完成的目标不再占有控制权。
-        for phase in [GoalPhase::Paused, GoalPhase::Blocked, GoalPhase::Complete] {
-            assert_eq!(
-                SessionControlSnapshot {
-                    goal_phase: Some(phase),
-                    ..standard()
-                }
-                .owner(),
-                ControlOwner::Standard
-            );
-        }
     }
 
     #[test]

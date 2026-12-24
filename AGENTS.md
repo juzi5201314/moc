@@ -1,6 +1,6 @@
 # moc
 
-Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.88+）。默认 TUI 前端，另有 Web（`moc web`）、ACP（`moc acp`）与行式降级；核心逻辑在 `moc-core`，每个前端进程内嵌一个 core。
+Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.89+）。默认 TUI 前端，另有 Web（`moc web`）、ACP（`moc acp`）与行式降级；核心逻辑在 `moc-core`，每个前端进程内嵌一个 core。
 
 ## 命令
 

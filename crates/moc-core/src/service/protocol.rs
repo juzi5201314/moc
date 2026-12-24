@@ -2,7 +2,7 @@
 
 use super::control::{self, GoalMutation, SessionAction};
 use super::errors::{invalid_params, job_error, to_rpc, write_lease_error};
-use super::operation::{OperationContext, OperationGuard};
+use super::operation::{OperationAdmission, OperationGuard};
 use super::{
     Core, bash, browser_api, btw, config_api, context, debug_info, export, git, history, inspect,
     management, mcp_api, mode, plugin_api, prompt, resource_api, session_api, session_config,
@@ -92,19 +92,18 @@ impl AgentService for Core {
         if self.inner.shutdown.is_cancelled() {
             return Admission::NotOperation;
         }
-        let main_kind = match method {
-            <SessionPrompt as Method>::NAME | <SwarmStart as Method>::NAME => {
-                Some(OperationKind::Prompt)
-            }
-            <SessionRetry as Method>::NAME => Some(OperationKind::Retry),
-            <SessionBash as Method>::NAME => Some(OperationKind::Bash),
-            <SessionCompact as Method>::NAME => Some(OperationKind::Compact),
-            <SessionReask as Method>::NAME => Some(OperationKind::Reask),
-            <SessionPlanApprove as Method>::NAME => Some(OperationKind::PlanApprove),
-            <PluginRunCommand as Method>::NAME => Some(OperationKind::PluginCommand),
-            _ => None,
-        };
-        if let Some(kind) = main_kind {
+        let is_main_op = matches!(
+            method,
+            <SessionPrompt as Method>::NAME
+                | <SwarmStart as Method>::NAME
+                | <SessionRetry as Method>::NAME
+                | <SessionBash as Method>::NAME
+                | <SessionCompact as Method>::NAME
+                | <SessionReask as Method>::NAME
+                | <SessionPlanApprove as Method>::NAME
+                | <PluginRunCommand as Method>::NAME
+        );
+        if is_main_op {
             let Some(session_id) = str_field(params, "session_id") else {
                 return Admission::NotOperation;
             };
@@ -116,11 +115,10 @@ impl AgentService for Core {
             {
                 return Admission::NotOperation;
             }
-            return self.inner.operations.admit_main_rpc(
-                session_id.to_owned(),
-                kind,
-                &self.inner.shutdown,
-            );
+            return self
+                .inner
+                .operations
+                .admit_main_rpc(session_id.to_owned(), &self.inner.shutdown);
         }
         match method {
             <SessionBtw as Method>::NAME => {
@@ -1320,127 +1318,110 @@ impl AgentService for Core {
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Compact)
             .await?;
-        let guard = match ctx.take_admitted() {
-            Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Compact,
-                &self.inner.shutdown,
-            )?,
-        };
-        let caps = self
-            .inner
-            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.inner
-            .remember_control_capabilities(&params.session_id, caps.clone())
-            .await;
-        let hub = self.inner.session_hub(&params.session_id);
-        let op = OperationContext::new(
-            guard.operation_id.clone(),
-            params.session_id.clone(),
-            guard.cancel.clone(),
-            caps,
-            hub,
-        );
-        let cancel = guard.cancel.clone();
+        let session_id = params.session_id.clone();
         let core_cloned = self.clone();
-        self.run_operation(cancel, async move {
-            let inner = Arc::clone(&core_cloned.inner);
-            let session_id = params.session_id.clone();
-            let (result, should_continue) = {
-                let _guard = guard;
-                let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
-                let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
-                inner
-                    .sessions
-                    .ensure_write_lease(&session_id, &record, &op.capabilities.frontend)
-                    .await
-                    .map_err(|error| {
-                        write_lease_error(&core_cloned, &session_id, &record, error)
-                    })?;
-                let (cwd, noop) = {
-                    let state = record.state.lock().await;
-                    let noop = state.summary.is_none()
-                        && !state
-                            .transcript
-                            .iter()
-                            .skip(state.context_start)
-                            .any(|entry| entry.context_message().is_some());
-                    (state.session.cwd.clone(), noop)
-                };
-                let requested_model = params
-                    .model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty());
-                if let Some(selector) = requested_model {
-                    let config = inner
-                        .project_config(std::path::Path::new(&cwd))
-                        .map_err(to_rpc)?;
-                    compact::resolve_compaction_model(&config, selector).map_err(to_rpc)?;
-                }
-                if noop {
-                    (
-                        Ok(CompactResult {
-                            entry_id: None,
-                            duration_ms: None,
-                            method: "noop".into(),
-                            model: None,
-                            tokens_before: 0,
-                            tokens_after: 0,
-                            full: false,
-                            summary_chars: 0,
-                            stages: Vec::new(),
-                        }),
-                        true,
-                    )
-                } else {
-                    op.emit(SessionUpdate::OperationStarted {
-                        operation_id: op.operation_id.clone(),
-                        kind: OperationKind::Compact,
-                        prompt_id: None,
-                        started_at_ms: now_ms(),
-                    });
-                    let result = compact::manual(
-                        &inner,
-                        &op,
-                        &session_id,
-                        None,
-                        requested_model,
-                        None,
-                    )
-                    .await
-                    .map_err(to_rpc);
-                    let (phase, error) = match &result {
-                        Ok(_) => (OperationPhase::Completed, None),
-                        Err(err) if op.cancel.is_cancelled() => {
-                            (OperationPhase::Cancelled, Some(err.message.clone()))
-                        }
-                        Err(err) => (OperationPhase::Failed, Some(err.message.clone())),
+        self.run_admitted_operation(
+            &ctx,
+            &session_id,
+            OperationAdmission::Main,
+            |op, guard| async move {
+                let inner = Arc::clone(&core_cloned.inner);
+                let session_id = params.session_id.clone();
+                let (result, should_continue) = {
+                    let _guard = guard;
+                    let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
+                    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+                    inner
+                        .sessions
+                        .ensure_write_lease(&session_id, &record, &op.capabilities.frontend)
+                        .await
+                        .map_err(|error| {
+                            write_lease_error(&core_cloned, &session_id, &record, error)
+                        })?;
+                    let (cwd, noop) = {
+                        let state = record.state.lock().await;
+                        let noop = state.summary.is_none()
+                            && !state
+                                .transcript
+                                .iter()
+                                .skip(state.context_start)
+                                .any(|entry| entry.context_message().is_some());
+                        (state.session.cwd.clone(), noop)
                     };
-                    op.emit(SessionUpdate::OperationFinished {
-                        outcome: OperationOutcomeSummary {
+                    let requested_model = params
+                        .model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty());
+                    if let Some(selector) = requested_model {
+                        let config = inner
+                            .project_config(std::path::Path::new(&cwd))
+                            .map_err(to_rpc)?;
+                        compact::resolve_compaction_model(&config, selector).map_err(to_rpc)?;
+                    }
+                    if noop {
+                        (
+                            Ok(CompactResult {
+                                entry_id: None,
+                                duration_ms: None,
+                                method: "noop".into(),
+                                model: None,
+                                tokens_before: 0,
+                                tokens_after: 0,
+                                full: false,
+                                summary_chars: 0,
+                                stages: Vec::new(),
+                            }),
+                            true,
+                        )
+                    } else {
+                        op.emit(SessionUpdate::OperationStarted {
                             operation_id: op.operation_id.clone(),
                             kind: OperationKind::Compact,
-                            phase,
                             prompt_id: None,
-                            finish_reason: None,
-                            error,
-                            finished_at_ms: now_ms(),
-                        },
-                    });
-                    let should_continue = result.is_ok() && !op.cancel.is_cancelled();
-                    (result, should_continue)
+                            started_at_ms: now_ms(),
+                        });
+                        let result = compact::manual(
+                            &inner,
+                            &op,
+                            &session_id,
+                            None,
+                            requested_model,
+                            None,
+                        )
+                        .await
+                        .map_err(to_rpc);
+                        let (phase, error) = match &result {
+                            Ok(_) => (OperationPhase::Completed, None),
+                            Err(err) if op.cancel.is_cancelled() => {
+                                (OperationPhase::Cancelled, Some(err.message.clone()))
+                            }
+                            Err(err) => (OperationPhase::Failed, Some(err.message.clone())),
+                        };
+                        op.emit(SessionUpdate::OperationFinished {
+                            outcome: OperationOutcomeSummary {
+                                operation_id: op.operation_id.clone(),
+                                kind: OperationKind::Compact,
+                                phase,
+                                prompt_id: None,
+                                finish_reason: None,
+                                error,
+                                finished_at_ms: now_ms(),
+                            },
+                        });
+                        let should_continue = result.is_ok() && !op.cancel.is_cancelled();
+                        (result, should_continue)
+                    }
+                };
+                if should_continue {
+                    let effective_caps = inner
+                        .effective_session_capabilities(&session_id, &op.capabilities)
+                        .await;
+                    control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
                 }
-            };
-            if should_continue {
-                let effective_caps = inner
-                    .effective_session_capabilities(&session_id, &op.capabilities)
-                    .await;
-                control::after_non_prompt_op(&inner, &effective_caps, &session_id).await;
-            }
-            result
-        })
+                result
+            },
+        )
         .await
     }
 
@@ -1523,32 +1504,12 @@ impl AgentService for Core {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Bash).await?;
-        let guard = match ctx.take_admitted() {
-            Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Bash,
-                &self.inner.shutdown,
-            )?,
-        };
-        let caps = self
-            .inner
-            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.inner
-            .remember_control_capabilities(&params.session_id, caps.clone())
-            .await;
-        let hub = self.inner.session_hub(&params.session_id);
-        let op = OperationContext::new(
-            guard.operation_id.clone(),
-            params.session_id.clone(),
-            guard.cancel.clone(),
-            caps,
-            hub,
-        );
-        let cancel = guard.cancel.clone();
-        self.run_operation(
-            cancel,
-            bash::run(Arc::clone(&self.inner), op, guard, params),
+        let session_id = params.session_id.clone();
+        self.run_admitted_operation(
+            &ctx,
+            &session_id,
+            OperationAdmission::Main,
+            |op, guard| bash::run(Arc::clone(&self.inner), op, guard, params),
         )
         .await
     }
@@ -1558,28 +1519,15 @@ impl AgentService for Core {
         ctx: RequestContext,
         params: moc_protocol::methods::BtwParams,
     ) -> Result<moc_protocol::methods::BtwResult, RpcError> {
-        let guard = match ctx.take_admitted() {
-            Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_btw_internal(
-                params.session_id.clone(),
-                params.request_id,
-                &self.inner.shutdown,
-            )?,
-        };
-        let caps = self
-            .inner
-            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        let hub = self.inner.session_hub(&params.session_id);
-        let op = OperationContext::new(
-            guard.operation_id.clone(),
-            params.session_id.clone(),
-            guard.cancel.clone(),
-            caps,
-            hub,
-        );
-        let cancel = guard.cancel.clone();
-        self.run_operation(cancel, btw::run(Arc::clone(&self.inner), op, guard, params))
-            .await
+        let session_id = params.session_id.clone();
+        let request_id = params.request_id;
+        self.run_admitted_operation(
+            &ctx,
+            &session_id,
+            OperationAdmission::Btw { request_id },
+            |op, guard| btw::run(Arc::clone(&self.inner), op, guard, params),
+        )
+        .await
     }
 
     async fn swarm_start(
@@ -1591,27 +1539,7 @@ impl AgentService for Core {
         if params.input.is_empty() || params.input.iter().all(|part| matches!(part, moc_protocol::methods::InputPart::Text { text } if text.trim().is_empty())) {
             return Err(invalid_params("Use swarm/view to open the board without starting a task."));
         }
-        let guard = match ctx.take_admitted() {
-            Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Prompt,
-                &self.inner.shutdown,
-            )?,
-        };
-        let caps = self
-            .inner
-            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.inner
-            .remember_control_capabilities(&params.session_id, caps.clone())
-            .await;
-        let op = OperationContext::new(
-            guard.operation_id.clone(),
-            params.session_id.clone(),
-            guard.cancel.clone(),
-            caps,
-            self.inner.session_hub(&params.session_id),
-        );
+        let session_id = params.session_id.clone();
         let prompt = moc_protocol::methods::PromptParams {
             session_id: params.session_id,
             input: params.input,
@@ -1622,15 +1550,19 @@ impl AgentService for Core {
             agent_message: None,
             goal_round: None,
         };
-        self.run_operation(
-            guard.cancel.clone(),
-            prompt::run_prompt_entry(
-                self.inner.clone(),
-                op,
-                guard,
-                prompt,
-                prompt::PromptRun::Swarm,
-            ),
+        self.run_admitted_operation(
+            &ctx,
+            &session_id,
+            OperationAdmission::Main,
+            |op, guard| {
+                prompt::run_prompt_entry(
+                    self.inner.clone(),
+                    op,
+                    guard,
+                    prompt,
+                    prompt::PromptRun::Swarm,
+                )
+            },
         )
         .await
     }
@@ -1685,32 +1617,12 @@ impl AgentService for Core {
             )
             .await?;
         }
-        let guard = match ctx.take_admitted() {
-            Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Prompt,
-                &self.inner.shutdown,
-            )?,
-        };
-        let caps = self
-            .inner
-            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.inner
-            .remember_control_capabilities(&params.session_id, caps.clone())
-            .await;
-        let hub = self.inner.session_hub(&params.session_id);
-        let op = OperationContext::new(
-            guard.operation_id.clone(),
-            params.session_id.clone(),
-            guard.cancel.clone(),
-            caps,
-            hub,
-        );
-        let cancel = guard.cancel.clone();
-        self.run_operation(
-            cancel,
-            prompt::run_prompt(Arc::clone(&self.inner), op, guard, params),
+        let session_id = params.session_id.clone();
+        self.run_admitted_operation(
+            &ctx,
+            &session_id,
+            OperationAdmission::Main,
+            |op, guard| prompt::run_prompt(Arc::clone(&self.inner), op, guard, params),
         )
         .await
     }
@@ -1724,32 +1636,12 @@ impl AgentService for Core {
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Retry)
             .await?;
-        let guard = match ctx.take_admitted() {
-            Some(admitted) => OperationGuard::from_admitted(admitted),
-            None => self.inner.operations.try_admit_main_internal(
-                params.session_id.clone(),
-                OperationKind::Retry,
-                &self.inner.shutdown,
-            )?,
-        };
-        let caps = self
-            .inner
-            .capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.inner
-            .remember_control_capabilities(&params.session_id, caps.clone())
-            .await;
-        let hub = self.inner.session_hub(&params.session_id);
-        let op = OperationContext::new(
-            guard.operation_id.clone(),
-            params.session_id.clone(),
-            guard.cancel.clone(),
-            caps,
-            hub,
-        );
-        let cancel = guard.cancel.clone();
-        self.run_operation(
-            cancel,
-            prompt::run_retry(Arc::clone(&self.inner), op, guard, params),
+        let session_id = params.session_id.clone();
+        self.run_admitted_operation(
+            &ctx,
+            &session_id,
+            OperationAdmission::Main,
+            |op, guard| prompt::run_retry(Arc::clone(&self.inner), op, guard, params),
         )
         .await
     }

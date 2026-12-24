@@ -1204,13 +1204,6 @@ function hasBodyCompatibleBranch(command: SlashCommand, ctx: CommandContext): bo
   return false;
 }
 
-/** 命令的根参数是否具备可交互的子命令 / 枚举二级菜单（模型选择器由独立浮层承接）。 */
-export function hasInteractiveSubmenu(command: SlashCommand): boolean {
-  const root = command.params?.[0];
-  if (!root) return false;
-  return root.kind === "choice" || (root.kind === "dynamic" && root.dynamic !== "model");
-}
-
 /** 一级菜单行尾指示：仅子命令型命令展示 `›`（状态类附可读当前值），参数说明留给二级面板与选中后提示。 */
 export function commandTrailing(
   command: SlashCommand,

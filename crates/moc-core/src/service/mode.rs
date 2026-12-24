@@ -287,7 +287,6 @@ pub(crate) async fn run_plan_approve_with_lock(
             if let Ok(next_guard) = inner.operations.handoff_main_op(
                 target_sid.clone(),
                 &mut guard,
-                OperationKind::Prompt,
                 &inner.shutdown,
             ) {
                 let next_op_id = next_guard.operation_id.clone();
@@ -327,11 +326,10 @@ pub(crate) async fn run_plan_approve_with_lock(
             inner
                 .remember_control_capabilities(&target_sid, effective_caps.clone())
                 .await;
-            if let Ok(fork_guard) = inner.operations.try_admit_main_internal(
-                target_sid.clone(),
-                OperationKind::Prompt,
-                &inner.shutdown,
-            ) && let Ok(fork_prompt_lock) = fork_record.try_prompt_lock()
+            if let Ok(fork_guard) = inner
+                .operations
+                .try_admit_main_internal(target_sid.clone(), &inner.shutdown)
+                && let Ok(fork_prompt_lock) = fork_record.try_prompt_lock()
             {
                 let next_op_id = fork_guard.operation_id.clone();
                 let fork_hub = inner.session_hub(&target_sid);

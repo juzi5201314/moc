@@ -778,7 +778,6 @@ pub(crate) fn replay_entry(entry: &TranscriptEntry) -> Vec<SessionUpdate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moc_protocol::methods::{AskOption, AskQuestion, PermissionOption};
     use serde_json::json;
 
     fn projection() -> SessionProjection {
@@ -980,8 +979,4 @@ mod tests {
         assert_eq!(plan.entries[1].status, PlanEntryStatus::InProgress);
         assert!(plan.entries[2].content.contains("blocked"));
     }
-
-    // `AskQuestion`/`PermissionOption` 在 reverse.rs 中翻译；这里只为保持 import 有效性。
-    #[allow(dead_code)]
-    fn touch(_: Option<AskQuestion>, _: Option<AskOption>, _: Option<PermissionOption>) {}
 }

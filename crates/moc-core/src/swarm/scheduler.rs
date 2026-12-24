@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use moc_protocol::methods::{
-    AgentStatus, InputPart, OperationKind, PromptParams, SessionAutonomy,
-    SessionModelOverflowAction, SwarmPhase, SwarmStatus, SwarmWakeKind, SwarmWakeMeta,
+    AgentStatus, InputPart, PromptParams, SessionAutonomy, SessionModelOverflowAction, SwarmPhase,
+    SwarmStatus, SwarmWakeKind, SwarmWakeMeta,
 };
 
 use super::journal::{Delivery, Tx};
@@ -130,15 +130,10 @@ pub(super) async fn dispatch(inner: &Arc<CoreInner>, root: &str, group: &str) ->
             continue;
         }
         if name == COORDINATOR {
-            let Ok(guard) = inner.operations.try_admit_main_internal(
-                id.clone(),
-                if retry {
-                    OperationKind::Retry
-                } else {
-                    OperationKind::Prompt
-                },
-                &inner.shutdown,
-            ) else {
+            let Ok(guard) = inner
+                .operations
+                .try_admit_main_internal(id.clone(), &inner.shutdown)
+            else {
                 tx.defer(id.clone(), record, inner.operations.main_release(&id));
                 continue;
             };
