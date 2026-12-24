@@ -86,11 +86,13 @@ pub use diff::{
     build_hunks_from_changes,
 };
 pub use fs::{
-    FS_LIST_DIR_MAX_ENTRIES, FS_READ_FILE_DEFAULT_MAX_BYTES, FS_READ_FILE_MAX_BYTES, FsCreateDir,
-    FsCreateDirParams, FsCreateDirResult, FsCreateFile, FsCreateFileParams, FsCreateFileResult,
-    FsDelete, FsDeleteParams, FsDirEntry, FsEntryKind, FsFileEncoding, FsListDir, FsListDirParams,
-    FsListDirResult, FsReadFile, FsReadFileParams, FsReadFileResult, FsRename, FsRenameParams,
-    FsRenameResult, FsWriteFile, FsWriteFileParams, FsWriteFileResult,
+    FS_BATCH_MAX_ITEMS, FS_LIST_DIR_MAX_ENTRIES, FS_READ_FILE_DEFAULT_MAX_BYTES,
+    FS_READ_FILE_MAX_BYTES, FsCreateDir, FsCreateDirParams, FsCreateDirResult, FsCreateFile,
+    FsCreateFileParams, FsCreateFileResult, FsDelete, FsDeleteParams, FsDirEntry, FsEntryKind,
+    FsFileEncoding, FsListDir, FsListDirBatchItem, FsListDirParams, FsListDirResult, FsListDirs,
+    FsListDirsParams, FsListDirsResult, FsReadFile, FsReadFileParams, FsReadFileResult, FsRename,
+    FsRenameParams, FsRenameResult, FsStat, FsStatItem, FsStatParams, FsStatResult, FsWriteFile,
+    FsWriteFileParams, FsWriteFileResult,
 };
 pub use history::{
     ChatHistoryPreview, HistoryChildChange, HistoryChildGroup, HistoryChildPreview,
@@ -155,9 +157,10 @@ pub use prompt::{
 };
 pub use resources::{
     ResourceCandidate, ResourceComplete, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspect, ResourceInspectParams, ResourceInspectResult, ResourceList, ResourceListEntry,
-    ResourceListParams, ResourceListResult, ResourceRead, ResourceReadParams, ResourceReadResult,
-    ResourceRefInfo, ResourceWrite, ResourceWriteParams, ResourceWriteResult,
+    ResourceInspect, ResourceInspectParams, ResourceInspectResult, ResourceList,
+    ResourceListBatch, ResourceListBatchItem, ResourceListBatchParams, ResourceListBatchResult,
+    ResourceListEntry, ResourceListParams, ResourceListResult, ResourceRead, ResourceReadParams,
+    ResourceReadResult, ResourceRefInfo, ResourceWrite, ResourceWriteParams, ResourceWriteResult,
 };
 pub use session::ContextCompaction;
 pub use session::{

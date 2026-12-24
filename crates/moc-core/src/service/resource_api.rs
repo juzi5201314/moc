@@ -13,6 +13,9 @@ use moc_protocol::methods::ResourceCompleteParams;
 use moc_protocol::methods::ResourceCompleteResult;
 use moc_protocol::methods::ResourceInspectParams;
 use moc_protocol::methods::ResourceInspectResult;
+use moc_protocol::methods::ResourceListBatchItem;
+use moc_protocol::methods::ResourceListBatchParams;
+use moc_protocol::methods::ResourceListBatchResult;
 use moc_protocol::methods::ResourceListParams;
 use moc_protocol::methods::ResourceListResult;
 use moc_protocol::methods::ResourceReadParams;
@@ -246,6 +249,78 @@ pub(super) async fn resource_list(
             })
             .collect(),
     })
+}
+
+pub(super) async fn resource_list_batch(
+    core: &Core,
+    ctx: RequestContext,
+    params: ResourceListBatchParams,
+) -> Result<ResourceListBatchResult, RpcError> {
+    if params.uris.len() > moc_protocol::FS_BATCH_MAX_ITEMS {
+        return Err(invalid_params(format!(
+            "too many URIs in batch (max {})",
+            moc_protocol::FS_BATCH_MAX_ITEMS
+        )));
+    }
+    if params.uris.is_empty() {
+        return Ok(ResourceListBatchResult { items: Vec::new() });
+    }
+    let (record, cwd, skills) = core.resource_context(&ctx, &params.session_id).await?;
+    let tools = if params.uris.iter().any(|uri| uri.starts_with("tool://")) {
+        core.resource_tools(&ctx, &record, "tool://").await?
+    } else {
+        None
+    };
+    let sessions = core.inner.sessions.clone();
+    let items = tokio::task::spawn_blocking(move || {
+        let context = crate::resources::ResourceContext {
+            session_id: &params.session_id,
+            cwd: &cwd,
+            paths: &record.paths,
+            skills: &skills,
+            sessions: &sessions,
+            tools,
+        };
+        params
+            .uris
+            .into_iter()
+            .map(|uri| match crate::resources::list(&context, &uri) {
+                Ok(listing) => ResourceListBatchItem {
+                    uri,
+                    result: Some(ResourceListResult {
+                        uri: listing.uri,
+                        truncated: listing.truncated,
+                        entries: listing
+                            .entries
+                            .into_iter()
+                            .map(|entry| moc_protocol::ResourceListEntry {
+                                uri: entry.uri,
+                                name: entry.name,
+                                title: entry.title,
+                                kind: if entry.is_dir {
+                                    FsEntryKind::Dir
+                                } else {
+                                    FsEntryKind::File
+                                },
+                                size: entry.size,
+                                modified_ms: entry.modified_ms,
+                                description: entry.description,
+                            })
+                            .collect(),
+                    }),
+                    error: None,
+                },
+                Err(error) => ResourceListBatchItem {
+                    uri,
+                    result: None,
+                    error: Some(error.to_string()),
+                },
+            })
+            .collect()
+    })
+    .await
+    .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?;
+    Ok(ResourceListBatchResult { items })
 }
 
 pub(super) async fn resource_read(

@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { rpc } from "@/protocol/client";
-import type { FsListDirResult, FsReadFileResult, FsWriteFileResult } from "@/protocol/types";
+import type {
+  FsListDirsResult,
+  FsReadFileResult,
+  FsStatResult,
+  FsWriteFileResult,
+} from "@/protocol/types";
 import {
   askDelete,
   commitNaming,
@@ -9,6 +14,7 @@ import {
   loadFileContent,
   noteExternalChange,
   type OpenFile,
+  refreshExpanded,
   reloadFromDisk,
   renameFile,
   saveFile,
@@ -265,15 +271,23 @@ it("迟到的旧目录列举不覆盖较新的列举", async () => {
     name,
     path: `/w/${name}`,
   });
-  const older = deferred<{ entries: ReturnType<typeof entry>[] }>();
-  const newer = deferred<{ entries: ReturnType<typeof entry>[] }>();
+  const older = deferred<FsListDirsResult>();
+  const newer = deferred<FsListDirsResult>();
   vi.mocked(rpc.call).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
   const root = { kind: "workspace", cwd: "/w" } as const;
   const first = loadDir("s", root, "/w");
+  await flush();
   const second = loadDir("s", root, "/w");
-  newer.resolve({ entries: [entry("new.txt")] });
+  await flush();
+  newer.resolve({
+    items: [{ path: "/w", result: { path: "/w", entries: [entry("new.txt")], truncated: false } }],
+  });
   await second;
-  older.resolve({ entries: [entry("stale.txt")] });
+  older.resolve({
+    items: [
+      { path: "/w", result: { path: "/w", entries: [entry("stale.txt")], truncated: false } },
+    ],
+  });
   await first;
   const files = useFiles.getState().bySession.s;
   expect(files.nodes["/w"].children?.map((child) => child.name)).toEqual(["new.txt"]);
@@ -424,13 +438,19 @@ it("删除目录后子标签标已删除并清掉子树缓存", async () => {
       },
     },
   });
-  vi.mocked(rpc.call).mockImplementation(async (method) => {
+  vi.mocked(rpc.call).mockImplementation(async (method, params) => {
     if (method === "fs/delete") return {};
-    if (method === "fs/list_dir") return { entries: [] };
+    if (method === "fs/list_dirs") {
+      const paths = (params as { paths: string[] }).paths;
+      return {
+        items: paths.map((path) => ({ path, result: { path, entries: [], truncated: false } })),
+      };
+    }
     throw new Error(String(method));
   });
   askDelete("s", "/work/dir", "dir");
   await confirmDelete("s", { kind: "workspace", cwd: "/work" });
+  await flush();
   const files = useFiles.getState().bySession.s;
   expect(tab().error).toBeTruthy();
   expect(files.expanded).toEqual({ "/work/other": true });
@@ -453,11 +473,14 @@ it("删除目录时在飞列举的迟到响应不重建幽灵节点", async () =
       },
     },
   });
-  const staleList = deferred<FsListDirResult>();
+  const staleList = deferred<FsListDirsResult>();
   vi.mocked(rpc.call).mockImplementation(async (method, params) => {
-    if (method === "fs/list_dir") {
-      if ((params as { path?: string }).path === "/work/dir/sub") return staleList.promise;
-      return { entries: [], path: "/work", truncated: false };
+    if (method === "fs/list_dirs") {
+      const paths = (params as { paths: string[] }).paths;
+      if (paths.includes("/work/dir/sub")) return staleList.promise;
+      return {
+        items: paths.map((path) => ({ path, result: { path, entries: [], truncated: false } })),
+      };
     }
     if (method === "fs/delete") return {};
     throw new Error(String(method));
@@ -465,9 +488,16 @@ it("删除目录时在飞列举的迟到响应不重建幽灵节点", async () =
   askDelete("s", "/work/dir", "dir");
   await confirmDelete("s", { kind: "workspace", cwd: "/work" });
   staleList.resolve({
-    entries: [{ path: "/work/dir/sub/x", name: "x", kind: "file", git: false }],
-    path: "/work/dir/sub",
-    truncated: false,
+    items: [
+      {
+        path: "/work/dir/sub",
+        result: {
+          entries: [{ path: "/work/dir/sub/x", name: "x", kind: "file", git: false }],
+          path: "/work/dir/sub",
+          truncated: false,
+        },
+      },
+    ],
   });
   await flush();
   expect(useFiles.getState().bySession.s.nodes["/work/dir/sub"]).toBeUndefined();
@@ -475,15 +505,142 @@ it("删除目录时在飞列举的迟到响应不重建幽灵节点", async () =
 
 it("已被较新读取取代的 mtime 探测不误报冲突", async () => {
   openTab("v0", 0);
-  const probe = deferred<FsReadFileResult>();
+  const probe = deferred<FsStatResult>();
   vi.mocked(rpc.call).mockReturnValueOnce(probe.promise).mockResolvedValueOnce(read("v2", 2));
 
   noteExternalChange("s");
   await reloadFromDisk("s", KEY);
   setDraft("s", KEY, "v2 + 用户输入");
-  probe.resolve(read("", 1));
+  probe.resolve({ items: [{ path: PATH, size: 0, modified_ms: 1 }] });
   await flush();
 
   expect(tab().diskConflict).toBeUndefined();
   expect(vi.mocked(rpc.call)).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(rpc.call).mock.calls[0][0]).toBe("fs/stat");
+});
+
+it("刷新多个展开目录合并为单次 fs/list_dirs，且并发批次受上限排队", async () => {
+  useFiles.setState({
+    bySession: {
+      s: {
+        root: "workspace",
+        expanded: { "/w/a": true, "/w/b": true, "/w/c": true },
+        nodes: {},
+        loading: {},
+        tabs: [],
+        stackedView: "tree",
+      },
+    },
+  });
+  const pendingBatches: Array<{
+    paths: string[];
+    res: ReturnType<typeof deferred<FsListDirsResult>>;
+  }> = [];
+  let inFlight = 0;
+  let peak = 0;
+  vi.mocked(rpc.call).mockImplementation((method, params) => {
+    expect(method).toBe("fs/list_dirs");
+    const paths = (params as { paths: string[] }).paths;
+    const res = deferred<FsListDirsResult>();
+    pendingBatches.push({ paths, res });
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    return res.promise.finally(() => {
+      inFlight -= 1;
+    });
+  });
+
+  // 同一微任务刷新根 + 3 个展开目录：合并为 1 次批量 RPC。
+  refreshExpanded("s", { kind: "workspace", cwd: "/w" });
+  await flush();
+  expect(pendingBatches).toHaveLength(1);
+  expect(pendingBatches[0].paths.sort()).toEqual(["/w", "/w/a", "/w/b", "/w/c"]);
+  pendingBatches[0].res.resolve({
+    items: pendingBatches[0].paths.map((path) => ({
+      path,
+      result: { path, entries: [], truncated: false },
+    })),
+  });
+  await flush();
+
+  // 连续触发 6 个不同根的刷新：最多 4 个并发在飞，其余排队等待空位释放。
+  pendingBatches.length = 0;
+  for (let i = 0; i < 6; i += 1) {
+    useFiles.setState((state) => ({
+      bySession: {
+        ...state.bySession,
+        [`s${i}`]: {
+          root: "workspace",
+          expanded: {},
+          nodes: {},
+          loading: {},
+          tabs: [],
+          stackedView: "tree",
+        },
+      },
+    }));
+    void loadDir(`s${i}`, { kind: "workspace", cwd: `/r${i}` }, `/r${i}`);
+  }
+  await flush();
+  expect(peak).toBe(4);
+  expect(pendingBatches).toHaveLength(4);
+  for (const batch of pendingBatches.splice(0)) {
+    batch.res.resolve({
+      items: batch.paths.map((path) => ({
+        path,
+        result: { path, entries: [], truncated: false },
+      })),
+    });
+  }
+  await flush();
+  expect(peak).toBe(4);
+  expect(pendingBatches).toHaveLength(2);
+  for (const batch of pendingBatches.splice(0)) {
+    batch.res.resolve({
+      items: batch.paths.map((path) => ({
+        path,
+        result: { path, entries: [], truncated: false },
+      })),
+    });
+  }
+  await flush();
+});
+
+it("noteExternalChange 将多个工作区文件合并为单次 fs/stat", async () => {
+  const makeTab = (path: string): OpenFile => ({
+    target: { kind: "fs", path },
+    preview: false,
+    loading: false,
+    encoding: "utf8",
+    size: 1,
+    modifiedMs: 10,
+    truncated: false,
+    content: "ok",
+    lineNonce: 0,
+  });
+  useFiles.setState({
+    bySession: {
+      s: {
+        root: "workspace",
+        expanded: {},
+        nodes: {},
+        loading: {},
+        tabs: [makeTab("/w/1.txt"), makeTab("/w/2.txt"), makeTab("/w/3.txt")],
+        stackedView: "editor",
+      },
+    },
+  });
+  vi.mocked(rpc.call).mockResolvedValueOnce({
+    items: [
+      { path: "/w/1.txt", size: 1, modified_ms: 10 },
+      { path: "/w/2.txt", size: 1, modified_ms: 10 },
+      { path: "/w/3.txt", size: 1, modified_ms: 10 },
+    ],
+  });
+  noteExternalChange("s");
+  await flush();
+  expect(rpc.call).toHaveBeenCalledTimes(1);
+  expect(rpc.call).toHaveBeenCalledWith("fs/stat", {
+    paths: ["/w/1.txt", "/w/2.txt", "/w/3.txt"],
+  });
 });

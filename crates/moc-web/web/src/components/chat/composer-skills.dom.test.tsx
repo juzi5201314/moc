@@ -42,24 +42,30 @@ beforeEach(() => {
       prefix?: string;
       kind?: string;
       uri?: string;
+      uris?: string[];
     };
-    if (method === "resource/list") {
-      if (request.uri === "artifact://artifacts") {
-        return {
-          uri: "artifact://artifacts",
-          truncated: false,
-          entries: [
-            {
-              uri: "artifact://artifacts/report.md",
-              name: "report.md",
-              title: "架构调研报告",
-              kind: "file",
-              modified_ms: 2000,
-            },
-          ],
-        } as never;
-      }
-      return { uri: request.uri ?? "", truncated: false, entries: [] } as never;
+    if (method === "resource/list_batch") {
+      return {
+        items: (request.uris ?? []).map((uri) => ({
+          uri,
+          result:
+            uri === "artifact://artifacts"
+              ? {
+                  uri: "artifact://artifacts",
+                  truncated: false,
+                  entries: [
+                    {
+                      uri: "artifact://artifacts/report.md",
+                      name: "report.md",
+                      title: "架构调研报告",
+                      kind: "file",
+                      modified_ms: 2000,
+                    },
+                  ],
+                }
+              : { uri, truncated: false, entries: [] },
+        })),
+      } as never;
     }
     if (method === "resource/complete") {
       if (request.prefix?.startsWith("history://")) {
@@ -226,7 +232,7 @@ it("已有会话菜单隐藏 Session history，通过 Artifacts 子菜单直接�
   await view.findByRole("menuitem", { name: "Server files" });
   expect(view.getAllByRole("menuitem")).toHaveLength(5);
   expect(view.getAllByRole("separator")).toHaveLength(1);
-  expect(rpc.call).not.toHaveBeenCalledWith("resource/list", expect.anything());
+  expect(rpc.call).not.toHaveBeenCalledWith("resource/list_batch", expect.anything());
 });
 
 it("手输 history:// 时标题与候选项保持可读，不再把协议拆成 history:/", async () => {

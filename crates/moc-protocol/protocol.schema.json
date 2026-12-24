@@ -3842,6 +3842,36 @@
       ],
       "type": "string"
     },
+    "FsListDirBatchItem": {
+      "additionalProperties": false,
+      "description": "`fs/list_dirs` 的单项结果；`result` 与 `error` 互斥。",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "回显请求路径。",
+          "type": "string"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FsListDirResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "FsListDirParams": {
       "additionalProperties": false,
       "description": "`fs/list_dir` 的参数。",
@@ -3904,6 +3934,50 @@
         "path",
         "entries",
         "truncated"
+      ],
+      "type": "object"
+    },
+    "FsListDirsParams": {
+      "additionalProperties": false,
+      "description": "`fs/list_dirs` 的参数。",
+      "properties": {
+        "include_files": {
+          "default": false,
+          "description": "是否同时列出文件（目录在前、文件在后）。",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "待列举目录路径（绝对路径或以 `~` 开头），上限 [`FS_BATCH_MAX_ITEMS`]。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "show_hidden": {
+          "default": false,
+          "description": "是否包含以 `.` 开头的条目。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "type": "object"
+    },
+    "FsListDirsResult": {
+      "additionalProperties": false,
+      "description": "`fs/list_dirs` 的结果。",
+      "properties": {
+        "items": {
+          "description": "与请求 `paths` 顺序逐项对齐。",
+          "items": {
+            "$ref": "#/$defs/FsListDirBatchItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -4007,6 +4081,79 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "FsStatItem": {
+      "additionalProperties": false,
+      "description": "`fs/stat` 的单项结果。",
+      "properties": {
+        "error": {
+          "description": "失败原因；不存在或无权限时填充。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modified_ms": {
+          "description": "修改时间（epoch 毫秒）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "回显请求路径。",
+          "type": "string"
+        },
+        "size": {
+          "description": "文件大小（仅成功时有值）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FsStatParams": {
+      "additionalProperties": false,
+      "description": "`fs/stat` 的参数。",
+      "properties": {
+        "paths": {
+          "description": "待探测路径（绝对路径或以 `~` 开头），上限 [`FS_BATCH_MAX_ITEMS`]。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "type": "object"
+    },
+    "FsStatResult": {
+      "additionalProperties": false,
+      "description": "`fs/stat` 的结果。",
+      "properties": {
+        "items": {
+          "description": "与请求 `paths` 顺序逐项对齐。",
+          "items": {
+            "$ref": "#/$defs/FsStatItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -8287,6 +8434,71 @@
       },
       "required": [
         "refs"
+      ],
+      "type": "object"
+    },
+    "ResourceListBatchItem": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceListResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "uri": {
+          "description": "回显请求的 URI。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "type": "object"
+    },
+    "ResourceListBatchParams": {
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "uris": {
+          "description": "要列举的 URI 列表，上限 [`crate::methods::fs::FS_BATCH_MAX_ITEMS`]。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_id",
+        "uris"
+      ],
+      "type": "object"
+    },
+    "ResourceListBatchResult": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "description": "与请求 `uris` 顺序逐项对齐。",
+          "items": {
+            "$ref": "#/$defs/ResourceListBatchItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
       ],
       "type": "object"
     },
@@ -16172,6 +16384,15 @@
         },
         "type": "FsListDir"
       },
+      "fs/list_dirs": {
+        "params": {
+          "$ref": "#/$defs/FsListDirsParams"
+        },
+        "result": {
+          "$ref": "#/$defs/FsListDirsResult"
+        },
+        "type": "FsListDirs"
+      },
       "fs/read_file": {
         "params": {
           "$ref": "#/$defs/FsReadFileParams"
@@ -16189,6 +16410,15 @@
           "$ref": "#/$defs/FsRenameResult"
         },
         "type": "FsRename"
+      },
+      "fs/stat": {
+        "params": {
+          "$ref": "#/$defs/FsStatParams"
+        },
+        "result": {
+          "$ref": "#/$defs/FsStatResult"
+        },
+        "type": "FsStat"
       },
       "fs/write_file": {
         "params": {
@@ -16324,6 +16554,15 @@
           "$ref": "#/$defs/ResourceListResult"
         },
         "type": "ResourceList"
+      },
+      "resource/list_batch": {
+        "params": {
+          "$ref": "#/$defs/ResourceListBatchParams"
+        },
+        "result": {
+          "$ref": "#/$defs/ResourceListBatchResult"
+        },
+        "type": "ResourceListBatch"
       },
       "resource/read": {
         "params": {

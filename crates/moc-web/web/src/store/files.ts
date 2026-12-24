@@ -13,10 +13,12 @@ import { ErrorCode } from "@/protocol/errors";
 import type {
   FsCreateFileResult,
   FsDirEntry,
-  FsListDirResult,
+  FsListDirsResult,
   FsReadFileResult,
   FsRenameResult,
+  FsStatResult,
   FsWriteFileResult,
+  ResourceListBatchResult,
   ResourceListResult,
   ResourceReadResult,
   SessionUpdateParams,
@@ -206,56 +208,207 @@ function nodeFromResource(entry: ResourceListResult["entries"][number]): TreeNod
 /** 每个目录最近一次列举的序号：迟到的旧响应不得覆盖较新的列举。 */
 const dirSeq = new Map<string, number>();
 
-/** 拉取一个目录的子项并更新节点缓存。 */
+// 目录列举与元信息探测共用并发上限与等待队列，避免展开多目录或重刷时打满协议槽位。
+const MAX_CONCURRENT_FS_BATCH = 4;
+const DIR_BATCH_CHUNK = 64;
+const STAT_BATCH_CHUNK = 256;
+let fsRunning = 0;
+const fsWaiters: Array<() => void> = [];
 
-export async function loadDir(sessionId: string, root: FileRoot, key: string): Promise<TreeNode[]> {
-  const showHidden = root.kind === "workspace" ? useLayout.getState().filesShowHidden : undefined;
+async function withFsSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (fsRunning >= MAX_CONCURRENT_FS_BATCH) {
+    await new Promise<void>((resolve) => {
+      fsWaiters.push(resolve);
+    });
+  }
+  fsRunning += 1;
+  try {
+    return await task();
+  } finally {
+    fsRunning -= 1;
+    fsWaiters.shift()?.();
+  }
+}
+
+type PendingDirItem = {
+  key: string;
+  seqKey: string;
+  seq: number;
+  waiters: PromiseWithResolvers<TreeNode[]>[];
+};
+
+type PendingDirGroup = {
+  sessionId: string;
+  root: FileRoot;
+  showHidden: boolean | undefined;
+  items: Map<string, PendingDirItem>;
+};
+
+const pendingDirGroups = new Map<string, PendingDirGroup>();
+
+function dirGroupKey(sessionId: string, root: FileRoot, showHidden: boolean | undefined): string {
+  const scope = root.kind === "workspace" ? root.cwd : "";
+  return `${sessionId}\n${root.kind}\n${scope}\n${showHidden === undefined ? "" : showHidden ? "1" : "0"}`;
+}
+
+function isDirEntryActive(
+  sessionId: string,
+  showHidden: boolean | undefined,
+  entry: PendingDirItem,
+): boolean {
+  const stillHidden =
+    showHidden === undefined || showHidden === useLayout.getState().filesShowHidden;
+  return (
+    stillHidden &&
+    dirSeq.get(entry.seqKey) === entry.seq &&
+    sessionId in useFiles.getState().bySession
+  );
+}
+
+function settleWaiters(entry: PendingDirItem, children: TreeNode[]): void {
+  for (const waiter of entry.waiters) waiter.resolve(children);
+}
+
+function flushDirGroup(groupKey: string): void {
+  const group = pendingDirGroups.get(groupKey);
+  if (!group) return;
+  pendingDirGroups.delete(groupKey);
+  const { sessionId, root, showHidden } = group;
+  const entries = [...group.items.values()];
+  for (let start = 0; start < entries.length; start += DIR_BATCH_CHUNK) {
+    const chunk = entries.slice(start, start + DIR_BATCH_CHUNK);
+    void withFsSlot(() => executeDirBatch(sessionId, root, showHidden, chunk));
+  }
+}
+
+async function executeDirBatch(
+  sessionId: string,
+  root: FileRoot,
+  showHidden: boolean | undefined,
+  chunk: PendingDirItem[],
+): Promise<void> {
+  const paths = chunk.map((entry) => entry.key);
   const isCurrent = () =>
     showHidden === undefined || showHidden === useLayout.getState().filesShowHidden;
-  const seqKey = `${sessionId}\n${key}`;
-  const seq = (dirSeq.get(seqKey) ?? 0) + 1;
-  dirSeq.set(seqKey, seq);
-  const isLatest = () => dirSeq.get(seqKey) === seq;
-  patch(sessionId, (files) => ({ ...files, loading: { ...files.loading, [key]: true } }));
   try {
-    let children: TreeNode[];
+    const nodeUpdates: Array<{ key: string; children?: TreeNode[]; error?: string }> = [];
+    const results = new Map<string, TreeNode[]>();
     if (root.kind === "workspace") {
-      const result = await rpc.call<FsListDirResult>("fs/list_dir", {
-        path: key,
+      const reply = await rpc.call<FsListDirsResult>("fs/list_dirs", {
+        paths,
         include_files: true,
         show_hidden: showHidden,
       });
-      children = result.entries.map(nodeFromFs);
+      if (!isCurrent()) {
+        for (const entry of chunk) settleWaiters(entry, []);
+        return;
+      }
+      for (let index = 0; index < chunk.length; index += 1) {
+        const entry = chunk[index];
+        const item = reply.items[index];
+        if (!isDirEntryActive(sessionId, showHidden, entry)) {
+          settleWaiters(entry, []);
+          continue;
+        }
+        if (item?.result) {
+          const children = item.result.entries.map(nodeFromFs);
+          nodeUpdates.push({ key: entry.key, children });
+          results.set(entry.key, children);
+        } else {
+          nodeUpdates.push({ key: entry.key, error: item?.error ?? t("rpc.failed") });
+          results.set(entry.key, []);
+        }
+      }
     } else {
-      const result = await rpc.call<ResourceListResult>("resource/list", {
+      const reply = await rpc.call<ResourceListBatchResult>("resource/list_batch", {
         session_id: sessionId,
-        uri: key,
+        uris: paths,
       });
-      children = result.entries.map(nodeFromResource);
-      rememberResourceTitles(sessionId, result.entries);
+      const titleEntries: Array<{ uri: string; title?: string | null }> = [];
+      for (let index = 0; index < chunk.length; index += 1) {
+        const entry = chunk[index];
+        const item = reply.items[index];
+        if (!isDirEntryActive(sessionId, showHidden, entry)) {
+          settleWaiters(entry, []);
+          continue;
+        }
+        if (item?.result) {
+          const children = item.result.entries.map(nodeFromResource);
+          titleEntries.push(...item.result.entries);
+          nodeUpdates.push({ key: entry.key, children });
+          results.set(entry.key, children);
+        } else {
+          nodeUpdates.push({ key: entry.key, error: item?.error ?? t("rpc.failed") });
+          results.set(entry.key, []);
+        }
+      }
+      if (titleEntries.length > 0) rememberResourceTitles(sessionId, titleEntries);
     }
-    if (!isCurrent() || !isLatest()) return [];
-    patch(sessionId, (files) => {
-      const nodes = { ...files.nodes };
-      nodes[key] = {
-        ...(nodes[key] ?? { key, name: key, kind: "dir" }),
-        children,
-        showHidden,
-        error: undefined,
-      };
-      return { ...files, nodes, loading: { ...files.loading, [key]: false } };
-    });
-    return children;
+    if (nodeUpdates.length > 0) {
+      patch(sessionId, (files) => {
+        const nodes = { ...files.nodes };
+        const loading = { ...files.loading };
+        for (const update of nodeUpdates) {
+          const prev = nodes[update.key] ?? { key: update.key, name: update.key, kind: "dir" };
+          nodes[update.key] =
+            update.children !== undefined
+              ? { ...prev, children: update.children, showHidden, error: undefined }
+              : { ...prev, error: update.error };
+          loading[update.key] = false;
+        }
+        return { ...files, nodes, loading };
+      });
+    }
+    for (const entry of chunk) settleWaiters(entry, results.get(entry.key) ?? []);
   } catch (error) {
-    if (!isCurrent() || !isLatest()) return [];
+    if (!isCurrent()) {
+      for (const entry of chunk) settleWaiters(entry, []);
+      return;
+    }
     const message = errorText(error);
-    patch(sessionId, (files) => {
-      const nodes = { ...files.nodes };
-      nodes[key] = { ...(nodes[key] ?? { key, name: key, kind: "dir" }), error: message };
-      return { ...files, nodes, loading: { ...files.loading, [key]: false } };
-    });
-    return [];
+    const failed = chunk.filter((entry) => isDirEntryActive(sessionId, showHidden, entry));
+    if (failed.length > 0) {
+      patch(sessionId, (files) => {
+        const nodes = { ...files.nodes };
+        const loading = { ...files.loading };
+        for (const entry of failed) {
+          nodes[entry.key] = {
+            ...(nodes[entry.key] ?? { key: entry.key, name: entry.key, kind: "dir" }),
+            error: message,
+          };
+          loading[entry.key] = false;
+        }
+        return { ...files, nodes, loading };
+      });
+    }
+    for (const entry of chunk) settleWaiters(entry, []);
   }
+}
+
+/** 拉取一个目录的子项并更新节点缓存；同微任务内的多个目录自动合并为批量请求并受并发上限约束。 */
+export function loadDir(sessionId: string, root: FileRoot, key: string): Promise<TreeNode[]> {
+  const showHidden = root.kind === "workspace" ? useLayout.getState().filesShowHidden : undefined;
+  const seqKey = `${sessionId}\n${key}`;
+  const seq = (dirSeq.get(seqKey) ?? 0) + 1;
+  dirSeq.set(seqKey, seq);
+  patch(sessionId, (files) => ({ ...files, loading: { ...files.loading, [key]: true } }));
+
+  const groupKey = dirGroupKey(sessionId, root, showHidden);
+  let group = pendingDirGroups.get(groupKey);
+  if (!group) {
+    group = { sessionId, root, showHidden, items: new Map() };
+    pendingDirGroups.set(groupKey, group);
+    queueMicrotask(() => flushDirGroup(groupKey));
+  }
+  const waiter = Promise.withResolvers<TreeNode[]>();
+  const existing = group.items.get(key);
+  if (existing) {
+    existing.seq = seq;
+    existing.waiters.push(waiter);
+  } else {
+    group.items.set(key, { key, seqKey, seq, waiters: [waiter] });
+  }
+  return waiter.promise;
 }
 
 /** 重拉当前根及同源的已展开目录。 */
@@ -621,7 +774,9 @@ export async function reloadFromDisk(sessionId: string, key: string): Promise<vo
 }
 
 /** 自动刷新信号到来：干净文件 mtime 变了静默重载；脏文件打冲突标记。 */
+/** 探测打开文件的磁盘/会话工件变更；工作区文件合并为单次 `fs/stat`，资源读取走共享并发上限。 */
 export function noteExternalChange(sessionId: string): void {
+  const fsProbes: Array<{ key: string; path: string; probedMs: number | null | undefined }> = [];
   for (const tab of session(useFiles.getState(), sessionId).tabs) {
     if (tab.target.kind === "resource") {
       // 可写会话工件（artifact://artifacts/*、artifact://widgets/*.html 与 artifact://sketches/*.json）支持热刷新。
@@ -633,8 +788,9 @@ export function noteExternalChange(sessionId: string): void {
         continue;
       const uri = tab.target.uri;
       const key = targetKey(tab.target);
-      void rpc
-        .call<ResourceReadResult>("resource/read", { session_id: sessionId, uri })
+      void withFsSlot(() =>
+        rpc.call<ResourceReadResult>("resource/read", { session_id: sessionId, uri }),
+      )
         .then((result) => {
           const current = session(useFiles.getState(), sessionId);
           const now = current.tabs.find((item) => targetKey(item.target) === key);
@@ -658,17 +814,28 @@ export function noteExternalChange(sessionId: string): void {
         .catch(() => {});
       continue;
     }
-    const probedMs = tab.modifiedMs;
-    void rpc
-      .call<FsReadFileResult>("fs/read_file", { path: tab.target.path, max_bytes: 1 })
-      .then((result) => {
+    fsProbes.push({ key: targetKey(tab.target), path: tab.target.path, probedMs: tab.modifiedMs });
+  }
+  for (let start = 0; start < fsProbes.length; start += STAT_BATCH_CHUNK) {
+    const chunk = fsProbes.slice(start, start + STAT_BATCH_CHUNK);
+    void withFsSlot(() =>
+      rpc.call<FsStatResult>("fs/stat", { paths: chunk.map((item) => item.path) }),
+    )
+      .then((reply) => {
         const current = session(useFiles.getState(), sessionId);
-        const now = current.tabs.find((item) => targetKey(item.target) === targetKey(tab.target));
-        // 探测期间已有读取/保存同步过 mtime：这次结果已过时。
-        if (!now || now.modifiedMs !== probedMs || result.modified_ms === now.modifiedMs) return;
-        const dirty = now.draft !== undefined && now.draft !== now.content;
-        if (dirty) patchFileTab(sessionId, targetKey(tab.target), { diskConflict: true });
-        else void reloadFromDisk(sessionId, targetKey(tab.target));
+        for (let index = 0; index < chunk.length; index += 1) {
+          const probe = chunk[index];
+          const stat = reply.items[index];
+          if (!stat || stat.error) continue;
+          const now = current.tabs.find((item) => targetKey(item.target) === probe.key);
+          // 探测期间已有读取/保存同步过 mtime：这次结果已过时。
+          if (!now || now.modifiedMs !== probe.probedMs || stat.modified_ms === now.modifiedMs) {
+            continue;
+          }
+          const dirty = now.draft !== undefined && now.draft !== now.content;
+          if (dirty) patchFileTab(sessionId, probe.key, { diskConflict: true });
+          else void reloadFromDisk(sessionId, probe.key);
+        }
       })
       .catch(() => {});
   }
@@ -922,6 +1089,8 @@ export function cancelUpload(sessionId: string): void {
 // ---------- 刷新信号：本模块自订阅，不经 transcript 中转 ----------
 
 const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// 窗口失焦期间跳过后台会话刷新，切回对应标签时再按需补刷。
+const staleFocusSessions = new Set<string>();
 
 /** 300ms debounce 后重拉已展开目录并检查打开文件的 mtime。 */
 function noteRefresh(sessionId: string): void {
@@ -949,7 +1118,13 @@ export function dropSessionFiles(sessionId: string): void {
     clearTimeout(timer);
     refreshTimers.delete(sessionId);
   }
+  staleFocusSessions.delete(sessionId);
   const prefix = `${sessionId}\n`;
+  for (const [groupKey, group] of pendingDirGroups) {
+    if (!groupKey.startsWith(prefix)) continue;
+    pendingDirGroups.delete(groupKey);
+    for (const entry of group.items.values()) settleWaiters(entry, []);
+  }
   for (const key of dirSeq.keys()) {
     if (key.startsWith(prefix)) dirSeq.delete(key);
   }
@@ -1031,11 +1206,23 @@ rpc.on("session/update", ({ session_id: sessionId, update }: SessionUpdateParams
   }
 });
 
-// 窗口重新获得焦点也算一次刷新信号（外面可能用别的工具改过文件）。
+// 窗口重新获得焦点时仅立即刷新当前激活会话，后台会话标脏待切回时补刷。
 window.addEventListener("focus", () => {
+  const active = useTabs.getState().active;
   for (const sessionId of Object.keys(useFiles.getState().bySession)) {
-    noteRefresh(sessionId);
+    if (sessionId === active) {
+      staleFocusSessions.delete(sessionId);
+      noteRefresh(sessionId);
+    } else {
+      staleFocusSessions.add(sessionId);
+    }
   }
+});
+
+useTabs.subscribe((state, prev) => {
+  const active = state.active;
+  if (!active || active === prev.active || !staleFocusSessions.delete(active)) return;
+  if (active in useFiles.getState().bySession) noteRefresh(active);
 });
 
 // Ctrl/Cmd+S 全局保存：只在检查面板当前聚焦组激活的是可写且有未保存修改的 fs 文件时接管。

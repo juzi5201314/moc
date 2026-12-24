@@ -162,6 +162,48 @@ pub struct ResourceListResult {
     pub truncated: bool,
 }
 
+/// `resource/list_batch`：在同一会话上下文内批量列举多个虚拟空间 URI。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResourceListBatch;
+
+impl Method for ResourceListBatch {
+    const NAME: &'static str = "resource/list_batch";
+    type Params = ResourceListBatchParams;
+    type Result = ResourceListBatchResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for ResourceListBatch {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ResourceListBatchParams {
+    pub session_id: String,
+    /// 要列举的 URI 列表，上限 [`crate::methods::fs::FS_BATCH_MAX_ITEMS`]。
+    pub uris: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ResourceListBatchItem {
+    /// 回显请求的 URI。
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ResourceListResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ResourceListBatchResult {
+    /// 与请求 `uris` 顺序逐项对齐。
+    pub items: Vec<ResourceListBatchItem>,
+}
+
 /// `resource/read`：按 URI 读取资源内容；命名空间不可读，用 `resource/list`。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ResourceRead;

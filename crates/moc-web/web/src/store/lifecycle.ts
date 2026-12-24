@@ -1628,10 +1628,18 @@ clientListeners.ready.add(() => {
       }
     }
     if (toResync.size > 0) {
-      await Promise.all([
-        bootstrap,
-        Promise.allSettled([...toResync].map((id) => resyncSession(id))),
-      ]);
+      // 重连时优先同步当前会话，其余观察中会话限流并发，避免瞬时请求洪峰。
+      const queue = [...toResync];
+      const MAX_CONCURRENT_RESYNC = 4;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < queue.length) {
+          const id = queue[cursor++];
+          await resyncSession(id).catch(() => undefined);
+        }
+      };
+      const workers = Array.from({ length: Math.min(MAX_CONCURRENT_RESYNC, queue.length) }, worker);
+      await Promise.all([bootstrap, ...workers]);
       return;
     }
     await bootstrap;

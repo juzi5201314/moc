@@ -15,8 +15,13 @@ it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会�
   const initialFiles = useFiles.getState();
   const initialPanel = usePanel.getState();
   const content = "\u001b[31m构建失败\u001b[0m\n详细日志";
-  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
-    if (method === "resource/list") return { entries: [] };
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method === "resource/list_batch") {
+      const uris = (params as { uris: string[] }).uris;
+      return {
+        items: uris.map((uri) => ({ uri, result: { uri, entries: [], truncated: false } })),
+      };
+    }
     if (method === "resource/read") {
       return { content, encoding: "utf8", size: content.length, truncated: false };
     }
@@ -35,7 +40,9 @@ it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会�
       uri: target.uri,
     });
     expect(
-      call.mock.calls.every(([method]) => method === "resource/read" || method === "resource/list"),
+      call.mock.calls.every(
+        ([method]) => method === "resource/read" || method === "resource/list_batch",
+      ),
     ).toBe(true);
   } finally {
     view.unmount();
