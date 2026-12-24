@@ -46,7 +46,7 @@ impl Default for SwarmConfig {
     fn default() -> Self {
         Self {
             max_members: 16,
-            require_approval: true,
+            require_approval: false,
             models: BTreeMap::new(),
         }
     }
@@ -253,7 +253,7 @@ pub struct CompactionConfig {
     pub enabled: bool,
     /// 压缩实现；仅 `moc` 先做本地修剪，其他算法直接生成交接状态。
     pub method: CompactionMethod,
-    /// 自动压缩触发线；moc 仅在占用降至可用额度的一半以内时才允许本地结束。
+    /// 自动压缩触发线；moc 仅在占用降至 `shake.target` 与可用额度一半以内时才允许本地结束。
     pub threshold: CompactionThreshold,
     /// 近期对话预算；本地折叠重复写入后，扣除固定开销的占用最多为此值的两倍。
     pub keep_recent_tokens: u32,
@@ -302,9 +302,19 @@ impl Default for CompactionThreshold {
 
 pub(super) fn validate_compaction(config: &CompactionConfig) -> Result<(), CoreError> {
     match config.threshold {
-        CompactionThreshold::Percent(1..=100) | CompactionThreshold::Tokens(1..) => Ok(()),
+        CompactionThreshold::Percent(1..=100) | CompactionThreshold::Tokens(1..) => {}
+        _ => {
+            return Err(CoreError::Config(
+                t!("core.err.compaction_threshold_invalid").into_owned(),
+            ));
+        }
+    }
+    match config.shake.target {
+        ShakeTarget::NetPercent(1..=100)
+        | ShakeTarget::Percent(1..=100)
+        | ShakeTarget::Tokens(1..) => Ok(()),
         _ => Err(CoreError::Config(
-            t!("core.err.compaction_threshold_invalid").into_owned(),
+            t!("core.err.shake_target_invalid").into_owned(),
         )),
     }
 }
@@ -362,9 +372,36 @@ pub(super) fn validate_web_fetch(config: &WebFetchConfig) -> Result<(), CoreErro
     Ok(())
 }
 
+/// 纯 `shake` 直接结束（跳过摘要）的压后目标上限；实际放行线仍不超过 `min(threshold, context_window) / 2`。
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(
+    tag = "mode",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum ShakeTarget {
+    /// 扣除 `fixed_tokens` 后净可用容量的百分比（默认 `17%`，兼容小窗口并贴近 300k→60k / 500k→89k）。
+    NetPercent(u64),
+    /// 模型上下文窗口的百分比。
+    Percent(u64),
+    /// 固定 token 数上限。
+    Tokens(u64),
+}
+
+impl Default for ShakeTarget {
+    fn default() -> Self {
+        Self::NetPercent(17)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ShakeConfig {
+    /// 是否在 `moc` 压缩前先执行本地裁剪；关闭后跳过裁剪，直接调用模型生成摘要。
+    pub enabled: bool,
+    /// 自动压缩时纯 `shake` 直接结束的压后占用上限。
+    pub target: ShakeTarget,
     pub soft_trim_chars: usize,
     pub head_chars: usize,
     pub tail_chars: usize,
@@ -376,6 +413,8 @@ pub struct ShakeConfig {
 impl Default for ShakeConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
+            target: ShakeTarget::default(),
             soft_trim_chars: 4000,
             head_chars: 1500,
             tail_chars: 1500,

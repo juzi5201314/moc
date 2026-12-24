@@ -19,7 +19,6 @@ use tracing::Instrument;
 use super::request::{CacheAnchors, build_request};
 use crate::compact::TokenCounter;
 use crate::config::ThinkingLevel;
-use crate::service::operation::OperationContext;
 use crate::service::{CoreInner, to_rpc};
 use crate::session::{
     SessionRecord, entries::UserInput, persistence::TitleSnapshot, stored::StoredEntry,
@@ -61,13 +60,13 @@ const TITLE_MAX_TOKENS_NO_THINKING: u32 = 96;
 const TITLE_MAX_TOKENS_WITH_THINKING: u32 = 1024;
 
 /// 默认占位标题：只有仍处在此状态的会话才会触发自动命名。
-pub(super) fn is_default_title(title: &str) -> bool {
+pub(crate) fn is_default_title(title: &str) -> bool {
     matches!(title, "New session" | "新会话")
 }
 
 /// 从首条用户消息提取的标题原料（采集于 `/skill:` 展开之前）。
 #[derive(Debug, Clone, Default)]
-pub(super) struct TitleInput {
+pub(crate) struct TitleInput {
     /// 合并后的用户非附件正文（超大输入仅保留头尾原始窗口，可能包含多行或 `/skill:...`）。
     pub user_text: String,
     /// 可送入多模态标题模型的图片块（最多 `MAX_TITLE_IMAGES` 张）。
@@ -165,9 +164,9 @@ impl TitleInput {
 }
 
 /// 执行两阶段标题生成：同步写入本地标题占位，若配置启用模型则在后台异步升级标题。
-pub(super) async fn apply_and_spawn(
+pub(crate) async fn apply_and_spawn(
     inner: &Arc<CoreInner>,
-    op: &OperationContext,
+    frontend: &str,
     session_id: &str,
     record: &Arc<SessionRecord>,
     snapshot: TitleSnapshot,
@@ -191,10 +190,7 @@ pub(super) async fn apply_and_spawn(
     };
 
     // 非交互前端不发起后台标题请求，避免一次性 CLI 产生额外延迟与费用。
-    if matches!(
-        op.capabilities.frontend.as_str(),
-        "print" | "compaction-lab"
-    ) {
+    if matches!(frontend, "print" | "compaction-lab") {
         tracing::info!(session_id, "当前前端不启用模型标题，保留本地标题");
         return Ok(());
     }
@@ -445,6 +441,40 @@ fn collect_history(entries: &[StoredEntry]) -> Result<(String, HistoryInput), Rp
         })
         .collect();
     if valid.is_empty() {
+        // 模型工具 `create_goal` 必须在已有手动用户消息之后调用；
+        // 因此没有手动消息时出现的首个 `GoalChange` 只能来自用户 `/goal <objective>` 起手。
+        if let Some(objective) = entries.iter().find_map(|entry| {
+            let StoredEntry::Other(entry) = entry else {
+                return None;
+            };
+            match entry.as_ref() {
+                crate::session::entries::Entry::GoalChange {
+                    goal: Some(goal), ..
+                } if !goal.objective.trim().is_empty() => Some(goal.objective.trim()),
+                _ => None,
+            }
+        }) {
+            let input = TitleInput {
+                user_text: join_text_segments_bounded(&[objective]),
+                ..TitleInput::default()
+            };
+            let local_title = local_title_for_history_entry(&input);
+            if !local_title.is_empty() {
+                return Ok((
+                    local_title,
+                    HistoryInput {
+                        turns: vec![HistoryTurn {
+                            turn_number: 1,
+                            text: input.user_text.trim().to_owned(),
+                            image_count: 0,
+                            file_names: Vec::new(),
+                        }],
+                        total_turns: 1,
+                        images: TitleInput::default(),
+                    },
+                ));
+            }
+        }
         return Err(crate::service::invalid_params(
             moc_i18n::t!("core.err.title_no_manual_input").into_owned(),
         ));

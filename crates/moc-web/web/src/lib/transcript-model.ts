@@ -136,6 +136,7 @@ export type NoteBlock = {
 export type CompactionStatus = {
   phase: "running" | "done";
   method?: string;
+  model?: string;
   tokensBefore?: number;
   tokensAfter?: number;
   durationMs?: number;
@@ -1007,6 +1008,7 @@ function completedCompaction(
     compaction: {
       phase: "done",
       method: info.method,
+      model: info.model ?? undefined,
       tokensBefore: info.tokens_before,
       tokensAfter: info.tokens_after,
       durationMs: info.duration_ms ?? undefined,
@@ -1724,11 +1726,23 @@ function clearTrailingTurnErrors(view: SessionView): void {
   }
 }
 
-/** 当前末尾轮次（最后一条用户消息/命令之后）是否已有错误通知块。 */
+/** 当前末尾轮次最近一段工作之后是否已有终态错误通知块。 */
 function hasTrailingTurnError(blocks: readonly Block[]): boolean {
   for (let index = blocks.length - 1; index >= 0; index--) {
     const block = blocks[index];
-    if (block.kind === "user" || block.kind === "bash") return false;
+    if (
+      block.kind === "user" ||
+      block.kind === "bash" ||
+      block.kind === "tool" ||
+      block.kind === "reasoning" ||
+      block.kind === "swarm-wake" ||
+      block.kind === "goal-round" ||
+      block.kind === "history-work" ||
+      block.kind === "plan" ||
+      (block.kind === "text" && block.text.trim().length > 0)
+    ) {
+      return false;
+    }
     if (block.kind === "status" && block.tone === "error") return true;
   }
   return false;
@@ -3035,15 +3049,33 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "goal_changed":
       view.goal = update.goal ?? null;
       break;
-    case "swarm_changed":
+    case "swarm_changed": {
+      const prev = view.swarm;
+      const next = update.summary;
       if (
-        !view.swarm ||
-        view.swarm.swarm_id !== update.summary.swarm_id ||
-        // 工具开始和结束只刷新临时活动，不另写持久修订。
-        view.swarm.revision <= update.summary.revision
+        prev &&
+        prev.swarm_id === next.swarm_id &&
+        prev.root_id === next.root_id &&
+        prev.title === next.title &&
+        prev.phase === next.phase &&
+        prev.revision === next.revision &&
+        prev.version === next.version &&
+        prev.head === next.head &&
+        prev.paused === next.paused &&
+        prev.automatic === next.automatic &&
+        (prev.pulse?.members ?? 0) === (next.pulse?.members ?? 0) &&
+        (prev.pulse?.working ?? 0) === (next.pulse?.working ?? 0) &&
+        (prev.pulse?.queued ?? 0) === (next.pulse?.queued ?? 0) &&
+        (prev.pulse?.interrupted ?? 0) === (next.pulse?.interrupted ?? 0)
       ) {
-        view.swarm = update.summary;
+        break;
       }
+      if (!prev || prev.swarm_id !== next.swarm_id || prev.revision <= next.revision) {
+        view.swarm = next;
+      }
+      break;
+    }
+    case "swarm_activity_changed":
       break;
     default:
       break;
@@ -3059,6 +3091,19 @@ export function hydrateLiveOperation(
   view.live = null;
   view.rewindable = null;
   view.compactingId = null;
+  // 重连/切标签水合已启动的 prompt/retry 时，与实时 prompt_started 保持同一口径：
+  // 清除同轮历史中上一回失败遗留的终态错误与错误尾注，避免恢复后旧报错再次冒出。
+  if (
+    op &&
+    (op.kind === "prompt" || op.kind === "retry") &&
+    (op.prompt_id ||
+      op.pending_text ||
+      op.pending_reasoning ||
+      op.pending_blocks?.length ||
+      op.active_tools?.length)
+  ) {
+    clearTrailingTurnErrors(view);
+  }
   rebuildViewIndexes(view);
   if (!op) {
     view.running = false;

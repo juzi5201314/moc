@@ -946,4 +946,44 @@ describe("command-params 结构化参数引擎", () => {
       expect(goalPrefix.autoHighlightFirst).toBe(false);
     }
   });
+
+  it("model 动态参数收拢为可编辑胶囊、交由独立模型选择器浮层且拒绝多余尾参", () => {
+    const compactCmd: SlashCommand = {
+      name: "compact",
+      usage: "[model]",
+      description: "压缩当前上下文",
+      group: "context",
+      needsSession: true,
+      availableDuringTask: false,
+      params: [
+        {
+          name: "model",
+          kind: "dynamic",
+          required: false,
+          description: "仅用于本次压缩的模型与思考等级",
+          placeholder: "provider/model[:level]",
+          defaultBehavior: "使用当前会话模型压缩",
+          dynamic: "model",
+        },
+      ],
+    };
+
+    // 不在窄二级菜单平铺模型列表，也不走阶段二平铺候选（由 composer-bar 的只读模型选择器承接）。
+    expect(buildSubmenuItems(compactCmd, BASE_CTX).flat).toEqual([]);
+    expect(resolveStage2("/compact ", 9, [compactCmd], undefined, BASE_CTX)).toBeNull();
+
+    // 单个模型选择器收拢进可点击编辑的命令胶囊。
+    const chip = parseCommandChip("/compact compactor/fast:medium", [compactCmd], BASE_CTX);
+    expect(chip?.tokens).toEqual(["compact", "compactor/fast:medium"]);
+    expect(chip?.editable).toBe(true);
+    expect(chip?.invalidReason).toBeNull();
+
+    // 旧式多词自定义压缩指令会报用法错误。
+    const invalid = resolveCommandInvocation(
+      "/compact keep auth decisions",
+      [compactCmd],
+      BASE_CTX,
+    );
+    expect(invalid?.invalidArgsMessage).toContain("/compact [model]");
+  });
 });

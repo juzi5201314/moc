@@ -438,6 +438,7 @@ impl Renderer {
             | SessionUpdate::PromptRewound { .. }
             | SessionUpdate::LockChanged { .. }
             | SessionUpdate::SwarmChanged { .. }
+            | SessionUpdate::SwarmActivityChanged { .. }
             | SessionUpdate::AgentResult { .. }
             | SessionUpdate::JobNotified { .. }
             | SessionUpdate::JobStarted { .. }

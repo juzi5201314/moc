@@ -251,6 +251,10 @@ pub(crate) async fn apply_action(
             }
         }
     };
+    let created_objective = match &action {
+        GoalAction::Create { objective } => Some(objective.trim().to_owned()),
+        _ => None,
+    };
     let mut changed = false;
     match action {
         GoalAction::Show => {}
@@ -307,6 +311,42 @@ pub(crate) async fn apply_action(
                 goal: current.clone(),
             },
         );
+    }
+    if let Some(objective) = created_objective
+        && changed
+    {
+        let title_target = {
+            let state = record.state.lock().await;
+            (!state.session.is_subagent()
+                && crate::service::prompt::title::is_default_title(&state.session.title))
+            .then(|| {
+                (
+                    crate::session::persistence::TitleSnapshot::new(&record, &state, false),
+                    state.model.clone(),
+                    state.session.cwd.clone(),
+                )
+            })
+        };
+        if let Some((snapshot, session_model, cwd)) = title_target {
+            let project_config = inner
+                .project_config(std::path::Path::new(&cwd))
+                .map_err(to_rpc)?;
+            let title_input = crate::service::prompt::title::TitleInput {
+                user_text: objective,
+                ..Default::default()
+            };
+            crate::service::prompt::title::apply_and_spawn(
+                inner,
+                &caps.frontend,
+                session_id,
+                &record,
+                snapshot,
+                &session_model,
+                &project_config,
+                title_input,
+            )
+            .await?;
+        }
     }
     // create/edit/resume 之后立即评估续跑；提示在跑时抢不到锁，由那一轮的收尾接力。
     if matches!(

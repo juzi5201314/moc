@@ -491,12 +491,29 @@ pub(super) fn loaded(app: &mut App, c: &EmbeddedConnection, id: &str) {
     }
 }
 
+pub(super) fn activity_changed(
+    app: &mut App,
+    swarm_id: &str,
+    member: &str,
+    activity: Option<String>,
+) {
+    let Some(board) = app.swarm.view.as_mut() else {
+        return;
+    };
+    if board.summary.swarm_id != swarm_id {
+        return;
+    }
+    if let Some(m) = board.members.iter_mut().find(|m| m.name == member) {
+        m.activity = activity;
+    }
+}
+
 pub(super) fn changed(app: &mut App, c: &EmbeddedConnection, summary: SwarmSummary) {
     let s = &mut app.swarm;
     // 同一修订号也可能是成员工具开始或结束，打开的看板需重新取活动投影。
     if let Some(prior) = &s.summary
         && prior.swarm_id == summary.swarm_id
-        && prior.revision > summary.revision
+        && (prior.revision > summary.revision || *prior == summary)
     {
         return;
     }

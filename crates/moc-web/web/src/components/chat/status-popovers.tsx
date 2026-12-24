@@ -7,28 +7,29 @@ import {
   RefreshCwIcon,
   Settings2Icon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AnimatedHeight, DrillView } from "@/components/common/motion";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
-import { compactTokens } from "@/lib/models";
+import { COMPACT_CURRENT_MODEL, compactTokens, formatModelLabel } from "@/lib/models";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import type { ContextUsageResult, McpServerInfo, McpServerPhase } from "@/protocol/types";
-import { selectFeatures, useConnection } from "@/store/connection";
+import { selectFeatures, selectModels, useConnection } from "@/store/connection";
 import { triggerSessionCompact } from "@/store/lifecycle";
 import { mcpReconnectPending, useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
 import { refreshContext, useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
 import { ContextIndicatorGlyph, percentTone } from "./context-indicator";
+import { PickerPanel } from "./model-select-popover";
 
 /**
  * 上下文圆环：点击弹出简略上下文窗口（总量与阈值占用条 + Messages / Overhead 分组明细），点别处收起；
- * 底部左侧进入原地手动压缩确认（可选聚焦说明），右侧进入详细上下文窗口（与 /context 同一个模态）。
+ * 底部左侧进入原地手动压缩确认（可选指定本次压缩模型与思考等级），右侧进入详细上下文窗口（与 /context 同一个模态）。
  */
 export function ContextRing({
   sessionId,
@@ -41,7 +42,10 @@ export function ContextRing({
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [confirmDir, setConfirmDir] = useState<-1 | 0 | 1>(0);
-  const [instructions, setInstructions] = useState("");
+  const [compactModel, setCompactModel] = useState("");
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const models = useConnection(selectModels);
+  const sessionModel = useTranscript((state) => state.bySession[sessionId]?.info.model);
   const running = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const transcriptCompacting = useTranscript(
@@ -67,8 +71,28 @@ export function ContextRing({
     setOpen(false);
     setConfirming(false);
     setConfirmDir(0);
-    setInstructions("");
+    setCompactModel("");
+    setModelPickerOpen(false);
   }, [sessionId]);
+
+  const currentModelLabel = formatModelLabel(sessionModel, models);
+  const selectedModelLabel = compactModel
+    ? formatModelLabel(compactModel, models) || compactModel
+    : currentModelLabel
+      ? `${t("pop.ctx_compact_current_model")} (${currentModelLabel})`
+      : t("pop.ctx_compact_current_model");
+  const modelSpecials = useMemo(
+    () => [
+      {
+        value: COMPACT_CURRENT_MODEL,
+        label: currentModelLabel
+          ? `${t("pop.ctx_compact_current_model")} (${currentModelLabel})`
+          : t("pop.ctx_compact_current_model"),
+        keywords: ["current", "default", "当前", "默认"],
+      },
+    ],
+    [currentModelLabel, t],
+  );
 
   const used = context.total_tokens;
   const windowSize = context.context_window;
@@ -114,20 +138,25 @@ export function ContextRing({
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
-    if (!next) return;
+    if (!next) {
+      setModelPickerOpen(false);
+      return;
+    }
     // 打开时回到总览态并刷新数据（关闭期间保持当前视图，避免退场动画里闪回总览）。
     setConfirming(false);
     setConfirmDir(0);
-    setInstructions("");
+    setCompactModel("");
+    setModelPickerOpen(false);
     // 圆环数据只在会话事件后刷新，打开时重读一次，失败则保留当前值。
     void refreshContext(sessionId).catch(() => undefined);
   };
 
   const handleConfirmCompact = () => {
     if (compactDisabled) return;
-    const focus = instructions;
+    const chosen = compactModel || undefined;
+    setModelPickerOpen(false);
     setOpen(false);
-    void triggerSessionCompact(sessionId, focus);
+    void triggerSessionCompact(sessionId, chosen);
   };
 
   return (
@@ -175,7 +204,7 @@ export function ContextRing({
         sideOffset={8}
         className="w-72 overflow-hidden p-0"
         onEscapeKeyDown={(event) => {
-          if (confirming) {
+          if (confirming && !modelPickerOpen) {
             event.preventDefault();
             setConfirmDir(-1);
             setConfirming(false);
@@ -198,25 +227,42 @@ export function ContextRing({
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {t("pop.ctx_compact_desc")}
                   </p>
-                  <Textarea
-                    rows={2}
-                    autoFocus
-                    value={instructions}
-                    onChange={(event) => setInstructions(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "Enter" &&
-                        !event.shiftKey &&
-                        !event.nativeEvent.isComposing
-                      ) {
-                        event.preventDefault();
-                        handleConfirmCompact();
-                      }
-                    }}
-                    placeholder={t("pop.ctx_compact_placeholder")}
-                    aria-label={t("pop.ctx_compact_focus_label")}
-                    className="min-h-14 resize-none rounded-lg px-2.5 py-2 text-xs"
-                  />
+                  <div className="space-y-1">
+                    <span className="block text-2xs font-medium text-text-tertiary">
+                      {t("pop.ctx_compact_model_label")}
+                    </span>
+                    <Popover open={modelPickerOpen} onOpenChange={setModelPickerOpen}>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={t("pop.ctx_compact_model_label")}
+                          className="flex h-8 w-full items-center justify-between gap-2 rounded-lg bg-accent/65 px-2.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+                        >
+                          <span className="min-w-0 flex-1 truncate">{selectedModelLabel}</span>
+                          <ChevronRightIcon className="size-3.5 shrink-0 text-text-tertiary" />
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        side="left"
+                        align="end"
+                        sideOffset={8}
+                        collisionPadding={12}
+                        className="flex max-h-(--radix-popover-content-available-height) w-72 max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0"
+                      >
+                        <PickerPanel
+                          selector={compactModel || COMPACT_CURRENT_MODEL}
+                          specials={modelSpecials}
+                          readOnly
+                          allowFusion={false}
+                          showManage={false}
+                          onPick={(selected) =>
+                            setCompactModel(selected === COMPACT_CURRENT_MODEL ? "" : selected)
+                          }
+                          onClose={() => setModelPickerOpen(false)}
+                        />
+                      </PopoverContent>
+                    </Popover>
+                  </div>
                 </div>
                 <div className="flex items-center justify-end gap-1.5 border-t border-border-subtle px-3 py-2">
                   <Button
@@ -543,7 +589,7 @@ export function useMcpStatus(sessionId: string, explicitCwd?: string): McpStatus
   const hasActiveHandshake = servers.some(
     (server) => server.phase === "connecting" || server.phase === "reconnecting",
   );
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useWindowAwareNow(hasActiveHandshake);
 
   useEffect(() => {
     if (!cwd || !enabled) return;
@@ -553,13 +599,6 @@ export function useMcpStatus(sessionId: string, explicitCwd?: string): McpStatus
       .refresh(sessionId !== "draft-session" ? { sessionId, cwd } : { cwd })
       .catch(() => undefined);
   }, [cwd, enabled, sessionId]);
-
-  useEffect(() => {
-    if (!hasActiveHandshake) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasActiveHandshake]);
 
   const enabledServers = servers.filter((server) => server.phase !== "disabled");
   const connectedCount = enabledServers.filter((server) => server.phase === "connected").length;

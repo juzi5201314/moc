@@ -21,6 +21,7 @@ import { useRoute } from "@/lib/route";
 import { useSessionAlertSync } from "@/lib/session-alerts";
 import { useGlobalShortcuts } from "@/lib/shortcuts";
 import { useThemeSync } from "@/lib/theme";
+import { useWindowActivitySync } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import { createQuickSession, loadReadOnlySession } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
@@ -111,6 +112,7 @@ function SessionAlertSyncHost() {
 
 export function App() {
   useThemeSync();
+  useWindowActivitySync();
   useGlobalShortcuts();
   // files store 只读 cwd，避免 store 间循环依赖。
 

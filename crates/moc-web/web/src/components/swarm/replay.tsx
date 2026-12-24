@@ -339,7 +339,9 @@ function HiveMap({
                 fontSize={11}
                 fill="var(--muted-foreground)"
               >
-                {t("sw.working_count", { working: workingTotal, members: liveTotal })}
+                {workingTotal > 0
+                  ? t("sw.working_count", { working: workingTotal, members: liveTotal })
+                  : t("sw.waiting")}
               </text>
             )}
 

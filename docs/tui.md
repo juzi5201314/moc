@@ -71,7 +71,7 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
 | `/goal [subcommand]` | 设定会话持久目标，自动多轮推进直到完成或遇阻；支持 `pause` / `resume` / `edit` / `clear` |
 | `/swarm [任务或 off]` | 启动共享工作区分工、打开原生看板或退出（支持附件）；`default` / `dont_ask` 手动确认，`unattended` 自动批准新提交，详见[蜂群与键位](swarm.md) |
 | `/retry` | 从当前上下文继续执行；若上一次回复被中断或出错，先自动清理半截回复后再续跑 |
-| `/compact` | 手动压缩上下文 |
+| `/compact [model]` | 手动压缩上下文；可选指定仅用于本次压缩的 `<provider>/<model>[:<level>]`（支持补全与只读模型选择器，压缩后无缝交还当前模型） |
 | `/context` | 打开上下文占用明细面板 |
 | `/tools` | 查看下一轮请求实际开放给模型的工具列表 |
 | `/usage` | 查看各模型调用次数、token 用量、缓存命中率、首字延迟与 TPS（总输出 token ÷ 模型请求总耗时，含首 token 等待和压缩摘要请求） |

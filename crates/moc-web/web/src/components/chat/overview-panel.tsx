@@ -59,6 +59,7 @@ import {
   subagentStatusDot,
 } from "@/lib/subagents";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import type { AgentInfo, AgentListResult } from "@/protocol/types";
 import { selectFeatures, useConnection } from "@/store/connection";
@@ -78,16 +79,9 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** 仅在存在活跃子代理且浮层打开时每秒推进耗时显示。 */
+/** 仅在存在活跃子代理且浮层打开且窗口聚焦时每秒推进耗时显示。 */
 function useLiveNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [active]);
-  return now;
+  return useWindowAwareNow(active);
 }
 
 function ArtifactIcon({ item }: { item: SessionArtifactItem }) {

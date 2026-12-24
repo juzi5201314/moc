@@ -57,13 +57,36 @@ pub(super) async fn check_bash_guard(
     command: &str,
     shell_kind: Option<crate::shell::ShellKind>,
     cwd: &std::path::Path,
+    os_sandboxed: bool,
 ) -> Result<Option<ToolOutcome>, CoreError> {
+    use crate::tools::bash::guard::normalize_absolute_path;
     use crate::tools::bash::{GuardContext, GuardVerdict, guard_command};
 
     const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let config = ctx.live_config();
-        let grants = ctx.sandbox_grants.read().dangerous.clone();
+        let (grants, session_write_paths) = {
+            let guard = ctx.sandbox_grants.read();
+            (
+                guard.dangerous.clone(),
+                if os_sandboxed {
+                    guard.write_paths.clone()
+                } else {
+                    Vec::new()
+                },
+            )
+        };
+        let sandbox_writable_dirs = if os_sandboxed {
+            config
+                .sandbox
+                .extra_write_paths
+                .iter()
+                .chain(session_write_paths.iter())
+                .filter_map(|path| normalize_absolute_path(path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let guard_ctx = GuardContext {
             shell_kind,
             workspace: &ctx.cwd,
@@ -73,6 +96,8 @@ pub(super) async fn check_bash_guard(
             grants: &grants,
             allowed_dirs: &config.sandbox.allowed_dirs,
             allowed_commands: &config.sandbox.allowed_commands,
+            os_sandboxed,
+            sandbox_writable_dirs: &sandbox_writable_dirs,
         };
         let finding = match guard_command(command, &guard_ctx) {
             Err(error) => return Ok(Some(error.into_outcome())),
@@ -384,10 +409,7 @@ async fn authorize_image_gen(
     }
     let mut allowed = AllowedExecution::current(ctx);
     if !ask_reads.is_empty() {
-        let path_list: Vec<String> = ask_reads
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
+        let path_list: Vec<String> = ask_reads.iter().map(|p| p.display().to_string()).collect();
         let details = moc_protocol::methods::PermissionDetails {
             heading: Some(t!("core.err.sandbox_read_heading").into_owned()),
             paths: path_list.clone(),
@@ -427,10 +449,7 @@ async fn authorize_image_gen(
         }
     }
     if !ask_writes.is_empty() {
-        let path_list: Vec<String> = ask_writes
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
+        let path_list: Vec<String> = ask_writes.iter().map(|p| p.display().to_string()).collect();
         let paths = path_list.join("\n");
         let title = t!("core.err.perm_write_title", paths = path_list.join(", ")).into_owned();
         let body = t!(

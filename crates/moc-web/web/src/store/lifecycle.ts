@@ -1135,12 +1135,12 @@ export async function setSessionFastMode(sessionId: string, enabled: boolean): P
   );
 }
 
-/** 手动压缩上下文；完成后刷新上下文占用。断线时不伪造失败。 */
-export async function compactSession(
-  sessionId: string,
-  instructions?: string,
-): Promise<CompactResult> {
-  const focus = instructions?.trim();
+/** 手动压缩上下文；可选指定仅用于本次压缩的模型选择器，完成后刷新上下文占用。断线时不伪造失败。 */
+export async function compactSession(sessionId: string, model?: string): Promise<CompactResult> {
+  const trimmed = model?.trim();
+  const selector = trimmed?.startsWith("model://")
+    ? trimmed.slice("model://".length).trim()
+    : trimmed;
   useUi.setState((state) => ({
     compactingSessions: { ...state.compactingSessions, [sessionId]: true },
   }));
@@ -1148,7 +1148,7 @@ export async function compactSession(
   try {
     const result = await rpc.call<CompactResult>("session/compact", {
       session_id: sessionId,
-      ...(focus ? { instructions: focus } : {}),
+      ...(selector ? { model: selector } : {}),
     });
     void refreshSideData(sessionId);
     return result;
@@ -1169,13 +1169,10 @@ export async function compactSession(
 }
 
 /** 发起手动压缩并统一反馈结果（`/compact` 与上下文浮层共用）。 */
-export async function triggerSessionCompact(
-  sessionId: string,
-  instructions?: string,
-): Promise<void> {
+export async function triggerSessionCompact(sessionId: string, model?: string): Promise<void> {
   if (useUi.getState().compactingSessions[sessionId]) return;
   try {
-    const result = await compactSession(sessionId, instructions);
+    const result = await compactSession(sessionId, model);
     if (result.method === "noop") {
       toast(t("slash.compact_empty"));
       return;
@@ -1631,10 +1628,18 @@ clientListeners.ready.add(() => {
       }
     }
     if (toResync.size > 0) {
-      await Promise.all([
-        bootstrap,
-        Promise.allSettled([...toResync].map((id) => resyncSession(id))),
-      ]);
+      // 重连时优先同步当前会话，其余观察中会话限流并发，避免瞬时请求洪峰。
+      const queue = [...toResync];
+      const MAX_CONCURRENT_RESYNC = 4;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < queue.length) {
+          const id = queue[cursor++];
+          await resyncSession(id).catch(() => undefined);
+        }
+      };
+      const workers = Array.from({ length: Math.min(MAX_CONCURRENT_RESYNC, queue.length) }, worker);
+      await Promise.all([bootstrap, ...workers]);
       return;
     }
     await bootstrap;

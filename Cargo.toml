@@ -21,6 +21,7 @@ futures-core = { version = "0.3.34" }
 bytes = { version = "1.12.1" }
 tracing = { version = "0.1.44", features = ["log"] }
 tokio-util = { version = "0.7.19", features = ["io"] }
+notify = "8.2"
 wiremock = { version = "0.6.5" }
 toml = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

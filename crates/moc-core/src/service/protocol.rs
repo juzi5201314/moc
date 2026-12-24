@@ -17,15 +17,17 @@ use moc_protocol::methods::{
     ChartAnalyzeResult, ClientUpdateCapabilitiesParams, CompactResult, ConfigGetParams,
     ConfigGetResult, ContextContentResult, ContextUsageResult, Empty, EmptyParams,
     FsCreateDirParams, FsCreateDirResult, FsCreateFileParams, FsCreateFileResult, FsDeleteParams,
-    FsFileEncoding, FsListDirParams, FsListDirResult, FsReadFileParams, FsReadFileResult,
-    FsRenameParams, FsRenameResult, FsWriteFileParams, FsWriteFileResult, GoalAction,
+    FsFileEncoding, FsListDirBatchItem, FsListDirParams, FsListDirResult, FsListDirsParams,
+    FsListDirsResult, FsReadFileParams, FsReadFileResult, FsRenameParams, FsRenameResult,
+    FsStatItem, FsStatParams, FsStatResult, FsWriteFileParams, FsWriteFileResult, GoalAction,
     InitializeParams, InitializeResult, JobListParams, JobListResult, JobOutputParams,
     JobOutputResult, JobResult, JobTarget, McpListParams, McpReconnectParams, McpStatusSnapshot,
     OperationKind, OperationOutcomeSummary, OperationPhase, PluginListParams, PluginListResult,
     PluginReloadParams, PluginReloadResult, PluginRunCommand, PluginRunCommandParams,
     PluginRunCommandResult, PromptResult, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspectParams, ResourceInspectResult, ResourceListParams, ResourceListResult,
-    ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
+    ResourceInspectParams, ResourceInspectResult, ResourceListBatchParams, ResourceListBatchResult,
+    ResourceListParams, ResourceListResult, ResourceReadParams, ResourceReadResult,
+    ResourceWriteParams, ResourceWriteResult,
     ServerCapabilities, ServerInfo, SessionAttachParams, SessionAttachResult, SessionBash,
     SessionBtw, SessionCancelParams, SessionCancelResult, SessionCompact, SessionCompactParams,
     SessionContextContentParams, SessionContextParams, SessionContinuationHoldParams,
@@ -712,6 +714,14 @@ impl AgentService for Core {
         resource_api::resource_list(self, ctx, params).await
     }
 
+    async fn resource_list_batch(
+        &self,
+        ctx: RequestContext,
+        params: ResourceListBatchParams,
+    ) -> Result<ResourceListBatchResult, RpcError> {
+        resource_api::resource_list_batch(self, ctx, params).await
+    }
+
     async fn resource_read(
         &self,
         ctx: RequestContext,
@@ -745,6 +755,90 @@ impl AgentService for Core {
         .await
         .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
         .map_err(|error| invalid_params(error.to_string()))
+    }
+
+    async fn fs_list_dirs(
+        &self,
+        _ctx: RequestContext,
+        params: FsListDirsParams,
+    ) -> Result<FsListDirsResult, RpcError> {
+        if params.paths.len() > moc_protocol::FS_BATCH_MAX_ITEMS {
+            return Err(invalid_params(format!(
+                "too many paths in batch (max {})",
+                moc_protocol::FS_BATCH_MAX_ITEMS
+            )));
+        }
+        if params.paths.is_empty() {
+            return Ok(FsListDirsResult { items: Vec::new() });
+        }
+        let default_cwd = self.inner.config().cwd.clone();
+        let items = tokio::task::spawn_blocking(move || {
+            params
+                .paths
+                .into_iter()
+                .map(|path| {
+                    match crate::fs::list_dir(
+                        Some(&path),
+                        &default_cwd,
+                        params.show_hidden,
+                        params.include_files,
+                    ) {
+                        Ok(result) => FsListDirBatchItem {
+                            path,
+                            result: Some(result),
+                            error: None,
+                        },
+                        Err(error) => FsListDirBatchItem {
+                            path,
+                            result: None,
+                            error: Some(error.to_string()),
+                        },
+                    }
+                })
+                .collect()
+        })
+        .await
+        .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?;
+        Ok(FsListDirsResult { items })
+    }
+
+    async fn fs_stat(
+        &self,
+        _ctx: RequestContext,
+        params: FsStatParams,
+    ) -> Result<FsStatResult, RpcError> {
+        if params.paths.len() > moc_protocol::FS_BATCH_MAX_ITEMS {
+            return Err(invalid_params(format!(
+                "too many paths in batch (max {})",
+                moc_protocol::FS_BATCH_MAX_ITEMS
+            )));
+        }
+        if params.paths.is_empty() {
+            return Ok(FsStatResult { items: Vec::new() });
+        }
+        let items = tokio::task::spawn_blocking(move || {
+            params
+                .paths
+                .into_iter()
+                .map(|path| match crate::fs::stat_path(&path) {
+                    Ok((size, modified_ms)) => FsStatItem {
+                        path,
+                        size: Some(size),
+                        modified_ms,
+                        error: None,
+                    },
+                    Err(error) => FsStatItem {
+                        path,
+                        size: None,
+                        modified_ms: None,
+                        error: Some(error.to_string()),
+                    },
+                })
+                .collect()
+        })
+        .await
+        .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?;
+        Ok(FsStatResult { items })
     }
 
     async fn fs_create_dir(
@@ -1244,21 +1338,34 @@ impl AgentService for Core {
                         .map_err(|error| {
                             write_lease_error(&core_cloned, &session_id, &record, error)
                         })?;
-                    let noop = {
+                    let (cwd, noop) = {
                         let state = record.state.lock().await;
-                        state.summary.is_none()
+                        let noop = state.summary.is_none()
                             && !state
                                 .transcript
                                 .iter()
                                 .skip(state.context_start)
-                                .any(|entry| entry.context_message().is_some())
+                                .any(|entry| entry.context_message().is_some());
+                        (state.session.cwd.clone(), noop)
                     };
+                    let requested_model = params
+                        .model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty());
+                    if let Some(selector) = requested_model {
+                        let config = inner
+                            .project_config(std::path::Path::new(&cwd))
+                            .map_err(to_rpc)?;
+                        compact::resolve_compaction_model(&config, selector).map_err(to_rpc)?;
+                    }
                     if noop {
                         (
                             Ok(CompactResult {
                                 entry_id: None,
                                 duration_ms: None,
                                 method: "noop".into(),
+                                model: None,
                                 tokens_before: 0,
                                 tokens_after: 0,
                                 full: false,
@@ -1278,8 +1385,8 @@ impl AgentService for Core {
                             &inner,
                             &op,
                             &session_id,
-                            params.instructions.as_deref(),
                             None,
+                            requested_model,
                             None,
                         )
                         .await

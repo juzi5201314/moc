@@ -18,6 +18,8 @@ type Index = {
   turns: Turn[];
   byId: Map<string, Turn>;
   lastDialogueId?: string;
+  /** 与 `turns` 一一对齐的每轮刻度项缓存，避免流式输出时每帧全量扫描历史轮次。 */
+  railByTurn: (LiveTurnRailItem | null)[];
   rail: readonly LiveTurnRailItem[];
 };
 const indexes = new Map<string, Index>();
@@ -26,22 +28,62 @@ const listeners = new Map<
   Map<string | typeof IDS | typeof LAST_DIALOGUE | typeof RAIL, Set<Listener>>
 >();
 
-function buildLiveRail(
-  turns: readonly Turn[],
-  previous: readonly LiveTurnRailItem[],
-): readonly LiveTurnRailItem[] {
-  const next: LiveTurnRailItem[] = [];
-  for (const turn of turns) {
-    const item = summarizeLiveUserTurn(turn);
-    if (item) next.push(item);
+function compactRail(slots: readonly (LiveTurnRailItem | null)[]): readonly LiveTurnRailItem[] {
+  let out: LiveTurnRailItem[] | null = null;
+  for (let i = 0; i < slots.length; i++) {
+    const item = slots[i];
+    if (!item) continue;
+    if (!out) out = [];
+    out.push(item);
   }
+  return out ?? EMPTY_RAIL;
+}
+
+/** 增量维护实时刻度项：仅重算 `[from, newEnd)` 变更轮次，流式期其余历史轮次零遍历。 */
+function updateLiveRail(
+  index: Index,
+  beforeLen: number,
+  next: readonly Turn[],
+  from: number,
+  oldEnd: number,
+  newEnd: number,
+): void {
+  const prevSlots = index.railByTurn;
+  if (beforeLen === next.length && oldEnd === newEnd) {
+    let changed = false;
+    for (let i = from; i < newEnd; i++) {
+      const prevItem = prevSlots[i];
+      const nextItem = summarizeLiveUserTurn(next[i]);
+      if (
+        (prevItem === null && nextItem === null) ||
+        (prevItem !== null && nextItem !== null && sameLiveRailItem(prevItem, nextItem))
+      ) {
+        continue;
+      }
+      prevSlots[i] = nextItem;
+      changed = true;
+    }
+    if (!changed) return;
+    index.rail = compactRail(prevSlots);
+    return;
+  }
+
+  const nextSlots: (LiveTurnRailItem | null)[] = new Array(next.length);
+  for (let i = 0; i < from; i++) nextSlots[i] = prevSlots[i];
+  for (let i = from; i < newEnd; i++) nextSlots[i] = summarizeLiveUserTurn(next[i]);
+  const tailLen = beforeLen - oldEnd;
+  for (let k = 0; k < tailLen; k++) nextSlots[newEnd + k] = prevSlots[oldEnd + k];
+  index.railByTurn = nextSlots;
+
+  const nextRail = compactRail(nextSlots);
+  const prevRail = index.rail;
   if (
-    next.length === previous.length &&
-    next.every((item, i) => sameLiveRailItem(item, previous[i]))
+    nextRail.length === prevRail.length &&
+    nextRail.every((item, i) => item === prevRail[i] || sameLiveRailItem(item, prevRail[i]))
   ) {
-    return previous;
+    return;
   }
-  return next;
+  index.rail = nextRail;
 }
 
 function findLastDialogueId(turns: readonly Turn[]): string | undefined {
@@ -80,7 +122,7 @@ function update(index: Index, blocks: Block[]): Set<string> {
   }
   index.turns = next;
   index.lastDialogueId = findLastDialogueId(next);
-  index.rail = buildLiveRail(next, index.rail);
+  updateLiveRail(index, before.length, next, from, oldEnd, newEnd);
   return changed;
 }
 
@@ -90,6 +132,7 @@ function createIndex(): Index {
     group: createTurnGrouper(),
     turns: [],
     byId: new Map(),
+    railByTurn: [],
     rail: EMPTY_RAIL,
   };
 }

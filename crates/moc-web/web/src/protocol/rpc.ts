@@ -8,6 +8,7 @@ import { t } from "@/lib/i18n";
 import { ErrorCode, RpcError } from "./errors";
 import {
   BTW_UPDATE_TYPES,
+  type EmptyParams,
   type InitializeResult,
   type McpStatusSnapshot,
   PROTOCOL_VERSION,
@@ -37,12 +38,15 @@ const SOCKET_OPEN = 1;
 const RECONNECT_INITIAL_MS = 600;
 const RECONNECT_FACTOR = 1.7;
 const RECONNECT_MAX_MS = 8000;
+// `-32000` 在服务端读循环准入前同步拒绝，无副作用，可做有限退避重试。
+const SERVER_BUSY_BACKOFF_MS = [150, 400, 900];
 
 type NotificationMap = {
   "session/update": SessionUpdateParams;
   "session/status_updated": SessionStatusSummary;
   "session/subscription_lagged": SessionSubscriptionLaggedParams;
   "skills/progress": SkillsCompactSnapshot;
+  "skills/changed": EmptyParams;
   "web/state_updated": WebStateDocument;
   "mcp/status_updated": McpStatusSnapshot;
   "pricing/updated": PricingCatalogStatus;
@@ -53,7 +57,13 @@ type RequestMap = {
   [method: string]: [unknown, unknown];
 };
 
-type Pending = { resolve: (value: unknown) => void; reject: (error: RpcError) => void };
+type Pending = {
+  resolve: (value: unknown) => void;
+  reject: (error: RpcError) => void;
+  payload: string;
+  retries: number;
+  timer?: number;
+};
 
 export type RpcClientOptions = {
   /** 重新登录后复用同一个客户端，建连时再读取当前令牌。 */
@@ -96,7 +106,8 @@ export class RpcClient {
   dispose(): void {
     this.stopped = true;
     window.clearTimeout(this.reconnectTimer);
-    this.socket?.close();
+    if (this.socket) this.socket.close();
+    else this.failPending();
   }
 
   get isReady(): boolean {
@@ -109,10 +120,16 @@ export class RpcClient {
       return Promise.reject(new RpcError(ErrorCode.ConnectionClosed, t("rpc.closed")));
     }
     const id = this.nextId++;
+    const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params });
     const { promise, resolve, reject } = Promise.withResolvers<T>();
-    this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+    this.pending.set(id, {
+      resolve: resolve as (value: unknown) => void,
+      reject,
+      payload,
+      retries: 0,
+    });
     try {
-      socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      socket.send(payload);
     } catch (error) {
       this.pending.delete(id);
       reject(new RpcError(ErrorCode.ConnectionClosed, String(error)));
@@ -208,6 +225,7 @@ export class RpcClient {
 
   private failPending(): void {
     for (const pending of this.pending.values()) {
+      window.clearTimeout(pending.timer);
       pending.reject(new RpcError(ErrorCode.ConnectionClosed, t("rpc.closed")));
     }
     this.pending.clear();
@@ -236,10 +254,36 @@ export class RpcClient {
       return;
     }
     if (hasId) {
-      const pending = this.pending.get(message.id as number);
+      const id = message.id as number;
+      const pending = this.pending.get(id);
       if (!pending) return;
-      this.pending.delete(message.id as number);
       if (message.error) {
+        if (
+          message.error.code === ErrorCode.ServerBusy &&
+          pending.retries < SERVER_BUSY_BACKOFF_MS.length &&
+          !this.stopped &&
+          this.socket?.readyState === SOCKET_OPEN
+        ) {
+          const delay = SERVER_BUSY_BACKOFF_MS[pending.retries++];
+          pending.timer = window.setTimeout(() => {
+            pending.timer = undefined;
+            if (this.pending.get(id) !== pending) return;
+            const socket = this.socket;
+            if (!socket || socket.readyState !== SOCKET_OPEN) {
+              this.pending.delete(id);
+              pending.reject(new RpcError(ErrorCode.ConnectionClosed, t("rpc.closed")));
+              return;
+            }
+            try {
+              socket.send(pending.payload);
+            } catch (error) {
+              this.pending.delete(id);
+              pending.reject(new RpcError(ErrorCode.ConnectionClosed, String(error)));
+            }
+          }, delay);
+          return;
+        }
+        this.pending.delete(id);
         pending.reject(
           new RpcError(
             message.error.code,
@@ -248,6 +292,7 @@ export class RpcClient {
           ),
         );
       } else {
+        this.pending.delete(id);
         pending.resolve(message.result);
       }
       return;

@@ -218,6 +218,7 @@ fn rank(key: &str) -> usize {
         "keep_recent_tokens" => 7,
         "protect_recent_tool_tokens" => 8,
         "shake" => 10,
+        "target" => 1,
         "shell" => 0,
         "foreground_after_secs" => 1,
         "monitored_timeout_secs" => 2,
@@ -490,6 +491,11 @@ fn walk(
             ("always", "core.config.opt.echo_reasoning.always"),
             ("never", "core.config.opt.echo_reasoning.never"),
         ],
+        "mode" if path.as_slice() == ["compaction", "shake", "target", "mode"] => &[
+            ("net_percent", "core.config.opt.shake_target_mode.net_percent"),
+            ("percent", "core.config.opt.shake_target_mode.percent"),
+            ("tokens", "core.config.opt.shake_target_mode.tokens"),
+        ],
         "mode" if path.iter().any(|part| part == "threshold") => &[
             ("percent", "core.config.opt.threshold_mode.percent"),
             ("tokens", "core.config.opt.threshold_mode.tokens"),
@@ -718,5 +724,25 @@ mod tests {
                 ]),
             "跨 API 的模型默认规则仍可编辑协议兼容项"
         );
+    }
+
+    #[test]
+    fn shake_target_mode_exposes_expected_choices() {
+        let catalog = fields(&json!({
+            "compaction": {
+                "shake": {
+                    "target": { "mode": "net_percent", "value": 17 }
+                }
+            }
+        }));
+        let field = catalog
+            .iter()
+            .find(|field| field.path == ["compaction", "shake", "target", "mode"])
+            .expect("compaction.shake.target.mode 应出现在配置目录");
+        let FieldKind::Choice(options) = &field.kind else {
+            panic!("compaction.shake.target.mode 应为候选列表");
+        };
+        let values: Vec<&str> = options.iter().map(|opt| opt.value.as_str()).collect();
+        assert_eq!(values, ["net_percent", "percent", "tokens"]);
     }
 }

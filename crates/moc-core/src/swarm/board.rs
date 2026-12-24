@@ -13,10 +13,10 @@ use super::journal::{Delivery, State, Tx};
 use super::{COORDINATOR, MAIN, invalid, stale};
 use crate::CoreError;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Post {
     pub message: SwarmMessage,
-    visible: Vec<String>,
+    pub(super) visible: Vec<String>,
 }
 
 const EVIDENCE_TAGS: [&str; 6] = [
@@ -66,7 +66,11 @@ pub(super) fn leading_evidence_tag(text: &str) -> Option<&'static str> {
     EVIDENCE_TAGS.into_iter().find(|tag| head.starts_with(tag))
 }
 
-pub(super) fn is_brief_post(text: &str) -> bool {
+pub(super) fn is_brief_post(msg: &SwarmMessage) -> bool {
+    if msg.brief {
+        return true;
+    }
+    let text = &msg.text;
     text.contains("\nWrite scope (not a lock): ")
         || (text.starts_with('@')
             && leading_evidence_tag(text).is_none()
@@ -240,19 +244,125 @@ pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.chars().all(word)
 }
 
+/// 跳过围栏代码块与行内反引号代码跨度，提取正文中的 `@name` / `@#channel` 引用（小写）。
 fn addresses(text: &str) -> BTreeSet<String> {
-    text.match_indices('@')
-        .filter_map(|(i, _)| {
-            if text[..i].chars().next_back().is_some_and(word) {
+    let bytes = text.as_bytes();
+    let mut out = BTreeSet::new();
+    let mut i = 0;
+    let mut line_start = true;
+    let mut fence: Option<(u8, usize)> = None;
+
+    while i < bytes.len() {
+        if line_start {
+            let mut indent = 0;
+            while i + indent < bytes.len() && indent < 3 && bytes[i + indent] == b' ' {
+                indent += 1;
+            }
+            let pos = i + indent;
+            if pos < bytes.len() && matches!(bytes[pos], b'`' | b'~') {
+                let ch = bytes[pos];
+                let mut len = 0;
+                while pos + len < bytes.len() && bytes[pos + len] == ch {
+                    len += 1;
+                }
+                if len >= 3 {
+                    let line_end = text[pos + len..]
+                        .find('\n')
+                        .map_or(bytes.len(), |off| pos + len + off);
+                    let rest = &text[pos + len..line_end];
+                    if let Some((f_ch, f_len)) = fence {
+                        if ch == f_ch && len >= f_len && rest.trim().is_empty() {
+                            fence = None;
+                        }
+                        i = (line_end + 1).min(bytes.len());
+                        line_start = true;
+                        continue;
+                    } else if ch == b'~' || !rest.contains('`') {
+                        fence = Some((ch, len));
+                        i = (line_end + 1).min(bytes.len());
+                        line_start = true;
+                        continue;
+                    }
+                }
+            }
+            if fence.is_some() {
+                i = text[i..].find('\n').map_or(bytes.len(), |off| i + off + 1);
+                line_start = true;
+                continue;
+            }
+        }
+
+        let b = bytes[i];
+        if b == b'\n' {
+            i += 1;
+            line_start = true;
+            continue;
+        }
+        line_start = false;
+
+        if b == b'`' {
+            let mut n = 0;
+            while i + n < bytes.len() && bytes[i + n] == b'`' {
+                n += 1;
+            }
+            if let Some(close_end) = find_closing_backticks(bytes, i + n, n) {
+                i = close_end;
+                continue;
+            }
+            i += n;
+            continue;
+        }
+
+        if b == b'@' {
+            if !text[..i].chars().next_back().is_some_and(word) {
+                let suffix = &text[i + 1..];
+                let token = suffix.strip_prefix('#').unwrap_or(suffix);
+                if let Some(name) = token.split(|c| !word(c)).next()
+                    && !name.is_empty()
+                {
+                    let raw = &suffix[..suffix.len() - token.len() + name.len()];
+                    out.insert(raw.to_lowercase());
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        // 所有分隔符均为 ASCII，步进 1 字节不会误命中 UTF-8 多字节序列内部字节。
+        i += 1;
+    }
+    out
+}
+
+/// 在当前段落内查找长度恰好等于 `n` 的闭合反引号串，返回闭合串之后的字节下标。
+fn find_closing_backticks(bytes: &[u8], mut i: usize, n: usize) -> Option<usize> {
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            // 空行（段落结束）停止匹配，防止孤立反引号吞噬后续段落中的 @提及。
+            let mut next = i + 1;
+            while next < bytes.len() && matches!(bytes[next], b' ' | b'\t' | b'\r') {
+                next += 1;
+            }
+            if next < bytes.len() && bytes[next] == b'\n' {
                 return None;
             }
-            let suffix = &text[i + 1..];
-            let token = suffix.strip_prefix('#').unwrap_or(suffix);
-            let name = token.split(|c| !word(c)).next()?;
-            (!name.is_empty())
-                .then(|| suffix[..suffix.len() - token.len() + name.len()].to_lowercase())
-        })
-        .collect()
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            let mut run = 0;
+            while i + run < bytes.len() && bytes[i + run] == b'`' {
+                run += 1;
+            }
+            if run == n {
+                return Some(i + run);
+            }
+            i += run;
+            continue;
+        }
+        i += 1;
+    }
+    None
 }
 
 pub(super) fn matches(name: &str, target: &str) -> bool {
@@ -287,7 +397,7 @@ impl Post {
     fn visible_to(&self, name: &str) -> bool {
         matches(name, "monitor") || self.visible.iter().any(|n| n == name)
     }
-    fn incoming(&self, name: &str) -> bool {
+    pub(super) fn incoming(&self, name: &str) -> bool {
         !self.message.control && self.message.author != name && self.visible_to(name)
     }
 
@@ -330,6 +440,23 @@ impl State {
             .iter()
             .any(|c| c.name == name && !c.archived)
     }
+
+    /// 返回当前仍在工作或存在可投递邮件的非辅助活跃工蜂名（供 `[done]` 收尾时提示协调者）。
+    pub(super) fn still_active_workers(&self) -> Vec<String> {
+        self.view
+            .members
+            .iter()
+            .filter(|m| {
+                active(m)
+                    && m.kind.is_some_and(|k| !k.auxiliary())
+                    && (m.status == SwarmStatus::Working
+                        || (!m.suspended
+                            && m.status != SwarmStatus::Stopped
+                            && self.mail.contains_key(&m.name)))
+            })
+            .map(|m| m.name.clone())
+            .collect()
+    }
 }
 
 impl Tx {
@@ -346,6 +473,7 @@ impl Tx {
                 recipients: Vec::new(),
                 broadcast: false,
                 screenshot: None,
+                brief: false,
             },
             visible: Vec::new(),
         });
@@ -447,19 +575,25 @@ impl Tx {
                 visible.push(m.name.clone());
                 continue;
             }
-            let addressed = broadcast
-                || tokens.iter().any(|t| matches(&m.name, t))
+            let explicit = tokens.iter().any(|t| matches(&m.name, t))
                 || (!brief && matches_group(m, &tokens))
                 || channels
                     .iter()
                     .any(|c| sees_all(m) || m.channels.iter().any(|s| s == c));
+            let addressed = broadcast || explicit;
             if addressed {
                 recipients.push(m.name.clone());
             }
             if addressed || sees_all(m) || channel == MAIN || m.channels.contains(&channel) {
                 visible.push(m.name.clone());
                 m.unread += 1;
+                let skip_broadcast_wake = broadcast
+                    && !explicit
+                    && m.done
+                    && m.status == SwarmStatus::Waiting
+                    && m.kind.is_some_and(|k| !k.auxiliary());
                 if (addressed || !m.mentions_only)
+                    && !skip_broadcast_wake
                     && !brief
                     && !m.suspended
                     && (actor == COORDINATOR
@@ -467,6 +601,13 @@ impl Tx {
                     && m.status != SwarmStatus::Stopped
                     && m.kind != Some(SwarmKind::Monitor)
                 {
+                    if actor == COORDINATOR
+                        && addressed
+                        && !broadcast
+                        && m.kind.is_some_and(|k| !k.auxiliary())
+                    {
+                        m.done = false;
+                    }
                     self.state
                         .mail
                         .entry(m.name.clone())
@@ -496,7 +637,15 @@ impl Tx {
                     }
                 }
             }
-            if actor == COORDINATOR && text.trim_start().starts_with("[done]") && tokens.is_empty()
+            let only_killed_mentions = !broadcast
+                && recipients.is_empty()
+                && channels.is_empty()
+                && tokens.iter().all(|t| {
+                    view.members
+                        .iter()
+                        .any(|m| m.status == SwarmStatus::Killed && matches(&m.name, t))
+                });
+            if actor == COORDINATOR && text.trim_start().starts_with("[done]") && only_killed_mentions
             {
                 view.summary.phase = SwarmPhase::Complete;
                 self.state.mail.clear();
@@ -523,6 +672,7 @@ impl Tx {
                 broadcast,
                 at_ms: crate::session::store::now_ms(),
                 control: false,
+                brief,
             },
             visible,
         });
@@ -541,20 +691,25 @@ impl Tx {
             .ok_or_else(stale)?;
         for post in posts {
             if post.seq > m.processed
-                && self.store.posts[(post.seq - 1) as usize].incoming(actor)
+                && self
+                    .store
+                    .post_by_seq(post.seq)
+                    .is_some_and(|p| p.incoming(actor))
                 && ahead.insert(post.seq)
             {
-                m.unread -= 1;
+                m.unread = m.unread.saturating_sub(1);
             }
         }
-        for post in &self.store.posts[m.processed as usize..] {
+        for post in self.store.posts_after(m.processed) {
             if post.incoming(actor) && !ahead.remove(&post.message.seq) {
                 break;
             }
             m.processed = post.message.seq;
         }
         if matches!(self.state.mail.get(actor), Some(Delivery::Board))
-            && !self.store.posts[m.processed as usize..]
+            && !self
+                .store
+                .posts_after(m.processed)
                 .iter()
                 .any(|p| p.addressed(actor, m.mentions_only) && !ahead.contains(&p.message.seq))
         {
@@ -572,9 +727,11 @@ impl Tx {
         let m = self.state.member(actor)?;
         let cursor = since.unwrap_or(m.processed).min(m.processed);
         let ahead = self.state.ahead.get(actor);
-        if let Some(post) = self.store.posts[cursor as usize..].iter().find(|p| {
+        // 此前在监听全部可见帖时被新帖唤醒，未读完该帖前不得直接切回 mentions_only=true 将其跳过。
+        let effective_mentions_only = mentions_only && m.mentions_only;
+        if let Some(post) = self.store.posts_after(cursor).iter().find(|p| {
             p.message.seq > m.processed
-                && p.addressed(actor, mentions_only)
+                && p.addressed(actor, effective_mentions_only)
                 && !ahead.is_some_and(|read| read.contains(&p.message.seq))
         }) {
             return Ok(Some(post.message.seq));
@@ -596,14 +753,15 @@ impl Tx {
         budget: usize,
     ) -> SwarmMessagesResult {
         let limit = q.limit.unwrap_or(200).clamp(1, 500);
-        let start = q.seq.map(|n| n.saturating_sub(1)).or(q.since).unwrap_or(0);
-        let end = q
+        let start_seq = q
+            .seq
+            .or_else(|| q.since.map(|n| n.saturating_add(1)))
+            .unwrap_or(1);
+        let end_seq = q
             .seq
             .or_else(|| q.before.map(|n| n.saturating_sub(1)))
             .unwrap_or(u64::MAX);
-        let posts = &self.store.posts;
-        let end = end.min(posts.len() as u64) as usize;
-        let slice = &posts[(start.min(end as u64) as usize)..end];
+        let slice = self.store.posts_range(start_seq, end_seq);
         let filter = q.search.as_ref().map(|s| s.to_lowercase());
         let matches = |p: &&Post| {
             let m = &p.message;
@@ -658,7 +816,9 @@ impl Tx {
         let view = &self.state.view;
         json!({"summary": view.summary, "goal":view.goal, "channels": view.channels,
             "members": view.members.iter().skip(offset).take(limit).collect::<Vec<_>>(),
-            "total":view.members.len(), "warnings":view.warnings, "error":view.error,
+            "total":view.members.len(),
+            "slots": {"used": self.state.count(), "max": view.max_members},
+            "warnings":view.warnings, "error":view.error,
             "open_board":{"command":"/swarm", "session_id":self.root,"swarm_id":view.summary.swarm_id}})
     }
 }

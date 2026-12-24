@@ -580,7 +580,11 @@ mod tests {
         assert_eq!(first_data.len(), CHUNK);
         assert!(next_offset.is_some());
         assert_eq!(
-            core.inner.history_transfers.lock().slots.available_permits(),
+            core.inner
+                .history_transfers
+                .lock()
+                .slots
+                .available_permits(),
             MAX_TRANSFERS - 1
         );
 
@@ -595,7 +599,10 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            let SessionHistoryResult::Chunk { next_offset: next, .. } = chunk else {
+            let SessionHistoryResult::Chunk {
+                next_offset: next, ..
+            } = chunk
+            else {
                 panic!("应返回后续分块");
             };
             next_offset = next;
@@ -607,7 +614,11 @@ mod tests {
             "末块后传输必须自动清理"
         );
         assert_eq!(
-            core.inner.history_transfers.lock().slots.available_permits(),
+            core.inner
+                .history_transfers
+                .lock()
+                .slots
+                .available_permits(),
             MAX_TRANSFERS,
             "末块后信号量槽位必须立即归还"
         );
@@ -639,11 +650,19 @@ mod tests {
             })
             .await
             .unwrap();
-        let SessionHistoryResult::Chunk { transfer_id: aborted_id, .. } = aborted else {
+        let SessionHistoryResult::Chunk {
+            transfer_id: aborted_id,
+            ..
+        } = aborted
+        else {
             panic!("大页应分块返回");
         };
         assert_eq!(
-            core.inner.history_transfers.lock().slots.available_permits(),
+            core.inner
+                .history_transfers
+                .lock()
+                .slots
+                .available_permits(),
             MAX_TRANSFERS - 1
         );
         let closed = client
@@ -655,7 +674,11 @@ mod tests {
         assert_eq!(closed, SessionHistoryResult::Closed);
         assert!(core.inner.history_transfers.lock().entries.is_empty());
         assert_eq!(
-            core.inner.history_transfers.lock().slots.available_permits(),
+            core.inner
+                .history_transfers
+                .lock()
+                .slots
+                .available_permits(),
             MAX_TRANSFERS
         );
 

@@ -21,6 +21,27 @@ async fn bash(harness: &Harness, id: &str, input: &str) -> moc_protocol::BashRes
 }
 
 #[tokio::test]
+async fn manual_bash_alone_does_not_mark_session_recoverable() {
+    let harness = Harness::new("http://127.0.0.1:1", "openai_chat", "").await;
+    let id = harness.session_plan(SessionEngine::Standard).await;
+    bash(&harness, &id, "!printf done").await;
+    harness
+        .client
+        .call::<SessionUnload>(SessionUnloadParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+
+    let attached = support::attach_control(&harness.client, &id).await;
+    let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("期望内联快照");
+    };
+    assert!(snapshot.recoverable.is_none());
+    harness.close().await;
+}
+
+#[tokio::test]
 async fn manual_bash_context_survives_resume_and_compaction_without_private_output() {
     let upstream = MockServer::builder().start().await;
     let summary = support::soft_checkpoint("保留公开命令与失败退出码");
@@ -122,7 +143,7 @@ async fn manual_bash_context_survives_resume_and_compaction_without_private_outp
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: id.clone(),
-            instructions: None,
+            model: None,
         })
         .await
         .unwrap();

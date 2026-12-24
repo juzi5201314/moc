@@ -38,7 +38,7 @@ CPU 与内存上限属于另一套独立机制，不随沙盒模式变化，详�
 2. **高危操作分级确认**：
    - **多方言解析与解包**：支持 PowerShell、Cmd、POSIX 与 Git Bash 词法分析、同命令变量追踪及嵌套执行器解包（`cmd /c`、`powershell -Command/-EncodedCommand`、`bash -c`、`wsl`、`python -c`、`node -e`），覆盖 `Remove-Item`（及常用别名）、`robocopy /MIR`、`[IO.Directory]::Delete` 与跨平台盘符根（`\`、`D:\`、`/d`、`/mnt/c`）。
    - **语法上下文识别**：引号里的纯搜索文本（如 `grep "rm -rf /"`、`Select-String 'shutdown /s' README.md`）直接放行；嵌套在 `eval`、`ssh` 或管道进 Shell 中的命令会继续检查。
-   - **按目标路径分级**：删除工作区内的严格子路径（如 `Remove-Item ./dist -Recurse -Force`）免弹窗；删除工作区根自身、工作区外路径或动态未知目标时弹窗确认；针对根目录、盘符根、家目录或顶层系统目录的破坏性操作禁止按会话永久放行。
+   - **按目标路径分级**：删除工作区内的严格子路径（如 `Remove-Item ./dist -Recurse -Force`）免弹窗；删除工作区根自身、工作区外路径或动态未知目标时弹窗确认；针对根目录、盘符根、家目录或顶层系统目录的破坏性操作禁止按会话永久放行。在 `workspace` / `workspace-only` 沙盒模式（且未申请升级到 `full`）下，未触及真写盘额外目录（`extra_write_paths` / 会话授权写目录）的工作区外与动态删除直接交由操作系统沙盒兜底，护栏仅继续拦截语法硬拒、工作区根自身、`Critical` 关键路径与自定义规则。
    - **细粒度会话豁免**：跨平台删除命令（`rm`/`find`/`Remove-Item`/`rd`/`del`/`robocopy` 等）仅在删除工作区外路径时允许按安全父目录逐级放宽（如 `/tmp/*` 的严格子项，基于 AST 逐操作数校验并跳过根目录、盘根、家目录、工作区根与顶层系统目录），不开放动词级通配；自定义非删除危险规则支持对单段简单命令按 token 前缀放宽。
    - **确认弹窗与非交互模式**：弹窗标题直接展示风险分类与命中的危险语句，「拒绝」固定位于选项首位。设为 `on_denied = "deny"` 或前端不支持弹窗时直接拒绝；`moc --print --allow-tools bash|all` 默认拦截危险命令，需自动化放行时须显式传 `--allow-dangerous`（语法硬拒始终生效）。批准后的命令仍受当前会话沙盒模式约束。
 

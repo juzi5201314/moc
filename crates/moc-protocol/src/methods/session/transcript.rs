@@ -98,7 +98,11 @@ impl CompactStage {
     ///
     /// 各段首尾相接，所以单阶段压缩的轨迹就是 `[tokens_before, tokens_after]`。
     pub fn trail(tokens_before: u64, tokens_after: u64, stages: &[CompactStage]) -> Vec<u64> {
-        debug_assert!(stages.last().is_none_or(|stage| stage.tokens_after == tokens_after));
+        debug_assert!(
+            stages
+                .last()
+                .is_none_or(|stage| stage.tokens_after == tokens_after)
+        );
         let mut trail = Vec::with_capacity(stages.len() + 2);
         trail.push(tokens_before);
         trail.extend(stages.iter().map(|stage| stage.tokens_after));
@@ -115,6 +119,9 @@ impl CompactStage {
 #[serde(deny_unknown_fields)]
 pub struct CompactionInfo {
     pub method: String,
+    /// 本次摘要使用的模型选择器；旧日志或纯本地裁剪未记录时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub tokens_before: u64,
     pub tokens_after: u64,
     /// 压缩开始至 checkpoint 提交前的耗时；旧日志没有此字段。

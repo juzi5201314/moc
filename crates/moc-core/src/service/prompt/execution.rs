@@ -14,7 +14,7 @@ use super::request::build_request;
 use super::request::upstream_mismatches;
 use super::retry::has_visible_output;
 use super::retry::has_visible_reasoning;
-use super::stream::forward_event;
+use super::stream::DeltaBatcher;
 use super::tools::NOT_EXECUTED;
 use super::tools::execute_tool_batch;
 use super::tools::persist_tool_result;
@@ -24,11 +24,11 @@ use super::warnings::emit_request_retry;
 use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
-use crate::service::{CallOutcome, CallPhase};
 use crate::service::CoreInner;
 use crate::service::flush_plugin_notices;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
+use crate::service::{CallOutcome, CallPhase};
 use crate::session::entries::FailurePhase;
 use crate::session::store::now_ms;
 use crate::system_prompt::build;
@@ -880,12 +880,9 @@ pub(super) async fn run_prompt_locked(
                                     "{error}; overflow recovery did not create enough context space"
                                 );
                                 emit_fatal(op, &prompt_id, &message);
-                                let mut failure = PromptError::model(
-                                    error,
-                                    FailurePhase::Compaction,
-                                    attempts,
-                                )
-                                .mark_notified();
+                                let mut failure =
+                                    PromptError::model(error, FailurePhase::Compaction, attempts)
+                                        .mark_notified();
                                 failure.rpc.message = message;
                                 return Err(failure);
                             }
@@ -903,9 +900,8 @@ pub(super) async fn run_prompt_locked(
                                     final_reason = FinishReason::Cancelled;
                                     break 'turns;
                                 }
-                                let message = format!(
-                                    "{error}; overflow recovery failed: {compact_error}"
-                                );
+                                let message =
+                                    format!("{error}; overflow recovery failed: {compact_error}");
                                 emit_fatal(op, &prompt_id, &message);
                                 let mut failure =
                                     PromptError::compaction(compact_error).mark_notified();
@@ -952,23 +948,40 @@ pub(super) async fn run_prompt_locked(
                 let response_id = crate::ids::entry_id();
                 let mut interrupted = false;
                 let mut previews = super::preview::Previews::default();
-                let mut preview_tick = tokio::time::interval(super::preview::INTERVAL);
-                preview_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut preview_identities = Vec::new();
                 let mut text_spans = super::stream::TextSpans::default();
                 let mut reasoning_timing = super::stream::ReasoningTiming::default();
+                let mut delta_batcher = DeltaBatcher::default();
                 let response: Result<_, StreamRecovery> = loop {
+                    let delta_sleep = async {
+                        match delta_batcher.deadline() {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
+                    let preview_sleep = async {
+                        match previews.deadline() {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => {
+                            delta_batcher.flush(op, &prompt_id, &response_id);
                             interrupted = true;
                             break Ok(if guard.violation().is_some() { stream.discard(guard.reason()) } else { stream.interrupt() });
                         }
-                        _ = preview_tick.tick() => {
-                            previews.flush(op, &prompt_id);
+                        _ = delta_sleep => {
+                            delta_batcher.flush(op, &prompt_id, &response_id);
+                        }
+                        _ = preview_sleep => {
+                            delta_batcher.flush(op, &prompt_id, &response_id);
+                            previews.flush_due(op, &prompt_id);
                         }
                         event = stream.next_event() => {
                             if guard.violation().is_some() {
+                                delta_batcher.flush(op, &prompt_id, &response_id);
                                 interrupted = true;
                                 break Ok(stream.discard(guard.reason()));
                             }
@@ -989,7 +1002,8 @@ pub(super) async fn run_prompt_locked(
                                     let now = crate::session::store::now_ms();
                                     text_spans.observe(&event, now);
                                     reasoning_timing.observe(&event, now);
-                                    if previews.apply(&event) {
+                                    if previews.apply(&event) && previews.has_dirty() {
+                                        delta_batcher.flush(op, &prompt_id, &response_id);
                                         previews.flush(op, &prompt_id);
                                     }
                                     if model.thinking_level == crate::ThinkingLevel::Persistent
@@ -998,6 +1012,7 @@ pub(super) async fn run_prompt_locked(
                                         && let Some(deadline) = moc_llm::ReasoningItem::deadline(item)
                                         && persistent_deadline.as_deref() != Some(deadline)
                                     {
+                                        delta_batcher.flush(op, &prompt_id, &response_id);
                                         persistent_deadline = Some(deadline.to_owned());
                                         op.emit(SessionUpdate::PersistentDeadline {
                                             prompt_id: prompt_id.clone(),
@@ -1012,7 +1027,7 @@ pub(super) async fn run_prompt_locked(
                                     }
                                     // 直到整轮结束才能区分并行工具调用与抢先给出的最终答复。
                                     if !parallel || matches!(event, moc_llm::StreamEvent::Usage(_)) {
-                                        forward_event(op, &prompt_id, &response_id, event);
+                                        delta_batcher.push(op, &prompt_id, &response_id, event);
                                     }
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation)))
@@ -1021,6 +1036,7 @@ pub(super) async fn run_prompt_locked(
                                 {
                                     // 重复的思维链不会自己停下来：丢弃这次流、写一条纠偏提醒，
                                     // 然后重新请求。提醒落库后模型在新的请求里就能看到它。
+                                    delta_batcher.clear();
                                     thinking_redirects += 1;
                                     thinking_redirect = Some(violation.detail);
                                     let _ = stream.discard(FinishReason::Cancelled);
@@ -1028,12 +1044,14 @@ pub(super) async fn run_prompt_locked(
                                     continue 'turns;
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation))) => {
+                                    delta_batcher.flush(op, &prompt_id, &response_id);
                                     guard.stop(violation);
                                     interrupted = true;
                                     break Ok(stream.discard(guard.reason()));
                                 }
                                 Some(Err(error)) if error.is_capacity_error()
                                     && project_config.compaction.enabled && stream_overflows < 2 => {
+                                    delta_batcher.clear();
                                     let _ = stream.interrupt();
                                     break Err(StreamRecovery::Overflow);
                                 }
@@ -1043,14 +1061,17 @@ pub(super) async fn run_prompt_locked(
                                     }) && first_token_ms.is_none()
                                         && stream_signature_recoveries < 1 =>
                                 {
+                                    delta_batcher.clear();
                                     let _ = stream.interrupt();
                                     break Err(StreamRecovery::StripReasoning(error));
                                 }
                                 Some(Err(error)) => {
+                                    delta_batcher.flush(op, &prompt_id, &response_id);
                                     let failed = stream.discard(FinishReason::Cancelled);
                                     break Err(StreamRecovery::Retry(error, failed.usage));
                                 }
                                 None => {
+                                    delta_batcher.flush(op, &prompt_id, &response_id);
                                     let failed_usage = stream.usage();
                                     preview_identities = stream.tool_call_identities();
                                     match stream.finish().await {
@@ -1298,8 +1319,10 @@ pub(super) async fn run_prompt_locked(
                     .await;
                     break 'turns;
                 }
-                // 未复核的候选答复不写入历史、CLM 或缓存锚点，但与正常响应一样计费。
-                if !discard_answer {
+                let empty_interrupted = interrupted && response.message.content.is_empty();
+                // 未复核的候选答复以及尚未产生任何内容即被取消的响应不写入历史、CLM 或缓存锚点，
+                // 避免在相邻用户消息间夹入空 assistant 记录，但仍正常计费并由外层记录终态。
+                if !discard_answer && !empty_interrupted {
                     if parallel {
                         super::stream::forward_deferred(op, &prompt_id, &response_id, &response);
                     }
@@ -1430,7 +1453,9 @@ pub(super) async fn run_prompt_locked(
                     join_sidekick = true;
                     continue 'turns;
                 }
-                if engine == moc_protocol::methods::SessionEngine::ClmExperimental {
+                if !empty_interrupted
+                    && engine == moc_protocol::methods::SessionEngine::ClmExperimental
+                {
                     crate::tools::clm::append_message(
                         &inner.sessions,
                         &record.state,

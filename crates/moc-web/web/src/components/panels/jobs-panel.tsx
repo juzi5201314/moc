@@ -19,6 +19,7 @@ import { formatDuration } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { jobStatusClass, jobStatusLabel } from "@/lib/job-view";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import type { JobInfo, JobOutputResult, JobResult } from "@/protocol/types";
 import { openFile } from "@/store/files";
@@ -36,7 +37,8 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [output, setOutput] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const hasRunningJob = useMemo(() => jobs.some((job) => job.duration_ms == null), [jobs]);
+  const now = useWindowAwareNow(!isDraft && hasRunningJob);
 
   const selected = useMemo(
     () => (selectedId ? (jobs.find((item) => item.job_id === selectedId) ?? null) : null),
@@ -56,12 +58,10 @@ export function JobsPanel({ sessionId }: { sessionId: string }) {
       .finally(() => setLoading(false));
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话时重新拉取任务列表并每秒更新运行耗时
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话时重新拉取任务列表
   useEffect(() => {
     if (isDraft) return;
     reload();
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
   }, [isDraft, sessionId]);
 
   const loadOutput = (job: JobInfo) => {

@@ -289,8 +289,10 @@ function resolveActiveSwarm(
 function swarmWorkingLabel(swarm: SessionSwarmStatus, translate: typeof defaultTranslate): string {
   const members = swarm.pulse?.members ?? 0;
   const working = swarm.pulse?.working ?? 0;
-  if (members > 0) return translate("sb.status_swarm_working", { working, members });
-  return translate("sb.status_swarm_running");
+  if (working > 0 && members > 0) {
+    return translate("sb.status_swarm_working", { working, members });
+  }
+  return working > 0 ? translate("sb.status_swarm_running") : translate("sb.status_swarm_waiting");
 }
 
 export function resolveSessionStatus(input: ResolveSessionStatusInput): ResolvedSessionStatus {

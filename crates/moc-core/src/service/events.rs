@@ -1308,7 +1308,9 @@ fn apply_update_to_projection(
                 op.active_tools.retain(|t| t.tool_call_id != *tool_call_id);
             }
         }
-        SessionUpdate::PersistentDeadline { deadline, local, .. } => {
+        SessionUpdate::PersistentDeadline {
+            deadline, local, ..
+        } => {
             if let Some(op) = &mut state.active_operation {
                 op.persistent_deadline = Some(deadline.clone());
                 op.persistent_local = *local;
@@ -1574,6 +1576,11 @@ fn estimate_update_bytes(update: &SessionUpdate) -> usize {
         },
         SessionUpdate::JobOutput { tail, .. } => BASE + tail.len(),
         SessionUpdate::SwarmWake { body, .. } => BASE + body.len(),
+        SessionUpdate::SwarmActivityChanged {
+            swarm_id,
+            member,
+            activity,
+        } => BASE + swarm_id.len() + member.len() + activity.as_deref().map_or(0, str::len),
         SessionUpdate::PlanSubmitted { plan } | SessionUpdate::PlanUpdated { plan } => {
             BASE + plan.markdown.len()
         }
@@ -1617,10 +1624,8 @@ pub(crate) fn broadcast_status_to_sinks(
                             sink.notify::<SessionStatusUpdated>(summary),
                         )
                         .await;
-                        if matches!(
-                            sent,
-                            Ok(Err(moc_protocol::ProtocolError::ConnectionClosed))
-                        ) || sink.is_closed()
+                        if matches!(sent, Ok(Err(moc_protocol::ProtocolError::ConnectionClosed)))
+                            || sink.is_closed()
                         {
                             sinks.lock().remove(&id);
                         }
@@ -1826,7 +1831,10 @@ mod tests {
             },
         );
         let summary = hub.status_summary().unwrap();
-        assert_eq!(summary.activity_kind, Some(SessionActivityKind::RateLimited));
+        assert_eq!(
+            summary.activity_kind,
+            Some(SessionActivityKind::RateLimited)
+        );
         hub.publish(
             Some("op-1".into()),
             SessionUpdate::ProviderWaiting {
@@ -2055,8 +2063,8 @@ mod tests {
         use moc_protocol::methods::SwarmPulse;
 
         let (hub, emitted) = new_test_hub();
-        let make = |root_id: &str, revision: u64, phase: SwarmPhase, paused: bool, pulse| {
-            SwarmSummary {
+        let make =
+            |root_id: &str, revision: u64, phase: SwarmPhase, paused: bool, pulse| SwarmSummary {
                 root_id: root_id.into(),
                 swarm_id: "sw_1".into(),
                 phase,
@@ -2067,8 +2075,7 @@ mod tests {
                 paused,
                 automatic: false,
                 pulse,
-            }
-        };
+            };
 
         // 非根会话忽略 SwarmChanged
         hub.publish(
@@ -2135,7 +2142,10 @@ mod tests {
                 ),
             },
         );
-        assert_eq!(hub.status_summary().unwrap().swarm.unwrap().pulse.working, 2);
+        assert_eq!(
+            hub.status_summary().unwrap().swarm.unwrap().pulse.working,
+            2
+        );
         assert!(emitted.lock().is_empty());
 
         hub.publish(
@@ -2155,14 +2165,23 @@ mod tests {
                 ),
             },
         );
-        assert_eq!(hub.status_summary().unwrap().swarm.unwrap().pulse.working, 1);
+        assert_eq!(
+            hub.status_summary().unwrap().swarm.unwrap().pulse.working,
+            1
+        );
         assert_eq!(emitted.lock().len(), 1);
 
         // Complete 且无活动/中断成员或 Off 时清空侧栏蜂群投影
         hub.publish(
             None,
             SessionUpdate::SwarmChanged {
-                summary: make("ses_test", 3, SwarmPhase::Complete, false, SwarmPulse::default()),
+                summary: make(
+                    "ses_test",
+                    3,
+                    SwarmPhase::Complete,
+                    false,
+                    SwarmPulse::default(),
+                ),
             },
         );
         assert!(hub.status_summary().unwrap().swarm.is_none());
@@ -2229,7 +2248,11 @@ mod tests {
             },
         );
         hub1.mark_unloaded(false);
-        let unloaded = emitted.lock().last().cloned().expect("卸载时应广播 Idle 摘要");
+        let unloaded = emitted
+            .lock()
+            .last()
+            .cloned()
+            .expect("卸载时应广播 Idle 摘要");
         assert_eq!(unloaded.state, SessionRunState::Idle);
 
         // 重建第二代 hub 后，初始摘要与新运行态广播的版本号都必须严格大于卸载前版本。
@@ -2246,7 +2269,11 @@ mod tests {
                 started_at_ms: 30,
             },
         );
-        let running = emitted.lock().last().cloned().expect("重启运行应广播 Running 摘要");
+        let running = emitted
+            .lock()
+            .last()
+            .cloned()
+            .expect("重启运行应广播 Running 摘要");
         assert_eq!(running.state, SessionRunState::Running);
         assert!(running.version > initial.version);
         assert!(running.version > unloaded.version);

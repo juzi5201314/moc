@@ -159,6 +159,10 @@ pub struct State {
     pub initialize: Option<InitializeParams>,
     /// 一次行为脚本。
     pub prompt_mode: PromptMode,
+    /// `session/list` 阻塞门禁（用于验证常规短请求并发上限）。
+    pub list_gate: Option<Arc<Notify>>,
+    /// 正在跑的 `session/list` 数量。
+    pub running_lists: usize,
     /// 正在跑的提示数量与峰值（并发观察）。
     pub running_prompts: usize,
     /// 并发峰值。
@@ -289,6 +293,8 @@ impl ScriptedService {
                     },
                     initialize: None,
                     prompt_mode: PromptMode::Full,
+                    list_gate: None,
+                    running_lists: 0,
                     running_prompts: 0,
                     peak_prompts: 0,
                     asks: Vec::new(),
@@ -798,8 +804,17 @@ impl AgentService for ScriptedService {
         _ctx: RequestContext,
         _params: SessionListParams,
     ) -> Result<SessionListResult, RpcError> {
+        let gate = {
+            let mut state = self.state();
+            state.calls.push("session_list".to_owned());
+            state.running_lists += 1;
+            state.list_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         let mut state = self.state();
-        state.calls.push("session_list".to_owned());
+        state.running_lists -= 1;
         let mut sessions: Vec<SessionInfo> = state
             .sessions
             .values()
@@ -1286,6 +1301,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::PromptRewound { .. } => "prompt_rewound",
         SessionUpdate::GoalChanged { .. } => "goal_changed",
         SessionUpdate::SwarmChanged { .. } => "swarm_changed",
+        SessionUpdate::SwarmActivityChanged { .. } => "swarm_activity_changed",
         SessionUpdate::SwarmWake { .. } => "swarm_wake",
         SessionUpdate::GoalRoundMessage { .. } => "goal_round_message",
         SessionUpdate::BrowserStateChanged { .. } => "browser_state_changed",

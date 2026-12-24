@@ -338,6 +338,11 @@ pub(super) fn handle(
                                     actions.model_uri_pick = Some((replace_range.clone(), selector));
                                     actions.close = true;
                                 }
+                                crate::modal::ModelTarget::CompactModel { replace_range } => {
+                                    actions.compact_model_pick =
+                                        Some((replace_range.clone(), selector));
+                                    actions.close = true;
+                                }
                                 crate::modal::ModelTarget::Config { path, label } => {
                                     actions.config_pick =
                                         Some((path.clone(), label.clone(), selector));

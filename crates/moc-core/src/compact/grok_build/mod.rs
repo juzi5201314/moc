@@ -48,6 +48,7 @@ pub(crate) async fn compact(
 ) -> Result<moc_protocol::methods::CompactResult, CoreError> {
     let super::SoftInput {
         sampler,
+        session_model,
         op,
         state,
         messages,
@@ -86,6 +87,7 @@ pub(crate) async fn compact(
             Ok(raw) if !prompt::is_degenerate_summary(&raw) => {
                 return finish(
                     sampler,
+                    session_model,
                     state,
                     instructions,
                     prompt::clean_summary(&raw),
@@ -124,6 +126,7 @@ pub(crate) async fn compact(
             Ok(raw) if !prompt::is_degenerate_summary(&raw) => {
                 return finish(
                     sampler,
+                    session_model,
                     state,
                     instructions,
                     prompt::clean_summary(&raw),
@@ -241,6 +244,7 @@ fn classify_llm_failure(llm: &moc_llm::LlmError) -> SampleFailure {
 /// 提交 checkpoint：full-replace 历史 + 运行时提醒；写历史归档指引但不重复运行状态。
 async fn finish(
     sampler: &Sampler<'_>,
+    session_model: &ResolvedModel,
     state: &SessionState,
     instructions: Option<&str>,
     summary: String,
@@ -249,7 +253,7 @@ async fn finish(
     let record = sampler.inner.sessions.get(&state.session.id).await?;
     let archive = super::archive::write(&record.paths, state).await?;
     let reminder = super::checkpoint::snapshot(sampler.inner, state, "grok_build", archive).await?;
-    let counter = super::TokenCounter::for_model(sampler.model);
+    let counter = super::TokenCounter::for_model(session_model);
     let mut tokens_after = budget.fixed_tokens;
     if let Some(query) = pending_last_query(state) {
         tokens_after = tokens_after.saturating_add(counter.message_tokens(&query));

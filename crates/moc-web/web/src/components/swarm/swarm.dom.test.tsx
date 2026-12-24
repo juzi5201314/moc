@@ -20,6 +20,7 @@ import type {
   SwarmMessage,
   SwarmSummary,
 } from "@/protocol/types";
+import { beginAttach, commitAttach, resetSubscriptionsForTest } from "@/store/subscriptions";
 import { useTranscript } from "@/store/transcript";
 import { historyAfter, useHistory } from "./data";
 import {
@@ -1177,4 +1178,186 @@ it("Threads 优先使用 group_summaries、组内状态置顶折叠已完成项�
   fireEvent.click(phase1Btn);
   expect(within(threadsSection).getByText("Bootstrap core state")).toBeTruthy();
   expect(within(threadsSection).getByText("Task d1")).toBeTruthy();
+});
+
+it("无 suspended 的 stopped 工蜂在总览与状态点中不再伪装成 Not started / Live / Done", async () => {
+  useI18n.setState({ locale: "zh" });
+  const stoppedBoard: SwarmBoard = {
+    ...board,
+    summary: {
+      ...summary,
+      phase: "running",
+      paused: false,
+      pulse: { members: 3, working: 0, queued: 0, interrupted: 0 },
+    },
+    members: [
+      { ...board.members[0], status: "waiting" },
+      {
+        ...author,
+        name: "deploy",
+        session_id: "s-deploy",
+        group: "本机部署",
+        task_title: "提交快照并替换本机服务",
+        status: "stopped",
+        suspended: false,
+        done: false,
+        reason: null,
+        last_post: { seq: 127, text: "已发现上层卸载问题" },
+      },
+      {
+        ...author,
+        name: "frontend",
+        session_id: "s-fe",
+        group: "前端",
+        status: "waiting",
+        done: true,
+      },
+    ],
+  };
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({ board: stoppedBoard, read_only: false });
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+
+  // 右上状态指示器显示 Stopped，不冒充 Live 或 Waiting。
+  expect((await view.findByRole("status")).textContent).toBe("Stopped");
+  // Attention 区块显式列出无 reason 的 stopped 未完工成员。
+  const attention = view.getByRole("region", { name: "Attention" });
+  expect(within(attention).getByText("@deploy")).toBeTruthy();
+  // Thread 卡片显示 Stopped，绝不误显为 Not started。
+  const threads = view.getByRole("region", { name: "Threads" });
+  expect(within(threads).getByText("Stopped")).toBeTruthy();
+  expect(within(threads).queryByText("Not started")).toBeNull();
+  // 蜜蜂姿态不再是休眠 parked（无 zZ），而是 error 告警。
+  const deployBee = view.getByRole("button", { name: "@deploy · Stopped" }).querySelector("svg");
+  expect(deployBee?.getAttribute("data-pose")).toBe("error");
+
+  // 若 phase 已切至 Complete 且仍有未完工 stopped 成员，状态点保留告警后缀而不纯绿显示 Done。
+  cleanup();
+  call.mockResolvedValue({
+    board: { ...stoppedBoard, summary: { ...stoppedBoard.summary, phase: "complete" } },
+    read_only: false,
+  });
+  const doneView = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+  expect((await doneView.findByRole("status")).textContent).toBe("Done · Stopped");
+});
+
+it("swarm_activity_changed 原地更新活动短语且不触发 swarm/view，失焦期间推迟背景重拉至恢复聚焦", async () => {
+  useI18n.setState({ locale: "zh" });
+  resetSubscriptionsForTest();
+  const baseSummary: SwarmSummary = {
+    ...summary,
+    phase: "running",
+    paused: false,
+    revision: 20,
+    pulse: { members: 2, working: 1, queued: 0, interrupted: 0 },
+  };
+  const liveBoard: SwarmBoard = {
+    ...board,
+    summary: baseSummary,
+    members: [
+      { ...board.members[0], status: "waiting" },
+      { ...author, status: "working", activity: "Read old.rs" },
+    ],
+  };
+
+  useTranscript.getState().ensureView({
+    id: "test",
+    title: "test",
+    model: "m",
+    permission: "full",
+    engine: "standard",
+    autonomy: "default",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    cwd: "/tmp",
+    created_at_ms: 0,
+    updated_at_ms: 0,
+  });
+  useTranscript.getState().mutate("test", (v) => {
+    v.swarm = baseSummary;
+  });
+  beginAttach("test", "observe");
+  commitAttach(
+    "test",
+    {
+      subscription_id: "sub-1",
+      epoch: 1,
+      seq: 1,
+      read_only: true,
+      snapshot: { kind: "inline", snapshot: {} as never },
+    } as never,
+    "observe",
+    () => {},
+  );
+
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "swarm/view") return { board: liveBoard, read_only: false };
+    throw new Error(method);
+  });
+
+  const view = render(
+    <TooltipProvider>
+      <SwarmPanel sessionId="test" />
+    </TooltipProvider>,
+  );
+  expect((await view.findAllByText("Read old.rs")).length).toBeGreaterThan(0);
+  expect(call.mock.calls.filter(([m]) => m === "swarm/view")).toHaveLength(1);
+  // Running 卡片里的 xs 尺寸 BeeChip 保留 working 姿态但使用静态单 SVG，不提升双振翅 GPU 合成层。
+  const runningSection = view.getByRole("region", { name: "Running" });
+  expect(runningSection.querySelector("svg[data-pose='working']")).not.toBeNull();
+  expect(runningSection.querySelector(".moc-bee-wing-front")).toBeNull();
+
+  // 1) 轻量活动事件直接原地修补 Running 卡片活动短语，零额外 swarm/view RPC。
+  act(() => {
+    (rpc as unknown as { handleMessage: (msg: unknown) => void }).handleMessage({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        session_id: "test",
+        subscription_id: "sub-1",
+        epoch: 1,
+        seq: 2,
+        update: {
+          type: "swarm_activity_changed",
+          swarm_id: "a",
+          member: "author",
+          activity: "Edit parser.rs",
+        },
+      },
+    });
+  });
+  expect((await view.findAllByText("Edit parser.rs")).length).toBeGreaterThan(0);
+  expect(call.mock.calls.filter(([m]) => m === "swarm/view")).toHaveLength(1);
+
+  // 2) 窗口失焦期间收到新的 SwarmChanged 修订号，推迟到恢复聚焦后一次性补拉。
+  act(() => {
+    window.dispatchEvent(new Event("blur"));
+  });
+  const rev21: SwarmSummary = { ...baseSummary, revision: 21 };
+  call.mockImplementation(async (method) => {
+    if (method === "swarm/view")
+      return { board: { ...liveBoard, summary: rev21 }, read_only: false };
+    throw new Error(method);
+  });
+  act(() => {
+    useTranscript.getState().mutate("test", (v) => {
+      v.swarm = rev21;
+    });
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  expect(call.mock.calls.filter(([m]) => m === "swarm/view")).toHaveLength(1);
+
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await waitFor(() => expect(call.mock.calls.filter(([m]) => m === "swarm/view")).toHaveLength(2));
+  resetSubscriptionsForTest();
 });

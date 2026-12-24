@@ -206,7 +206,6 @@ pub(crate) struct BuiltinSkillFlags {
 }
 
 impl CoreInner {
-
     /// 获取或创建会话的有序事件中心；卸载后重新创建时保证 `epoch` 严格递增。
     pub(crate) fn session_hub(&self, session_id: &str) -> Arc<SessionEventHub> {
         let mut hubs = self.session_hubs.lock();
@@ -393,10 +392,7 @@ impl CoreInner {
     }
 
     /// 获取或创建指定供应商的自适应并发门控器。
-    pub(crate) fn provider_gate(
-        &self,
-        provider_id: &str,
-    ) -> Arc<crate::concurrency::ProviderGate> {
+    pub(crate) fn provider_gate(&self, provider_id: &str) -> Arc<crate::concurrency::ProviderGate> {
         if let Some(gate) = self.provider_gates.read().get(provider_id).cloned() {
             return gate;
         }
@@ -1047,9 +1043,9 @@ impl CoreInner {
                             .list()
                             .iter()
                             .any(|job| job.status == moc_protocol::methods::JobStatus::Running)
-                        || self
-                            .session_hub_if_present(id)
-                            .is_some_and(|hub| hub.has_subscribers() || hub.has_pending_interactions())
+                        || self.session_hub_if_present(id).is_some_and(|hub| {
+                            hub.has_subscribers() || hub.has_pending_interactions()
+                        })
                     {
                         None
                     } else {
@@ -1129,7 +1125,8 @@ impl CoreInner {
             } else {
                 IDLE_SESSION_TTL_MS
             };
-            let over_budget = remaining_count > MAX_IDLE_SESSIONS || remaining_bytes > MAX_IDLE_BYTES;
+            let over_budget =
+                remaining_count > MAX_IDLE_SESSIONS || remaining_bytes > MAX_IDLE_BYTES;
             let expired = idle_ms >= ttl_ms && (is_subagent || remaining_count > 1);
             if over_budget || expired {
                 if self.try_evict_idle_session(&id, &record, &protected).await {
@@ -1368,13 +1365,10 @@ impl CoreInner {
             .tools
             .catalog(&snapshot, manager, plugins, scope)
             .map_err(|err| CoreError::Tool(err.to_string()))?;
-        Ok(crate::tools::declarations::render_signatures(
-            &catalog,
-            engine,
-            ask_supported,
-            config,
+        Ok(
+            crate::tools::declarations::render_signatures(&catalog, engine, ask_supported, config)
+                .unwrap_or_default(),
         )
-        .unwrap_or_default())
     }
 
     /// 获取该项目的插件宿主：没有就发现并加载，目录内容变了就重建。
@@ -1447,6 +1441,7 @@ impl CoreInner {
         cwd: &Path,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let config = self.project_config(cwd)?;
+        self.watch_skill_dirs(cwd, &config);
         let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
         if let Some(index) = self.skill_indexes.read().get(&key).cloned() {
             return Ok(index);
@@ -1461,6 +1456,92 @@ impl CoreInner {
         let index = Arc::new(discovered);
         self.skill_indexes.write().insert(key, Arc::clone(&index));
         Ok(index)
+    }
+
+    fn watch_skill_dirs(&self, cwd: &Path, config: &crate::config::ResolvedConfig) {
+        use notify::Watcher;
+        let project_root =
+            crate::system_prompt::context_files::git_root(cwd).unwrap_or_else(|| cwd.to_owned());
+        let mut roots = Vec::new();
+        if config.skills.moc_project {
+            roots.push(project_root.join(".moc/skills"));
+        }
+        if config.skills.agents_project {
+            roots.push(project_root.join(".agents/skills"));
+        }
+        roots.extend(
+            config
+                .skills
+                .dirs
+                .iter()
+                .map(|dir| crate::config::expand_user_path(dir)),
+        );
+        if config.skills.moc_user {
+            roots.push(config.home.join("skills"));
+        }
+        if config.skills.agents_user {
+            if let Some(home) = config.user_home.as_deref() {
+                roots.push(home.join(".agents/skills"));
+            }
+        }
+        let mut watched = self.skill_watch_roots.lock();
+        let mut watcher = self.skill_watcher.lock();
+        for root in roots.into_iter().filter(|root| root.is_dir()) {
+            let key = std::fs::canonicalize(&root).unwrap_or(root);
+            if watched.contains(&key) {
+                continue;
+            }
+            if watcher.is_none() {
+                let skill_indexes = Arc::clone(&self.skill_indexes);
+                let global_sinks = Arc::clone(&self.global_sinks);
+                let runtime_handle = tokio::runtime::Handle::try_current().ok();
+                let pending_notify = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    let event = match event {
+                        Ok(event) => event,
+                        Err(error) => {
+                            tracing::warn!(%error, "技能目录监听失败");
+                            return;
+                        }
+                    };
+                    if !is_skill_mutation_event(&event) {
+                        return;
+                    }
+                    skill_indexes.write().clear();
+                    if pending_notify.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        return;
+                    }
+                    if let Some(handle) = &runtime_handle {
+                        let skill_indexes = Arc::clone(&skill_indexes);
+                        let global_sinks = Arc::clone(&global_sinks);
+                        let pending_notify = Arc::clone(&pending_notify);
+                        handle.spawn(async move {
+                            tokio::time::sleep(SKILL_WATCH_DEBOUNCE).await;
+                            pending_notify.store(false, std::sync::atomic::Ordering::Release);
+                            skill_indexes.write().clear();
+                            broadcast_skills_changed(&global_sinks);
+                        });
+                    } else {
+                        pending_notify.store(false, std::sync::atomic::Ordering::Release);
+                        broadcast_skills_changed(&global_sinks);
+                    }
+                }) {
+                    Ok(created) => *watcher = Some(created),
+                    Err(error) => {
+                        tracing::warn!(%error, "创建技能目录监听器失败");
+                        return;
+                    }
+                }
+            }
+            if let Some(watcher) = watcher.as_mut() {
+                match watcher.watch(&key, notify::RecursiveMode::Recursive) {
+                    Ok(()) => {
+                        watched.insert(key);
+                    }
+                    Err(error) => tracing::warn!(path = %key.display(), %error, "监听技能目录失败"),
+                }
+            }
+        }
     }
 
     pub(crate) fn builtin_skill_flags_for_caps(
@@ -1656,6 +1737,35 @@ async fn broadcast_mcp_status(
     }
 }
 
+/// 技能目录变更通知防抖窗口：合并一次保存/拷贝产生的连续文件事件。
+const SKILL_WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// 只将真实增删改视为技能目录变更；忽略 Linux inotify 的只读 `IN_OPEN`/`IN_CLOSE_NOWRITE`
+/// 及 `atime` 更新，防止 `project_skills()` 扫描读取本身反向清空索引缓存并引发广播风暴。
+fn is_skill_mutation_event(event: &notify::Event) -> bool {
+    use notify::event::{EventKind, MetadataKind, ModifyKind};
+    if event.paths.is_empty() {
+        return false;
+    }
+    match event.kind {
+        EventKind::Create(_) | EventKind::Remove(_) => true,
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)) => false,
+        EventKind::Modify(_) => true,
+        EventKind::Access(_) | EventKind::Any | EventKind::Other => false,
+    }
+}
+
+fn broadcast_skills_changed(
+    global_sinks: &parking_lot::Mutex<std::collections::HashMap<u64, moc_protocol::UpdateSink>>,
+) {
+    let sinks = global_sinks.lock();
+    for sink in sinks.values() {
+        let _ = sink.try_notify::<moc_protocol::methods::SkillsChangedMethod>(
+            moc_protocol::methods::SkillsChanged {},
+        );
+    }
+}
+
 /// 非阻塞判断蜂群运行时是否仍处于活跃或布防态；锁被在途事务持有时保守视为活跃，避免误回收或死锁。
 fn swarm_keeps_runtime_alive(runtime: &SessionRuntime) -> bool {
     let Some(store) = runtime.swarm.get() else {
@@ -1779,5 +1889,38 @@ mod tests {
             })
             .await;
         assert_eq!(after_consumed.warning, None);
+    }
+
+    #[test]
+    fn skill_mutation_filter_ignores_read_only_access_events() {
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, EventKind, MetadataKind, ModifyKind,
+            RemoveKind,
+        };
+        let path = std::path::PathBuf::from("/tmp/skills/demo/SKILL.md");
+        let make = |kind| notify::Event::new(kind).add_path(path.clone());
+
+        assert!(!is_skill_mutation_event(&make(EventKind::Access(
+            AccessKind::Open(AccessMode::Read)
+        ))));
+        assert!(!is_skill_mutation_event(&make(EventKind::Access(
+            AccessKind::Close(AccessMode::Read)
+        ))));
+        assert!(!is_skill_mutation_event(&make(EventKind::Modify(
+            ModifyKind::Metadata(MetadataKind::AccessTime)
+        ))));
+        assert!(!is_skill_mutation_event(&notify::Event::new(
+            EventKind::Create(CreateKind::File)
+        )));
+
+        assert!(is_skill_mutation_event(&make(EventKind::Create(
+            CreateKind::File
+        ))));
+        assert!(is_skill_mutation_event(&make(EventKind::Modify(
+            ModifyKind::Data(DataChange::Content)
+        ))));
+        assert!(is_skill_mutation_event(&make(EventKind::Remove(
+            RemoveKind::File
+        ))));
     }
 }

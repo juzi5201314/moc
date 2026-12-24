@@ -583,11 +583,12 @@ pub(super) async fn manage(
             } else {
                 6
             };
-            Ok(ConfigReply::PricingSuggestions(
-                inner
-                    .pricing
-                    .suggest(&config, &model_id, query.as_deref(), limit),
-            ))
+            Ok(ConfigReply::PricingSuggestions(inner.pricing.suggest(
+                &config,
+                &model_id,
+                query.as_deref(),
+                limit,
+            )))
         }
         ConfigAction::SetPricingAlias { model_id, target } => {
             let key = crate::pricing::strip_builtin_thinking_level(
@@ -609,12 +610,8 @@ pub(super) async fn manage(
                     let trimmed = raw.trim().to_owned();
                     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
                         return Err(CoreError::Config(
-                            moc_i18n::t!(
-                                "core.pricing.alias_invalid",
-                                alias = key,
-                                target = raw
-                            )
-                            .into_owned(),
+                            moc_i18n::t!("core.pricing.alias_invalid", alias = key, target = raw)
+                                .into_owned(),
                         ));
                     }
                     Some(trimmed)
@@ -658,50 +655,54 @@ pub(crate) async fn persist_sandbox_rule(
     let boot = inner.boot.clone();
     let cwd_buf = cwd.to_path_buf();
     let rule = rule.to_owned();
-    let resolved = tokio::task::spawn_blocking(move || -> Result<crate::config::ResolvedConfig, CoreError> {
-        let view = editor::inspect(&boot, scope, &cwd_buf)?;
-        let mut doc = if view.document.is_object() {
-            view.document
-        } else {
-            serde_json::json!({})
-        };
-        let existing: Vec<String> = doc
-            .get("sandbox")
-            .and_then(|s| s.get(field))
-            .and_then(|v| v.as_array())
-            .or_else(|| {
-                view.effective
-                    .get("sandbox")
-                    .and_then(|s| s.get(field))
-                    .and_then(|v| v.as_array())
-            })
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut next = existing;
-        if !next.iter().any(|item| item == &rule) {
-            next.push(rule);
-        }
-        let root = doc.as_object_mut().expect("doc 为 JSON 对象");
-        let sandbox = root
-            .entry("sandbox")
-            .or_insert_with(|| serde_json::json!({}));
-        if !sandbox.is_object() {
-            *sandbox = serde_json::json!({});
-        }
-        sandbox
-            .as_object_mut()
-            .expect("sandbox 为 JSON 对象")
-            .insert(
-                field.to_owned(),
-                serde_json::Value::Array(next.into_iter().map(serde_json::Value::String).collect()),
-            );
-        editor::save(&boot, scope, &cwd_buf, doc, &view.revision)
-    })
+    let resolved = tokio::task::spawn_blocking(
+        move || -> Result<crate::config::ResolvedConfig, CoreError> {
+            let view = editor::inspect(&boot, scope, &cwd_buf)?;
+            let mut doc = if view.document.is_object() {
+                view.document
+            } else {
+                serde_json::json!({})
+            };
+            let existing: Vec<String> = doc
+                .get("sandbox")
+                .and_then(|s| s.get(field))
+                .and_then(|v| v.as_array())
+                .or_else(|| {
+                    view.effective
+                        .get("sandbox")
+                        .and_then(|s| s.get(field))
+                        .and_then(|v| v.as_array())
+                })
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut next = existing;
+            if !next.iter().any(|item| item == &rule) {
+                next.push(rule);
+            }
+            let root = doc.as_object_mut().expect("doc 为 JSON 对象");
+            let sandbox = root
+                .entry("sandbox")
+                .or_insert_with(|| serde_json::json!({}));
+            if !sandbox.is_object() {
+                *sandbox = serde_json::json!({});
+            }
+            sandbox
+                .as_object_mut()
+                .expect("sandbox 为 JSON 对象")
+                .insert(
+                    field.to_owned(),
+                    serde_json::Value::Array(
+                        next.into_iter().map(serde_json::Value::String).collect(),
+                    ),
+                );
+            editor::save(&boot, scope, &cwd_buf, doc, &view.revision)
+        },
+    )
     .await
     .map_err(|error| CoreError::Config(error.to_string()))??;
     *inner.config.write() = Arc::new(resolved);
@@ -1020,9 +1021,15 @@ mod tests {
         .unwrap();
 
         // 1. 先持久化全局规则 `/tmp`
-        persist_sandbox_rule(&core.inner, ConfigScope::Global, &boot.cwd, "allowed_dirs", "/tmp")
-            .await
-            .expect("写入全局允许目录成功");
+        persist_sandbox_rule(
+            &core.inner,
+            ConfigScope::Global,
+            &boot.cwd,
+            "allowed_dirs",
+            "/tmp",
+        )
+        .await
+        .expect("写入全局允许目录成功");
         let after_global = core.inner.project_config(&boot.cwd).unwrap();
         assert_eq!(after_global.sandbox.allowed_dirs.len(), 1);
         assert_eq!(after_global.sandbox.allowed_dirs[0].raw(), "/tmp");

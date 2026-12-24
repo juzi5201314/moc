@@ -85,50 +85,62 @@ it("Overview Panel 展示排序后的 Subagents 与自然语言 Artifacts，点�
   ];
   useTranscript.setState({ bySession: { [sessionInfo.id]: view } });
 
-  vi.spyOn(rpc, "call").mockImplementation(((method: string, params?: { uri?: string }) => {
+  vi.spyOn(rpc, "call").mockImplementation(((method: string, params?: { uris?: string[] }) => {
     if (method === "agent/list") {
       return Promise.resolve({ agents: Object.values(view.agents), roles: [] });
     }
-    if (method === "resource/list" && params?.uri === "artifact://artifacts") {
-      return Promise.resolve({
-        uri: "artifact://artifacts",
-        truncated: false,
-        entries: [
+    if (method === "resource/list_batch") {
+      const results = new Map<string, unknown>([
+        [
+          "artifact://artifacts",
           {
-            name: "report.md",
-            title: "架构调研报告",
-            uri: "artifact://artifacts/report.md",
-            kind: "file",
-            modified_ms: 3000,
-          },
-          {
-            name: "perf-chart.png",
-            uri: "artifact://artifacts/perf-chart.png",
-            kind: "file",
-            modified_ms: 1000,
-          },
-          {
-            name: "plain-notes.md",
-            uri: "artifact://artifacts/plain-notes.md",
-            kind: "file",
-            modified_ms: 500,
-          },
-        ],
-      });
-    }
-    if (method === "resource/list" && params?.uri === "artifact://widgets") {
-      return Promise.resolve({
-        uri: "artifact://widgets",
-        truncated: false,
-        entries: [
-          {
-            name: "session-status-layouts.html",
-            title: "HTML 原始标题",
-            uri: "artifact://widgets/session-status-layouts.html",
-            kind: "file",
-            modified_ms: 2000,
+            uri: "artifact://artifacts",
+            truncated: false,
+            entries: [
+              {
+                name: "report.md",
+                title: "架构调研报告",
+                uri: "artifact://artifacts/report.md",
+                kind: "file",
+                modified_ms: 3000,
+              },
+              {
+                name: "perf-chart.png",
+                uri: "artifact://artifacts/perf-chart.png",
+                kind: "file",
+                modified_ms: 1000,
+              },
+              {
+                name: "plain-notes.md",
+                uri: "artifact://artifacts/plain-notes.md",
+                kind: "file",
+                modified_ms: 500,
+              },
+            ],
           },
         ],
+        [
+          "artifact://widgets",
+          {
+            uri: "artifact://widgets",
+            truncated: false,
+            entries: [
+              {
+                name: "session-status-layouts.html",
+                title: "HTML 原始标题",
+                uri: "artifact://widgets/session-status-layouts.html",
+                kind: "file",
+                modified_ms: 2000,
+              },
+            ],
+          },
+        ],
+      ]);
+      return Promise.resolve({
+        items: (params?.uris ?? []).map((uri) => ({
+          uri,
+          result: results.get(uri) ?? { uri, truncated: false, entries: [] },
+        })),
       });
     }
     return Promise.resolve({});

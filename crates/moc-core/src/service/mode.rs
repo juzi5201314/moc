@@ -156,11 +156,7 @@ pub fn emit_grill_change(inner: &CoreInner, session_id: &str, intensity: GrillIn
 }
 
 /// 推送访谈决策面包屑列表更新。
-pub fn emit_grill_decisions(
-    inner: &CoreInner,
-    session_id: &str,
-    decisions: Vec<GrillDecision>,
-) {
+pub fn emit_grill_decisions(inner: &CoreInner, session_id: &str, decisions: Vec<GrillDecision>) {
     inner.publish_session_update(
         session_id,
         None,
@@ -438,7 +434,7 @@ async fn approve_plan_body(
             op,
             &params.session_id,
             Some("Preserve the plan and key decisions"),
-            Some(&execution_model.selector),
+            None,
             Some(plan.markdown.as_str()),
         )
         .await

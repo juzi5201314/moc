@@ -1,7 +1,7 @@
 "use client";
 
 import type { CSSProperties, ElementType } from "react";
-import { memo, useMemo } from "react";
+import { memo } from "react";
 import { cn } from "@/lib/utils";
 
 export interface TextShimmerProps {
@@ -9,6 +9,7 @@ export interface TextShimmerProps {
   as?: ElementType;
   className?: string;
   duration?: number;
+  /** 保留向后兼容的属性签名；当前实现采用纯 GPU opacity 合成以消除主线程 144Hz 重绘。 */
   spread?: number;
 }
 
@@ -17,27 +18,17 @@ const ShimmerComponent = ({
   as: Component = "p",
   className,
   duration = 2,
-  spread = 2,
-}: TextShimmerProps) => {
-  const dynamicSpread = useMemo(() => (children?.length ?? 0) * spread, [children, spread]);
-
-  return (
-    <Component
-      className={cn(
-        "moc-shimmer relative inline-block bg-[length:250%_100%,auto] bg-clip-text text-transparent",
-        "[--bg:linear-gradient(90deg,#0000_calc(50%-var(--spread)),var(--color-background),#0000_calc(50%+var(--spread)))] [background-repeat:no-repeat,padding-box]",
-        className,
-      )}
-      style={
-        {
-          "--spread": `${dynamicSpread}px`,
-          "--moc-shimmer-duration": `${duration}s`,
-        } as CSSProperties
-      }
-    >
-      {children}
-    </Component>
-  );
-};
+}: TextShimmerProps) => (
+  <Component
+    className={cn("moc-shimmer relative inline-block text-muted-foreground", className)}
+    style={
+      {
+        "--moc-shimmer-duration": `${duration}s`,
+      } as CSSProperties
+    }
+  >
+    {children}
+  </Component>
+);
 
 export const Shimmer = memo(ShimmerComponent);

@@ -258,7 +258,8 @@ pub(super) async fn session_set_grill(
         let state = record.state.lock().await;
         state.plan_active
     };
-    let need_prompt_lock = params.enter_plan && params.intensity.is_active() && !initial_plan_active;
+    let need_prompt_lock =
+        params.enter_plan && params.intensity.is_active() && !initial_plan_active;
     let _prompt_guard = if need_prompt_lock {
         Some(record.try_prompt_lock().map_err(to_rpc)?)
     } else {

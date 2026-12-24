@@ -788,8 +788,8 @@ ask.usage = { zh = "<question>", en = "<question>" }
 ask.desc = { zh = "仅本轮以只读问答模式处理", en = "Handle this message as a read-only Q&A" }
 retry.desc = { zh = "基于当前上下文继续执行", en = "Continue with the current context" }
 compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clean the summary cache" }
-compact.usage = { zh = "[instruction]", en = "[instruction]" }
-compact.desc = { zh = "手动压缩当前上下文", en = "Manually compact the context" }
+compact.usage = { zh = "[model]", en = "[model]" }
+compact.desc = { zh = "手动压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Manually compact context, optionally using a specific model and thinking level" }
 tools.desc = { zh = "查看下一轮请求实际开放的工具列表", en = "Show the tools exposed in the next request" }
 context.desc = { zh = "查看上下文 token 占用与来源正文", en = "Show context token usage and source content" }
 usage.desc = { zh = "查看当前会话各模型的用量与速度统计", en = "Show current session model usage and speed stats" }
@@ -1267,6 +1267,7 @@ exit_fmt = { zh = "exit %{code}", en = "exit %{code}" }
 [tui.event]
 unattended_approved = { zh = "无人值守模式：已自动批准计划并开始压缩执行。", en = "Unattended: plan auto-approved (compact & run)." }
 compacted_fmt = { zh = "已压缩：%{chain}", en = "Compacted: %{chain}" }
+compacted_with_model_fmt = { zh = "已压缩（%{model}）：%{chain}", en = "Compacted (%{model}): %{chain}" }
 trimmed_fmt = { zh = "已裁剪：%{chain}（未生成摘要）", en = "Trimmed: %{chain} (no summary)" }
 plugin_disabled_fmt = { zh = "插件 `%{plugin}` 已停用（%{code}）。", en = "Plugin `%{plugin}` disabled (%{code})." }
 thinking_truncated = { zh = "\n\n[界面中的思考内容已截断]\n", en = "\n\n[thinking truncated in UI]\n" }
@@ -1356,6 +1357,7 @@ stopped = { zh = "Stopped", en = "Stopped" }
 recoverable_turn = { zh = "未完成回合", en = "interrupted turn" }
 recoverable_agents_fmt = { zh = "%{n} 个子代理", en = "%{n} subagents" }
 recoverable_goal = { zh = "活跃目标", en = "active goal" }
+recoverable_swarm = { zh = "蜂群调度已暂停", en = "swarm paused" }
 recoverable_hint_fmt = { zh = "检测到可恢复进度（%{items}），输入 /retry 继续。", en = "Recoverable work found (%{items}); run /retry to resume." }
 
 [tui.steer]
@@ -1449,6 +1451,9 @@ mcp_config_error = { zh = "⚠ MCP 配置错误", en = "⚠ MCP config error" }
 
 [tui.complete]
 args_fmt = { zh = "/%{name} args", en = "/%{name} args" }
+open_model_picker = { zh = "打开模型选择器（含搜索与思考等级）", en = "Open model picker (search & thinking level)" }
+model_level_fmt = { zh = "思考等级 · %{model}", en = "Thinking level · %{model}" }
+compact_usage = { zh = "用法：/compact [provider/model[:level]]", en = "Usage: /compact [provider/model[:level]]" }
 
 [tui.chart]
 scale = { zh = "Scale", en = "Scale" }

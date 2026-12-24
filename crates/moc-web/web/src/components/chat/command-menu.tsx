@@ -76,7 +76,10 @@ function ParamSpecCard({ param }: { param: CommandParamMeta }) {
       {param.description && (
         <p className="text-xs leading-relaxed text-muted-foreground">{param.description}</p>
       )}
-      {(param.kind === "path" || param.kind === "number" || param.kind === "token") &&
+      {(param.kind === "path" ||
+        param.kind === "number" ||
+        param.kind === "token" ||
+        (param.kind === "dynamic" && param.dynamic === "model")) &&
         param.placeholder && (
           <p className="font-mono text-2xs text-text-tertiary">{param.placeholder}</p>
         )}

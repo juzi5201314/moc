@@ -163,7 +163,7 @@ async fn subagent_compaction_reuses_the_subagent_system_prefix() {
         .client
         .call::<SessionCompact>(SessionCompactParams {
             session_id: child_id.clone(),
-            instructions: Some("保留子代理任务状态".into()),
+            model: None,
         })
         .await
         .expect("子代理会话必须能压缩");

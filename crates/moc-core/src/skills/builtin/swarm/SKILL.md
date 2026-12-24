@@ -32,7 +32,7 @@ Two workers editing the same file is the failure mode to design out, not to mana
 
 Follow `swarm-pane` throughout the swarm:
 
-1. **Size the swarm, then split cleanly.** Count only pieces that can genuinely proceed independently. A lean swarm beats a crowded one: every worker costs context and every board post is read by others. Add one independent verifier (`review` or `verify`) per two to four implementers, and at least one for risky changes. Reviewers get read-only tasks and send defects back to the author to fix.
+1. **Size the swarm, then split cleanly.** Split by independent pieces and distinct roles (`kind`) so each worker owns one coherent job. Avoid crowded rosters — every worker costs context and every board post is read by others — but never cram unrelated domains or roles into one worker. Add one independent verifier (`review` or `verify`) per two to four implementers, and at least one for risky changes. Reviewers get read-only tasks and send defects back to the author to fix.
 2. **Name the swarm** with `swarm(action="title", title=..., summary=...)`.
 3. **Draft or launch assignments with `swarm(action="add")`.** Name workers for their job (`parser`, `verifier`, `docs`), never `agent-1`. Pick the right `kind` (`explore`, `execute`, `review`, `verify`, `docs`, `browser`).
    - **Model choice:** Omit `model` by default so workers follow `[swarm.models]` preferences (falling back to your model). Never choose a different model on your own initiative. Only when the user explicitly names a model (including `model://<provider>/<model>[:<level>]` — strip `model://`, it is autocomplete syntax only): call `swarm(action="models")` and strictly match the requested selector; if missing, disabled, or ambiguous, ask the user instead of guessing or substituting. Apply it only to the requested worker(s) (or all workers if asked for all), leaving unspecified workers without `model` so they follow config. If the user explicitly asks you (the coordinator) to handle a role/kind, pass `model="inherit"` (or `"coordinator"`) on `add` so it pins your model even if `[swarm.models]` configures another model.
@@ -58,13 +58,13 @@ swarm(action="add", name="parser", kind="execute", group="parser",
 
 ## Keep it going
 
-After launch, `swarm(action="status")` shows each member as `working`, `waiting`, `stopped`, or `killed`, plus `suspended` and `reason`.
+After launch, `swarm(action="status")` shows each member's `status` (`working`, `waiting`, `stopped`, or `killed`), `suspended`, `done`, `kind`, `writes`, and `reason`, plus `slots` (`used`/`max`, counting only non-killed workers). A `waiting` worker with `done: false` is awaiting a dependency, peer handoff, or rework; `done: true` means it already finished its brief.
 
 The loop until the goal is met:
-1. Check `swarm(action="status")`. Idle `waiting` workers are free capacity — **reuse existing idle workers** for follow-up or next-phase slices instead of spawning redundant workers per phase.
-2. Hand out next steps by `@name` on the board in plain prose. **Refer to earlier posts by `#seq` inline** — never copy-paste or summarize one worker's report into another worker's message (`@verifier check #4 and #6`), and never use rigid `"Ref #1 #2 #3:"` templates.
+1. Check `swarm(action="status")`. Reuse a `waiting` worker **only** for follow-up, fixes, or rework within the same `kind`, domain, and context. Never repurpose a finished or mismatched worker for unrelated work or another `kind` (e.g. never send frontend lint/build or browser verification to a deploy worker): its `kind`, tool policy, model preference, brief, `writes`, and conversation history are fixed at creation.
+2. Hand out next steps by `@name` on the board in plain prose. **Refer to earlier posts by `#seq` inline** — never copy-paste or summarize one worker's report into another worker's message (`@verifier check #4 and #6`), and never use rigid `"Ref #1 #2 #3:"` templates. For sequential dependencies (`B` waits on `A`), tell `A` to `@B` on handoff (or wake `B` yourself after `A` finishes) so `B` does not sleep past an unaddressed update under default `mentions_only=true`. Note that targeting a `done: true` worker with a non-broadcast `@mention` clears its `done` flag until it posts `[done]` again.
 3. Call `swarm_wait` (with the highest `seq` you have actually read; `mentions_only:false` when you want to see everything between decisions), then `read_board` and judge what came back: accept, send back, or hand on.
-4. Add a worker only when genuinely new parallel capacity is needed (still passing a clean `summary` and natural `task`); `kill` a worker that is looping or retired.
+4. Call `swarm(action="add")` whenever new work needs a different `kind`, domain, tool policy, model preference, or clean context — including sequential next-phase roles (still passing a clean `summary` and natural `task`). Call `swarm(action="kill")` for a worker that is looping, replaced, or finished and no longer needed for rework (preserves history and frees a slot in `slots.used/max`; killed names cannot be reused).
 5. Ask the user only for decisions that genuinely need them.
 
 **Errors, stalls and models:**
@@ -75,7 +75,7 @@ The loop until the goal is met:
 **Finishing and follow-ups:**
 - Never treat a wait, tool call, or `kill` as acceptance.
 - Only after checking real acceptance evidence, post one unaddressed `[done] <summary>` citing `#seq` references, then answer the user.
-- Keep the team for follow-ups. Reuse existing members for related follow-up tasks instead of restarting completed work.
+- Keep the team for follow-ups. Reuse an existing member only when the follow-up belongs to the same `kind`, domain, and context; for unrelated tasks or a different `kind`, `add` a matching worker (and `kill` retired ones if slots are needed).
 
 ## Channels and addressing
 

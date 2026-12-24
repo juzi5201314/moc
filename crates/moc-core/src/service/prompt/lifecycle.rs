@@ -11,8 +11,8 @@ use moc_llm::Message;
 use moc_llm::Usage;
 use moc_protocol::RpcError;
 use moc_protocol::methods::{
-    GoalRoundMeta, InputPart, OperationKind, OperationOutcomeSummary, OperationPhase,
-    PlanAction, PlanStatus, PromptParams, PromptResult, SessionAutonomy, SessionPlanApproveParams,
+    GoalRoundMeta, InputPart, OperationKind, OperationOutcomeSummary, OperationPhase, PlanAction,
+    PlanStatus, PromptParams, PromptResult, SessionAutonomy, SessionPlanApproveParams,
     SessionUpdate,
 };
 use std::sync::Arc;
@@ -559,19 +559,21 @@ pub(crate) async fn run_prompt_with_lock(
         let next_goal = {
             let state = record.state.lock().await;
             let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
-            snapshot.can_continue_goal().then(|| {
-                state.goal.as_ref().map(|goal| {
-                    (
-                        GoalRoundMeta {
-                            goal_id: goal.id.clone(),
-                            revision: goal.revision,
-                            round: state.goal_rounds_started.saturating_add(1),
-                        },
-                        goal.objective.clone(),
-                    )
+            snapshot
+                .can_continue_goal()
+                .then(|| {
+                    state.goal.as_ref().map(|goal| {
+                        (
+                            GoalRoundMeta {
+                                goal_id: goal.id.clone(),
+                                revision: goal.revision,
+                                round: state.goal_rounds_started.saturating_add(1),
+                            },
+                            goal.objective.clone(),
+                        )
+                    })
                 })
-            })
-            .flatten()
+                .flatten()
         };
         if let Some((meta, objective)) = next_goal
             && let Ok(next_guard) = inner.operations.handoff_main_op(

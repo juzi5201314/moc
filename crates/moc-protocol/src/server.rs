@@ -5,7 +5,8 @@
 //!
 //! 每个请求的处理顺序：
 //!
-//! 1. 并发门禁：[`ServerOptions::max_in_flight`] 个许可用尽 → `-32000`，
+//! 1. 通道分流与并发门禁：控制/取消类与长驻等待操作不占用常规短请求槽位；
+//!    常规请求受 [`ServerOptions::max_in_flight`] 约束，用尽时立即回 `-32000`，
 //!    拒绝响应入队失败则关闭连接。
 //! 2. 握手门禁：除 `initialize` / `ping` 外的请求在握手完成前 → `-32002`；
 //!    重复 `initialize` → `-32600`；major 版本不一致 → `-32003`（附 `server_version`）。
@@ -43,7 +44,8 @@ pub struct ServerOptions {
     pub framing: Framing,
     /// 单条报文体上限。
     pub max_frame_bytes: usize,
-    /// 连接内并发请求上限；超出尝试回复 `-32000`，入队失败则关闭连接，不等待。
+    /// 常规短请求的连接内并发上限；控制/取消类与长驻等待操作不受此槽位约束。
+    /// 超出时尝试回复 `-32000`，入队失败则关闭连接，不等待。
     pub max_in_flight: usize,
     /// 出站队列容量：更新通知的最大积压量，也是背压的起点。
     pub outbound_capacity: usize,
@@ -54,7 +56,7 @@ impl Default for ServerOptions {
         Self {
             framing: Framing::ContentLength,
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
-            max_in_flight: 64,
+            max_in_flight: 256,
             outbound_capacity: 256,
         }
     }
@@ -408,18 +410,74 @@ impl<S: AgentService> ServerDispatch<S> {
     }
 }
 
+/// 连接内请求并发门禁分流通道。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestLane {
+    /// 控制与取消通道：豁免 `max_in_flight`，保证高负载下仍可握手、保活、取消与答复交互。
+    Control,
+    /// 长驻等待操作：由 Core `admit_operation` 按会话/全局互斥治理，不占用常规短请求槽位。
+    LongOp,
+    /// 常规短请求：受 `ServerOptions::max_in_flight` 约束。
+    Normal,
+}
+
+fn classify_request_lane(method: &str) -> RequestLane {
+    use crate::methods::{
+        AgentStop, AgentWait, JobKill, PluginRunCommand, SessionBash, SessionBtw,
+        SessionBtwCancel, SessionCancel, SessionCompact, SessionContinuationHold, SessionDetach,
+        SessionInteractionReply, SessionPause, SessionPlanApprove, SessionPlanRevise,
+        SessionPrompt, SessionReask, SessionRetry, SessionUnsteer, SkillsCancel, SkillsCompact,
+        SwarmStart,
+    };
+    match method {
+        <Initialize as Method>::NAME
+        | <Ping as Method>::NAME
+        | <SessionCancel as Method>::NAME
+        | <SessionBtwCancel as Method>::NAME
+        | <SessionPause as Method>::NAME
+        | <SessionInteractionReply as Method>::NAME
+        | <SessionDetach as Method>::NAME
+        | <SessionUnsteer as Method>::NAME
+        | <SessionContinuationHold as Method>::NAME
+        | <SkillsCancel as Method>::NAME
+        | <AgentStop as Method>::NAME
+        | <JobKill as Method>::NAME => RequestLane::Control,
+        <SessionPrompt as Method>::NAME
+        | <SessionRetry as Method>::NAME
+        | <SessionBash as Method>::NAME
+        | <SessionBtw as Method>::NAME
+        | <SessionCompact as Method>::NAME
+        | <SwarmStart as Method>::NAME
+        | <SessionPlanApprove as Method>::NAME
+        | <SessionPlanRevise as Method>::NAME
+        | <SessionReask as Method>::NAME
+        | <PluginRunCommand as Method>::NAME
+        | <SkillsCompact as Method>::NAME
+        | <AgentWait as Method>::NAME => RequestLane::LongOp,
+        _ => RequestLane::Normal,
+    }
+}
+
 impl<S: AgentService> Inbound for ServerDispatch<S> {
     fn on_request(self: Arc<Self>, request: Request, tasks: &mut JoinSet<()>) {
-        let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
-            // 拒绝请求不能再起任务等待出站队列，否则突发请求会绕过并发上限。
-            self.connection
-                .try_respond_error(Some(request.id), RpcError::of(RpcErrorCode::ServerBusy));
-            return;
+        let method = request.method.as_ref();
+        let permit = match classify_request_lane(method) {
+            RequestLane::Control | RequestLane::LongOp => None,
+            RequestLane::Normal => {
+                let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
+                    // 拒绝请求不能再起任务等待出站队列，否则突发请求会绕过并发上限。
+                    self.connection.try_respond_error(
+                        Some(request.id),
+                        RpcError::of(RpcErrorCode::ServerBusy),
+                    );
+                    return;
+                };
+                Some(permit)
+            }
         };
         let cancel = self.connection.closed().child_token();
         // 先校验握手门禁再向 Core 申请准入，防止未握手连接污染共享会话占位。
         // 准入在读循环同步完成，保证紧随其后的取消报文总能命中已登记的令牌。
-        let method = request.method.as_ref();
         let admitted = if method != <Initialize as Method>::NAME
             && method != <Ping as Method>::NAME
             && self.ready_client().is_some()

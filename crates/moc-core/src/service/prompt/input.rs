@@ -160,7 +160,9 @@ pub(super) async fn prepare(
                 ));
             }
             // 用户显式恢复或重试时解除当前供应商的配额/鉴权熔断与共享冷却，允许立即探活。
-            inner.provider_gate(&model.provider_id).clear_recovery_block();
+            inner
+                .provider_gate(&model.provider_id)
+                .clear_recovery_block();
             match trim_failed_tail(inner, &params.session_id, record).await? {
                 RetryTrim::Nothing => {}
                 RetryTrim::Dropped => {
@@ -232,9 +234,13 @@ pub(super) async fn prepare(
             }
             // 顶层会话恢复活跃目标的武装位。
             if !state_snapshot.session.is_subagent() {
-                let has_active_goal = record.state.lock().await.goal.as_ref().is_some_and(|goal| {
-                    goal.phase == moc_protocol::methods::GoalPhase::Active
-                });
+                let has_active_goal = record
+                    .state
+                    .lock()
+                    .await
+                    .goal
+                    .as_ref()
+                    .is_some_and(|goal| goal.phase == moc_protocol::methods::GoalPhase::Active);
                 if has_active_goal {
                     inner.runtime(&params.session_id).await.goal_armed.set(true);
                 }
@@ -349,10 +355,11 @@ pub(super) async fn prepare(
             };
             // 在 `/skill:` 展开之前提取标题原料，避免展开后的 `<system-reminder>` 污染标题。
             if super::title::is_default_title(&state_snapshot.session.title)
+                && !generated
                 && goal_meta.is_none()
                 && agent_meta.is_none()
                 && !state_snapshot.session.is_subagent()
-                && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake(_))
+                && !matches!(run, PromptRun::SwarmWake(_))
             {
                 title_input = Some(super::title::TitleInput::from_message(
                     &message,
@@ -464,7 +471,7 @@ pub(super) async fn prepare(
         if let Some(title_input) = title_input {
             super::title::apply_and_spawn(
                 inner,
-                op,
+                &op.capabilities.frontend,
                 &params.session_id,
                 record,
                 title_snapshot,

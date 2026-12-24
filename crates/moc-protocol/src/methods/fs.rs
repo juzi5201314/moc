@@ -10,6 +10,8 @@ use crate::method::{ClientRequest, Method};
 
 /// 单次返回的目录项上限；超出时置 [`FsListDirResult::truncated`]。
 pub const FS_LIST_DIR_MAX_ENTRIES: usize = 1000;
+/// 批量列目录或批量获取文件元信息时的单次路径数上限。
+pub const FS_BATCH_MAX_ITEMS: usize = 256;
 
 /// `fs/read_file` / `resource/read` 未给 `max_bytes` 时的默认读取上限。
 pub const FS_READ_FILE_DEFAULT_MAX_BYTES: u64 = 1024 * 1024;
@@ -108,6 +110,105 @@ pub enum FsEntryKind {
 pub enum FsFileEncoding {
     Utf8,
     Binary,
+}
+
+/// `fs/list_dirs`：批量列出多个目录，单条失败不拖垮整批。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FsListDirs;
+
+impl Method for FsListDirs {
+    const NAME: &'static str = "fs/list_dirs";
+    type Params = FsListDirsParams;
+    type Result = FsListDirsResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for FsListDirs {}
+
+/// `fs/list_dirs` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FsListDirsParams {
+    /// 待列举目录路径（绝对路径或以 `~` 开头），上限 [`FS_BATCH_MAX_ITEMS`]。
+    pub paths: Vec<String>,
+    /// 是否包含以 `.` 开头的条目。
+    #[serde(default)]
+    pub show_hidden: bool,
+    /// 是否同时列出文件（目录在前、文件在后）。
+    #[serde(default)]
+    pub include_files: bool,
+}
+
+/// `fs/list_dirs` 的单项结果；`result` 与 `error` 互斥。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FsListDirBatchItem {
+    /// 回显请求路径。
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<FsListDirResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `fs/list_dirs` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FsListDirsResult {
+    /// 与请求 `paths` 顺序逐项对齐。
+    pub items: Vec<FsListDirBatchItem>,
+}
+
+/// `fs/stat`：批量读取文件/目录元信息（不打开或读取正文）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FsStat;
+
+impl Method for FsStat {
+    const NAME: &'static str = "fs/stat";
+    type Params = FsStatParams;
+    type Result = FsStatResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for FsStat {}
+
+/// `fs/stat` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FsStatParams {
+    /// 待探测路径（绝对路径或以 `~` 开头），上限 [`FS_BATCH_MAX_ITEMS`]。
+    pub paths: Vec<String>,
+}
+
+/// `fs/stat` 的单项结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FsStatItem {
+    /// 回显请求路径。
+    pub path: String,
+    /// 文件大小（仅成功时有值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// 修改时间（epoch 毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+    /// 失败原因；不存在或无权限时填充。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `fs/stat` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct FsStatResult {
+    /// 与请求 `paths` 顺序逐项对齐。
+    pub items: Vec<FsStatItem>,
 }
 
 /// `fs/create_dir`：在指定目录下新建一个子目录。

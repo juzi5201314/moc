@@ -361,6 +361,9 @@ pub struct SwarmMessage {
     pub recipients: Vec<String>,
     pub broadcast: bool,
     pub screenshot: Option<String>,
+    /// 是否为成员启动时的自动简报帖；历史日志未记录该字段时默认为 `false`。
+    #[serde(default)]
+    pub brief: bool,
 }
 
 /// 蜂群调度器唤醒成员的投递类别。

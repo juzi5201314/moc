@@ -424,11 +424,8 @@ pub(super) async fn session_attach<T: Send + 'static>(
             info.pending_plans,
             state.last_finish_reason.clone(),
         );
-        let has_message = state
-            .entries
-            .iter()
-            .any(|stored| stored.message_entry().is_some());
-        let prompt_suspended = has_message
+        let has_prompt = state.prompt_sequence > 0;
+        let prompt_suspended = has_prompt
             && (crate::service::prompt::is_suspended_reason(state.last_finish_reason.as_ref())
                 || state.last_finish_reason.is_none());
         let goal_paused = state
@@ -437,7 +434,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
             .is_some_and(|goal| goal.phase == moc_protocol::methods::GoalPhase::Active)
             && !runtime.goal_armed.is_armed();
         let last_suspend_reason = state.last_suspend.as_ref().map(|s| s.reason);
-        let crash_prompt = has_message && state.last_finish_reason.is_none();
+        let crash_prompt = has_prompt && state.last_finish_reason.is_none();
         let grill_decisions = state.grill_decisions.clone();
         (
             info,
@@ -509,12 +506,12 @@ pub(super) async fn session_attach<T: Send + 'static>(
         None
     };
 
-    let (swarm, swarm_recovery) = if crate::swarm::supported(&ctx.client().frontend) {
+    let (swarm, swarm_recovery, swarm_paused) = if crate::swarm::supported(&ctx.client().frontend) {
         let attached = crate::swarm::attach(&core.inner, &params.session_id).await;
         hub.sync_swarm(attached.0.as_ref());
         attached
     } else {
-        (None, 0)
+        (None, 0, false)
     };
     let recoverable = if frozen_hub.active_operation.is_none() && !session_info.is_subagent() {
         let (prompt_suspended, goal_paused, last_suspend_reason, crash_prompt) =
@@ -524,7 +521,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
                 .await;
         let suspended_agents = suspended_agents.saturating_add(swarm_recovery);
         let prompt_suspended = prompt_suspended || partner_suspended;
-        if prompt_suspended || suspended_agents > 0 || goal_paused {
+        if prompt_suspended || suspended_agents > 0 || goal_paused || swarm_paused {
             let reason = last_suspend_reason
                 .or_else(|| {
                     crash_prompt
@@ -535,6 +532,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
                 prompt_suspended,
                 suspended_agents,
                 active_goal: goal_paused,
+                swarm_paused,
                 reason,
             })
         } else {

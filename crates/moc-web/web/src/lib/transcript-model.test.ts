@@ -2521,4 +2521,86 @@ describe("瞬态通知标记与活动工具路径索引", () => {
     expect(view.activeToolPaths).toEqual({});
     expect(view.blocks.some((b) => b.kind === "tool")).toBe(false);
   });
+
+  it("hydrateLiveOperation 在恢复运行态清理历史终态错误，但不影响压缩操作与当前活告警", () => {
+    const historyEntries = [
+      { id: "u1", at_ms: 1, message: { role: "User" as const, content: [{ Text: "批量处理" }] } },
+      {
+        id: "end1",
+        at_ms: 2,
+        message: { role: "Custom" as const, content: [] },
+        finish_reason: { Other: "error" },
+        error: "HTTP 400 当前会话模型已回复 105 轮，达到上限",
+      },
+      {
+        id: "cmp1",
+        at_ms: 3,
+        message: { role: "Custom" as const, content: [] },
+        compaction: { method: "soft", tokens_before: 120_000, tokens_after: 25_000 },
+      },
+    ];
+
+    // 仅压缩操作进行中时保留先前错误，便于压缩完成后继续重试。
+    const compacting = createView(INFO);
+    compacting.blocks = entriesToBlocks(historyEntries);
+    hydrateLiveOperation(compacting, {
+      operation_id: "op-compact",
+      kind: "compact",
+      phase: "compacting",
+      started_at_ms: 4,
+      compacting: true,
+    });
+    expect(compacting.blocks.some((b) => b.kind === "status" && b.tone === "error")).toBe(true);
+
+    // 已启动的 prompt / retry 水合时清掉历史终态错误与错误尾注，同时保留当前操作自己的 guard_notice。
+    const resumed = createView(INFO);
+    resumed.blocks = entriesToBlocks(historyEntries);
+    hydrateLiveOperation(resumed, {
+      operation_id: "op-retry",
+      kind: "retry",
+      phase: "running",
+      prompt_id: "p2",
+      started_at_ms: 5,
+      guard_notice: { message: "等待首字", transient: true, terminal: false },
+    });
+    expect(resumed.blocks.some((b) => b.kind === "status" && b.tone === "error")).toBe(false);
+    expect(resumed.blocks.some((b) => b.kind === "footer")).toBe(false);
+    expect(resumed.blocks.filter((b) => b.kind === "status" && b.transient)).toHaveLength(1);
+
+    // 中途非致命错误之后若继续执行了工具，最后又通过 operation_finished 失败时仍应补齐新的终态错误。
+    const afterMidErr = createView(INFO);
+    afterMidErr.blocks = [
+      { kind: "user", id: "u2", text: "继续", images: [], atMs: 1 },
+      { kind: "status", id: "mid-err", tone: "error", text: "上下文压缩失败: timeout" },
+      {
+        kind: "tool",
+        id: "t1",
+        toolCallId: "c1",
+        name: "read",
+        arguments: '{"path":"a.ts"}',
+        status: "completed",
+        isError: false,
+        images: [],
+        children: [],
+        awaitingPermission: false,
+      },
+      { kind: "footer", id: "f2", finishReason: { Other: "error" }, atMs: 10 },
+    ];
+    applyUpdate(afterMidErr, {
+      type: "operation_finished",
+      outcome: {
+        operation_id: "op-fail",
+        kind: "prompt",
+        phase: "failed",
+        prompt_id: "p3",
+        finished_at_ms: 10,
+        error: "HTTP 502 Bad Gateway",
+      },
+    });
+    expect(
+      afterMidErr.blocks
+        .filter((b): b is Extract<Block, { kind: "status" }> => b.kind === "status")
+        .map((b) => b.text),
+    ).toEqual(["上下文压缩失败: timeout", "HTTP 502 Bad Gateway"]);
+  });
 });

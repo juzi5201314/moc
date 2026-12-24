@@ -178,7 +178,7 @@ async fn interactive_plan_approval_and_invalid_command_preserve_the_repl() {
     let output = project
         .run(
             &[],
-            "/mode invalid\n/plan 设计接口\n/approve new\n/mode ask\n/ask\n/compact 保留已批准计划\n/usage\n/sessions\n/quit\n",
+            "/mode invalid\n/plan 设计接口\n/approve new\n/mode ask\n/ask\n/compact p/gpt-test:off\n/usage\n/sessions\n/quit\n",
         )
         .await;
     assert!(

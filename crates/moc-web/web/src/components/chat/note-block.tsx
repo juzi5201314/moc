@@ -28,6 +28,7 @@ import { t, useT } from "@/lib/i18n";
 import type { Block, NoteBlock, SkillsCompactNoteData } from "@/lib/transcript-model";
 import { cn } from "@/lib/utils";
 import type {
+  CompactStage,
   SessionDebugInfoResult,
   SessionInspectResult,
   SessionLogState,
@@ -57,6 +58,19 @@ function kpiRateTextClass(percent: number | null): string {
   if (percent < 80) return "text-destructive";
   if (percent < 95) return "text-warn";
   return "text-foreground";
+}
+
+/**
+ * 展示压缩步骤名：仅裁剪历史时检查点的 `method` 会沿用上一份摘要载体，
+ * 优先取阶段链 `stages` 中的实际步骤名，无阶段链且 `full === false` 时回退 `"shake"`。
+ */
+function compactionMethodLabel(
+  method: string | undefined,
+  full: boolean | null | undefined,
+  stages: CompactStage[] | undefined,
+): string | undefined {
+  if (stages && stages.length > 0) return stages.map((stage) => stage.method).join(" → ");
+  return full === false ? "shake" : method;
 }
 
 function rowRateTextClass(percent: number | null): string {
@@ -401,8 +415,9 @@ function DebugCompactions({
           {history.map((record, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: 压缩记录属于只读快照，按发生顺序固定排列
             <li key={index}>
-              {record.method} · {record.tokens_before.toLocaleString()} →{" "}
-              {record.tokens_after.toLocaleString()} tokens
+              {compactionMethodLabel(record.method, record.full, record.stages)} ·{" "}
+              {record.tokens_before.toLocaleString()} → {record.tokens_after.toLocaleString()}{" "}
+              tokens
               {record.duration_ms != null && ` · ${formatDuration(record.duration_ms)}`}
             </li>
           ))}
@@ -1024,9 +1039,10 @@ export function CompactionDivider({ block }: { block: Extract<Block, { kind: "st
   let label = t("note.compacted");
   if (running) label = t("note.compacting");
   else if (info.full === false) label = t("note.trimmed");
-  // 单阶段或旧日志没有阶段链时，浮层给方法、精确 token 与耗时，不重复分隔条上的约数。
+  // 单阶段或旧日志没有阶段链时，浮层给方法、模型、精确 token 与耗时，不重复分隔条上的约数。
   const summary = [
-    info.method,
+    compactionMethodLabel(info.method, info.full, stages),
+    info.full !== false ? info.model : undefined,
     hasTokens ? `${before.toLocaleString()} → ${after.toLocaleString()} tokens` : block.text,
     duration,
   ]
@@ -1059,20 +1075,25 @@ export function CompactionDivider({ block }: { block: Extract<Block, { kind: "st
       <TooltipTrigger asChild>{content}</TooltipTrigger>
       <TooltipContent side="top">
         {stages.length > 1 ? (
-          // 同一网格内分列，各行的前后 token 与净变化纵向对齐。
-          <div className="grid grid-cols-[repeat(5,auto)] items-baseline gap-x-2 gap-y-0.5 tabular-nums">
-            {stages.map((stage, index) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: 阶段链只追加、不重排，方法名不保证唯一
-              <Fragment key={index}>
-                <span className="pr-1 text-background/70">{stage.method}</span>
-                <span className="text-right">{formatTokens(stage.tokens_before)}</span>
-                <span className="text-background/50">→</span>
-                <span className="text-right">{formatTokens(stage.tokens_after)}</span>
-                <span className="pl-1 text-right">
-                  {formatTokenDelta(stage.tokens_before, stage.tokens_after)}
-                </span>
-              </Fragment>
-            ))}
+          <div className="space-y-1">
+            {info.full !== false && info.model && (
+              <div className="font-mono text-2xs text-background/75">{info.model}</div>
+            )}
+            {/* 同一网格内分列，各行的前后 token 与净变化纵向对齐。 */}
+            <div className="grid grid-cols-[repeat(5,auto)] items-baseline gap-x-2 gap-y-0.5 tabular-nums">
+              {stages.map((stage, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: 阶段链只追加、不重排，方法名不保证唯一
+                <Fragment key={index}>
+                  <span className="pr-1 text-background/70">{stage.method}</span>
+                  <span className="text-right">{formatTokens(stage.tokens_before)}</span>
+                  <span className="text-background/50">→</span>
+                  <span className="text-right">{formatTokens(stage.tokens_after)}</span>
+                  <span className="pl-1 text-right">
+                    {formatTokenDelta(stage.tokens_before, stage.tokens_after)}
+                  </span>
+                </Fragment>
+              ))}
+            </div>
           </div>
         ) : (
           summary

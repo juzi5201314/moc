@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import type {
   BrowserActionHint,
   BrowserCursorState,
@@ -73,7 +74,6 @@ export function AgentCursorOverlay({
   onStopAgent,
 }: AgentCursorOverlayProps) {
   const t = useT();
-  const [elapsedSecs, setElapsedSecs] = useState(0);
   const [rippleKey, setRippleKey] = useState(0);
 
   // 点击序号变化时触发双环波纹动效。
@@ -81,20 +81,10 @@ export function AgentCursorOverlay({
     if (clickSeq > 0) setRippleKey(clickSeq);
   }, [clickSeq]);
 
-  // AI 连续操作超过 6 秒后在意图胶囊中展示轻量耗时读数。
-  useEffect(() => {
-    if (!agentBusy || !stepStartedAtMs) {
-      setElapsedSecs(0);
-      return;
-    }
-    const update = () => {
-      const secs = Math.max(0, Math.floor((Date.now() - stepStartedAtMs) / 1000));
-      setElapsedSecs(secs);
-    };
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [agentBusy, stepStartedAtMs]);
+  // AI 连续操作超过 6 秒后在意图胶囊中展示轻量耗时读数（失焦停表，聚焦即刻对齐）。
+  const nowMs = useWindowAwareNow(Boolean(agentBusy && stepStartedAtMs));
+  const elapsedSecs =
+    agentBusy && stepStartedAtMs ? Math.max(0, Math.floor((nowMs - stepStartedAtMs) / 1000)) : 0;
 
   const effectiveState = hint?.cursor_state ?? cursorState;
   const label = hint?.label || lastActionLabel || (agentBusy ? t("br.mode_agent") : "");

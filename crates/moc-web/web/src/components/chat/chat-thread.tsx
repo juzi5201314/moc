@@ -28,7 +28,6 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
-import { type StickToBottomContext, useStickToBottomContext } from "use-stick-to-bottom";
 import { useShallow } from "zustand/react/shallow";
 import {
   Attachment,
@@ -40,6 +39,8 @@ import {
   Conversation,
   ConversationContent,
   ConversationScrollButton,
+  type StickToBottomContext,
+  useStickToBottomContext,
 } from "@/components/ai-elements/conversation";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WIDGET_INTERACTIVE_GROW_EVENT } from "@/components/ai-elements/widget-card";
@@ -115,6 +116,7 @@ import {
 } from "@/lib/turn";
 import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/turn-rail";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
 import { approvePlan, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
@@ -222,14 +224,7 @@ function rewindTo(sessionId: string, entryId: string, restoreText?: string): Pro
 }
 
 function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return now;
+  return useWindowAwareNow(active);
 }
 
 function copy(text: string, message: string) {
@@ -1633,6 +1628,7 @@ function elementEstimate(element: ReactElement): number {
     block?: { text?: unknown };
   };
   if (element.type === WorkFold) return 32;
+  if (element.type === NoticeRow) return 28;
   if (element.type === ActivityGroup) return 28 * Math.max(1, props.blocks?.length ?? 0);
   const text = typeof props.children === "string" ? props.children : props.block?.text;
   // 正文按每行约 80 字符、行高 24px 估算。
@@ -1846,7 +1842,7 @@ function AssistantTurn({
     typeof finish === "object" &&
     (finish.Other === "error" || finish.Other === "suspended" || finish.Other === "compacted");
   const errorNotice = segments.findLast(
-    (segment) => segment.kind === "notice" && segment.block.tone === "error",
+    (segment) => segment.kind === "notice" && !segment.inline && segment.block.tone === "error",
   );
   const hasErrorNotice = Boolean(errorNotice);
   // 模型未输出任何正文/工具且已收尾：当没有独立错误通知时，显式渲染一条可见提示而非静默留白（本地 Note 不算模型输出）。

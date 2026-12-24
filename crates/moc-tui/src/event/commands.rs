@@ -473,15 +473,25 @@ pub(super) fn dispatch_command(
         CommandId::Compact => {
             // needs_session 已在分派前检查。
             let session_id = session_id.expect("needs_session 已校验");
+            let trimmed = rest.trim();
+            let model = if trimmed.is_empty() {
+                None
+            } else {
+                let normalized = trimmed.strip_prefix("model://").unwrap_or(trimmed);
+                if normalized.is_empty() || normalized.chars().any(char::is_whitespace) {
+                    app.set_notice(t!("tui.complete.compact_usage"));
+                    return;
+                }
+                Some(normalized.to_owned())
+            };
             let client = connection.client.clone();
             let events = app.events.clone();
-            let instructions = (!rest.trim().is_empty()).then(|| rest.trim().to_owned());
             app.inflight_session_ops.insert(session_id.clone());
             tokio::spawn(async move {
                 let outcome = client
                     .call::<SessionCompact>(SessionCompactParams {
                         session_id: session_id.clone(),
-                        instructions,
+                        model,
                     })
                     .await;
                 let _ = events.send(AppEvent::SessionControlSettled {

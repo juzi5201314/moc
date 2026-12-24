@@ -160,6 +160,7 @@ pub(super) fn task_message(state: &SessionState, end: usize) -> Option<Message> 
 pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreError> {
     let SoftInput {
         sampler,
+        session_model,
         op,
         state,
         messages,
@@ -167,14 +168,14 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
         plan,
         budget,
     } = input;
-    let model = sampler.model;
+    let summary_model = sampler.model;
     let inner = sampler.inner;
     let config = sampler.config;
     let visible_start = replay::visible_history_start(state);
     let visible = || replay::context_entries(state, visible_start..state.transcript.len());
     let history: Vec<_> = visible()
         .filter_map(|(_, entry)| entry.context_message())
-        .map(|message| replay::repair_tool_history(message, Some(model)))
+        .map(|message| replay::repair_tool_history(message, Some(session_model)))
         .collect();
     if history.is_empty() && state.summary.is_none() {
         return Err(CoreError::ContextOverflow(
@@ -187,7 +188,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     let kept_index = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
     let task = task_message(state, kept_index);
     let reminder = reminder::render(inner, state).await;
-    let counter = super::TokenCounter::for_model(model);
+    let counter = super::TokenCounter::for_model(session_model);
     let reminder_tokens = reminder
         .as_ref()
         .map_or(0, |text| counter.message_tokens(&Message::custom(text)));
@@ -197,11 +198,11 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
         + reminder_tokens
         + counter.message_tokens(&carrier(""));
     // 恢复线用于引导简报长度，不能据此判定上游一定放不下输入。
-    let target = super::recovery_band(config, model.context_window);
+    let target = super::recovery_band(config, session_model.context_window);
     let recap_budget = target
         .saturating_sub(base + 256)
         .clamp(128, MAX_RECAP_TOKENS);
-    let output_tokens = model.max_output_tokens.min(8192);
+    let output_tokens = summary_model.max_output_tokens.min(8192);
     let mut view = SummaryView::new(messages);
     let mut repair = None;
     for _ in 0..MAX_ATTEMPTS {
@@ -235,7 +236,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
                     Checkpoint {
                         started_at: budget.started_at,
                         method: "eocc".into(),
-                        model: Some(model.selector.clone()),
+                        model: Some(summary_model.selector.clone()),
                         summary,
                         reminder,
                         first_kept_id: kept_entry.map(|(_, entry)| entry.id.clone()),

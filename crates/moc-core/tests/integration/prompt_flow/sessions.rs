@@ -848,3 +848,105 @@ input=['text']\n";
     assert_eq!(h2.load(&id7).await.session.title, "运行中手动改名");
     h2.close().await;
 }
+
+/// `/swarm` 与 `/goal` 起手都应自动生成标题，纯 `/goal` 会话支持从目标重生成，
+/// 且计划会话处于默认标题时不会拿自动生成的执行指令覆盖标题。
+#[tokio::test]
+async fn auto_title_covers_swarm_goal_and_skips_generated_plan_prompt() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string(support::tool_stream(vec![(
+                "call_plan",
+                "plan",
+                serde_json::json!({"title":"子会话方案","markdown":"# 方案\n实现接口"}),
+            )])),
+        )
+        .up_to_n_times(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(text_stream("ok")))
+        .mount(&upstream)
+        .await;
+
+    let h = Harness::for_frontend("tui", &upstream.uri(), "").await;
+
+    // 1. 含计划的会话若标题回到默认占位，自动生成的执行提示不应作为标题来源。
+    let plan_sid = h.session(SessionEngine::Standard).await;
+    h.client
+        .call::<moc_protocol::SessionPrompt>(moc_protocol::PromptParams {
+            session_id: plan_sid.clone(),
+            input: vec![InputPart::Text {
+                text: "设计一个方案".into(),
+            }],
+            mode: None,
+            enter_plan: true,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap();
+    h.client
+        .call::<moc_protocol::SessionRename>(moc_protocol::SessionRenameParams {
+            session_id: plan_sid.clone(),
+            title: "New session".into(),
+        })
+        .await
+        .unwrap();
+    h.prompt(&plan_sid, "Execute the approved plan.").await;
+    assert_eq!(h.load(&plan_sid).await.session.title, "New session");
+
+    // 2. `/swarm <task>` 起手应生成会话标题。
+    let swarm_sid = h.session(SessionEngine::Standard).await;
+    h.client
+        .call::<moc_protocol::methods::SwarmStart>(moc_protocol::methods::SwarmStartParams {
+            session_id: swarm_sid.clone(),
+            input: vec![InputPart::Text {
+                text: "修复解析器并独立验收".into(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.load(&swarm_sid).await.session.title, "修复解析器并独立验收");
+
+    // 3. `/goal <objective>` 起手应生成会话标题，且支持从 `GoalChange` 重生成。
+    let goal_sid = h.session(SessionEngine::Standard).await;
+    h.client
+        .call::<moc_protocol::methods::SessionGoal>(moc_protocol::methods::SessionGoalParams {
+            session_id: goal_sid.clone(),
+            action: moc_protocol::methods::GoalAction::Create {
+                objective: "补全发布脚本校验".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.load(&goal_sid).await.session.title, "补全发布脚本校验");
+    h.client
+        .call::<moc_protocol::methods::SessionGoal>(moc_protocol::methods::SessionGoalParams {
+            session_id: goal_sid.clone(),
+            action: moc_protocol::methods::GoalAction::Pause,
+        })
+        .await
+        .unwrap();
+    h.client
+        .call::<moc_protocol::SessionRename>(moc_protocol::SessionRenameParams {
+            session_id: goal_sid.clone(),
+            title: "临时标题".into(),
+        })
+        .await
+        .unwrap();
+    h.client
+        .call::<moc_protocol::SessionRegenerateTitle>(moc_protocol::SessionRegenerateTitleParams {
+            session_id: goal_sid.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.load(&goal_sid).await.session.title, "补全发布脚本校验");
+
+    h.close().await;
+}

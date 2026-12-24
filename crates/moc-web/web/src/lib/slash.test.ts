@@ -75,12 +75,17 @@ describe("slash 注册表语义", () => {
         full: true,
         summary_chars: 90,
       });
-      runSlash("session", "/compact 保留当前任务", commands);
+      runSlash("session", "/compact model://compactor/fast:medium", commands);
       await vi.waitFor(() => expect(success).toHaveBeenCalledTimes(2));
       expect(call).toHaveBeenLastCalledWith("session/compact", {
         session_id: "session",
-        instructions: "保留当前任务",
+        model: "compactor/fast:medium",
       });
+      // 多词自由文本（旧压缩指令）直接提示正确用法，不发起 RPC。
+      const callsBeforeBad = call.mock.calls.length;
+      runSlash("session", "/compact 保留当前任务 与路径", commands);
+      expect(call).toHaveBeenCalledTimes(callsBeforeBad);
+      expect(error).toHaveBeenCalled();
       call.mockRejectedValueOnce(new Error("upstream failed"));
       runSlash("session", "/compact", commands);
       await vi.waitFor(() =>

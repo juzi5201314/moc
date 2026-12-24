@@ -158,9 +158,6 @@ impl State {
                 continue;
             }
             let kind = m.kind.ok_or_else(stale)?;
-            if kind == SwarmKind::Browser && !config.tools.browser.enabled {
-                return Err(invalid("Browser tools are disabled."));
-            }
             let (model, source) = self.selected(config, &m.name, kind)?;
             let m = &mut self.view.members[i];
             m.model = model;
@@ -169,7 +166,7 @@ impl State {
         Ok(())
     }
 
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.view
             .members
             .iter()
@@ -193,6 +190,9 @@ impl State {
             return Err(invalid(
                 "Provide a unique worker name, task kind and deliverable group.",
             ));
+        }
+        if a.kind == SwarmKind::Browser && !config.tools.browser.enabled {
+            return Err(invalid("Browser tools are disabled."));
         }
         let count = match (&a.task, &a.tasks, a.n) {
             (Some(_), None, n) => n.unwrap_or(1),
@@ -428,36 +428,48 @@ impl State {
         Ok(())
     }
 
-    pub fn kill(&mut self, actor: &str, name: &str) -> Result<Vec<String>, CoreError> {
-        let targets: Vec<_> = self
-            .view
-            .members
-            .iter()
-            .filter(|m| active(m) && m.kind.is_some() && matches(&m.name, name))
-            .map(|m| m.name.clone())
-            .collect();
+    /// 移除已校验的目标集合，返回待取消子会话 ID 与因招募者被移除而失去招募者、但仍存活的助手名单。
+    fn kill_targets(
+        &mut self,
+        actor: &str,
+        targets: Vec<String>,
+    ) -> Result<(Vec<String>, Vec<String>), CoreError> {
         if targets.is_empty() {
             return Err(invalid("No matching active member."));
         }
         for target in &targets {
             self.allowed(actor, target, false)?;
         }
+        let target_set: std::collections::HashSet<&str> =
+            targets.iter().map(String::as_str).collect();
+        let orphaned_helpers: Vec<String> = self
+            .view
+            .members
+            .iter()
+            .filter(|m| {
+                active(m)
+                    && m.kind.is_some()
+                    && !target_set.contains(m.name.as_str())
+                    && target_set.contains(m.recruiter.as_str())
+            })
+            .map(|m| m.name.clone())
+            .collect();
         let mut ids = Vec::new();
         let mut removed_drafts = Vec::new();
-        for target in targets {
-            let m = self.member_mut(&target)?;
+        for target in &targets {
+            let m = self.member_mut(target)?;
             if m.session_id.is_none() {
                 // 未启动草稿尚未产生子会话与板子历史，直接移出名册以释放名称与名额。
                 removed_drafts.push(target.clone());
-                self.overrides.remove(&target);
-                self.ahead.remove(&target);
+                self.overrides.remove(target);
+                self.ahead.remove(target);
             } else {
                 m.status = SwarmStatus::Killed;
                 m.suspended = false;
                 ids.extend(m.session_id.clone());
             }
-            self.mail.remove(&target);
-            self.delivering.remove(&target);
+            self.mail.remove(target);
+            self.delivering.remove(target);
         }
         if !removed_drafts.is_empty() {
             self.view
@@ -465,7 +477,47 @@ impl State {
                 .retain(|m| !removed_drafts.iter().any(|name| name == &m.name));
         }
         self.recompute_warnings();
-        Ok(ids)
+        Ok((ids, orphaned_helpers))
+    }
+
+    pub fn kill_exact(&mut self, actor: &str, name: &str) -> Result<Vec<String>, CoreError> {
+        let target = self
+            .view
+            .members
+            .iter()
+            .find(|m| active(m) && m.kind.is_some() && m.name == name)
+            .map(|m| m.name.clone())
+            .ok_or_else(|| invalid("No matching active member."))?;
+        Ok(self.kill_targets(actor, vec![target])?.0)
+    }
+
+    /// 若名册中存在同名成员（无论是否已被移除），严格按精确名处理，避免已退役的 `deploy` 误杀 `deploy-2`；
+    /// 仅在不存在同名成员时按分片前缀展开。
+    pub fn kill_with_orphans(
+        &mut self,
+        actor: &str,
+        name: &str,
+    ) -> Result<(Vec<String>, Vec<String>), CoreError> {
+        let targets: Vec<String> =
+            if let Some(exact) = self.view.members.iter().find(|m| m.name == name) {
+                if active(exact) && exact.kind.is_some() {
+                    vec![exact.name.clone()]
+                } else {
+                    return Err(invalid("No matching active member."));
+                }
+            } else {
+                self.view
+                    .members
+                    .iter()
+                    .filter(|m| active(m) && m.kind.is_some() && matches(&m.name, name))
+                    .map(|m| m.name.clone())
+                    .collect()
+            };
+        self.kill_targets(actor, targets)
+    }
+
+    pub fn kill(&mut self, actor: &str, name: &str) -> Result<Vec<String>, CoreError> {
+        Ok(self.kill_with_orphans(actor, name)?.0)
     }
 }
 
@@ -566,6 +618,9 @@ impl Tx {
             if m.proposed_model.is_some() {
                 return Err(invalid("A provider change requires confirmation."));
             }
+            if m.kind == Some(SwarmKind::Browser) && !config.tools.browser.enabled {
+                return Err(invalid("Browser tools are disabled."));
+            }
             let fork = m
                 .fork
                 .as_ref()
@@ -634,6 +689,8 @@ impl Tx {
                 }
                 meta.tool_policy = Some(policy);
             } else if matches!(kind, SwarmKind::Explore | SwarmKind::Review) {
+                // 刻意保留 bash 与 execute 供只读探查和脚本化检索；
+                // ToolPolicy 经 ToolScope 在原生与 PTC 发现/执行双层共用，此处同时禁用原生与 execute.write/edit。
                 meta.tool_policy = Some(ToolPolicy::Deny(["write".into(), "edit".into()].into()));
             }
             let child = self

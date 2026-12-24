@@ -29,6 +29,8 @@ export type ConnectionState = {
   pricingRefreshing: boolean;
   /** 每次价格目录更新递增，用于触发已打开的用量视图重新拉取含单价的统计。 */
   pricingRevision: number;
+  /** 技能目录变更计数，用于刷新已打开的列表。 */
+  skillsRevision: number;
   handshakeError: RpcError | null;
   /** 曾经成功握手过：用于区分「首次连不上」与「断线重连」。 */
   everOnline: boolean;
@@ -51,6 +53,7 @@ export const useConnection = create<ConnectionState>()((set, get) => ({
   pricingStatus: null,
   pricingRefreshing: false,
   pricingRevision: 0,
+  skillsRevision: 0,
   handshakeError: null,
   everOnline: false,
   refreshConfig: (options) => {
@@ -188,6 +191,10 @@ rpc.on("pricing/updated", (status) => {
     .getState()
     .refreshConfig({ fresh: true })
     .catch(() => undefined);
+});
+
+rpc.on("skills/changed", () => {
+  useConnection.setState((state) => ({ skillsRevision: state.skillsRevision + 1 }));
 });
 
 clientListeners.status.add((status) => useConnection.setState({ status }));

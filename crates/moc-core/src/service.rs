@@ -172,7 +172,11 @@ pub(crate) struct CoreInner {
     pub mcp_status_sinks: Arc<parking_lot::Mutex<HashMap<u64, UpdateSink>>>,
     /// 监听各项目 MCP 状态版本号并扇出给前端的后台任务。
     pub mcp_watchers: Mutex<tokio::task::JoinSet<()>>,
-    pub skill_indexes: RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>,
+    pub skill_indexes: Arc<RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>>,
+    /// 已建立监听的技能根目录；事件触发时整体失效索引。
+    pub skill_watch_roots: parking_lot::Mutex<std::collections::HashSet<PathBuf>>,
+    /// 监听器由 Core 持有，直到进程停机。
+    pub skill_watcher: parking_lot::Mutex<Option<notify::RecommendedWatcher>>,
     /// 每个项目一个插件宿主，键与 `project_configs` 相同。
     pub plugin_hosts: Mutex<HashMap<PathBuf, Arc<moc_plugin::PluginHost>>>,
     pub ptc_host: Mutex<Option<Arc<crate::tools::ptc::PtcHost>>>,

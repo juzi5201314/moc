@@ -36,14 +36,16 @@ use crate::methods::{
     ChartAnalyzeParams, ChartAnalyzeResult, ClientUpdateCapabilitiesParams, CompactResult,
     ConfigGetParams, ConfigGetResult, ContextContentResult, ContextUsageResult, Empty, EmptyParams,
     FsCreateDirParams, FsCreateDirResult, FsCreateFileParams, FsCreateFileResult, FsDeleteParams,
-    FsListDirParams, FsListDirResult, FsReadFileParams, FsReadFileResult, FsRenameParams,
-    FsRenameResult, FsWriteFileParams, FsWriteFileResult, InitializeParams, InitializeResult,
+    FsListDirParams, FsListDirResult, FsListDirsParams, FsListDirsResult, FsReadFileParams,
+    FsReadFileResult, FsRenameParams, FsRenameResult, FsStatParams, FsStatResult,
+    FsWriteFileParams, FsWriteFileResult, InitializeParams, InitializeResult,
     JobListParams, JobListResult, JobOutputParams, JobOutputResult, JobResult, JobTarget,
     McpListParams, McpReconnectParams, McpStatusSnapshot, PluginListParams, PluginListResult,
     PluginReloadParams, PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult,
     PromptParams, PromptResult, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspectParams, ResourceInspectResult, ResourceListParams, ResourceListResult,
-    ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
+    ResourceInspectParams, ResourceInspectResult, ResourceListBatchParams, ResourceListBatchResult,
+    ResourceListParams, ResourceListResult, ResourceReadParams, ResourceReadResult,
+    ResourceWriteParams, ResourceWriteResult,
     SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
     SessionCompactParams, SessionContextContentParams, SessionContextParams,
     SessionContinuationHoldParams, SessionDeleteParams,
@@ -528,6 +530,15 @@ pub trait AgentService: Send + Sync + 'static {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 
+    /// 批量结构化列举会话虚拟空间的多个 URI。
+    fn resource_list_batch(
+        &self,
+        _ctx: RequestContext,
+        _params: ResourceListBatchParams,
+    ) -> impl Future<Output = Result<ResourceListBatchResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
     /// 按 URI 读取资源内容；命名空间回 `-32602`。
     fn resource_read(
         &self,
@@ -552,6 +563,24 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: FsListDirParams,
     ) -> impl Future<Output = Result<FsListDirResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 批量列出多个目录，单项失败不拖垮整批。
+    fn fs_list_dirs(
+        &self,
+        _ctx: RequestContext,
+        _params: FsListDirsParams,
+    ) -> impl Future<Output = Result<FsListDirsResult, RpcError>> + Send {
+        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    }
+
+    /// 批量获取文件/目录元信息，不读取正文。
+    fn fs_stat(
+        &self,
+        _ctx: RequestContext,
+        _params: FsStatParams,
+    ) -> impl Future<Output = Result<FsStatResult, RpcError>> + Send {
         async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
     }
 

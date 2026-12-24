@@ -966,7 +966,8 @@ fn contains_unresolved_dynamic(s: &str) -> bool {
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'$'
             && let Some(&next) = bytes.get(i + 1)
-            && (next.is_ascii_alphabetic() || next == b'_' || next == b'{')
+            && (next.is_ascii_alphanumeric()
+                || matches!(next, b'_' | b'{' | b'@' | b'*' | b'#' | b'?'))
         {
             return true;
         }

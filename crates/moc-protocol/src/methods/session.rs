@@ -844,8 +844,10 @@ pub struct SessionSetModelResult {
 #[serde(deny_unknown_fields)]
 pub struct SessionCompactParams {
     pub session_id: String,
+    /// 可选：仅用于本次压缩的模型选择器（`<provider>/<model>[:<level>]`，支持省略或携带 `model://` 前缀）；
+    /// 缺省使用会话当前模型。压缩完成后会话继续使用原模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<String>,
+    pub model: Option<String>,
 }
 
 /// 一次上下文压缩的结果。
@@ -859,6 +861,9 @@ pub struct CompactResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     pub method: String,
+    /// 本次生成摘要实际使用的模型选择器；无操作、纯裁剪（未复用摘要）或旧服务端没有此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub tokens_before: u64,
     pub tokens_after: u64,
     /// 本次是否由模型重新生成了摘要；`false` 表示只裁剪了历史（`shake`）。

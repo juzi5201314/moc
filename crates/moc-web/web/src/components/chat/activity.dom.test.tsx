@@ -9,7 +9,7 @@ import { useFiles } from "@/store/files";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { usePrefs } from "@/store/prefs";
 import { useSketchModal } from "@/store/sketch";
-import { ActivityGroup, turnDiffTotal } from "./activity";
+import { ActivityGroup, tailThinkingMarkdown, turnDiffTotal } from "./activity";
 
 beforeEach(() => {
   useI18n.setState({ locale: "en" });
@@ -1195,4 +1195,22 @@ it("swarm-wake 渲染为紧凑活动行，点击 #seq 打开蜂群看板并定�
     view.unmount();
     usePanel.setState(initialPanel);
   }
+});
+
+it("tailThinkingMarkdown 短文本原样返回，长思考裁剪至有界尾部并保持围栏代码块闭合语义", () => {
+  const short = "简短分析步骤";
+  expect(tailThinkingMarkdown(short)).toBe(short);
+
+  const paragraphs = Array.from({ length: 40 }, (_, i) => `第 ${i} 段分析：${"数据".repeat(30)}`);
+  const longPlain = paragraphs.join("\n\n");
+  const clipped = tailThinkingMarkdown(longPlain);
+  expect(clipped.length).toBeLessThan(longPlain.length);
+  expect(clipped.length).toBeLessThanOrEqual(1200);
+  expect(clipped).toContain("第 39 段分析");
+
+  // 裁剪点落在未闭合代码块内时，补齐开启围栏防止尾部代码被误解析为普通段落。
+  const fenced = `${"前情提要\n".repeat(120)}\`\`\`ts\n${"const x = 1;\n".repeat(90)}const tail = 42;`;
+  const clippedFenced = tailThinkingMarkdown(fenced);
+  expect(clippedFenced.startsWith("```ts\n")).toBe(true);
+  expect(clippedFenced).toContain("const tail = 42;");
 });
