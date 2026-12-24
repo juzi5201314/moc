@@ -13,10 +13,10 @@ use super::journal::{Delivery, State, Tx};
 use super::{COORDINATOR, MAIN, invalid, stale};
 use crate::CoreError;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Post {
     pub message: SwarmMessage,
-    visible: Vec<String>,
+    pub(super) visible: Vec<String>,
 }
 
 const EVIDENCE_TAGS: [&str; 6] = [
@@ -397,7 +397,7 @@ impl Post {
     fn visible_to(&self, name: &str) -> bool {
         matches(name, "monitor") || self.visible.iter().any(|n| n == name)
     }
-    fn incoming(&self, name: &str) -> bool {
+    pub(super) fn incoming(&self, name: &str) -> bool {
         !self.message.control && self.message.author != name && self.visible_to(name)
     }
 
@@ -691,20 +691,25 @@ impl Tx {
             .ok_or_else(stale)?;
         for post in posts {
             if post.seq > m.processed
-                && self.store.posts[(post.seq - 1) as usize].incoming(actor)
+                && self
+                    .store
+                    .post_by_seq(post.seq)
+                    .is_some_and(|p| p.incoming(actor))
                 && ahead.insert(post.seq)
             {
-                m.unread -= 1;
+                m.unread = m.unread.saturating_sub(1);
             }
         }
-        for post in &self.store.posts[m.processed as usize..] {
+        for post in self.store.posts_after(m.processed) {
             if post.incoming(actor) && !ahead.remove(&post.message.seq) {
                 break;
             }
             m.processed = post.message.seq;
         }
         if matches!(self.state.mail.get(actor), Some(Delivery::Board))
-            && !self.store.posts[m.processed as usize..]
+            && !self
+                .store
+                .posts_after(m.processed)
                 .iter()
                 .any(|p| p.addressed(actor, m.mentions_only) && !ahead.contains(&p.message.seq))
         {
@@ -724,7 +729,7 @@ impl Tx {
         let ahead = self.state.ahead.get(actor);
         // 此前在监听全部可见帖时被新帖唤醒，未读完该帖前不得直接切回 mentions_only=true 将其跳过。
         let effective_mentions_only = mentions_only && m.mentions_only;
-        if let Some(post) = self.store.posts[cursor as usize..].iter().find(|p| {
+        if let Some(post) = self.store.posts_after(cursor).iter().find(|p| {
             p.message.seq > m.processed
                 && p.addressed(actor, effective_mentions_only)
                 && !ahead.is_some_and(|read| read.contains(&p.message.seq))
@@ -748,14 +753,15 @@ impl Tx {
         budget: usize,
     ) -> SwarmMessagesResult {
         let limit = q.limit.unwrap_or(200).clamp(1, 500);
-        let start = q.seq.map(|n| n.saturating_sub(1)).or(q.since).unwrap_or(0);
-        let end = q
+        let start_seq = q
+            .seq
+            .or_else(|| q.since.map(|n| n.saturating_add(1)))
+            .unwrap_or(1);
+        let end_seq = q
             .seq
             .or_else(|| q.before.map(|n| n.saturating_sub(1)))
             .unwrap_or(u64::MAX);
-        let posts = &self.store.posts;
-        let end = end.min(posts.len() as u64) as usize;
-        let slice = &posts[(start.min(end as u64) as usize)..end];
+        let slice = self.store.posts_range(start_seq, end_seq);
         let filter = q.search.as_ref().map(|s| s.to_lowercase());
         let matches = |p: &&Post| {
             let m = &p.message;

@@ -243,12 +243,7 @@ pub(crate) async fn view(
     if !tx.state.view.decisions.is_empty() {
         let mut refreshed = Vec::with_capacity(tx.state.view.decisions.len());
         for ev in &tx.state.view.decisions {
-            if let Some(post) = tx
-                .store
-                .posts
-                .get(ev.seq.saturating_sub(1) as usize)
-                .filter(|p| p.message.seq == ev.seq)
-            {
+            if let Some(post) = tx.store.post_by_seq(ev.seq) {
                 let m = &post.message;
                 if !m.control && !is_brief_post(m) && leading_evidence_tag(&m.text).is_some()
                 {
@@ -567,21 +562,15 @@ pub(crate) async fn screenshot_path(
     swarm_id: &str,
     seq: u64,
 ) -> Result<std::path::PathBuf, CoreError> {
-    let index = seq
-        .checked_sub(1)
-        .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(stale)?;
+    if seq == 0 {
+        return Err(stale());
+    }
     let summary = summary(inner, session_id).await.ok_or_else(stale)?;
     let tx = Tx::open(inner, &summary.root_id).await?;
     if swarm_id != summary.swarm_id || tx.state.view.summary.swarm_id != swarm_id {
         return Err(stale());
     }
-    let post = tx
-        .store
-        .posts
-        .get(index)
-        .filter(|p| p.message.seq == seq)
-        .ok_or_else(stale)?;
+    let post = tx.store.post_by_seq(seq).ok_or_else(stale)?;
     let uri = post
         .message
         .screenshot

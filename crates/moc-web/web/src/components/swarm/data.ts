@@ -155,7 +155,7 @@ export async function historyAfter(summary: Watermark, since: number, signal: Ab
     if (
       !next ||
       next <= cursor ||
-      page.messages[0].seq !== cursor + 1 ||
+      page.messages[0].seq <= cursor ||
       page.summary.swarm_id !== summary.swarm_id
     ) {
       throw new Error(`Swarm #${cursor + 1}`);
