@@ -116,6 +116,7 @@ import {
 } from "@/lib/turn";
 import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/turn-rail";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
 import { approvePlan, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
@@ -223,14 +224,7 @@ function rewindTo(sessionId: string, entryId: string, restoreText?: string): Pro
 }
 
 function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return now;
+  return useWindowAwareNow(active);
 }
 
 function copy(text: string, message: string) {

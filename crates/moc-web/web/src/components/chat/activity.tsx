@@ -93,6 +93,7 @@ import type { Block, ToolBlock } from "@/lib/transcript-model";
 import { historyChildBlock } from "@/lib/transcript-model";
 import { activitySnippet, isStreamingReasoning } from "@/lib/turn";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import type { HistoryFileStat, JobResult } from "@/protocol/types";
 import { reanswerAsk } from "@/store/actions";
@@ -115,13 +116,7 @@ function Duration({ ms }: { ms?: number }) {
 }
 
 function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return now;
+  return useWindowAwareNow(active);
 }
 
 /**

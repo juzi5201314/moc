@@ -140,12 +140,15 @@ export function BeeSprite({
   pose = "landed",
   size = "md",
   bob = false,
+  animated = size !== "xs",
   className,
 }: {
   name: string;
   pose?: BeePose;
   size?: keyof typeof SPRITE_DIM;
   bob?: boolean;
+  /** 微缩尺寸（xs，18×15）默认静态渲染，避免行尾胶囊与顶栏微章各提升双振翅 GPU 合成层。 */
+  animated?: boolean;
   className?: string;
 }) {
   const clipId = useId();
@@ -255,9 +258,9 @@ export function BeeSprite({
     </>
   );
 
-  // 飞行态将前后翅拆为独立 HTML 级 <svg> 叠加层，使旋转 transform 完全走 GPU Compositor，
-  // 避免单张 SVG 内部 <g> 动画触发 144Hz 主线程光栅化重绘。
-  if (flying) {
+  // 飞行态且启用动效时将前后翅拆为独立 HTML 级 <svg> 叠加层，使旋转 transform 完全走 GPU Compositor，
+  // 避免单张 SVG 内部 <g> 动画触发 144Hz 主线程光栅化重绘；微缩尺寸（xs）默认静态单 SVG，零额外合成层。
+  if (flying && animated) {
     return (
       <span
         aria-hidden="true"
@@ -329,11 +332,33 @@ export function BeeSprite({
       data-pose={pose}
       className={cn(
         "moc-bee-sprite inline-block shrink-0 select-none overflow-visible text-foreground",
-        bob && "moc-bee-bob",
+        bob && animated && "moc-bee-bob",
         className,
       )}
     >
+      {flying && (
+        <ellipse
+          cx="17.8"
+          cy="7.5"
+          rx="2.5"
+          ry="3.9"
+          transform="rotate(26 17.8 7.5)"
+          className="fill-white/60 stroke-foreground/35 dark:fill-white/25 dark:stroke-white/40"
+          strokeWidth="1.25"
+        />
+      )}
       {bodyContent}
+      {flying && (
+        <ellipse
+          cx="14.5"
+          cy="6.6"
+          rx="2.8"
+          ry="4.4"
+          transform="rotate(11 14.5 6.6)"
+          className="fill-white/80 stroke-foreground/42 dark:fill-white/35 dark:stroke-white/48"
+          strokeWidth="1.3"
+        />
+      )}
     </svg>
   );
 }

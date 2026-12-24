@@ -8,14 +8,14 @@ import {
   ImageIcon,
   ImageOffIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { IconButton } from "@/components/common/icon-button";
 import { PreviewAction, ZoomPreviewDialog } from "@/components/common/zoom-preview";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { swarmScreenshotUrl } from "@/lib/web-api";
-import type { SwarmBoard, SwarmMessage, SwarmSummary } from "@/protocol/types";
+import type { SwarmMessage, SwarmSummary } from "@/protocol/types";
 import { errorText, queryBoard } from "./data";
 import { cleanPostSnippet, shortClock } from "./post-body";
 
@@ -31,7 +31,7 @@ function ScreenshotGalleryDialog({
 }: {
   posts: readonly SwarmMessage[];
   activeSeq: number | null;
-  summary: SwarmSummary;
+  summary: Pick<SwarmSummary, "root_id" | "swarm_id">;
   onSelectSeq: (seq: number | null) => void;
   jump?: (seq: number) => void;
 }) {
@@ -204,7 +204,7 @@ export function PostScreenshot({ post, summary }: { post: SwarmMessage; summary:
               className="size-full object-cover"
             />
           </div>
-          <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-popover/85 px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground backdrop-blur-sm">
+          <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-popover/95 px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground ring-1 ring-inset ring-border-subtle">
             #{post.seq}
           </span>
         </button>
@@ -225,7 +225,7 @@ function FilmstripTile({
   onOpen,
 }: {
   post: SwarmMessage;
-  summary: SwarmSummary;
+  summary: Pick<SwarmSummary, "root_id" | "swarm_id">;
   onOpen: () => void;
 }) {
   const t = useT();
@@ -255,7 +255,7 @@ function FilmstripTile({
             className="size-full object-cover"
           />
         )}
-        <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-popover/85 px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground backdrop-blur-sm">
+        <span className="pointer-events-none absolute top-1.5 left-1.5 rounded bg-popover/95 px-1.5 py-0.5 font-mono text-2xs tabular-nums text-foreground ring-1 ring-inset ring-border-subtle">
           #{post.seq}
         </span>
       </div>
@@ -276,16 +276,19 @@ function FilmstripTile({
 }
 
 /** Overview 横向截图胶片带：最新靠左固定高度，不随截图数量撑高主视图；点击进入缩放画廊。 */
-export function ScreenshotTimeline({
-  board,
+export const ScreenshotTimeline = memo(function ScreenshotTimeline({
+  rootId,
+  swarmId,
+  head,
   jump,
 }: {
-  board: SwarmBoard;
+  rootId: string;
+  swarmId: string;
+  head: number;
   jump: (seq: number) => void;
 }) {
   const t = useT();
-  const { root_id, swarm_id, head } = board.summary;
-  const scope = `${root_id}:${swarm_id}`;
+  const scope = `${rootId}:${swarmId}`;
   const [state, setState] = useState<{
     scope: string;
     shots: SwarmMessage[];
@@ -300,7 +303,10 @@ export function ScreenshotTimeline({
   const shots = isCurrent ? state.shots : [];
   const more = isCurrent ? state.more : false;
   const error = isCurrent ? state.error : "";
-  const summary = useMemo(() => ({ root_id, swarm_id, head }), [root_id, swarm_id, head]);
+  const summary = useMemo(
+    () => ({ root_id: rootId, swarm_id: swarmId, head }),
+    [rootId, swarmId, head],
+  );
   const cursor = useRef(0);
   const prevScope = useRef(scope);
 
@@ -443,9 +449,9 @@ export function ScreenshotTimeline({
       >
         {ordered.map((m) => (
           <FilmstripTile
-            key={`${board.summary.swarm_id}:${m.seq}`}
+            key={`${swarmId}:${m.seq}`}
             post={m}
-            summary={board.summary}
+            summary={summary}
             onOpen={() => setActiveSeq(m.seq)}
           />
         ))}
@@ -465,10 +471,10 @@ export function ScreenshotTimeline({
       <ScreenshotGalleryDialog
         posts={ordered}
         activeSeq={activeSeq}
-        summary={board.summary}
+        summary={summary}
         onSelectSeq={setActiveSeq}
         jump={jump}
       />
     </section>
   );
-}
+});

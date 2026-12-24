@@ -2,7 +2,7 @@
 // 在根节点标记 `data-window-inactive="true"` 以暂停全站无限装饰动画，
 // 同时通知高频流式合批与贴底逻辑自动降频或停帧，避免后台空耗 Chrome GPU 与 DWM。
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 type Listener = (active: boolean) => void;
 
@@ -128,4 +128,37 @@ export function useWindowActivitySync(): void {
       detachGlobalListeners();
     };
   }, []);
+}
+
+/**
+ * 窗口活跃态感知的时钟 Hook：仅在 `active` 且窗口可见聚焦时按 `intervalMs` 推进；
+ * 失焦或标签页隐藏时自动停表避免后台空跑 React 重渲染，恢复活跃时立即对齐当前时间并重启。
+ */
+export function useWindowAwareNow(active: boolean, intervalMs = 1000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const start = () => {
+      stop();
+      setNow(Date.now());
+      timer = setInterval(() => setNow(Date.now()), intervalMs);
+    };
+    const unsubscribe = subscribeWindowActivity((windowActive) => {
+      if (windowActive) start();
+      else stop();
+    });
+    if (isWindowActive()) start();
+    return () => {
+      unsubscribe();
+      stop();
+    };
+  }, [active, intervalMs]);
+  return now;
 }

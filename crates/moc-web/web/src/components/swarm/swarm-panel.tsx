@@ -322,7 +322,14 @@ function Overview(props: BoardProps & { paused?: boolean; onRecover: () => void 
           <OverlapWarningsAlert warnings={board.warnings} members={board.members} />
         )}
 
-        {(board.summary.title || board.goal) && <GoalCard board={board} jump={jump} />}
+        {(board.summary.title || board.goal) && (
+          <GoalCard
+            title={board.summary.title}
+            goal={board.goal}
+            goalSummary={board.goal_summary}
+            jump={jump}
+          />
+        )}
 
         {board.summary.phase === "planning" && allWorkers.length === 0 && (
           <div className="rounded-xl bg-code px-4 py-3.5">
@@ -348,7 +355,14 @@ function Overview(props: BoardProps & { paused?: boolean; onRecover: () => void 
           />
         )}
 
-        {board.summary.head > 0 && <ScreenshotTimeline board={board} jump={jump} />}
+        {board.summary.head > 0 && (
+          <ScreenshotTimeline
+            rootId={board.summary.root_id}
+            swarmId={board.summary.swarm_id}
+            head={board.summary.head}
+            jump={jump}
+          />
+        )}
 
         <ThreadsSection threads={threads} rootId={board.summary.root_id} cwd={cwd} />
 

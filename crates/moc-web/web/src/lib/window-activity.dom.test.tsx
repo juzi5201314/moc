@@ -1,10 +1,21 @@
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isWindowActive, subscribeWindowActivity, useWindowActivitySync } from "./window-activity";
+import {
+  isWindowActive,
+  subscribeWindowActivity,
+  useWindowActivitySync,
+  useWindowAwareNow,
+} from "./window-activity";
 
 function SyncHost() {
   useWindowActivitySync();
   return null;
+}
+
+function Clock({ active, onRender }: { active: boolean; onRender: () => void }) {
+  onRender();
+  const now = useWindowAwareNow(active, 1000);
+  return <output data-testid="now">{now}</output>;
 }
 
 afterEach(() => {
@@ -70,6 +81,59 @@ describe("window-activity", () => {
       expect(document.documentElement.dataset.windowInactive).toBeUndefined();
     } finally {
       view.unmount();
+    }
+  });
+
+  it("useWindowAwareNow 失焦停表、聚焦立即同步并恢复推进", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    let renderCount = 0;
+    const onRender = () => {
+      renderCount += 1;
+    };
+
+    const view = render(
+      <>
+        <SyncHost />
+        <Clock active onRender={onRender} />
+      </>,
+    );
+
+    try {
+      const t0 = Date.now();
+      expect(Number(view.getByTestId("now").textContent)).toBe(t0);
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(Number(view.getByTestId("now").textContent)).toBe(t0 + 2000);
+
+      // 失焦后推进 10 秒：不应触发任何定时重渲染。
+      const rendersBeforeBlur = renderCount;
+      act(() => {
+        fireEvent(window, new Event("blur"));
+      });
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(renderCount).toBe(rendersBeforeBlur);
+      expect(Number(view.getByTestId("now").textContent)).toBe(t0 + 2000);
+
+      // 重新聚焦立即对齐到最新时间，且恢复每秒推进。
+      act(() => {
+        fireEvent(window, new Event("focus"));
+      });
+      expect(Number(view.getByTestId("now").textContent)).toBe(t0 + 12_000);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(Number(view.getByTestId("now").textContent)).toBe(t0 + 13_000);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
     }
   });
 });

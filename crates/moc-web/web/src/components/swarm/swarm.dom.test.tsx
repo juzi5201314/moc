@@ -1310,6 +1310,10 @@ it("swarm_activity_changed 原地更新活动短语且不触发 swarm/view，失
   );
   expect((await view.findAllByText("Read old.rs")).length).toBeGreaterThan(0);
   expect(call.mock.calls.filter(([m]) => m === "swarm/view")).toHaveLength(1);
+  // Running 卡片里的 xs 尺寸 BeeChip 保留 working 姿态但使用静态单 SVG，不提升双振翅 GPU 合成层。
+  const runningSection = view.getByRole("region", { name: "Running" });
+  expect(runningSection.querySelector("svg[data-pose='working']")).not.toBeNull();
+  expect(runningSection.querySelector(".moc-bee-wing-front")).toBeNull();
 
   // 1) 轻量活动事件直接原地修补 Running 卡片活动短语，零额外 swarm/view RPC。
   act(() => {

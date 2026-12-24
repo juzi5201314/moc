@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useT } from "@/lib/i18n";
 import { COMPACT_CURRENT_MODEL, compactTokens, formatModelLabel } from "@/lib/models";
 import { cn } from "@/lib/utils";
+import { useWindowAwareNow } from "@/lib/window-activity";
 import type { ContextUsageResult, McpServerInfo, McpServerPhase } from "@/protocol/types";
 import { selectFeatures, selectModels, useConnection } from "@/store/connection";
 import { triggerSessionCompact } from "@/store/lifecycle";
@@ -588,7 +589,7 @@ export function useMcpStatus(sessionId: string, explicitCwd?: string): McpStatus
   const hasActiveHandshake = servers.some(
     (server) => server.phase === "connecting" || server.phase === "reconnecting",
   );
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const nowMs = useWindowAwareNow(hasActiveHandshake);
 
   useEffect(() => {
     if (!cwd || !enabled) return;
@@ -598,13 +599,6 @@ export function useMcpStatus(sessionId: string, explicitCwd?: string): McpStatus
       .refresh(sessionId !== "draft-session" ? { sessionId, cwd } : { cwd })
       .catch(() => undefined);
   }, [cwd, enabled, sessionId]);
-
-  useEffect(() => {
-    if (!hasActiveHandshake) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasActiveHandshake]);
 
   const enabledServers = servers.filter((server) => server.phase !== "disabled");
   const connectedCount = enabledServers.filter((server) => server.phase === "connected").length;
