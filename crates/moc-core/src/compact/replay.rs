@@ -134,8 +134,10 @@ pub(super) fn user_request(state: &SessionState, index: usize) -> bool {
         }
 }
 
-/// 仅当下一条真实输入已经到达，才从模型视图撤下明确失败且没有产出的旧请求。
-/// 每个候选最多看到下一个请求或首条模型产出，总扫描量为线性；不改历史及工具副作用。
+/// 仅当下一条真实输入已经到达，才从模型视图撤下明确出错且没有产出的旧请求。
+/// 被取消或中断的请求仍保留给模型（例如运行中中断并追加说明、停止后补充上下文），
+/// 避免新消息发送后静默丢失上一条用户请求；每个候选最多看到下一个请求或首条模型产出，
+/// 总扫描量为线性，不改历史及工具副作用。
 pub(super) fn superseded(state: &SessionState, index: usize) -> bool {
     use moc_llm::FinishReason;
     if !user_request(state, index) {
@@ -153,8 +155,7 @@ pub(super) fn superseded(state: &SessionState, index: usize) -> bool {
         if entry.message.role == Role::Custom
             && let Some(reason) = &entry.finish_reason
         {
-            failed = matches!(reason, FinishReason::Cancelled | FinishReason::Interrupted)
-                || matches!(reason, FinishReason::Other(code) if code == "error");
+            failed = matches!(reason, FinishReason::Other(code) if code == "error");
         }
     }
     false
