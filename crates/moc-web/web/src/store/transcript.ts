@@ -618,32 +618,66 @@ function isBatchedNestedUpdate(update: SessionUpdate): boolean {
 }
 
 /**
- * 稳态流式 `assistant_delta`（文本/思考追加到已有活动块）的零 Immer 快路径：
- * 直接浅克隆 `bySession` / `view` / `blocks` 与单个尾部块并同步 `streamBySession`，
- * 跳过 60Hz 的 Immer Proxy 构建与 patch 树分配；任一前提不满足时返回 null 回退 `withBlockChanges`。
+ * 稳态流式 `assistant_delta`（文本/思考追加到已有活动块）与已有非 `execute` `tool_preview` 块更新的零 Immer 快路径：
+ * 直接浅克隆 `bySession` / `view` / `blocks` 与单个受影响块并同步 `streamBySession`，
+ * 跳过高频 Immer Proxy 构建与 patch 树分配；任一前提不满足时返回 null 回退 `withBlockChanges`。
  */
 function tryFastFlushDeltas(
   state: TranscriptState,
   pending: readonly PendingUpdate[],
 ): TranscriptState | null {
-  type FastOp = {
-    sessionId: string;
-    kind: "text" | "reasoning";
-    blockIndex: number;
-    delta: string;
-    at: number;
-  };
+  type FastOp =
+    | {
+        sessionId: string;
+        kind: "text" | "reasoning";
+        blockIndex: number;
+        delta: string;
+        at: number;
+      }
+    | {
+        sessionId: string;
+        kind: "tool_preview";
+        blockIndex: number;
+        previewId: string;
+        name: string | undefined;
+        preview: Extract<SessionUpdate, { type: "tool_preview" }>["preview"];
+      };
   let ops: FastOp[] | null = null;
 
   for (let i = 0; i < pending.length; i++) {
     const { params, at } = pending[i];
     const update = params.update;
+    const view = state.bySession[params.session_id];
+    if (!view) continue;
+
+    if (update.type === "tool_preview") {
+      const live = view.live;
+      if (!live || live.promptId !== update.prompt_id) return null;
+      if (view.hasProviderWaitNotice || view.hasTransientNotice) return null;
+      if (live.providerWait !== undefined || live.retryWait !== undefined) return null;
+      const path = view.activeToolPaths[update.preview_id];
+      if (path?.length !== 1) return null;
+      const idx = path[0];
+      const block = view.blocks[idx];
+      if (block?.kind !== "tool" || block.toolCallId !== update.preview_id) return null;
+      const effectiveName = update.name ?? block.name;
+      // `execute` 预览需要同步嵌套子调用树，回退常规路径处理。
+      if (effectiveName === "execute") return null;
+      if (!ops) ops = [];
+      ops.push({
+        sessionId: params.session_id,
+        kind: "tool_preview",
+        blockIndex: idx,
+        previewId: update.preview_id,
+        name: update.name ?? undefined,
+        preview: update.preview,
+      });
+      continue;
+    }
+
     if (update.type !== "assistant_delta") return null;
     const delta = update.delta;
     if (delta.type !== "text" && delta.type !== "reasoning") return null;
-
-    const view = state.bySession[params.session_id];
-    if (!view) continue;
     if (delta.type === "text" && !delta.delta) continue;
 
     const live = view.live;
@@ -739,6 +773,14 @@ function tryFastFlushDeltas(
         entry.checkArtifacts = true;
       }
       entry.blocks[op.blockIndex] = { ...current, text: nextText, endMs: op.at };
+    } else if (op.kind === "tool_preview" && current.kind === "tool") {
+      entry.blocks[op.blockIndex] = {
+        ...current,
+        sourceId: op.previewId,
+        name: op.name ?? current.name,
+        status: "generating",
+        preview: op.preview,
+      };
     }
   }
 
@@ -1001,6 +1043,28 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
     }
     pendingChars += update.delta.delta.length;
     if (pendingChars >= 64 * 1024 || pendingUpdates.length >= MAX_BATCHED_UPDATES) flushDeltas();
+    else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, deltaFlushIntervalMs());
+    return;
+  }
+  if (update.type === "tool_preview") {
+    if (!useTranscript.getState().bySession[sessionId]) return;
+    const lastForSession = pendingUpdates.findLast(
+      (entry) => entry.params.session_id === sessionId,
+    );
+    if (lastForSession?.params.update.type === "assistant_delta") flushDeltas();
+    const existingIndex = pendingUpdates.findLastIndex(
+      (entry) =>
+        entry.params.session_id === sessionId &&
+        entry.params.update.type === "tool_preview" &&
+        entry.params.update.preview_id === update.preview_id,
+    );
+    if (existingIndex >= 0) {
+      // 同帧/失焦窗口内同一预览块仅保留最新快照，直接覆盖旧帧消除重复重绘。
+      pendingUpdates[existingIndex] = { params, at: Date.now() };
+    } else {
+      pendingUpdates.push({ params, at: Date.now() });
+    }
+    if (pendingUpdates.length >= MAX_BATCHED_UPDATES) flushDeltas();
     else if (deltaTimer === undefined) deltaTimer = setTimeout(flushDeltas, deltaFlushIntervalMs());
     return;
   }

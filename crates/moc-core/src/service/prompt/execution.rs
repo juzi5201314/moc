@@ -948,8 +948,6 @@ pub(super) async fn run_prompt_locked(
                 let response_id = crate::ids::entry_id();
                 let mut interrupted = false;
                 let mut previews = super::preview::Previews::default();
-                let mut preview_tick = tokio::time::interval(super::preview::INTERVAL);
-                preview_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut preview_identities = Vec::new();
                 let mut text_spans = super::stream::TextSpans::default();
                 let mut reasoning_timing = super::stream::ReasoningTiming::default();
@@ -957,6 +955,12 @@ pub(super) async fn run_prompt_locked(
                 let response: Result<_, StreamRecovery> = loop {
                     let delta_sleep = async {
                         match delta_batcher.deadline() {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
+                    let preview_sleep = async {
+                        match previews.deadline() {
                             Some(deadline) => tokio::time::sleep_until(deadline).await,
                             None => std::future::pending::<()>().await,
                         }
@@ -971,11 +975,9 @@ pub(super) async fn run_prompt_locked(
                         _ = delta_sleep => {
                             delta_batcher.flush(op, &prompt_id, &response_id);
                         }
-                        _ = preview_tick.tick() => {
-                            if previews.has_dirty() {
-                                delta_batcher.flush(op, &prompt_id, &response_id);
-                                previews.flush(op, &prompt_id);
-                            }
+                        _ = preview_sleep => {
+                            delta_batcher.flush(op, &prompt_id, &response_id);
+                            previews.flush_due(op, &prompt_id);
                         }
                         event = stream.next_event() => {
                             if guard.violation().is_some() {

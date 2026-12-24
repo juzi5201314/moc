@@ -1203,7 +1203,33 @@ impl JsonPreview {
                 self.code.truncated,
             ),
             "write" => (self.content.joined(), None, self.content.truncated),
-            "edit" => (String::new(), None, false),
+            // 元数据与结构化内置工具已通过 target/diff/todos/entries 按最小渲染单位投影，
+            // 不再回退吐出逐字符变动的 raw JSON（避免单个 read 调用触发数十次全量预览帧）。
+            "edit"
+            | "read"
+            | "grep"
+            | "find"
+            | "skill"
+            | "web_fetch"
+            | "todo"
+            | "clm_context"
+            | "spawn_agent"
+            | "message_agent"
+            | "stop_agent"
+            | "retry_agent"
+            | "ask"
+            | "sidekick"
+            | "plan"
+            | "yield"
+            | "job"
+            | "image_gen"
+            | "swarm"
+            | "read_board"
+            | "post_message"
+            | "swarm_wait"
+            | "browser_snapshot"
+            | "browser_screenshot"
+            | "browser_pause_for_user" => (String::new(), None, false),
             _ => (self.raw.text(), Some("json".into()), self.raw.truncated),
         };
 
@@ -1272,9 +1298,13 @@ mod tests {
     fn preview_json_holds_incomplete_metadata_and_partial_lines_until_min_unit() {
         let mut p = JsonPreview::default();
         p.feed(r#"{"path":"crates/moc-core/src/"#);
-        assert_eq!(p.content("read").target, "", "未闭合路径不应闪出半截目录名");
+        let mid_read = p.content("read");
+        assert_eq!(mid_read.target, "", "未闭合路径不应闪出半截目录名");
+        assert_eq!(mid_read.body, "", "元数据工具未闭合期间不应回退吐出 raw JSON");
         p.feed(r#"lib.rs"}"#);
-        assert_eq!(p.content("read").target, "crates/moc-core/src/lib.rs");
+        let done_read = p.content("read");
+        assert_eq!(done_read.target, "crates/moc-core/src/lib.rs");
+        assert_eq!(done_read.body, "");
 
         let mut w = JsonPreview::default();
         w.feed(r#"{"path":"a.rs","content":"fn main() {"#);

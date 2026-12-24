@@ -850,3 +850,58 @@ it("窗口失焦时增量合批降频至 250ms、重获焦点立即冲刷，且�
     vi.useRealTimers();
   }
 });
+
+it("tool_preview 纳入同块覆盖合批、失焦 250ms 降频并命中零 Immer 快路径", () => {
+  vi.useFakeTimers();
+  useTranscript.getState().ensureView(info);
+  send({ type: "prompt_started", prompt_id: "p-prev", model: "m", at_ms: 100 });
+  // 首帧创建预览块（常规路径建索引）。
+  send({
+    type: "tool_preview",
+    prompt_id: "p-prev",
+    preview_id: "pv-1",
+    name: "write",
+    preview: { target: "a.ts", summary: "", body: "line1", language: null, truncated: false },
+  });
+  vi.advanceTimersByTime(16);
+
+  const initialMeta = useTranscript.getState().metaBySession;
+  let storeUpdates = 0;
+  const unsub = useTranscript.subscribe(() => {
+    storeUpdates += 1;
+  });
+
+  try {
+    window.dispatchEvent(new Event("blur"));
+    // 失焦窗口内连续 5 帧同一 preview_id 应合并覆盖为最后 1 帧，且 16ms/200ms 不冲刷。
+    for (let i = 2; i <= 6; i++) {
+      send({
+        type: "tool_preview",
+        prompt_id: "p-prev",
+        preview_id: "pv-1",
+        name: "write",
+        preview: {
+          target: "a.ts",
+          summary: "",
+          body: `line${i}`,
+          language: null,
+          truncated: false,
+        },
+      });
+    }
+    vi.advanceTimersByTime(200);
+    expect(storeUpdates).toBe(0);
+
+    // 恢复聚焦立即一次性冲刷最后 1 帧，且命中零 Immer 快路径保持 metaBySession 引用不变。
+    window.dispatchEvent(new Event("focus"));
+    expect(storeUpdates).toBe(1);
+    const state = useTranscript.getState();
+    const block = state.bySession[info.id]?.blocks.find((b) => b.kind === "tool");
+    expect(block?.kind === "tool" ? block.preview?.body : "").toBe("line6");
+    expect(state.metaBySession).toBe(initialMeta);
+  } finally {
+    unsub();
+    window.dispatchEvent(new Event("focus"));
+    vi.useRealTimers();
+  }
+});
