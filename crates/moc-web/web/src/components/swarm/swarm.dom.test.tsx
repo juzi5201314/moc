@@ -23,6 +23,7 @@ import type {
 import { beginAttach, commitAttach, resetSubscriptionsForTest } from "@/store/subscriptions";
 import { useTranscript } from "@/store/transcript";
 import { historyAfter, useHistory } from "./data";
+import { Messages } from "./messages";
 import {
   buildThreads,
   groupOverlapWarnings,
@@ -541,6 +542,49 @@ it("Board 采用正序聊天流、顶部加载旧帖，点击折叠简报帖展�
   fireEvent.click(within(post1).getByRole("button", { name: "Show more" }));
   expect(within(post1).getByText("src/render/camera.js")).toBeTruthy();
   expect(within(post1).getByText("node --check 通过")).toBeTruthy();
+});
+
+it("Board 首次排版后内容增高仍跟随最新帖，手动上翻后暂停跟随", async () => {
+  const posts: SwarmMessage[] = [1, 2, 3].map((seq) => ({
+    seq,
+    at_ms: seq * 1_000,
+    author: "author",
+    channel: "main",
+    text: `帖子 ${seq}`,
+    recipients: [],
+    broadcast: false,
+    control: false,
+  }));
+  const call = vi.spyOn(rpc, "call");
+  const feed = (head: number) => {
+    const live: SwarmSummary = { ...summary, phase: "running", head };
+    call.mockResolvedValue({ summary: live, messages: posts.slice(0, head), more: false });
+    return (
+      <TooltipProvider>
+        <Messages board={{ ...board, summary: live }} jump={vi.fn()} />
+      </TooltipProvider>
+    );
+  };
+  const view = render(feed(1));
+  await view.findByText("帖子 1");
+  const list = view.container.querySelector(".overflow-y-auto") as HTMLElement;
+
+  // 首帧后才测得实际高度，滚动事件到达时用户没有移动滚动条。
+  Object.defineProperties(list, { scrollHeight: { value: 1200 }, clientHeight: { value: 400 } });
+  fireEvent.scroll(list);
+  expect(view.queryByRole("button", { name: "Latest" })).toBeNull();
+  view.rerender(feed(2));
+  await view.findByText("帖子 2");
+  expect(list.classList.contains("flex-col-reverse")).toBe(true);
+  expect(list.scrollTop).toBe(0);
+
+  fireEvent.scroll(list, { target: { scrollTop: -160 } });
+  view.rerender(feed(3));
+  expect(view.queryByText("帖子 3")).toBeNull();
+  expect(list.scrollTop).toBe(-160);
+  fireEvent.click(view.getByRole("button", { name: "New messages" }));
+  await view.findByText("帖子 3");
+  expect(list.scrollTop).toBe(0);
 });
 
 it("Members 行尾菜单支持单成员 Pause/Resume 与详情弹窗（换模与完整简报）", async () => {
