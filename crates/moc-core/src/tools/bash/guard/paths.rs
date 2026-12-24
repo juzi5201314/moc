@@ -146,8 +146,8 @@ impl NormalizedPath {
 
     /// 该目录是否可作为会话级“目录子树授权”（`DeleteWithin` / 越界读写父目录）的安全根。
     ///
-    /// 禁止放宽到盘根、`/`、家目录自身或顶层系统目录；`/tmp`（及 macOS `/private/tmp`）
-    /// 允许作为 `DeleteWithin` / 目录读写根（删除时仅匹配其严格子项，永不放行删 `/tmp` 自身）。
+    /// 禁止放宽到盘根、`/`、家目录自身或顶层系统目录；`/tmp`、`/var/tmp`（及 macOS `/private/tmp`、
+    /// `/private/var/tmp`）允许作为 `DeleteWithin` / 目录读写根（删除时仅匹配其严格子项，永不放行删自身）。
     pub(crate) fn is_safe_grant_dir(&self) -> bool {
         if self.escaped_root || self.segments.is_empty() {
             return false;
@@ -176,12 +176,33 @@ impl NormalizedPath {
                 if first_lower == "tmp" {
                     return true;
                 }
-                if first_lower == "private"
+                if first_lower == "var"
                     && self
                         .segments
                         .get(1)
                         .is_some_and(|s| s.eq_ignore_ascii_case("tmp"))
                 {
+                    return true;
+                }
+                if first_lower == "private" {
+                    if self.segments.len() == 1 {
+                        return false;
+                    }
+                    let second_lower = self.segments[1].to_ascii_lowercase();
+                    if second_lower == "tmp" {
+                        return true;
+                    }
+                    if second_lower == "var"
+                        && self
+                            .segments
+                            .get(2)
+                            .is_some_and(|s| s.eq_ignore_ascii_case("tmp"))
+                    {
+                        return true;
+                    }
+                    if second_lower == "users" || is_private_system_root(&second_lower) {
+                        return self.segments.len() >= 4;
+                    }
                     return true;
                 }
                 if first_lower == "users" || POSIX_SYSTEM_ROOTS.contains(&first_lower.as_str()) {
@@ -357,10 +378,7 @@ impl BoundedTempPath {
 
         // 到此处 `rest` 要么以 `/` 或 `\` 开头，要么 `next.trailing_sep == true`。
         let ends_with_sep = rest.ends_with(['/', '\\']);
-        let parts: Vec<&str> = rest
-            .split(['/', '\\'])
-            .filter(|p| !p.is_empty())
-            .collect();
+        let parts: Vec<&str> = rest.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
 
         let mut exact_path: Option<NormalizedPath> = None;
         for (idx, part) in parts.iter().enumerate() {
@@ -522,7 +540,9 @@ pub(crate) fn is_within_dir_critical(parent: &NormalizedPath) -> bool {
     // Git Bash 单字母盘根 `/c` 与 WSL 挂载盘根 `/mnt/c` 的直接子项可能是 `Windows`/`Users` 等系统目录。
     if parent.root == PathRoot::Posix {
         let first = parent.segments[0].as_str();
-        if first.len() == 1 && first.as_bytes()[0].is_ascii_alphabetic() && parent.segments.len() == 1
+        if first.len() == 1
+            && first.as_bytes()[0].is_ascii_alphabetic()
+            && parent.segments.len() == 1
         {
             return true;
         }
@@ -531,6 +551,10 @@ pub(crate) fn is_within_dir_critical(parent: &NormalizedPath) -> bool {
             && parent.segments[1].len() == 1
             && parent.segments[1].as_bytes()[0].is_ascii_alphabetic()
         {
+            return true;
+        }
+        // macOS `/private` 的直接子项可能是 `/private/etc`、`/private/var`、`/private/tmp`。
+        if first.eq_ignore_ascii_case("private") && parent.segments.len() == 1 {
             return true;
         }
     }
@@ -543,6 +567,138 @@ pub(crate) fn is_within_dir_critical(parent: &NormalizedPath) -> bool {
         escaped_root: false,
     };
     is_critical_normalized(&probe)
+}
+
+/// 识别可安全收敛为“父目录下局部通配符”的路径（如 `/tmp/moc-*`、`*.tmp`）。
+///
+/// 仅当剥离尾斜杠后仅末段含通配符、父路径无通配且未越根，且末段满足 [`is_safe_scoped_glob_tail`]
+/// 时返回 `Some((parent, display))`；`cwd` 为 `None` 时仅接受绝对或波浪号路径，相对通配保守返回 `None`。
+pub(super) fn parse_local_glob_within_dir(
+    raw: &str,
+    workspace: &Path,
+    cwd: Option<&Path>,
+) -> Option<(NormalizedPath, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || is_critical_env_or_tilde(trimmed)
+        || contains_unresolved_dynamic(trimmed)
+    {
+        return None;
+    }
+    let stripped = trimmed.trim_end_matches(['/', '\\']);
+    if stripped.is_empty() {
+        return None;
+    }
+    let (parent_raw, tail) = match stripped.rfind(['/', '\\']) {
+        Some(sep_idx) => {
+            let head = &stripped[..sep_idx];
+            let parent = if head.is_empty() {
+                &stripped[..=sep_idx]
+            } else {
+                head
+            };
+            (parent, &stripped[sep_idx + 1..])
+        }
+        None => (".", stripped),
+    };
+    // 拒绝 Windows 盘符相对形式（如 `C:moc-*`）与非末段通配（如 `moc-*/sub`）。
+    if parent_raw == "."
+        && stripped.len() >= 2
+        && stripped.as_bytes()[0].is_ascii_alphabetic()
+        && stripped.as_bytes()[1] == b':'
+    {
+        return None;
+    }
+    if contains_glob(parent_raw) || !is_safe_scoped_glob_tail(tail) {
+        return None;
+    }
+
+    let ws_str = workspace.to_string_lossy();
+    let ws_norm = parse_absolute(&ws_str);
+    let parent = if parent_raw == "~" {
+        let home = crate::paths::home_dir()?;
+        let home_str = home.to_string_lossy();
+        parse_absolute(&home_str)?
+    } else if parent_raw.starts_with("~/") || parent_raw.starts_with("~\\") {
+        resolve_tilde_subpath(parent_raw)?
+    } else if parent_raw.starts_with('~') {
+        // `~user/...` 无法在离线静态分析中确定对应家目录。
+        return None;
+    } else if let Some(abs) = parse_absolute(parent_raw) {
+        if abs.root == PathRoot::Posix
+            && matches!(
+                ws_norm.as_ref().map(|w| &w.root),
+                Some(PathRoot::WindowsDrive(_) | PathRoot::WindowsCurrentDrive)
+            )
+        {
+            NormalizedPath {
+                root: PathRoot::WindowsCurrentDrive,
+                segments: abs.segments,
+                escaped_root: abs.escaped_root,
+            }
+        } else {
+            abs
+        }
+    } else {
+        let cwd_path = cwd?;
+        let cwd_str = cwd_path.to_string_lossy();
+        let cwd_norm = parse_absolute(&cwd_str)?;
+        resolve_relative(&cwd_norm, parent_raw)
+    };
+
+    if parent.escaped_root {
+        return None;
+    }
+    Some((parent, stripped.to_owned()))
+}
+
+/// 判定局域尾通配符删除的风险等级。
+///
+/// 与 [`classify_within_dir`] 的关键区别：当 `parent` 是 `workspace` 的祖先时
+/// （如 `workspace=/tmp/my-repo` + `rm -rf /tmp/my-*`），通配可能直接匹配并删除工作区根目录，
+/// 因此必须升级为 `TargetRisk::WorkspaceRoot` 而非 `OutsideWorkspace`。
+pub(super) fn classify_local_glob_within_dir(
+    parent: &NormalizedPath,
+    workspace: &Path,
+) -> TargetRisk {
+    if is_within_dir_critical(parent) {
+        return TargetRisk::Critical;
+    }
+    let ws_str = workspace.to_string_lossy();
+    let Some(ws_norm) = parse_absolute(&ws_str) else {
+        return TargetRisk::OutsideWorkspace;
+    };
+    match compare_paths(parent, &ws_norm) {
+        PathRel::Same | PathRel::StrictDescendant => TargetRisk::SafeInWorkspace,
+        PathRel::Ancestor => TargetRisk::WorkspaceRoot,
+        PathRel::Disjoint => TargetRisk::OutsideWorkspace,
+    }
+}
+
+/// 校验局域尾通配符末段是否带足够字面锚点，阻止 `*`、`*.*`、`.*`、`..*`、`[.a]*` 及 Bash extglob（如 `*(foo)`、`?(foo)`）等宽匹配。
+fn is_safe_scoped_glob_tail(tail: &str) -> bool {
+    if tail.is_empty()
+        || tail.starts_with('.')
+        || tail.contains("**")
+        || tail.contains(['(', ')'])
+        || !contains_glob(tail)
+    {
+        return false;
+    }
+    let has_non_dot = |s: &str| s.chars().any(|c| c != '.');
+    let Some(first_glob) = tail.find(['*', '?', '[']) else {
+        return false;
+    };
+    if has_non_dot(&tail[..first_glob]) {
+        return true;
+    }
+    if !tail.starts_with('[')
+        && let Some(last_glob) = tail.rfind(['*', '?', ']'])
+        && has_non_dot(&tail[last_glob + 1..])
+    {
+        return true;
+    }
+    false
 }
 
 /// 将 `~/subpath` 或 `~\subpath` 展开为归一化绝对路径（家目录自身已由 `is_critical_env_or_tilde` 提前拦截）。
@@ -1013,7 +1169,11 @@ fn split_trailing_wildcard(s: &str) -> (&str, bool) {
     if let Some(sep_idx) = s.rfind(['/', '\\']) {
         let tail = &s[sep_idx + 1..];
         let head = &s[..sep_idx];
-        if contains_glob(tail) && !contains_glob(head) && !tail.is_empty() {
+        if contains_glob(tail)
+            && !contains_glob(head)
+            && !tail.is_empty()
+            && (is_safe_scoped_glob_tail(tail) || tail == "*" || tail == "*.*")
+        {
             let parent = if head.is_empty() {
                 &s[..=sep_idx]
             } else {
@@ -1155,13 +1315,47 @@ fn is_critical_normalized(path: &NormalizedPath) -> bool {
             if first_lower == "tmp" {
                 return path.segments.len() == 1;
             }
-            // POSIX 顶层系统目录及其一级子项（如 `/etc`、`/etc/nginx`、`/home/user`）
-            if POSIX_SYSTEM_ROOTS.contains(&first_lower.as_str()) && path.segments.len() <= 2 {
-                return true;
+            // `/var/tmp` 自身按 Critical；`/var/tmp/scratch` 不按 Critical
+            if first_lower == "var"
+                && path
+                    .segments
+                    .get(1)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("tmp"))
+            {
+                return path.segments.len() == 2;
             }
-            false
+            // macOS `/private/*`：`/private` 自身为 Critical；`/private/tmp` 与 `/private/var/tmp`
+            // 仅自身为 Critical；`/private/<sys>` 及一级子项（len <= 3）对齐 `/<sys>`。
+            if first_lower == "private" {
+                if path.segments.len() == 1 {
+                    return true;
+                }
+                let second_lower = path.segments[1].to_ascii_lowercase();
+                if second_lower == "tmp" {
+                    return path.segments.len() == 2;
+                }
+                if second_lower == "var"
+                    && path
+                        .segments
+                        .get(2)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("tmp"))
+                {
+                    return path.segments.len() == 3;
+                }
+                if is_private_system_root(&second_lower) {
+                    return path.segments.len() <= 3;
+                }
+                return false;
+            }
+            // POSIX 顶层系统目录及其一级子项（如 `/etc`、`/etc/nginx`、`/home/user`）
+            POSIX_SYSTEM_ROOTS.contains(&first_lower.as_str()) && path.segments.len() <= 2
         }
     }
+}
+
+/// 判断 macOS `/private/` 下的子目录名是否属于关键系统目录（复用 `POSIX_SYSTEM_ROOTS` 并补充 `System`）。
+fn is_private_system_root(name_lower: &str) -> bool {
+    POSIX_SYSTEM_ROOTS.contains(&name_lower) || name_lower == "system"
 }
 
 enum PathRel {
