@@ -627,26 +627,27 @@ async fn slow_subscriber_lags_without_blocking_execution_or_healthy_sibling() {
             )
             .await
             .unwrap();
-        for wave in 0..10 {
-            let mut batch = String::new();
-            for j in 0..100 {
-                let i = wave * 100 + j;
-                let piece = format!("x{i:03} ");
-                batch.push_str(&format!(
-                    "data: {}\n\n",
-                    json!({
-                        "id": "many",
-                        "model": "gpt-test",
-                        "choices": [{
-                            "index": 0,
-                            "delta": {"role": "assistant", "content": piece},
-                            "finish_reason": null
-                        }]
-                    })
-                ));
+        // 单片达到服务端合批阈值（DELTA_BATCH_MAX_BYTES = 4096）以立即逐条下发，
+        // 稳定命中慢订阅者 512 条队列上限且总估算体积仍远低于 8 MiB。
+        let pad = "a".repeat(4096);
+        for i in 0..600 {
+            let piece = format!("{i:03}:{pad}");
+            let chunk = format!(
+                "data: {}\n\n",
+                json!({
+                    "id": "many",
+                    "model": "gpt-test",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": piece},
+                        "finish_reason": null
+                    }]
+                })
+            );
+            write_sse_chunk(&mut socket, &chunk).await;
+            if i % 50 == 49 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
-            write_sse_chunk(&mut socket, &batch).await;
-            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let tail = format!(
             "data: {}\n\ndata: [DONE]\n\n",
@@ -734,7 +735,7 @@ async fn slow_subscriber_lags_without_blocking_execution_or_healthy_sibling() {
             .filter(|u| u.subscription_id == att_fast.subscription_id)
             .map(|u| u.seq)
             .collect();
-        assert!(seqs.len() > 1000, "健康订阅者应收到全部 1000+ 事件");
+        assert!(seqs.len() > 600, "健康订阅者应收到全部 600+ 事件");
         for pair in seqs.windows(2) {
             assert_eq!(pair[1], pair[0] + 1, "健康订阅者 seq 必须严格连续");
         }
@@ -758,9 +759,27 @@ async fn slow_subscriber_lags_without_blocking_execution_or_healthy_sibling() {
     assert_eq!(lag.subscription_id, att_slow.subscription_id);
     assert!(lag.latest_seq >= lag.expected_seq);
 
-    // 重新 attach 恢复：连接依然可用且可拿到最新快照。
-    let (_reattached, recovered) =
-        attach_snapshot(&slow.handle, &sid, SessionAttachMode::Observe).await;
+    // 重新 attach 恢复：连接依然可用且可拿到最新快照（大载荷消息下不拉取全文历史以保持内联快照）。
+    let reattached = slow
+        .handle
+        .call::<SessionAttach>(SessionAttachParams {
+            session_id: sid.clone(),
+            mode: SessionAttachMode::Observe,
+            fallback_observe: false,
+            include_history: false,
+            max_entries: None,
+            max_message_bytes: None,
+            full_messages: false,
+            chat_preview: false,
+            redo_page: None,
+            plan_page: None,
+            include_side_data: false,
+        })
+        .await
+        .expect("重新 session/attach");
+    let SessionAttachSnapshotPayload::Inline { snapshot: recovered } = reattached.snapshot else {
+        panic!("不含历史的恢复快照应内联返回");
+    };
     assert!(recovered.active_operation.is_none());
 
     slow.handle.close().await;
