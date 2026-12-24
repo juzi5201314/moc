@@ -791,7 +791,11 @@ impl Core {
             .admit_operation_context(ctx, session_id, admission)
             .await?;
         let cancel = guard.cancel.clone();
-        self.run_operation(cancel, run(op, guard)).await
+        let result = self.run_operation(cancel, run(op, guard)).await;
+        self.inner
+            .flush_session_updates_for_connection(session_id, ctx.connection_id())
+            .await;
+        result
     }
 
     /// 把 Core 托管的长操作挂在 `CoreInner.prompts` 上运行：

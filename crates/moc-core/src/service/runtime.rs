@@ -178,6 +178,20 @@ impl CoreInner {
         self.session_hub(session_id).publish(operation_id, update)
     }
 
+    /// 在 RPC 响应返回前等待发起连接排空该会话已入队的通知，保证通知先于响应送达。
+    pub(crate) async fn flush_session_updates_for_connection(
+        &self,
+        session_id: &str,
+        connection_id: u64,
+    ) {
+        if self.shutdown.is_cancelled() {
+            return;
+        }
+        if let Some(hub) = self.session_hub_if_present(session_id) {
+            hub.flush_connection(connection_id).await;
+        }
+    }
+
     /// 卸载或删除会话时停用事件中心、撤销挂起交互并清理旧订阅。
     pub(crate) fn unload_session_hub(&self, session_id: &str, deleted: bool) {
         self.operations.clear_session_holds(session_id);
