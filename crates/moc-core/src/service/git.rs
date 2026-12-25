@@ -35,38 +35,18 @@ const BRANCH_NOTICE_PREFIX: &str = "Workspace git branch switched ";
 
 // ---------- 快速零子进程探测（.git/HEAD） ----------
 
-pub(crate) struct DiscoveredGit {
-    pub(crate) work_tree: PathBuf,
-    pub(crate) git_dir: PathBuf,
+struct DiscoveredGit {
+    work_tree: PathBuf,
+    git_dir: PathBuf,
 }
 
-/// 解析 `.git` 文件（linked worktree / submodule）中的 `gitdir:` 指向，并校验目标含 `HEAD` 文件。
-fn resolve_gitdir_file(work_tree: &Path, dot_git: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(dot_git).ok()?;
-    let first = text.lines().next()?.trim();
-    let raw = first.strip_prefix("gitdir:")?.trim();
-    if raw.is_empty() {
+/// 沿目录树向上查找 `.git`（目录或 linked worktree 文件），不启动子进程。
+fn discover_git_fast(cwd: &Path) -> Option<DiscoveredGit> {
+    if !cwd.is_dir() {
         return None;
     }
-    let git_dir = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
-    } else {
-        work_tree.join(raw)
-    };
-    let git_dir = std::fs::canonicalize(&git_dir).unwrap_or(git_dir);
-    if !git_dir.join("HEAD").is_file() {
-        return None;
-    }
-    Some(git_dir)
-}
-
-/// 从 `start` 向上沿父目录查找合法的 `.git` 标记，保留 `start` 的路径前缀，不启动子进程。
-///
-/// - `.git` 目录：必须包含 `HEAD` 文件，避免把残留的空 `.git/` 目录误判为仓库根。
-/// - `.git` 文件：首行必须包含合法 `gitdir:` 指向且目标包含 `HEAD` 文件（兼容 linked worktree 与 submodule）。
-/// - 找不到有效标记时返回 `None`，绝不回退到文件系统根目录 `/`。
-fn discover_git_from(start: &Path) -> Option<DiscoveredGit> {
-    let mut dir = Some(start);
+    let start = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut dir = Some(start.as_path());
     while let Some(current) = dir {
         let dot_git = current.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
@@ -74,67 +54,34 @@ fn discover_git_from(start: &Path) -> Option<DiscoveredGit> {
             continue;
         };
         if meta.is_dir() {
-            if dot_git.join("HEAD").is_file() {
-                return Some(DiscoveredGit {
-                    work_tree: current.to_path_buf(),
-                    git_dir: dot_git,
-                });
-            }
-            dir = current.parent();
-            continue;
+            return Some(DiscoveredGit {
+                work_tree: current.to_path_buf(),
+                git_dir: dot_git,
+            });
         }
         if meta.is_file() {
-            if let Some(git_dir) = resolve_gitdir_file(current, &dot_git) {
-                return Some(DiscoveredGit {
-                    work_tree: current.to_path_buf(),
-                    git_dir,
-                });
-            }
-            dir = current.parent();
-            continue;
-        }
-        if meta.file_type().is_symlink() {
-            if dot_git.is_dir() && dot_git.join("HEAD").is_file() {
-                return Some(DiscoveredGit {
-                    work_tree: current.to_path_buf(),
-                    git_dir: dot_git,
-                });
-            }
-            if dot_git.is_file()
-                && let Some(git_dir) = resolve_gitdir_file(current, &dot_git)
-            {
-                return Some(DiscoveredGit {
-                    work_tree: current.to_path_buf(),
-                    git_dir,
-                });
-            }
+            let text = std::fs::read_to_string(&dot_git).ok()?;
+            let first = text.lines().next()?.trim();
+            let raw = first.strip_prefix("gitdir:")?.trim();
+            let git_dir = if Path::new(raw).is_absolute() {
+                PathBuf::from(raw)
+            } else {
+                current.join(raw)
+            };
+            let git_dir = std::fs::canonicalize(&git_dir).unwrap_or(git_dir);
+            return Some(DiscoveredGit {
+                work_tree: current.to_path_buf(),
+                git_dir,
+            });
         }
         dir = current.parent();
     }
     None
 }
 
-/// 沿目录树向上查找 `.git`（目录或 linked worktree/submodule 文件），返回规范化工作树与 gitdir，不启动子进程。
-pub(crate) fn discover_git_fast(cwd: &Path) -> Option<DiscoveredGit> {
-    if !cwd.is_dir() {
-        return None;
-    }
-    let start = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    discover_git_from(&start)
-}
-
 /// 零子进程定位当前工作目录所属的 Git 工作树根（canonical）；用于同仓库会话匹配。
-pub(crate) fn find_repo_root_fast(cwd: &Path) -> Option<PathBuf> {
+fn find_repo_root_fast(cwd: &Path) -> Option<PathBuf> {
     discover_git_fast(cwd).map(|found| found.work_tree)
-}
-
-/// 零子进程定位当前工作目录所属的 Git 工作树根，保留传入 `cwd` 的路径前缀；
-/// 供 `context_files`、`skills/discovery` 与 `config` 的祖先目录遍历使用。
-pub(crate) fn discover_git_root_preserving_prefix(cwd: &Path) -> Option<PathBuf> {
-    if !cwd.is_dir() {
-        return None;
-    }
-    discover_git_from(cwd).map(|found| found.work_tree)
 }
 
 /// 读取 linked worktree 的 `commondir`（普通仓库返回 `git_dir` 自身）。
@@ -719,7 +666,7 @@ async fn sync_sessions_after_switch(
         }
         if let Some(runtime) = runtimes.get(&session_id) {
             runtime.anchors.invalidate_all();
-            runtime.invalidate_context_files().await;
+            runtime.invalidate_context_files();
         }
         let mut state = record.state.lock().await;
         if !state.transcript.is_empty() {
@@ -1414,6 +1361,18 @@ mod tests {
         let wt_probed = git_branch(wt.to_str().unwrap()).await;
         assert_eq!(wt_probed.branch.as_deref(), Some("wt-branch"));
         assert!(!wt_probed.unborn && wt_probed.head_oid.is_some());
+        let wt_sub = wt.join("nested");
+        std::fs::create_dir(&wt_sub).unwrap();
+        for gitfile in [None, Some("gitdir: ../repo/.git/worktrees/repo-wt\n")] {
+            if let Some(pointer) = gitfile {
+                std::fs::write(wt.join(".git"), pointer).unwrap();
+            }
+            let root = crate::system_prompt::context_files::git_root(&wt_sub).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(root).unwrap(),
+                std::fs::canonicalize(&wt).unwrap()
+            );
+        }
 
         // Detached HEAD
         let oid = git(&repo, &["rev-parse", "HEAD"]);

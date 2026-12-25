@@ -93,22 +93,26 @@ pub fn load_context_files_report(
     moc_home: &Path,
     config: &crate::config::ContextFilesConfig,
 ) -> ContextFilesReport {
-    let root = git_root(cwd).unwrap_or_else(|| cwd.to_owned());
-    let import_root = canonical_or_owned(&root);
-    let mut directories = Vec::new();
-    let mut current = cwd.to_owned();
-    while current.starts_with(&root) {
-        directories.push(current.clone());
-        if current == root || !current.pop() {
-            break;
-        }
-    }
-    directories.reverse();
+    load_project_context_files(&ProjectPaths::new(cwd), moc_home, config)
+}
+
+pub(crate) fn load_project_context_files(
+    project: &ProjectPaths,
+    moc_home: &Path,
+    config: &crate::config::ContextFilesConfig,
+) -> ContextFilesReport {
+    let cwd = &project.cwd;
     let mut files = Vec::new();
     let mut visited = HashSet::new();
     let mut issues = LoadIssues::default();
     if config.project {
-        for directory in directories {
+        let root = project.git_root().unwrap_or(cwd);
+        let import_root = canonical_or_owned(root);
+        let directories: Vec<_> = cwd
+            .ancestors()
+            .take_while(|dir| dir.starts_with(root))
+            .collect();
+        for directory in directories.into_iter().rev() {
             push_file(
                 directory.join("AGENTS.md"),
                 ContextFileScope::Project,
@@ -143,8 +147,46 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
+/// 一次准备共用一次 Git 判断（包括否定结果）；只在阻塞线程按需探测。
+pub(crate) struct ProjectPaths {
+    pub cwd: PathBuf,
+    git_root: std::sync::OnceLock<Option<PathBuf>>,
+}
+
+impl ProjectPaths {
+    pub fn new(cwd: &Path) -> Self {
+        Self {
+            cwd: cwd.to_owned(),
+            git_root: Default::default(),
+        }
+    }
+
+    pub fn git_root(&self) -> Option<&Path> {
+        self.git_root.get_or_init(|| git_root(&self.cwd)).as_deref()
+    }
+}
+
 pub(crate) fn git_root(cwd: &Path) -> Option<PathBuf> {
-    crate::service::git::discover_git_root_preserving_prefix(cwd)
+    match std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(cwd)
+        .output()
+    {
+        Ok(output) if output.status.success() => String::from_utf8(output.stdout)
+            .ok()
+            .map(|path| PathBuf::from(path.trim())),
+        // Git 明确否定时不得再向上查找，否则会扩大项目指令和导入的范围。
+        Ok(_) => None,
+        Err(_) => enclosing_repository(cwd),
+    }
+}
+
+/// 仅在 Git 无法启动时按本地标记查找；找不到时不能退到文件系统根。
+fn enclosing_repository(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors().find_map(|directory| {
+        let dot_git = directory.join(".git");
+        (dot_git.is_file() || dot_git.join("HEAD").is_file()).then(|| directory.to_owned())
+    })
 }
 
 fn push_file(
@@ -612,54 +654,46 @@ mod tests {
             None,
             "非 Git 目录不得把 / 当作仓库根"
         );
-        // 残留的空 `.git/` 目录不是有效仓库，不得误判。
+        // 残留的空 `.git/` 目录不是有效仓库，git 与无 git 回落均不得误判。
         let empty_marker = directory.path().join("empty");
         fs::create_dir_all(empty_marker.join(".git")).expect("空 .git 目录");
         assert_eq!(git_root(&empty_marker), None);
-        assert_eq!(
-            crate::service::git::find_repo_root_fast(&empty_marker),
-            None
-        );
+        assert_eq!(enclosing_repository(&empty_marker), None);
 
         let repository = directory.path().join("repo");
         make_git_repo(&repository);
         assert_eq!(git_root(&repository), Some(repository.clone()));
+        assert_eq!(enclosing_repository(&repository), Some(repository.clone()));
+        assert_eq!(git_root(&repository.join(".git/objects")), None);
     }
 
     #[test]
-    fn repository_discovery_supports_linked_worktree_and_rejects_invalid_gitfiles() {
+    fn invalid_nested_gitfile_does_not_expose_ancestor_instructions_or_imports() {
         let directory = tempfile::tempdir().expect("临时目录");
+        let outer = directory.path();
+        make_git_repo(outer);
+        let nested = outer.join("nested");
+        fs::create_dir(&nested).expect("嵌套目录");
+        fs::write(nested.join(".git"), "gitdir: ../missing\n").expect("失效的 gitdir");
+        fs::write(outer.join("AGENTS.md"), "outer rules\n").expect("外层规则");
+        fs::write(outer.join("shared.md"), "outer import\n").expect("外层导入");
+        fs::write(nested.join("AGENTS.md"), "local rules\n@../shared.md\n").expect("本地规则");
+        let paths = ProjectPaths::new(&nested);
+        assert_eq!(paths.git_root(), None);
+        // 模拟技能发现后仓库边界改变；同一次准备必须沿用 Git 的否定结果。
+        fs::remove_file(nested.join(".git")).unwrap();
+        let report = load_project_context_files(&paths, &outer.join("home"), &Default::default());
+        assert_eq!(report.files.len(), 1);
+        assert!(report.files[0].content.contains("local rules"));
+        assert!(!report.files[0].content.contains("outer import"));
+        let next = prompt_for(&nested, &outer.join("home"));
+        assert!(next.contains("outer rules"));
+        assert!(next.contains("outer import"));
+    }
 
-        // 1. 合法 linked worktree（绝对与相对 gitdir: 指向含 HEAD 的元数据目录）。
-        let main_repo = directory.path().join("main");
-        make_git_repo(&main_repo);
-        let wt_meta = main_repo.join(".git/worktrees/feature");
-        fs::create_dir_all(&wt_meta).expect("worktree 元数据目录");
-        fs::write(wt_meta.join("HEAD"), "ref: refs/heads/feature\n").expect("worktree HEAD");
-
-        let wt_abs = directory.path().join("wt-abs");
-        let wt_abs_sub = wt_abs.join("crates/app");
-        fs::create_dir_all(&wt_abs_sub).expect("worktree 子目录");
-        fs::write(wt_abs.join(".git"), format!("gitdir: {}\n", wt_meta.display()))
-            .expect("绝对 gitdir 文件");
-        assert_eq!(git_root(&wt_abs), Some(wt_abs.clone()));
-        assert_eq!(git_root(&wt_abs_sub), Some(wt_abs.clone()));
-
-        let wt_rel = directory.path().join("wt-rel");
-        let wt_rel_sub = wt_rel.join("nested");
-        fs::create_dir_all(&wt_rel_sub).expect("相对 worktree 子目录");
-        fs::write(
-            wt_rel.join(".git"),
-            "gitdir: ../main/.git/worktrees/feature\n",
-        )
-        .expect("相对 gitdir 文件");
-        assert_eq!(git_root(&wt_rel_sub), Some(wt_rel.clone()));
-        assert_eq!(
-            crate::service::git::find_repo_root_fast(&wt_rel_sub),
-            Some(fs::canonicalize(&wt_rel).unwrap_or(wt_rel))
-        );
-
-        // 2. 无效 `.git` 文件（缺少 gitdir: 前缀、指向不存在目录、或目标缺少 HEAD）均不得误判。
+    #[test]
+    fn repository_discovery_rejects_invalid_gitfiles() {
+        let directory = tempfile::tempdir().expect("临时目录");
         let bogus_file = directory.path().join("bogus-file");
         fs::create_dir_all(&bogus_file).expect("bogus 目录");
         fs::write(bogus_file.join(".git"), "not a gitdir pointer\n").expect("无效 .git 文件");

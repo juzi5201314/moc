@@ -233,7 +233,9 @@ impl ReminderState {
 
 /// 本机本地时区的当前时间；`ReminderState` 只在日期变化时注入。
 pub fn local_time() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M (%:z)").to_string()
+    chrono::Local::now()
+        .format("%Y-%m-%d %H:%M (%:z)")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -261,25 +263,16 @@ mod tests {
     #[test]
     fn local_time_matches_expected_format_and_dedups_same_day() {
         let now = local_time();
-        // 严格匹配 "YYYY-MM-DD HH:MM (+HH:MM)" 或 "YYYY-MM-DD HH:MM (-HH:MM)"（固定 25 字节）。
-        let bytes = now.as_bytes();
-        assert_eq!(bytes.len(), 25, "时间格式长度不符: {now:?}");
-        assert!(bytes[0..4].iter().all(u8::is_ascii_digit), "年份不符: {now:?}");
-        assert_eq!(bytes[4], b'-');
-        assert!(bytes[5..7].iter().all(u8::is_ascii_digit), "月份不符: {now:?}");
-        assert_eq!(bytes[7], b'-');
-        assert!(bytes[8..10].iter().all(u8::is_ascii_digit), "日期不符: {now:?}");
-        assert_eq!(bytes[10], b' ');
-        assert!(bytes[11..13].iter().all(u8::is_ascii_digit), "小时不符: {now:?}");
-        assert_eq!(bytes[13], b':');
-        assert!(bytes[14..16].iter().all(u8::is_ascii_digit), "分钟不符: {now:?}");
-        assert_eq!(&bytes[16..18], b" (");
-        assert!(bytes[18] == b'+' || bytes[18] == b'-', "时区符号不符: {now:?}");
-        assert!(bytes[19..21].iter().all(u8::is_ascii_digit), "时区小时不符: {now:?}");
-        assert_eq!(bytes[21], b':');
-        assert!(bytes[22..24].iter().all(u8::is_ascii_digit), "时区分钟不符: {now:?}");
-        assert_eq!(bytes[24], b')');
-
+        // 固定宽度的年月日、时分和带符号时区。
+        let pattern = b"####-##-## ##:## (+##:##)";
+        assert_eq!(now.len(), pattern.len(), "时间格式长度不符: {now:?}");
+        for (byte, expected) in now.bytes().zip(*pattern) {
+            match expected {
+                b'#' => assert!(byte.is_ascii_digit(), "时间字段不是数字: {now:?}"),
+                b'+' => assert!(matches!(byte, b'+' | b'-'), "时区符号不符: {now:?}"),
+                _ => assert_eq!(byte, expected, "时间分隔符不符: {now:?}"),
+            }
+        }
         // 可被 chrono 按相同格式解析回原值，且 ReminderState 按前 10 字符日期切片去重。
         let parsed = chrono::DateTime::parse_from_str(&now, "%Y-%m-%d %H:%M (%:z)")
             .expect("应能按目标格式解析");

@@ -146,7 +146,7 @@ async fn run_inner(
     // 这个文件锁是缓存操作的写租约，不占用会话状态锁；普通读取一直看到旧快照。
     let writer = Writer::acquire(&config.home)?;
     let mut cache = Cache::load(&config.home)?;
-    let mut index = discover(cwd, &config);
+    let mut index = discover(cwd, &config).await?;
     cache.apply(&mut index);
     let before = tokens(&index, &config, context_window);
     let mut result = SkillsCompactResult {
@@ -159,13 +159,15 @@ async fn run_inner(
         warnings: Vec::new(),
     };
     let session_id_ref = params.session_id.as_deref();
-    match params.action {
+    let candidates = match params.action {
         SkillsCompactAction::Cleanup => {
             (result.removed, result.warnings) = cache.cleanup();
+            Vec::new()
         }
         SkillsCompactAction::Clear => {
             result.removed = cache.entries.len();
             cache.entries.clear();
+            Vec::new()
         }
         SkillsCompactAction::Missing | SkillsCompactAction::Force => {
             let candidates: Vec<_> = index
@@ -289,19 +291,20 @@ async fn run_inner(
                 )?;
             }
             result.compressed = candidates.len();
-            // 只验证本次候选，未处理的其它项目不影响原子提交。
-            let current = discover(cwd, &config);
-            for original in candidates {
-                let unchanged = current.get(&original.name).is_some_and(|skill| {
-                    skill.skill_file() == original.skill_file()
-                        && fingerprint(skill) == fingerprint(original)
-                });
-                if !unchanged {
-                    return Err(CoreError::Config(
-                        t!("core.err.skills_changed", name = original.name).into_owned(),
-                    ));
-                }
-            }
+            candidates
+        }
+    };
+    // 以提交前的同一份新索引校验候选并发布；校验之后不再等待磁盘扫描。
+    let mut project_index = discover(cwd, &config).await?;
+    for original in candidates {
+        let unchanged = project_index.get(&original.name).is_some_and(|skill| {
+            skill.skill_file() == original.skill_file()
+                && fingerprint(skill) == fingerprint(original)
+        });
+        if !unchanged {
+            return Err(CoreError::Config(
+                t!("core.err.skills_changed", name = original.name).into_owned(),
+            ));
         }
     }
     push_progress(
@@ -322,18 +325,17 @@ async fn run_inner(
     }
     cache.apply(&mut index);
     result.tokens_after = tokens(&index, &config, context_window);
-    let mut project_index = super::discovery::discover_index(
-        cwd,
-        &config.home,
-        config.user_home.as_deref(),
-        &config.skills,
-    );
     cache.apply(&mut project_index);
-    let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     {
+        let configs = inner.project_configs.read();
         let mut indexes = inner.skill_indexes.write();
         indexes.clear();
-        indexes.insert(key, Arc::new(project_index));
+        if configs
+            .get(&config.cwd)
+            .is_some_and(|current| Arc::ptr_eq(current, &config))
+        {
+            indexes.insert(config.cwd.clone(), Arc::new(project_index));
+        }
     }
     let delta = i128::from(result.tokens_before) - i128::from(result.tokens_after);
     let percent = if result.tokens_before == 0 {
@@ -389,16 +391,22 @@ fn push_progress(
     Ok(())
 }
 
-fn discover(
+async fn discover(
     cwd: &Path,
-    config: &crate::config::ResolvedConfig,
-) -> SkillIndex {
-    super::discovery::discover_index(
-        cwd,
-        &config.home,
-        config.user_home.as_deref(),
-        &config.skills,
-    )
+    config: &Arc<crate::config::ResolvedConfig>,
+) -> Result<SkillIndex, CoreError> {
+    let cwd = cwd.to_owned();
+    let config = Arc::clone(config);
+    tokio::task::spawn_blocking(move || {
+        super::discovery::discover_index(
+            &cwd,
+            &config.home,
+            config.user_home.as_deref(),
+            &config.skills,
+        )
+    })
+    .await
+    .map_err(|error| CoreError::Session(error.to_string()))
 }
 
 fn tokens(index: &SkillIndex, config: &crate::config::ResolvedConfig, window: u64) -> u64 {

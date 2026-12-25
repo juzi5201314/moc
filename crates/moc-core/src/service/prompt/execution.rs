@@ -54,7 +54,7 @@ pub(super) async fn run_prompt_locked(
 ) -> Result<PromptResult, PromptError> {
     let input::Prepared {
         state_snapshot,
-        project_config,
+        project,
         model,
         mut replay_calls,
         user_message,
@@ -71,6 +71,7 @@ pub(super) async fn run_prompt_locked(
         images,
         first_prompt,
     } = input::prepare(&inner, op, &mut params, &record, &run).await?;
+    let project_config = Arc::clone(&project.config);
     let runtime = inner.runtime(&params.session_id).await;
     let guard = runtime
         .guard
@@ -158,9 +159,7 @@ pub(super) async fn run_prompt_locked(
     const MCP_PROMPT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
     let cancel = op.cancel.clone();
     // 一次提示内按每轮边界同步 MCP 状态与工具变更；宽限期内未完成握手的慢服务在后台继续连接。
-    let mut mcp = inner
-        .project_mcp(std::path::Path::new(&state_snapshot.session.cwd))
-        .await?;
+    let mut mcp = inner.prompt_mcp(&project).await?;
     mcp.start().await;
     let connecting = mcp.connecting();
     let notified_mcp = !connecting.is_empty();
@@ -219,10 +218,7 @@ pub(super) async fn run_prompt_locked(
             )
             .map_err(|error| crate::CoreError::Tool(error.to_string()))?,
     );
-    let skills = inner.session_skills(
-        std::path::Path::new(&state_snapshot.session.cwd),
-        skill_flags,
-    )?;
+    let skills = inner.prompt_skills(&project, skill_flags).await?;
     let ask_supported =
         inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
     let tools_available = inner.tools.definitions(
@@ -267,9 +263,8 @@ pub(super) async fn run_prompt_locked(
         model.context_window,
     );
     let mut mcp_state = crate::tools::declarations::render_mcp_state(&catalog);
-    let (context_files, context_warning) =
-        inner.prompt_context_files(&params.session_id, &cwd).await;
-    if let Some(message) = context_warning {
+    let context_files = project.context_files().await?;
+    if let Some(message) = context_files.take_warning() {
         op.emit(SessionUpdate::GuardNotice {
             prompt_id: prompt_id.clone(),
             message,
@@ -284,7 +279,7 @@ pub(super) async fn run_prompt_locked(
         &project_config,
         &model,
         &cwd,
-        &context_files,
+        &context_files.files,
         &skills,
         &summary,
         &tool_declarations,

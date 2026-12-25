@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use super::SkillIndex;
 use crate::config::SkillsConfig;
+use crate::system_prompt::context_files::ProjectPaths;
 
 /// skill 目录的扫描深度上限与目录数上限，防御异常深的仓库。
 const MAX_SCAN_DEPTH: usize = 4;
@@ -54,15 +55,25 @@ pub fn discover_index(
     user_home: Option<&Path>,
     config: &SkillsConfig,
 ) -> SkillIndex {
+    discover_project_index(&ProjectPaths::new(cwd), home, user_home, config)
+}
+
+pub(crate) fn discover_project_index(
+    project: &ProjectPaths,
+    home: &Path,
+    user_home: Option<&Path>,
+    config: &SkillsConfig,
+) -> SkillIndex {
     if !config.enabled {
         return SkillIndex::empty();
     }
-    let git_root = crate::system_prompt::context_files::git_root(cwd);
     let mut roots: Vec<(u32, PathBuf, String)> = Vec::new();
-    for (depth, dir) in project_dirs(cwd, git_root.as_deref())
-        .into_iter()
-        .enumerate()
-    {
+    let git_root = if config.moc_project || config.agents_project {
+        project.git_root()
+    } else {
+        None
+    };
+    for (depth, dir) in project_dirs(&project.cwd, git_root).into_iter().enumerate() {
         let depth = depth as u32;
         if config.moc_project {
             roots.push((

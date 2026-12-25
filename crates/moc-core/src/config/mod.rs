@@ -13,6 +13,7 @@ use toml::Value;
 
 use crate::CoreConfig;
 use crate::error::CoreError;
+use crate::system_prompt::context_files::ProjectPaths;
 use model::{
     FusionDefaults, ModelRoles, ResolvedModel, all_image_models, all_models, resolve_catalog,
     resolve_image_one, resolve_selector, resolve_title_model, validate_models,
@@ -523,14 +524,18 @@ impl ResolvedConfig {
     /// `[mcp] project_config` 才加载的项目级 `.mcp.json` / `mcp.json` /
     /// `.agents/mcp.json`（cwd 向上到 git root）。
     pub fn mcp_servers(&self) -> Result<Vec<moc_mcp::ServerConfig>, CoreError> {
+        self.mcp_servers_for(&ProjectPaths::new(&self.cwd))
+    }
+
+    pub(crate) fn mcp_servers_for(
+        &self,
+        project: &ProjectPaths,
+    ) -> Result<Vec<moc_mcp::ServerConfig>, CoreError> {
         if !self.mcp.enabled {
             return Ok(Vec::new());
         }
         let project_files = if self.mcp.project_config {
-            moc_mcp::discover_project_json(
-                &self.cwd,
-                crate::system_prompt::context_files::git_root(&self.cwd).as_deref(),
-            )
+            moc_mcp::discover_project_json(&self.cwd, project.git_root())
         } else {
             Vec::new()
         }

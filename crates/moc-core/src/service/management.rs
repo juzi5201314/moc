@@ -351,9 +351,7 @@ pub(super) async fn manage(
             } else {
                 None
             };
-            *inner.config.write() = Arc::new(outcome.resolved);
-            inner.project_configs.write().clear();
-            inner.reset_provider_gates();
+            inner.install_config(Arc::new(outcome.resolved));
 
             if pricing_changed || models_changed {
                 let latest = inner.config();
@@ -410,7 +408,7 @@ pub(super) async fn manage(
                 // 指令文件按会话缓存：保存配置后必须让缓存失效，否则已有会话还用旧开关。
                 let runtimes: Vec<_> = inner.runtimes.lock().await.values().cloned().collect();
                 for runtime in runtimes {
-                    runtime.invalidate_context_files().await;
+                    runtime.invalidate_context_files();
                 }
             }
 
@@ -439,15 +437,19 @@ pub(super) async fn manage(
                 affected_cwds.extend(inner.mcp_managers.lock().await.keys().cloned());
                 affected_cwds.extend(inner.mcp_config_errors.read().keys().cloned());
                 let base = inner.config();
-                let resolved_mcp: Vec<_> = affected_cwds
-                    .into_iter()
-                    .map(|key| {
-                        let next = base
-                            .for_project(&key)
-                            .and_then(|config| config.mcp_servers());
-                        (key, next)
-                    })
-                    .collect();
+                let resolved_mcp = tokio::task::spawn_blocking(move || {
+                    affected_cwds
+                        .into_iter()
+                        .map(|key| {
+                            let next = base
+                                .for_project(&key)
+                                .and_then(|config| config.mcp_servers());
+                            (key, next)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .map_err(|error| CoreError::Config(error.to_string()))?;
                 let mut to_shutdown = Vec::new();
                 let mut to_refresh = Vec::new();
                 {
@@ -705,9 +707,7 @@ pub(crate) async fn persist_sandbox_rule(
     )
     .await
     .map_err(|error| CoreError::Config(error.to_string()))??;
-    *inner.config.write() = Arc::new(resolved);
-    inner.project_configs.write().clear();
-    inner.reset_provider_gates();
+    inner.install_config(Arc::new(resolved));
     Ok(())
 }
 
@@ -776,9 +776,7 @@ async fn persist_pricing_alias(
     .await
     .map_err(|error| CoreError::Config(error.to_string()))??;
     let arc = Arc::new(resolved);
-    *inner.config.write() = Arc::clone(&arc);
-    inner.project_configs.write().clear();
-    inner.reset_provider_gates();
+    inner.install_config(Arc::clone(&arc));
     Ok(arc)
 }
 

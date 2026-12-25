@@ -85,7 +85,11 @@ async fn run_inner(
             model_messages(&state, None, None),
         )
     };
-    let config = inner.project_config(&cwd).map_err(to_rpc)?;
+    let project = inner
+        .prompt_project(&params.session_id, &cwd)
+        .await
+        .map_err(to_rpc)?;
+    let config = &project.config;
     let model = config
         .resolve_model(&selector)
         .map_err(to_rpc)?
@@ -96,9 +100,14 @@ async fn run_inner(
             t!("core.err.btw_no_text").into_owned(),
         ));
     }
-    let files = inner.project_context_files(&params.session_id, &cwd).await;
-    let system =
-        crate::system_prompt::build_btw(&config, &model, &cwd, &files, &op.capabilities.frontend);
+    let context = project.context_files().await.map_err(to_rpc)?;
+    let system = crate::system_prompt::build_btw(
+        config,
+        &model,
+        &cwd,
+        &context.files,
+        &op.capabilities.frontend,
+    );
     let mut base = system.messages;
     base.extend(messages.into_iter().map(|message| {
         compact::replay::repair_tool_history(textualize_tools(message), Some(&model))
@@ -110,7 +119,7 @@ async fn run_inner(
         fit_history(base, &params.history, &params.question, &model)?;
     let mut request = build_request(
         &model,
-        &config,
+        config,
         messages,
         Vec::new(),
         &params.session_id,
