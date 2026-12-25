@@ -2,8 +2,6 @@
 
 mod pool;
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -856,52 +854,6 @@ fn build_overrides(
         .map_err(|error| ToolError::new("E_BAD_GLOB", error.to_string()))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SearcherKey {
-    context_before: usize,
-    context_after: usize,
-}
-
-struct CachedSearcher {
-    key: SearcherKey,
-    searcher: Searcher,
-}
-
-thread_local! {
-    /// 每个常驻工作线程（及单文件快速路径调用线程）缓存一个 `Searcher`，
-    /// 复用其 64 KiB 内部行缓冲；上下文行数配置变化时按需重建，避免跨查询污染。
-    static CACHED_SEARCHER: RefCell<Option<CachedSearcher>> = const { RefCell::new(None) };
-}
-
-fn with_cached_searcher<R>(
-    context_before: usize,
-    context_after: usize,
-    f: impl FnOnce(&mut Searcher) -> R,
-) -> R {
-    let key = SearcherKey {
-        context_before,
-        context_after,
-    };
-    CACHED_SEARCHER.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let needs_rebuild = match slot.as_ref() {
-            Some(cached) => cached.key != key,
-            None => true,
-        };
-        if needs_rebuild {
-            let searcher = SearcherBuilder::new()
-                .line_number(true)
-                .multi_line(false)
-                .before_context(context_before)
-                .after_context(context_after)
-                .binary_detection(BinaryDetection::quit(0))
-                .build();
-            *slot = Some(CachedSearcher { key, searcher });
-        }
-        f(&mut slot.as_mut().expect("已初始化线程局部 Searcher").searcher)
-    })
-}
-
 impl Search {
     fn new(
         args: GrepArgs,
@@ -1156,48 +1108,24 @@ impl Search {
                 ControlFlow::Continue(())
             };
 
-        // 进程级共享有界工作线程池：消除每分块/每次调用的线程创建开销，
-        // 同时通过重排缓存严格按路径顺序消费结果。
-        if !paths.is_empty() {
-            let pool = pool::global_pool();
-            if pool.worker_count() == 1 || paths.len() <= 2 {
-                for path in &paths {
-                    if self.stopped() {
-                        incomplete.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                    if consume_result(path, self.search_file(path)).is_break() {
-                        break;
-                    }
+        if paths.len() <= 2 || pool::global_pool().worker_limit() == 1 {
+            let mut cache = None;
+            for path in &paths {
+                if self.stopped()
+                    || consume_result(path, self.search_file(path, &mut cache)).is_break()
+                {
+                    break;
                 }
-            } else {
-                let paths: Arc<[PathBuf]> = paths.into();
-                let job = pool.submit(Arc::clone(self), Arc::clone(&paths));
-                let mut reorder = BTreeMap::new();
-                let mut next_expected = 0usize;
-                while next_expected < paths.len() {
-                    if self.stopped() {
-                        incomplete.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                    while !reorder.contains_key(&next_expected) {
-                        match job.recv() {
-                            Ok((idx, result)) => {
-                                reorder.insert(idx, result);
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    let Some(result) = reorder.remove(&next_expected) else {
-                        incomplete.store(true, Ordering::Relaxed);
-                        break;
-                    };
-                    let path = &paths[next_expected];
-                    next_expected += 1;
-                    job.mark_consumed(next_expected);
-                    if consume_result(path, result).is_break() {
-                        break;
-                    }
+            }
+        } else if !self.stopped() {
+            let paths: Arc<[PathBuf]> = paths.into();
+            let mut job = pool::global_pool().submit(self.clone(), paths.clone())?;
+            for path in paths.iter() {
+                let Some(result) = job.next()? else {
+                    break;
+                };
+                if consume_result(path, result).is_break() {
+                    break;
                 }
             }
         }
@@ -1261,7 +1189,8 @@ impl Search {
         page.matches = shown_matches;
         Ok(page)
     }
-    fn search_file(&self, path: &Path) -> std::io::Result<Matches> {
+
+    fn search_file(&self, path: &Path, cache: &mut Option<Searcher>) -> std::io::Result<Matches> {
         let mut sink = Matches::default();
         if self.stopped() {
             return Ok(sink);
@@ -1273,42 +1202,47 @@ impl Search {
             return Ok(sink);
         }
         let epoch = SnapshotId::from_metadata(&metadata);
-        use std::io::Read;
-        // 栈上探测最多 3 字节 UTF-8 BOM，避免逐文件分配 8 KiB BufReader。
-        let mut limited = (&file).take(self.config.max_file_bytes);
-        let mut head = [0u8; 3];
-        let mut head_len = 0usize;
-        while head_len < head.len() {
-            match limited.read(&mut head[head_len..]) {
-                Ok(0) => break,
-                Ok(n) => head_len += n,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        let (bom, prefix_start) = if head_len == 3 && &head == b"\xef\xbb\xbf" {
-            (3u64, 3usize)
+        use std::io::{BufRead, BufReader, Read};
+        // 保留首次预读的边界：Searcher 先检查整批 NUL，再派发匹配，分段会影响提前停止。
+        let mut reader = BufReader::new((&file).take(self.config.max_file_bytes));
+        let bom = if reader.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
+            reader.consume(3);
+            3
         } else {
-            (0u64, 0usize)
+            0
         };
-        let reader = (&head[prefix_start..head_len]).chain(limited);
         let context_before = self
             .args
             .context_before
             .unwrap_or(self.config.context_before);
         let context_after = self.args.context_after.unwrap_or(self.config.context_after);
-        // 不用 mmap：文件在扫描过程中变大时，读取量也不能超过字节预算。
-        with_cached_searcher(context_before, context_after, |searcher| {
-            searcher.search_reader(
-                &self.matcher,
-                reader,
-                MatchSink {
-                    search: self,
-                    result: &mut sink,
-                    bom,
-                },
-            )
-        })?;
+        let mut searcher = cache
+            .take()
+            .filter(|s| s.before_context() == context_before && s.after_context() == context_after)
+            .unwrap_or_else(|| {
+                SearcherBuilder::new()
+                    .line_number(true)
+                    .multi_line(false)
+                    .before_context(context_before)
+                    .after_context(context_after)
+                    .binary_detection(BinaryDetection::quit(0))
+                    .build()
+            });
+        searcher.search_reader(
+            &self.matcher,
+            &mut reader,
+            MatchSink {
+                search: self,
+                result: &mut sink,
+                bom,
+            },
+        )?;
+        // 行缓冲扩容会改变下一文件的 NUL 检查边界。UTF-8 直通，仅带 BOM 的 UTF-16 转码；
+        // 即使每个源字节都按 3 字节替换字符计，实读 16 KiB（含预读）也至多输出 48 KiB，
+        // 不会填满 grep-searcher 的 64 KiB 初始行缓冲。
+        if self.config.max_file_bytes - reader.get_ref().limit() <= 16 * 1024 {
+            *cache = Some(searcher);
+        }
         // 仅在有命中时执行第二次 metadata 校验；零命中文件结果会被调用方直接跳过。
         if sink.matches > 0 && SnapshotId::from_metadata(&file.metadata()?) == epoch {
             sink.epoch = Some(epoch);
@@ -1605,7 +1539,7 @@ mod tests {
                 .contains("E_UNSEEN")
         );
 
-        let result = search.search_file(&path).unwrap();
+        let result = search.search_file(&path, &mut None).unwrap();
         std::fs::write(&path, "changed after search\n").unwrap();
         assert!(edit_snapshot(&path, result.epoch, 4096).is_none());
     }
@@ -2084,7 +2018,7 @@ mod pattern_mode_tests {
             )
             .unwrap();
         }
-        let workers = pool::global_pool().worker_count();
+        let workers = pool::global_pool().worker_limit();
         assert!((1..=8).contains(&workers));
 
         let root_path = root.path().to_path_buf();
@@ -2280,6 +2214,36 @@ mod pattern_mode_tests {
     }
 
     #[test]
+    fn files_only_preserves_binary_detection_across_long_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let search = Search::new(
+            serde_json::from_value(serde_json::json!({"pattern": "hit", "files_only": true}))
+                .unwrap(),
+            root.path().to_owned(),
+            Default::default(),
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let target = root.path().join("target");
+        let long = root.path().join("long");
+        std::fs::write(&long, vec![b'x'; 70_000]).unwrap();
+        let mut cache = None;
+        // 第一批由 BufReader 预读；第二批由 Searcher 的初始行缓冲决定。
+        // 两次都应先命中并停止，不能提前看到后续批次的 NUL。
+        for (prefix, tail) in [(0, 9_000), (8_192, 80_000)] {
+            let mut bytes = vec![b'\n'; prefix];
+            bytes.extend_from_slice(b"hit\n");
+            bytes.resize(bytes.len() + tail, b'x');
+            bytes.push(0);
+            std::fs::write(&target, bytes).unwrap();
+            assert_eq!(search.search_file(&target, &mut cache).unwrap().matches, 1);
+            assert_eq!(search.search_file(&long, &mut cache).unwrap().matches, 0);
+            assert!(cache.is_none());
+            assert_eq!(search.search_file(&target, &mut cache).unwrap().matches, 1);
+        }
+    }
+
+    #[test]
     fn bom_binary_and_cached_searcher_context_switching_are_accurate() {
         let root = tempfile::tempdir().unwrap();
         let bom_path = root.path().join("bom.txt");
@@ -2309,7 +2273,9 @@ mod pattern_mode_tests {
             CancellationToken::new(),
         )
         .unwrap();
-        let res_bom = search_ctx.search_file(&bom_path).unwrap();
+        let mut cache = None;
+        let res_bom = search_ctx.search_file(&bom_path, &mut cache).unwrap();
+        assert!(cache.is_some());
         assert_eq!(res_bom.matches, 1);
         assert!(res_bom.epoch.is_some());
         assert_eq!(res_bom.rows.len(), 3);
@@ -2317,12 +2283,12 @@ mod pattern_mode_tests {
         assert_eq!(res_bom.rows[1].positions.as_ref().unwrap().0, 10);
 
         // 2. 二进制文件触发 BinaryDetection::quit(0) 后，不应污染同线程缓存的 Searcher。
-        let res_bin = search_ctx.search_file(&bin_path).unwrap();
+        let res_bin = search_ctx.search_file(&bin_path, &mut cache).unwrap();
         assert_eq!(res_bin.matches, 0);
         assert!(res_bin.epoch.is_none());
 
         // 3. 零命中文件跳过第二次 metadata，epoch 保持 None。
-        let res_miss = search_ctx.search_file(&miss_path).unwrap();
+        let res_miss = search_ctx.search_file(&miss_path, &mut cache).unwrap();
         assert_eq!(res_miss.matches, 0);
         assert!(res_miss.epoch.is_none());
 
@@ -2339,12 +2305,12 @@ mod pattern_mode_tests {
             CancellationToken::new(),
         )
         .unwrap();
-        let res_after_switch = search_no_ctx.search_file(&bom_path).unwrap();
+        let res_after_switch = search_no_ctx.search_file(&bom_path, &mut cache).unwrap();
         assert_eq!(res_after_switch.matches, 1);
         assert_eq!(res_after_switch.rows.len(), 1);
         assert_eq!(res_after_switch.rows[0].text, "hit");
 
-        // 5. max_file_bytes < 3 时栈上 BOM 探测不报错且正常匹配。
+        // 5. max_file_bytes < 3 时 BOM 探测不报错且正常匹配。
         let tiny_search = Search::new(
             serde_json::from_value(serde_json::json!({"pattern": "ok"})).unwrap(),
             root.path().to_path_buf(),
@@ -2355,7 +2321,7 @@ mod pattern_mode_tests {
             CancellationToken::new(),
         )
         .unwrap();
-        let res_tiny = tiny_search.search_file(&tiny_path).unwrap();
+        let res_tiny = tiny_search.search_file(&tiny_path, &mut cache).unwrap();
         assert_eq!(res_tiny.matches, 1);
         assert!(res_tiny.epoch.is_some());
     }
