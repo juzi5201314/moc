@@ -416,7 +416,7 @@ function MissingPricingBanner({
     const seen = new Set<string>();
     const collect = (rows: SessionUsageResult["models"]) => {
       for (const row of rows) {
-        if (modelCost(row, models) !== null) continue;
+        if (row.calls === 0 || modelCost(row, models) !== null) continue;
         const key = normalizeAliasModelKey(row.model, models);
         if (key && key !== "total") seen.add(key);
       }
@@ -669,6 +669,7 @@ export function UsageTab({
 
   const total = data.total;
   const cost = sessionCost(data, models);
+  const hasCallIssues = (total.failed_calls ?? 0) > 0 || (total.unknown_calls ?? 0) > 0;
   const callStats = (calls: number, failed: number, unknown: number) =>
     calls === 0
       ? t("it.no_calls")
@@ -717,7 +718,7 @@ export function UsageTab({
           </div>
         </div>
 
-        {cost === null && (
+        {cost === null && total.calls > 0 && (
           <MissingPricingBanner
             data={data}
             models={models}
@@ -759,11 +760,13 @@ export function UsageTab({
                   </div>
                 );
               })}
-              <UsageRow
-                label={t("it.total")}
-                value={callStats(total.calls, total.failed_calls ?? 0, total.unknown_calls ?? 0)}
-              />
             </>
+          )}
+          {(fusion || hasCallIssues) && (
+            <UsageRow
+              label={t("it.total")}
+              value={callStats(total.calls, total.failed_calls ?? 0, total.unknown_calls ?? 0)}
+            />
           )}
           <UsageRow label={t("mp.input")} value={tokens(total.input_tokens)} />
           <UsageRow label={t("mp.output")} value={tokens(total.output_tokens)} />
@@ -800,7 +803,13 @@ export function UsageTab({
           <div className="space-y-1.5 border-t border-border-subtle pt-2.5">
             <div className="flex items-center justify-between px-0.5 text-2xs text-text-tertiary">
               <span>{t("pop.usage_by_model")}</span>
-              <span className="font-mono tabular-nums">{t("it.calls", { n: total.calls })}</span>
+              <span className="font-mono tabular-nums">
+                {total.calls === 0
+                  ? t("it.no_calls")
+                  : hasCallIssues
+                    ? callStats(total.calls, total.failed_calls ?? 0, total.unknown_calls ?? 0)
+                    : t("it.calls", { n: total.calls })}
+              </span>
             </div>
             {data.models.map((summary) => {
               const sourceLabel = { session: "Lead", sidekick: "Sidekick", subagent: "subagent" }[
@@ -826,7 +835,7 @@ export function UsageTab({
                     <div className="mt-0.5 font-mono text-2xs tabular-nums text-text-tertiary">
                       {compactTokens(summary.input_tokens) || "0"} in ·{" "}
                       {compactTokens(summary.output_tokens) || "0"} out ·{" "}
-                      {fusion
+                      {fusion || hasCallIssues || summary.calls === 0
                         ? callStats(
                             summary.calls,
                             summary.failed_calls ?? 0,
@@ -836,7 +845,11 @@ export function UsageTab({
                     </div>
                   </div>
                   <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-foreground">
-                    {rowCost !== null || fusion ? formatCost(rowCost) : outputTps(summary)}
+                    {summary.calls === 0
+                      ? "—"
+                      : rowCost !== null || fusion
+                        ? formatCost(rowCost)
+                        : outputTps(summary)}
                   </span>
                 </div>
               );

@@ -920,7 +920,7 @@ pub(crate) async fn manual(
     model_selector: Option<&str>,
     plan: Option<&str>,
 ) -> Result<CompactResult, CoreError> {
-    compact(
+    Box::pin(compact(
         inner,
         op,
         session_id,
@@ -928,7 +928,7 @@ pub(crate) async fn manual(
         instructions,
         model_selector,
         plan,
-    )
+    ))
     .await
     .map(|report| report.result)
 }
@@ -991,7 +991,7 @@ pub(crate) async fn compact(
         ),
     };
     let sampler = sample::Sampler::new(inner, &config, session_id, summary_model, skeleton);
-    run(
+    Box::pin(run(
         SoftInput {
             sampler: &sampler,
             session_model: &session_model,
@@ -1003,7 +1003,7 @@ pub(crate) async fn compact(
             budget: CompactionBudget::new(session_measured.tokens, session_measured.fixed_tokens),
         },
         reason,
-    )
+    ))
     .await
 }
 

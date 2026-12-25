@@ -99,7 +99,8 @@ async fn perform_recorded(
     let operation = serde_json::to_value(&request.operation).expect("操作可序列化");
     let (id, result, tool, observation) =
         perform(ctx, request, None, resume_sidekick.as_deref()).await;
-    let hibernating = ctx.core.is_hibernating(&ctx.session_id);
+    let hibernating =
+        ctx.core.is_hibernating(&ctx.session_id) || ctx.guard.fusion_interrupted();
     if let Err(err) = journal
         .save(id, operation, &result, tool.as_ref(), hibernating)
         .await

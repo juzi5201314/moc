@@ -176,7 +176,7 @@ export function sessionCommandContext(sessionId: string): CommandContext {
     goalActive,
     goalUnfinished,
     goalResumable,
-    fusionPending: false,
+    fusionPending: Boolean(view?.fusionPending),
     engineLocked: Boolean(info?.engine_locked),
     activeWork: Boolean(view?.running || activeAgents),
     autonomy: isDraft ? (draft?.autonomy ?? info?.autonomy) : info?.autonomy,

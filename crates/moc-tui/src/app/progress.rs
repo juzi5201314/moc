@@ -225,6 +225,87 @@ impl App {
             entry.touch();
         }
     }
+
+    /// 先按 `note_index` 快路径命中，前置块发生增删时按唯一 `layout_epoch` 兜底定位。
+    fn transient_notice_index(&self, notice: &super::TransientNotice) -> Option<usize> {
+        let matches = |entry: &Entry| {
+            entry.layout_epoch == notice.layout_epoch
+                && matches!(&entry.block, Block::Note { text, tone: NoteTone::Warn } if text == &notice.text)
+        };
+        if self.blocks.get(notice.note_index).is_some_and(matches) {
+            return Some(notice.note_index);
+        }
+        self.blocks.iter().position(matches)
+    }
+
+    /// 展示或原位替换可清除的瞬态警告便签（如 Fusion 搭档重试），避免多轮重试刷屏。
+    pub fn set_transient_notice(&mut self, message: String) {
+        let session_id = self.session.as_ref().map(|session| session.id.clone());
+        if let Some(prev) = self.transient_notice.as_ref().cloned()
+            && prev.session_id == session_id
+            && let Some(index) = self.transient_notice_index(&prev)
+        {
+            let entry = &mut self.blocks[index];
+            entry.block = Block::Note {
+                text: message.clone(),
+                tone: NoteTone::Warn,
+            };
+            entry.touch();
+            let layout_epoch = entry.layout_epoch;
+            self.transient_notice = Some(super::TransientNotice {
+                session_id,
+                note_index: index,
+                layout_epoch,
+                text: message.clone(),
+            });
+            self.set_warning(message);
+            return;
+        }
+        self.clear_transient_notice();
+        self.push_note(message.clone(), NoteTone::Warn);
+        let note_index = self.blocks.len() - 1;
+        let layout_epoch = self.blocks[note_index].layout_epoch;
+        self.transient_notice = Some(super::TransientNotice {
+            session_id,
+            note_index,
+            layout_epoch,
+            text: message.clone(),
+        });
+        self.set_warning(message);
+    }
+
+    /// 清除瞬态警告便签，并同步修正其后的块下标索引。
+    pub fn clear_transient_notice(&mut self) {
+        let Some(notice) = self.transient_notice.take() else {
+            return;
+        };
+        let current = self.session.as_ref().map(|session| session.id.as_str());
+        if current != notice.session_id.as_deref() {
+            return;
+        }
+        if self.warning.as_deref() == Some(notice.text.as_str()) {
+            self.warning = None;
+        }
+        if let Some(index) = self.transient_notice_index(&notice) {
+            self.blocks.remove(index);
+            for idx in self.tool_indices.values_mut() {
+                if *idx > index {
+                    *idx -= 1;
+                }
+            }
+            if let Some(start) = &mut self.generation_start
+                && *start > index
+            {
+                *start -= 1;
+            }
+            if let Some(wait) = &mut self.retry_wait
+                && wait.note_index > index
+            {
+                wait.note_index -= 1;
+            }
+            self.view_gen = self.view_gen.wrapping_add(1);
+        }
+    }
 }
 
 /// 把重试文案切成秒数两侧的静态片段：`{head}{:.1}{tail}`。

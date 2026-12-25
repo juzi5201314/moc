@@ -25,7 +25,7 @@ pub(crate) mod title;
 pub(crate) mod tools;
 
 mod retry;
-pub(crate) use retry::run_reask;
+pub(crate) use retry::finish_reask;
 pub(crate) use retry::turn_completed;
 mod lifecycle;
 pub(crate) use lifecycle::run_prompt_entry;
@@ -98,16 +98,28 @@ pub(crate) async fn run_retry(
         .ensure_write_lease(&session_id, &record, &op_ctx.capabilities.frontend)
         .await
         .map_err(to_rpc)?;
-    // 父回合已结束时只恢复挂起的后台工作，不再请求父模型。
+    // 父回合已结束时只恢复挂起的后台工作，不再请求父模型（非 Plan 模式下挂起的 Fusion 搭档须走 Lead 恢复/接管路径）。
     let completed = {
         let state = record.state.lock().await;
-        (!state.session.is_subagent() && retry::stored_turn_completed(&state.entries))
-            .then(|| (state.prompt_sequence, state.model.clone()))
+        (!state.session.is_subagent() && retry::stored_turn_completed(&state.entries)).then(|| {
+            (
+                state.prompt_sequence,
+                state.model.clone(),
+                (!state.plan_active)
+                    .then(|| state.pending_sidekick.clone())
+                    .flatten(),
+            )
+        })
     };
-    if let Some((prompt_seq, model_selector)) = completed {
-        if let Some((provider_id, _)) = model_selector.split_once('/') {
+    if let Some((prompt_seq, model_selector, pending_sidekick)) = completed {
+        let lead_selector = crate::config::model::request_selector(&model_selector);
+        if let Some((provider_id, _)) = lead_selector.split_once('/') {
             inner.provider_gate(provider_id).clear_recovery_block();
         }
+        let sidekick_suspended = match pending_sidekick {
+            Some(id) => crate::agents::sidekick::is_suspended(&inner, &id).await,
+            None => false,
+        };
         let resumed_swarm = crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities)
             .await
             .map_err(to_rpc)?;
@@ -118,7 +130,7 @@ pub(crate) async fn run_retry(
         )
         .await
         .map_err(to_rpc)?;
-        if !resumed_agents.is_empty() || resumed_swarm.resumed {
+        if !sidekick_suspended && (!resumed_agents.is_empty() || resumed_swarm.resumed) {
             let has_active_goal = record
                 .state
                 .lock()

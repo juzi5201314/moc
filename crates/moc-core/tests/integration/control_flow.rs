@@ -346,6 +346,12 @@ async fn non_prompt_bash_resumes_armed_goal_and_rewind_disarms() {
     assert_eq!(bash_res.status, ToolStatus::Completed);
     wait_round(&h, 1).await;
     call_goal(&h, &id, GoalAction::Pause).await.expect("暂停");
+    // GoalAction::Pause 异步取消在跑的续跑轮，必须等该轮释放主操作槽后再发起下一条提示。
+    wait_update(
+        &h,
+        |u| matches!(u, SessionUpdate::OperationFinished { outcome } if outcome.kind == OperationKind::Prompt),
+    )
+    .await;
 
     // 2. 验证 `session/rewind` 会解除 `goal_armed`（保留回退点之前创建的 Goal，但不再自动续跑）。
     set_hold(&h.client, &id, true).await.unwrap();

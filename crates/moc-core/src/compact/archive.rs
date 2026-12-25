@@ -31,8 +31,17 @@ pub async fn write(
     let directory = paths.compaction();
     let start = visible_history_start(state);
     let transcript = Arc::clone(&state.transcript);
+    let wrapped = Arc::clone(&state.wrapped_context_messages);
+    let has_fusion = state.has_fusion;
     let indexed = tokio::task::spawn_blocking(move || {
-        write_indexed(&directory, &transcript[start..], MAX_SEGMENT_BYTES)
+        write_indexed(
+            &directory,
+            &transcript[start..],
+            start,
+            &wrapped,
+            has_fusion,
+            MAX_SEGMENT_BYTES,
+        )
     })
     .await
     .map_err(|error| CoreError::Session(error.to_string()))??;
@@ -98,6 +107,9 @@ fn message_block(entry: &TranscriptEntry, mut message: moc_llm::Message) -> io::
 fn write_indexed(
     directory: &Path,
     entries: &[Arc<TranscriptEntry>],
+    start: usize,
+    wrapped: &HashMap<usize, moc_llm::Message>,
+    has_fusion: bool,
     limit: usize,
 ) -> io::Result<bool> {
     let index_path = directory.join("INDEX.md");
@@ -144,11 +156,15 @@ fn write_indexed(
             Ok(())
         };
         let mut number = next;
-        for entry in entries {
+        for (offset, entry) in entries.iter().enumerate() {
             if archived.contains(&(entry.id.as_str(), entry.at_ms)) {
                 continue;
             }
-            let Some(message) = entry.context_message() else {
+            let Some(message) = crate::session::state::sanitize_context_message(
+                entry,
+                wrapped.get(&(start + offset)),
+                has_fusion,
+            ) else {
                 continue;
             };
             let mut key = format!("`{}`", entry.id);
@@ -294,8 +310,8 @@ mod tests {
         let dir = root.path();
         let index = dir.join("INDEX.md");
         std::fs::write(&index, "# Compaction history\n\n旧索引\n").unwrap();
-        write_indexed(dir, &state.transcript[..2], 512).unwrap();
-        write_indexed(dir, &state.transcript, 512).unwrap();
+        write_indexed(dir, &state.transcript[..2], 0, &HashMap::new(), false, 512).unwrap();
+        write_indexed(dir, &state.transcript, 0, &HashMap::new(), false, 512).unwrap();
         let locations = std::fs::read_to_string(&index).unwrap();
         assert!(locations.contains("旧索引"));
         let mut combined = String::new();
@@ -315,7 +331,7 @@ mod tests {
         }
         // 已归档分段被截断时，不能把旧索引当作原文已完整写入的证明。
         std::fs::write(dir.join("segment-0000.md"), "").unwrap();
-        assert!(write_indexed(dir, &state.transcript, 512).is_err());
+        assert!(write_indexed(dir, &state.transcript, 0, &HashMap::new(), false, 512).is_err());
         assert_eq!(std::fs::read_to_string(index).unwrap(), locations);
     }
 }

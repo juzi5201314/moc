@@ -487,6 +487,9 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::GoalChanged { goal } => {
             app.goal = goal;
         }
+        SessionUpdate::FusionPendingChanged { pending } => {
+            app.fusion_pending = pending;
+        }
 
         SessionUpdate::ToolPreview {
             preview_id,
@@ -494,6 +497,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             preview,
             ..
         } => {
+            app.clear_transient_notice();
             app.preview_tool(preview_id, name, preview);
         }
         SessionUpdate::ToolPreviewsResolved { calls, .. } => app.resolve_tool_previews(calls),
@@ -530,8 +534,9 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         }
         SessionUpdate::FusionWait { .. } => {}
         SessionUpdate::GenerationStarted { .. } => {
-            // 新一轮尝试开始：重试倒数便签定稿回 core 原文。
+            // 新一轮尝试开始：重试倒数便签定稿回 core 原文，瞬态告警清除。
             app.provider_wait = None;
+            app.clear_transient_notice();
             app.finish_retry_wait();
             app.start_generation();
         }
@@ -541,24 +546,33 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             ..
         } => {
             app.provider_wait = None;
+            app.clear_transient_notice();
             app.discard_generation();
             app.start_retry_wait(message.clone(), retry_in_ms);
             app.set_warning(message);
         }
         SessionUpdate::GuardNotice {
-            message, terminal, ..
+            message,
+            terminal,
+            transient,
+            ..
         } => {
             if terminal {
+                app.clear_transient_notice();
                 app.discard_generation();
             }
-            // 非终态是「已自动纠正/仍在等待」一类的干预提醒：不是失败，但值得留意。
-            let tone = if terminal {
-                NoteTone::Error
+            if transient && !terminal {
+                app.set_transient_notice(message);
             } else {
-                NoteTone::Warn
-            };
-            app.push_note(message.clone(), tone);
-            app.set_warning(message);
+                // 非终态是「已自动纠正/仍在等待」一类的干预提醒：不是失败，但值得留意。
+                let tone = if terminal {
+                    NoteTone::Error
+                } else {
+                    NoteTone::Warn
+                };
+                app.push_note(message.clone(), tone);
+                app.set_warning(message);
+            }
         }
         // 插件失败即在本进程内停用：转写留下原因与恢复方式，状态栏给一行摘要。
         SessionUpdate::PluginNotice {
@@ -581,6 +595,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         }
         SessionUpdate::AssistantDelta { delta, .. } => match delta {
             moc_protocol::methods::AssistantDelta::Text { delta } => {
+                app.clear_transient_notice();
                 app.finish_thinking();
                 if !delta.is_empty()
                     && !app.has_streaming(|block| matches!(block, Block::Assistant { .. }))
@@ -598,6 +613,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 );
             }
             moc_protocol::methods::AssistantDelta::Reasoning { delta } => {
+                app.clear_transient_notice();
                 // 只有仍在流式中的思考块才续写：已定稿的块属于上一响应，
                 // 新响应要另起一块并重新计时。
                 if !delta.is_empty()
@@ -641,6 +657,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             arguments,
             prompt_id: _,
         } => {
+            app.clear_transient_notice();
             if !moc_shared::model::is_projected_id(&tool_call_id) {
                 app.commit_generation();
             }
@@ -747,8 +764,18 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             app.grill_decisions = decisions;
         }
         SessionUpdate::ModelChanged { model } => {
+            let reset_usage = app.session.as_ref().is_none_or(|session| {
+                let prev = crate::modal::parse_fusion(&session.model);
+                let next = crate::modal::parse_fusion(&model);
+                prev.is_some() != next.is_some()
+                    || prev.map_or(session.model.as_str(), |(lead, _)| lead)
+                        != next.map_or(model.as_str(), |(lead, _)| lead)
+            });
             if let Some(session) = app.session.as_mut() {
                 session.model = model;
+            }
+            if reset_usage {
+                app.usage = moc_protocol::Usage::default();
             }
         }
         SessionUpdate::PermissionChanged { permission } => {
@@ -796,6 +823,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 tokens_after,
                 &stages,
             );
+            app.usage = moc_protocol::Usage::default();
             app.finish_compaction(text, NoteTone::Info);
         }
         SessionUpdate::ContextCompactionFailed { message } => {
@@ -878,7 +906,8 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             message, retryable, ..
         } => {
             // 请求失败了：这段没落库的流式预览不属于任何一次对话，撤掉；
-            // 在途的重试倒数同样定稿——错误便签才是这次失败的终态。
+            // 瞬态告警一并清除，在途的重试倒数同样定稿——错误便签才是这次失败的终态。
+            app.clear_transient_notice();
             app.finish_retry_wait();
             app.discard_generation();
             let trimmed = message.trim();

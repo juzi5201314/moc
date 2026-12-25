@@ -534,17 +534,33 @@ describe("applyUpdate", () => {
       delta: { type: "text", delta: "尚未提交" },
     });
     applyUpdate(view, {
+      type: "guard_notice",
+      prompt_id: "p",
+      message: "对端重试中",
+      transient: true,
+      terminal: false,
+    });
+    expect(view.hasTransientNotice).toBe(true);
+    applyUpdate(view, {
       type: "tool_started",
       prompt_id: "p",
       tool_call_id: "work/ses_1/call",
       name: "read",
       arguments: '{"path":"test.txt"}',
     });
+    expect(view.hasTransientNotice).toBe(false);
+    expect(view.blocks.filter((b) => b.kind === "status" && b.transient)).toHaveLength(0);
+    expect(view.live?.generationCommitted).toBe(false);
     applyUpdate(view, start);
     applyUpdate(view, { type: "generation_retry", prompt_id: "p", message: "重试中" });
     applyUpdate(view, { type: "generation_started", prompt_id: "p" });
     expect(view.blocks).toMatchObject([{ kind: "tool", name: "read", status: "running" }]);
     expect(JSON.stringify(view.live)).not.toContain("child");
+    expect(view.fusionPending).toBe(false);
+    applyUpdate(view, { type: "fusion_pending_changed", pending: true });
+    expect(view.fusionPending).toBe(true);
+    applyUpdate(view, { type: "fusion_pending_changed", pending: false });
+    expect(view.fusionPending).toBe(false);
   });
   it("工具执行后请求重试，取消、成功和耗尽失败均保留已提交正文与思考且不重复", () => {
     const cases: [boolean, "error" | "tool" | "cancel" | "success"][] = [

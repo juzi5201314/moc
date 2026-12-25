@@ -174,7 +174,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     let visible_start = replay::visible_history_start(state);
     let visible = || replay::context_entries(state, visible_start..state.transcript.len());
     let history: Vec<_> = visible()
-        .filter_map(|(_, entry)| entry.context_message())
+        .filter_map(|(index, _)| state.context_message(index))
         .map(|message| replay::repair_tool_history(message, Some(session_model)))
         .collect();
     if history.is_empty() && state.summary.is_none() {
@@ -192,7 +192,14 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     let reminder_tokens = reminder
         .as_ref()
         .map_or(0, |text| counter.message_tokens(&Message::custom(text)));
+    let handoff_tokens = state
+        .fusion_handoff
+        .as_ref()
+        .filter(|h| h.state != crate::session::entries::FusionHandoffState::TakenOver)
+        .and_then(|_| replay::fusion_handoff_message(state))
+        .map_or(0, |msg| counter.message_tokens(&msg));
     let base = budget.fixed_tokens
+        + handoff_tokens
         + counter.messages_tokens(&history[kept..])
         + task.as_ref().map_or(0, |msg| counter.message_tokens(msg))
         + reminder_tokens

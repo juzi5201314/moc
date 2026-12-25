@@ -195,7 +195,6 @@ pub(crate) use lifecycle::retry_agent;
 pub(crate) use lifecycle::retry_wakeup;
 mod messaging;
 pub(crate) use messaging::close_inbox_if_empty;
-use messaging::deliver;
 pub(crate) use messaging::drain_inbox;
 pub(crate) use messaging::has_yielded;
 pub(crate) use messaging::message;
@@ -208,6 +207,7 @@ mod roster;
 pub(crate) use roster::list;
 pub(crate) use roster::list_agents_only;
 use roster::peers;
+pub(crate) use roster::persisted_status_with_reason;
 pub(crate) use roster::status_word;
 pub(crate) use roster::stop;
 pub(crate) use roster::subagent_prompt;
@@ -266,6 +266,10 @@ struct Wakeup {
     retry: bool,
     /// 用户通过 `agent/message`（`from_user = true`）唤醒时回显普通用户消息。
     emit_user: bool,
+    /// 阻塞交接标记：必须在任务启动前写入 `runtime.awaited`，避免快速完成泄漏完成通知。
+    awaited: bool,
+    /// 调用方已在切换模型或预压缩前写入 `FusionAnchor`，`activate` 无需重复记录。
+    anchored: bool,
 }
 
 /// 会话与其注册表状态的组合。

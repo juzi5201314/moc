@@ -468,6 +468,35 @@ async fn terminal_results_include_recorded_file_changes() {
             })
             .await
             .unwrap();
+        if status == AgentStatus::Failed {
+            assert!(
+                !terminal.settled,
+                "sidekick 401 without live parent must suspend instead of settling as Failed"
+            );
+            let result = &terminal.agents[0];
+            assert_eq!(result.status, AgentStatus::Suspended);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "context\nafter\n");
+            let parent = inner.sessions.get(&parent_id).await.unwrap();
+            let state = parent.state.lock().await;
+            assert_eq!(state.pending_sidekick.as_deref(), Some(child.id.as_str()));
+            assert_eq!(
+                state.fusion_handoff.as_ref().map(|h| h.state),
+                Some(crate::session::entries::FusionHandoffState::Suspended)
+            );
+            assert!(
+                !state
+                    .notices
+                    .iter()
+                    .any(|notice| notice.text.contains(&child.id))
+            );
+            drop(state);
+            let ctx = crate::agents::sidekick::collection::handoff_context(inner, &child.id)
+                .await
+                .unwrap();
+            assert!(ctx.contains(&recorded_path), "{ctx}");
+            harness.close().await;
+            continue;
+        }
         assert!(terminal.settled);
         let result = &terminal.agents[0];
         assert_eq!(result.status, status);
@@ -481,7 +510,6 @@ async fn terminal_results_include_recorded_file_changes() {
         assert!(body.ends_with(&changes), "{status:?}: {body}");
         match status {
             AgentStatus::Stopped => assert_eq!(result.finish_reason, Some(FinishReason::Cancelled)),
-            AgentStatus::Failed => assert!(body.starts_with("Subagent prompt failed:")),
             AgentStatus::Completed => {
                 assert_eq!(body, format!("{report}\n\n{changes}"));
                 assert_eq!(result.structured_result.as_ref(), Some(&structured));
@@ -491,14 +519,13 @@ async fn terminal_results_include_recorded_file_changes() {
         let parent = inner.sessions.get(&parent_id).await.unwrap();
         {
             let state = parent.state.lock().await;
-            let notice = &state
-                .notices
-                .iter()
-                .find(|notice| notice.text.contains(&child.id))
-                .unwrap()
-                .text;
-            assert!(notice.ends_with(&changes), "{status:?}: {notice}");
-            assert!(!notice.contains("END_OF_REPORT"));
+            assert!(
+                !state
+                    .notices
+                    .iter()
+                    .any(|notice| notice.text.contains(&child.id)),
+                "active sidekick handoff must not leak duplicate truncated notice"
+            );
             assert!(state.transcript.iter().any(|entry| {
                 entry
                     .agent_result

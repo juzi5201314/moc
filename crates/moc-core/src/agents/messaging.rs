@@ -153,6 +153,18 @@ pub(super) async fn deliver(
     target: &MessageTarget,
     text: &str,
 ) -> AgentMessageReceipt {
+    deliver_with_options(inner, capabilities, from, target, text, false, false).await
+}
+
+pub(super) async fn deliver_with_options(
+    inner: &Arc<CoreInner>,
+    capabilities: &ClientCapabilitySnapshot,
+    from: Option<&AgentMessageMeta>,
+    target: &MessageTarget,
+    text: &str,
+    awaited: bool,
+    anchored: bool,
+) -> AgentMessageReceipt {
     let session_runtime = inner.runtime(&target.session.id).await;
     {
         let mut inbox = session_runtime.agent_inbox.lock().await;
@@ -203,6 +215,8 @@ pub(super) async fn deliver(
                     prompt_lock: Some(prompt_lock),
                     retry: false,
                     emit_user: from.is_none(),
+                    awaited,
+                    anchored,
                 },
             )
             .await

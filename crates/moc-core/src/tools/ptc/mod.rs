@@ -7,6 +7,7 @@ mod scheduler;
 mod state;
 
 pub(crate) use process::PtcHost;
+pub(crate) use replay::{clear_journal, has_suspended_sidekick, journal_dir};
 
 use super::{Tier, Tool, ToolCtx, ToolError, ToolOutcome, schema};
 use futures_util::future::BoxFuture;

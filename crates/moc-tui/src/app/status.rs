@@ -104,6 +104,9 @@ impl App {
             return;
         };
         for row in &usage.models {
+            if row.calls == 0 {
+                continue;
+            }
             if let Some(cost) = usage_cost(&self.models, row) {
                 self.cost_usd += cost;
             } else {

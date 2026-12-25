@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: e4dd4c8fa7ef3709
+// schema sha256: 2de74ef5f81b9472
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1275,6 +1275,10 @@ export type SessionUpdate =
       agent_id?: string | null;
       prompt_id: string;
       type: "fusion_wait";
+    }
+  | {
+      pending: boolean;
+      type: "fusion_pending_changed";
     }
   | {
       /**
@@ -6298,6 +6302,10 @@ export interface SessionSnapshot {
    */
   context_usage?: ContextUsageResult | null;
   /**
+   * 当前会话是否存在尚未收回或未接管的 Fusion 搭档交接。
+   */
+  fusion_pending?: boolean;
+  /**
    * 当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。
    */
   grill_decisions?: GrillDecision[];
@@ -8158,6 +8166,10 @@ export interface SessionUpdateParams {
         agent_id?: string | null;
         prompt_id: string;
         type: "fusion_wait";
+      }
+    | {
+        pending: boolean;
+        type: "fusion_pending_changed";
       }
     | {
         /**

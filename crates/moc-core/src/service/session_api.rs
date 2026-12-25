@@ -276,15 +276,15 @@ pub(super) async fn session_load_page(
     Ok(result)
 }
 
-async fn sync_fusion_history(
+async fn sync_fusion_history_locked(
     core: &Core,
     record: &crate::session::SessionRecord,
-    frontend: &str,
+    locks: Vec<(String, tokio::sync::OwnedMutexGuard<()>)>,
 ) -> Result<(), RpcError> {
     for id in core
         .inner
         .sessions
-        .sync_fusion_history(record, frontend)
+        .sync_fusion_history_locked(record, locks)
         .await
         .map_err(to_rpc)?
     {
@@ -293,6 +293,24 @@ async fn sync_fusion_history(
         core.stop_orphaned_agents(&id).await;
     }
     Ok(())
+}
+
+async fn emit_fusion_pending_if_changed(
+    core: &Core,
+    session_id: &str,
+    record: &crate::session::SessionRecord,
+    prev_pending: bool,
+) {
+    let next_pending = record.state.lock().await.pending_sidekick.is_some();
+    if prev_pending != next_pending {
+        core.inner.publish_session_update(
+            session_id,
+            None,
+            SessionUpdate::FusionPendingChanged {
+                pending: next_pending,
+            },
+        );
+    }
 }
 
 pub(super) async fn session_rewind(
@@ -315,6 +333,31 @@ pub(super) async fn session_rewind(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    // 在停杀或锁定搭档前先校验回退目标存在，避免无效请求误停正在运行的搭档。
+    let prev_pending = {
+        let state = record.state.lock().await;
+        let Some(target) = state
+            .entries
+            .iter()
+            .position(|entry| entry.id() == entry_id.as_str())
+        else {
+            return Err(to_rpc(crate::CoreError::Session(
+                moc_i18n::t!("core.err.rewind_msg_missing", id = entry_id.as_str()).into_owned(),
+            )));
+        };
+        if state.entries[target].message_entry().is_none() {
+            return Err(to_rpc(crate::CoreError::Session(
+                moc_i18n::t!("core.err.rewind_not_message").into_owned(),
+            )));
+        }
+        state.pending_sidekick.is_some()
+    };
+    let fusion_locks = core
+        .inner
+        .sessions
+        .lock_fusion_sidekicks(&core.inner, &record, &ctx.client().frontend)
+        .await
+        .map_err(to_rpc)?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let mut loaded = core
         .inner
@@ -327,7 +370,17 @@ pub(super) async fn session_rewind(
         )
         .await
         .map_err(to_rpc)?;
-    sync_fusion_history(core, &record, &ctx.client().frontend).await?;
+    let sync_res = sync_fusion_history_locked(core, &record, fusion_locks).await;
+    emit_fusion_pending_if_changed(core, &params.session_id, &record, prev_pending).await;
+    // 历史回退可能切回旧目标状态：统一摘除内存武装，由用户显式续跑或编辑。
+    core.inner
+        .runtime(&params.session_id)
+        .await
+        .goal_armed
+        .set(false);
+    // rewind 已把「尾部引用过、前缀不引用」的子代理标成孤儿，还在跑的要停掉。
+    core.stop_orphaned_agents(&params.session_id).await;
+    sync_res?;
     core.inner
         .sessions
         .display_load(
@@ -340,19 +393,9 @@ pub(super) async fn session_rewind(
         .map_err(to_rpc)?;
     loaded.session.lock = None;
     loaded.session.permission = core.inner.effective_permission(loaded.session.permission);
-    // 历史回退可能切回旧目标状态：统一摘除内存武装，由用户显式续跑或编辑。
-    core.inner
-        .runtime(&params.session_id)
-        .await
-        .goal_armed
-        .set(false);
     if loaded.goal.is_some() {
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
-    // 原地回退不是新会话开始，不再注入插件 session_start 消息——
-    // 那会向截断后的历史追加新条目，使刚压栈的前滚尾部立刻失效。
-    // rewind 已把「尾部引用过、前缀不引用」的子代理标成孤儿，还在跑的要停掉。
-    core.stop_orphaned_agents(&params.session_id).await;
     Ok(loaded)
 }
 
@@ -421,6 +464,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
         frozen_hub,
         prompt_state_for_recovery,
         grill_decisions,
+        fusion_pending,
     ) = {
         let state = record.state.lock().await;
         let mut info = state.session_info();
@@ -456,6 +500,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
         let last_suspend_reason = state.last_suspend.as_ref().map(|s| s.reason);
         let crash_prompt = has_prompt && state.last_finish_reason.is_none();
         let grill_decisions = state.grill_decisions.clone();
+        let fusion_pending = state.pending_sidekick.is_some();
         (
             info,
             record.paths.lock_file(&params.session_id),
@@ -468,6 +513,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
                 crash_prompt,
             ),
             grill_decisions,
+            fusion_pending,
         )
     };
 
@@ -606,6 +652,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
         skills_compact,
         recoverable,
         swarm,
+        fusion_pending,
         grill_decisions,
         context_usage,
         plugins,
@@ -690,16 +737,35 @@ pub(super) async fn session_reask(
                 prompt_id: None,
                 started_at_ms: now_ms(),
             });
+            let prev_pending = record.state.lock().await.pending_sidekick.is_some();
             let reask_res = async {
-                prompt::run_reask(
-                    &inner,
-                    &op,
+                inner
+                    .sessions
+                    .validate_reask_target(&params.session_id, &params.tool_call_id)
+                    .await
+                    .map_err(to_rpc)?;
+                let fusion_locks = inner
+                    .sessions
+                    .lock_fusion_sidekicks(&inner, &record, &op.capabilities.frontend)
+                    .await
+                    .map_err(to_rpc)?;
+                let call = inner
+                    .sessions
+                    .prepare_reask(&params.session_id, &params.tool_call_id)
+                    .await
+                    .map_err(to_rpc)?;
+                // 截断完成立即同步并释放搭档锁，避免在交互问答期间长时间持有搭档提示锁。
+                let sync_res = sync_fusion_history_locked(&core_cloned, &record, fusion_locks).await;
+                emit_fusion_pending_if_changed(
+                    &core_cloned,
                     &params.session_id,
                     &record,
-                    &params.tool_call_id,
+                    prev_pending,
                 )
-                .await?;
-                sync_fusion_history(&core_cloned, &record, &op.capabilities.frontend).await
+                .await;
+                core_cloned.stop_orphaned_agents(&params.session_id).await;
+                sync_res?;
+                prompt::finish_reask(&inner, &op, &params.session_id, &record, call).await
             }
             .await;
             if let Err(error) = reask_res {
@@ -720,8 +786,6 @@ pub(super) async fn session_reask(
                 });
                 return Err(error);
             }
-            // 与 rewind 相同：截断标记的孤儿子代理还在跑的要停掉。
-            core_cloned.stop_orphaned_agents(&params.session_id).await;
             let mut loaded = inner
                 .sessions
                 .load_projected(
@@ -831,6 +895,25 @@ pub(super) async fn session_redo(
         .ensure_write_lease(&params.session_id, &record, &ctx.client().frontend)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
+    let prev_pending = record.state.lock().await.pending_sidekick.is_some();
+    let (post_redo_has_fusion, post_redo_refs) = core
+        .inner
+        .sessions
+        .preview_redo_refs(&params.session_id, &entry_id)
+        .await
+        .map_err(to_rpc)?;
+    let fusion_locks = core
+        .inner
+        .sessions
+        .lock_fusion_sidekicks_for(
+            &core.inner,
+            &record,
+            &ctx.client().frontend,
+            Some(&post_redo_refs),
+            post_redo_has_fusion,
+        )
+        .await
+        .map_err(to_rpc)?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let mut loaded = core
         .inner
@@ -843,7 +926,14 @@ pub(super) async fn session_redo(
         )
         .await
         .map_err(to_rpc)?;
-    sync_fusion_history(core, &record, &ctx.client().frontend).await?;
+    let sync_res = sync_fusion_history_locked(core, &record, fusion_locks).await;
+    emit_fusion_pending_if_changed(core, &params.session_id, &record, prev_pending).await;
+    core.inner
+        .runtime(&params.session_id)
+        .await
+        .goal_armed
+        .set(false);
+    sync_res?;
     core.inner
         .sessions
         .display_load(
@@ -856,11 +946,6 @@ pub(super) async fn session_redo(
         .map_err(to_rpc)?;
     loaded.session.lock = None;
     loaded.session.permission = core.inner.effective_permission(loaded.session.permission);
-    core.inner
-        .runtime(&params.session_id)
-        .await
-        .goal_armed
-        .set(false);
     if loaded.goal.is_some() {
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }

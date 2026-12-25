@@ -598,6 +598,9 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     isDraft ? undefined : state.bySession[sessionId]?.plans,
   );
   const planPresent = useMemo(() => Boolean(pickConfirmPlan(sessionPlans)), [sessionPlans]);
+  const fusionPending = useTranscript((state) =>
+    isDraft ? false : Boolean(state.bySession[sessionId]?.fusionPending),
+  );
   const commandCtx = useMemo<CommandContext>(
     () => ({
       isDraft,
@@ -616,7 +619,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       goalActive,
       goalUnfinished,
       goalResumable,
-      fusionPending: false,
+      fusionPending,
       engineLocked: Boolean(info?.engine_locked),
       activeWork: promptRunning || activeAgents,
       autonomy: isDraft ? (draftSession?.autonomy ?? info?.autonomy) : info?.autonomy,
@@ -640,6 +643,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       goalActive,
       goalUnfinished,
       goalResumable,
+      fusionPending,
       info?.engine_locked,
       activeAgents,
       draftSession?.autonomy,

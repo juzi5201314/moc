@@ -24,18 +24,13 @@ use std::time::Instant;
 ///
 /// 调用方须先持提示锁——重放期间会话对外表现为「进行中的操作」。会话停在
 /// 「等模型续跑」的状态，前端随后用 `session/retry` 让模型带着新答案继续。
-pub(crate) async fn run_reask(
+pub(crate) async fn finish_reask(
     inner: &Arc<CoreInner>,
     op: &OperationContext,
     session_id: &str,
     record: &Arc<crate::session::SessionRecord>,
-    tool_call_id: &str,
+    call: moc_llm::ToolCall,
 ) -> Result<(), RpcError> {
-    let call = inner
-        .sessions
-        .prepare_reask(session_id, tool_call_id)
-        .await
-        .map_err(to_rpc)?;
     // 参数原样取自落库调用，走与首次提问完全相同的 Core 交互协调器管线。`prompt_id`
     // 只给前端标记请求归属；重放不在提示轮次里，用独立前缀避免误并入某个
     // live turn。
@@ -174,22 +169,96 @@ fn trimmed_entries(
     kept
 }
 
-/// 普通重试保留已计费用量、后选模型和成员提交的新进展。
+/// 普通重试保留已计费用量、后选模型、Fusion 交接状态和成员提交的新进展。
 fn preserve_board(stored: &StoredEntry) -> bool {
     matches!(stored, StoredEntry::Other(entry) if matches!(
-        **entry, Entry::SwarmCommit { .. } | Entry::ModelChange { .. } | Entry::Usage { .. }
+        **entry,
+        Entry::SwarmCommit { .. }
+            | Entry::ModelChange { .. }
+            | Entry::Usage { .. }
+            | Entry::FusionHandoff { .. }
+            | Entry::FusionPending { .. }
     ))
+}
+
+async fn is_sidekick_only_wait(
+    inner: &CoreInner,
+    session_id: &str,
+    pending_sidekick: Option<&str>,
+    handoff_agent: Option<&str>,
+    arguments: &str,
+) -> bool {
+    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let ids: Vec<String> = args
+        .get("agent_ids")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let summaries = inner.sessions.peer_summaries(session_id).await.ok();
+    let is_sidekick_id = |id: &str| {
+        if pending_sidekick == Some(id) || handoff_agent == Some(id) {
+            return true;
+        }
+        summaries.as_ref().is_some_and(|list| {
+            list.iter().any(|s| {
+                s.info.id == id
+                    && s.info.parent_session_id.as_deref() == Some(session_id)
+                    && crate::agents::roles::is_sidekick(s.info.agent_preset.as_deref())
+            })
+        })
+    };
+    if !ids.is_empty() {
+        return ids.iter().all(|id| is_sidekick_id(id));
+    }
+    if pending_sidekick.is_none() && handoff_agent.is_none() {
+        return false;
+    }
+    let Some(list) = summaries else {
+        return pending_sidekick.is_some();
+    };
+    let orphans = inner.sessions.orphan_marks(session_id).await;
+    let registry = inner.agents.lock().await;
+    let has_other_active = list.iter().any(|s| {
+        if s.info.parent_session_id.as_deref() != Some(session_id)
+            || orphans.contains(&s.info.id)
+            || crate::swarm::is_member(&s.info)
+            || crate::agents::roles::is_sidekick(s.info.agent_preset.as_deref())
+        {
+            return false;
+        }
+        let status = registry
+            .items
+            .get(&s.info.id)
+            .map(|rt| rt.info.status)
+            .unwrap_or_else(|| {
+                crate::agents::persisted_status_with_reason(
+                    s.last_finish_reason.as_ref(),
+                    s.suspend_reason,
+                    s.has_message,
+                )
+                .0
+            });
+        crate::agents::live(status) || status == moc_protocol::methods::AgentStatus::Suspended
+    });
+    !has_other_active
 }
 
 /// 裁剪未完成的尾部，供 `/retry` 重试。
 ///
-/// 若 [`turn_completed`] 为真则直接拒绝。对挂起等待占位，仅移除占位并重放对应调用；
+/// 若 [`turn_completed`] 为真则直接拒绝（存在挂起的 Fusion 搭档时除外）。对挂起等待占位，仅移除占位并重放对应调用；
 /// 对 [`failed_turn_reason`] 结束的半截正文则整条移除；对全部停在未执行占位的工具批次，
 /// 移除占位并重放调用；批次已有真实结果时保持不变，避免重复执行副作用。
 pub(super) async fn trim_failed_tail(
     inner: &Arc<CoreInner>,
     session_id: &str,
     record: &crate::session::SessionRecord,
+    sidekick_resumed: bool,
+    abandoned_ptc_journals: &mut Vec<std::path::PathBuf>,
 ) -> Result<RetryTrim, RpcError> {
     // 失败轮改写期间不要让并发成员在旧快照之后追加提交点。
     let runtime = inner.runtime(session_id).await;
@@ -198,8 +267,33 @@ pub(super) async fn trim_failed_tail(
         None => None,
     };
     // 按原始日志顺序检查尾部，不能用已按调用顺序重排工具结果的展示投影。
-    let entries = Arc::clone(&record.state.lock().await.entries);
+    let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent) = {
+        let state = record.state.lock().await;
+        (
+            Arc::clone(&state.entries),
+            state.model.clone(),
+            state.plan_active,
+            state.has_fusion,
+            state.pending_sidekick.clone(),
+            state
+                .fusion_handoff
+                .as_ref()
+                .map(|handoff| handoff.agent_id.clone()),
+        )
+    };
     if stored_turn_completed(&entries) {
+        let sidekick_suspended = if !plan_active {
+            match pending_sidekick.as_deref() {
+                Some(id) => crate::agents::sidekick::is_suspended(inner, id).await,
+                None => false,
+            }
+        } else {
+            false
+        };
+        if !plan_active && (sidekick_resumed || sidekick_suspended) {
+            // 保留已完成的 /ask 问答，直接进入 Lead 的搭档恢复/接管路径。
+            return Ok(RetryTrim::Nothing);
+        }
         return Err(crate::service::invalid_params(
             moc_i18n::t!("core.err.retry_turn_completed").into_owned(),
         ));
@@ -271,6 +365,43 @@ pub(super) async fn trim_failed_tail(
                 })
                 .collect();
             if replay.len() == suspended_map.len() {
+                if has_fusion && !crate::config::model::is_fusion_selector(&model) {
+                    let mut skip_batch = false;
+                    for item in &replay {
+                        if item.resume_sidekick.is_some() || item.call.name == "sidekick" {
+                            skip_batch = true;
+                        } else if item.call.name == "execute"
+                            && crate::tools::ptc::has_suspended_sidekick(
+                                &record.paths.sidecar,
+                                &entry.id,
+                                &item.call.id,
+                            )
+                            .await
+                        {
+                            abandoned_ptc_journals.push(crate::tools::ptc::journal_dir(
+                                &record.paths.sidecar,
+                                &entry.id,
+                                &item.call.id,
+                            ));
+                            skip_batch = true;
+                        } else if item.call.name == "wait_agent"
+                            && is_sidekick_only_wait(
+                                inner,
+                                session_id,
+                                pending_sidekick.as_deref(),
+                                handoff_agent.as_deref(),
+                                &item.call.arguments,
+                            )
+                            .await
+                        {
+                            skip_batch = true;
+                        }
+                    }
+                    if skip_batch {
+                        // 保留占位，由 sanitize_context_message 投影为 "Work paused before completion."。
+                        return Ok(RetryTrim::Nothing);
+                    }
+                }
                 // 仅撤销挂起占位和提示终态，保留已提交子工具、命名状态与异步代理结果。
                 let kept = trimmed_entries(&entries, tail_start, |stored| {
                     let Some(entry) = stored.message_entry() else {
@@ -377,4 +508,34 @@ pub(super) fn has_visible_reasoning(message: &moc_llm::Message) -> bool {
                     .is_some_and(|text| !text.trim().is_empty())
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::entries::{EntryPayload, FusionHandoffState};
+
+    #[test]
+    fn preserve_board_keeps_fusion_handoff_and_pending() {
+        let handoff = StoredEntry::Other(Box::new(Entry::from_payload(
+            EntryPayload::FusionHandoff {
+                handoff_id: "h1".into(),
+                agent_id: "sk".into(),
+                lead_entry_id: "e1".into(),
+                state: FusionHandoffState::Cancelled,
+                context: None,
+            },
+            "e1".into(),
+            1,
+        )));
+        let pending = StoredEntry::Other(Box::new(Entry::from_payload(
+            EntryPayload::FusionPending {
+                agent_id: Some("sk".into()),
+            },
+            "e1".into(),
+            2,
+        )));
+        assert!(preserve_board(&handoff));
+        assert!(preserve_board(&pending));
+    }
 }

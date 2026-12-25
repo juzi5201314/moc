@@ -217,6 +217,8 @@ pub enum SessionUpdate {
         prompt_id: String,
         agent_id: Option<String>,
     },
+    /// 当前会话是否存在尚未收回或未接管的 Fusion 搭档交接。
+    FusionPendingChanged { pending: bool },
     /// 运行中工具的进度快照（`wait_agent` 和阻塞 `sidekick`）。
     ToolProgress {
         /// 提示 ID。

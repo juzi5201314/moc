@@ -494,6 +494,9 @@ pub struct SessionSnapshot {
     pub recoverable: Option<RecoverableWorkSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm: Option<super::SwarmSummary>,
+    /// 当前会话是否存在尚未收回或未接管的 Fusion 搭档交接。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fusion_pending: bool,
     /// 当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grill_decisions: Vec<super::plan::GrillDecision>,

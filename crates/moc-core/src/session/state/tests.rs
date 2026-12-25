@@ -500,12 +500,12 @@ fn fusion_handoff_survives_model_flips_until_single_model_takes_over() {
     ));
     assert_eq!(state.pending_sidekick.as_deref(), Some("ses_sidekick"));
     assert!(
-        crate::compact::replay::model_messages(&state, None, None)
+        !crate::compact::replay::model_messages(&state, None, None)
             .iter()
             .any(|message| message.text().contains("a.rs"))
     );
 
-    for model in ["p/lead", "fusion:p/lead+p/side"] {
+    for (model, visible) in [("p/lead", true), ("fusion:p/lead+p/side", false)] {
         state.apply_entry(Entry::from_payload(
             EntryPayload::ModelChange {
                 model: model.into(),
@@ -518,8 +518,21 @@ fn fusion_handoff_survives_model_flips_until_single_model_takes_over() {
             state.fusion_handoff.as_ref().map(|handoff| handoff.state),
             Some(FusionHandoffState::Running)
         );
+        assert_eq!(
+            crate::compact::replay::model_messages(&state, None, None)
+                .iter()
+                .any(|message| message.text().contains("a.rs")),
+            visible
+        );
     }
 
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::ModelChange {
+            model: "p/lead".into(),
+        },
+        state.last_entry_id.clone(),
+        12,
+    ));
     state.apply_entry(Entry::from_payload(
         EntryPayload::FusionHandoff {
             handoff_id: "handoff_1".into(),
@@ -540,6 +553,174 @@ fn fusion_handoff_survives_model_flips_until_single_model_takes_over() {
         crate::compact::replay::model_messages(&state, None, None)
             .iter()
             .any(|message| message.text().contains("a.rs"))
+    );
+}
+
+#[test]
+fn fusion_handoff_compaction_anchor_and_label() {
+    let mut state = SessionState::from_entries(vec![Entry::header(
+        "ses_fusion_ctx".into(),
+        "/tmp/project".into(),
+        "p/lead".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "标题".into(),
+        10,
+    )])
+    .expect("记录链完整");
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::Message {
+            message: Message::user_text("hello"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        state.last_entry_id.clone(),
+        11,
+    ));
+    state.anchor = Some(ContextAnchor {
+        model: "p/lead".into(),
+        input_tokens: 100,
+        replayed_output_tokens: 10,
+        fixed_tokens: Some(50),
+        estimated_input_tokens: Some(100),
+        rewritten_tokens_removed: 0,
+        transcript_len: state.transcript.len(),
+        synthetic_rev: state.synthetic_rev,
+    });
+    // 1. FusionHandoff 写入 context 会清掉旧锚点，且 injected_name 返回 "fusion handoff"。
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::FusionHandoff {
+            handoff_id: "h1".into(),
+            agent_id: "ses_sk".into(),
+            lead_entry_id: state.last_entry_id.clone(),
+            state: FusionHandoffState::Suspended,
+            context: Some(r#"{"changes":["x.rs"]}"#.into()),
+        },
+        state.last_entry_id.clone(),
+        12,
+    ));
+    assert!(state.anchor.is_none());
+    let handoff_msg = crate::compact::replay::fusion_handoff_message(&state).expect("应生成交接消息");
+    assert_eq!(
+        crate::compact::replay::injected_name(&handoff_msg),
+        Some("fusion handoff")
+    );
+    // 2. Suspended 态下即使发生全量压缩，也保留可逆交接上下文。
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::Compaction {
+            method: "soft".into(),
+            summary: "sum".into(),
+            first_kept_id: None,
+            tokens_before: 100,
+            tokens_after: 50,
+            duration_ms: None,
+            instructions: None,
+            model: None,
+            reminder: None,
+            pruned_tokens: None,
+            full: true,
+            stages: Vec::new(),
+        },
+        state.last_entry_id.clone(),
+        13,
+    ));
+    assert!(
+        state
+            .fusion_handoff
+            .as_ref()
+            .and_then(|h| h.context.as_deref())
+            .is_some()
+    );
+    // 3. TakenOver 态下原地 shake 保留上下文，真正摘要压缩则清理上下文。
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::FusionHandoff {
+            handoff_id: "h1".into(),
+            agent_id: "ses_sk".into(),
+            lead_entry_id: state.last_entry_id.clone(),
+            state: FusionHandoffState::TakenOver,
+            context: Some(r#"{"changes":["x.rs"]}"#.into()),
+        },
+        state.last_entry_id.clone(),
+        14,
+    ));
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::Compaction {
+            method: "shake".into(),
+            summary: String::new(),
+            first_kept_id: None,
+            tokens_before: 100,
+            tokens_after: 90,
+            duration_ms: None,
+            instructions: None,
+            model: None,
+            reminder: None,
+            pruned_tokens: Some(10),
+            full: false,
+            stages: Vec::new(),
+        },
+        state.last_entry_id.clone(),
+        15,
+    ));
+    assert!(
+        state
+            .fusion_handoff
+            .as_ref()
+            .and_then(|h| h.context.as_deref())
+            .is_some()
+    );
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::Compaction {
+            method: "shake".into(),
+            summary: String::new(),
+            first_kept_id: None,
+            tokens_before: 95,
+            tokens_after: 80,
+            duration_ms: None,
+            instructions: None,
+            model: None,
+            reminder: None,
+            pruned_tokens: None,
+            full: false,
+            stages: Vec::new(),
+        },
+        state.last_entry_id.clone(),
+        15,
+    ));
+    assert!(
+        state
+            .fusion_handoff
+            .as_ref()
+            .and_then(|h| h.context.as_deref())
+            .is_some(),
+        "shake 局部写折叠（full=false, pruned_tokens=None）不得提前清理 TakenOver 交接上下文"
+    );
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::Compaction {
+            method: "soft".into(),
+            summary: "sum2".into(),
+            first_kept_id: None,
+            tokens_before: 100,
+            tokens_after: 40,
+            duration_ms: None,
+            instructions: None,
+            model: None,
+            reminder: None,
+            pruned_tokens: None,
+            full: true,
+            stages: Vec::new(),
+        },
+        state.last_entry_id.clone(),
+        16,
+    ));
+    assert!(
+        state
+            .fusion_handoff
+            .as_ref()
+            .and_then(|h| h.context.as_deref())
+            .is_none()
     );
 }
 
