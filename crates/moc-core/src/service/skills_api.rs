@@ -33,7 +33,8 @@ pub(super) async fn list(
         let flags = core.inner.builtin_skill_flags(ctx, false);
         (
             core.inner
-                .session_skills(Path::new(&cwd), flags)
+                .session_skills_async(Path::new(&cwd), flags)
+                .await
                 .map_err(to_rpc)?,
             HashSet::new(),
         )

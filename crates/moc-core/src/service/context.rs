@@ -478,7 +478,11 @@ async fn prepare_context(
             state.session.fast_mode,
         )
     };
-    let config = inner.project_config(&cwd).map_err(to_rpc)?;
+    let project = inner
+        .prompt_project(session_id, &cwd)
+        .await
+        .map_err(to_rpc)?;
+    let config = Arc::clone(&project.config);
     let model = config
         .resolve_model(&model_id)
         .map_err(to_rpc)?
@@ -488,9 +492,9 @@ async fn prepare_context(
         crate::swarm::inspect_role(inner, session_id, &ctx.client().frontend, state.swarm).await;
     let mut flags = inner.builtin_skill_flags(ctx, state.session.is_subagent());
     flags.swarm = state.swarm;
-    let skills = inner.session_skills(&cwd, flags).map_err(to_rpc)?;
-    let context_files = inner.project_context_files(session_id, &cwd).await;
-    let mcp_summary = inner.mcp_summary(&config).await.map_err(to_rpc)?;
+    let skills = inner.prompt_skills(&project, flags).await.map_err(to_rpc)?;
+    let context_files = Arc::clone(&project.context_files().await.map_err(to_rpc)?.files);
+    let mcp_summary = inner.mcp_summary(&project).await.map_err(to_rpc)?;
     let subagent = crate::agents::subagent_prompt(inner, session_id).await;
     let plugins = inner.project_plugins(&cwd).await.map_err(to_rpc)?;
     let mut plugin_tools = crate::service::plugin_tools_of(&plugins);
@@ -527,7 +531,7 @@ async fn prepare_context(
     let tool_declarations = inner
         .tool_declarations(
             engine,
-            &config,
+            &project,
             inner.ask_available(ctx.connection_id(), autonomy),
             tool_scope.clone(),
         )

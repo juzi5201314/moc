@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 pub(super) struct Prepared {
     pub(super) state_snapshot: crate::session::state::SessionMetadata,
-    pub(super) project_config: Arc<crate::ResolvedConfig>,
+    pub(super) project: crate::service::runtime::PromptProject,
     pub(super) model: crate::ResolvedModel,
     pub(super) replay_calls: Option<Vec<ReplayCall>>,
     pub(super) user_message: Option<Message>,
@@ -114,9 +114,14 @@ pub(super) async fn prepare(
     if !crate::swarm::supported(&op.capabilities.frontend) {
         state_snapshot.swarm = None;
     }
-    let project_config = inner
-        .project_config(std::path::Path::new(&state_snapshot.session.cwd))
+    let project = inner
+        .prompt_project(
+            &params.session_id,
+            std::path::Path::new(&state_snapshot.session.cwd),
+        )
+        .await
         .map_err(to_rpc)?;
+    let project_config = &project.config;
     let model = project_config
         .resolve_model(&state_snapshot.model)
         .map_err(to_rpc)?
@@ -140,7 +145,7 @@ pub(super) async fn prepare(
                 model.capabilities,
                 std::path::Path::new(&state_snapshot.session.cwd),
                 &runtime.anchors,
-                &project_config,
+                project_config,
             )
             .await
             .map_err(to_rpc)?;
@@ -377,8 +382,7 @@ pub(super) async fn prepare(
                     state_snapshot.session.is_subagent(),
                 );
                 skill_flags.swarm = state_snapshot.swarm;
-                apply_skill_invocation(inner, message, &state_snapshot.session.cwd, skill_flags)
-                    .await?
+                apply_skill_invocation(inner, message, &project, skill_flags).await?
             } else {
                 message
             };
@@ -459,7 +463,7 @@ pub(super) async fn prepare(
             }
         }
         if *run == PromptRun::Swarm {
-            crate::swarm::start(inner, op, user_message.text(), &project_config)
+            crate::swarm::start(inner, op, user_message.text(), project_config)
                 .await
                 .map_err(to_rpc)?;
             state_snapshot.swarm = record.state.lock().await.swarm_role();
@@ -472,7 +476,7 @@ pub(super) async fn prepare(
                 record,
                 title_snapshot,
                 &state_snapshot.model,
-                &project_config,
+                project_config,
                 title_input,
             )
             .await?;
@@ -480,7 +484,7 @@ pub(super) async fn prepare(
     }
     Ok(Prepared {
         state_snapshot,
-        project_config,
+        project,
         model,
         replay_calls,
         user_message,

@@ -67,12 +67,12 @@ pub(super) async fn run(
         let effective_caps = inner
             .effective_session_capabilities(&session_id, &op.capabilities)
             .await;
-        let skills = {
-            let state = record.state.lock().await;
-            let flags =
-                inner.builtin_skill_flags_for_caps(&effective_caps, state.session.is_subagent());
-            inner.session_skills(&cwd, flags).map_err(to_rpc)?
-        };
+        let subagent = record.state.lock().await.session.is_subagent();
+        let flags = inner.builtin_skill_flags_for_caps(&effective_caps, subagent);
+        let skills = inner
+            .session_skills_async(&cwd, flags)
+            .await
+            .map_err(to_rpc)?;
         let outcome = crate::tools::bash::run_manual(
             params.command.command.clone(),
             cwd,

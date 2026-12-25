@@ -10,6 +10,9 @@ use super::prompt;
 use crate::config::ResolvedConfig;
 use crate::error::CoreError;
 use crate::service::plugin_tools_of;
+use crate::system_prompt::context_files::{
+    ContextFile, ContextFilesReport, ProjectPaths, load_project_context_files,
+};
 use crate::tools::JobManager;
 use moc_protocol::RequestContext;
 use moc_protocol::methods::{
@@ -17,10 +20,17 @@ use moc_protocol::methods::{
     SkillsCompactSnapshot,
 };
 use parking_lot::RwLock;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
+
+async fn project_key(cwd: &Path) -> PathBuf {
+    tokio::fs::canonicalize(cwd)
+        .await
+        .unwrap_or_else(|_| cwd.to_owned())
+}
 
 impl SessionRuntime {
     pub(super) fn new(support: &crate::sandbox::SandboxSupport) -> Self {
@@ -32,7 +42,7 @@ impl SessionRuntime {
             swarm: Default::default(),
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
-            context_files: Mutex::new(None),
+            context_files: Default::default(),
             reminders: tokio::sync::Mutex::new(
                 crate::system_prompt::reminder::ReminderState::default(),
             ),
@@ -55,6 +65,15 @@ impl SessionRuntime {
         }
     }
 
+    fn context_files(&self) -> Arc<ContextFilesCache> {
+        Arc::clone(&self.context_files.lock())
+    }
+
+    /// 替换整代缓存：旧读者可以完成，但不会覆盖新分支或新配置的结果。
+    pub(super) fn invalidate_context_files(&self) {
+        *self.context_files.lock() = Arc::default();
+    }
+
     /// 调用方须持有提示锁，等待前一次子代理收尾后才能重建注册表条目。
     pub(crate) async fn wait_agent_finish(&self) {
         loop {
@@ -74,6 +93,16 @@ impl CoreInner {
     }
     pub(crate) fn config(&self) -> Arc<ResolvedConfig> {
         Arc::clone(&self.config.read())
+    }
+
+    /// 与 `cache_project_config` 采用相同的锁序，避免新全局配置配上旧项目快照。
+    pub(super) fn install_config(&self, config: Arc<ResolvedConfig>) {
+        {
+            let mut current = self.config.write();
+            *current = config;
+            self.project_configs.write().clear();
+        }
+        self.reset_provider_gates();
     }
 
     /// 当前请求所属会话是否启用 WebUI 嵌入式交互组件（仅顶层 webui 会话且 `web.toml` 的 `widgets = true`）。
@@ -460,16 +489,64 @@ impl CoreInner {
     }
 
     pub(crate) fn project_config(&self, cwd: &Path) -> Result<Arc<ResolvedConfig>, CoreError> {
-        let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        self.touch_cwd(&cwd);
-        if let Some(config) = self.project_configs.read().get(&cwd).cloned() {
+        let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        self.touch_cwd(&key);
+        if let Some(config) = self.project_configs.read().get(&key).cloned() {
             return Ok(config);
         }
-        let config = Arc::new(self.config().for_project(&cwd)?);
-        self.project_configs
-            .write()
-            .insert(cwd, Arc::clone(&config));
+        let base = self.config();
+        let config = Arc::new(base.for_project(&key)?);
+        self.cache_project_config(key, &base, &config);
         Ok(config)
+    }
+
+    fn cache_project_config(
+        &self,
+        key: PathBuf,
+        base: &Arc<ResolvedConfig>,
+        config: &Arc<ResolvedConfig>,
+    ) {
+        // 读取期间保存了配置时，旧快照只供发起读取的一方使用。
+        let current = self.config.read();
+        if Arc::ptr_eq(&current, base) {
+            self.project_configs.write().insert(key, Arc::clone(config));
+        }
+    }
+
+    async fn config_for_key(
+        &self,
+        key: &Path,
+        cache: bool,
+    ) -> Result<Arc<ResolvedConfig>, CoreError> {
+        if cache && let Some(config) = self.project_configs.read().get(key).cloned() {
+            return Ok(config);
+        }
+        let base = self.config();
+        let source = Arc::clone(&base);
+        let cwd = key.to_owned();
+        let config = tokio::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
+            .await
+            .map_err(|error| CoreError::Config(error.to_string()))??;
+        if cache {
+            self.cache_project_config(key.to_owned(), &base, &config);
+        }
+        Ok(config)
+    }
+
+    pub(crate) async fn prompt_project(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+    ) -> Result<PromptProject, CoreError> {
+        // 先取缓存代，避免配置保存后把本次准备的旧配置写入新代。
+        let context_files = self.runtime(session_id).await.context_files();
+        let key = project_key(cwd).await;
+        self.touch_cwd(&key);
+        Ok(PromptProject {
+            config: self.config_for_key(&key, true).await?,
+            paths: Arc::new(ProjectPaths::new(cwd)),
+            context_files,
+        })
     }
     pub(crate) async fn runtime(&self, session_id: &str) -> Arc<SessionRuntime> {
         let mut runtimes = self.runtimes.lock().await;
@@ -603,27 +680,52 @@ impl CoreInner {
         &self,
         cwd: &Path,
     ) -> Result<Arc<moc_mcp::McpManager>, CoreError> {
-        self.mcp_manager(cwd, true, || self.project_config(cwd))
+        let key = project_key(cwd).await;
+        self.mcp_manager(&key, true, None).await
+    }
+
+    pub(super) async fn prompt_mcp(
+        &self,
+        project: &PromptProject,
+    ) -> Result<Arc<moc_mcp::McpManager>, CoreError> {
+        self.mcp_manager(&project.config.cwd, true, Some(&project.paths))
             .await
     }
 
-    /// 取或建该项目的 MCP 管理器；`config` 只在需要新建时调用。
+    /// 取或建该项目的 MCP 管理器；仅在未命中时解析配置。
     /// `cache_empty` 为假时若解析出空 server 列表则不写入缓存，避免预热把空项目锁死在缓存里。
     /// 配置解析失败时不缓存空管理器，而是记录错误供前端展示与 `/mcp reconnect` 重试。
     async fn mcp_manager(
         &self,
-        cwd: &Path,
+        key: &Path,
         cache_empty: bool,
-        config: impl FnOnce() -> Result<Arc<ResolvedConfig>, CoreError>,
+        paths: Option<&Arc<ProjectPaths>>,
     ) -> Result<Arc<moc_mcp::McpManager>, CoreError> {
-        let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        self.touch_cwd(&key);
-        if let Some(manager) = self.mcp_managers.lock().await.get(&key) {
+        self.touch_cwd(key);
+        if let Some(manager) = self.mcp_managers.lock().await.get(key) {
             return Ok(Arc::clone(manager));
         }
-        // 同步读取配置与 `mcp.json` 放在锁外执行，避免慢盘阻塞其它工作区的 MCP 查询。
-        let resolved = config()?;
-        let (servers, config_ok) = match resolved.mcp_servers() {
+        let key = key.to_owned();
+        // 解析期间可保存设置；拿到发布锁后复核，避免旧配置覆盖刚失效的管理器或错误。
+        let (parsed, mut managers) = loop {
+            let base = self.config();
+            let resolved = self.config_for_key(&key, cache_empty).await?;
+            let paths = paths.filter(|paths| paths.cwd == resolved.cwd).cloned();
+            let parsed = tokio::task::spawn_blocking(move || match paths {
+                Some(paths) => resolved.mcp_servers_for(&paths),
+                None => resolved.mcp_servers(),
+            })
+            .await
+            .map_err(|error| CoreError::Config(error.to_string()))?;
+            let managers = self.mcp_managers.lock().await;
+            if let Some(existing) = managers.get(&key) {
+                return Ok(Arc::clone(existing));
+            }
+            if Arc::ptr_eq(&base, &self.config.read()) {
+                break (parsed, managers);
+            }
+        };
+        let (servers, config_ok) = match parsed {
             Ok(servers) => {
                 self.mcp_config_errors.write().remove(&key);
                 (servers, true)
@@ -636,10 +738,6 @@ impl CoreInner {
                 (Vec::new(), false)
             }
         };
-        let mut managers = self.mcp_managers.lock().await;
-        if let Some(existing) = managers.get(&key) {
-            return Ok(Arc::clone(existing));
-        }
         let manager = moc_mcp::McpManager::new(servers, self.shutdown.child_token());
         let watch = !manager.is_empty();
         if config_ok && (cache_empty || watch) {
@@ -1177,12 +1275,8 @@ impl CoreInner {
     /// 不经项目配置缓存读取配置，且无 server 时不落入管理器缓存：避免在首个会话之前锁死项目配置；
     /// 已配置的 server 会进入管理器缓存供后续提示复用，配置变更经设置保存重载。
     pub(crate) async fn warm_mcp(&self, cwd: &Path) {
-        let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        let manager = self
-            .mcp_manager(&key, false, || {
-                Ok(Arc::new(self.config().for_project(&key)?))
-            })
-            .await;
+        let key = project_key(cwd).await;
+        let manager = self.mcp_manager(&key, false, None).await;
         if let Ok(manager) = manager
             && !manager.is_empty()
         {
@@ -1206,12 +1300,8 @@ impl CoreInner {
         cwd: &Path,
         warm: bool,
     ) -> Result<moc_protocol::methods::McpStatusSnapshot, CoreError> {
-        let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        let manager = self
-            .mcp_manager(&key, false, || {
-                Ok(Arc::new(self.config().for_project(&key)?))
-            })
-            .await?;
+        let key = project_key(cwd).await;
+        let manager = self.mcp_manager(&key, false, None).await?;
         if warm && !manager.is_empty() {
             manager.start().await;
         }
@@ -1230,18 +1320,14 @@ impl CoreInner {
         cwd: &Path,
         server: Option<&str>,
     ) -> Result<moc_protocol::methods::McpStatusSnapshot, CoreError> {
-        let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        let key = project_key(cwd).await;
         if server.is_none() {
             let mut managers = self.mcp_managers.lock().await;
             if managers.get(&key).is_some_and(|manager| manager.is_empty()) {
                 managers.remove(&key);
             }
         }
-        let manager = self
-            .mcp_manager(&key, false, || {
-                Ok(Arc::new(self.config().for_project(&key)?))
-            })
-            .await?;
+        let manager = self.mcp_manager(&key, false, None).await?;
         if manager.is_empty() {
             if let Some(name) = server {
                 return Err(CoreError::Tool(format!("unknown MCP server `{name}`")));
@@ -1281,8 +1367,9 @@ impl CoreInner {
         });
     }
 
-    pub(crate) async fn mcp_summary(&self, config: &ResolvedConfig) -> Result<String, CoreError> {
-        let manager = self.project_mcp(&config.cwd).await?;
+    pub(crate) async fn mcp_summary(&self, project: &PromptProject) -> Result<String, CoreError> {
+        let config = &project.config;
+        let manager = self.prompt_mcp(project).await?;
         let snapshot = manager.snapshot().await;
         let plugins = self.plugin_tools(&config.cwd).await;
         let catalog = self
@@ -1296,11 +1383,12 @@ impl CoreInner {
     pub(crate) async fn tool_declarations(
         &self,
         engine: SessionEngine,
-        config: &ResolvedConfig,
+        project: &PromptProject,
         ask_supported: bool,
         scope: crate::tools::ToolScope,
     ) -> Result<String, CoreError> {
-        let manager = self.project_mcp(&config.cwd).await?;
+        let config = &project.config;
+        let manager = self.prompt_mcp(project).await?;
         let snapshot = manager.snapshot().await;
         let plugins = self.plugin_tools(&config.cwd).await;
         let catalog = self
@@ -1377,39 +1465,108 @@ impl CoreInner {
         }
     }
 
-    /// 获取该项目的 skill 索引，没有就扫描生成。
-    pub(crate) fn project_skills(
+    fn skill_discovery(&self) -> SkillDiscovery {
+        SkillDiscovery {
+            project_configs: Arc::clone(&self.project_configs),
+            skill_indexes: Arc::clone(&self.skill_indexes),
+            skill_watcher: Arc::clone(&self.skill_watcher),
+            global_sinks: Arc::clone(&self.global_sinks),
+        }
+    }
+
+    /// 同步入口只供已在阻塞池内的资源操作使用。
+    pub(crate) fn session_skills(
         &self,
         cwd: &Path,
+        flags: BuiltinSkillFlags,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let config = self.project_config(cwd)?;
-        self.watch_skill_dirs(cwd, &config);
-        let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-        if let Some(index) = self.skill_indexes.read().get(&key).cloned() {
+        self.skill_discovery()
+            .session_skills(&ProjectPaths::new(cwd), &config, flags)
+    }
+
+    pub(super) async fn session_skills_async(
+        self: &Arc<Self>,
+        cwd: &Path,
+        flags: BuiltinSkillFlags,
+    ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
+        let inner = Arc::clone(self);
+        let cwd = cwd.to_owned();
+        tokio::task::spawn_blocking(move || inner.session_skills(&cwd, flags))
+            .await
+            .map_err(|error| CoreError::Session(error.to_string()))?
+    }
+
+    pub(crate) async fn prompt_skills(
+        &self,
+        project: &PromptProject,
+        flags: BuiltinSkillFlags,
+    ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
+        let discovery = self.skill_discovery();
+        let config = self.config_for_key(&project.config.cwd, true).await?;
+        let paths = Arc::clone(&project.paths);
+        tokio::task::spawn_blocking(move || discovery.session_skills(&paths, &config, flags))
+            .await
+            .map_err(|error| CoreError::Session(error.to_string()))?
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SkillWatcher {
+    roots: HashSet<PathBuf>,
+    watcher: Option<notify::RecommendedWatcher>,
+}
+
+struct SkillDiscovery {
+    project_configs: Arc<RwLock<HashMap<PathBuf, Arc<ResolvedConfig>>>>,
+    skill_indexes: Arc<RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>>,
+    skill_watcher: Arc<parking_lot::Mutex<SkillWatcher>>,
+    global_sinks: Arc<parking_lot::Mutex<HashMap<u64, moc_protocol::UpdateSink>>>,
+}
+
+impl SkillDiscovery {
+    fn project_skills(
+        &self,
+        project: &ProjectPaths,
+        config: &ResolvedConfig,
+    ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
+        // 技能压缩也会预填索引；首次读取即使命中，也要注册目录监听。
+        self.watch_skill_dirs(project, config);
+        if let Some(index) = self.skill_indexes.read().get(&config.cwd).cloned() {
             return Ok(index);
         }
-        let mut discovered = crate::skills::discovery::discover_index(
-            cwd,
+        let mut discovered = crate::skills::discovery::discover_project_index(
+            project,
             &config.home,
             config.user_home.as_deref(),
             &config.skills,
         );
         crate::skills::cache::Cache::load(&config.home)?.apply(&mut discovered);
         let index = Arc::new(discovered);
-        self.skill_indexes.write().insert(key, Arc::clone(&index));
+        // 与配置保存、空闲回收保持相同锁序；失效前启动的扫描不再写入新索引。
+        let configs = self.project_configs.read();
+        if configs
+            .get(&config.cwd)
+            .is_some_and(|current| std::ptr::eq(current.as_ref(), config))
+        {
+            self.skill_indexes
+                .write()
+                .insert(config.cwd.clone(), Arc::clone(&index));
+        }
         Ok(index)
     }
 
-    fn watch_skill_dirs(&self, cwd: &Path, config: &crate::config::ResolvedConfig) {
+    fn watch_skill_dirs(&self, project: &ProjectPaths, config: &ResolvedConfig) {
         use notify::Watcher;
-        let project_root =
-            crate::system_prompt::context_files::git_root(cwd).unwrap_or_else(|| cwd.to_owned());
         let mut roots = Vec::new();
-        if config.skills.moc_project {
-            roots.push(project_root.join(".moc/skills"));
-        }
-        if config.skills.agents_project {
-            roots.push(project_root.join(".agents/skills"));
+        if config.skills.moc_project || config.skills.agents_project {
+            let project_root = project.git_root().unwrap_or(&project.cwd);
+            if config.skills.moc_project {
+                roots.push(project_root.join(".moc/skills"));
+            }
+            if config.skills.agents_project {
+                roots.push(project_root.join(".agents/skills"));
+            }
         }
         roots.extend(
             config
@@ -1426,11 +1583,11 @@ impl CoreInner {
         {
             roots.push(home.join(".agents/skills"));
         }
-        let mut watched = self.skill_watch_roots.lock();
-        let mut watcher = self.skill_watcher.lock();
         for root in roots.into_iter().filter(|root| root.is_dir()) {
             let key = std::fs::canonicalize(&root).unwrap_or(root);
-            if watched.contains(&key) {
+            let mut state = self.skill_watcher.lock();
+            let SkillWatcher { roots, watcher } = &mut *state;
+            if roots.contains(&key) {
                 continue;
             }
             if watcher.is_none() {
@@ -1478,14 +1635,16 @@ impl CoreInner {
             if let Some(watcher) = watcher.as_mut() {
                 match watcher.watch(&key, notify::RecursiveMode::Recursive) {
                     Ok(()) => {
-                        watched.insert(key);
+                        roots.insert(key);
                     }
                     Err(error) => tracing::warn!(path = %key.display(), %error, "监听技能目录失败"),
                 }
             }
         }
     }
+}
 
+impl CoreInner {
     pub(crate) fn builtin_skill_flags_for_caps(
         &self,
         caps: &ClientCapabilitySnapshot,
@@ -1510,19 +1669,20 @@ impl CoreInner {
             self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
         self.builtin_skill_flags_for_caps(&caps, subagent)
     }
+}
 
-    /// 会话级 skill 索引：按需注入内置 `generative-ui`、`vector-sketch` 与 `image-gen`
-    ///（只在对应能力开启的会话出现；未开启原样返回——零泄漏）。
-    pub(crate) fn session_skills(
+impl SkillDiscovery {
+    /// 会话级 skill 索引：按需注入内置 `generative-ui`、`vector-sketch` 与 `image-gen`。
+    fn session_skills(
         &self,
-        cwd: &Path,
+        project: &ProjectPaths,
+        config: &ResolvedConfig,
         flags: BuiltinSkillFlags,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
-        let index = self.project_skills(cwd)?;
+        let index = self.project_skills(project, config)?;
         if !flags.web_widgets && !flags.web_sketches && !flags.image_gen && flags.swarm.is_none() {
             return Ok(index);
         }
-        let config = self.project_config(cwd)?;
         let inject_widgets = flags.web_widgets && config.skills.enabled;
         let inject_sketches = flags.web_sketches && config.skills.enabled;
         let inject_image_gen = flags.image_gen
@@ -1551,72 +1711,61 @@ impl CoreInner {
         crate::skills::cache::Cache::load(&config.home)?.apply(&mut cloned);
         Ok(Arc::new(cloned))
     }
+}
 
-    async fn cached_context_files(
-        &self,
-        session_id: &str,
-        cwd: &Path,
-        take_warning: bool,
-    ) -> super::CachedContextFiles {
-        let runtime = self.runtime(session_id).await;
-        let mut slot = runtime.context_files.lock().await;
-        if let Some(cached) = slot.as_mut() {
-            let warning = if take_warning {
-                cached.warning.take()
-            } else {
-                cached.warning.clone()
-            };
-            return super::CachedContextFiles {
-                files: Arc::clone(&cached.files),
-                warning,
-            };
-        }
-        let config = self.project_config(cwd).expect("project config is loaded");
-        let report = if config.context_files.enabled {
-            crate::system_prompt::context_files::load_context_files_report(
-                cwd,
-                &config.home,
-                &config.context_files,
-            )
-        } else {
-            crate::system_prompt::context_files::ContextFilesReport::default()
-        };
-        let files = Arc::new(report.files);
-        let stored_warning = if take_warning {
-            None
-        } else {
-            report.warning.clone()
-        };
-        *slot = Some(super::CachedContextFiles {
-            files: Arc::clone(&files),
-            warning: stored_warning,
-        });
-        super::CachedContextFiles {
-            files,
-            warning: report.warning,
-        }
-    }
+/// 一次准备持有同一份配置、Git 判断和会话缓存代；不跨提示缓存 Git 结果。
+pub(crate) struct PromptProject {
+    pub config: Arc<ResolvedConfig>,
+    paths: Arc<ProjectPaths>,
+    context_files: Arc<ContextFilesCache>,
+}
 
-    pub(crate) async fn project_context_files(
-        &self,
-        session_id: &str,
-        cwd: &Path,
-    ) -> Arc<Vec<crate::system_prompt::context_files::ContextFile>> {
-        self.cached_context_files(session_id, cwd, false)
+impl PromptProject {
+    pub(crate) async fn context_files(&self) -> Result<&CachedContextFiles, CoreError> {
+        let config = Arc::clone(&self.config);
+        let paths = Arc::clone(&self.paths);
+        self.context_files
+            .get_or_load(move || {
+                if !config.context_files.enabled {
+                    return ContextFilesReport::default();
+                }
+                load_project_context_files(&paths, &config.home, &config.context_files)
+            })
             .await
-            .files
     }
+}
 
-    pub(crate) async fn prompt_context_files(
+#[derive(Default)]
+pub(super) struct ContextFilesCache(tokio::sync::OnceCell<CachedContextFiles>);
+
+impl ContextFilesCache {
+    async fn get_or_load(
         &self,
-        session_id: &str,
-        cwd: &Path,
-    ) -> (
-        Arc<Vec<crate::system_prompt::context_files::ContextFile>>,
-        Option<String>,
-    ) {
-        let cached = self.cached_context_files(session_id, cwd, true).await;
-        (cached.files, cached.warning)
+        load: impl FnOnce() -> ContextFilesReport + Send + 'static,
+    ) -> Result<&CachedContextFiles, CoreError> {
+        self.0
+            .get_or_try_init(|| async move {
+                let report = tokio::task::spawn_blocking(load)
+                    .await
+                    .map_err(|error| CoreError::Session(error.to_string()))?;
+                Ok(CachedContextFiles {
+                    files: Arc::new(report.files),
+                    warning: parking_lot::Mutex::new(report.warning),
+                })
+            })
+            .await
+    }
+}
+
+pub(crate) struct CachedContextFiles {
+    pub files: Arc<Vec<ContextFile>>,
+    warning: parking_lot::Mutex<Option<String>>,
+}
+
+impl CachedContextFiles {
+    /// 只有主提示消费提醒；预览、旁路问答和压缩只读文件。
+    pub(super) fn take_warning(&self) -> Option<String> {
+        self.warning.lock().take()
     }
 }
 
@@ -1755,6 +1904,130 @@ mod tests {
         assert!(swarm_keeps_runtime_alive(&runtime));
         drop(guard);
         assert!(!swarm_keeps_runtime_alive(&runtime));
+    }
+
+    #[tokio::test]
+    async fn context_files_share_one_load_and_warning_per_generation() {
+        use crate::system_prompt::context_files::ContextFileScope;
+        use std::time::Duration;
+
+        let runtime = SessionRuntime::new(&SandboxSupport::full_only());
+        let first = runtime.context_files();
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let load = tokio::spawn(async move {
+            let result = first
+                .get_or_load(move || {
+                    started.send(std::thread::current().id()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5))
+                        .expect("放行首次加载");
+                    ContextFilesReport {
+                        files: vec![ContextFile {
+                            path: "v1/AGENTS.md".into(),
+                            content: "v1".into(),
+                            scope: ContextFileScope::Project,
+                        }],
+                        warning: Some("v1".into()),
+                    }
+                })
+                .await
+                .unwrap();
+            Arc::clone(&result.files)
+        });
+        let worker = entered.await.unwrap();
+        assert_ne!(worker, std::thread::current().id());
+
+        // 先把第二个读取者推进到等待点，再失效；它必须与首次读取共享旧代的文件和提醒。
+        let same = runtime.context_files();
+        let waiting = same.get_or_load(|| panic!("同代只能发起一次加载"));
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        runtime.invalidate_context_files();
+        let next = runtime.context_files();
+        let fresh = next
+            .get_or_load(|| ContextFilesReport {
+                warning: Some("v2".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        let previous = load.await.unwrap();
+        let joined = waiting.await.unwrap();
+        assert!(Arc::ptr_eq(&previous, &joined.files));
+        assert_eq!(joined.files[0].content, "v1");
+        assert_eq!(joined.take_warning().as_deref(), Some("v1"));
+        assert_eq!(joined.take_warning(), None);
+
+        let current = runtime.context_files();
+        let hit = current
+            .get_or_load(|| panic!("旧代不能覆盖新代"))
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&fresh.files, &hit.files));
+        assert_eq!(hit.take_warning().as_deref(), Some("v2"));
+        assert_eq!(fresh.take_warning(), None);
+    }
+
+    #[tokio::test]
+    async fn context_file_loader_failure_is_retryable() {
+        let cache = ContextFilesCache::default();
+        let failed = cache.get_or_load(|| panic!("模拟阻塞任务失败")).await;
+        assert!(failed.is_err());
+        let retry = cache
+            .get_or_load(|| ContextFilesReport {
+                warning: Some("retry".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(retry.take_warning().as_deref(), Some("retry"));
+    }
+
+    #[test]
+    fn prefilled_index_registers_watchers_and_old_config_cannot_repopulate_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = crate::CoreConfig {
+            home: root.path().join("home"),
+            cwd: root.path().join("work"),
+            user_home: Some(root.path().join("user")),
+            ..Default::default()
+        };
+        let skills = boot.home.join("skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::create_dir(&boot.cwd).unwrap();
+        let config = ResolvedConfig::load(&boot).unwrap();
+        let paths = ProjectPaths::new(&config.cwd);
+        let discovery = SkillDiscovery {
+            project_configs: Default::default(),
+            skill_indexes: Default::default(),
+            skill_watcher: Default::default(),
+            global_sinks: Default::default(),
+        };
+        let prefilled = Arc::new(crate::skills::SkillIndex::empty());
+        discovery
+            .skill_indexes
+            .write()
+            .insert(config.cwd.clone(), Arc::clone(&prefilled));
+        let hit = discovery.project_skills(&paths, &config).unwrap();
+        assert!(Arc::ptr_eq(&prefilled, &hit));
+        let watched = skills.canonicalize().unwrap();
+        assert!(discovery.skill_watcher.lock().roots.contains(&watched));
+
+        // 将有效配置替换为新快照；旧任务晚到不得写回，新配置仍正常填充索引。
+        let next = Arc::new(config.clone());
+        discovery
+            .project_configs
+            .write()
+            .insert(next.cwd.clone(), Arc::clone(&next));
+        discovery.skill_indexes.write().clear();
+        discovery.project_skills(&paths, &config).unwrap();
+        assert!(discovery.skill_indexes.read().is_empty());
+        let fresh = discovery.project_skills(&paths, &next).unwrap();
+        assert!(Arc::ptr_eq(
+            &discovery.skill_indexes.read()[&next.cwd],
+            &fresh
+        ));
     }
 
     #[test]

@@ -20,13 +20,6 @@ use crate::error::CoreError;
 use crate::session::SessionTable;
 use crate::tools::{JobManager, ToolRegistry};
 
-/// 会话期缓存的指令文件与尚未吐出的截断提醒。
-#[derive(Clone)]
-pub(crate) struct CachedContextFiles {
-    pub files: Arc<Vec<crate::system_prompt::context_files::ContextFile>>,
-    pub warning: Option<String>,
-}
-
 /// 单轮提示以 `FINISH_SUSPENDED` 结束时的结构化元信息，供子代理收尾与自动恢复监督器消费。
 #[derive(Debug, Clone)]
 pub(crate) struct SuspendExecutionMeta {
@@ -46,7 +39,7 @@ pub(crate) struct SessionRuntime {
     pub swarm: std::sync::OnceLock<Arc<Mutex<crate::swarm::Store>>>,
     pub anchors: Arc<crate::hashline::AnchorStore>,
     pub jobs: Arc<JobManager>,
-    pub context_files: Mutex<Option<CachedContextFiles>>,
+    context_files: parking_lot::Mutex<Arc<runtime::ContextFilesCache>>,
     pub reminders: tokio::sync::Mutex<crate::system_prompt::reminder::ReminderState>,
     pub loaded_skills: Arc<RwLock<crate::skills::LoadedSkills>>,
     pub steering: Mutex<management::Steering>,
@@ -130,7 +123,7 @@ pub(crate) struct CoreInner {
     /// 进程级 `skills/compact` 当前/最近投影快照。
     pub skills_compact: parking_lot::Mutex<Option<SkillsCompactSnapshot>>,
     pub runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
-    pub project_configs: RwLock<HashMap<PathBuf, Arc<ResolvedConfig>>>,
+    pub project_configs: Arc<RwLock<HashMap<PathBuf, Arc<ResolvedConfig>>>>,
     /// 每个项目（cwd）一个 MCP 管理器，键与 `project_configs` 相同。
     pub mcp_managers: Mutex<HashMap<PathBuf, Arc<moc_mcp::McpManager>>>,
     /// 每个项目的 MCP 配置解析错误（例如 `mcp.json` 语法错误）；成功解析后清除。
@@ -140,10 +133,8 @@ pub(crate) struct CoreInner {
     /// 监听各项目 MCP 状态版本号并扇出给前端的后台任务。
     pub mcp_watchers: Mutex<tokio::task::JoinSet<()>>,
     pub skill_indexes: Arc<RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>>,
-    /// 已建立监听的技能根目录；事件触发时整体失效索引。
-    pub skill_watch_roots: parking_lot::Mutex<std::collections::HashSet<PathBuf>>,
-    /// 监听器由 Core 持有，直到进程停机。
-    pub skill_watcher: parking_lot::Mutex<Option<notify::RecommendedWatcher>>,
+    /// 技能目录监听器及其已注册的根目录，由 Core 与阻塞任务共享。
+    skill_watcher: Arc<parking_lot::Mutex<runtime::SkillWatcher>>,
     /// 每个项目一个插件宿主，键与 `project_configs` 相同。
     pub plugin_hosts: Mutex<HashMap<PathBuf, Arc<moc_plugin::PluginHost>>>,
     pub ptc_host: Mutex<Option<Arc<crate::tools::ptc::PtcHost>>>,
