@@ -95,6 +95,8 @@ const PRIMARY_CONN: Record<string, true> = {
   api_key: true,
   endpoint: true,
   cache: true,
+  max_concurrency: true,
+  rate_limit_scope: true,
 };
 
 function isObject(value: unknown): value is Json {

@@ -41,6 +41,10 @@ openai_responses = { zh = "OpenAI Responses", en = "OpenAI Responses" }
 anthropic_messages = { zh = "Anthropic Messages", en = "Anthropic Messages" }
 gemini_generate_content = { zh = "Gemini GenerateContent", en = "Gemini GenerateContent" }
 
+[core.config.opt.rate_limit_scope]
+provider = { zh = "Provider", en = "Provider" }
+model = { zh = "Model", en = "Model" }
+
 [core.config.opt.cache]
 auto = { zh = "Auto", en = "Auto" }
 short = { zh = "Short", en = "Short" }
@@ -624,7 +628,19 @@ desc = { zh = "建立网络连接超时秒数。", en = "Connection timeout in s
 
 [core.config.keys.max_concurrency]
 label = { zh = "Max Concurrency", en = "Max Concurrency" }
-desc = { zh = "最大并发请求数，0 表示不限。", en = "Maximum concurrent requests; 0 means unlimited." }
+desc = { zh = "此供应商所有模型共享的总并发上限，0 表示不限。", en = "Total concurrent requests across this provider's models. 0 means unlimited." }
+
+[core.config.overrides.model_max_concurrency]
+label = { zh = "Max Concurrency", en = "Max Concurrency" }
+desc = { zh = "此模型的独立并发上限。0 表示不单独限制，仍受供应商总上限约束。", en = "Concurrent requests for this model. 0 removes the model cap. The provider cap still applies." }
+
+[core.config.overrides.model_timeout_secs]
+label = { zh = "Request Timeout (s)", en = "Request Timeout (s)" }
+desc = { zh = "单次请求超时秒数。留空继承，0 取消此超时。", en = "Per-request timeout in seconds. Leave empty to inherit or set 0 to disable this timeout." }
+
+[core.config.keys.rate_limit_scope]
+label = { zh = "Rate Limit Scope", en = "Rate Limit Scope" }
+desc = { zh = "默认按供应商共享 429 冷却、探测和自动降并发。聚合网关可选 Model 隔离不同模型。", en = "Share cooldown, probing and adaptive concurrency by provider (default) or isolate them by model." }
 
 [core.config.keys.cache]
 label = { zh = "Prompt Cache", en = "Prompt Cache" }
@@ -1532,6 +1548,7 @@ model_fmt_incomplete = { zh = "模型选择器「%{value}」不完整", en = "Mo
 thinking_level_invalid = { zh = "思考等级「%{value}」无效：仅允许小写字母、数字与 - _ .，最长 32 字符", en = "Thinking level \"%{value}\" is invalid: lowercase letters, digits, and - _ . only, up to 32 chars" }
 model_ctx_positive = { zh = "providers.%{provider}.models.%{model}.context_window 必须大于 0", en = "providers.%{provider}.models.%{model}.context_window must be greater than 0" }
 model_req_bytes_positive = { zh = "providers.%{provider}.models.%{model}.max_request_bytes 必须大于 0", en = "providers.%{provider}.models.%{model}.max_request_bytes must be greater than 0" }
+model_runtime_invalid = { zh = "providers.%{provider}.models.%{model} 的超时和退避秒数必须是非负有限时长，尝试次数至少为 1。", en = "In providers.%{provider}.models.%{model}, timeout and backoff durations must be finite and nonnegative, and attempts must be at least 1." }
 model_thinking_non_off = { zh = "providers.%{provider}.models.%{model}.thinking_levels 必须包含至少一个非 off 等级", en = "providers.%{provider}.models.%{model}.thinking_levels must include at least one non-off level" }
 model_default_effort_missing = { zh = "%{provider}/%{model} 的默认思考等级 %{level} 不在 thinking_levels 中", en = "Default thinking effort %{level} for %{provider}/%{model} is not in thinking_levels" }
 model_unknown_provider = { zh = "模型选择器 `%{selector}` 引用了不存在的供应商 `%{provider}`", en = "Model selector `%{selector}` references unknown provider `%{provider}`" }
@@ -1621,9 +1638,9 @@ blocked_response_refusal = { zh = "模型拒绝了本次请求（未输出内容
 blocked_response_filter = { zh = "上游内容安全策略拦截了本次响应（未输出内容）%{detail}", en = "Upstream content filter blocked this response (no output)%{detail}" }
 blocked_response_detail = { zh = "：%{detail}", en = ": %{detail}" }
 slow_request_warn = { zh = "已等待模型响应 %{secs}s，请求仍在进行", en = "Waiting %{secs}s for model response; request continues" }
-provider_cooldown_wait = { zh = "%{secs}s 后发送请求 · 供应商 %{provider} 限流冷却中", en = "Sending in %{secs}s · provider %{provider} rate-limit cooldown" }
-provider_concurrency_wait = { zh = "供应商 %{provider} 并发已达上限（%{in_flight}/%{limit}），正在排队等待发送请求", en = "Provider %{provider} concurrency limit reached (%{in_flight}/%{limit}); queued before sending" }
-provider_probing_wait = { zh = "供应商 %{provider} 限流恢复探活中，正在排队等待发送请求", en = "Provider %{provider} is probing recovery; queued before sending" }
+provider_cooldown_wait = { zh = "%{secs}s 后重试 · %{provider} 限流冷却中", en = "Retrying in %{secs}s · %{provider} rate-limit cooldown" }
+provider_concurrency_wait = { zh = "%{provider} 并发已达上限（%{in_flight}/%{limit}），正在排队", en = "%{provider} concurrency limit reached (%{in_flight}/%{limit}). Request queued." }
+provider_probing_wait = { zh = "%{provider} 正在探测限流是否解除，请求已排队", en = "%{provider} is probing recovery. Request queued." }
 tool_loop_redirect = { zh = "检测到无进展的工具循环，已引导模型一次：%{detail}", en = "No-progress tool loop detected; redirected model once: %{detail}" }
 thinking_sig_stripped = { zh = "上游拒绝了历史思考签名，已移除旧思考块并重试", en = "Upstream rejected historical thinking signature; stripped old thinking blocks and retried" }
 # 权限请求：标题与预览头全英文，说明正文走双语 i18n

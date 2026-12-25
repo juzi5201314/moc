@@ -15,6 +15,45 @@
 
 > **说明**：本页仅开放多轮文本、图片与本地工具调用相关参数，会话核心字段（`model`、`messages`/`input`、`tools`、`stream`）由运行时管理。具体参数能否生效取决于上游模型、账号与网关，moc 会原样发送配置值。
 
+## 模型运行参数
+
+在 TUI 和 WebUI 打开 **Providers → 供应商 → Connection**，设置供应商总并发上限和 **Rate Limit Scope**。打开 **Models → 具体模型 → Runtime**，可以查看供应商总上限、限制当前模型，或覆盖请求超时、重试和提示缓存。模型没有单独填写的字段会沿用默认值。协议、地址、密钥和建连超时统一在供应商层配置。
+
+例如，某个聚合网关整个账号最多同时处理 6 个请求，其中 `slow-chat` 最多处理 3 个，且不同模型独立限流。可以使用下面的配置。
+
+```toml
+[providers.gateway]
+api = "openai_chat"
+base_url = "https://example.invalid/v1"
+max_concurrency = 6
+rate_limit_scope = "model"
+timeout_secs = 120
+retry.max_attempts = 5
+
+[defaults.models."slow-*"]
+timeout_secs = 300
+retry.initial_backoff_secs = 2
+
+[providers.gateway.models.slow-chat]
+max_concurrency = 3
+retry.max_attempts = 3
+cache = "off"
+
+[providers.gateway.models.fast-chat]
+```
+
+5 个工蜂同时请求 `slow-chat` 时，最多 3 个请求发往网关，另外 2 个排队。`fast-chat` 仍能使用账号剩余的名额。执行工具、排队或等待重试时不占模型请求名额。限制在同一 moc 内核中跨会话生效，多个进程之间不共享计数。
+
+| 配置项 | 行为 |
+|---|---|
+| `max_concurrency` | 供应商总上限与模型独立上限同时生效。各层默认值均为 `0`，表示该层不设上限。不同思考等级共用同一模型额度。 |
+| `rate_limit_scope` | 仅在供应商层设置。默认 `"provider"` 沿用共享限流。选 `"model"` 后，429 冷却、并发自适应、探测、软 TPM 节流和子代理自动恢复按模型隔离。共享账号配额的网关仍应设置供应商总上限。 |
+| `timeout_secs` | 模型留空继承，模型填 `0` 取消此请求超时。`connect_timeout_secs` 单独限制建连时间。 |
+| `retry` | `max_attempts`（含首次，最少 1 次）、`initial_backoff_secs`、`max_backoff_secs` 和 `jitter` 分别继承。生图只在上游明确返回限流或过载时重试，避免重放可能已计费的请求。 |
+| `cache` | 提示缓存策略支持 `auto`、`short`、`long`、`off`，实际行为取决于协议和模型兼容选项。生图请求不会自动添加提示缓存字段。 |
+
+模型显式值优先于匹配的 `[defaults.models."模式"]` 规则，规则按模型 ID 跨供应商匹配。请求超时、重试和缓存再继承所属供应商的默认值。上述例子中 `slow-chat` 的请求超时为 300 秒，最多尝试 3 次，初始退避为 2 秒。`fast-chat` 继承 120 秒和 5 次尝试。
+
 ## 存储位置与优先级
 
 - **供应商默认值**：保存在 `providers.<供应商>.extra_body` 与 `providers.<供应商>.headers`。

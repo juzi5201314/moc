@@ -63,15 +63,25 @@ pub struct WebImageModel {
     pub id: String,
     pub provider_id: String,
     pub model_id: String,
-    pub llm: moc_llm::LlmConfig,
+    pub protocol: moc_llm::Protocol,
 }
+
+/// 捕获解析时的配置快照，输入准备完毕后才申请并发许可。
+pub type WebImageRequest = Box<
+    dyn for<'a> FnOnce(
+            &'a str,
+            &'a [moc_llm::ImageInputFile],
+            &'a moc_llm::ImageGenParams,
+        )
+            -> BoxFuture<'a, Result<moc_llm::ImageGenResponse, moc_llm::ImageGenError>>
+        + Send,
+>;
 
 /// Web 前端依赖的核心宿主契约。
 pub trait WebHost: Send + Sync + 'static {
     fn config_home(&self) -> PathBuf;
     fn features(&self) -> moc_protocol::features::FeatureStates;
     fn sandbox_support(&self) -> SandboxSupport;
-    fn llm_client(&self) -> moc_llm::Client;
     fn browser_manager(&self) -> Arc<moc_browser::BrowserManager>;
     fn server(&self, options: ServerOptions) -> CoreServerHandle;
     fn session_uploads_dir<'a>(
@@ -89,7 +99,10 @@ pub trait WebHost: Send + Sync + 'static {
         session_id: &'a str,
     ) -> BoxFuture<'a, moc_browser::BrowserConfig>;
     fn available_image_models(&self) -> Vec<WebImageModel>;
-    fn resolve_image_model(&self, selector: &str) -> Result<WebImageModel, String>;
+    fn prepare_image_request(
+        &self,
+        selector: &str,
+    ) -> Result<(moc_llm::Protocol, WebImageRequest), String>;
     fn read_report_month(&self, month: Option<&str>) -> std::io::Result<serde_json::Value>;
     fn swarm_screenshot_path<'a>(
         &'a self,

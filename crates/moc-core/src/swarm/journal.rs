@@ -632,7 +632,7 @@ pub(super) struct Tx {
     pub staged: StagedSessions,
     /// 只有恢复意图成功持久化后才重新布防、解除相关供应商熔断。
     pub recovery: Option<ClientCapabilitySnapshot>,
-    pub recovered_providers: HashSet<String>,
+    pub recovered_scopes: HashSet<crate::concurrency::RateKey>,
     fresh: bool,
 }
 
@@ -689,7 +689,7 @@ impl Tx {
             call: None,
             staged,
             recovery: None,
-            recovered_providers: HashSet::new(),
+            recovered_scopes: HashSet::new(),
             fresh,
         })
     }
@@ -971,7 +971,7 @@ impl Tx {
         if let Some(caps) = self.recovery {
             self.store.submitted_by = None;
             self.store.live = Some(caps);
-            super::recovery::pace(&self.inner, self.recovered_providers);
+            super::recovery::pace(&self.inner, self.recovered_scopes);
         }
         if summary.phase == SwarmPhase::Off || summary.paused {
             self.store.disarm();

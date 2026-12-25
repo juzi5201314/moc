@@ -45,7 +45,8 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 - **上游协议**：支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`（含 Google Cloud Vertex AI）。OpenAI 兼容接口自动补齐 `/v1`，Gemini Developer API 自动补齐 `/v1beta`（URL 末尾加 `#` 可跳过）。四协议请求参数覆盖见 [API 请求参数配置](../../docs/api-parameters.md)。
 - **思考强度与快速档位**：开启 `reasoning` 后默认提供 `low` / `medium` / `high` / `xhigh` / `max`（`off` 始终可用），支持自定义等级名并通过 `compat.thinking.effort_map` 映射。`fast_mode = true` 的模型支持会话级 Fast Mode 开关（`session/set_fast_mode`；OpenAI 发送 `service_tier = "fast"`，Gemini 发送 `serviceTier = "priority"`）。
 - **通配默认与兼容项**：`[defaults.models]` 支持 glob 匹配，按模式具体度合并，具体模型字段优先。`[providers.<id>.models.<model>.compat]` 提供 `supports_prompt_cache_key`、`requires_reasoning_content_for_all_assistant_turns`、`requires_reasoning_content_for_tool_calls` 与 `requires_assistant_content_for_tool_calls` 等兼容开关。
-- **超时与重试**：`connect_timeout_secs` 默认 20 秒（仅限建连）；`timeout_secs` 默认不设（显式配置时约束单次请求与流式空闲）。默认重试最多 10 次，退避 0.5–300 秒并带抖动，尊重 `Retry-After`；`providers.<id>.max_concurrency` 跨会话限制单供应商并发。
+- `connect_timeout_secs` 默认 20 秒，仅限建连。`timeout_secs` 默认不设。默认最多尝试 10 次，退避 0.5–300 秒并带抖动，尊重 `Retry-After`。模型可以逐项覆盖超时、重试和提示缓存。
+- `providers.<id>.max_concurrency` 跨会话限制供应商总并发，模型 `max_concurrency` 独立限制该模型。供应商 `rate_limit_scope` 默认按供应商共享限流，可选 `model` 隔离 429 冷却和探测。详见[模型运行参数](../../docs/api-parameters.md#模型运行参数)。
 - **提示缓存（`providers.<id>.cache`）**：支持 `auto`（默认）、`short`、`long`、`off`。Anthropic 在静态系统前缀末块、指令边界与最后一条持久历史消息上放置缓存断点；OpenAI 兼容协议使用稳定会话路由键。提示词片段按顺序组装为单一 system 消息（含 `intro`、`output format` 等命名片段）。
 
 ### 指令文件与技能目录

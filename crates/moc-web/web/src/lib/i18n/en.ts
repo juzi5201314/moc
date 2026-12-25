@@ -2011,6 +2011,9 @@ export const en: Record<MsgKey, string> = {
   "sp.show_key": "Show API Key",
   "sp.tab_compat": "Compat",
   "sp.tab_general": "General",
+  "sp.tab_runtime": "Runtime",
+  "sp.provider_cap":
+    "Provider concurrency cap is {n} (0 means unlimited). Unset fields inherit their defaults.",
   "sp.tab_models": "Models",
   "sp.tab_params": "Params & Headers",
   "sp.test_conn": "Test connection",

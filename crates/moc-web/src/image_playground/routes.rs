@@ -98,7 +98,7 @@ pub async fn list_models(State(state): State<AppState>) -> Json<ModelsResponse> 
             id: m.id,
             provider: m.provider_id,
             name: m.model_id,
-            protocol: protocol_wire_name(m.llm.protocol),
+            protocol: protocol_wire_name(m.protocol),
         })
         .collect();
     Json(ModelsResponse { models })
@@ -604,11 +604,11 @@ pub async fn generate(
         return err_response(StatusCode::BAD_REQUEST, t!("web.playground.model_required"));
     }
 
-    let resolved_model = match state.core.resolve_image_model(&model_selector) {
-        Ok(model) => model,
+    let (protocol, generate) = match state.core.prepare_image_request(&model_selector) {
+        Ok(request) => request,
         Err(error) => return err_response(StatusCode::BAD_REQUEST, error),
     };
-    let is_gemini = resolved_model.llm.protocol == moc_llm::Protocol::GeminiGenerateContent;
+    let is_gemini = protocol == moc_llm::Protocol::GeminiGenerateContent;
     let params = if is_gemini {
         ImageGenParams {
             n: params.n.filter(|&n| n > 0).map(|n| n.min(8)),
@@ -816,8 +816,6 @@ pub async fn generate(
             } else {
                 "edit".to_owned()
             };
-            let llm_client = state.core.llm_client();
-            let llm_cfg = resolved_model.llm.clone();
             let res = if flight.cancel.is_cancelled() {
                 Err(moc_llm::ImageGenError::Transport(
                     t!("web.playground.generation_cancelled").into_owned(),
@@ -826,7 +824,7 @@ pub async fn generate(
                 tokio::select! {
                     biased;
                     _ = flight.cancel.cancelled() => Err(moc_llm::ImageGenError::Transport(t!("web.playground.generation_cancelled").into_owned())),
-                    res = llm_client.generate_images(&llm_cfg, &prompt_trimmed, &api_inputs, &effective_params) => res,
+                    res = generate(&prompt_trimmed, &api_inputs, &effective_params) => res,
                 }
             };
             (res, turn_inputs, mode)

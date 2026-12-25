@@ -205,6 +205,7 @@ pub(super) fn draw_providers(
             let chips = ModelSubTab::ALL.into_iter().map(|tab| {
                 let text = match tab {
                     ModelSubTab::General => " General ".to_owned(),
+                    ModelSubTab::Runtime => " Runtime ".to_owned(),
                     ModelSubTab::Compat => " Compat ".to_owned(),
                     ModelSubTab::Params if configured > 0 => format!(" Params ({configured}) "),
                     ModelSubTab::Params => " Params ".to_owned(),
@@ -224,6 +225,17 @@ pub(super) fn draw_providers(
             detail.y
         };
         let top = (subtabs_end + 2).min(detail.bottom());
+        if panel.providers.model_subtab == ModelSubTab::Runtime && top < detail.bottom() {
+            let cap = panel.effective["providers"][&id]["max_concurrency"]
+                .as_u64()
+                .unwrap_or(0);
+            label(
+                frame,
+                Rect::new(detail.x, top - 1, detail.width, 1),
+                &t!("tui.providers.runtime_cap", n = cap),
+                Style::new().fg(theme.gray),
+            );
+        }
         let content = Rect::new(
             detail.x,
             top,

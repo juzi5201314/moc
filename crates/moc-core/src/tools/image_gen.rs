@@ -288,28 +288,12 @@ async fn run_image_gen(ctx: &ToolCtx, raw_args: Value) -> Result<ToolOutcome, To
     } else {
         RequestPriority::Interactive
     };
-    let _permit = ctx
-        .core
-        .provider_permit_with_notice(&model, priority, 0, &ctx.cancel, |_| {})
-        .await
-        .map_err(|error| {
-            if matches!(error, crate::CoreError::Cancelled) {
-                ToolError::new("E_CANCELLED", "image generation cancelled")
-            } else {
-                ToolError::new("E_IMAGE_GEN", error.to_string())
-            }
-        })?;
-
-    if ctx.cancel.is_cancelled() {
-        return Err(ToolError::new("E_CANCELLED", "image generation cancelled"));
-    }
-
     let response = tokio::select! {
         biased;
         _ = ctx.cancel.cancelled() => {
             return Err(ToolError::new("E_CANCELLED", "image generation cancelled"));
         }
-        result = ctx.core.client.generate_images(&model.llm, prompt, &inputs, &params) => {
+        result = ctx.core.request_images(&model, priority, prompt, &inputs, &params) => {
             result.map_err(map_image_gen_error)?
         }
     };

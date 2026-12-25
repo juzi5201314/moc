@@ -25,7 +25,7 @@ use crate::tools::{JobManager, ToolRegistry};
 pub(crate) struct SuspendExecutionMeta {
     pub reason: moc_protocol::methods::SuspendReasonKind,
     pub detail: Option<String>,
-    pub provider_id: String,
+    pub rate_key: crate::concurrency::RateKey,
     pub retry_after: Option<std::time::Duration>,
     pub max_attempts: u32,
     pub max_backoff_secs: f64,

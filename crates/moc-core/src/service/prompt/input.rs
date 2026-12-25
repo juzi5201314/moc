@@ -164,10 +164,10 @@ pub(super) async fn prepare(
                     moc_i18n::t!("core.err.retry_no_context").into_owned(),
                 ));
             }
-            // 用户显式恢复或重试时解除当前供应商的配额/鉴权熔断与共享冷却，允许立即探活。
+            // 显式恢复只解除目标模型所在限流范围的熔断与冷却。
             inner
                 .provider_gate(&model.provider_id)
-                .clear_recovery_block();
+                .clear_recovery_block(&model.rate_scope);
             match trim_failed_tail(inner, &params.session_id, record).await? {
                 RetryTrim::Nothing => {}
                 RetryTrim::Dropped => {

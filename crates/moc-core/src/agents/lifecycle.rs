@@ -441,7 +441,7 @@ async fn finish(
                     super::supervisor::EnqueueRecovery {
                         agent_id: agent_id.clone(),
                         parent_id: parent_id.clone(),
-                        provider_id: meta.provider_id.clone(),
+                        rate_key: meta.rate_key.clone(),
                         capabilities: capabilities.clone(),
                         suspend_reason: meta.reason,
                         detail: meta.detail.clone(),
@@ -828,8 +828,10 @@ pub(crate) async fn retry_agent(
     // 人类显式重试时解除该供应商的配额/鉴权熔断并清空恢复周期，允许立即探活。
     if !from_tool {
         inner.supervisor.remove(&agent_id);
-        if let Some((provider_id, _)) = child.session.model.split_once('/') {
-            inner.provider_gate(provider_id).clear_recovery_block();
+        if let Some(key) = inner.recovery_key(&child.session.cwd, &child.session.model) {
+            inner
+                .provider_gate(&key.provider_id)
+                .clear_recovery_block(&key.scope);
         }
     }
     // 是否可重试看 transcript 正向标记，不依赖可能已清空的内存注册表（跨重启仍准确）。
@@ -929,16 +931,16 @@ pub(crate) async fn resume_suspended_descendants(
     // 批量唤醒时为相关供应商开启短期错峰节拍，同时解除用户显式恢复前的配额熔断。
     if !targets.is_empty() {
         let burst = targets.len() > 1;
-        let mut touched_providers = std::collections::HashSet::new();
+        let mut touched_scopes = std::collections::HashSet::new();
         for (_, session) in &targets {
             inner.supervisor.remove(&session.id);
-            if let Some((provider_id, _)) = session.model.split_once('/')
-                && touched_providers.insert(provider_id.to_owned())
+            if let Some(key) = inner.recovery_key(&session.cwd, &session.model)
+                && touched_scopes.insert(key.clone())
             {
-                let gate = inner.provider_gate(provider_id);
-                gate.clear_recovery_block();
+                let gate = inner.provider_gate(&key.provider_id);
+                gate.clear_recovery_block(&key.scope);
                 if burst {
-                    gate.enable_burst_pacing(std::time::Duration::from_secs(10));
+                    gate.enable_burst_pacing(&key.scope, std::time::Duration::from_secs(10));
                 }
             }
         }

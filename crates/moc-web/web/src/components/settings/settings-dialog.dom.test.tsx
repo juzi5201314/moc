@@ -258,8 +258,11 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
         acme: {
           api: "openai_responses",
           base_url: "https://acme.example/v1",
+          max_concurrency: 6,
           models: {
             "gpt-5": {
+              max_concurrency: 0,
+              timeout_secs: 120,
               context_window: 400000,
               reasoning: true,
               thinking_levels: ["low", "high"],
@@ -286,6 +289,22 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
             { value: "openai_responses", label: "OpenAI Responses" },
           ],
         },
+        advanced: false,
+      },
+      {
+        tab: "providers",
+        path: ["providers", "acme", "models", "gpt-5", "max_concurrency"],
+        label: "Max Concurrency",
+        description: "模型并发上限",
+        kind: { type: "integer" },
+        advanced: false,
+      },
+      {
+        tab: "providers",
+        path: ["providers", "acme", "models", "gpt-5", "timeout_secs"],
+        label: "Request Timeout (s)",
+        description: "请求超时",
+        kind: { type: "number" },
         advanced: false,
       },
       {
@@ -346,6 +365,11 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   expect(view.getByRole("button", { name: "persistent" }).getAttribute("aria-pressed")).toBe(
     "false",
   );
+
+  fireEvent.click(view.getByRole("button", { name: "Runtime" }));
+  expect(view.getByText(/供应商总并发上限为 6/)).toBeTruthy();
+  expect(view.getByLabelText("Max Concurrency").getAttribute("placeholder")).toBe("0");
+  expect(view.getByLabelText("Request Timeout (s)").getAttribute("placeholder")).toBe("120");
 
   // 切到 Params 子页：未配置参数默认折叠，点击 Add parameter 后可在列表中找到
   fireEvent.click(view.getByRole("button", { name: "Params & Headers" }));

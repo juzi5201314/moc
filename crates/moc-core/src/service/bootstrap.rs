@@ -103,10 +103,6 @@ impl moc_shared::host::WebHost for Core {
         Core::sandbox_support(self)
     }
 
-    fn llm_client(&self) -> moc_llm::Client {
-        Core::llm_client(self)
-    }
-
     fn browser_manager(&self) -> Arc<moc_browser::BrowserManager> {
         Core::browser_manager(self)
     }
@@ -158,24 +154,36 @@ impl moc_shared::host::WebHost for Core {
                 id: m.id,
                 provider_id: m.provider_id,
                 model_id: m.model_id,
-                llm: m.llm,
+                protocol: m.llm.protocol,
             })
             .collect()
     }
 
-    fn resolve_image_model(
+    fn prepare_image_request(
         &self,
         selector: &str,
-    ) -> Result<moc_shared::host::WebImageModel, String> {
-        self.config_snapshot()
+    ) -> Result<(moc_llm::Protocol, moc_shared::host::WebImageRequest), String> {
+        let model = self
+            .config_snapshot()
             .resolve_image_model(selector)
-            .map(|m| moc_shared::host::WebImageModel {
-                id: m.id,
-                provider_id: m.provider_id,
-                model_id: m.model_id,
-                llm: m.llm,
-            })
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let inner = Arc::clone(&self.inner);
+        Ok((
+            model.llm.protocol,
+            Box::new(move |prompt, inputs, params| {
+                Box::pin(async move {
+                    inner
+                        .request_images(
+                            &model,
+                            crate::concurrency::RequestPriority::Interactive,
+                            prompt,
+                            inputs,
+                            params,
+                        )
+                        .await
+                })
+            }),
+        ))
     }
 
     fn read_report_month(&self, month: Option<&str>) -> std::io::Result<serde_json::Value> {

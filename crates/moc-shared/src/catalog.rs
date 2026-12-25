@@ -12,12 +12,15 @@ use serde_json::{Value, json};
 pub fn provider_template() -> Value {
     json!({"enabled":true, "api":"openai_chat", "base_url":"", "api_key":"", "headers":{}, "extra_body":{},
         "timeout_secs":null, "connect_timeout_secs":20.0, "max_concurrency":0, "cache":"auto",
+        "rate_limit_scope":"provider",
         "retry":{"max_attempts":10,"initial_backoff_secs":0.5,"max_backoff_secs":300.0,"jitter":true},
         "endpoint":"Default", "models":{}})
 }
 
 pub fn model_template() -> Value {
     json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
+        "max_concurrency":0,"timeout_secs":null,"cache":null,
+        "retry":{"max_attempts":null,"initial_backoff_secs":null,"max_backoff_secs":null,"jitter":null},
         "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,
         "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
@@ -49,9 +52,13 @@ pub fn complete_view(value: &mut Value) {
             merge_json(&mut defaults, std::mem::take(provider));
             let provider_body = defaults["extra_body"].clone();
             let provider_headers = defaults["headers"].clone();
+            let mut template = model_template();
+            for key in ["timeout_secs", "cache", "retry"] {
+                template[key] = defaults[key].clone();
+            }
             if let Some(models) = defaults.get_mut("models").and_then(Value::as_object_mut) {
                 for model in models.values_mut() {
-                    let mut defaults = model_template();
+                    let mut defaults = template.clone();
                     merge_json(&mut defaults, std::mem::take(model));
                     let mut body = provider_body.clone();
                     merge_json(&mut body, defaults["compat"]["extra_body"].clone());
@@ -263,6 +270,11 @@ fn rank(key: &str) -> usize {
     }
 }
 
+/// 模型详情与通配默认规则共用的运行参数。
+pub fn model_runtime_key(key: &str) -> bool {
+    matches!(key, "max_concurrency" | "timeout_secs" | "cache" | "retry")
+}
+
 /// 只限制编码器不使用的协议兼容项；历史回传等通用行为仍保留。
 fn compat_field_applies(api: Option<Protocol>, key: &str) -> bool {
     match key {
@@ -346,7 +358,17 @@ fn walk(
         let mut keys: Vec<&String> = values.keys().collect();
         keys.sort_by_key(|key| rank(key));
         for key in keys {
-            if image_gen_model && !matches!(key.as_str(), "enabled" | "image_gen" | "compat") {
+            if image_gen_model
+                && !matches!(
+                    key.as_str(),
+                    "enabled"
+                        | "image_gen"
+                        | "compat"
+                        | "max_concurrency"
+                        | "timeout_secs"
+                        | "retry"
+                )
+            {
                 continue;
             }
             if image_gen_model && key == "compat" {
@@ -371,7 +393,13 @@ fn walk(
     }
     let key = path.last().map(String::as_str).unwrap_or_default();
     let joined = path.join(".");
-    let (label, description) = describe(&joined, key);
+    let is_model = (path.len() == 5 && path[0] == "providers" && path[2] == "models")
+        || (path.len() == 4 && path[0] == "defaults" && path[1] == "models");
+    let (label, description) = if is_model && matches!(key, "max_concurrency" | "timeout_secs") {
+        describe_at(&format!("core.config.overrides.model_{key}")).unwrap()
+    } else {
+        describe(&joined, key)
+    };
     let advanced = path.iter().any(|part| part == "compat")
         || (path.first().is_some_and(|part| part == "tools")
             && path.get(1).is_some_and(|part| part == "ptc")
@@ -441,6 +469,10 @@ fn walk(
                 "gemini_generate_content",
                 "core.config.opt.api.gemini_generate_content",
             ),
+        ],
+        "rate_limit_scope" => &[
+            ("provider", "core.config.opt.rate_limit_scope.provider"),
+            ("model", "core.config.opt.rate_limit_scope.model"),
         ],
         "cache" => &[
             ("auto", "core.config.opt.cache.auto"),
@@ -557,9 +589,17 @@ fn walk(
         FieldKind::Multiline
     } else if matches!(key, "thinking_levels" | "input" | "args" | "allow" | "deny") {
         FieldKind::Strings
+    } else if key == "max_attempts" {
+        FieldKind::Integer
+    } else if key == "jitter" && value.is_null() {
+        FieldKind::OptionalBool
     } else if matches!(
         key,
-        "timeout_secs" | "connect_timeout_secs" | "max_request_bytes"
+        "timeout_secs"
+            | "connect_timeout_secs"
+            | "max_request_bytes"
+            | "initial_backoff_secs"
+            | "max_backoff_secs"
     ) {
         FieldKind::Number
     } else {

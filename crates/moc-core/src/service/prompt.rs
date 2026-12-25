@@ -101,12 +101,19 @@ pub(crate) async fn run_retry(
     // 父回合已结束时只恢复挂起的后台工作，不再请求父模型。
     let completed = {
         let state = record.state.lock().await;
-        (!state.session.is_subagent() && retry::stored_turn_completed(&state.entries))
-            .then(|| (state.prompt_sequence, state.model.clone()))
+        (!state.session.is_subagent() && retry::stored_turn_completed(&state.entries)).then(|| {
+            (
+                state.prompt_sequence,
+                state.model.clone(),
+                state.session.cwd.clone(),
+            )
+        })
     };
-    if let Some((prompt_seq, model_selector)) = completed {
-        if let Some((provider_id, _)) = model_selector.split_once('/') {
-            inner.provider_gate(provider_id).clear_recovery_block();
+    if let Some((prompt_seq, model_selector, cwd)) = completed {
+        if let Some(key) = inner.recovery_key(&cwd, &model_selector) {
+            inner
+                .provider_gate(&key.provider_id)
+                .clear_recovery_block(&key.scope);
         }
         let resumed_swarm = crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities)
             .await

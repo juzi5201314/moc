@@ -1959,6 +1959,8 @@ export const zh = {
   "sp.show_key": "Show API Key",
   "sp.tab_compat": "Compat",
   "sp.tab_general": "General",
+  "sp.tab_runtime": "Runtime",
+  "sp.provider_cap": "供应商总并发上限为 {n}（0 表示不限）。未单独设置的参数沿用默认值。",
   "sp.tab_models": "Models",
   "sp.tab_params": "Params & Headers",
   "sp.test_conn": "Test connection",

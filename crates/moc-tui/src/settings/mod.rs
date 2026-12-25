@@ -324,7 +324,7 @@ pub enum Hit {
     ProviderAction(ProviderAction),
     /// 供应商详情子页签（Models / Connection / Params）。
     ProviderSubTab(ProviderSubTab),
-    /// 模型详情子页签（General / Compat / Params）。
+    /// 模型详情子页签（General / Runtime / Compat / Params）。
     ModelSubTab(ModelSubTab),
     /// 获取模型弹窗里的第 N 个候选行。
     DiscoveryItem(usize),
