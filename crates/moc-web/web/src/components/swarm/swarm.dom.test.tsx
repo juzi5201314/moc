@@ -586,6 +586,11 @@ it("Board 采用正序聊天流、顶部加载旧帖，点击折叠简报帖展�
   // 正序展示最新窗口 [3, 4] 且带 New 未读分隔线
   expect(seqs()).toEqual([3, 4]);
   expect(view.getByText("New")).toBeTruthy();
+  for (const row of view.getAllByRole("article")) {
+    expect(row.className).not.toMatch(/(?:^|\s)bg-/);
+    expect(row.classList.contains("hover:bg-surface-hover")).toBe(true);
+    expect(within(row).queryByRole("button", { name: "Show more" })).toBeNull();
+  }
 
   // 顶部续页加载旧帖：拼在上方保持正序 [1, 2, 3, 4]
   fireEvent.click(view.getByRole("button", { name: "Load earlier posts" }));
@@ -598,6 +603,45 @@ it("Board 采用正序聊天流、顶部加载旧帖，点击折叠简报帖展�
   fireEvent.click(within(post1).getByRole("button", { name: "Show more" }));
   expect(within(post1).getByText("src/render/camera.js")).toBeTruthy();
   expect(within(post1).getByText("node --check 通过")).toBeTruthy();
+});
+
+it("Board 长帖只预览两行纯文本，展开后可查看完整校验值和跳转引用", async () => {
+  const digest = "5502f948".repeat(8);
+  const post: SwarmMessage = {
+    seq: 2,
+    at_ms: 2_000,
+    author: "verifier",
+    channel: "main",
+    text: `@coordinator **交付核对通过**，见 #1。\nsha256 \`${digest}\`\n${"交付记录。".repeat(50)}`,
+    recipients: ["coordinator"],
+    broadcast: false,
+    control: false,
+  };
+  const live = { ...summary, head: 2 };
+  vi.spyOn(rpc, "call").mockResolvedValue({ summary: live, messages: [post], more: false });
+  const jump = vi.fn();
+  const view = render(
+    <TooltipProvider>
+      <Messages board={{ ...board, summary: live }} target={2} jump={jump} />
+    </TooltipProvider>,
+  );
+  const row = await view.findByRole("article");
+  expect(row.className).not.toMatch(/(?:^|\s)bg-/);
+  expect(row.querySelector('[aria-current="location"]')?.textContent).toBe("#2");
+  const preview = within(row).getByText(/^交付核对通过，见 #1。/);
+  expect(preview.classList.contains("line-clamp-2")).toBe(true);
+  expect(row.textContent).not.toContain(digest);
+  expect(row.querySelector("strong, code")).toBeNull();
+
+  const toggle = within(row).getByRole("button", { name: "Show more" });
+  expect(toggle.classList.contains("sr-only")).toBe(false);
+  fireEvent.click(toggle);
+  expect(row.querySelector("strong")?.textContent).toBe("交付核对通过");
+  expect(row.querySelector("code")?.textContent).toBe(digest);
+  fireEvent.click(within(row).getByRole("button", { name: "#1" }));
+  expect(jump).toHaveBeenCalledWith(1);
+  fireEvent.click(within(row).getByRole("button", { name: "Show less" }));
+  expect(row.textContent).not.toContain(digest);
 });
 
 it("Board 首次排版后内容增高仍跟随最新帖，手动上翻后暂停跟随", async () => {

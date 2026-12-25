@@ -1,4 +1,12 @@
-import { ArrowDownIcon, ArrowRightIcon, ListFilterIcon, SearchIcon, XIcon } from "lucide-react";
+import {
+  ArrowDownIcon,
+  ArrowRightIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  ListFilterIcon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
@@ -21,6 +29,7 @@ import {
   CitedText,
   PostMarkdown,
   parseBriefPost,
+  plainPreview,
   shortClock,
   stripLeadingMentions,
 } from "./post-body";
@@ -60,84 +69,73 @@ function FilterChoice({
   );
 }
 
-function recipientList(post: SwarmMessage): string[] {
-  return post.recipients.filter((r) => r !== post.author);
+function recipientLabel(post: SwarmMessage): string {
+  const names = post.recipients.filter((name) => name !== post.author);
+  if (post.broadcast) names.push("all");
+  return names.length ? `@${names.join(" @")}` : "";
 }
 
-/** 估算是否超过 5 行折叠阈值，配合真实 DOM 溢出检测避免无意义折叠。 */
-function estimateOverflow(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  let width = 0;
-  let lines = 1;
-  for (let i = 0; i < trimmed.length; i++) {
-    const code = trimmed.charCodeAt(i);
-    if (code === 10) {
-      lines++;
-      if (lines > 5) return true;
-    } else {
-      width += code > 0x7f ? 2 : 1;
-      if (width > 340) return true;
-    }
-  }
-  return false;
+function PostStamp({ post, highlighted }: { post: SwarmMessage; highlighted: boolean }) {
+  return (
+    <time
+      className="ml-auto shrink-0 whitespace-nowrap text-2xs tabular-nums text-text-tertiary"
+      title={`#${post.seq} · ${new Date(post.at_ms).toLocaleString()}`}
+    >
+      <span
+        aria-current={highlighted ? "location" : undefined}
+        className={cn(highlighted && "font-medium text-brand")}
+      >
+        #{post.seq}
+      </span>
+      {" · "}
+      {shortClock(post.at_ms)}
+    </time>
+  );
 }
 
 const PostRow = memo(function PostRow({
   post,
   summary,
   highlighted,
-  unreadHighlight,
   jump,
   onSelectChannel,
 }: {
   post: SwarmMessage;
   summary: SwarmSummary;
   highlighted: boolean;
-  unreadHighlight: boolean;
   jump: (seq: number) => void;
   onSelectChannel: (channel: string) => void;
 }) {
   const t = useT();
-  const recipients = recipientList(post);
-  const hasRecipients = recipients.length > 0 || post.broadcast;
-  const rawBody = hasRecipients ? stripLeadingMentions(post.text) : post.text;
-  const briefPost = useMemo(() => parseBriefPost(rawBody), [rawBody]);
-  const proseText = briefPost ? briefPost.brief : rawBody;
+  const recipients = recipientLabel(post);
+  const briefPost = useMemo(() => parseBriefPost(post.text), [post.text]);
+  const proseText = briefPost?.brief ?? (recipients ? stripLeadingMentions(post.text) : post.text);
   const hasBriefMeta = Boolean(
     briefPost && (briefPost.writes.length > 0 || briefPost.dependencies || briefPost.acceptance),
   );
 
+  const preview = useMemo(
+    () => plainPreview(proseText.replace(/\b([a-f0-9]{8})[a-f0-9]{24,}\b/gi, "$1…")),
+    [proseText],
+  );
+  const hasDetails = hasBriefMeta || preview !== proseText.trim();
   const [expanded, setExpanded] = useState(false);
-  const [measuredOverflow, setMeasuredOverflow] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const heuristicLong = useMemo(() => estimateOverflow(proseText), [proseText]);
-  const collapsible = heuristicLong || measuredOverflow || hasBriefMeta;
+  const [clipped, setClipped] = useState(false);
+  const previewRef = useRef<HTMLParagraphElement>(null);
+  const collapsible = hasDetails || clipped;
+  const ToggleIcon = expanded ? ChevronUpIcon : ChevronDownIcon;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 正文或展开态变化时重测视觉溢出
+  // 已省略内容的帖子一定能展开，其余只在实际排版超过两行时显示入口。
   useLayoutEffect(() => {
-    const wrap = wrapRef.current;
-    const content = contentRef.current;
-    if (!wrap || !content) {
-      setMeasuredOverflow(false);
-      return;
-    }
-    const measure = () => {
-      if (expanded) return;
-      if (wrap.clientHeight > 0) {
-        setMeasuredOverflow(content.scrollHeight > wrap.clientHeight + 3);
-      }
-    };
+    const el = previewRef.current;
+    if (expanded || hasDetails || !el) return;
+    const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(content);
-    observer.observe(wrap);
+    observer.observe(el);
     return () => observer.disconnect();
-  }, [proseText, expanded]);
-
-  const clamped = collapsible && !expanded;
+  }, [expanded, hasDetails]);
 
   const handleRowClick = (e: React.MouseEvent<HTMLElement>) => {
     if (!collapsible) return;
@@ -153,13 +151,8 @@ const PostRow = memo(function PostRow({
     <article
       onClick={handleRowClick}
       className={cn(
-        "grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 rounded-xl px-2.5 py-2.5 transition-colors",
+        "grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 rounded-xl px-2.5 py-3 hover:bg-surface-hover",
         collapsible && "cursor-pointer",
-        highlighted
-          ? "bg-brand/[0.08]"
-          : unreadHighlight
-            ? "bg-code/85 hover:bg-code"
-            : "hover:bg-surface-hover",
       )}
     >
       <div className="pt-0.5">
@@ -167,50 +160,43 @@ const PostRow = memo(function PostRow({
       </div>
 
       <div className="min-w-0">
-        <header className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-5">
-          <span className="text-ui font-semibold text-foreground">@{post.author}</span>
+        <header className="flex items-center gap-2 leading-5">
+          <span
+            className="truncate text-ui font-semibold text-foreground"
+            title={`@${post.author}`}
+          >
+            @{post.author}
+          </span>
           {post.channel !== "main" && (
             <button
               type="button"
               onClick={() => onSelectChannel(post.channel)}
-              className="inline-flex h-[18px] items-center rounded-full bg-brand/10 px-1.5 font-mono text-2xs text-brand transition-colors hover:bg-brand/15"
+              title={`#${post.channel}`}
+              className="h-[18px] truncate rounded-full bg-brand/10 px-1.5 font-mono text-2xs text-brand transition-colors hover:bg-brand/15"
             >
               #{post.channel}
             </button>
           )}
-          {hasRecipients && (
-            <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          {recipients && (
+            <span
+              className="inline-flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-xs text-muted-foreground"
+              title={recipients}
+            >
               <ArrowRightIcon className="size-3 shrink-0 text-text-tertiary" />
-              <span className="truncate">
-                {recipients.map((r) => `@${r}`).join(" ")}
-                {post.broadcast ? (recipients.length ? " @all" : "@all") : ""}
-              </span>
+              <span className="truncate">{recipients}</span>
             </span>
           )}
-          <time
-            className="ml-auto shrink-0 whitespace-nowrap font-mono text-2xs tabular-nums text-text-tertiary"
-            title={`#${post.seq} · ${new Date(post.at_ms).toLocaleString()}`}
-          >
-            #{post.seq} · {shortClock(post.at_ms)}
-          </time>
+          <PostStamp post={post} highlighted={highlighted} />
         </header>
 
-        <div className="mt-0.5">
-          <div
-            ref={wrapRef}
-            className={cn(
-              clamped &&
-                "max-h-[7.75em] overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]",
-            )}
-          >
-            <div ref={contentRef}>
-              <PostMarkdown
-                text={proseText}
-                jump={jump}
-                className="text-ui leading-[1.55] text-foreground/85"
-              />
-            </div>
-          </div>
+        <div className="mt-1 text-chat leading-relaxed text-foreground">
+          {expanded ? (
+            <PostMarkdown text={proseText} jump={jump} className="text-chat" />
+          ) : (
+            <p ref={previewRef} className="line-clamp-2 [overflow-wrap:anywhere]">
+              {hasDetails ? preview : <CitedText text={preview} jump={jump} />}
+            </p>
+          )}
 
           {expanded && briefPost && hasBriefMeta && (
             <div className="mt-2 flex flex-col gap-1.5 border-t border-border-subtle pt-2 text-xs">
@@ -253,17 +239,17 @@ const PostRow = memo(function PostRow({
           )}
 
           {collapsible && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="xs"
+              className="mt-1 -ml-1.5"
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
-              className={cn(
-                "mt-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground",
-                !expanded && "sr-only focus:not-sr-only",
-              )}
             >
               {t(expanded ? "sw.show_less" : "sw.show_more")}
-            </button>
+              <ToggleIcon data-icon="inline-end" />
+            </Button>
           )}
         </div>
 
@@ -463,7 +449,7 @@ function Feed({
           else if (distToBottom <= 8 && !follow && !target && page.head >= head) setFollow(true);
         }}
       >
-        <div className="mx-auto flex w-full max-w-3xl grow shrink-0 flex-col gap-0.5">
+        <div className="mx-auto flex w-full max-w-3xl grow shrink-0 flex-col gap-2">
           {page.more && (
             <div className="mb-2 flex justify-center">
               <Button variant="secondary" size="xs" disabled={busy} onClick={older}>
@@ -484,25 +470,18 @@ function Feed({
           {page.posts.map((post) => {
             const highlighted = post.seq === target && !follow;
             const showNewDivider = post.seq === firstUnreadSeq;
-            const unreadHighlight =
-              cut > 0 && post.seq > cut && post.author !== "coordinator" && !post.control;
 
             if (post.control) {
               return (
                 <div
                   key={post.seq}
                   data-seq={post.seq}
-                  className={cn(
-                    "my-1 flex items-baseline gap-2 rounded-lg px-2.5 py-1 text-xs text-text-tertiary [contain-intrinsic-size:auto_28px] [content-visibility:auto]",
-                    highlighted && "bg-accent text-foreground",
-                  )}
+                  className="my-1 flex items-baseline gap-2 px-2.5 py-1 text-xs text-text-tertiary [contain-intrinsic-size:auto_28px] [content-visibility:auto]"
                 >
                   <span className="min-w-0 flex-1 italic [overflow-wrap:anywhere]">
                     <CitedText text={post.text} jump={jump} />
                   </span>
-                  <span className="shrink-0 whitespace-nowrap font-mono text-2xs tabular-nums">
-                    #{post.seq} · {shortClock(post.at_ms)}
-                  </span>
+                  <PostStamp post={post} highlighted={highlighted} />
                 </div>
               );
             }
@@ -524,7 +503,6 @@ function Feed({
                   post={post}
                   summary={summary}
                   highlighted={highlighted}
-                  unreadHighlight={unreadHighlight}
                   jump={jump}
                   onSelectChannel={onSelectChannel}
                 />
