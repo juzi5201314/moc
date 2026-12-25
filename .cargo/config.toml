@@ -3,3 +3,13 @@
 # 开发/测试构建已切换至 `debug = "line-tables-only"` 并拆解前端/内核依赖，
 # 单目标链接内存峰值显著下降，不再硬编码 `jobs = 6`（避免多核开发机限速或 3–4 核 CI 超配）。
 # 低内存环境可按需通过 `CARGO_BUILD_JOBS=N` 或 `cargo --jobs N` 限制并发。
+
+# 仅对内核和协议库启用 nightly 并行编译前端，不改变 Cargo 的任务并发数。
+[unstable]
+profile-rustflags = true
+
+[profile.dev.package.moc-core]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
+
+[profile.dev.package.moc-protocol]
+rustflags = ["-Zunstable-options", "--jobs-frontend=4"]
