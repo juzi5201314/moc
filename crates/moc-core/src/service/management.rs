@@ -194,7 +194,7 @@ pub(super) async fn web_state(
         .lock()
         .insert(ctx.connection_id(), ctx.updates());
     let home = inner.config().home.clone();
-    tokio::task::spawn_blocking(move || crate::config::web::load(&home))
+    moc_shared::task::spawn_blocking(move || crate::config::web::load(&home))
         .await
         .map_err(|error| CoreError::Config(error.to_string()))?
 }
@@ -206,7 +206,7 @@ pub(super) async fn web_state_save(
     params: WebStateSaveParams,
 ) -> Result<WebStateDocument, CoreError> {
     let home = inner.config().home.clone();
-    let document = tokio::task::spawn_blocking(move || crate::config::web::save(&home, params))
+    let document = moc_shared::task::spawn_blocking(move || crate::config::web::save(&home, params))
         .await
         .map_err(|error| CoreError::Config(error.to_string()))??;
     broadcast_web_state(inner, ctx.connection_id(), &document);
@@ -230,7 +230,7 @@ fn broadcast_web_state(inner: &Arc<CoreInner>, origin: u64, document: &WebStateD
     }
     let inner = Arc::clone(inner);
     let document = document.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         for (id, sink) in targets {
             if matches!(
                 sink.notify::<WebStateUpdated>(document.clone()).await,
@@ -253,7 +253,7 @@ pub(super) async fn manage(
             let _ = inner.project_plugins(Path::new(&cwd)).await;
             let boot = inner.boot.clone();
             let path = cwd.clone();
-            let view = tokio::task::spawn_blocking(move || {
+            let view = moc_shared::task::spawn_blocking(move || {
                 editor::inspect(&boot, scope, Path::new(&path))
             })
             .await
@@ -275,7 +275,7 @@ pub(super) async fn manage(
                 let path = cwd.clone();
                 let mut candidate = document.clone();
                 editor::remove_nulls(&mut candidate);
-                tokio::task::spawn_blocking(move || {
+                moc_shared::task::spawn_blocking(move || {
                     editor::read_document(&boot, scope, Path::new(&path))
                         .map(|prev| prev.get("plugins") != candidate.get("plugins"))
                         .unwrap_or(true)
@@ -290,7 +290,7 @@ pub(super) async fn manage(
             };
             let boot = inner.boot.clone();
             let path = cwd.clone();
-            let outcome = tokio::task::spawn_blocking(move || {
+            let outcome = moc_shared::task::spawn_blocking(move || {
                 editor::save_with_view(
                     &boot,
                     scope,
@@ -387,7 +387,7 @@ pub(super) async fn manage(
                         .await;
                 }
                 let browser = Arc::clone(&inner.browser);
-                tokio::spawn(async move {
+                moc_shared::task::spawn(async move {
                     browser.prune_idle_browsers().await;
                 });
             }
@@ -437,7 +437,7 @@ pub(super) async fn manage(
                 affected_cwds.extend(inner.mcp_managers.lock().await.keys().cloned());
                 affected_cwds.extend(inner.mcp_config_errors.read().keys().cloned());
                 let base = inner.config();
-                let resolved_mcp = tokio::task::spawn_blocking(move || {
+                let resolved_mcp = moc_shared::task::spawn_blocking(move || {
                     affected_cwds
                         .into_iter()
                         .map(|key| {
@@ -488,7 +488,7 @@ pub(super) async fn manage(
                         // 旧管理器延后到后台等当前提示释放读锁后再关闭，既不断线也不阻塞配置保存。
                         // 仍用非排队 `try_write()` 轮询，避免写者优先挡住子提示读锁导致死锁。
                         let deferred = Arc::clone(inner);
-                        tokio::spawn(async move {
+                        moc_shared::task::spawn(async move {
                             let _epoch = loop {
                                 if let Ok(epoch) = deferred.config_epoch.try_write() {
                                     break Some(epoch);
@@ -515,7 +515,7 @@ pub(super) async fn manage(
             let view = if plugins_changed || language_changed {
                 let boot = inner.boot.clone();
                 let path = cwd.clone();
-                tokio::task::spawn_blocking(move || editor::inspect(&boot, scope, Path::new(&path)))
+                moc_shared::task::spawn_blocking(move || editor::inspect(&boot, scope, Path::new(&path)))
                     .await
                     .map_err(|error| CoreError::Config(error.to_string()))??
             } else {
@@ -657,7 +657,7 @@ pub(crate) async fn persist_sandbox_rule(
     let boot = inner.boot.clone();
     let cwd_buf = cwd.to_path_buf();
     let rule = rule.to_owned();
-    let resolved = tokio::task::spawn_blocking(
+    let resolved = moc_shared::task::spawn_blocking(
         move || -> Result<crate::config::ResolvedConfig, CoreError> {
             let view = editor::inspect(&boot, scope, &cwd_buf)?;
             let mut doc = if view.document.is_object() {
@@ -721,7 +721,7 @@ async fn persist_pricing_alias(
     let _write = inner.config_write.lock().await;
     let boot = inner.boot.clone();
     let cwd_buf = cwd.to_path_buf();
-    let resolved = tokio::task::spawn_blocking(
+    let resolved = moc_shared::task::spawn_blocking(
         move || -> Result<crate::config::ResolvedConfig, CoreError> {
             let view = editor::inspect(&boot, ConfigScope::Global, &cwd_buf)?;
             let mut doc = if view.document.is_object() {

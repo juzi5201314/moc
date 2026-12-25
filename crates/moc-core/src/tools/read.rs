@@ -141,7 +141,7 @@ impl Tool for ReadTool {
                 None => {}
             }
             let ctx = ctx.clone();
-            tokio::task::spawn_blocking(move || {
+            moc_shared::task::spawn_blocking(move || {
                 let max_bytes = ctx.config.tools.output.max_file_bytes;
                 let outcome = if super::terminal::is_job_log(&display) {
                     // 终端日志需要重放控制序列，行坐标属于清理后的文本。

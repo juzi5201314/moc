@@ -566,7 +566,7 @@ pub(crate) async fn messages(
         drop(tx);
         page.messages.clear();
         page.gif = Some(
-            tokio::task::spawn_blocking(move || super::replay::encode(frames, &options))
+            moc_shared::task::spawn_blocking(move || super::replay::encode(frames, &options))
                 .await
                 .map_err(|e| invalid_params(e.to_string()))?
                 .map_err(to_rpc)?,

@@ -88,7 +88,7 @@ impl Tool for FindTool {
                 max_entries: ctx.config.workspace.max_scan_entries,
                 deadline: Instant::now() + Duration::from_millis(ctx.config.tools.find.timeout_ms),
             };
-            let output = tokio::task::spawn_blocking(move || scan.run())
+            let output = moc_shared::task::spawn_blocking(move || scan.run())
                 .await
                 .map_err(|error| ToolError::new("E_FIND", error.to_string()))??;
             Ok(ToolOutcome::success(output))

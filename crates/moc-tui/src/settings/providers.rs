@@ -1527,7 +1527,7 @@ impl SettingsPanel {
         let client = connection.client.clone();
         let events = events.clone();
         let panel = self.id;
-        let task = tokio::spawn(async move {
+        let task = moc_shared::task::spawn(async move {
             let result = client
                 .call::<ConfigManage>(ConfigAction::TestProvider { id, provider })
                 .await
@@ -1594,7 +1594,7 @@ impl SettingsPanel {
         let client = connection.client.clone();
         let events = events.clone();
         let panel = self.id;
-        let task = tokio::spawn(async move {
+        let task = moc_shared::task::spawn(async move {
             let result = client
                 .call::<ConfigManage>(ConfigAction::Models { id, provider })
                 .await

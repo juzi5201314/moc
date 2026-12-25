@@ -49,7 +49,9 @@ use moc_protocol::methods::{
     WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
     WorkspaceGitSwitchResult,
 };
-use moc_protocol::{Admission, AgentService, Method, RequestContext, RpcError, RpcErrorCode};
+use moc_protocol::{
+    Admission, AgentService, Method, RequestContext, RpcError, RpcErrorCode, ServiceFuture,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -73,7 +75,7 @@ impl AgentService for Core {
             return;
         }
         let inner = Arc::clone(&self.inner);
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             for session_id in released {
                 let caps = inner
                     .effective_session_capabilities(&session_id, &Default::default())
@@ -165,11 +167,12 @@ impl AgentService for Core {
         }
     }
 
-    async fn initialize(
+    fn initialize(
         &self,
         ctx: RequestContext,
         params: InitializeParams,
-    ) -> Result<InitializeResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<InitializeResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .capabilities
             .write()
@@ -202,13 +205,15 @@ impl AgentService for Core {
             },
             tips: crate::tips::tips(),
         })
+        })
     }
 
-    async fn client_update_capabilities(
+    fn client_update_capabilities(
         &self,
         ctx: RequestContext,
         params: ClientUpdateCapabilitiesParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         let conn_id = ctx.connection_id();
         self.inner
             .capabilities
@@ -230,47 +235,57 @@ impl AgentService for Core {
                 .await;
         }
         Ok(Empty {})
+        })
     }
 
-    async fn session_attach(
+    fn session_attach(
         &self,
         ctx: RequestContext,
         params: SessionAttachParams,
-    ) -> Result<SessionAttachResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionAttachResult, RpcError>> {
+        Box::pin(async move {
         session_api::session_attach(self, ctx, params, |snapshot, _| Ok(Box::new(snapshot))).await
+        })
     }
 
-    async fn session_attach_wire(
+    fn session_attach_wire(
         &self,
         ctx: RequestContext,
         params: SessionAttachParams,
-    ) -> Result<moc_protocol::service::AttachReply, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::service::AttachReply, RpcError>> {
+        Box::pin(async move {
         session_api::session_attach(self, ctx, params, history::inline_json)
             .await
             .map(moc_protocol::service::AttachReply::Frozen)
+        })
     }
 
-    async fn session_detach(
+    fn session_detach(
         &self,
         ctx: RequestContext,
         params: SessionDetachParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         session_api::session_detach(self, ctx, params).await
+        })
     }
 
-    async fn session_interaction_reply(
+    fn session_interaction_reply(
         &self,
         ctx: RequestContext,
         params: SessionInteractionReplyParams,
-    ) -> Result<SessionInteractionReplyResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInteractionReplyResult, RpcError>> {
+        Box::pin(async move {
         session_api::session_interaction_reply(self, ctx, params).await
+        })
     }
 
-    async fn session_cancel(
+    fn session_cancel(
         &self,
         ctx: RequestContext,
         params: SessionCancelParams,
-    ) -> Result<SessionCancelResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionCancelResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         self.inner
@@ -288,13 +303,15 @@ impl AgentService for Core {
                 .remove(&params.session_id);
         }
         Ok(SessionCancelResult { cancelled })
+        })
     }
 
-    async fn session_continuation_hold(
+    fn session_continuation_hold(
         &self,
         ctx: RequestContext,
         params: SessionContinuationHoldParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         let released = self.inner.operations.set_continuation_hold(
@@ -313,13 +330,15 @@ impl AgentService for Core {
             control::after_non_prompt_op(&self.inner, &effective_caps, &params.session_id).await;
         }
         Ok(Empty {})
+        })
     }
 
-    async fn session_pause(
+    fn session_pause(
         &self,
         ctx: RequestContext,
         params: moc_protocol::methods::SessionPauseParams,
-    ) -> Result<moc_protocol::methods::SessionPauseResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPauseResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Pause)
@@ -343,52 +362,62 @@ impl AgentService for Core {
         )
         .await
         .map_err(to_rpc)
+        })
     }
 
-    async fn session_btw_cancel(
+    fn session_btw_cancel(
         &self,
         _ctx: RequestContext,
         params: BtwCancelParams,
-    ) -> Result<BtwCancelResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<BtwCancelResult, RpcError>> {
+        Box::pin(async move {
         let cancelled = self.inner.operations.cancel_btw(
             &params.session_id,
             params.operation_id.as_deref(),
             params.request_id,
         );
         Ok(BtwCancelResult { cancelled })
+        })
     }
 
-    async fn skills_cancel(
+    fn skills_cancel(
         &self,
         _ctx: RequestContext,
         _params: EmptyParams,
-    ) -> Result<SessionCancelResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionCancelResult, RpcError>> {
+        Box::pin(async move {
         let cancelled = self.inner.operations.cancel_skills();
         Ok(SessionCancelResult { cancelled })
+        })
     }
 
-    async fn config_manage(
+    fn config_manage(
         &self,
         ctx: RequestContext,
         params: moc_protocol::ConfigAction,
-    ) -> Result<moc_protocol::ConfigReply, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::ConfigReply, RpcError>> {
+        Box::pin(async move {
         management::manage(&self.inner, ctx, params)
             .await
             .map_err(to_rpc)
+        })
     }
 
-    async fn skills_list(
+    fn skills_list(
         &self,
         ctx: RequestContext,
         params: moc_protocol::SkillsListParams,
-    ) -> Result<moc_protocol::SkillsListResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::SkillsListResult, RpcError>> {
+        Box::pin(async move {
         super::skills_api::list(self, &ctx, params).await
+        })
     }
-    async fn skills_compact(
+    fn skills_compact(
         &self,
         ctx: RequestContext,
         params: moc_protocol::SkillsCompactParams,
-    ) -> Result<moc_protocol::SkillsCompactResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::SkillsCompactResult, RpcError>> {
+        Box::pin(async move {
         if let Some(sid) = params.session_id.as_deref() {
             self.inner
                 .ensure_control_allowed(ctx.connection_id(), sid)?;
@@ -408,57 +437,67 @@ impl AgentService for Core {
                 .map_err(to_rpc)
         })
         .await
+        })
     }
 
-    async fn web_state(
+    fn web_state(
         &self,
         ctx: RequestContext,
         _params: WebStateGetParams,
-    ) -> Result<WebStateDocument, RpcError> {
+    ) -> ServiceFuture<'_, Result<WebStateDocument, RpcError>> {
+        Box::pin(async move {
         management::web_state(&self.inner, &ctx)
             .await
             .map_err(to_rpc)
+        })
     }
 
-    async fn web_state_save(
+    fn web_state_save(
         &self,
         ctx: RequestContext,
         params: WebStateSaveParams,
-    ) -> Result<WebStateDocument, RpcError> {
+    ) -> ServiceFuture<'_, Result<WebStateDocument, RpcError>> {
+        Box::pin(async move {
         management::web_state_save(&self.inner, &ctx, params)
             .await
             .map_err(to_rpc)
+        })
     }
 
-    async fn session_steer(
+    fn session_steer(
         &self,
         ctx: RequestContext,
         params: moc_protocol::SteerParams,
-    ) -> Result<moc_protocol::SteerResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::SteerResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Steer)
             .await?;
         management::steer(&self.inner, params).await.map_err(to_rpc)
+        })
     }
 
-    async fn session_unsteer(
+    fn session_unsteer(
         &self,
         ctx: RequestContext,
         params: UnsteerParams,
-    ) -> Result<UnsteerResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<UnsteerResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         management::unsteer(&self.inner, params)
             .await
             .map_err(to_rpc)
+        })
     }
 
-    async fn agent_spawn(
+    fn agent_spawn(
         &self,
         ctx: RequestContext,
         params: AgentSpawnParams,
-    ) -> Result<AgentSpawnResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<AgentSpawnResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         let caps = self
@@ -476,13 +515,15 @@ impl AgentService for Core {
         )
         .await
         .map_err(to_rpc)
+        })
     }
 
-    async fn agent_list(
+    fn agent_list(
         &self,
         ctx: RequestContext,
         params: AgentListParams,
-    ) -> Result<AgentListResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<AgentListResult, RpcError>> {
+        Box::pin(async move {
         let mut result = crate::agents::list(&self.inner, params.session_id)
             .await
             .map_err(to_rpc)?;
@@ -490,13 +531,15 @@ impl AgentService for Core {
             result.agents.retain(crate::fusion_view::visible_agent);
         }
         Ok(result)
+        })
     }
 
-    async fn agent_message(
+    fn agent_message(
         &self,
         ctx: RequestContext,
         params: AgentMessageParams,
-    ) -> Result<AgentMessageResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<AgentMessageResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         let caps = self
@@ -512,13 +555,15 @@ impl AgentService for Core {
         )
         .await
         .map_err(to_rpc)
+        })
     }
 
-    async fn agent_stop(
+    fn agent_stop(
         &self,
         ctx: RequestContext,
         params: AgentStopParams,
-    ) -> Result<AgentStopResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<AgentStopResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         crate::agents::stop(
@@ -529,13 +574,15 @@ impl AgentService for Core {
         )
         .await
         .map_err(to_rpc)
+        })
     }
 
-    async fn agent_retry(
+    fn agent_retry(
         &self,
         ctx: RequestContext,
         params: AgentRetryParams,
-    ) -> Result<AgentRetryResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<AgentRetryResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         let caps = self
@@ -551,13 +598,15 @@ impl AgentService for Core {
         .await
         .map_err(to_rpc)?;
         Ok(AgentRetryResult { agent })
+        })
     }
 
-    async fn agent_wait(
+    fn agent_wait(
         &self,
         ctx: RequestContext,
         params: AgentWaitParams,
-    ) -> Result<AgentWaitResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<AgentWaitResult, RpcError>> {
+        Box::pin(async move {
         control::check_session_action(&self.inner, &params.session_id, SessionAction::AgentWait)
             .await?;
         crate::agents::wait(
@@ -570,13 +619,15 @@ impl AgentService for Core {
         )
         .await
         .map_err(to_rpc)
+        })
     }
 
-    async fn job_list(
+    fn job_list(
         &self,
         ctx: RequestContext,
         params: JobListParams,
-    ) -> Result<JobListResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<JobListResult, RpcError>> {
+        Box::pin(async move {
         Ok(self
             .inner
             .visible_jobs(
@@ -585,13 +636,15 @@ impl AgentService for Core {
                 params.tail_lines,
             )
             .await)
+        })
     }
 
-    async fn job_output(
+    fn job_output(
         &self,
         ctx: RequestContext,
         params: JobOutputParams,
-    ) -> Result<JobOutputResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<JobOutputResult, RpcError>> {
+        Box::pin(async move {
         let (jobs, id, source) = self
             .inner
             .job_target(&params.session_id, &ctx.client().frontend, &params.job_id)
@@ -602,13 +655,15 @@ impl AgentService for Core {
             crate::fusion_view::jobs::project_job(&source, &mut job);
         }
         Ok(JobOutputResult { job, text })
+        })
     }
 
-    async fn job_kill(
+    fn job_kill(
         &self,
         ctx: RequestContext,
         params: JobTarget,
-    ) -> Result<JobResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<JobResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         let (jobs, id, source) = self
@@ -620,13 +675,15 @@ impl AgentService for Core {
             crate::fusion_view::jobs::project_job(&source, &mut job);
         }
         Ok(JobResult { job })
+        })
     }
 
-    async fn job_background(
+    fn job_background(
         &self,
         ctx: RequestContext,
         params: JobTarget,
-    ) -> Result<JobResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<JobResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         let (jobs, id, source) = self
@@ -638,110 +695,136 @@ impl AgentService for Core {
             crate::fusion_view::jobs::project_job(&source, &mut job);
         }
         Ok(JobResult { job })
+        })
     }
 
-    async fn config_get(
+    fn config_get(
         &self,
         _ctx: RequestContext,
         _params: ConfigGetParams,
-    ) -> Result<ConfigGetResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ConfigGetResult, RpcError>> {
+        Box::pin(async move {
         config_api::config_get(self, _ctx, _params).await
+        })
     }
-    async fn plugin_list(
+    fn plugin_list(
         &self,
         _ctx: RequestContext,
         params: PluginListParams,
-    ) -> Result<PluginListResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<PluginListResult, RpcError>> {
+        Box::pin(async move {
         plugin_api::plugin_list(self, _ctx, params).await
+        })
     }
 
-    async fn plugin_reload(
+    fn plugin_reload(
         &self,
         _ctx: RequestContext,
         params: PluginReloadParams,
-    ) -> Result<PluginReloadResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<PluginReloadResult, RpcError>> {
+        Box::pin(async move {
         plugin_api::plugin_reload(self, _ctx, params).await
+        })
     }
 
-    async fn plugin_run_command(
+    fn plugin_run_command(
         &self,
         ctx: RequestContext,
         params: PluginRunCommandParams,
-    ) -> Result<PluginRunCommandResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<PluginRunCommandResult, RpcError>> {
+        Box::pin(async move {
         plugin_api::plugin_run_command(self, ctx, params).await
+        })
     }
 
-    async fn mcp_list(
+    fn mcp_list(
         &self,
         ctx: RequestContext,
         params: McpListParams,
-    ) -> Result<McpStatusSnapshot, RpcError> {
+    ) -> ServiceFuture<'_, Result<McpStatusSnapshot, RpcError>> {
+        Box::pin(async move {
         mcp_api::mcp_list(self, ctx, params).await
+        })
     }
 
-    async fn mcp_reconnect(
+    fn mcp_reconnect(
         &self,
         ctx: RequestContext,
         params: McpReconnectParams,
-    ) -> Result<McpStatusSnapshot, RpcError> {
+    ) -> ServiceFuture<'_, Result<McpStatusSnapshot, RpcError>> {
+        Box::pin(async move {
         mcp_api::mcp_reconnect(self, ctx, params).await
+        })
     }
 
-    async fn resource_complete(
+    fn resource_complete(
         &self,
         ctx: RequestContext,
         params: ResourceCompleteParams,
-    ) -> Result<ResourceCompleteResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ResourceCompleteResult, RpcError>> {
+        Box::pin(async move {
         resource_api::resource_complete(self, ctx, params).await
+        })
     }
 
-    async fn resource_inspect(
+    fn resource_inspect(
         &self,
         ctx: RequestContext,
         params: ResourceInspectParams,
-    ) -> Result<ResourceInspectResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ResourceInspectResult, RpcError>> {
+        Box::pin(async move {
         resource_api::resource_inspect(self, ctx, params).await
+        })
     }
 
-    async fn resource_list(
+    fn resource_list(
         &self,
         ctx: RequestContext,
         params: ResourceListParams,
-    ) -> Result<ResourceListResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ResourceListResult, RpcError>> {
+        Box::pin(async move {
         resource_api::resource_list(self, ctx, params).await
+        })
     }
 
-    async fn resource_list_batch(
+    fn resource_list_batch(
         &self,
         ctx: RequestContext,
         params: ResourceListBatchParams,
-    ) -> Result<ResourceListBatchResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ResourceListBatchResult, RpcError>> {
+        Box::pin(async move {
         resource_api::resource_list_batch(self, ctx, params).await
+        })
     }
 
-    async fn resource_read(
+    fn resource_read(
         &self,
         ctx: RequestContext,
         params: ResourceReadParams,
-    ) -> Result<ResourceReadResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ResourceReadResult, RpcError>> {
+        Box::pin(async move {
         resource_api::resource_read(self, ctx, params).await
+        })
     }
 
-    async fn resource_write(
+    fn resource_write(
         &self,
         ctx: RequestContext,
         params: ResourceWriteParams,
-    ) -> Result<ResourceWriteResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ResourceWriteResult, RpcError>> {
+        Box::pin(async move {
         resource_api::resource_write(self, ctx, params).await
+        })
     }
 
-    async fn fs_list_dir(
+    fn fs_list_dir(
         &self,
         _ctx: RequestContext,
         params: FsListDirParams,
-    ) -> Result<FsListDirResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<FsListDirResult, RpcError>> {
+        Box::pin(async move {
         let default_cwd = self.inner.config().cwd.clone();
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             crate::fs::list_dir(
                 params.path.as_deref(),
                 &default_cwd,
@@ -752,13 +835,15 @@ impl AgentService for Core {
         .await
         .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
         .map_err(|error| invalid_params(error.to_string()))
+        })
     }
 
-    async fn fs_list_dirs(
+    fn fs_list_dirs(
         &self,
         _ctx: RequestContext,
         params: FsListDirsParams,
-    ) -> Result<FsListDirsResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<FsListDirsResult, RpcError>> {
+        Box::pin(async move {
         if params.paths.len() > moc_protocol::FS_BATCH_MAX_ITEMS {
             return Err(invalid_params(format!(
                 "too many paths in batch (max {})",
@@ -769,7 +854,7 @@ impl AgentService for Core {
             return Ok(FsListDirsResult { items: Vec::new() });
         }
         let default_cwd = self.inner.config().cwd.clone();
-        let items = tokio::task::spawn_blocking(move || {
+        let items = moc_shared::task::spawn_blocking(move || {
             params
                 .paths
                 .into_iter()
@@ -797,13 +882,15 @@ impl AgentService for Core {
         .await
         .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?;
         Ok(FsListDirsResult { items })
+        })
     }
 
-    async fn fs_stat(
+    fn fs_stat(
         &self,
         _ctx: RequestContext,
         params: FsStatParams,
-    ) -> Result<FsStatResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<FsStatResult, RpcError>> {
+        Box::pin(async move {
         if params.paths.len() > moc_protocol::FS_BATCH_MAX_ITEMS {
             return Err(invalid_params(format!(
                 "too many paths in batch (max {})",
@@ -813,7 +900,7 @@ impl AgentService for Core {
         if params.paths.is_empty() {
             return Ok(FsStatResult { items: Vec::new() });
         }
-        let items = tokio::task::spawn_blocking(move || {
+        let items = moc_shared::task::spawn_blocking(move || {
             params
                 .paths
                 .into_iter()
@@ -836,25 +923,29 @@ impl AgentService for Core {
         .await
         .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?;
         Ok(FsStatResult { items })
+        })
     }
 
-    async fn fs_create_dir(
+    fn fs_create_dir(
         &self,
         _ctx: RequestContext,
         params: FsCreateDirParams,
-    ) -> Result<FsCreateDirResult, RpcError> {
-        tokio::task::spawn_blocking(move || crate::fs::create_dir(&params.parent, &params.name))
+    ) -> ServiceFuture<'_, Result<FsCreateDirResult, RpcError>> {
+        Box::pin(async move {
+        moc_shared::task::spawn_blocking(move || crate::fs::create_dir(&params.parent, &params.name))
             .await
             .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
             .map_err(|error| invalid_params(error.to_string()))
+        })
     }
 
-    async fn fs_read_file(
+    fn fs_read_file(
         &self,
         _ctx: RequestContext,
         params: FsReadFileParams,
-    ) -> Result<FsReadFileResult, RpcError> {
-        tokio::task::spawn_blocking(move || crate::fs::read_file(&params.path, params.max_bytes))
+    ) -> ServiceFuture<'_, Result<FsReadFileResult, RpcError>> {
+        Box::pin(async move {
+        moc_shared::task::spawn_blocking(move || crate::fs::read_file(&params.path, params.max_bytes))
             .await
             .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
             .map(|read| FsReadFileResult {
@@ -870,14 +961,16 @@ impl AgentService for Core {
                 truncated: read.truncated,
             })
             .map_err(|error| invalid_params(error.to_string()))
+        })
     }
 
-    async fn fs_write_file(
+    fn fs_write_file(
         &self,
         _ctx: RequestContext,
         params: FsWriteFileParams,
-    ) -> Result<FsWriteFileResult, RpcError> {
-        tokio::task::spawn_blocking(move || {
+    ) -> ServiceFuture<'_, Result<FsWriteFileResult, RpcError>> {
+        Box::pin(async move {
+        moc_shared::task::spawn_blocking(move || {
             crate::fs::write_file(&params.path, &params.content, params.expected_modified_ms)
         })
         .await
@@ -895,87 +988,105 @@ impl AgentService for Core {
             }
             other => invalid_params(other.to_string()),
         })
+        })
     }
 
-    async fn fs_create_file(
+    fn fs_create_file(
         &self,
         _ctx: RequestContext,
         params: FsCreateFileParams,
-    ) -> Result<FsCreateFileResult, RpcError> {
-        tokio::task::spawn_blocking(move || crate::fs::create_file(&params.parent, &params.name))
+    ) -> ServiceFuture<'_, Result<FsCreateFileResult, RpcError>> {
+        Box::pin(async move {
+        moc_shared::task::spawn_blocking(move || crate::fs::create_file(&params.parent, &params.name))
             .await
             .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
             .map_err(|error| invalid_params(error.to_string()))
+        })
     }
 
-    async fn fs_rename(
+    fn fs_rename(
         &self,
         _ctx: RequestContext,
         params: FsRenameParams,
-    ) -> Result<FsRenameResult, RpcError> {
-        tokio::task::spawn_blocking(move || crate::fs::rename(&params.from, &params.to))
+    ) -> ServiceFuture<'_, Result<FsRenameResult, RpcError>> {
+        Box::pin(async move {
+        moc_shared::task::spawn_blocking(move || crate::fs::rename(&params.from, &params.to))
             .await
             .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
             .map_err(|error| invalid_params(error.to_string()))
+        })
     }
 
-    async fn fs_delete(
+    fn fs_delete(
         &self,
         _ctx: RequestContext,
         params: FsDeleteParams,
-    ) -> Result<Empty, RpcError> {
-        tokio::task::spawn_blocking(move || crate::fs::delete(&params.path))
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
+        moc_shared::task::spawn_blocking(move || crate::fs::delete(&params.path))
             .await
             .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
             .map_err(|error| invalid_params(error.to_string()))?;
         Ok(Empty {})
+        })
     }
 
-    async fn chart_analyze(
+    fn chart_analyze(
         &self,
         _ctx: RequestContext,
         params: ChartAnalyzeParams,
-    ) -> Result<ChartAnalyzeResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ChartAnalyzeResult, RpcError>> {
+        Box::pin(async move {
         resource_api::chart_analyze(_ctx, params).await
+        })
     }
 
-    async fn workspace_git_branch(
+    fn workspace_git_branch(
         &self,
         _ctx: RequestContext,
         params: WorkspaceGitBranchParams,
-    ) -> Result<WorkspaceGitBranchResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<WorkspaceGitBranchResult, RpcError>> {
+        Box::pin(async move {
         Ok(git::git_branch(&params.cwd).await)
+        })
     }
 
-    async fn workspace_git_branches(
+    fn workspace_git_branches(
         &self,
         _ctx: RequestContext,
         params: WorkspaceGitBranchesParams,
-    ) -> Result<WorkspaceGitBranchesResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<WorkspaceGitBranchesResult, RpcError>> {
+        Box::pin(async move {
         Ok(git::git_branches(&self.inner, &params.cwd).await)
+        })
     }
 
-    async fn workspace_git_switch(
+    fn workspace_git_switch(
         &self,
         _ctx: RequestContext,
         params: WorkspaceGitSwitchParams,
-    ) -> Result<WorkspaceGitSwitchResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<WorkspaceGitSwitchResult, RpcError>> {
+        Box::pin(async move {
         Ok(git::git_switch(&self.inner, params).await)
+        })
     }
 
-    async fn session_new(
+    fn session_new(
         &self,
         ctx: RequestContext,
         params: SessionNewParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         session_api::session_new(self, ctx, params).await
+        })
     }
 
-    async fn session_list(
+    fn session_list(
         &self,
         _ctx: RequestContext,
         _params: SessionListParams,
-    ) -> Result<SessionListResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionListResult, RpcError>> {
+        Box::pin(async move {
         let listed = self
             .inner
             .sessions
@@ -1020,13 +1131,15 @@ impl AgentService for Core {
             sessions.push(session);
         }
         Ok(SessionListResult { sessions, statuses })
+        })
     }
 
-    async fn session_search(
+    fn session_search(
         &self,
         _ctx: RequestContext,
         params: SessionSearchParams,
-    ) -> Result<SessionSearchResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionSearchResult, RpcError>> {
+        Box::pin(async move {
         let limit = params.limit.unwrap_or(20).clamp(1, 100) as usize;
         let (mut matches, truncated) = self
             .inner
@@ -1038,38 +1151,42 @@ impl AgentService for Core {
             hit.session.permission = self.inner.effective_permission(hit.session.permission);
         }
         Ok(SessionSearchResult { matches, truncated })
+        })
     }
 
-    async fn session_load(
+    fn session_load(
         &self,
         ctx: RequestContext,
         params: SessionLoadParams,
-    ) -> Result<SessionLoadResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        Box::pin(async move {
         session_api::session_load(self, ctx, params).await
+        })
     }
 
     fn session_history(
         &self,
         ctx: RequestContext,
         params: moc_protocol::methods::SessionHistoryParams,
-    ) -> impl std::future::Future<
-        Output = Result<moc_protocol::methods::SessionHistoryResult, RpcError>,
-    > + Send {
-        history::handle(self, ctx, params)
+    ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionHistoryResult, RpcError>> {
+        Box::pin(history::handle(self, ctx, params))
     }
 
-    async fn session_load_page(
+    fn session_load_page(
         &self,
         _ctx: RequestContext,
         params: SessionLoadPageParams,
-    ) -> Result<SessionLoadPageResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionLoadPageResult, RpcError>> {
+        Box::pin(async move {
         session_api::session_load_page(self, _ctx, params).await
+        })
     }
-    async fn session_rewind(
+    fn session_rewind(
         &self,
         ctx: RequestContext,
         params: SessionRewindParams,
-    ) -> Result<SessionLoadResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        Box::pin(async move {
         control::check_session_action(
             &self.inner,
             &params.session_id,
@@ -1077,13 +1194,15 @@ impl AgentService for Core {
         )
         .await?;
         session_api::session_rewind(self, ctx, params).await
+        })
     }
 
-    async fn session_reask(
+    fn session_reask(
         &self,
         ctx: RequestContext,
         params: SessionReaskParams,
-    ) -> Result<SessionLoadResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        Box::pin(async move {
         control::check_session_action(
             &self.inner,
             &params.session_id,
@@ -1091,13 +1210,15 @@ impl AgentService for Core {
         )
         .await?;
         session_api::session_reask(self, ctx, params).await
+        })
     }
 
-    async fn session_redo(
+    fn session_redo(
         &self,
         ctx: RequestContext,
         params: SessionRedoParams,
-    ) -> Result<SessionLoadResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        Box::pin(async move {
         control::check_session_action(
             &self.inner,
             &params.session_id,
@@ -1105,103 +1226,123 @@ impl AgentService for Core {
         )
         .await?;
         session_api::session_redo(self, ctx, params).await
+        })
     }
 
-    async fn session_unload(
+    fn session_unload(
         &self,
         _ctx: RequestContext,
         params: SessionUnloadParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         session_api::session_unload(self, _ctx, params).await
+        })
     }
 
-    async fn session_rename(
+    fn session_rename(
         &self,
         ctx: RequestContext,
         params: SessionRenameParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         session_api::session_rename(self, ctx, params).await
+        })
     }
 
-    async fn session_regenerate_title(
+    fn session_regenerate_title(
         &self,
         ctx: RequestContext,
         params: SessionRegenerateTitleParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         session_api::session_regenerate_title(self, ctx, params).await
+        })
     }
 
-    async fn session_delete(
+    fn session_delete(
         &self,
         _ctx: RequestContext,
         params: SessionDeleteParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Delete)
             .await?;
         session_api::session_delete(self, _ctx, params).await
+        })
     }
 
-    async fn session_unlock(
+    fn session_unlock(
         &self,
         _ctx: RequestContext,
         params: SessionUnlockParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         session_api::session_unlock(self, _ctx, params).await
+        })
     }
 
-    async fn session_set_permission(
+    fn session_set_permission(
         &self,
         ctx: RequestContext,
         params: SessionSetPermissionParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
             .await?;
         session_config::session_set_permission(self, ctx, params).await
+        })
     }
 
-    async fn session_set_engine(
+    fn session_set_engine(
         &self,
         ctx: RequestContext,
         params: SessionSetEngineParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
             .await?;
         session_config::session_set_engine(self, ctx, params).await
+        })
     }
 
-    async fn session_set_autonomy(
+    fn session_set_autonomy(
         &self,
         ctx: RequestContext,
         params: SessionSetAutonomyParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
             .await?;
         session_config::session_set_autonomy(self, ctx, params).await
+        })
     }
 
-    async fn session_set_fast_mode(
+    fn session_set_fast_mode(
         &self,
         ctx: RequestContext,
         params: SessionSetFastModeParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
             .await?;
         session_config::session_set_fast_mode(self, ctx, params).await
+        })
     }
 
-    async fn session_goal(
+    fn session_goal(
         &self,
         ctx: RequestContext,
         params: SessionGoalParams,
-    ) -> Result<SessionGoalResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionGoalResult, RpcError>> {
+        Box::pin(async move {
         let mutation = match &params.action {
             GoalAction::Show => None,
             GoalAction::Create { .. } => Some(GoalMutation::Create),
@@ -1226,13 +1367,15 @@ impl AgentService for Core {
         crate::goal::apply_action(&self.inner, &caps, &params.session_id, params.action)
             .await
             .map(|goal| SessionGoalResult { goal })
+        })
     }
 
-    async fn session_plan_mode(
+    fn session_plan_mode(
         &self,
         ctx: RequestContext,
         params: moc_protocol::methods::SessionPlanModeParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(
@@ -1244,13 +1387,15 @@ impl AgentService for Core {
         )
         .await?;
         mode::plan_mode(&self.inner, ctx, params).await
+        })
     }
 
-    async fn session_set_grill(
+    fn session_set_grill(
         &self,
         ctx: RequestContext,
         params: SessionSetGrillParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(
@@ -1262,55 +1407,65 @@ impl AgentService for Core {
         )
         .await?;
         session_config::session_set_grill(self, ctx, params).await
+        })
     }
 
-    async fn session_set_model(
+    fn session_set_model(
         &self,
         ctx: RequestContext,
         params: SessionSetModelParams,
-    ) -> Result<SessionSetModelResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionSetModelResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
             .await?;
         session_config::session_set_model(self, ctx, params).await
+        })
     }
 
-    async fn session_plan_approve(
+    fn session_plan_approve(
         &self,
         ctx: RequestContext,
         params: SessionPlanApproveParams,
-    ) -> Result<SessionPlanApproveResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionPlanApproveResult, RpcError>> {
+        Box::pin(async move {
         control::check_session_action(&self.inner, &params.session_id, SessionAction::PlanApprove)
             .await?;
         session_api::session_plan_approve(self, ctx, params).await
+        })
     }
 
-    async fn session_plan_revise(
+    fn session_plan_revise(
         &self,
         ctx: RequestContext,
         params: SessionPlanReviseParams,
-    ) -> Result<SessionPlanReviseResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionPlanReviseResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::PlanRevise)
             .await?;
         mode::revise_plan(&self.inner, ctx, params).await
+        })
     }
 
-    async fn session_plan_diff(
+    fn session_plan_diff(
         &self,
         _ctx: RequestContext,
         params: SessionPlanDiffParams,
-    ) -> Result<SessionPlanDiffResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>> {
+        Box::pin(async move {
         mode::plan_diff(&self.inner, params).await
+        })
     }
 
-    async fn session_compact(
+    fn session_compact(
         &self,
         ctx: RequestContext,
         params: SessionCompactParams,
-    ) -> Result<CompactResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<CompactResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Compact)
@@ -1420,84 +1575,92 @@ impl AgentService for Core {
             },
         )
         .await
+        })
     }
 
     fn session_tools(
         &self,
         ctx: RequestContext,
         params: moc_protocol::methods::SessionToolsParams,
-    ) -> impl std::future::Future<Output = Result<Vec<moc_llm::ToolDef>, RpcError>> + Send {
-        context::tools(&self.inner, ctx, params)
+    ) -> ServiceFuture<'_, Result<Vec<moc_llm::ToolDef>, RpcError>> {
+        Box::pin(context::tools(&self.inner, ctx, params))
     }
 
     fn session_context(
         &self,
         ctx: RequestContext,
         params: SessionContextParams,
-    ) -> impl std::future::Future<Output = Result<ContextUsageResult, RpcError>> + Send {
-        context::usage(&self.inner, ctx, params)
+    ) -> ServiceFuture<'_, Result<ContextUsageResult, RpcError>> {
+        Box::pin(context::usage(&self.inner, ctx, params))
     }
 
     fn session_context_content(
         &self,
         ctx: RequestContext,
         params: SessionContextContentParams,
-    ) -> impl std::future::Future<Output = Result<ContextContentResult, RpcError>> + Send {
-        context::content(&self.inner, ctx, params)
+    ) -> ServiceFuture<'_, Result<ContextContentResult, RpcError>> {
+        Box::pin(context::content(&self.inner, ctx, params))
     }
     fn session_context_read(
         &self,
         ctx: RequestContext,
         params: moc_protocol::methods::SessionContextReadParams,
-    ) -> impl std::future::Future<
-        Output = Result<moc_protocol::methods::ContextReadResult, RpcError>,
-    > + Send {
-        context::read(&self.inner, ctx, params)
+    ) -> ServiceFuture<'_, Result<moc_protocol::methods::ContextReadResult, RpcError>> {
+        Box::pin(context::read(&self.inner, ctx, params))
     }
     fn session_context_close(
         &self,
         ctx: RequestContext,
         params: moc_protocol::methods::SessionContextCloseParams,
-    ) -> impl std::future::Future<Output = Result<Empty, RpcError>> + Send {
-        context::close(&self.inner, ctx, params)
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(context::close(&self.inner, ctx, params))
     }
-    async fn session_usage(
+    fn session_usage(
         &self,
         _ctx: RequestContext,
         params: SessionUsageParams,
-    ) -> Result<SessionUsageResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionUsageResult, RpcError>> {
+        Box::pin(async move {
         usage::session_usage(self, _ctx, params).await
+        })
     }
 
-    async fn session_debug_info(
+    fn session_debug_info(
         &self,
         _ctx: RequestContext,
         params: moc_protocol::SessionDebugInfoParams,
-    ) -> Result<moc_protocol::SessionDebugInfoResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionDebugInfoResult, RpcError>> {
+        Box::pin(async move {
         debug_info::report(&self.inner, &params.session_id).await
+        })
     }
 
-    async fn session_export(
+    fn session_export(
         &self,
         _ctx: RequestContext,
         params: moc_protocol::SessionExportParams,
-    ) -> Result<moc_protocol::SessionExportResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionExportResult, RpcError>> {
+        Box::pin(async move {
         export::run(&self.inner, params).await
+        })
     }
 
-    async fn session_inspect(
+    fn session_inspect(
         &self,
         _ctx: RequestContext,
         params: moc_protocol::SessionInspectParams,
-    ) -> Result<moc_protocol::SessionInspectResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionInspectResult, RpcError>> {
+        Box::pin(async move {
         inspect::report(&self.inner, &params.session_id).await
+        })
     }
 
-    async fn session_bash(
+    fn session_bash(
         &self,
         ctx: RequestContext,
         params: moc_protocol::BashParams,
-    ) -> Result<moc_protocol::BashResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::BashResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Bash).await?;
@@ -1509,13 +1672,15 @@ impl AgentService for Core {
             |op, guard| bash::run(Arc::clone(&self.inner), op, guard, params),
         )
         .await
+        })
     }
 
-    async fn session_btw(
+    fn session_btw(
         &self,
         ctx: RequestContext,
         params: moc_protocol::methods::BtwParams,
-    ) -> Result<moc_protocol::methods::BtwResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::methods::BtwResult, RpcError>> {
+        Box::pin(async move {
         let session_id = params.session_id.clone();
         let request_id = params.request_id;
         self.run_admitted_operation(
@@ -1525,13 +1690,15 @@ impl AgentService for Core {
             |op, guard| btw::run(Arc::clone(&self.inner), op, guard, params),
         )
         .await
+        })
     }
 
-    async fn swarm_start(
+    fn swarm_start(
         &self,
         ctx: RequestContext,
         params: SwarmStartParams,
-    ) -> Result<PromptResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        Box::pin(async move {
         crate::swarm::controller(&self.inner, &ctx, &params.session_id)?;
         if params.input.is_empty() || params.input.iter().all(|part| matches!(part, moc_protocol::methods::InputPart::Text { text } if text.trim().is_empty())) {
             return Err(invalid_params("Use swarm/view to open the board without starting a task."));
@@ -1562,36 +1729,44 @@ impl AgentService for Core {
             },
         )
         .await
+        })
     }
 
-    async fn swarm_view(
+    fn swarm_view(
         &self,
         ctx: RequestContext,
         params: SwarmViewParams,
-    ) -> Result<SwarmViewResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SwarmViewResult, RpcError>> {
+        Box::pin(async move {
         crate::swarm::view(&self.inner, &ctx, &params.session_id).await
+        })
     }
 
-    async fn swarm_messages(
+    fn swarm_messages(
         &self,
         ctx: RequestContext,
         params: SwarmMessagesParams,
-    ) -> Result<SwarmMessagesResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SwarmMessagesResult, RpcError>> {
+        Box::pin(async move {
         crate::swarm::messages(&self.inner, &ctx, params).await
+        })
     }
 
-    async fn swarm_control(
+    fn swarm_control(
         &self,
         ctx: RequestContext,
         params: SwarmControlParams,
-    ) -> Result<SwarmViewResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SwarmViewResult, RpcError>> {
+        Box::pin(async move {
         crate::swarm::control(&self.inner, &ctx, params).await
+        })
     }
-    async fn session_prompt(
+    fn session_prompt(
         &self,
         ctx: RequestContext,
         params: moc_protocol::methods::PromptParams,
-    ) -> Result<PromptResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(
@@ -1622,13 +1797,15 @@ impl AgentService for Core {
             |op, guard| prompt::run_prompt(Arc::clone(&self.inner), op, guard, params),
         )
         .await
+        })
     }
 
-    async fn session_retry(
+    fn session_retry(
         &self,
         ctx: RequestContext,
         params: SessionRetryParams,
-    ) -> Result<PromptResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        Box::pin(async move {
         self.inner
             .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
         control::check_session_action(&self.inner, &params.session_id, SessionAction::Retry)
@@ -1641,37 +1818,46 @@ impl AgentService for Core {
             |op, guard| prompt::run_retry(Arc::clone(&self.inner), op, guard, params),
         )
         .await
+        })
     }
 
-    async fn browser_probe(
+    fn browser_probe(
         &self,
         _ctx: RequestContext,
         params: moc_protocol::BrowserProbeParams,
-    ) -> Result<moc_protocol::BrowserProbeResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::BrowserProbeResult, RpcError>> {
+        Box::pin(async move {
         browser_api::probe(params).await
+        })
     }
 
-    async fn browser_test(
+    fn browser_test(
         &self,
         _ctx: RequestContext,
         params: moc_protocol::BrowserTestParams,
-    ) -> Result<moc_protocol::BrowserTestResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::BrowserTestResult, RpcError>> {
+        Box::pin(async move {
         browser_api::test(params).await
+        })
     }
 
-    async fn browser_reset_profile(
+    fn browser_reset_profile(
         &self,
         _ctx: RequestContext,
         params: moc_protocol::BrowserResetProfileParams,
-    ) -> Result<moc_protocol::BrowserResetProfileResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::BrowserResetProfileResult, RpcError>> {
+        Box::pin(async move {
         browser_api::reset_profile(&self.inner, params).await
+        })
     }
 
-    async fn browser_control(
+    fn browser_control(
         &self,
         _ctx: RequestContext,
         params: moc_protocol::BrowserControlParams,
-    ) -> Result<moc_protocol::BrowserControlResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<moc_protocol::BrowserControlResult, RpcError>> {
+        Box::pin(async move {
         browser_api::control(&self.inner, params).await
+        })
     }
 }

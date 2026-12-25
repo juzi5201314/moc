@@ -157,7 +157,7 @@ async fn save(
     tokio::fs::create_dir_all(&uploads)
         .await
         .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
-    let staged = tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(uploads))
+    let staged = moc_shared::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(uploads))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
@@ -201,7 +201,7 @@ async fn save(
         .map_err(|error| bad("web.err.publish_failed", error.to_string()))?;
     let target = slot.join(name);
     // 并发上传同一内容时后发布者覆盖同名文件，内容相同，无需互斥。
-    tokio::task::spawn_blocking(move || temporary.persist(&target).map(|()| target))
+    moc_shared::task::spawn_blocking(move || temporary.persist(&target).map(|()| target))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map_err(|error| bad("web.err.publish_failed", error.to_string()))?;

@@ -368,7 +368,7 @@ pub(super) fn click_modal_item(app: &mut App, connection: &EmbeddedConnection, i
     if let Some(job_id) = job_kill {
         if let Some(session_id) = app.session.as_ref().map(|s| s.id.clone()) {
             let client = connection.client.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let _ = client
                     .call::<moc_protocol::methods::JobKill>(moc_protocol::methods::JobTarget {
                         session_id,

@@ -85,20 +85,22 @@ pub(crate) async fn wake_for_jobs(
     .await;
 }
 
-pub(crate) async fn run_prompt_entry(
+pub(crate) fn run_prompt_entry(
     inner: Arc<CoreInner>,
     op_ctx: OperationContext,
     guard: OperationGuard,
     params: PromptParams,
     run: PromptRun,
-) -> Result<PromptResult, RpcError> {
-    let record = inner
-        .sessions
-        .get(&params.session_id)
-        .await
-        .map_err(to_rpc)?;
-    let prompt = record.try_prompt_lock().map_err(to_rpc)?;
-    run_prompt_with_lock(inner, op_ctx, guard, params, record, prompt, run).await
+) -> futures_util::future::BoxFuture<'static, Result<PromptResult, RpcError>> {
+    Box::pin(async move {
+        let record = inner
+            .sessions
+            .get(&params.session_id)
+            .await
+            .map_err(to_rpc)?;
+        let prompt = record.try_prompt_lock().map_err(to_rpc)?;
+        run_prompt_with_lock(inner, op_ctx, guard, params, record, prompt, run).await
+    })
 }
 
 /// 用调用方已经拿到的提示锁与操作守卫跑一次提示。
@@ -106,7 +108,7 @@ pub(crate) async fn run_prompt_entry(
 /// 代理唤醒、计划自动执行与目标续跑都在调用前持有主操作槽位与提示锁；
 /// 本函数收尾时按固定优先级（Unattended 计划批准 → 后台任务唤醒 → 目标续跑）
 /// 在释放提示锁前原子交接给下一个 Core 操作，不产生空闲窗口。
-pub(crate) async fn run_prompt_with_lock(
+pub(crate) fn run_prompt_with_lock(
     inner: Arc<CoreInner>,
     op_ctx: OperationContext,
     mut op_guard: OperationGuard,
@@ -114,7 +116,8 @@ pub(crate) async fn run_prompt_with_lock(
     record: Arc<crate::session::SessionRecord>,
     prompt_lock: tokio::sync::OwnedMutexGuard<()>,
     run: PromptRun,
-) -> Result<PromptResult, RpcError> {
+) -> futures_util::future::BoxFuture<'static, Result<PromptResult, RpcError>> {
+    Box::pin(async move {
     if record.retired_actor() {
         return Err(to_rpc(crate::CoreError::ArchivedActor));
     }
@@ -663,6 +666,7 @@ pub(crate) async fn run_prompt_with_lock(
     }
 
     result
+    })
 }
 
 fn mark_pre_start_error(mut error: RpcError) -> RpcError {

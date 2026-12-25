@@ -114,7 +114,7 @@ pub struct ConfigResponse {
 
 pub async fn get_config(State(state): State<AppState>) -> Response {
     let home = state.core.config_home();
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let cfg = config::load(&home)?;
         let resolved = cfg.resolved_storage_dir(&home);
         Ok::<_, anyhow::Error>((cfg, resolved))
@@ -141,7 +141,7 @@ pub async fn put_config(
     }
     let home = state.core.config_home();
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         next.validate()?;
         let resolved = next.resolved_storage_dir(&home);
         std::fs::create_dir_all(&resolved)?;
@@ -187,7 +187,7 @@ pub async fn list_sessions(State(state): State<AppState>) -> Response {
         Ok(dir) => dir,
         Err(resp) => return resp,
     };
-    match tokio::task::spawn_blocking(move || store::load_index(&dir).map(|i| i.summaries())).await
+    match moc_shared::task::spawn_blocking(move || store::load_index(&dir).map(|i| i.summaries())).await
     {
         Ok(Ok(sessions)) => Json(SessionsResponse { sessions }).into_response(),
         Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
@@ -222,7 +222,7 @@ pub async fn create_session(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let now = store::now_ms();
         let session = PlaygroundSession {
@@ -259,7 +259,7 @@ pub async fn get_session(State(state): State<AppState>, Path(id): Path<String>) 
         Ok(dir) => dir,
         Err(resp) => return resp,
     };
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let index = store::load_index(&dir)?;
         let Some(session) = index.sessions.iter().find(|s| s.id == id).cloned() else {
             return Ok(None);
@@ -328,7 +328,7 @@ pub async fn patch_session(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let Some(session) = index.sessions.iter_mut().find(|s| s.id == id) else {
             return Ok(None);
@@ -388,7 +388,7 @@ pub async fn delete_session(
     let _guard = state.image_playground.write_lock.lock().await;
     // 持锁期间再次取消，确保命中在拿锁前瞬间完成校验并注册的生成请求。
     state.image_playground.cancel_session(&id);
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let removed = index.remove_session(&id, delete_unfavorited);
         store::save_index(&dir, &index)?;
@@ -632,7 +632,7 @@ pub async fn generate(
         let dir = storage_dir.clone();
         let sid = session_id.clone();
         let ids = source_image_ids.clone();
-        let refs = match tokio::task::spawn_blocking(move || {
+        let refs = match moc_shared::task::spawn_blocking(move || {
             let index = store::load_index(&dir)?;
             if !index.sessions.iter().any(|s| s.id == sid) {
                 anyhow::bail!("NOT_FOUND");
@@ -690,7 +690,7 @@ pub async fn generate(
     let input_compress = pg_cfg.input_compress.clone();
     let dir_for_inputs = storage_dir.clone();
     let cancel_for_prep = flight.cancel.clone();
-    let prep_outcome = match tokio::task::spawn_blocking(move || {
+    let prep_outcome = match moc_shared::task::spawn_blocking(move || {
         let _upload_permit = upload_permit;
         let mut api_inputs = Vec::new();
         let mut turn_inputs = Vec::new();
@@ -847,7 +847,7 @@ pub async fn generate(
             let cancel_for_transcode = flight.cancel.clone();
 
             let thought_text = resp.thought_text;
-            let transcode_outcome = match tokio::task::spawn_blocking(move || {
+            let transcode_outcome = match moc_shared::task::spawn_blocking(move || {
                 let mut outputs: Vec<StoredImage> = Vec::with_capacity(resp.images.len());
                 let mut thought_outputs: Vec<StoredImage> =
                     Vec::with_capacity(resp.thought_images.len());
@@ -969,7 +969,7 @@ pub async fn generate(
                         .map(|img| ImageDto::from_stored(img, false, None))
                         .collect();
 
-                    return match tokio::task::spawn_blocking(move || {
+                    return match moc_shared::task::spawn_blocking(move || {
                         let mut index = store::load_index(&dir_for_save)?;
                         let Some(session) =
                             index.sessions.iter_mut().find(|s| s.id == sid_for_save)
@@ -1046,7 +1046,7 @@ pub async fn generate(
     let dir_for_save = storage_dir.clone();
     let turn_for_save = turn.clone();
     let sid_for_save = session_id.clone();
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir_for_save)?;
         let Some(session) = index.sessions.iter_mut().find(|s| s.id == sid_for_save) else {
             return Ok::<_, anyhow::Error>(None);
@@ -1135,7 +1135,7 @@ pub async fn list_images(
         Err(resp) => return resp,
     };
     let scope = query.scope.unwrap_or_else(|| "gallery".into());
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let index = store::load_index(&dir)?;
         let list = if scope == "favorites" {
             index
@@ -1254,7 +1254,7 @@ pub async fn upload_favorites(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let _upload_permit = upload_permit;
         // 先校验全部上传文件，避免批量上传中途失败留下孤立磁盘文件。
         let mut inspected = Vec::with_capacity(files.len());
@@ -1338,7 +1338,7 @@ pub async fn toggle_favorite(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         if !index.images.contains_key(&id) {
             return Ok(None);
@@ -1401,7 +1401,7 @@ pub async fn list_favorites_meta(State(state): State<AppState>) -> Response {
         Ok(dir) => dir,
         Err(resp) => return resp,
     };
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let index = store::load_index(&dir)?;
         let mut seen = std::collections::HashSet::new();
         let mut preset_images = Vec::new();
@@ -1457,7 +1457,7 @@ pub async fn create_favorite_folder(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let now = store::now_ms();
         let folder = FavoriteFolder {
@@ -1499,7 +1499,7 @@ pub async fn rename_favorite_folder(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let Some(folder) = index.favorite_folders.iter_mut().find(|f| f.id == id) else {
             return Ok(None);
@@ -1532,7 +1532,7 @@ pub async fn delete_favorite_folder(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         if !index.remove_favorite_folder(&id) {
             return Ok(false);
@@ -1580,7 +1580,7 @@ pub async fn create_favorite_preset(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let folder_id = body.folder_id.and_then(|s| {
             let t = s.trim().to_owned();
@@ -1720,7 +1720,7 @@ pub async fn patch_favorite_preset(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
             return Ok(None);
@@ -1809,7 +1809,7 @@ pub async fn delete_favorite_preset(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
             return Ok(None);
@@ -1850,7 +1850,7 @@ pub async fn delete_image(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let Some(path) = index.remove_image(&id) else {
             return Ok(false);
@@ -1908,7 +1908,7 @@ pub async fn convert_image(
         Err(resp) => return resp,
     };
     let _guard = state.image_playground.write_lock.lock().await;
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let mut index = store::load_index(&dir)?;
         let Some(existing) = index.images.get(&id).cloned() else {
             return Ok(None);
@@ -2020,7 +2020,7 @@ pub async fn reveal_image(
         Ok(dir) => dir,
         Err(resp) => return resp,
     };
-    let path = match tokio::task::spawn_blocking(move || {
+    let path = match moc_shared::task::spawn_blocking(move || {
         let index = store::load_index(&dir)?;
         Ok::<_, anyhow::Error>(index.images.get(&id).map(|i| PathBuf::from(&i.file_path)))
     })
@@ -2055,7 +2055,7 @@ pub async fn get_image_file(
         Ok(dir) => dir,
         Err(resp) => return resp,
     };
-    let record = match tokio::task::spawn_blocking(move || {
+    let record = match moc_shared::task::spawn_blocking(move || {
         let index = store::load_index(&dir)?;
         Ok::<_, anyhow::Error>(index.images.get(&id).cloned())
     })
@@ -2169,7 +2169,7 @@ async fn stream_file(
 
 async fn load_cfg_and_dir(state: &AppState) -> Result<(PlaygroundConfig, PathBuf), Response> {
     let home = state.core.config_home();
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         let cfg = config::load(&home)?;
         let dir = cfg.resolved_storage_dir(&home);
         Ok::<_, anyhow::Error>((cfg, dir))

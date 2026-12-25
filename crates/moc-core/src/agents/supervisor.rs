@@ -170,7 +170,7 @@ impl AgentSupervisor {
         if let Some(key) = spawn_worker {
             let supervisor = Arc::clone(self);
             let task_inner = Arc::clone(inner);
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 supervisor.run_provider_worker(task_inner, key).await;
             });
         }

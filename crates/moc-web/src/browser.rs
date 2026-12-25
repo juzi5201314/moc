@@ -19,7 +19,7 @@ pub fn open(url: &str) -> io::Result<bool> {
         .stderr(Stdio::null())
         .spawn()?;
     // 回收子进程，避免留下僵尸进程。
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         if let Err(error) = child.wait().await {
             tracing::debug!(%error, "浏览器打开命令等待失败");
         }

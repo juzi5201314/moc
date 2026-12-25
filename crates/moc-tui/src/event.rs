@@ -429,7 +429,7 @@ async fn event_loop(
                         if !matches!(&app.modal, Some(Modal::ContextContent{state}) if state.request==request) {
                             if let Ok(content)=result {
                                 let client=connection.client.clone();
-                                tokio::spawn(async move {let _=client.call::<moc_protocol::methods::SessionContextClose>(moc_protocol::methods::SessionContextCloseParams{session_id,view_id:content.view_id}).await;});
+                                moc_shared::task::spawn(async move {let _=client.call::<moc_protocol::methods::SessionContextClose>(moc_protocol::methods::SessionContextCloseParams{session_id,view_id:content.view_id}).await;});
                             }
                         } else {apply_context_content(app, request, result);}
                     }
@@ -438,7 +438,7 @@ async fn event_loop(
                             match result {
                                 Ok(text) => {
                                     write_osc52(&text);
-                                    tokio::spawn(async move { let _ = crate::clipboard::copy_text_to_clipboard(&text).await; });
+                                    moc_shared::task::spawn(async move { let _ = crate::clipboard::copy_text_to_clipboard(&text).await; });
                                     app.set_notice(t!("tui.event.copied_full").into_owned());
                                 }
                                 Err(error) => app.set_notice(
@@ -588,7 +588,7 @@ async fn event_loop(
                         {
                             let client = connection.client.clone();
                             let sid = session_id.clone();
-                            tokio::spawn(async move {
+                            moc_shared::task::spawn(async move {
                                 let _ = client
                                     .call::<moc_protocol::SessionDetach>(
                                         moc_protocol::SessionDetachParams {

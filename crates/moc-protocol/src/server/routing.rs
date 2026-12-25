@@ -8,10 +8,10 @@ use crate::connection::{BoxFuture, params_from_value, value_from};
 use crate::error::{RpcError, RpcErrorCode};
 use crate::method::Method;
 use crate::methods::*;
-use crate::service::{AgentService, RequestContext};
+use crate::service::RequestContext;
 
-type RouteFn<S> =
-    fn(&Arc<ServerDispatch<S>>, RequestContext, Option<Value>) -> BoxFuture<Result<Value, RpcError>>;
+type RouteFn =
+    fn(&Arc<ServerDispatch>, RequestContext, Option<Value>) -> BoxFuture<Result<Value, RpcError>>;
 
 /// 编译期字节序字符串比较（UTF-8 与 `str::cmp` 顺序完全一致）。
 const fn cmp_str(a: &str, b: &str) -> Ordering {
@@ -87,8 +87,8 @@ macro_rules! define_routes {
 
         $(
             #[inline(never)]
-            fn $handler<S: AgentService>(
-                dispatch: &Arc<ServerDispatch<S>>,
+            fn $handler(
+                dispatch: &Arc<ServerDispatch>,
                 ctx: RequestContext,
                 params: Option<Value>,
             ) -> BoxFuture<Result<Value, RpcError>> {
@@ -100,9 +100,9 @@ macro_rules! define_routes {
             }
         )*
 
-        impl<S: AgentService> ServerDispatch<S> {
-            const HANDLERS: [RouteFn<S>; ROUTE_COUNT] = [
-                $( $handler::<S>, )*
+        impl ServerDispatch {
+            const HANDLERS: [RouteFn; ROUTE_COUNT] = [
+                $( $handler, )*
             ];
 
             /// 已握手连接的方法分发：非泛型编译期排序索引表 + 独立装箱叶函数。

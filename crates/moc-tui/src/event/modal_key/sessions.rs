@@ -90,7 +90,7 @@ pub(super) fn handle(
                     let client = connection.client.clone();
                     let session_id = session.id.clone();
                     let events = events.clone();
-                    tokio::spawn(async move {
+                    moc_shared::task::spawn(async move {
                         let first =
                             load_and_attach_session(&client, &events, session_id.clone(), false)
                                 .await;
@@ -163,7 +163,7 @@ pub(super) fn handle(
                     let client = connection.client.clone();
                     let events = events.clone();
                     app.inflight_session_ops.insert(session_id.clone());
-                    tokio::spawn(async move {
+                    moc_shared::task::spawn(async move {
                         let outcome = client
                             .call::<SessionSetModel>(SessionSetModelParams {
                                 session_id: session_id.clone(),

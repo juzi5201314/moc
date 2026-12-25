@@ -218,7 +218,7 @@ pub(super) fn request_history_page(app: &mut App, connection: &EmbeddedConnectio
     app.history_load_requested = false;
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .history_page(SessionLoadPageParams {
                 full_messages: true,

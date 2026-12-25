@@ -1848,7 +1848,7 @@ fn eval_normalize_resolved(rp: ResolvedPath, keep_trailing_sep: bool) -> ScriptV
 
 fn resolve_home(home: Option<Option<&paths::NormalizedPath>>) -> Option<String> {
     match home {
-        None => crate::paths::home_dir().map(|p| p.to_string_lossy().into_owned()),
+        None => crate::home_dir().map(|p| p.to_string_lossy().into_owned()),
         Some(Some(p)) => Some(p.display_string()),
         Some(None) => None,
     }

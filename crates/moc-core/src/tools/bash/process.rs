@@ -299,7 +299,7 @@ impl Process {
         let cancel = CancellationToken::new();
         let cancel_on_drop = cancel.clone().drop_guard();
         let (started, ready) = tokio::sync::oneshot::channel();
-        let worker = tokio::task::spawn_blocking(move || {
+        let worker = moc_shared::task::spawn_blocking(move || {
             run_pty(
                 args,
                 shell,

@@ -153,7 +153,7 @@ pub struct SwarmControlParams {
     pub action: SwarmAction,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SwarmAction {
@@ -193,6 +193,25 @@ pub enum SwarmAction {
         name: String,
     },
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    SwarmAction,
+    tag = "type",
+    deny_unknown = true,
+    variants = [
+        "approve" => Approve,
+        "revise" => Revise { feedback: req },
+        "cancel" => Cancel,
+        "off" => Off,
+        "model" => Model { name: req, model: req },
+        "batch" => Batch { names: req, model: opt, resume: req },
+        "batch_pause" => BatchPause { names: req },
+        "batch_kill" => BatchKill { names: req },
+        "kind_model" => KindModel { kind: req, model: req },
+        "decide_model" => DecideModel { name: req, accept: req },
+        "kill" => Kill { name: req },
+    ]
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

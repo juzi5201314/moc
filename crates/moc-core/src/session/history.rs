@@ -546,7 +546,7 @@ impl SessionTable {
         } else {
             frozen
         };
-        tokio::task::spawn_blocking(move || build_load_page_result(frozen, options))
+        moc_shared::task::spawn_blocking(move || build_load_page_result(frozen, options))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))?
     }
@@ -576,7 +576,7 @@ impl SessionTable {
         } else {
             frozen
         };
-        tokio::task::spawn_blocking(move || preview::view(&frozen, target))
+        moc_shared::task::spawn_blocking(move || preview::view(&frozen, target))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))?
     }

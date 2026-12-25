@@ -12,7 +12,7 @@ impl AnchorStore {
             .get_or_try_init(|| async {
                 let directory = sidecar.join("anchors");
                 let source = directory.clone();
-                let (files, removed) = tokio::task::spawn_blocking(move || load(&source))
+                let (files, removed) = moc_shared::task::spawn_blocking(move || load(&source))
                     .await
                     .map_err(io::Error::other)??;
                 let mut current = self.files.write();

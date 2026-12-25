@@ -154,7 +154,7 @@ impl JobManager {
         let ctx = ctx.clone();
         let id = spec.id;
         let log = spec.log;
-        let worker = tokio::spawn(async move {
+        let worker = moc_shared::task::spawn(async move {
             announce.send(started).await;
             let waited = manager.supervise(&ctx, &id, &log, completion).await;
             manager.settle(&ctx, &id, waited).await;

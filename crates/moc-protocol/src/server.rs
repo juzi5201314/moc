@@ -73,23 +73,23 @@ impl ServerOptions {
 }
 
 /// 服务端：一个 core 进程一个实例，一个实例服务一个前端。
-pub struct Server<S: AgentService> {
-    service: S,
+pub struct Server {
+    service: Arc<dyn AgentService>,
     options: ServerOptions,
     shutdown: CancellationToken,
     next_connection: AtomicU64,
 }
 
-impl<S: AgentService> Server<S> {
+impl Server {
     /// 用默认参数建立服务端；返回 `Arc` 便于跨任务共享。
-    pub fn new(service: S) -> Arc<Self> {
+    pub fn new<S: AgentService>(service: S) -> Arc<Self> {
         Self::with_options(service, ServerOptions::default())
     }
 
     /// 用指定参数建立服务端。
-    pub fn with_options(service: S, options: ServerOptions) -> Arc<Self> {
+    pub fn with_options<S: AgentService>(service: S, options: ServerOptions) -> Arc<Self> {
         Arc::new(Self {
-            service,
+            service: Arc::new(service),
             options,
             shutdown: CancellationToken::new(),
             next_connection: AtomicU64::new(0),
@@ -222,11 +222,11 @@ impl<S: AgentService> Server<S> {
         let task_closed = token.clone();
         let server_for_close = Arc::clone(self);
         tokio::spawn(async move {
-            struct CloseNotify<S: AgentService> {
-                server: Arc<Server<S>>,
+            struct CloseNotify {
+                server: Arc<Server>,
                 id: u64,
             }
-            impl<S: AgentService> Drop for CloseNotify<S> {
+            impl Drop for CloseNotify {
                 fn drop(&mut self) {
                     self.server.service.on_connection_closed(self.id);
                 }
@@ -273,8 +273,8 @@ impl ServerConnection {
 }
 
 /// 连接内的服务端状态：握手与并发门禁；长操作登记全部委托给 Core 共享状态。
-struct ServerDispatch<S: AgentService> {
-    server: Arc<Server<S>>,
+struct ServerDispatch {
+    server: Arc<Server>,
     connection: Arc<Connection>,
     handshake: Mutex<Handshake>,
     in_flight: Arc<Semaphore>,
@@ -295,8 +295,8 @@ enum Handshake {
 
 mod routing;
 
-impl<S: AgentService> ServerDispatch<S> {
-    fn new(server: Arc<Server<S>>, connection: Arc<Connection>) -> Self {
+impl ServerDispatch {
+    fn new(server: Arc<Server>, connection: Arc<Connection>) -> Self {
         let in_flight = Arc::new(Semaphore::new(server.options.max_in_flight));
         Self {
             server,
@@ -355,7 +355,7 @@ impl<S: AgentService> ServerDispatch<S> {
                         let result = match params_from_value::<SessionAttach>(params) {
                             // 与路由表中的处理器一样，隔离大快照的异步状态机。
                             Ok(params) => {
-                                Box::pin(self.server.service.session_attach_wire(ctx, params)).await
+                                self.server.service.session_attach_wire(ctx, params).await
                             }
                             Err(error) => Err(error),
                         };
@@ -458,7 +458,7 @@ fn classify_request_lane(method: &str) -> RequestLane {
     }
 }
 
-impl<S: AgentService> Inbound for ServerDispatch<S> {
+impl Inbound for ServerDispatch {
     fn on_request(self: Arc<Self>, request: Request, tasks: &mut JoinSet<()>) {
         let method = request.method.as_ref();
         let permit = match classify_request_lane(method) {

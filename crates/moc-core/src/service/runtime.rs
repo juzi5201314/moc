@@ -565,7 +565,7 @@ impl CoreInner {
         let base = self.config();
         let source = Arc::clone(&base);
         let cwd = key.to_owned();
-        let config = tokio::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
+        let config = moc_shared::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
             .await
             .map_err(|error| CoreError::Config(error.to_string()))??;
         if cache {
@@ -764,7 +764,7 @@ impl CoreInner {
             let base = self.config();
             let resolved = self.config_for_key(&key, cache_empty).await?;
             let paths = paths.filter(|paths| paths.cwd == resolved.cwd).cloned();
-            let parsed = tokio::task::spawn_blocking(move || match paths {
+            let parsed = moc_shared::task::spawn_blocking(move || match paths {
                 Some(paths) => resolved.mcp_servers_for(&paths),
                 None => resolved.mcp_servers(),
             })
@@ -874,7 +874,7 @@ impl CoreInner {
         {
             let weak = Arc::downgrade(self);
             let shutdown = self.shutdown.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // 跳过立即触发的首拍，等首个 60s 周期后再扫描。
@@ -909,7 +909,7 @@ impl CoreInner {
         {
             let weak = Arc::downgrade(self);
             let shutdown = self.shutdown.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 // 启动时立即做一次到期检查（不阻塞启动路径），随后按 60s 节拍或配置变更事件唤醒。
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -951,7 +951,7 @@ impl CoreInner {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let dead: Vec<u64> =
                 futures_util::future::join_all(targets.into_iter().map(|(id, sink)| {
                     let status = status.clone();
@@ -1415,7 +1415,7 @@ impl CoreInner {
 
     fn spawn_broadcast_mcp_status(&self, snapshot: moc_protocol::methods::McpStatusSnapshot) {
         let sinks = Arc::clone(&self.mcp_status_sinks);
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             broadcast_mcp_status(&sinks, snapshot).await;
         });
     }
@@ -1545,7 +1545,7 @@ impl CoreInner {
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let inner = Arc::clone(self);
         let cwd = cwd.to_owned();
-        tokio::task::spawn_blocking(move || inner.session_skills(&cwd, flags))
+        moc_shared::task::spawn_blocking(move || inner.session_skills(&cwd, flags))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))?
     }
@@ -1558,7 +1558,7 @@ impl CoreInner {
         let discovery = self.skill_discovery();
         let config = self.config_for_key(&project.config.cwd, true).await?;
         let paths = Arc::clone(&project.paths);
-        tokio::task::spawn_blocking(move || discovery.session_skills(&paths, &config, flags))
+        moc_shared::task::spawn_blocking(move || discovery.session_skills(&paths, &config, flags))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))?
     }
@@ -1667,7 +1667,7 @@ impl SkillDiscovery {
                         let skill_indexes = Arc::clone(&skill_indexes);
                         let global_sinks = Arc::clone(&global_sinks);
                         let pending_notify = Arc::clone(&pending_notify);
-                        handle.spawn(async move {
+                        moc_shared::task::spawn_on(handle, async move {
                             tokio::time::sleep(SKILL_WATCH_DEBOUNCE).await;
                             pending_notify.store(false, std::sync::atomic::Ordering::Release);
                             skill_indexes.write().clear();
@@ -1798,7 +1798,7 @@ impl ContextFilesCache {
     ) -> Result<&CachedContextFiles, CoreError> {
         self.0
             .get_or_try_init(|| async move {
-                let report = tokio::task::spawn_blocking(load)
+                let report = moc_shared::task::spawn_blocking(load)
                     .await
                     .map_err(|error| CoreError::Session(error.to_string()))?;
                 Ok(CachedContextFiles {

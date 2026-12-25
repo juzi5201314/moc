@@ -610,7 +610,7 @@ impl Drop for StagedSessions {
         }
         let ids = std::mem::take(&mut self.ids);
         let inner = self.inner.clone();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             for id in ids {
                 if let Err(error) = inner.sessions.delete(&id).await {
                     tracing::warn!(%id, %error, "回收未提交的蜂群成员失败");
@@ -658,7 +658,7 @@ impl Tx {
         if store.commit != marker {
             *store = if let Some(commit) = marker {
                 let record = Arc::clone(&record);
-                tokio::task::spawn_blocking(move || Store::load(&record, commit))
+                moc_shared::task::spawn_blocking(move || Store::load(&record, commit))
                     .await
                     .map_err(|e| invalid(e.to_string()))??
             } else {
@@ -708,7 +708,7 @@ impl Tx {
 
     /// 延续会话追加事务的取消语义：从写附属帧到提交和发布都由同一任务持锁。
     pub async fn commit(self) -> Result<(), CoreError> {
-        tokio::spawn(self.persist())
+        moc_shared::task::spawn_result(self.persist())
             .await
             .map_err(|e| invalid(e.to_string()))?
     }
@@ -814,7 +814,7 @@ impl Tx {
             };
             let state = self.state;
             let (base_posts, base_calls, state) =
-                tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
+                moc_shared::task::spawn_blocking(move || -> Result<_, CoreError> {
                     let base = BaseCheckpoint {
                         generation: next_gen,
                         head: summary.head,
@@ -856,7 +856,7 @@ impl Tx {
             let state = self.state;
             let file_path_for_write = file_path.clone();
             let (position, next_last_delta, delta, state) =
-                tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
+                moc_shared::task::spawn_blocking(move || -> Result<_, CoreError> {
                     std::fs::create_dir_all(file_path_for_write.parent().expect("蜂群附属目录"))?;
                     let (pos, next_last_delta) = if has_delta {
                         // 本代际尚无有效 Delta 时先清空可能残留在磁盘的旧滚转前尾段，避免旧内容滞留。
@@ -933,7 +933,7 @@ impl Tx {
         if let Some(roll) = rolled {
             // 根会话提交已落盘，此时安全回收已被滚动基线取代的旧 `.jsonl` 与上一代基线文件。
             let old_base_path = roll.old_base_path;
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = moc_shared::task::spawn_blocking(move || {
                 let _ = write_atomic_bytes(&file_path, b"", false);
                 if let Some(old) = old_base_path {
                     let _ = std::fs::remove_file(old);

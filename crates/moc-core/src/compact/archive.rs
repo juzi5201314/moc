@@ -31,7 +31,7 @@ pub async fn write(
     let directory = paths.compaction();
     let start = visible_history_start(state);
     let transcript = Arc::clone(&state.transcript);
-    let indexed = tokio::task::spawn_blocking(move || {
+    let indexed = moc_shared::task::spawn_blocking(move || {
         write_indexed(&directory, &transcript[start..], MAX_SEGMENT_BYTES)
     })
     .await

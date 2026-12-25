@@ -141,7 +141,7 @@ async fn upload_to(
         )
             .into_response();
     };
-    let staged = tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(parent)).await;
+    let staged = moc_shared::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(parent)).await;
     let temporary = match staged {
         Ok(Ok(file)) => file,
         Ok(Err(error)) => {
@@ -215,7 +215,7 @@ async fn upload_to(
     let lock_path = moc_shared::commit_lock::resolve_commit_lock_path(&target);
     let _commit_guards = moc_shared::commit_lock::lock_commit_paths(&lock_path, None).await;
     // 不覆盖发布不能使用 exists + rename；persist_noclobber 在发布时原子拒绝竞争者。
-    let published = tokio::task::spawn_blocking(move || {
+    let published = moc_shared::task::spawn_blocking(move || {
         if overwrite {
             temporary.persist(&target)
         } else {

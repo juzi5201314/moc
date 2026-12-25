@@ -2990,13 +2990,21 @@ impl BrowserSession {
 
     // —— 前端人工接管输入转发 ——
 
-    pub async fn human_mouse(&self, ev: HumanMouseEvent) -> Result<(), BrowserError> {
-        self.dispatch_human_mouse(ev, false).await
+    #[inline(never)]
+    pub fn human_mouse(
+        &self,
+        ev: HumanMouseEvent,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), BrowserError>> {
+        Box::pin(self.dispatch_human_mouse(ev, false))
     }
 
     /// WebUI 侧鼠标转发：AI 空闲时可直接交互，仅在 AI 正在操作且未接管时拒绝。
-    pub async fn human_mouse_ws(&self, ev: HumanMouseEvent) -> Result<(), BrowserError> {
-        self.dispatch_human_mouse(ev, true).await
+    #[inline(never)]
+    pub fn human_mouse_ws(
+        &self,
+        ev: HumanMouseEvent,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), BrowserError>> {
+        Box::pin(self.dispatch_human_mouse(ev, true))
     }
 
     async fn dispatch_human_mouse(
@@ -3083,13 +3091,21 @@ impl BrowserSession {
         Ok(())
     }
 
-    pub async fn human_key(&self, ev: HumanKeyEvent) -> Result<(), BrowserError> {
-        self.dispatch_human_key(ev, false).await
+    #[inline(never)]
+    pub fn human_key(
+        &self,
+        ev: HumanKeyEvent,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), BrowserError>> {
+        Box::pin(self.dispatch_human_key(ev, false))
     }
 
     /// WebUI 侧键盘转发：AI 空闲时可直接输入，补全缺失的 virtualKeyCode 与 Enter 文本。
-    pub async fn human_key_ws(&self, ev: HumanKeyEvent) -> Result<(), BrowserError> {
-        self.dispatch_human_key(ev, true).await
+    #[inline(never)]
+    pub fn human_key_ws(
+        &self,
+        ev: HumanKeyEvent,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), BrowserError>> {
+        Box::pin(self.dispatch_human_key(ev, true))
     }
 
     async fn dispatch_human_key(
@@ -3169,12 +3185,20 @@ impl BrowserSession {
         Ok(())
     }
 
-    pub async fn human_insert_text(&self, text: &str) -> Result<(), BrowserError> {
-        self.dispatch_human_insert_text(text, false).await
+    #[inline(never)]
+    pub fn human_insert_text<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), BrowserError>> {
+        Box::pin(self.dispatch_human_insert_text(text, false))
     }
 
-    pub async fn human_insert_text_ws(&self, text: &str) -> Result<(), BrowserError> {
-        self.dispatch_human_insert_text(text, true).await
+    #[inline(never)]
+    pub fn human_insert_text_ws<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), BrowserError>> {
+        Box::pin(self.dispatch_human_insert_text(text, true))
     }
 
     async fn dispatch_human_insert_text(
@@ -3205,12 +3229,20 @@ impl BrowserSession {
         Ok(())
     }
 
-    pub async fn human_navigate(&self, url: &str) -> Result<BrowserStateSnapshot, BrowserError> {
-        self.dispatch_human_navigate(url, false).await
+    #[inline(never)]
+    pub fn human_navigate<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<BrowserStateSnapshot, BrowserError>> {
+        Box::pin(self.dispatch_human_navigate(url, false))
     }
 
-    pub async fn human_navigate_ws(&self, url: &str) -> Result<BrowserStateSnapshot, BrowserError> {
-        self.dispatch_human_navigate(url, true).await
+    #[inline(never)]
+    pub fn human_navigate_ws<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<BrowserStateSnapshot, BrowserError>> {
+        Box::pin(self.dispatch_human_navigate(url, true))
     }
 
     async fn dispatch_human_navigate(
@@ -3246,7 +3278,15 @@ impl BrowserSession {
     }
 
     /// 人工接管下的历史导航入口（仅允许在人工接管或人工暂停状态下执行，避免打断 AI 操作）。
-    pub async fn human_history(&self, action: &str) -> Result<(), BrowserError> {
+    #[inline(never)]
+    pub fn human_history<'a>(
+        &'a self,
+        action: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), BrowserError>> {
+        Box::pin(self.human_history_inner(action))
+    }
+
+    async fn human_history_inner(&self, action: &str) -> Result<(), BrowserError> {
         let _guard = self.action_lock.lock().await;
         if *self.control_mode.read() == ControlMode::Agent {
             return Err(BrowserError::InvalidArgument(
@@ -3259,7 +3299,15 @@ impl BrowserSession {
     }
 
     /// WebUI 侧历史导航（AI 空闲或人工控制均可使用）。
-    pub async fn human_history_ws(&self, action: &str) -> Result<(), BrowserError> {
+    #[inline(never)]
+    pub fn human_history_ws<'a>(
+        &'a self,
+        action: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), BrowserError>> {
+        Box::pin(self.human_history_ws_inner(action))
+    }
+
+    async fn human_history_ws_inner(&self, action: &str) -> Result<(), BrowserError> {
         let _guard = self.action_lock.lock().await;
         if !self.human_interactive_allowed() {
             return Err(BrowserError::InvalidArgument(
@@ -3272,7 +3320,15 @@ impl BrowserSession {
     }
 
     /// WebUI 侧切换活跃页签。
-    pub async fn human_switch_tab(
+    #[inline(never)]
+    pub fn human_switch_tab<'a>(
+        &'a self,
+        target_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<BrowserStateSnapshot, BrowserError>> {
+        Box::pin(self.human_switch_tab_inner(target_id))
+    }
+
+    async fn human_switch_tab_inner(
         &self,
         target_id: &str,
     ) -> Result<BrowserStateSnapshot, BrowserError> {
@@ -3305,7 +3361,15 @@ impl BrowserSession {
     }
 
     /// WebUI 侧新建页签（可选直接导航到指定 URL）。
-    pub async fn human_new_tab(
+    #[inline(never)]
+    pub fn human_new_tab<'a>(
+        &'a self,
+        url: Option<&'a str>,
+    ) -> futures_util::future::BoxFuture<'a, Result<BrowserStateSnapshot, BrowserError>> {
+        Box::pin(self.human_new_tab_inner(url))
+    }
+
+    async fn human_new_tab_inner(
         &self,
         url: Option<&str>,
     ) -> Result<BrowserStateSnapshot, BrowserError> {
@@ -3338,7 +3402,15 @@ impl BrowserSession {
     }
 
     /// WebUI 侧关闭单个页签（若关闭的是最后一个页签，自动补充干净空白页避免意外销毁会话）。
-    pub async fn human_close_tab(
+    #[inline(never)]
+    pub fn human_close_tab<'a>(
+        &'a self,
+        target_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<BrowserStateSnapshot, BrowserError>> {
+        Box::pin(self.human_close_tab_inner(target_id))
+    }
+
+    async fn human_close_tab_inner(
         &self,
         target_id: &str,
     ) -> Result<BrowserStateSnapshot, BrowserError> {
@@ -3361,17 +3433,28 @@ impl BrowserSession {
     }
 
     /// WebUI 侧调整浏览器逻辑视口（支持 Desktop / Mobile / Fit Panel 预设与可选 HiDPI DPR）。
-    pub async fn human_set_viewport(
+    #[inline(never)]
+    pub fn human_set_viewport(
         &self,
         width: u32,
         height: u32,
         mobile: bool,
-    ) -> Result<BrowserStateSnapshot, BrowserError> {
+    ) -> futures_util::future::BoxFuture<'_, Result<BrowserStateSnapshot, BrowserError>> {
         self.human_set_viewport_with_dpr(width, height, mobile, None)
-            .await
     }
 
-    pub async fn human_set_viewport_with_dpr(
+    #[inline(never)]
+    pub fn human_set_viewport_with_dpr(
+        &self,
+        width: u32,
+        height: u32,
+        mobile: bool,
+        dpr: Option<f64>,
+    ) -> futures_util::future::BoxFuture<'_, Result<BrowserStateSnapshot, BrowserError>> {
+        Box::pin(self.human_set_viewport_with_dpr_inner(width, height, mobile, dpr))
+    }
+
+    async fn human_set_viewport_with_dpr_inner(
         &self,
         width: u32,
         height: u32,
@@ -3537,13 +3620,29 @@ impl BrowserSession {
     // —— 只读感知与截图 ——
 
     /// 抓取当前活动页紧凑 ARIA YAML 快照。
-    pub async fn snapshot(&self, opts: Value) -> Result<Value, BrowserError> {
-        let tab = self.resolve_tab(None)?;
-        self.snapshot_tab(&tab.target_id, opts).await
+    #[inline(never)]
+    pub fn snapshot(
+        &self,
+        opts: Value,
+    ) -> futures_util::future::BoxFuture<'_, Result<Value, BrowserError>> {
+        Box::pin(async move {
+            let tab = self.resolve_tab(None)?;
+            self.snapshot_tab(&tab.target_id, opts).await
+        })
     }
 
     /// 截取当前视口或指定元素/整页截图，等比缩放到长边 ≤1024px PNG。
-    pub async fn screenshot(
+    #[inline(never)]
+    pub fn screenshot<'a>(
+        &'a self,
+        target_id: Option<&'a str>,
+        clip: Option<(f64, f64, f64, f64)>,
+        full_page: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<CapturedScreenshot, BrowserError>> {
+        Box::pin(self.screenshot_inner(target_id, clip, full_page))
+    }
+
+    async fn screenshot_inner(
         &self,
         target_id: Option<&str>,
         clip: Option<(f64, f64, f64, f64)>,
@@ -3580,7 +3679,15 @@ impl BrowserSession {
     }
 
     /// 截取指定定位器匹配元素的截图（自动滚动入视口并缩放到长边 ≤1024px）。
-    pub async fn screenshot_element(
+    #[inline(never)]
+    pub fn screenshot_element(
+        &self,
+        chain: Value,
+    ) -> futures_util::future::BoxFuture<'_, Result<CapturedScreenshot, BrowserError>> {
+        Box::pin(self.screenshot_element_inner(chain))
+    }
+
+    async fn screenshot_element_inner(
         &self,
         chain: Value,
     ) -> Result<CapturedScreenshot, BrowserError> {
@@ -3614,7 +3721,20 @@ impl BrowserSession {
 
     // —— Playwright QuickJS Facade 宿主操作分发器 ——
 
-    pub async fn dispatch_script_op(
+    #[inline(never)]
+    pub fn dispatch_script_op<'a>(
+        &'a self,
+        op: &'a str,
+        params: Value,
+        upload_guard: &'a UploadGuard,
+        cancel: &'a CancellationToken,
+        deadline: tokio::time::Instant,
+        screenshots: &'a mut Vec<CapturedScreenshot>,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, BrowserError>> {
+        Box::pin(self.dispatch_script_op_inner(op, params, upload_guard, cancel, deadline, screenshots))
+    }
+
+    async fn dispatch_script_op_inner(
         &self,
         op: &str,
         params: Value,

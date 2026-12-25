@@ -280,7 +280,7 @@ pub(super) fn handle(
                                 });
                             if let Some(text) = text {
                                 write_osc52(&text);
-                                tokio::spawn(async move {
+                                moc_shared::task::spawn(async move {
                                     match crate::clipboard::copy_text_to_clipboard(&text).await {
                                         Ok(()) => tracing::debug!("选项已复制"),
                                         Err(error) => tracing::debug!(%error, "复制选项失败"),

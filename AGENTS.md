@@ -34,6 +34,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 ## Workspace 结构
 
 - `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、循环保护
+- `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）
 - `crates/moc-shared` — 前后端与内核共用基础库与类型擦除宿主契约（版本、配置目录、预设、共享 DTO、`TuiHost`/`WebHost`/`AcpHost`）
 - `crates/moc-chart` — 表格转图表规划层（零外部依赖）
 - `crates/moc-workspace-hack` — 内部特性统一占位库，避免切换 `-p` / `build` / `test` 触发重复编译

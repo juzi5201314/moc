@@ -153,7 +153,7 @@ impl SessionTable {
                 CoreError::Session(t!("core.err.transcript_no_session_header").into_owned())
             })?;
         let orphaned_agents = load_orphans(&paths).await;
-        let (state, cache_bytes) = tokio::task::spawn_blocking(move || {
+        let (state, cache_bytes) = moc_shared::task::spawn_blocking(move || {
             let bytes = state_cache_bytes(&state);
             (state, bytes)
         })

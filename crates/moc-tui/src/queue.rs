@@ -180,7 +180,7 @@ pub fn sync_continuation_hold(app: &mut App, connection: &EmbeddedConnection, se
     }
     let client = connection.client.clone();
     let sid = session_id.to_owned();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let _ = client
             .call::<moc_protocol::SessionContinuationHold>(
                 moc_protocol::SessionContinuationHoldParams {
@@ -200,7 +200,7 @@ fn spawn_steer(
     events: UnboundedSender<AppEvent>,
 ) {
     let client = client.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionSteer>(SteerParams {
                 session_id: session.clone(),
@@ -227,7 +227,7 @@ pub fn request_unsteer(
 ) {
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionUnsteer>(UnsteerParams {
                 session_id: session.clone(),
@@ -334,7 +334,7 @@ pub fn send_prompt_with_plan_and_grill(
     events: UnboundedSender<AppEvent>,
 ) {
     let client = client.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionPrompt>(PromptParams {
                 session_id: session_id.clone(),
@@ -361,7 +361,7 @@ pub fn send_prompt_with_plan_and_grill(
 /// 结果复用 [`AppEvent::PromptReturned`]，收尾、错误提示与队列派发都和普通提示一致。
 pub fn send_retry(client: &ClientHandle, session_id: String, events: UnboundedSender<AppEvent>) {
     let client = client.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionRetry>(SessionRetryParams {
                 session_id: session_id.clone(),
@@ -383,7 +383,7 @@ fn send_bash(
     events: UnboundedSender<AppEvent>,
 ) {
     let client = client.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionBash>(BashParams {
                 session_id: session_id.clone(),

@@ -193,7 +193,7 @@ pub(super) fn spawn_fanout(inner: &Arc<CoreInner>) {
     let mut rx = inner.browser.subscribe_events();
     let weak = Arc::downgrade(inner);
     let cancel = inner.shutdown.child_token();
-    handle.spawn(async move {
+    moc_shared::task::spawn_on(&handle, async move {
         loop {
             let ev = tokio::select! {
                 biased;

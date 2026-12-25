@@ -2749,6 +2749,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "moc-bash-guard"
+version = "0.1.0"
+dependencies = [
+ "brush-parser",
+ "grep-matcher",
+ "grep-regex",
+ "moc-i18n",
+ "moc-workspace-hack",
+ "parking_lot",
+ "tempfile",
+]
+
+[[package]]
 name = "moc-browser"
 version = "0.1.0"
 dependencies = [
@@ -2816,7 +2829,6 @@ dependencies = [
  "aho-corasick",
  "anyhow",
  "base64 0.23.1",
- "brush-parser",
  "bytes",
  "chrono",
  "encoding_rs",
@@ -2834,6 +2846,7 @@ dependencies = [
  "libc",
  "memchr",
  "memmap2",
+ "moc-bash-guard",
  "moc-browser",
  "moc-chart",
  "moc-i18n",
@@ -2874,9 +2887,6 @@ dependencies = [
 [[package]]
 name = "moc-i18n"
 version = "0.1.0"
-dependencies = [
- "toml",
-]
 
 [[package]]
 name = "moc-llm"
@@ -2993,6 +3003,7 @@ version = "0.1.0"
 dependencies = [
  "fs4",
  "libc",
+ "moc-bash-guard",
  "moc-browser",
  "moc-i18n",
  "moc-llm",

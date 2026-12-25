@@ -209,7 +209,7 @@ pub(crate) async fn maybe_prefire(
     let static_prefix = skeleton.static_prefix.to_vec();
     let tools = skeleton.tools.to_vec();
     let task_runtime = Arc::clone(&runtime);
-    let handle = tokio::spawn(async move {
+    let handle = moc_shared::task::spawn(async move {
         let sampler = Sampler::new(
             &inner,
             &project_config,

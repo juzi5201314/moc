@@ -18,7 +18,7 @@ pub(super) fn refresh_usage(app: &mut App, connection: &EmbeddedConnection, show
     let request = app.begin_usage_request();
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<SessionUsage>(SessionUsageParams { session_id })
             .await
@@ -135,7 +135,7 @@ pub(super) fn format_usage_with_models(
 pub(super) fn show_pricing_status(app: &mut App, connection: &EmbeddedConnection) {
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::PricingStatus)
             .await
@@ -167,7 +167,7 @@ pub(super) fn refresh_pricing(
     app.set_notice(t!("tui.usage.pricing_refreshing"));
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::RefreshPricing {
                 source,

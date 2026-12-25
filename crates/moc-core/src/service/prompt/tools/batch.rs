@@ -86,12 +86,13 @@ async fn finish_committed_tool(
     Ok(())
 }
 
-pub(in super::super) async fn execute_tool_batch(
-    inner: &CoreInner,
-    tool_ctx: &ToolCtx,
-    record: &Arc<crate::session::SessionRecord>,
-    calls: &[super::super::ReplayCall],
-) -> Result<ToolBatchResult, RpcError> {
+pub(in super::super) fn execute_tool_batch<'a>(
+    inner: &'a CoreInner,
+    tool_ctx: &'a ToolCtx,
+    record: &'a Arc<crate::session::SessionRecord>,
+    calls: &'a [super::super::ReplayCall],
+) -> futures_util::future::BoxFuture<'a, Result<ToolBatchResult, RpcError>> {
+    Box::pin(async move {
     let config = &tool_ctx.config;
     let parallel_limit = config.tools.max_concurrent_calls;
     debug_assert!(parallel_limit > 0);
@@ -328,5 +329,6 @@ pub(in super::super) async fn execute_tool_batch(
         control_end: end_prompt,
         suspend_turn: suspend_prompt,
         observations,
+    })
     })
 }

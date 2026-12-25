@@ -853,7 +853,7 @@ impl PricingService {
                 }
             };
             let path = self.cache_path.clone();
-            let _ = tokio::task::spawn_blocking(move || save_cache_to_disk(&path, &snapshot)).await;
+            let _ = moc_shared::task::spawn_blocking(move || save_cache_to_disk(&path, &snapshot)).await;
         }
 
         any_ok
@@ -979,7 +979,7 @@ async fn fetch_source(
         bytes.extend_from_slice(&chunk);
     }
     let format = spec.format;
-    let parsed = tokio::task::spawn_blocking(move || -> Result<Vec<CatalogPriceEntry>, String> {
+    let parsed = moc_shared::task::spawn_blocking(move || -> Result<Vec<CatalogPriceEntry>, String> {
         let value: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|error| t!("core.pricing.parse_failed", error = error).into_owned())?;
         let entries = parse_payload(format, &value);

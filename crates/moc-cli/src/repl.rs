@@ -374,7 +374,7 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
                             let interactions = Arc::clone(&update_interactions);
                             let input = Arc::clone(&permission_input);
                             let allow = allow_tools.clone();
-                            tokio::spawn(async move {
+                            moc_shared::task::spawn(async move {
                                 let resolution = if print_mode {
                                     Some(InteractionResolution::Answered {
                                         answer: InteractionAnswer::Permission {
@@ -424,7 +424,7 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
                                 .insert(interaction_id.clone(), cancel_tx);
                             let interactions = Arc::clone(&update_interactions);
                             let input = Arc::clone(&ask_input);
-                            tokio::spawn(async move {
+                            moc_shared::task::spawn(async move {
                                 let resolution = if print_mode {
                                     Some(InteractionResolution::Unavailable {
                                         reason: Some(

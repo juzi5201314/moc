@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::shell::ShellKind;
+use crate::ShellKind;
 
 use super::paths::{self, TargetRisk};
 use super::{

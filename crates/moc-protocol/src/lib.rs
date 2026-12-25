@@ -51,7 +51,8 @@ pub use message::{Id, Notification, ParseFailure, Request, Response, RpcMessage}
 pub use method::{ClientRequest, Method, ServerNotification, ServerRequest};
 pub use server::{Server, ServerConnection, ServerOptions};
 pub use service::{
-    Admission, AdmittedOperation, AgentService, RequestContext, Requester, UpdateSink,
+    Admission, AdmittedOperation, AgentService, RequestContext, Requester, ServiceFuture,
+    UpdateSink,
 };
 
 // 方法契约（标记类型与 DTO）整体转发到 crate 根：前端与 core 写

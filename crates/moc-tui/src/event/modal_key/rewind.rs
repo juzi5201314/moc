@@ -66,7 +66,7 @@ pub(super) fn handle(
                         state.error = None;
                         let client = connection.client.clone();
                         let events = events.clone();
-                        tokio::spawn(async move {
+                        moc_shared::task::spawn(async move {
                             let result = if is_redo {
                                 client
                                     .call::<SessionRedo>(SessionRedoParams {
@@ -140,7 +140,7 @@ pub(super) fn handle(
                             app.inflight_session_ops.insert(session_id.clone());
                             let client = connection.client.clone();
                             let events = events.clone();
-                            tokio::spawn(async move {
+                            moc_shared::task::spawn(async move {
                                 let result = client
                                     .call::<SessionReask>(SessionReaskParams {
                                         omit_auxiliary: true,
@@ -174,7 +174,7 @@ pub(super) fn handle(
                             state.error = None;
                             let client = connection.client.clone();
                             let events = events.clone();
-                            tokio::spawn(async move {
+                            moc_shared::task::spawn(async move {
                                 let result = if is_redo {
                                     client
                                         .call::<SessionRedo>(SessionRedoParams {

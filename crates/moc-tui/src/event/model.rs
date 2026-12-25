@@ -63,7 +63,7 @@ pub(super) fn request_session_model(
         let engine = app.startup_engine;
         let plan_active = app.startup_plan;
         let yolo = app.preferences.yolo;
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             match crate::protocol::new_session(
                 &client,
                 yolo,
@@ -106,7 +106,7 @@ pub(super) fn request_session_model(
     app.inflight_session_ops.insert(session_id.clone());
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let outcome = client
             .call::<SessionSetModel>(SessionSetModelParams {
                 session_id: session_id.clone(),
@@ -185,7 +185,7 @@ pub(super) fn cycle_thinking_level(app: &mut App, connection: &EmbeddedConnectio
     let session_id = session.id.clone();
     let events = app.events.clone();
     app.inflight_session_ops.insert(session_id.clone());
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let outcome = client
             .call::<SessionSetModel>(SessionSetModelParams {
                 session_id: session_id.clone(),
@@ -222,7 +222,7 @@ pub(super) fn set_fast_mode(app: &mut App, connection: &EmbeddedConnection, enab
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         if let Err(error) = client
             .call::<SessionSetFastMode>(SessionSetFastModeParams {
                 session_id,

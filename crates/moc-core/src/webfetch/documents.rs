@@ -97,7 +97,7 @@ impl DocumentStore {
         }
         let metadata = serde_json::to_vec(page)?;
         // 索引原子替换；读者要么得到旧快照，要么得到已经完整写入的新快照。
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        moc_shared::task::spawn_blocking(move || -> std::io::Result<()> {
             use std::io::Write;
             for index in indexes {
                 let parent = index.parent().expect("URL 索引有父目录");

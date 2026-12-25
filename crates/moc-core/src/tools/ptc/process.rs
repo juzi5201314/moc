@@ -69,7 +69,7 @@ impl PtcHost {
             requested: AtomicBool::new(false),
             done,
         });
-        tokio::spawn(manage(command, rx, Arc::clone(&shutdown), cancel_grace));
+        moc_shared::task::spawn(manage(command, rx, Arc::clone(&shutdown), cancel_grace));
         Self {
             tx,
             next_id: Mutex::new(0),
@@ -240,7 +240,7 @@ impl Process {
         });
         let tail = Arc::new(Mutex::new(Vec::new()));
         let thread_tail = tail.clone();
-        let stderr_task = tokio::spawn(async move {
+        let stderr_task = moc_shared::task::spawn(async move {
             let mut buffer = [0u8; 1024];
             while let Ok(count @ 1..) = stderr.read(&mut buffer).await {
                 let mut tail = thread_tail.lock().unwrap();

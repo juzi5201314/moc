@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
 use brush_parser::word::{self, WordPiece};
 
-use crate::tools::bash::syntax;
+use crate::syntax;
 
 use super::env::{
     AbsArray, AbsVal, CwdSet, MAX_CWD_SET_LEN, MAX_EVAL_DEPTH, MAX_STATIC_SET_LEN, VarValue,
@@ -2840,7 +2840,7 @@ impl Walker<'_> {
         if self.home_tainted {
             return None;
         }
-        crate::paths::home_dir()
+        crate::home_dir()
     }
 
     fn expand_leading_tilde(&self, raw: &str) -> Option<String> {

@@ -104,7 +104,7 @@ pub struct BtwCancelResult {
 ///
 /// 与 [`super::update::SessionUpdate`] 一样是会增长的枚举：前端遇到不认识的
 /// `type` 必须整条丢弃，不能报错或断开连接。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BtwUpdate {
@@ -123,6 +123,21 @@ pub enum BtwUpdate {
     /// 旁路生成失败。
     Failed { message: String },
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    BtwUpdate,
+    tag = "type",
+    deny_unknown = false,
+    variants = [
+        "started" => Started,
+        "waiting" => Waiting,
+        "generating" => Generating,
+        "text_delta" => TextDelta { text: req },
+        "reasoning_delta" => ReasoningDelta { text: req },
+        "finished" => Finished { result: req },
+        "failed" => Failed { message: req },
+    ]
+);
 
 impl Method for SessionBtw {
     const NAME: &'static str = "session/btw";

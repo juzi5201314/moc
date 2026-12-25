@@ -376,7 +376,15 @@ pub fn resolve_executable(configured: &str) -> Result<BrowserCandidate, String> 
 }
 
 /// 测试指定可执行路径或 `cdp_url` 的版本与连通性。
-pub async fn test_target(executable: Option<&str>, cdp_url: Option<&str>) -> BrowserTestReport {
+#[inline(never)]
+pub fn test_target<'a>(
+    executable: Option<&'a str>,
+    cdp_url: Option<&'a str>,
+) -> futures_util::future::BoxFuture<'a, BrowserTestReport> {
+    Box::pin(test_target_inner(executable, cdp_url))
+}
+
+async fn test_target_inner(executable: Option<&str>, cdp_url: Option<&str>) -> BrowserTestReport {
     if let Some(raw_url) = cdp_url.map(str::trim).filter(|s| !s.is_empty()) {
         return test_cdp_url(raw_url).await;
     }

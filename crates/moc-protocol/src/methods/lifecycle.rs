@@ -301,13 +301,23 @@ pub struct SkillsCompactSnapshot {
 }
 
 /// Core 持有的待处理交互载荷。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionPayload {
     Ask { params: AskParams },
     Permission { params: PermissionRequestParams },
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    InteractionPayload,
+    tag = "kind",
+    deny_unknown = false,
+    variants = [
+        "ask" => Ask { params: req },
+        "permission" => Permission { params: req },
+    ]
+);
 
 /// Core 持有的一条待处理用户交互记录。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -325,7 +335,7 @@ pub struct PendingInteraction {
 }
 
 /// 正常作答的结构化答案载荷。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InteractionAnswer {
@@ -333,8 +343,18 @@ pub enum InteractionAnswer {
     Permission { result: PermissionResult },
 }
 
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    InteractionAnswer,
+    tag = "kind",
+    deny_unknown = false,
+    variants = [
+        "ask" => Ask { result: req },
+        "permission" => Permission { result: req },
+    ]
+);
+
 /// 交互结算形态：区分正常作答、用户跳过/取消与前端能力不支持。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum InteractionResolution {
@@ -348,6 +368,18 @@ pub enum InteractionResolution {
         reason: Option<String>,
     },
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    InteractionResolution,
+    tag = "status",
+    deny_unknown = false,
+    variants = [
+        "answered" => Answered { answer: req },
+        "dismissed" => Dismissed,
+        "cancelled" => Cancelled,
+        "unavailable" => Unavailable { reason: opt },
+    ]
+);
 
 /// `session/interaction_reply`：向 Core 提交结构化交互结算。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -509,7 +541,7 @@ pub struct SessionSnapshot {
 }
 
 /// 冻结快照传输封装：小快照直接内联，大快照复用 `session/history` 的 `read`/`close` 分块读取。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
@@ -529,13 +561,55 @@ pub enum SessionAttachSnapshotPayload<T = Box<SessionSnapshot>> {
     },
 }
 
+impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de>
+    for SessionAttachSnapshotPayload<T>
+{
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (tag, mut map) =
+            crate::methods::tagged_de::deserialize_object_and_tag(deserializer, "type")?;
+        let result = match tag.as_str() {
+            "inline" => (|| {
+                let snapshot = crate::methods::tagged_de::take_required(&mut map, "snapshot")?;
+                crate::methods::tagged_de::ensure_empty(&map, &["snapshot"])?;
+                Ok(Self::Inline { snapshot })
+            })(),
+            "chunk" => (|| {
+                let transfer_id =
+                    crate::methods::tagged_de::take_required(&mut map, "transfer_id")?;
+                let offset = crate::methods::tagged_de::take_required(&mut map, "offset")?;
+                let data = crate::methods::tagged_de::take_required(&mut map, "data")?;
+                let next_offset =
+                    crate::methods::tagged_de::take_default(&mut map, "next_offset")?;
+                crate::methods::tagged_de::ensure_empty(
+                    &map,
+                    &["transfer_id", "offset", "data", "next_offset"],
+                )?;
+                Ok(Self::Chunk {
+                    transfer_id,
+                    offset,
+                    data,
+                    next_offset,
+                })
+            })(),
+            other => Err(crate::methods::tagged_de::unknown_variant(
+                other,
+                &["inline", "chunk"],
+            )),
+        };
+        result.map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
     schemars(rename = "SessionAttachResult")
 )]
-#[serde(deny_unknown_fields)]
+#[serde(
+    deny_unknown_fields,
+    bound(deserialize = "T: serde::de::DeserializeOwned")
+)]
 pub struct SessionAttachResult<T = Box<SessionSnapshot>> {
     pub subscription_id: String,
     pub epoch: u64,

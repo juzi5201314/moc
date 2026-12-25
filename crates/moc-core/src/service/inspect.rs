@@ -19,7 +19,7 @@ pub(super) async fn report(
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
     let info = record.state.lock().await.session.clone();
     let paths = record.paths.clone();
-    tokio::task::spawn_blocking(move || render(&info, &paths))
+    moc_shared::task::spawn_blocking(move || render(&info, &paths))
         .await
         .map_err(|error| to_rpc(crate::CoreError::Session(error.to_string())))?
         .map_err(to_rpc)

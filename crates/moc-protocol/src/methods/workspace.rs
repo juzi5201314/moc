@@ -221,7 +221,7 @@ pub struct WorkspaceGitSwitchParams {
     pub dirty: GitSwitchDirtyPolicy,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum WorkspaceGitSwitchResult {
@@ -263,6 +263,32 @@ pub enum WorkspaceGitSwitchResult {
         details: Vec<String>,
     },
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    WorkspaceGitSwitchResult,
+    tag = "outcome",
+    deny_unknown = false,
+    variants = [
+        "switched" => Switched {
+            branch: req,
+            previous_branch: opt,
+            stash_message: opt,
+            created: req,
+        },
+        "needs_confirmation" => NeedsConfirmation {
+            status: req,
+            dirty_files: opt,
+            detached: opt,
+            overwrite_conflict: opt,
+            conflict_files: opt,
+        },
+        "blocked" => Blocked {
+            reason: req,
+            message: req,
+            details: opt,
+        },
+    ]
+);
 
 impl Method for WorkspaceGitSwitch {
     const NAME: &'static str = "workspace/git_switch";

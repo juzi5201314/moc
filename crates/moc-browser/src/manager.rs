@@ -1212,7 +1212,16 @@ impl BrowserManager {
     }
 
     /// 按会话当前生效的项目级 `BrowserConfig` 获取或懒创建 `BrowserSession`。
-    pub async fn ensure_session(
+    #[inline(never)]
+    pub fn ensure_session<'a>(
+        self: &'a Arc<Self>,
+        session_id: &'a str,
+        cfg: BrowserConfig,
+    ) -> futures_util::future::BoxFuture<'a, Result<Arc<BrowserSession>, BrowserError>> {
+        Box::pin(self.ensure_session_inner(session_id, cfg))
+    }
+
+    async fn ensure_session_inner(
         self: &Arc<Self>,
         session_id: &str,
         cfg: BrowserConfig,
@@ -1382,18 +1391,29 @@ impl BrowserManager {
     }
 
     /// 订阅已有会话的 Screencast（若会话尚未激活则返回 `None`）。
-    pub async fn subscribe_screencast(
-        &self,
-        session_id: &str,
+    #[inline(never)]
+    pub fn subscribe_screencast<'a>(
+        &'a self,
+        session_id: &'a str,
         max_width: Option<u32>,
         max_height: Option<u32>,
-    ) -> Option<ScreencastSubscription> {
-        let session = self.get_session(session_id).await?;
-        Some(session.subscribe_screencast(max_width, max_height).await)
+    ) -> futures_util::future::BoxFuture<'a, Option<ScreencastSubscription>> {
+        Box::pin(async move {
+            let session = self.get_session(session_id).await?;
+            Some(session.subscribe_screencast(max_width, max_height).await)
+        })
     }
 
     /// 显式关闭指定会话的浏览器标签页/无痕上下文。
-    pub async fn close_session(&self, session_id: &str) -> BrowserStateSnapshot {
+    #[inline(never)]
+    pub fn close_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, BrowserStateSnapshot> {
+        Box::pin(self.close_session_inner(session_id))
+    }
+
+    async fn close_session_inner(&self, session_id: &str) -> BrowserStateSnapshot {
         let removed = {
             let mut state = self.state.lock().await;
             let removed = state.sessions.remove(session_id);
@@ -1416,7 +1436,15 @@ impl BrowserManager {
     /// - 全程持有进程内 `lifecycle_lock`，阻止并发 `ensure_session` 在删除期间启动新浏览器；
     /// - `force == false` 且存在占用该持久化 Profile 的活跃会话时返回 `BrowserError::Busy`；
     /// - 获取跨进程排他文件锁（`ProfileFileLock::try_exclusive`），防止删除其他 `moc` 进程的活动 Profile。
-    pub async fn reset_profile(&self, force: bool) -> Result<PathBuf, BrowserError> {
+    #[inline(never)]
+    pub fn reset_profile(
+        &self,
+        force: bool,
+    ) -> futures_util::future::BoxFuture<'_, Result<PathBuf, BrowserError>> {
+        Box::pin(self.reset_profile_inner(force))
+    }
+
+    async fn reset_profile_inner(&self, force: bool) -> Result<PathBuf, BrowserError> {
         let _lifecycle = self.lifecycle_lock.lock().await;
 
         let cfg = self.default_config.read().clone();
@@ -1498,7 +1526,12 @@ impl BrowserManager {
     }
 
     /// 进程退出时强制回收全部会话与托管浏览器子进程。
-    pub async fn shutdown(&self) {
+    #[inline(never)]
+    pub fn shutdown(&self) -> futures_util::future::BoxFuture<'_, ()> {
+        Box::pin(self.shutdown_inner())
+    }
+
+    async fn shutdown_inner(&self) {
         if let Some(task) = self.watchdog.lock().take() {
             task.abort();
         }

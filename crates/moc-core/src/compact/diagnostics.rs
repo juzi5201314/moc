@@ -59,7 +59,7 @@ pub struct Adoption {
 impl Adoption {
     pub(super) async fn persist(self, paths: &SessionPaths) -> io::Result<()> {
         let directory = paths.compaction_diagnostics();
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             let data = serde_json::to_vec(&self)?;
             debug_assert!(data.len() <= MAX_BYTES);
             fs::create_dir_all(&directory)?;

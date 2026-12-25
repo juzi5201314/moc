@@ -142,7 +142,7 @@ pub struct ModelInfo {
 }
 
 /// 模型定价来源。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PricingOrigin {
@@ -156,6 +156,16 @@ pub enum PricingOrigin {
         matched_id: String,
     },
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    PricingOrigin,
+    tag = "kind",
+    deny_unknown = true,
+    variants = [
+        "manual" => Manual,
+        "auto" => Auto { source: req, matched_id: req },
+    ]
+);
 
 /// 每百万 token 定价（美元）。
 ///

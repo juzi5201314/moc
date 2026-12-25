@@ -138,7 +138,7 @@ pub(super) async fn freeze_snapshot<T: Send + 'static>(
 ) -> Result<SessionAttachSnapshotPayload<T>, RpcError> {
     let connection = ctx.connection_id();
     let slot = acquire_slot(core)?;
-    let prepared = tokio::task::spawn_blocking(move || {
+    let prepared = moc_shared::task::spawn_blocking(move || {
         let mut transfer = match freeze(&snapshot)? {
             Frozen::Inline(bytes) => {
                 let snapshot = inline(snapshot, bytes)?;
@@ -273,7 +273,7 @@ pub(super) async fn handle(
                 .lock()
                 .get(connection, &transfer_id)?;
             let read_id = transfer_id.clone();
-            let result = tokio::task::spawn_blocking(move || {
+            let result = moc_shared::task::spawn_blocking(move || {
                 transfer.lock().read(read_id, offset, max_bytes)
             })
             .await
@@ -315,7 +315,7 @@ async fn send<T: serde::Serialize + Send + 'static>(
     payload: T,
     inline: fn(T) -> SessionHistoryResult,
 ) -> Result<SessionHistoryResult, RpcError> {
-    let (reply, transfer) = tokio::task::spawn_blocking(move || {
+    let (reply, transfer) = moc_shared::task::spawn_blocking(move || {
         let Frozen::File(mut transfer) = freeze(&payload)? else {
             return Ok::<_, RpcError>((inline(payload), None));
         };
@@ -361,7 +361,7 @@ fn watch(inner: &Arc<CoreInner>, ctx: &RequestContext) {
     let updates = ctx.updates();
     let shutdown = inner.shutdown.clone();
     let connection = ctx.connection_id();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         loop {
             tokio::select! {

@@ -259,7 +259,7 @@ impl ListingCacheWriter {
             }
         };
         if should_spawn {
-            tokio::spawn(Arc::clone(self).run_loop());
+            moc_shared::task::spawn(Arc::clone(self).run_loop());
         }
     }
 
@@ -324,7 +324,7 @@ impl ListingCacheWriter {
 
             let path = self.path.clone();
             let saved =
-                tokio::task::spawn_blocking(move || write_listing_cache(&path, &snapshot)).await;
+                moc_shared::task::spawn_blocking(move || write_listing_cache(&path, &snapshot)).await;
 
             #[cfg(test)]
             self.test_hooks
@@ -406,7 +406,7 @@ impl ScanContext {
         let listing_loaded = Arc::clone(&self.listing_loaded);
         let listing_dirty = Arc::clone(&self.listing_dirty);
 
-        let (result, snapshot_to_persist) = tokio::task::spawn_blocking(move || {
+        let (result, snapshot_to_persist) = moc_shared::task::spawn_blocking(move || {
             if !listing_loaded.load(Ordering::Acquire) {
                 // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因，v5 未投影挂起原因与消息存在标记，v6 未区分已退役的编排角色；旧投影作废。
                 for obsolete in OBSOLETE_LISTING_CACHES {
@@ -760,7 +760,7 @@ impl SessionStore {
     ) -> Result<Vec<PathBuf>, CoreError> {
         let store_root = Arc::clone(&self.root);
         let root = root.to_owned();
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             journals_under_sync(&store_root, &root, include_archives, recursive)
         })
         .await
@@ -792,7 +792,7 @@ impl SessionStore {
     /// 最后一帧。中间记录或完整帧损坏仍然报错。
     pub async fn read_entries(&self, paths: &SessionPaths) -> Result<Vec<Entry>, CoreError> {
         let path = paths.transcript.clone();
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             let mut entries = Vec::new();
             read_entries_sync(&path, &mut |entry| {
                 entries.push(entry);
@@ -809,7 +809,7 @@ impl SessionStore {
         paths: &SessionPaths,
     ) -> Result<super::state::SessionState, CoreError> {
         let path = paths.transcript.clone();
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             let mut replay = super::archive::Replayer::default();
             read_entries_sync(&path, &mut |entry| replay.push(entry))?;
             replay.finish()
@@ -916,7 +916,7 @@ impl SessionStore {
                         rx: rx.clone(),
                     });
                     let context = self.scan_context();
-                    tokio::spawn(async move {
+                    moc_shared::task::spawn(async move {
                         struct ClearOnDrop {
                             slot: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
                             id: u64,
@@ -999,7 +999,7 @@ impl SessionStore {
             .lock_probe_count
             .fetch_add(targets.len(), Ordering::SeqCst);
 
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             let mut locks = HashMap::new();
             for (id, lock_path) in targets {
                 if let Some(info) = super::lock::read(lock_path) {
@@ -1033,7 +1033,7 @@ impl SessionStore {
         let index = Arc::clone(&self.index);
         let listings = Arc::clone(&self.listings);
         let listing_dirty = Arc::clone(&self.listing_dirty);
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             summaries_for_unlocked_sync(&root, &index, &listings, &listing_dirty, paths)
         })
         .await

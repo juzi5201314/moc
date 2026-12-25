@@ -21,7 +21,7 @@ pub(super) fn refresh_mcp(app: &App, connection: &EmbeddedConnection, show: bool
     };
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let outcome = client
             .call::<McpList>(McpListParams { session_id, cwd })
             .await;
@@ -55,7 +55,7 @@ pub(super) fn reconnect_mcp(app: &App, connection: &EmbeddedConnection, server: 
     };
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let outcome = client
             .call::<McpReconnect>(McpReconnectParams {
                 session_id,

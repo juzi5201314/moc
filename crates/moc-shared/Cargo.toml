@@ -10,6 +10,7 @@ doctest = false
 
 [dependencies]
 moc-workspace-hack.workspace = true
+moc-bash-guard.workspace = true
 moc-browser = { path = "../moc-browser" }
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }

@@ -13,9 +13,8 @@ use brush_parser::{ParserOptions, tokenize_str};
 use grep_matcher::Matcher;
 use parking_lot::Mutex;
 
-use crate::shell::ShellKind;
-use crate::tools::ToolError;
-use crate::tools::bash::syntax::{self, Offsets};
+use crate::{GuardError, ShellKind};
+use crate::syntax::{self, Offsets};
 
 use super::verb_name;
 
@@ -151,7 +150,7 @@ pub(super) fn recursive_force_prefix(matched: &str) -> Option<&str> {
     None
 }
 
-fn compiled_matchers(patterns: &[String]) -> Result<Arc<Vec<grep_regex::RegexMatcher>>, ToolError> {
+fn compiled_matchers(patterns: &[String]) -> Result<Arc<Vec<grep_regex::RegexMatcher>>, GuardError> {
     type Cache = HashMap<Vec<String>, Arc<Vec<grep_regex::RegexMatcher>>>;
 
     const MAX_CACHED_RULE_SETS: usize = 16;
@@ -165,10 +164,7 @@ fn compiled_matchers(patterns: &[String]) -> Result<Arc<Vec<grep_regex::RegexMat
         .iter()
         .map(|pattern| {
             grep_regex::RegexMatcher::new(pattern).map_err(|error| {
-                ToolError::new(
-                    "E_CONFIG",
-                    format!("dangerous-command rule is invalid: {error}"),
-                )
+                GuardError(format!("dangerous-command rule is invalid: {error}"))
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -188,7 +184,7 @@ pub(crate) fn match_rule(
     patterns: &[String],
     command: &str,
     shell_kind: Option<ShellKind>,
-) -> Result<Option<PatternMatch>, ToolError> {
+) -> Result<Option<PatternMatch>, GuardError> {
     match_rule_with_suppressed(patterns, command, shell_kind, &[])
 }
 
@@ -200,7 +196,7 @@ pub(super) fn match_rule_with_suppressed(
     command: &str,
     shell_kind: Option<ShellKind>,
     suppressed_rm_spans: &[(usize, usize)],
-) -> Result<Option<PatternMatch>, ToolError> {
+) -> Result<Option<PatternMatch>, GuardError> {
     if patterns.is_empty() {
         return Ok(None);
     }
@@ -213,7 +209,7 @@ pub(super) fn match_rule_with_suppressed(
     };
     for (index, matcher) in matchers.iter().enumerate() {
         let is_default_rm = !suppressed_rm_spans.is_empty()
-            && crate::config::BashConfig::DEFAULT_RM_DENY_PATTERNS
+            && crate::DEFAULT_RM_DENY_PATTERNS
                 .contains(&patterns[index].as_str());
         let mut offset = 0usize;
         while let Some(matched) = matcher.find_at(command.as_bytes(), offset).unwrap_or(None) {

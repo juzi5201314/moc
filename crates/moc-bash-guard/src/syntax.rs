@@ -14,44 +14,44 @@ use brush_parser::{Parser, ParserOptions};
 
 /// 简单命令中单个静态词及其在原文中的字符区间（Unicode 标量值，左闭右开）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CommandToken {
-    pub(crate) value: String,
-    pub(crate) char_start: usize,
-    pub(crate) char_end: usize,
+pub struct CommandToken {
+    pub value: String,
+    pub char_start: usize,
+    pub char_end: usize,
 }
 
 /// 一条命令段的静态视图。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ParsedCommand {
+pub struct ParsedCommand {
     /// 命令名与参数；已去引号，但未做变量/命令替换展开。
-    pub(crate) argv: Vec<String>,
+    pub argv: Vec<String>,
     /// 与 `argv` 对齐的静态词区间（存在位置信息时保留字符下标）。
-    pub(crate) tokens: Vec<CommandToken>,
+    pub tokens: Vec<CommandToken>,
     /// 含前导环境变量赋值（如 `FOO=bar cmd`）：不进入前缀授权。
-    pub(crate) has_env_prefix: bool,
+    pub has_env_prefix: bool,
     /// 含重定向、复合命令、函数、进程替换、动态词或 `time`：不能直接进前缀授权。
-    pub(crate) unsafe_syntax: bool,
+    pub unsafe_syntax: bool,
     /// 以 `&` 结尾。
-    pub(crate) asynchronous: bool,
+    pub asynchronous: bool,
 }
 
 /// 未加引号、无转义的词，以及它在命令里的字节范围。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BareWord {
-    pub(crate) text: String,
-    pub(crate) start: usize,
-    pub(crate) end: usize,
+pub struct BareWord {
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// 一次解析的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Scan {
-    pub(crate) commands: Vec<ParsedCommand>,
-    pub(crate) bare_words: Vec<BareWord>,
+pub struct Scan {
+    pub commands: Vec<ParsedCommand>,
+    pub bare_words: Vec<BareWord>,
 }
 
 /// 解析命令；语法错误或解析器无法处理时返回 `None`，调用方按“不能证明安全”处理。
-pub(crate) fn scan(command: &str) -> Option<Scan> {
+pub fn scan(command: &str) -> Option<Scan> {
     let options = ParserOptions::default();
     let program = parse_program(command, &options)?;
     let offsets = Offsets::new(command);
@@ -102,7 +102,7 @@ pub(crate) fn scan(command: &str) -> Option<Scan> {
 }
 
 /// 使用 brush-parser 解析完整 shell 程序。
-pub(crate) fn parse_program(command: &str, options: &ParserOptions) -> Option<ast::Program> {
+pub fn parse_program(command: &str, options: &ParserOptions) -> Option<ast::Program> {
     let mut parser = Parser::new(Cursor::new(command.as_bytes()), options);
     parser.parse_program().ok()
 }
@@ -347,7 +347,7 @@ fn collect_bare_words_from_redirect(
 
 /// 把词展开成静态字符串；遇到变量、命令替换、算术、ANSI-C 引号或波浪号时返回
 /// `None`。单引号、转义和双引号里的纯文本可以安全拼接。
-pub(crate) fn static_value(word: &ast::Word, options: &ParserOptions) -> Option<String> {
+pub fn static_value(word: &ast::Word, options: &ParserOptions) -> Option<String> {
     let pieces = word::parse(&word.value, options).ok()?;
     let mut value = String::new();
     for piece in pieces {
@@ -417,20 +417,20 @@ fn push_bare(
 /// 命令的保真语法树：保留 `;`/`&`、`&&`/`||`、分组重定向与不透明节点，
 /// 让 builtin_policy 不会把条件分支、循环或重定向的复合命令误判成纯文件操作。
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Tree {
-    pub(crate) items: Vec<ListItem>,
+pub struct Tree {
+    pub items: Vec<ListItem>,
 }
 
 /// 列表中由 `;` / `&` 分隔的一项。
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ListItem {
-    pub(crate) chain: Vec<(LinkOp, Pipe)>,
-    pub(crate) asynchronous: bool,
+pub struct ListItem {
+    pub chain: Vec<(LinkOp, Pipe)>,
+    pub asynchronous: bool,
 }
 
 /// `&&` / `||` 链中各管道的连接语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LinkOp {
+pub enum LinkOp {
     First,
     And,
     Or,
@@ -438,14 +438,14 @@ pub(crate) enum LinkOp {
 
 /// 一条管道：`[time] [!] a | b | c`。
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Pipe {
-    pub(crate) bang: bool,
-    pub(crate) timed: bool,
-    pub(crate) commands: Vec<Cmd>,
+pub struct Pipe {
+    pub bang: bool,
+    pub timed: bool,
+    pub commands: Vec<Cmd>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Cmd {
+pub enum Cmd {
     Simple(Simple),
     /// `{ ...; }` 或 `( ... )`：保留子 shell 边界与外层重定向。
     Group {
@@ -460,28 +460,28 @@ pub(crate) enum Cmd {
 
 /// 一条简单命令的静态视图。
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Simple {
+pub struct Simple {
     /// 含前缀赋值（如 `LC_ALL=C grep ...` 或纯赋值 `FOO=1`）。
-    pub(crate) has_env_prefix: bool,
+    pub has_env_prefix: bool,
     /// 含进程替换、后缀赋值等不可静态归约的项。
-    pub(crate) has_opaque_item: bool,
+    pub has_opaque_item: bool,
     /// 命令名与参数。
-    pub(crate) argv: Vec<Arg>,
-    pub(crate) redirects: Vec<Redirect>,
+    pub argv: Vec<Arg>,
+    pub redirects: Vec<Redirect>,
 }
 
 /// 一个词参数。
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Arg {
+pub struct Arg {
     /// 静态值；含展开（变量、命令替换、波浪号等）时为 `None`。
-    pub(crate) value: Option<String>,
+    pub value: Option<String>,
     /// 未加引号的 Text 片段含 `*`、`?`、`[` 或 `{`。
-    pub(crate) glob: bool,
+    pub glob: bool,
 }
 
 /// 重定向的静态视图。
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Redirect {
+pub enum Redirect {
     /// `>`、`>>`、`>|`、`&>`、`&>>`、`>& file`；fd 默认 1，`&>`/`&>>`/`>& file` 记为 1。
     Output {
         fd: i32,
@@ -504,7 +504,7 @@ pub(crate) enum Redirect {
 }
 
 /// 解析成保真语法树；语法错误或解析器无法处理时返回 `None`，调用方按放行处理。
-pub(crate) fn tree(command: &str) -> Option<Tree> {
+pub fn tree(command: &str) -> Option<Tree> {
     let options = ParserOptions::default();
     let program = parse_program(command, &options)?;
     let mut items = Vec::new();
@@ -714,17 +714,17 @@ fn is_static_heredoc(doc: &ast::IoHereDocument, options: &ParserOptions) -> bool
 
 /// 字符索引到字节偏移的映射。brush-parser 的 `SourcePosition.index` 是字符索引，
 /// 而重写命令与区间比对需要 UTF-8 字节偏移；命令里出现中文或 emoji 时两者不相等。
-pub(crate) struct Offsets(Vec<usize>);
+pub struct Offsets(Vec<usize>);
 
 impl Offsets {
-    pub(crate) fn new(source: &str) -> Self {
+    pub fn new(source: &str) -> Self {
         let mut offsets = Vec::with_capacity(source.chars().count() + 1);
         offsets.extend(source.char_indices().map(|(offset, _)| offset));
         offsets.push(source.len());
         Self(offsets)
     }
 
-    pub(crate) fn byte(&self, char_index: usize) -> Option<usize> {
+    pub fn byte(&self, char_index: usize) -> Option<usize> {
         self.0.get(char_index).copied()
     }
 }

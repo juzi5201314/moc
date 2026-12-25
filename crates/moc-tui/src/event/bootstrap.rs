@@ -269,7 +269,7 @@ pub(crate) fn detach_unused_subscriptions(
     for (session_id, subscription_id) in stale {
         app.attached_sessions.remove(&session_id);
         let client = connection.client.clone();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let _ = client
                 .call::<SessionDetach>(SessionDetachParams {
                     session_id,
@@ -375,7 +375,7 @@ pub(super) async fn load_context(client: &ClientHandle, app: &mut App) {
 pub(super) fn refresh_git_branch(app: &App, cwd: &str) {
     let events = app.events.clone();
     let cwd = cwd.to_owned();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let Ok(output) = tokio::process::Command::new("git")
             .args(["rev-parse", "--abbrev-ref", "HEAD"])
             .current_dir(&cwd)

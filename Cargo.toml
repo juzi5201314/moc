@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workspace-hack"]
+members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workspace-hack"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -62,6 +62,8 @@ mimalloc = { version = "0.1.52", features = ["no_thp"] }
 rustix = { version = "1", features = ["event"] }
 # 插件运行时：与 PTC worker 共用同一份 QuickJS 构建（原生 C，无 WASM）；loader 提供 ESM 解析。
 rquickjs = { version = "=0.14.0", features = ["loader"] }
+# 命令语法扫描、安全护栏与持久化放行规则（独立于协议/LLM，提前并行编译）
+moc-bash-guard = { path = "crates/moc-bash-guard" }
 # 用户面文案本地化：workspace 单份静态排序目录（build.rs 线性解析 locales/*.toml）
 moc-i18n = { path = "crates/moc-i18n" }
 moc-llm-types = { path = "crates/moc-llm-types" }

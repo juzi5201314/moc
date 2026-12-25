@@ -882,7 +882,7 @@ impl App {
             document: write.document,
             revision: write.revision,
         };
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let result = client
                 .call::<moc_protocol::ConfigManage>(action)
                 .await

@@ -316,7 +316,7 @@ pub fn submit(app: &mut App, connection: &EmbeddedConnection) -> bool {
             let client = connection.client.clone();
             let events = app.events.clone();
             // 不持有可被 UI drop 的任务句柄；取消必须走定向 RPC，原请求一直等到收尾。
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let result = client
                     .call::<SessionBtw>(params)
                     .await
@@ -380,7 +380,7 @@ pub fn flush_cancel(app: &mut App, connection: &EmbeddedConnection) {
     };
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         if let Err(error) = client.call::<SessionBtwCancel>(params).await {
             let _ = events.send(AppEvent::Notice(
                 t!("tui.btw.cancel_failed_fmt", err = error.to_string()).into_owned(),
@@ -435,7 +435,7 @@ pub fn handle_key(app: &mut App, modifiers: KeyModifiers, code: KeyCode) -> bool
             if let Some(answer) = answer.filter(|text| !text.is_empty()) {
                 crate::event::write_osc52(&answer);
                 app.set_notice(t!("tui.btw.copied"));
-                tokio::spawn(async move {
+                moc_shared::task::spawn(async move {
                     if let Err(error) = crate::clipboard::copy_text_to_clipboard(&answer).await {
                         tracing::debug!(%error, "旁路本地剪贴板复制失败，已发送 OSC52");
                     }

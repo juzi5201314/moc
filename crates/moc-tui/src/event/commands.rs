@@ -223,7 +223,7 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
             let events = app.events.clone();
             let name = command.name;
             let args = rest.trim().to_owned();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 match client
                     .call::<PluginRunCommand>(PluginRunCommandParams {
                         session_id,
@@ -274,7 +274,7 @@ pub(super) fn dispatch_command(
             };
             let client = connection.client.clone();
             let events = app.events.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 match client
                     .call::<moc_protocol::SessionUnload>(moc_protocol::SessionUnloadParams {
                         session_id: session_id.clone(),
@@ -303,7 +303,7 @@ pub(super) fn dispatch_command(
                 .as_ref()
                 .map(|session| (Some(session.cwd.clone()), session.engine, session.fast_mode))
                 .unwrap_or((None, SessionEngine::Standard, false));
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 match crate::protocol::new_session(
                     &client,
                     yolo,
@@ -389,7 +389,7 @@ pub(super) fn dispatch_command(
             let path = (!rest.trim().is_empty()).then(|| rest.trim().to_owned());
             let client = connection.client.clone();
             let events = app.events.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let result = client
                     .call::<moc_protocol::SessionExport>(moc_protocol::SessionExportParams {
                         session_id: session_id.clone(),
@@ -415,7 +415,7 @@ pub(super) fn dispatch_command(
             };
             let client = connection.client.clone();
             let events = app.events.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let result = if id == CommandId::DebugInfo {
                     client
                         .call::<moc_protocol::SessionDebugInfo>(
@@ -462,7 +462,7 @@ pub(super) fn dispatch_command(
             app.start_skills_compaction(action);
             let client = connection.client.clone();
             let events = app.events.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let result = client
                     .call::<moc_protocol::SkillsCompact>(params)
                     .await
@@ -487,7 +487,7 @@ pub(super) fn dispatch_command(
             let client = connection.client.clone();
             let events = app.events.clone();
             app.inflight_session_ops.insert(session_id.clone());
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let outcome = client
                     .call::<SessionCompact>(SessionCompactParams {
                         session_id: session_id.clone(),
@@ -529,7 +529,7 @@ pub(super) fn dispatch_command(
             };
             let client = connection.client.clone();
             let events = app.events.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 match client
                     .call::<moc_protocol::SessionPause>(moc_protocol::SessionPauseParams {
                         session_id,
@@ -564,7 +564,7 @@ pub(super) fn dispatch_command(
             let session_id = session_id.expect("needs_session 已校验");
             let client = connection.client.clone();
             let events = app.events.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 match client
                     .call::<moc_protocol::methods::JobList>(moc_protocol::methods::JobListParams {
                         session_id,
@@ -781,7 +781,7 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
         return;
     }
     let active = !session.plan_active;
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         if let Err(error) = client
             .call::<SessionPlanMode>(SessionPlanModeParams { session_id, active })
             .await
@@ -867,7 +867,7 @@ pub(super) fn grill_command(app: &mut App, connection: &EmbeddedConnection, rest
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<SessionSetGrill>(SessionSetGrillParams {
                 session_id,
@@ -905,7 +905,7 @@ pub(super) fn cycle_grill_live(app: &mut App, connection: &EmbeddedConnection) {
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<SessionSetGrill>(SessionSetGrillParams {
                 session_id,
@@ -1082,7 +1082,7 @@ pub(super) fn goal_command(app: &mut App, connection: &EmbeddedConnection, rest:
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<moc_protocol::methods::SessionGoal>(moc_protocol::methods::SessionGoalParams {
                 session_id,
@@ -1167,7 +1167,7 @@ pub(super) fn set_engine(app: &mut App, connection: &EmbeddedConnection, engine:
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<SessionSetEngine>(SessionSetEngineParams { session_id, engine })
             .await
@@ -1206,7 +1206,7 @@ pub(super) fn set_autonomy(app: &mut App, connection: &EmbeddedConnection, rest:
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         if let Err(error) = client
             .call::<moc_protocol::SessionSetAutonomy>(moc_protocol::SessionSetAutonomyParams {
                 session_id,
@@ -1291,7 +1291,7 @@ pub(super) fn apply_permission(
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<SessionSetPermission>(SessionSetPermissionParams {
                 session_id,
@@ -1322,7 +1322,7 @@ pub(super) fn open_session_picker(app: &mut App, connection: &EmbeddedConnection
     let client = connection.client.clone();
     let events = app.events.clone();
     app.open_session_picker();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client.call::<SessionList>(SessionListParams {}).await {
             Ok(list) => {
                 let _ = events.send(AppEvent::Sessions(list.sessions));

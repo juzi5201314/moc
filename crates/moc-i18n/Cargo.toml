@@ -6,6 +6,3 @@ authors = ["soeur@soeur.dev@gmail.com"]
 
 [lib]
 doctest = false
-
-[build-dependencies]
-toml.workspace = true

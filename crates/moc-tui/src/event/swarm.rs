@@ -403,7 +403,7 @@ fn start(app: &mut App, connection: &EmbeddedConnection, display: String, input:
         app.inflight_prompts.insert(session.clone());
         app.prompt_running = true;
         app.swarm.reset(session.clone());
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let result = client
                 .call::<SwarmStart>(SwarmStartParams {
                     session_id: session.clone(),
@@ -416,7 +416,7 @@ fn start(app: &mut App, connection: &EmbeddedConnection, display: String, input:
         });
     } else {
         let yolo = app.preferences.yolo;
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let result = async {
                 let info = crate::protocol::new_session(
                     &client,
@@ -621,7 +621,7 @@ fn fetch(app: &mut App, c: &EmbeddedConnection, kind: Fetch, action: Option<Swar
         .as_ref()
         .map(|s| s.cwd.clone())
         .unwrap_or_default();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = async {
             let mut view = if let Some(control) = control {
                 client.call::<SwarmControl>(control).await?

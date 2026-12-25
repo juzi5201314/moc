@@ -73,7 +73,7 @@ pub(crate) async fn reports(
     Query(query): Query<ReportsQuery>,
 ) -> Response {
     let core = Arc::clone(&state.core);
-    match tokio::task::spawn_blocking(move || core.read_report_month(query.month.as_deref())).await
+    match moc_shared::task::spawn_blocking(move || core.read_report_month(query.month.as_deref())).await
     {
         Ok(Ok(report)) => ([(header::CACHE_CONTROL, "no-store")], Json(report)).into_response(),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::InvalidInput => {
@@ -167,7 +167,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         },
-        tokio::task::spawn_blocking(moc_shared::browser_dto::probe_report),
+        moc_shared::task::spawn_blocking(moc_shared::browser_dto::probe_report),
     );
     let browser = match probe.ok() {
         Some(report) => match report.resolved {

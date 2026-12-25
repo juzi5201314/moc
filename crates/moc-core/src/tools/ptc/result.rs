@@ -110,7 +110,7 @@ pub(super) async fn recover_children(ctx: &ToolCtx, outcome: &mut ToolOutcome) {
     let transcript = ctx.paths.transcript.clone();
     let parent = ctx.tool_call_id.clone();
     let recovered =
-        tokio::task::spawn_blocking(move || -> Result<usize, crate::error::CoreError> {
+        moc_shared::task::spawn_blocking(move || -> Result<usize, crate::error::CoreError> {
             use std::io::Write;
             #[derive(serde::Deserialize)]
             struct Record {

@@ -291,7 +291,7 @@ pub(super) async fn install(
         match budget.try_acquire_many_owned(bytes as u32) {
             Ok(permit) => view.memory_permit = Some(permit),
             Err(_) => {
-                view = tokio::task::spawn_blocking(move || {
+                view = moc_shared::task::spawn_blocking(move || {
                     view.bound_text(0)?;
                     Ok::<_, std::io::Error>(view)
                 })
@@ -313,7 +313,7 @@ pub(super) async fn install(
     let weak = Arc::downgrade(inner);
     let updates = ctx.updates();
     let shutdown = inner.shutdown.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
         loop {
             tokio::select! {
@@ -339,7 +339,7 @@ pub(crate) async fn read(
     params: SessionContextReadParams,
 ) -> Result<ContextReadResult, RpcError> {
     let inner = Arc::clone(inner);
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         inner
             .context_views
             .lock()

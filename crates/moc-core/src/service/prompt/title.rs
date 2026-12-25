@@ -235,7 +235,7 @@ pub(crate) async fn apply_and_spawn(
         tip: None,
         generation,
     };
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         if let Some(title) =
             generate_model_title(&inner, &config, &title_model, system_prompt, &material).await
             && let Err(error) = inner
@@ -267,7 +267,7 @@ pub(in crate::service) async fn regenerate(
     record: &Arc<SessionRecord>,
 ) -> Result<(), RpcError> {
     let (state, snapshot, entries) = record.begin_title_regeneration().await;
-    let (local_title, history) = tokio::task::spawn_blocking(move || collect_history(&entries))
+    let (local_title, history) = moc_shared::task::spawn_blocking(move || collect_history(&entries))
         .await
         .map_err(|error| to_rpc(crate::CoreError::Session(error.to_string())))??;
     let config = inner

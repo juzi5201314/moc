@@ -88,7 +88,7 @@ pub(super) fn enqueue_interaction(
                 },
             );
             let client = connection.client.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let resolution = tokio::select! {
                     biased;
                     _ = resolved_cancel.cancelled() => return,
@@ -127,7 +127,7 @@ pub(super) fn enqueue_interaction(
                 },
             );
             let client = connection.client.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let resolution = tokio::select! {
                     biased;
                     _ = resolved_cancel.cancelled() => return,

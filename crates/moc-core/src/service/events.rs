@@ -721,7 +721,7 @@ fn spawn_subscriber_drain(queue: Arc<SubscriberQueue>, sink: UpdateSink) {
     if tokio::runtime::Handle::try_current().is_err() {
         return;
     }
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         loop {
             let notified = queue.notify.notified();
             match queue.pop_one() {
@@ -770,7 +770,7 @@ fn send_lagged_or_close(sink: UpdateSink, params: SessionSubscriptionLaggedParam
         sink.close();
         return;
     }
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let sent = tokio::time::timeout(
             LAGGED_NOTIFY_TIMEOUT,
             sink.notify::<SessionSubscriptionLagged>(params),
@@ -1687,7 +1687,7 @@ pub(crate) fn broadcast_status_to_sinks(
                 if tokio::runtime::Handle::try_current().is_ok() {
                     let sinks = Arc::clone(sinks);
                     let summary = summary.clone();
-                    tokio::spawn(async move {
+                    moc_shared::task::spawn(async move {
                         let sent = tokio::time::timeout(
                             STATUS_NOTIFY_TIMEOUT,
                             sink.notify::<SessionStatusUpdated>(summary),

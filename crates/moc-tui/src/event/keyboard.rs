@@ -174,7 +174,7 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
         && !matches!(&app.modal,Some(Modal::ContextContent{state}) if state.request==request)
     {
         let client = connection.client.clone();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let _ = client
                 .call::<moc_protocol::methods::SessionContextClose>(
                     moc_protocol::methods::SessionContextCloseParams {
@@ -645,7 +645,7 @@ pub(super) fn request_stop(app: &mut App, connection: &EmbeddedConnection) {
 pub(crate) fn cancel_prompt(client: &ClientHandle, app: &App) {
     if app.skills_compacting {
         let client = client.clone();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let _ = client
                 .call::<moc_protocol::SkillsCancel>(moc_protocol::EmptyParams {})
                 .await;
@@ -656,7 +656,7 @@ pub(crate) fn cancel_prompt(client: &ClientHandle, app: &App) {
         return;
     };
     let client = client.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let _ = client
             .call::<moc_protocol::methods::SessionCancel>(
                 moc_protocol::methods::SessionCancelParams {

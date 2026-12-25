@@ -350,7 +350,7 @@ pub(in crate::event) fn key(
         KeyCode::Char('c') if s.tab == Tab::Raw => {
             let text = s.raw.clone();
             super::super::write_osc52(&text);
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let _ = crate::clipboard::copy_text_to_clipboard(&text).await;
             });
             app.set_notice(t!("tui.event.copied_full"));

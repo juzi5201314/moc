@@ -17,7 +17,7 @@ struct Harness {
     _root: tempfile::TempDir,
     core: Arc<Core>,
     client: ClientHandle,
-    server: Arc<Server<Core>>,
+    server: Arc<Server>,
     connection: ServerConnection,
     record: Arc<crate::session::SessionRecord>,
     session_id: String,

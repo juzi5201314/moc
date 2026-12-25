@@ -241,7 +241,7 @@ impl Tool for GrepTool {
                 .map_err(|error| attach_nested_regex_hint(error, nested_regex))?;
             let anchors = std::sync::Arc::clone(&ctx.anchors);
             let max_edit_bytes = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
-            let result = tokio::task::spawn_blocking(move || search.run(&anchors, max_edit_bytes))
+            let result = moc_shared::task::spawn_blocking(move || search.run(&anchors, max_edit_bytes))
                 .await
                 .map_err(|error| ToolError::new("E_GREP", error.to_string()))??;
             Ok(result.into_outcome(ctx.config.tools.grep.output_bytes))

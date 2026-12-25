@@ -491,7 +491,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
             full_messages: params.full_messages,
             chat_preview: params.chat_preview,
         };
-        match tokio::task::spawn_blocking(move || {
+        match moc_shared::task::spawn_blocking(move || {
             crate::session::build_load_page_result(refs, options)
         })
         .await
@@ -518,7 +518,7 @@ pub(super) async fn session_attach<T: Send + 'static>(
             if !read_only || core.inner.sessions.holds_write_lease(&params.session_id) {
                 None
             } else {
-                tokio::task::spawn_blocking(move || crate::session::lock::read(lock_file_path))
+                moc_shared::task::spawn_blocking(move || crate::session::lock::read(lock_file_path))
                     .await
                     .ok()
                     .flatten()

@@ -576,7 +576,7 @@ async fn discovered_executables_survive_settings_rebuild() {
     let Control::Select(picks) = &panel.controls[index] else {
         panic!("Shell 应使用选择器");
     };
-    let task = tokio::spawn(async {}).id();
+    let task = moc_shared::task::spawn(async {}).id();
     let mut select = SelectEditor::new(picks.clone(), &json!("/bin/zsh"));
     select.pending = Some(task);
     panel.edit = Some(EditState {

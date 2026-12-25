@@ -113,7 +113,7 @@ impl SessionTable {
             let matcher = aho_corasick::AhoCorasick::new(&references)
                 .map_err(|error| CoreError::Session(error.to_string()))?;
             let scan_paths = self.store.journals(true).await?;
-            tokio::task::spawn_blocking(move || {
+            moc_shared::task::spawn_blocking(move || {
                 let mut referenced = HashSet::new();
                 for path in scan_paths {
                     log::for_each_line(&path, &mut |line| {

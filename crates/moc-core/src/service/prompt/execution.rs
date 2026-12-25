@@ -45,13 +45,14 @@ use moc_protocol::methods::ToolStatus;
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(super) async fn run_prompt_locked(
+pub(super) fn run_prompt_locked<'a>(
     inner: Arc<CoreInner>,
-    op: &OperationContext,
+    op: &'a OperationContext,
     mut params: moc_protocol::methods::PromptParams,
     record: Arc<crate::session::SessionRecord>,
     run: PromptRun,
-) -> Result<PromptResult, PromptError> {
+) -> futures_util::future::BoxFuture<'a, Result<PromptResult, PromptError>> {
+    Box::pin(async move {
     let input::Prepared {
         state_snapshot,
         project,
@@ -1744,6 +1745,7 @@ pub(super) async fn run_prompt_locked(
         message: last_message,
         finish_reason: final_reason,
         usage,
+    })
     })
 }
 

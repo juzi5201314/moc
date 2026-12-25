@@ -528,7 +528,7 @@ impl<B: Backend> Bridge<B> {
     fn cancel_prompt(&self, notif: CancelNotification) {
         let Some(moc) = self.moc() else { return };
         let session_id = notif.session_id.0.to_string();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let result = moc
                 .call::<SessionCancel>(SessionCancelParams {
                     session_id,

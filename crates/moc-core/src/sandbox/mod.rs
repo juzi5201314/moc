@@ -15,7 +15,6 @@ use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
-mod paths;
 pub(crate) mod rules;
 mod scratch;
 
@@ -24,7 +23,12 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
-pub(crate) use paths::{is_within, resolve_access_path, resolve_landing};
+pub(crate) use moc_bash_guard::rules::{
+    command_head_name, matches_argv_prefix, simple_command_tokens,
+};
+pub(crate) use moc_bash_guard::sandbox_paths::{
+    is_within, resolve_access_path, resolve_landing, within_root,
+};
 pub use rules::{AllowedCommandRule, AllowedDirRule};
 pub(crate) use scratch::SandboxScratch;
 
@@ -184,71 +188,6 @@ impl SandboxGrants {
             .map(|grant| grant.mode)
             .max_by_key(|mode| mode.width())
     }
-}
-
-/// 剥离路径前缀获取命令名 basename（兼容 POSIX `/` 与 Windows `\`）。
-pub(crate) fn command_head_name(program: &str) -> Option<&str> {
-    let base = program.rsplit(['/', '\\']).next()?;
-    (!base.is_empty()).then_some(base)
-}
-
-/// 提取单段简单静态命令的完整 token 与字符区间；复杂命令、复合链、重定向、前导赋值或包装器一律返回 `None`。
-pub(crate) fn simple_command_tokens(
-    command: &str,
-) -> Option<Vec<crate::tools::bash::syntax::CommandToken>> {
-    const WRAPPERS: &[&str] = &[
-        "sudo", "doas", "pkexec", "run0", "env", "xargs", "command", "builtin", "nohup", "timeout",
-        "watch", "sh", "bash", "zsh", "dash", "ksh", "eval", "exec", "setsid", "stdbuf", "cmd",
-        "powershell", "pwsh", "wsl",
-    ];
-    let scan = crate::tools::bash::syntax::scan(command)?;
-    let [segment] = scan.commands.as_slice() else {
-        return None;
-    };
-    if segment.unsafe_syntax || segment.asynchronous || segment.has_env_prefix {
-        return None;
-    }
-    if segment.tokens.is_empty() || segment.tokens.len() != segment.argv.len() {
-        return None;
-    }
-    let program = segment.argv.first()?;
-    if program.contains('=') || program.contains('$') || program.contains('`') {
-        return None;
-    }
-    let name = command_head_name(program)?;
-    let lower = name.to_ascii_lowercase();
-    let base = lower
-        .strip_suffix(".exe")
-        .or_else(|| lower.strip_suffix(".bat"))
-        .or_else(|| lower.strip_suffix(".cmd"))
-        .unwrap_or(&lower);
-    if WRAPPERS.contains(&base) {
-        return None;
-    }
-    Some(segment.tokens.clone())
-}
-
-/// 校验命令是否为单段简单静态命令且命中给定的 AST `argv` 前缀（防 `&&`/重定向/子 shell 绕过）。
-pub(crate) fn matches_argv_prefix(command: &str, prefix: &[String]) -> bool {
-    let Some((first_pat, rest_pat)) = prefix.split_first() else {
-        return false;
-    };
-    let Some(tokens) = simple_command_tokens(command) else {
-        return false;
-    };
-    if tokens.len() < prefix.len() {
-        return false;
-    }
-    let Some(head) = command_head_name(&tokens[0].value) else {
-        return false;
-    };
-    if head != first_pat {
-        return false;
-    }
-    tokens[1..prefix.len()]
-        .iter()
-        .zip(rest_pat.iter())
-        .all(|(tok, pat)| tok.value == *pat)
 }
 
 /// 一次命令/工具调用的完整策略。
@@ -412,13 +351,6 @@ impl SandboxPolicy {
             ]
         })
     }
-}
-
-/// 根可能带着符号链接段（macOS 上 `/var` 实为 `/private/var`）；
-/// 目标路径已解析，根同样要先归一化再比对，否则同一物理路径会判成不属于。
-pub(crate) fn within_root(path: &Path, root: &Path) -> bool {
-    let root = resolve_access_path(root).unwrap_or_else(|| root.to_path_buf());
-    is_within(path, &root)
 }
 
 fn merge_paths(left: &[PathBuf], right: &[PathBuf]) -> Vec<PathBuf> {

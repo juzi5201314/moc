@@ -6,7 +6,7 @@
 use std::path::{Component, Path, PathBuf};
 
 /// 把路径解析成真实落点；路径不存在时返回按写入语义折叠后的目标。
-pub(crate) fn resolve_access_path(path: &Path) -> Option<PathBuf> {
+pub fn resolve_access_path(path: &Path) -> Option<PathBuf> {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return Some(canonical);
     }
@@ -14,7 +14,7 @@ pub(crate) fn resolve_access_path(path: &Path) -> Option<PathBuf> {
 }
 
 /// canonicalize 路径中已存在的最深前缀，再按文件系统语义词法折叠剩余部分。
-pub(crate) fn resolve_landing(joined: &Path) -> Option<PathBuf> {
+pub fn resolve_landing(joined: &Path) -> Option<PathBuf> {
     let mut existing = joined;
     loop {
         if let Ok(resolved) = std::fs::canonicalize(existing) {
@@ -39,7 +39,7 @@ pub(crate) fn resolve_landing(joined: &Path) -> Option<PathBuf> {
 /// `path` 是否位于 `root` 内（含 root 本身）。
 ///
 /// Windows 路径大小写不敏感；其他平台交给 `Path::starts_with` 按组件比较。
-pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
+pub fn is_within(path: &Path, root: &Path) -> bool {
     #[cfg(windows)]
     {
         let path = normalize_for_compare(path);
@@ -54,6 +54,13 @@ pub(crate) fn is_within(path: &Path, root: &Path) -> bool {
     {
         path.starts_with(root)
     }
+}
+
+/// 根可能带着符号链接段（macOS 上 `/var` 实为 `/private/var`）；
+/// 目标路径已解析，根同样要先归一化再比对，否则同一物理路径会判成不属于。
+pub fn within_root(path: &Path, root: &Path) -> bool {
+    let root = resolve_access_path(root).unwrap_or_else(|| root.to_path_buf());
+    is_within(path, &root)
 }
 
 #[cfg(windows)]
