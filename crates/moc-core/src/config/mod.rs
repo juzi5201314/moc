@@ -431,7 +431,11 @@ impl ResolvedConfig {
             return Err(CoreError::Config(t!("core.swarm.limit").into_owned()));
         }
         for (kind, selector) in &document.swarm.models {
-            if selector != "inherit" {
+            // 角色的具体模型已由 validate_models 校验，继承协调者的引用留到分工时解析。
+            let role = document.models.roles.swarm_role(selector).map_err(|e| {
+                CoreError::Config(format!("swarm.models.{}: {}", kind.key(), e.detail()))
+            })?;
+            if selector != ROLE_INHERIT && role.is_none() {
                 let model = resolve_selector(&providers, &document.models.fusion, selector)
                     .map_err(|e| CoreError::Config(format!("swarm.models.{}: {e}", kind.key())))?;
                 if model.fusion.is_some() || model.image_gen {

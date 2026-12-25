@@ -1163,6 +1163,78 @@ fn planning_draft_kill_singular_channel_guard_and_brief_byte_limit() {
 }
 
 #[test]
+fn swarm_role_references_follow_effective_roles_and_respect_overrides() {
+    let tmp = tempfile::tempdir().unwrap();
+    let boot = crate::CoreConfig {
+        home: tmp.path().into(),
+        cwd: tmp.path().into(),
+        ..Default::default()
+    };
+    let settings = toml::from_str(
+        "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+         [providers.p.models.main]\n[providers.p.models.worker]\n\
+         [models.roles]\nexplore='p/worker:high'\ntitle='p/worker'\n\
+         [swarm.models]\nreview='role:explore'\nexecute='role:browser'\nmonitor='role:title'",
+    )
+    .unwrap();
+    let cfg = crate::ResolvedConfig::load_with_settings(&boot, Some(settings)).unwrap();
+    let mut state = State::new("root", "goal".into(), "p/main:low".into(), 4);
+    let mut review = assignment("reviewer", None, "main");
+    review.kind = SwarmKind::Review;
+    state.add(COORDINATOR, review, &cfg).unwrap();
+    assert_eq!(state.member("reviewer").unwrap().model, "p/worker:high");
+    let monitor = state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
+    assert_eq!(state.member(&monitor).unwrap().model, "p/worker:off");
+    let (model, _) = state.selected(&cfg, "writer", SwarmKind::Execute).unwrap();
+    assert_eq!(model, "p/main:low");
+
+    // 项目只覆盖全局角色，草案应随之变化，已经开工的成员保持原模型。
+    state.member_mut(&monitor).unwrap().session_id = Some("live".into());
+    std::fs::create_dir(tmp.path().join(".moc")).unwrap();
+    std::fs::write(
+        tmp.path().join(".moc/config.toml"),
+        "[models.roles]\nexplore='p/worker:low'\ntitle='inherit'",
+    )
+    .unwrap();
+    let project = cfg.for_project(tmp.path()).unwrap();
+    state.refresh_draft(&project).unwrap();
+    assert_eq!(state.member("reviewer").unwrap().model, "p/worker:low");
+    assert_eq!(state.member(&monitor).unwrap().model, "p/worker:off");
+
+    state
+        .set_kind_model(&project, SwarmKind::Review, "role:title")
+        .unwrap();
+    assert_eq!(state.view.models["review"], "role:title");
+    assert_eq!(state.member("reviewer").unwrap().model, "p/main:off");
+    state
+        .select(&project, "reviewer", "p/main:high", true)
+        .unwrap();
+    state
+        .set_kind_model(&project, SwarmKind::Review, "inherit")
+        .unwrap();
+    assert_eq!(state.member("reviewer").unwrap().model, "p/main:high");
+    state.select(&project, "reviewer", "inherit", true).unwrap();
+    assert_eq!(state.member("reviewer").unwrap().model, "p/worker:low");
+}
+
+#[test]
+fn swarm_rejects_roles_without_a_single_chat_model() {
+    for role in ["explore", "browser", "title", "image_gen", "unknown"] {
+        let settings = toml::from_str(&format!(
+            "[providers.p]\napi='openai_chat'\nbase_url='https://example.invalid'\n\
+             [providers.p.models.main]\n[models.roles]\nexplore='none'\nbrowser='fusion:p/main+p/main'\ntitle='local'\n\
+             [swarm.models]\nreview='role:{role}'"
+        ))
+        .unwrap();
+        let error = crate::ResolvedConfig::load_with_settings(&Default::default(), Some(settings))
+            .err()
+            .expect("不可引用无对话模型的角色");
+        assert!(error.detail().contains("swarm.models.review"), "{error}");
+        assert!(error.detail().contains(&format!("role:{role}")), "{error}");
+    }
+}
+
+#[test]
 fn add_model_strict_matching_inherit_override_and_cross_provider_policy() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -2091,6 +2163,10 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
         .board
         .unwrap();
     assert_eq!(board.summary.phase, SwarmPhase::Planning);
+    assert_eq!(
+        board.model_roles,
+        ["role:explore", "role:browser", "role:title"]
+    );
     assert!(board.group_summaries.is_empty());
     let lead = board.members.iter().find(|m| m.name == COORDINATOR).unwrap();
     assert_eq!(lead.status, SwarmStatus::Waiting);

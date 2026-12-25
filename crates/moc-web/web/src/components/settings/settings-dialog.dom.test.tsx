@@ -748,7 +748,7 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
   }
 });
 
-it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串写", async () => {
+function stubModelPicker() {
   const prevScrollIntoView = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     "scrollIntoView",
@@ -770,6 +770,52 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     configurable: true,
     value: vi.fn(),
   });
+  return () => {
+    vi.unstubAllGlobals();
+    if (prevScrollIntoView)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  };
+}
+
+it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除本地标题", async () => {
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const path = ["swarm", "models", "review"];
+  const project: SettingsDocument = {
+    ...doc,
+    inherited: { swarm: { models: { review: "role:browser" } } },
+    effective: { models: { roles: { explore: "p/m:high", browser: "inherit", title: "local" } } },
+    fields: [
+      {
+        tab: "Swarm",
+        path,
+        label: "Review",
+        description: "",
+        kind: { type: "text" },
+        advanced: false,
+      },
+    ],
+  };
+  useSettings.setState({ docs: { project }, scope: "project", cwd: "/work" });
+  useUi.setState({ settings: { open: true, section: "swarm" } });
+  try {
+    const picker = openDialog().getByRole("button", { name: "Review" });
+    expect(picker.textContent).toContain("继承全局 Browser");
+    fireEvent.click(picker);
+    const explore = await screen.findByRole("option", { name: "继承全局 Explore" });
+    expect(screen.queryByText("继承全局 Session Title")).toBeNull();
+    expect(screen.getByRole("option", { name: "跟随协调者模型" })).toBeTruthy();
+    fireEvent.click(explore);
+    expect(save).toHaveBeenCalledWith(path, "role:explore");
+  } finally {
+    save.mockRestore();
+    restore();
+  }
+});
+
+it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串写", async () => {
+  const restore = stubModelPicker();
   const browserDoc: SettingsDocument = {
     ...doc,
     defaults: {
@@ -908,10 +954,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     );
   } finally {
     callSpy.mockRestore();
-    vi.unstubAllGlobals();
-    if (prevScrollIntoView)
-      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
-    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    restore();
   }
 });
 

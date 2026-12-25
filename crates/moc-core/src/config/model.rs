@@ -138,6 +138,35 @@ impl Default for ModelRoles {
     }
 }
 
+impl ModelRoles {
+    /// 设置校验与看板共用同一份可选角色，只允许单个对话模型或继承协调者。
+    pub(crate) fn swarm_roles(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("role:explore", self.explore.as_str()),
+            ("role:browser", self.browser.as_str()),
+            ("role:title", self.title.as_str()),
+        ]
+        .into_iter()
+        .filter(|(_, model)| {
+            !matches!(*model, ROLE_NONE | ROLE_LOCAL) && !is_fusion_selector(model)
+        })
+    }
+
+    /// 返回引用目标，普通选择器不展开。含斜杠的供应商/模型仍按原规则解析。
+    pub(crate) fn swarm_role(&self, preference: &str) -> Result<Option<&str>, CoreError> {
+        if !preference.starts_with("role:") || preference.contains('/') {
+            return Ok(None);
+        }
+        let model = self
+            .swarm_roles()
+            .find_map(|(role, model)| (role == preference).then_some(model))
+            .ok_or_else(|| {
+                CoreError::Config(t!("core.swarm.invalid_role", role = preference).into_owned())
+            })?;
+        Ok(Some(model))
+    }
+}
+
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum RateLimitScope {

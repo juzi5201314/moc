@@ -106,8 +106,9 @@ it("观察者能核查完整简报，但不能操作名单或换模", async () =
 
 it("打开与关闭看板不触发开工；重连显示原版本，并锁定重复确认", async () => {
   useI18n.setState({ locale: "zh" });
+  const draft = { ...board, model_roles: ["role:explore"], models: { execute: "role:explore" } };
   const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
-    if (method === "swarm/view") return { board, read_only: false };
+    if (method === "swarm/view") return { board: draft, read_only: false };
     if (method === "swarm/control") return new Promise(() => {});
     throw new Error(method);
   });
@@ -119,7 +120,8 @@ it("打开与关闭看板不触发开工；重连显示原版本，并锁定重�
     );
   const first = panel();
   expect((await first.findAllByText(author.brief)).length).toBeGreaterThan(0);
-  expect(first.getByRole("button", { name: "Set by kind · Execute" })).toBeTruthy();
+  const byKind = first.getByRole("button", { name: "Set by kind · Execute" });
+  expect(byKind.textContent).toContain("继承全局 Explore");
   expect(first.getByRole("button", { name: "Model · author" })).toBeTruthy();
   first.unmount();
   expect(call.mock.calls.map(([m]) => m)).toEqual(["swarm/view"]);

@@ -36,6 +36,8 @@ lead_warning = { zh = "同时更改主会话模型", en = "Also changes the main
 guide = { zh = "输入 /swarm <任务> 规划分工（成员共享当前工作区）。", en = "Run /swarm <task> to plan assignments in this shared workspace." }
 idle = { zh = "请在空闲的协调会话中启动蜂群", en = "Start from an idle coordinator session" }
 inherit = { zh = "继承上级偏好", en = "Inherit preference" }
+inherit_coordinator = { zh = "跟随协调者模型", en = "Follow coordinator model" }
+inherit_role = { zh = "继承全局 %{role}", en = "Inherit global %{role}" }
 ended = { zh = "已退出蜂群，历史保留为只读", en = "Swarm ended; history is read-only" }
 open_board = { zh = "输入 /swarm 查看分工与进度", en = "Run /swarm to open the board" }
 planning = { zh = "Planning", en = "Planning" }

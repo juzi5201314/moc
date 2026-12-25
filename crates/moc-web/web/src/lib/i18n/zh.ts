@@ -797,6 +797,8 @@ export const zh = {
   "sw.guide": "输入 /swarm <任务> 规划分工。成员共享当前工作区，写入范围并非文件锁。",
   "sw.idle": "请在空闲的协调会话中启动 Swarm。",
   "sw.inherit": "继承上级偏好",
+  "sw.inherit_coordinator": "跟随协调者模型",
+  "sw.inherit_role": "继承全局 {role}",
   "sw.ended": "已退出 Swarm，历史记录为只读。",
   "sw.planning": "Planning",
   "sw.pending": "Awaiting approval",

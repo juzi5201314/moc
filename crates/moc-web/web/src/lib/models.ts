@@ -60,6 +60,20 @@ export function modelName(id: string): string {
   return index > 0 ? id.slice(index + 1) : id;
 }
 
+/** 设置与本群按类型选模都保存角色引用，具体模型由核心按当前项目配置解析。 */
+export function swarmRoleOptions() {
+  return [
+    ["explore", "Explore"],
+    ["browser", "Browser"],
+    ["title", "Session Title"],
+  ].map(([key, role]) => ({
+    key,
+    value: `role:${key}`,
+    label: t("sw.inherit_role", { role }),
+    keywords: ["inherit", "role", key],
+  }));
+}
+
 /** 手动压缩模型选择器中表示「沿用当前会话模型」的哨兵值（不写入命令行或 RPC）。 */
 export const COMPACT_CURRENT_MODEL = "__current__";
 

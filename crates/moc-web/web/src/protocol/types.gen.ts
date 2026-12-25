@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: e4dd4c8fa7ef3709
+// schema sha256: 451e566f45b9acae
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -8915,6 +8915,10 @@ export interface SwarmBoard {
   };
   max_members: number;
   members: SwarmMember[];
+  /**
+   * 当前项目可供按类型选模的全局角色引用（如 `role:explore`），只在看板查询时填充。
+   */
+  model_roles?: string[];
   models: {
     [k: string]: string;
   };

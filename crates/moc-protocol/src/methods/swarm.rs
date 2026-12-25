@@ -223,6 +223,9 @@ pub struct SwarmBoard {
     pub members: Vec<SwarmMember>,
     pub channels: Vec<SwarmChannel>,
     pub models: BTreeMap<String, String>,
+    /// 当前项目可供按类型选模的全局角色引用（如 `role:explore`），只在看板查询时填充。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_roles: Vec<String>,
     pub warnings: Vec<String>,
     pub decisions: Vec<SwarmEvidence>,
     /// 只读投影的最近几条消息摘要，不参与已读游标。

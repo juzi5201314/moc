@@ -14016,6 +14016,13 @@
           },
           "type": "array"
         },
+        "model_roles": {
+          "description": "当前项目可供按类型选模的全局角色引用（如 `role:explore`），只在看板查询时填充。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "models": {
           "additionalProperties": {
             "type": "string"

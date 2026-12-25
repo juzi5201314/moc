@@ -43,7 +43,7 @@ max_members = 16
 # 新建蜂群前是否需要人工审批成员名单；关闭后直接进入运行态并按 add 立即开工，同时允许模型跨供应商切换成员模型。
 require_approval = false
 
-# 仅供蜂群使用。inherit 跟随协调者的实际模型，不改变普通代理或最近使用记录。
+# inherit 跟随协调者。任一类型都可用 role:explore、role:browser 或 role:title 引用全局角色的模型与思考等级。
 [swarm.models]
 explore = "inherit"
 execute = "inherit"

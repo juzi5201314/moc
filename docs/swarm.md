@@ -37,16 +37,23 @@ require_approval = false
 [swarm.models]
 explore = "inherit"
 execute = "inherit"
-review = "inherit"
+review = "role:explore"
 verify = "inherit"
 docs = "inherit"
 browser = "inherit"
 monitor = "inherit"
 ```
 
-将 `inherit` 改为已配置的 `供应商/模型:思考等级`（例如 `demo/reviewer:high`）。七类依次对应探索、执行、审查、测试验证、文档、浏览器与监控，按成员声明的类型解析。
+七类成员默认都用 `inherit` 跟随协调者，也可以指定 `供应商/模型:思考等级`（例如 `demo/reviewer:high`），或引用 `[models.roles]` 中的任一可用对话角色。上例中 Review 选择了「继承全局 Explore」，审查成员沿用 Explore 的模型与思考等级，职责和工具权限仍按 Review 分配。看板的「Set by kind」也能为本群选择角色引用。
 
-- **解析优先级**：口头显式指定（`add{model}`，或 `"inherit"` / `"coordinator"` 显式锁定协调者模型）→ 单人选择 → 本群类型选择 → 项目/全局设置偏好 → 协调者当前主模型（独立于 `models.roles` 和主会话最近模型）。口头指定严格匹配已配置模型；输入框键入 `model://` 会就地弹出只读模型选择器方便补全 `model://<provider>/<model>[:<level>]`（仅作输入补全，不修改置顶/最近使用/思考等级记忆，也无其他资源语义）。
+| 引用 | 生效规则 |
+| --- | --- |
+| `role:explore`、`role:browser` | 跟随对应角色。角色设为 `inherit` 时使用协调者的模型和思考等级。 |
+| `role:title` | 跟随 Session Title。角色设为 `inherit` 时使用协调者的模型并关闭思考。显式选模时，未指定思考等级也默认关闭思考。 |
+
+角色引用按项目覆盖后的配置解析。修改角色后，新成员和开工前重新校验的草案会采用新配置，已开工成员保持原模型。禁用的角色（`none`）、本地标题（`local`）、生图模型和 Fusion 组合无法作为引用目标。要将已引用的角色改为这些值，请先调整对应的蜂群偏好。
+
+- **解析优先级**：口头显式指定（`add{model}`，或 `"inherit"` / `"coordinator"` 显式锁定协调者模型）→ 单人选择 → 本群类型选择 → 项目/全局设置偏好 → 协调者当前主模型。看板选择「继承上级偏好」会清除对应的单人或本群类型选择。口头指定严格匹配已配置模型；输入框键入 `model://` 会就地弹出只读模型选择器方便补全 `model://<provider>/<model>[:<level>]`（仅作输入补全，不修改置顶/最近使用/思考等级记忆，也无其他资源语义）。
 - **人数上限**：`max_members` 统计所有在群任务成员与助手；监控员最多 1 个活跃实例，单独计数。
 - **动态换模**：已创建的成员保持各自当前模型，直接在成员页调整时，空闲成员立即切换、忙碌成员显示下轮模型并在下次工作时生效（上下文窗口不足时于下次运行时自动压缩）。手动选定的跨供应商组合直接生效；模型发起跨供应商切换时，在 `require_approval = true` 下提供接受与拒绝，确认后才切换，在 `require_approval = false` 下直接生效。
 - **浏览器成员**：需启用内置浏览器并遵守工具白名单。

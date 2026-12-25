@@ -6,6 +6,7 @@ _version = 2
 [core.swarm]
 limit = { zh = "蜂群人数上限必须大于零", en = "swarm.max_members must be positive" }
 invalid_model = { zh = "请选择可用的单个对话模型", en = "Select an available individual chat model" }
+invalid_role = { zh = "%{role} 无法提供单个对话模型。请检查 models.roles 中的角色配置。", en = "%{role} cannot provide a single chat model. Check the role in models.roles." }
 unsupported = { zh = "蜂群仅在 TUI 和 WebUI 提供", en = "Swarm is available only in TUI and WebUI" }
 conflict = { zh = "请先退出计划或问答模式、暂停目标并收回 Fusion 交接", en = "Leave Plan or Ask mode, pause the active goal and collect outstanding Fusion work first" }
 stale = { zh = "蜂群或名单版本已变化，请刷新看板", en = "The swarm or roster has changed. Refresh the board" }

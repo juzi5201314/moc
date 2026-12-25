@@ -278,6 +278,11 @@ pub(crate) async fn view(
             (state.session.cwd.clone(), state.model.clone())
         };
         if let Err(e) = inner.project_config(Path::new(&cwd)).and_then(|config| {
+            tx.state.view.model_roles = config
+                .roles
+                .swarm_roles()
+                .map(|(role, _)| role.to_owned())
+                .collect();
             tx.state.member_mut(COORDINATOR)?.model =
                 config.resolve_model(&model)?.actual_selector().into();
             if summary.phase == SwarmPhase::Pending {
@@ -775,20 +780,9 @@ pub(crate) async fn control(
             tx.switch_idle(&name).await.map_err(to_rpc)?;
         }
         SwarmAction::KindModel { kind, model } => {
-            let config = config()?;
-            if model == "inherit" {
-                tx.state.view.models.remove(kind.key());
-            } else {
-                let resolved = config.resolve_model(&model).map_err(to_rpc)?;
-                if resolved.image_gen || resolved.fusion.is_some() {
-                    return Err(to_rpc(invalid(moc_i18n::t!("core.swarm.invalid_model"))));
-                }
-                tx.state
-                    .view
-                    .models
-                    .insert(kind.key().into(), resolved.selector);
-            }
-            tx.state.refresh_draft(&config).map_err(to_rpc)?;
+            tx.state
+                .set_kind_model(config()?.as_ref(), kind, &model)
+                .map_err(to_rpc)?;
         }
         SwarmAction::DecideModel { name, accept } => {
             let model = tx
