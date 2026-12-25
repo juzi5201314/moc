@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { ComposerBar } from "@/components/chat/composer-bar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { findModelRefLabels, renameModelInDoc, renameProviderInDoc } from "@/lib/settings-doc";
@@ -20,6 +21,7 @@ import type {
   SwarmMessage,
   SwarmSummary,
 } from "@/protocol/types";
+import * as actions from "@/store/actions";
 import { beginAttach, commitAttach, resetSubscriptionsForTest } from "@/store/subscriptions";
 import { useTranscript } from "@/store/transcript";
 import { historyAfter, useHistory } from "./data";
@@ -132,6 +134,60 @@ it("打开与关闭看板不触发开工；重连显示原版本，并锁定重�
     version: 3,
     action: { type: "approve" },
   });
+});
+
+it("蜂群实时中断后主会话空闲即显示 Resume，关闭后仅新中断重新提示", async () => {
+  const previous = useTranscript.getState().bySession;
+  const session = createView({ id: "test", model: "demo/a", cwd: "/tmp" } as SessionInfo);
+  const retry = vi.spyOn(actions, "retrySession").mockResolvedValue(undefined);
+  const update = (revision: number, interrupted: number) =>
+    act(() => {
+      useTranscript.getState().mutate("test", (view) => {
+        applyUpdate(view, {
+          type: "swarm_changed",
+          summary: {
+            ...summary,
+            phase: "running",
+            revision,
+            pulse: { members: 3, working: 0, queued: 0, interrupted },
+          },
+        });
+      });
+    });
+  applyUpdate(session, { type: "prompt_started", prompt_id: "p", model: "demo/a", at_ms: 0 });
+  useTranscript.setState({ bySession: { ...previous, test: session } });
+  const ui = render(<ComposerBar sessionId="test" />, { wrapper: TooltipProvider });
+  try {
+    const resume = () => ui.queryByRole("button", { name: "Resume" });
+    update(1, 1);
+    expect(resume()).toBeNull();
+    await act(async () => {
+      useTranscript.getState().mutate("test", (view) => {
+        applyUpdate(view, {
+          type: "prompt_finished",
+          prompt_id: "p",
+          message: { role: "Assistant", content: [] },
+          finish_reason: "Stop",
+          usage: { input_tokens: 0, output_tokens: 0 },
+        });
+      });
+    });
+    expect(resume()).toBeTruthy();
+    fireEvent.click(ui.getByRole("button", { name: "Dismiss" }));
+    update(2, 1);
+    await waitFor(() => expect(resume()).toBeNull());
+    update(3, 2);
+    expect(ui.getByText(/Swarm · 2 interrupted/)).toBeTruthy();
+    update(4, 1);
+    expect(ui.getByText(/Swarm · 1 interrupted/)).toBeTruthy();
+    fireEvent.click(ui.getByRole("button", { name: "Resume" }));
+    expect(retry).toHaveBeenCalledExactlyOnceWith("test");
+    update(5, 0);
+    await waitFor(() => expect(resume()).toBeNull());
+  } finally {
+    ui.unmount();
+    useTranscript.setState({ bySession: previous });
+  }
 });
 
 it("挂起时可经更多菜单查看用量，点击 Resume swarm 后自动进入管理态预选中中断成员", async () => {

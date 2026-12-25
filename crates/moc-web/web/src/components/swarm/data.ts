@@ -178,12 +178,6 @@ export function useBoard(sessionId: string) {
         action,
       });
       setData(result);
-      if (action.type === "batch" && action.resume) {
-        // 附着时的恢复提示是旧快照；不能再用它全局重试刚刚选择性恢复的任务。
-        useTranscript.getState().mutate(sessionId, (view) => {
-          if (view.swarm?.swarm_id === board.summary.swarm_id) view.recoverable = null;
-        });
-      }
       return true;
     } catch (err) {
       setError(errorText(err));

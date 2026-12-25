@@ -14,6 +14,7 @@ import {
 import { type MsgKey, t } from "@/lib/i18n";
 import { pickConfirmPlan } from "@/lib/plan-annotation";
 import { applySessionEngine, cycleSessionEngine } from "@/lib/shortcuts";
+import { setRecoverableWork } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type {
   CommandExecutionKind,
@@ -653,12 +654,12 @@ export function runSlash(
             return;
           }
           useTranscript.getState().mutate(sessionId, (current) => {
-            current.recoverable = {
+            setRecoverableWork(current, {
               prompt_suspended: result.paused_prompt,
               suspended_agents: result.paused_agents,
               active_goal: false,
               reason: "user_paused",
-            };
+            });
           });
           toast.success(
             t("slash.paused", {

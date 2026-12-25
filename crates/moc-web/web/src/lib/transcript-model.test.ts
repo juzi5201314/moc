@@ -24,7 +24,9 @@ import {
   mergeLocalNotes,
   type NoteBlock,
   reconcileJobBlocks,
+  recoverableSwarm,
   reusedBlockIds,
+  setRecoverableWork,
   startsHistoryTurn,
   syncJobsSnapshot,
   type ToolBlock,
@@ -2164,6 +2166,33 @@ it("终态错误详情经回放/快照/operation_finished 多路径恢复且不�
   expect(diag.tone).toBe("error");
   expect(diag.text).toContain("HTTP 429");
   expect(diag.text).toContain("3");
+});
+
+it("恢复摘要不重复计算蜂群成员，恢复调度后保留无关工作", () => {
+  const view = createView(INFO);
+  view.swarm = {
+    root_id: INFO.id,
+    swarm_id: "sw_1",
+    head: 0,
+    revision: 1,
+    version: 1,
+    phase: "running",
+    title: "验收",
+    automatic: false,
+    paused: true,
+    pulse: { members: 3, working: 0, queued: 0, interrupted: 2 },
+  };
+  setRecoverableWork(view, { suspended_agents: 3, active_goal: true });
+  expect(view.recoverable).toMatchObject({ suspended_agents: 1, active_goal: true });
+  expect(recoverableSwarm(view)?.pulse?.interrupted).toBe(2);
+  const idle = { ...view.swarm, revision: 2, pulse: undefined };
+  applyUpdate(view, { type: "swarm_changed", summary: idle });
+  expect(recoverableSwarm(view)?.paused).toBe(true);
+  applyUpdate(view, { type: "swarm_changed", summary: { ...idle, revision: 3, paused: false } });
+  expect(recoverableSwarm(view)).toBeNull();
+  expect(view.recoverable).toMatchObject({ suspended_agents: 1, active_goal: true });
+  expect(recoverableSwarm({ ...view, swarm: { ...idle, root_id: "other" } })).toBeNull();
+  expect(recoverableSwarm({ ...view, swarm: { ...idle, phase: "off" } })).toBeNull();
 });
 
 it("swarm_wake 历史回放与实时事件渲染为活动块且按 entry_id 去重，不冒充用户消息", () => {

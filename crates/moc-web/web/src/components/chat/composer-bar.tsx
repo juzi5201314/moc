@@ -91,6 +91,7 @@ import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
 import { shouldAutoPersistSketch } from "@/lib/sketch-uri";
 import { fromMeta, runSlash, type SlashCommand } from "@/lib/slash";
+import { recoverableSwarm } from "@/lib/transcript-model";
 import { cn, formatBytes } from "@/lib/utils";
 import { uploadSessionFile } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -467,6 +468,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const running = promptRunning || skillsWorking;
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
+  const swarmRecovery = useTranscript((state) => recoverableSwarm(state.bySession[sessionId]));
+  const canResume = Boolean(recoverable || swarmRecovery);
   const phases = useTranscript((state) => state.bySession[sessionId]?.todos);
   const context = useTranscript((state) => state.bySession[sessionId]?.context);
   const holder = useTranscript((state) => state.bySession[sessionId]?.holder);
@@ -2302,8 +2305,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         >
           {!inline && !askExpanded && <ComposerStatus sessionId={sessionId} todos={todos} />}
           {!inline && <GrillBar sessionId={sessionId} disabled={readOnly || blockedBySync} />}
-          <FoldPanel open={!inline && !askExpanded && !running && Boolean(recoverable)}>
-            {recoverable && (
+          <FoldPanel open={!inline && !askExpanded && !running && canResume}>
+            {canResume && (
               <div className="px-1 pb-1.5">
                 <div className="flex items-center gap-2.5 rounded-xl bg-code px-3 py-2 text-xs ring-1 ring-inset ring-border-subtle">
                   <PauseIcon className="size-3.5 shrink-0 text-warn" />
@@ -2311,13 +2314,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     <span className="font-medium text-foreground">{t("cb.recoverable_title")}</span>
                     {(() => {
                       const parts: string[] = [];
-                      const suspendedAgents = recoverable.suspended_agents ?? 0;
-                      if (recoverable.prompt_suspended) parts.push(t("cb.recoverable_turn"));
+                      const suspendedAgents = recoverable?.suspended_agents ?? 0;
+                      if (recoverable?.prompt_suspended) parts.push(t("cb.recoverable_turn"));
                       if (suspendedAgents > 0) {
                         parts.push(t("cb.recoverable_agents", { n: suspendedAgents }));
                       }
-                      if (recoverable.active_goal) parts.push(t("cb.recoverable_goal"));
-                      if (recoverable.swarm_paused) parts.push(t("cb.recoverable_swarm"));
+                      if (recoverable?.active_goal) parts.push(t("cb.recoverable_goal"));
+                      const interrupted = swarmRecovery?.pulse?.interrupted ?? 0;
+                      if (interrupted > 0) {
+                        parts.push(t("sb.status_swarm_interrupted", { n: interrupted }));
+                      } else if (swarmRecovery?.paused || recoverable?.swarm_paused) {
+                        parts.push(t("cb.recoverable_swarm"));
+                      }
                       return parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
                     })()}
                   </span>
@@ -2337,6 +2345,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     onClick={() =>
                       useTranscript.getState().mutate(sessionId, (view) => {
                         view.recoverable = null;
+                        view.swarmRecoveryDismissed = true;
                       })
                     }
                     className="text-text-tertiary hover:text-foreground"

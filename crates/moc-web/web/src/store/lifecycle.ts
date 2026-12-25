@@ -21,6 +21,7 @@ import {
   messageImages,
   reusedBlockIds,
   type SkillsCompactNoteData,
+  setRecoverableWork,
   startsHistoryTurn,
   syncJobsSnapshot,
   type ToolBlock,
@@ -383,7 +384,7 @@ function applySnapshotToStores(
       nextAgents[agent.id] = agent;
     }
     view.agents = nextAgents;
-    view.recoverable = snapshot.active_operation ? null : (snapshot.recoverable ?? null);
+    setRecoverableWork(view, snapshot.active_operation ? null : (snapshot.recoverable ?? null));
     hydrateLiveOperation(view, snapshot.active_operation);
     if (!snapshot.active_operation) {
       hydrateLastOutcome(view, snapshot.last_outcome);
