@@ -861,10 +861,12 @@ mod unix_tests {
         if !crate::sandbox::detect().supports(moc_protocol::SessionPermission::WorkspaceOnly) {
             return;
         }
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-            return;
-        };
-        let marker = home.join(format!(".moc-hidden-test-{}", std::process::id()));
+        // 使用独立的宿主临时目录，避免测试依赖 HOME 可写。WorkspaceOnly 会把
+        // 沙盒自己的临时目录挂载到 /tmp，因此这个宿主文件在沙盒内不可见。
+        let marker_dir = tempfile::tempdir().expect("宿主临时目录");
+        let marker = marker_dir
+            .path()
+            .join(format!(".moc-hidden-test-{}", std::process::id()));
         fs::write(&marker, "hidden").expect("写入宿主 marker");
         let directory = tempfile::tempdir().expect("临时目录");
         let log = test_log(directory.path().join("hidden.log")).await;
