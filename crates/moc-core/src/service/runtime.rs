@@ -603,6 +603,36 @@ impl CoreInner {
         }
     }
 
+    /// 所有托管操作共用一个 Tokio 任务类型。停机与任务登记在同一把锁下交接，
+    /// 已登记的操作收到取消后仍须跑完收尾，不能直接丢弃 future。
+    pub(super) async fn spawn_operation(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        mut running: futures_util::future::BoxFuture<'static, ()>,
+    ) -> bool {
+        let mut prompts = self.prompts.lock().await;
+        if self.shutdown.is_cancelled() {
+            return false;
+        }
+        while let Some(result) = prompts.try_join_next() {
+            if let Err(error) = result {
+                tracing::error!(%error, "会话操作任务失败");
+            }
+        }
+        let shutdown = self.shutdown.clone();
+        prompts.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => {
+                    cancel.cancel();
+                    running.await;
+                }
+                () = &mut running => {}
+            }
+        });
+        true
+    }
+
     /// 在后台跑一次由 Core 托管的提示：任务挂在 `prompts` JoinSet 上，结果只记日志。
     ///
     /// 用于代理消息、后台任务唤醒顶层会话、Unattended 自动批准执行与目标续跑。
@@ -615,44 +645,26 @@ impl CoreInner {
         record: Arc<crate::session::SessionRecord>,
         prompt_lock: tokio::sync::OwnedMutexGuard<()>,
         run: prompt::PromptRun,
-    ) -> futures_util::future::BoxFuture<'_, ()> {
-        Box::pin(async move {
+    ) -> impl Future<Output = bool> + Send + '_ {
+        let cancel = guard.cancel.clone();
+        let task_inner = Arc::clone(inner);
+        let task = async move {
             let session_id = params.session_id.clone();
-            let cancel = guard.cancel.clone();
-            let task_inner = Arc::clone(inner);
-            let mut prompts = inner.prompts.lock().await;
-            if inner.shutdown.is_cancelled() {
-                return;
+            let result = prompt::run_prompt_with_lock(
+                task_inner,
+                op_ctx,
+                guard,
+                params,
+                record,
+                prompt_lock,
+                run,
+            )
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(session_id = %session_id, %error, "后台续跑提示执行失败");
             }
-            while let Some(result) = prompts.try_join_next() {
-                if let Err(error) = result {
-                    tracing::error!(%error, "会话操作任务失败");
-                }
-            }
-            prompts.spawn(async move {
-                let running = prompt::run_prompt_with_lock(
-                    Arc::clone(&task_inner),
-                    op_ctx,
-                    guard,
-                    params,
-                    record,
-                    prompt_lock,
-                    run,
-                );
-                tokio::pin!(running);
-                let result = tokio::select! {
-                    biased;
-                    _ = task_inner.shutdown.cancelled() => {
-                        cancel.cancel();
-                        running.await
-                    }
-                    result = &mut running => result,
-                };
-                if let Err(error) = result {
-                    tracing::warn!(session_id = %session_id, %error, "后台续跑提示执行失败");
-                }
-            });
-        })
+        };
+        inner.spawn_operation(cancel, Box::pin(task))
     }
 
     pub(crate) fn client_supports_ask(&self, connection_id: u64) -> bool {

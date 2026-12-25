@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workspace-hack"]
+members = ["crates/moc-acp", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workspace-hack"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -64,6 +64,7 @@ rustix = { version = "1", features = ["event"] }
 rquickjs = { version = "=0.14.0", features = ["loader"] }
 # 用户面文案本地化：workspace 单份静态排序目录（build.rs 线性解析 locales/*.toml）
 moc-i18n = { path = "crates/moc-i18n" }
+moc-llm-types = { path = "crates/moc-llm-types" }
 # 多家族离线分词计数：内嵌 zstd 压缩词表（OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
 moc-tok = { path = "crates/moc-tok" }
 # 纯文本表格→图表语义规划层（零外部依赖）

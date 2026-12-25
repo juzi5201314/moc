@@ -510,9 +510,8 @@ fn count_wire_diagnostics(
 #[allow(clippy::too_many_arguments)]
 fn try_fit_budget(
     cache: &ImageCache,
-    cfg: &LlmConfig,
+    encoder: codec::Encoder<'_>,
     clean_original: &ChatRequest,
-    stream: bool,
     image_messages: &[usize],
     stripped_history: &[usize],
     latest_user: usize,
@@ -585,11 +584,17 @@ fn try_fit_budget(
             }
         }
     }
-    let encoded = codec::encode(cfg, &req, stream)?;
+    let encoded = encoder.encode(&req)?;
     let wire_image_bytes: usize = collect_inline_lengths(&req, image_messages).iter().sum();
     if encoded.body.len() > max_bytes || wire_image_bytes > MAX_REQUEST_IMAGE_BYTES {
         let mut diag = *diagnostics;
-        count_wire_diagnostics(&req, image_messages, latest_user, &mut diag, encoded.body.len());
+        count_wire_diagnostics(
+            &req,
+            image_messages,
+            latest_user,
+            &mut diag,
+            encoded.body.len(),
+        );
         return Err(LlmError::RequestTooLarge(
             t!(
                 "llm.img.over_limit",
@@ -631,7 +636,12 @@ pub(crate) fn prepare(
     original: &ChatRequest,
     stream: bool,
 ) -> Result<PreparedRequest, LlmError> {
-    prepare_inner(cache, cfg, original, stream, true)
+    let encoder = codec::Encoder {
+        cfg,
+        stream,
+        media: crate::media::Blocks::Preview,
+    };
+    prepare_inner(cache, encoder, original, true)
 }
 
 pub(crate) fn prepare_wire(
@@ -639,15 +649,20 @@ pub(crate) fn prepare_wire(
     cfg: &LlmConfig,
     original: &ChatRequest,
     stream: bool,
+    media: &crate::media::PreparedMedia,
 ) -> Result<PreparedRequest, LlmError> {
-    prepare_inner(cache, cfg, original, stream, false)
+    let encoder = codec::Encoder {
+        cfg,
+        stream,
+        media: media.blocks(),
+    };
+    prepare_inner(cache, encoder, original, false)
 }
 
 fn prepare_inner(
     cache: &ImageCache,
-    cfg: &LlmConfig,
+    encoder: codec::Encoder<'_>,
     original: &ChatRequest,
-    stream: bool,
     keep_request: bool,
 ) -> Result<PreparedRequest, LlmError> {
     let max_bytes = original
@@ -685,7 +700,7 @@ fn prepare_inner(
         }
     }
     if image_messages.is_empty() {
-        let encoded = codec::encode(cfg, original, stream)?;
+        let encoded = encoder.encode(original)?;
         diagnostics.body_bytes = encoded.body.len();
         if encoded.body.len() > max_bytes {
             return Err(LlmError::RequestTooLarge(
@@ -712,7 +727,7 @@ fn prepare_inner(
         &image_messages,
         latest_user,
     )?;
-    let mut encoded = codec::encode(cfg, &req, stream)?;
+    let mut encoded = encoder.encode(&req)?;
     let mut lengths = collect_inline_lengths(&req, &image_messages);
     let mut image_bytes: usize = lengths.iter().sum();
     // 图片 MIME 变化最多多几个字节；预留逐图封套差额，最终再按精确编码长度验收。
@@ -734,7 +749,7 @@ fn prepare_inner(
         // 才按从最旧到最新顺序在请求副本中剥离历史旧图，绝不让历史积图锁死会话，也绝不静默丢弃当前轮图片。
         let (fitted_req, fitted_encoded) = loop {
             if lengths.is_empty() {
-                let reencoded = codec::encode(cfg, &req, stream)?;
+                let reencoded = encoder.encode(&req)?;
                 if reencoded.body.len() <= max_bytes {
                     break (req, reencoded);
                 }
@@ -756,9 +771,8 @@ fn prepare_inner(
             }
             match try_fit_budget(
                 cache,
-                cfg,
+                encoder,
                 &clean_original,
-                stream,
                 &image_messages,
                 &stripped_history,
                 latest_user,
@@ -802,7 +816,7 @@ fn prepare_inner(
                     if !dropped_any {
                         return Err(error);
                     }
-                    encoded = codec::encode(cfg, &req, stream)?;
+                    encoded = encoder.encode(&req)?;
                     image_bytes = lengths.iter().sum();
                     overhead = encoded
                         .body
@@ -1213,7 +1227,12 @@ fn flatten_rgba(image: &DynamicImage, avg_luma: u8) -> image::RgbImage {
 fn encode_png_rgb(rgb: &image::RgbImage) -> Result<Vec<u8>, LlmError> {
     let mut buf = Vec::new();
     PngEncoder::new_with_quality(&mut buf, CompressionType::Default, FilterType::Adaptive)
-        .write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
+        .write_image(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
         .map_err(image_error)?;
     Ok(buf)
 }
@@ -1338,13 +1357,7 @@ fn normalize(source: &ImageSource, budget: usize) -> Result<ImageSource, LlmErro
     } else {
         None
     };
-    let mut best = encode_for_budget(
-        &image,
-        alpha,
-        format == ImageFormat::Jpeg,
-        original,
-        budget,
-    )?;
+    let mut best = encode_for_budget(&image, alpha, format == ImageFormat::Jpeg, original, budget)?;
     let mut final_dimensions = (width, height);
     // 初始尺寸下所有格式仍超出预算时，按目标字节比估算缩放系数连续下探，直至装入预算或触及最小清晰度边长。
     let mut scale = 1.0f64;

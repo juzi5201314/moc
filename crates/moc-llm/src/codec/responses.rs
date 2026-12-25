@@ -27,12 +27,13 @@ mod persistent;
 const ENCRYPTED_REASONING_INCLUDE: &str = "reasoning.encrypted_content";
 
 /// 编码请求。
+#[cfg(test)]
 pub(crate) fn encode(
     cfg: &LlmConfig,
     req: &ChatRequest,
     stream: bool,
 ) -> Result<EncodedRequest, LlmError> {
-    encode_inspected(cfg, req, stream, None)?.into_wire("Responses")
+    encode_inspected(cfg, req, stream, None, crate::media::Blocks::Preview)?.into_wire("Responses")
 }
 
 pub(super) fn encode_inspected(
@@ -40,6 +41,7 @@ pub(super) fn encode_inspected(
     req: &ChatRequest,
     stream: bool,
     sources: Option<&mut Vec<super::RequestSource>>,
+    media: crate::media::Blocks<'_>,
 ) -> Result<EncodedRequest<Value>, LlmError> {
     let persistent = req
         .reasoning
@@ -61,7 +63,7 @@ pub(super) fn encode_inspected(
         text.remove("format");
     }
     body.insert("model".into(), Value::String(cfg.model.clone()));
-    let input = encode_input(cfg, native, req, &breakpoints, sources)?;
+    let input = encode_input(cfg, native, req, &breakpoints, sources, media)?;
     body.insert("input".into(), Value::Array(input));
     if !req.tools.is_empty() {
         let mut tools = Vec::with_capacity(req.tools.len());
@@ -341,6 +343,7 @@ fn encode_input(
     req: &ChatRequest,
     breakpoints: &BTreeSet<usize>,
     mut sources: Option<&mut Vec<super::RequestSource>>,
+    mut media: crate::media::Blocks<'_>,
 ) -> Result<Vec<Value>, LlmError> {
     let mut items = Vec::with_capacity(req.messages.len());
     // 连续 `Role::Tool` 批次附带的图片延后到所有 `function_call_output` 之后合并为一条 `user` 消息补发，
@@ -355,21 +358,12 @@ fn encode_input(
         if message.role != Role::Tool {
             flush_tool_images(&mut items, &mut pending_tool_images, sources.as_deref_mut());
         }
-        let temporary;
-        let message = if message.content.is_archived() {
-            temporary = Message {
-                role: message.role,
-                content: message.content.detached_archive(),
-            };
-            &temporary
-        } else {
-            message
-        };
+        let message = &*message.for_encoding();
         let first = items.len();
         let breakpoint = breakpoints.contains(&index);
         match message.role {
             Role::System | Role::Developer | Role::Custom | Role::User => {
-                items.push(encode_message_item(cfg, message, breakpoint)?);
+                items.push(encode_message_item(message, breakpoint, &mut media)?);
             }
             Role::Assistant => {
                 encode_assistant_items(plan, persistent, message, breakpoint, &mut items)?;
@@ -399,9 +393,9 @@ fn encode_input(
 
 /// 系统 / 开发者 / 用户消息：都是 `input` 里的 `message` item。
 fn encode_message_item(
-    _cfg: &LlmConfig,
     message: &Message,
     breakpoint: bool,
+    media: &mut crate::media::Blocks<'_>,
 ) -> Result<Value, LlmError> {
     let (role, text_type) = match message.role {
         Role::System => ("system", "input_text"),
@@ -431,7 +425,7 @@ fn encode_message_item(
                 ContentPart::Image { source, detail } => {
                     blocks.push(encode_image(source, *detail)?);
                 }
-                ContentPart::Media(media) => blocks.push(media.block()),
+                ContentPart::Media(item) => blocks.push(media.next(item)?),
                 other => return Err(unsupported_part(message.role, other)),
             }
         }

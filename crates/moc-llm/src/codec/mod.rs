@@ -133,19 +133,45 @@ fn validate_request(cfg: &LlmConfig, req: &ChatRequest) -> Result<(), LlmError> 
     validate_tool_history(&req.messages)
 }
 
-/// 按 [`LlmConfig::protocol`] 编码请求。
+/// 图片预算可能触发多次编码；每次都从同一份请求级媒体序列的开头读取。
+#[derive(Clone, Copy)]
+pub(crate) struct Encoder<'a> {
+    pub cfg: &'a LlmConfig,
+    pub stream: bool,
+    pub media: crate::media::Blocks<'a>,
+}
+
+impl Encoder<'_> {
+    pub(crate) fn encode(self, req: &ChatRequest) -> Result<EncodedRequest, LlmError> {
+        let Self { cfg, stream, media } = self;
+        validate_request(cfg, req)?;
+        match cfg.protocol {
+            Protocol::OpenAiChat => {
+                chat::encode_inspected(cfg, req, stream, None, media)?.into_wire("Chat")
+            }
+            Protocol::OpenAiResponses => {
+                responses::encode_inspected(cfg, req, stream, None, media)?.into_wire("Responses")
+            }
+            Protocol::AnthropicMessages => anthropic::encode(cfg, req, stream),
+            Protocol::GeminiGenerateContent => {
+                gemini::encode_inspected(cfg, req, stream, None, media)?.into_wire("Gemini")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn encode(
     cfg: &LlmConfig,
     req: &ChatRequest,
     stream: bool,
 ) -> Result<EncodedRequest, LlmError> {
-    validate_request(cfg, req)?;
-    match cfg.protocol {
-        Protocol::OpenAiChat => chat::encode(cfg, req, stream),
-        Protocol::OpenAiResponses => responses::encode(cfg, req, stream),
-        Protocol::AnthropicMessages => anthropic::encode(cfg, req, stream),
-        Protocol::GeminiGenerateContent => gemini::encode(cfg, req, stream),
+    Encoder {
+        cfg,
+        stream,
+        media: crate::media::Blocks::Preview,
     }
+    .encode(req)
 }
 
 /// 非流式响应解码；`capture_raw` 为真时把原始响应体存入 [`ChatResponse::raw`]。

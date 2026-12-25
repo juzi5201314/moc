@@ -1,7 +1,7 @@
 //! 音视频只在请求准备阶段解析成线上内容，历史和上下文检查均不触发上传。
 use crate::{ChatRequest, Client, ContentPart, EndpointStyle, LlmConfig, LlmError, Protocol, Role};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+pub use moc_llm_types::{Media, mime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,105 +19,92 @@ use tokio::{
 mod tests;
 mod upload;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct Media {
-    pub path: String,
-    pub size: u64,
-    pub sha256: String,
-    #[serde(skip)]
-    prepared: Option<Arc<Value>>,
-}
-
-pub fn mime(path: &Path) -> Option<&'static str> {
-    Some(
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "mp4" | "m4v" => "video/mp4",
-            "mov" => "video/quicktime",
-            "webm" => "video/webm",
-            "mpeg" | "mpg" => "video/mpeg",
-            "avi" => "video/avi",
-            "mp3" => "audio/mpeg",
-            "wav" => "audio/wav",
-            "m4a" => "audio/mp4",
-            "ogg" | "oga" => "audio/ogg",
-            "flac" => "audio/flac",
-            "aac" => "audio/aac",
-            _ => return None,
-        },
-    )
-}
-
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-impl Media {
-    pub async fn local(path: &Path, size: u64) -> Result<Self, LlmError> {
-        if size == 0 || size > MAX_BYTES {
-            return Err(LlmError::Encode(format!(
-                "音视频文件为空或超过 512 MiB：{}",
-                path.display()
-            )));
-        }
-        let path = path.display().to_string();
-        let mut input = tokio::fs::File::open(&path)
-            .await
-            .map_err(io_error)?
-            .take(size + 1);
-        let mut buf = vec![0; 128 * 1024];
-        let mut hash = Sha256::new();
-        loop {
-            let n = input.read(&mut buf).await.map_err(io_error)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-        }
-        if input.limit() != 1 {
-            return Err(LlmError::Encode(format!(
-                "媒体文件读取期间大小变更：{path}"
-            )));
-        }
-        Ok(Self {
-            path,
-            size,
-            sha256: format!("{:x}", hash.finalize()),
-            prepared: None,
-        })
+/// 记录本地媒体的大小和摘要，实际发送前重新校验。
+pub async fn local(path: &Path, size: u64) -> Result<Media, LlmError> {
+    if size == 0 || size > MAX_BYTES {
+        return Err(LlmError::Encode(format!(
+            "音视频文件为空或超过 512 MiB：{}",
+            path.display()
+        )));
     }
+    let path = path.display().to_string();
+    let mut input = tokio::fs::File::open(&path)
+        .await
+        .map_err(io_error)?
+        .take(size + 1);
+    let mut buf = vec![0; 128 * 1024];
+    let mut hash = Sha256::new();
+    loop {
+        let n = input.read(&mut buf).await.map_err(io_error)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    if input.limit() != 1 {
+        return Err(LlmError::Encode(format!(
+            "媒体文件读取期间大小变更：{path}"
+        )));
+    }
+    Ok(Media {
+        path,
+        size,
+        sha256: format!("{:x}", hash.finalize()),
+    })
+}
 
-    pub fn is_video(&self) -> bool {
-        mime(Path::new(&self.path)).is_some_and(|m| m.starts_with("video/"))
+async fn bytes(media: &Media) -> Result<Vec<u8>, LlmError> {
+    let mut bytes = Vec::with_capacity(media.size as usize + 1);
+    tokio::fs::File::open(&media.path)
+        .await
+        .map_err(io_error)?
+        .take(media.size + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(io_error)?;
+    if bytes.len() as u64 != media.size || format!("{:x}", Sha256::digest(&bytes)) != media.sha256 {
+        return Err(LlmError::Encode(format!(
+            "媒体文件已变更，请重新添加：{}",
+            media.path
+        )));
     }
-
-    pub(crate) fn block(&self) -> Value {
-        self.prepared
-            .as_deref()
-            .cloned()
-            .unwrap_or_else(|| json!({"type":"local_media", "path":self.path,"bytes":self.size}))
-    }
-
-    async fn bytes(&self) -> Result<Vec<u8>, LlmError> {
-        let mut bytes = Vec::with_capacity(self.size as usize + 1);
-        tokio::fs::File::open(&self.path)
-            .await
-            .map_err(io_error)?
-            .take(self.size + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(io_error)?;
-        if bytes.len() as u64 != self.size || format!("{:x}", Sha256::digest(&bytes)) != self.sha256
-        {
-            return Err(LlmError::Encode(format!(
-                "媒体文件已变更，请重新添加：{}",
-                self.path
-            )));
-        }
-        Ok(bytes)
-    }
+    Ok(bytes)
 }
 
 fn io_error(error: std::io::Error) -> LlmError {
     LlmError::Encode(format!("读取媒体文件失败：{error}"))
+}
+
+/// 上传凭据和内联数据只属于本次请求，绝不写回消息或归档。图片降级重编码不改变媒体顺序。
+pub(crate) struct PreparedMedia(Vec<(Media, Value)>);
+
+#[derive(Clone, Copy)]
+pub(crate) enum Blocks<'a> {
+    Preview,
+    Wire(&'a [(Media, Value)]),
+}
+
+impl PreparedMedia {
+    pub(crate) fn blocks(&self) -> Blocks<'_> {
+        Blocks::Wire(&self.0)
+    }
+}
+
+impl Blocks<'_> {
+    pub(crate) fn next(&self, media: &Media) -> Result<Value, LlmError> {
+        match self {
+            Self::Preview => {
+                Ok(json!({"type":"local_media", "path":media.path,"bytes":media.size}))
+            }
+            Self::Wire(blocks) => blocks
+                .iter()
+                .find(|(expected, _)| expected == media)
+                .map(|(_, block)| block.clone())
+                .ok_or_else(|| LlmError::Encode("请求中的音视频未准备".into())),
+        }
+    }
 }
 
 // 同一客户端内并发重放共用一次上传。只缓存短期文件引用，不缓存原文、鉴权头或内联数据。
@@ -168,25 +155,23 @@ impl UploadCache {
         &self,
         client: &Client,
         cfg: &LlmConfig,
-        req: &mut ChatRequest,
-    ) -> Result<(), LlmError> {
-        let mut locations = Vec::new();
-        for (i, message) in req
-            .messages
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.role == Role::User && m.content.has_media())
-        {
+        req: &ChatRequest,
+    ) -> Result<PreparedMedia, LlmError> {
+        let mut attachments = Vec::new();
+        for message in &req.messages {
+            if message.role != Role::User || !message.content.has_media() {
+                continue;
+            }
             message.content.with_parts(|parts| {
-                for (j, part) in parts.iter().enumerate() {
-                    if matches!(part, ContentPart::Media(_)) {
-                        locations.push((i, j));
+                for part in parts {
+                    if let ContentPart::Media(media) = part {
+                        attachments.push(media.as_ref().clone());
                     }
                 }
             });
         }
-        if locations.is_empty() {
-            return Ok(());
+        if attachments.is_empty() {
+            return Ok(PreparedMedia(Vec::new()));
         }
         // 限制原始媒体的峰值内存，不占用普通请求的图片预处理许可。
         static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -199,10 +184,8 @@ impl UploadCache {
         let mut inline = (max / 2).min(16 * 1024 * 1024);
         let headers = crate::codec::common_headers(cfg, req).into_vec();
         let mut remaining = max;
-        for (i, j) in locations {
-            let ContentPart::Media(media) = &mut req.messages[i].content[j] else {
-                unreachable!()
-            };
+        let mut blocks = Vec::with_capacity(attachments.len());
+        for media in attachments {
             let mime = mime(Path::new(&media.path))
                 .ok_or_else(|| LlmError::Encode("无法识别音视频格式".into()))?;
             let video = media.is_video();
@@ -223,7 +206,7 @@ impl UploadCache {
                 {
                     remaining -= encoded_size;
                     let format = if mime == "audio/mpeg" { "mp3" } else { "wav" };
-                    json!({"type":"input_audio","input_audio":{"data": STANDARD.encode(media.bytes().await?),"format":format}})
+                    json!({"type":"input_audio","input_audio":{"data": STANDARD.encode(bytes(&media).await?),"format":format}})
                 }
                 Protocol::GeminiGenerateContent
                     if encoded_size <= inline
@@ -232,20 +215,22 @@ impl UploadCache {
                 {
                     inline = inline.saturating_sub(encoded_size);
                     remaining -= encoded_size;
-                    json!({"inlineData":{"mimeType":mime,"data":STANDARD.encode(media.bytes().await?)}})
+                    json!({"inlineData":{"mimeType":mime,"data":STANDARD.encode(bytes(&media).await?)}})
                 }
                 Protocol::OpenAiResponses if !video && encoded_size <= inline => {
                     inline -= encoded_size;
                     let url = format!(
                         "data:{mime};base64,{}",
-                        STANDARD.encode(media.bytes().await?)
+                        STANDARD.encode(bytes(&media).await?)
                     );
                     json!({"type":"input_audio","audio_url":url})
                 }
                 Protocol::GeminiGenerateContent | Protocol::OpenAiResponses
                     if cfg.endpoint == EndpointStyle::Default =>
                 {
-                    let id = self.uploaded_id(client, cfg, &headers, mime, media).await?;
+                    let id = self
+                        .uploaded_id(client, cfg, &headers, mime, &media)
+                        .await?;
                     if cfg.protocol == Protocol::GeminiGenerateContent {
                         json!({"fileData":{"mimeType":mime,"fileUri":id}})
                     } else if video {
@@ -260,8 +245,8 @@ impl UploadCache {
                     )));
                 }
             };
-            media.prepared = Some(Arc::new(block));
+            blocks.push((media, block));
         }
-        Ok(())
+        Ok(PreparedMedia(blocks))
     }
 }

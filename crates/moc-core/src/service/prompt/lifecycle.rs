@@ -538,42 +538,30 @@ pub(crate) async fn run_prompt_with_lock(
                 Arc::clone(&op_ctx.events),
             );
             let task_inner = Arc::clone(&inner);
-            let task_record = Arc::clone(&record);
-            let task_sid = session_id.clone();
             let cancel = next_guard.cancel.clone();
-            let mut prompts = inner.prompts.lock().await;
-            if !inner.shutdown.is_cancelled() {
-                prompts.spawn(async move {
-                    let running = crate::service::mode::run_plan_approve_with_lock(
-                        Arc::clone(&task_inner),
-                        next_op,
-                        next_guard,
-                        SessionPlanApproveParams {
-                            session_id: task_sid.clone(),
-                            plan_id,
-                            action: PlanAction::ExecuteCompacted,
-                            execution_engine: None,
-                            execution_model: None,
-                            auto_execute: true,
-                        },
-                        task_record,
-                        prompt_lock,
-                    );
-                    tokio::pin!(running);
-                    let outcome = tokio::select! {
-                        biased;
-                        _ = task_inner.shutdown.cancelled() => {
-                            cancel.cancel();
-                            running.await
-                        }
-                        outcome = &mut running => outcome,
-                    };
-                    if let Err(error) = outcome {
-                        tracing::warn!(session_id = %task_sid, %error, "Unattended 自动批准并执行计划失败");
-                    }
-                });
-                return result;
-            }
+            let task = async move {
+                let outcome = crate::service::mode::run_plan_approve_with_lock(
+                    task_inner,
+                    next_op,
+                    next_guard,
+                    SessionPlanApproveParams {
+                        session_id: session_id.clone(),
+                        plan_id,
+                        action: PlanAction::ExecuteCompacted,
+                        execution_engine: None,
+                        execution_model: None,
+                        auto_execute: true,
+                    },
+                    record,
+                    prompt_lock,
+                )
+                .await;
+                if let Err(error) = outcome {
+                    tracing::warn!(%session_id, %error, "Unattended 自动批准并执行计划失败");
+                }
+            };
+            inner.spawn_operation(cancel, Box::pin(task)).await;
+            return result;
         }
     }
 

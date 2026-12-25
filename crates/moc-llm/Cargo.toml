@@ -19,17 +19,16 @@ tokio.workspace = true
 anyhow.workspace = true
 futures-core.workspace = true
 bytes.workspace = true
-chrono.workspace = true
+moc-llm-types.workspace = true
 tracing.workspace = true
 xxhash-rust.workspace = true
 base64.workspace = true
 sha2.workspace = true
 image.workspace = true
 thiserror.workspace = true
-schemars = { version = "1.2.3", optional = true }
 
 [features]
-schema = ["dep:schemars"]
+schema = ["moc-llm-types/schema"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

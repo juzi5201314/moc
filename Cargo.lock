@@ -2885,14 +2885,13 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "bytes",
- "chrono",
  "futures-core",
  "image",
  "moc-i18n",
+ "moc-llm-types",
  "moc-workspace-hack",
  "reqwest",
  "rustls",
- "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2",
@@ -2901,6 +2900,19 @@ dependencies = [
  "tracing",
  "wiremock",
  "xxhash-rust",
+]
+
+[[package]]
+name = "moc-llm-types"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chrono",
+ "moc-i18n",
+ "moc-workspace-hack",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2945,7 +2957,7 @@ name = "moc-protocol"
 version = "0.1.0"
 dependencies = [
  "moc-i18n",
- "moc-llm",
+ "moc-llm-types",
  "moc-workspace-hack",
  "schemars 1.2.3",
  "serde",

@@ -809,26 +809,11 @@ impl Core {
         running: impl Future<Output = Result<T, RpcError>> + Send + 'static,
     ) -> Result<T, RpcError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let inner = Arc::clone(&self.inner);
-        {
-            let mut prompts = self.inner.prompts.lock().await;
-            if self.inner.shutdown.is_cancelled() {
-                return Err(RpcError::of(RpcErrorCode::RequestCancelled));
-            }
-            while let Some(result) = prompts.try_join_next() {
-                if let Err(error) = result {
-                    tracing::error!(%error, "会话操作任务失败");
-                }
-            }
-            prompts.spawn(async move {
-                tokio::pin!(running);
-                let result = tokio::select! {
-                    biased;
-                    _ = inner.shutdown.cancelled() => { cancel.cancel(); running.await },
-                    result = &mut running => result,
-                };
-                let _ = sender.send(result);
-            });
+        let task = async move {
+            let _ = sender.send(running.await);
+        };
+        if !self.inner.spawn_operation(cancel, Box::pin(task)).await {
+            return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
         receiver.await.map_err(protocol_to_rpc)?
     }
@@ -1317,6 +1302,29 @@ mod tests {
         assert_eq!(cancelled.code, RpcErrorCode::RequestCancelled.code());
     }
 
+    #[tokio::test]
+    async fn disconnected_operation_still_drains_on_shutdown() {
+        let (_dir, core) = test_core();
+        // 独立令牌模拟预准入操作，不能依靠 shutdown 的子令牌自动传播取消。
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finished, drained) = tokio::sync::oneshot::channel();
+        let operation = core.run_operation(cancel.clone(), async move {
+            started.send(()).unwrap();
+            cancel.cancelled().await;
+            finished.send(()).unwrap();
+            Ok(())
+        });
+        tokio::select! {
+            result = operation => panic!("未停机就结束了操作：{result:?}"),
+            result = ready => result.unwrap(),
+        }
+        // select 已丢弃 RPC 等待端；停机仍须取消并等待托管任务收尾。
+        tokio::time::timeout(std::time::Duration::from_secs(5), core.shutdown())
+            .await
+            .expect("停机未能排空操作");
+        drained.await.expect("操作在收尾前被丢弃");
+    }
     #[tokio::test]
     async fn run_admitted_operation_cancels_on_shutdown_and_releases_guard() {
         let (_dir, core) = test_core();

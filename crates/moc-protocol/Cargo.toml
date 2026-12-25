@@ -11,7 +11,7 @@ doctest = false
 [dependencies]
 moc-workspace-hack.workspace = true
 moc-i18n.workspace = true
-moc-llm = { path = "../moc-llm" }
+moc-llm-types.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true
@@ -21,7 +21,7 @@ tracing.workspace = true
 schemars = { version = "1.2.3", optional = true }
 
 [features]
-schema = ["dep:schemars", "moc-llm/schema"]
+schema = ["dep:schemars", "moc-llm-types/schema"]
 
 [[test]]
 name = "protocol_schema"

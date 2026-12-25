@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use bytes::Bytes;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::types::ContentPart;
+use crate::{ContentPart, Message};
 
 /// 对外仍是同样的内容数组；归档字节不可变且在构造时完整校验。
 #[derive(Clone)]
@@ -60,6 +60,21 @@ impl Storage {
         match self {
             Self::Resident(parts) => parts,
             Self::Archived(mut archive) => archive.parsed.take().unwrap_or_else(|| archive.parse()),
+        }
+    }
+}
+
+impl Message {
+    /// 临时遍历整条消息时复用驻留正文；冷归档只解码一次，不填充历史缓存或复制工具索引。
+    pub fn for_encoding(&self) -> std::borrow::Cow<'_, Self> {
+        match self.content.0.as_ref() {
+            Storage::Archived(archive) if archive.parsed.get().is_none() => {
+                std::borrow::Cow::Owned(Self {
+                    role: self.role,
+                    content: archive.parse().into(),
+                })
+            }
+            _ => std::borrow::Cow::Borrowed(self),
         }
     }
 }
@@ -155,14 +170,6 @@ impl MessageContent {
         }
     }
 
-    /// 临时编码持有独立解码槽；即使原归档尚冷，也不让临时解析加热所有者。
-    pub(crate) fn detached_archive(&self) -> Self {
-        match self.0.as_ref() {
-            Storage::Archived(archive) => Self(Arc::new(Storage::Archived(archive.clone()))),
-            _ => self.clone(),
-        }
-    }
-
     /// 归档的索引权重，不把可由操作系统回收的映射页算成堆中的正文副本。
     pub fn archive_index_bytes(&self) -> Option<usize> {
         match self.0.as_ref() {
@@ -233,7 +240,7 @@ impl MessageContent {
     }
 }
 fn part_heap_capacity_bytes(part: &ContentPart) -> usize {
-    use crate::types::{ContentPart as Part, ImageSource, ReasoningBlock};
+    use crate::{ContentPart as Part, ImageSource, ReasoningBlock};
 
     match part {
         Part::Text(text) | Part::ResponsePhase(text) => text.capacity(),

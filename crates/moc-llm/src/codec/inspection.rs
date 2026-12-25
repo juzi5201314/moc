@@ -29,16 +29,19 @@ pub fn inspect_request(
 ) -> Result<RequestInspection, LlmError> {
     super::validate_request(cfg, req)?;
     let mut sources = Vec::new();
+    let media = crate::media::Blocks::Preview;
     let encoded = match cfg.protocol {
-        Protocol::OpenAiChat => super::chat::encode_inspected(cfg, req, stream, Some(&mut sources)),
+        Protocol::OpenAiChat => {
+            super::chat::encode_inspected(cfg, req, stream, Some(&mut sources), media)
+        }
         Protocol::OpenAiResponses => {
-            super::responses::encode_inspected(cfg, req, stream, Some(&mut sources))
+            super::responses::encode_inspected(cfg, req, stream, Some(&mut sources), media)
         }
         Protocol::AnthropicMessages => {
             super::anthropic::encode_inspected(cfg, req, stream, Some(&mut sources))
         }
         Protocol::GeminiGenerateContent => {
-            super::gemini::encode_inspected(cfg, req, stream, Some(&mut sources))
+            super::gemini::encode_inspected(cfg, req, stream, Some(&mut sources), media)
         }
     }?;
     Ok(RequestInspection {

@@ -81,7 +81,6 @@
 pub mod client;
 pub mod codec;
 pub mod config;
-mod content;
 pub mod error;
 pub mod guard;
 pub mod image_gen;
@@ -108,14 +107,15 @@ pub use images::{
     ImageBytesInfo, RequestDiagnostics, image_dimensions, inspect_image_bytes,
     make_tool_preview_image, validate_image, validate_image_bytes,
 };
+pub use moc_llm_types::message_content;
 pub use retry::RetryPolicy;
 pub use stream::ChatStream;
 pub use traffic::{HTTP_RX_BYTES, HTTP_TX_BYTES, record_rx, record_tx};
 pub use types::{
     ChatRequest, ChatResponse, ContentPart, Effort, FinishReason, ImageDetail, ImageSource,
     Message, MessageContent, ReasoningBlock, ReasoningConfig, ReasoningEcho, ReasoningItem,
-    ReasoningSummary, RequestOptions, ResponseFormat, Role, StreamEvent, ToolCall, ToolChoice,
-    ToolDef, ToolResult, Usage,
+    ReasoningSummary, RequestOptions, ResponseFormat, Role, StreamEvent, ToolArgumentsError,
+    ToolCall, ToolChoice, ToolDef, ToolResult, Usage,
 };
 
 /// 幂等安装 rustls 的 `ring` 加密后端（`reqwest` 启用 `rustls-no-provider` 时必须先注册）。

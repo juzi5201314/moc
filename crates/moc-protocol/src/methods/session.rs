@@ -333,7 +333,7 @@ pub struct SessionTools;
 impl Method for SessionTools {
     const NAME: &'static str = "session/tools";
     type Params = SessionToolsParams;
-    type Result = Vec<moc_llm::ToolDef>;
+    type Result = Vec<crate::ToolDef>;
     crate::method::json_codec!();
 }
 impl ClientRequest for SessionTools {}
