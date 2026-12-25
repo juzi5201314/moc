@@ -533,7 +533,7 @@ async fn forward_to_builtins(
         return Ok(outcome);
     }
 
-    let anchor_scope = ctx.anchors.begin_rollback_scope();
+    let anchor_scope = ctx.anchors.begin_forwarded_reads();
     let mut sections = Vec::with_capacity(verdict.suggestions.len());
     let mut images = Vec::new();
     let mut any_error = false;

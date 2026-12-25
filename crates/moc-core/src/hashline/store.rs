@@ -1,6 +1,6 @@
 //! 每个会话的文件快照、tag 版本链与 undo 历史。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -328,16 +328,66 @@ pub struct AnchorStore {
     files: RwLock<HashMap<PathBuf, ServedFile>>,
     undo: RwLock<UndoHistory>,
     noop: Mutex<Option<(String, usize)>>,
-    /// `execute` 执行期间记录被触碰路径的原有状态，供输出截断时精确回滚。
+    /// 记录工具触碰路径的原有状态，供输出截断时精确回滚。
     /// 锁序：`files` → `rollback` → `dirty` → `removed`，避免与其它写入路径死锁。
-    rollback: Mutex<Option<HashMap<PathBuf, SavedFile>>>,
+    rollback: Mutex<RollbackScopes>,
     dirty: Mutex<HashSet<PathBuf>>,
     removed: Mutex<HashSet<PathBuf>>,
     restored: tokio::sync::OnceCell<PathBuf>,
     persistence: tokio::sync::Mutex<()>,
 }
 
-/// 一次 `execute` 调用的锚点回滚守卫；未显式回滚时在 Drop 自动提交并清空记录。
+type SavedFiles = HashMap<PathBuf, SavedFile>;
+
+/// `execute` 和 `bash` 都是串行屏障，唯一允许的嵌套是脚本内的只读批量转发。
+#[derive(Default)]
+struct RollbackScopes {
+    execute: Option<SavedFiles>,
+    forwarded: Option<SavedFiles>,
+}
+
+impl RollbackScopes {
+    fn all_mut(&mut self) -> impl Iterator<Item = &mut SavedFiles> {
+        self.execute.iter_mut().chain(&mut self.forwarded)
+    }
+
+    fn capture(
+        &mut self,
+        files: &HashMap<PathBuf, ServedFile>,
+        path: &Path,
+    ) -> Option<&mut SavedFile> {
+        let saved = self.forwarded.as_mut().or(self.execute.as_mut())?;
+        Some(
+            saved
+                .entry(path.to_path_buf())
+                .or_insert_with(|| SavedFile::new(files.get(path).cloned())),
+        )
+    }
+
+    fn pop(&mut self) -> SavedFiles {
+        self.forwarded
+            .take()
+            .or_else(|| self.execute.take())
+            .expect("守卫对应的作用域仍在")
+    }
+
+    fn commit(&mut self) {
+        let saved = self.pop();
+        if let Some(parent) = &mut self.execute {
+            // 成功转发只表示脚本拿到了结果，仍需按脚本最终交付的页面核对权限。
+            for (path, child) in saved {
+                match parent.entry(path) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(child);
+                    }
+                    Entry::Occupied(mut slot) => slot.get_mut().merge_reads(child),
+                }
+            }
+        }
+    }
+}
+
+/// 未显式回滚时，在 Drop 将本次读取提交给外层脚本或会话。
 pub struct AnchorRollbackGuard<'a> {
     store: &'a AnchorStore,
     active: bool,
@@ -361,7 +411,7 @@ impl AnchorRollbackGuard<'_> {
 impl Drop for AnchorRollbackGuard<'_> {
     fn drop(&mut self) {
         if self.active {
-            *self.store.rollback.lock() = None;
+            self.store.rollback.lock().commit();
         }
     }
 }
@@ -421,7 +471,7 @@ impl AnchorStore {
             files: RwLock::new(HashMap::new()),
             undo: RwLock::new(UndoHistory::default()),
             noop: Mutex::new(None),
-            rollback: Mutex::new(None),
+            rollback: Mutex::default(),
             dirty: Mutex::new(HashSet::new()),
             removed: Mutex::new(HashSet::new()),
             restored: tokio::sync::OnceCell::new(),
@@ -429,12 +479,22 @@ impl AnchorStore {
         }
     }
 
-    /// 开启一次锚点变更追踪，用于 `execute` 输出被截断时撤回未完整送达模型的锚点。
-    /// 调用方保证同一会话内不会并发开启多个作用域（`execute` 非并行安全且禁止嵌套）。
+    /// 跟踪整个 `execute`，撤回未完整送达模型的锚点。
     pub fn begin_rollback_scope(&self) -> AnchorRollbackGuard<'_> {
         let mut rollback = self.rollback.lock();
-        debug_assert!(rollback.is_none(), "同一会话不应嵌套开启锚点回滚作用域");
-        *rollback = Some(HashMap::new());
+        debug_assert!(rollback.execute.is_none() && rollback.forwarded.is_none());
+        rollback.execute = Some(HashMap::new());
+        AnchorRollbackGuard {
+            store: self,
+            active: true,
+        }
+    }
+
+    /// 合并输出被截断时，只撤销这批转发读取，保留脚本先前的读取和编辑。
+    pub(crate) fn begin_forwarded_reads(&self) -> AnchorRollbackGuard<'_> {
+        let mut rollback = self.rollback.lock();
+        debug_assert!(rollback.forwarded.is_none());
+        rollback.forwarded = Some(HashMap::new());
         AnchorRollbackGuard {
             store: self,
             active: true,
@@ -444,9 +504,7 @@ impl AnchorStore {
     fn rollback_scope(&self, visible: &[&str]) -> Revoked {
         let mut files = self.files.write();
         let mut revoked = Revoked::default();
-        let Some(saved) = self.rollback.lock().take() else {
-            return revoked;
-        };
+        let saved = self.rollback.lock().pop();
 
         if saved.is_empty() {
             return revoked;
@@ -500,18 +558,6 @@ impl AnchorStore {
         revoked
     }
 
-    fn capture_before_mutation(
-        rollback: &mut Option<HashMap<PathBuf, SavedFile>>,
-        files: &HashMap<PathBuf, ServedFile>,
-        path: &Path,
-    ) {
-        if let Some(saved) = rollback.as_mut() {
-            saved
-                .entry(path.to_path_buf())
-                .or_insert_with(|| SavedFile::new(files.get(path).cloned()));
-        }
-    }
-
     pub fn served(&self, path: &Path) -> Option<ServedFile> {
         self.files.read().get(path).cloned()
     }
@@ -548,20 +594,20 @@ impl AnchorStore {
         if !files.contains_key(&path) && files.len() >= MAX_FILES {
             // 锚点无顺序语义，任意淘汰即可；删除记录会在 flush 时清理旧 JSON。
             if let Some(evicted) = files.keys().next().cloned() {
-                Self::capture_before_mutation(&mut rollback, &files, &evicted);
+                rollback.capture(&files, &evicted);
                 files.remove(&evicted);
                 self.dirty.lock().remove(&evicted);
                 self.removed.lock().insert(evicted);
             }
         }
-        Self::capture_before_mutation(&mut rollback, &files, &path);
+        let saved = rollback.capture(&files, &path);
         let tag = files
             .entry(path.clone())
             .or_default()
             .serve_digest(epoch, len, digest, windows);
         if let Some((text, offset)) = display {
             text.replace_range(offset..offset + 4, &crate::hashline::tag_text(tag));
-            if let Some(saved) = rollback.as_mut().and_then(|scope| scope.get_mut(&path)) {
+            if let Some(saved) = saved {
                 // 路径取宿主生成的 [path#TAG]，不暴露资源的内部存储路径。
                 saved.track(epoch, windows, text, &text[1..offset - 1]);
             }
@@ -574,17 +620,17 @@ impl AnchorStore {
     pub fn commit_edit(&self, path: PathBuf, served: ServedFile) {
         let mut files = self.files.write();
         let mut rollback = self.rollback.lock();
+        debug_assert!(rollback.forwarded.is_none(), "只读转发期间不能提交编辑");
         if !files.contains_key(&path) && files.len() >= MAX_FILES {
             // 编辑写入也可能首次登记路径，继续遵守会话锚点上限。
             if let Some(evicted) = files.keys().next().cloned() {
-                Self::capture_before_mutation(&mut rollback, &files, &evicted);
+                rollback.capture(&files, &evicted);
                 files.remove(&evicted);
                 self.dirty.lock().remove(&evicted);
                 self.removed.lock().insert(evicted);
             }
         }
-        Self::capture_before_mutation(&mut rollback, &files, &path);
-        if let Some(entry) = rollback.as_mut().and_then(|saved| saved.get_mut(&path)) {
+        if let Some(entry) = rollback.capture(&files, &path) {
             entry.advance(files.get(&path), &served);
         }
         files.insert(path.clone(), served);
@@ -604,6 +650,7 @@ impl AnchorStore {
         if let Some(entry) = self
             .rollback
             .lock()
+            .execute
             .as_mut()
             .and_then(|saved| saved.get_mut(path))
             && let Some(epoch) = files.get(path).and_then(|file| file.epoch)
@@ -628,11 +675,11 @@ impl AnchorStore {
 
     pub fn invalidate(&self, path: &Path) {
         let mut files = self.files.write();
-        if let Some(saved) = self.rollback.lock().as_mut()
-            && let Some(entry) = saved.get_mut(path)
-        {
-            // 物理文件变化或超限导致的失效不可被回滚复活。
-            *entry = SavedFile::new(None);
+        // 物理文件变化或超限导致的失效不可被任一层回滚复活。
+        for saved in self.rollback.lock().all_mut() {
+            if let Some(entry) = saved.get_mut(path) {
+                *entry = SavedFile::new(None);
+            }
         }
         if let Some(served) = files.get_mut(path) {
             served.invalidate();
@@ -643,7 +690,7 @@ impl AnchorStore {
     /// 批量失效所有已缓存文件锚点并清空撤销栈（用于切换 Git 分支等整树变化）。
     pub fn invalidate_all(&self) {
         let mut files = self.files.write();
-        if let Some(saved) = self.rollback.lock().as_mut() {
+        for saved in self.rollback.lock().all_mut() {
             for entry in saved.values_mut() {
                 *entry = SavedFile::new(None);
             }
@@ -888,6 +935,39 @@ mod tests {
             store.served(&overwritten).is_none(),
             "作用域内失效的文件不得因回滚复活"
         );
+    }
+
+    #[test]
+    fn forwarded_rollback_preserves_outer_reads_until_execute_finishes() {
+        let store = AnchorStore::new();
+        let path = PathBuf::from("f");
+        let invalid = PathBuf::from("invalid");
+        let read = |path: &Path, line| {
+            store.record_page(
+                path.to_owned(),
+                id(1),
+                3,
+                || 7,
+                std::slice::from_ref(&(line..line + 1)),
+                None,
+            );
+        };
+        read(&path, 0);
+        read(&invalid, 0);
+        let execute = store.begin_rollback_scope();
+        read(&path, 1);
+        read(&invalid, 1);
+        let batch = store.begin_forwarded_reads();
+        read(&path, 2);
+        read(&invalid, 2);
+        store.invalidate(&invalid);
+        batch.rollback();
+        let prior = store.served(&path).unwrap();
+        assert!(prior.is_seen(1) && !prior.is_seen(2));
+        execute.rollback();
+        let original = store.served(&path).unwrap();
+        assert!(original.is_seen(0) && !original.is_seen(1));
+        assert!(store.served(&invalid).is_none(), "外层回滚不能复活失效锚点");
     }
 
     #[test]
