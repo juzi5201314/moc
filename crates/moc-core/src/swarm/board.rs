@@ -539,6 +539,7 @@ impl Tx {
         brief: bool,
     ) -> Result<u64, CoreError> {
         let sender = self.state.member(actor)?;
+        let is_monitor = sender.kind == Some(SwarmKind::Monitor);
         let channel = channel
             .or_else(|| sender.channels.first().map(String::as_str))
             .unwrap_or(MAIN)
@@ -589,6 +590,7 @@ impl Tx {
                 m.unread += 1;
                 let skip_broadcast_wake = broadcast
                     && !explicit
+                    && m.mentions_only
                     && m.done
                     && m.status == SwarmStatus::Waiting
                     && m.kind.is_some_and(|k| !k.auxiliary());
@@ -601,7 +603,7 @@ impl Tx {
                     && m.status != SwarmStatus::Stopped
                     && m.kind != Some(SwarmKind::Monitor)
                 {
-                    if actor == COORDINATOR
+                    if !is_monitor
                         && addressed
                         && !broadcast
                         && m.kind.is_some_and(|k| !k.auxiliary())

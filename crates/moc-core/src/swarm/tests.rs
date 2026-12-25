@@ -273,9 +273,9 @@ fn role_specific_builtin_skills_and_tools_are_not_user_shortcuts() {
         if matches!(role, Role::Coordinator(_)) {
             assert!(
                 plain.permits("bash")
-                    && !plain.permits("job")
-                    && !plain.permits("write")
-                    && !plain.permits("edit")
+                    && plain.permits("job")
+                    && plain.permits("write")
+                    && plain.permits("edit")
             );
         }
         let mut def = crate::tools::Tool::def(&BoardTool("swarm"));
@@ -1380,6 +1380,23 @@ async fn coordinator_mention_resets_done_and_status_reports_slots() {
     assert!(reopened.state.member("deploy").unwrap().done);
     assert!(!reopened.state.member("frontend").unwrap().done);
 
+    // 同侪非广播定向 @ 点名（如审查/交接退回）同样重置 done，且历史回填一致。
+    reopened
+        .post(
+            "frontend",
+            None,
+            "@deploy [review] verify rollback".into(),
+            None,
+            false,
+        )
+        .unwrap();
+    assert!(!reopened.state.member("deploy").unwrap().done);
+    reopened.commit().await.unwrap();
+    let mut reopened = Tx::open(inner, &root).await.unwrap();
+    reopened.state.member_mut("deploy").unwrap().done = false;
+    super::api::backfill_done(&mut reopened.state, &reopened.store.posts);
+    assert!(!reopened.state.member("deploy").unwrap().done);
+
     // kill 退役旧成员后释放名额，但 total 仍保留历史条目。
     reopened.state.kill(COORDINATOR, "deploy").unwrap();
     let after_kill = reopened.status(0, 32);
@@ -1883,11 +1900,20 @@ async fn broadcast_skips_idle_done_workers_and_api_start_preserves_done_and_appr
     assert!(tx.state.member("done-w").unwrap().done);
     let unread_before = tx.state.member("done-w").unwrap().unread;
 
-    // @all 跳过空闲已完成工蜂的唤醒，但仍计未读且唤醒未完工工蜂。
+    // @all 跳过默认 mentions_only=true 的空闲已完成工蜂，但仍计未读且唤醒未完工工蜂；
+    // 若已完成工蜂显式以 mentions_only=false 找活等待，则 @all 照常唤醒。
     tx.post(COORDINATOR, None, "@all sync".into(), None, false).unwrap();
     assert_eq!(tx.state.member("done-w").unwrap().unread, unread_before + 1);
     assert!(!tx.state.mail.contains_key("done-w"));
     assert!(tx.state.mail.contains_key("open-w"));
+
+    tx.state.member_mut("done-w").unwrap().mentions_only = false;
+    tx.post(COORDINATOR, None, "@all open work".into(), None, false)
+        .unwrap();
+    assert!(tx.state.mail.contains_key("done-w"));
+    assert!(tx.state.member("done-w").unwrap().done);
+    tx.state.member_mut("done-w").unwrap().mentions_only = true;
+    tx.state.mail.clear();
 
     // 显式 @all @done-w 仍可唤醒（按 3f7e8007 规则，含 @all 广播时不重置 done）；
     // 随后单独定向 @done-w 会重置 done=false。

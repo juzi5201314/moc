@@ -105,19 +105,6 @@ impl CoreInner {
         self.reset_provider_gates();
     }
 
-    /// 当前请求所属会话是否启用 WebUI 嵌入式交互组件（仅顶层 webui 会话且 `web.toml` 的 `widgets = true`）。
-    pub(crate) fn web_widgets_enabled(&self, ctx: &RequestContext, subagent: bool) -> bool {
-        self.web_render_options(ctx, subagent).widgets
-    }
-
-    pub(crate) fn effective_web_widgets_enabled(
-        &self,
-        caps: &ClientCapabilitySnapshot,
-        subagent: bool,
-    ) -> bool {
-        self.effective_web_render_options(caps, subagent).widgets
-    }
-
     /// 一次性解析当前请求对应的 WebUI 渲染与提示词增强选项（仅顶层 WebUI 会话生效，子代理与非 WebUI 均关闭）。
     pub(crate) fn web_render_options(
         &self,

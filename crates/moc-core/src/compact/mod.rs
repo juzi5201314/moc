@@ -501,9 +501,6 @@ pub(crate) async fn model_context(
             &plugins,
             state.session.agent_preset.as_deref(),
         ),
-    )
-    .with_swarm_widgets(
-        skill_flags.web_widgets && config.skills.enabled && effective_caps.frontend == "webui",
     );
     let ask_supported = inner.ask_available_for_caps(&effective_caps, state.session.autonomy);
     let tool_declarations = inner

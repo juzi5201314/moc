@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use moc_protocol::methods::{
-    SwarmAction, SwarmControlParams, SwarmMessagesParams, SwarmMessagesResult, SwarmPhase,
-    SwarmStatus, SwarmSummary, SwarmViewResult,
+    SwarmAction, SwarmControlParams, SwarmKind, SwarmMessagesParams, SwarmMessagesResult,
+    SwarmPhase, SwarmStatus, SwarmSummary, SwarmViewResult,
 };
 use moc_protocol::{RequestContext, RpcError};
 
@@ -465,7 +465,12 @@ pub(super) fn backfill_done(state: &mut State, posts: &[super::board::Post]) {
         if m.control || is_brief_post(m) {
             continue;
         }
-        if m.author == COORDINATOR && !m.broadcast {
+        let is_monitor = state
+            .view
+            .members
+            .iter()
+            .any(|mem| mem.name == m.author && mem.kind == Some(SwarmKind::Monitor));
+        if !is_monitor && !m.broadcast {
             for recipient in &m.recipients {
                 done_by_member.insert(recipient.as_str(), false);
             }

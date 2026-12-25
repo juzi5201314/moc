@@ -207,11 +207,6 @@ pub(super) async fn run_prompt_locked(
             &plugins,
             state_snapshot.session.agent_preset.as_deref(),
         ),
-    )
-    .with_swarm_widgets(
-        skill_flags.web_widgets
-            && project_config.skills.enabled
-            && effective_caps.frontend == "webui",
     );
     let catalog = Arc::new(
         inner

@@ -63,7 +63,7 @@ impl Tool for BoardTool {
     fn description(&self) -> &'static str {
         match self.0 {
             "swarm" => {
-                "Manage this swarm. add creates a worker for a distinct job, kind, or phase (even sequential); pass name, kind, group, task (or tasks), crisp summary/summaries, owned paths in writes, and optional model only when the user explicitly requests one. title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval when available. status inspects members (kind, done, writes) and slots (used/max); models lists selectors; kill retires looping or finished members to free slots while keeping history; model/resume/channel manage members and channels."
+                "Manage this swarm. add creates a worker for an independent parallel slice or an unblocked distinct domain, kind, or role (do not pre-add workers blocked on earlier steps, and do not repurpose finished workers for unrelated domains/kinds); pass name, kind, group, task (or tasks), crisp summary/summaries, owned paths in writes, and optional model only when the user explicitly requests one. title updates title, summary, and optional group_summaries. submit ends planning for user or kernel approval when available. status inspects members (kind, done, writes) and slots (used/max); models lists selectors; kill retires looping or finished members to free slots while keeping history; model/resume/channel manage members and channels."
             }
             "post_message" => {
                 "Post to the board for same-role follow-ups, handoffs, and decisions. Address @name, @group, @#channel or @all; cite #seq inline."
@@ -72,7 +72,7 @@ impl Tool for BoardTool {
                 "Read visible posts since your processed cursor. Follow more before waiting."
             }
             _ => {
-                "End this round until mentioned (mentions_only=false: any visible post). Returns immediately if relevant unread posts exist. Never poll."
+                "Sleep silently until a relevant post arrives (background job completions also wake you); ends this turn immediately. Skip when replying to the user—ending your turn already parks you. Returns immediately if relevant unread posts exist. Never poll."
             }
         }
     }
@@ -151,7 +151,7 @@ impl Tool for BoardTool {
             _ => (
                 json!({
                     "since": num_prop("Highest sequence number you have actually read (never the board head if unread posts remain)."),
-                    "mentions_only": bool_prop("Wake only on @mentions (default true); keep false while waiting on a peer update that may not @mention you, and read unread posts before switching back to true.")
+                    "mentions_only": bool_prop("Wake only on @name, @group, @#channel, or @all (default true; unread posts are still kept). Pass false when watching all visible posts between decisions or waiting on an unaddressed peer update; read unread posts before switching back to true.")
                 }),
                 vec![],
             ),

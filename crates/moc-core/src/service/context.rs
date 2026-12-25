@@ -242,11 +242,6 @@ pub(crate) async fn tools(
                 &plugins,
                 state.session.agent_preset.as_deref(),
             ),
-        )
-        .with_swarm_widgets(
-            ctx.client().frontend == "webui"
-                && config.skills.enabled
-                && inner.web_widgets_enabled(&ctx, state.session.is_subagent()),
         ),
         &plugin_tools,
     ))
@@ -519,12 +514,6 @@ async fn prepare_context(
                     &plugins,
                     state.session.agent_preset.as_deref(),
                 ),
-            )
-            .with_swarm_widgets(
-                state.swarm.is_some()
-                    && ctx.client().frontend == "webui"
-                    && config.skills.enabled
-                    && inner.web_widgets_enabled(ctx, state.session.is_subagent()),
             ),
         )
     };

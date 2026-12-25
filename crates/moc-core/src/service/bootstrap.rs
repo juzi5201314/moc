@@ -381,14 +381,6 @@ impl Core {
                 &plugins,
                 metadata.session.agent_preset.as_deref(),
             ),
-        )
-        .with_swarm_widgets(
-            metadata.swarm.is_some()
-                && ctx.client().frontend == "webui"
-                && config.skills.enabled
-                && self
-                    .inner
-                    .web_widgets_enabled(ctx, metadata.session.is_subagent()),
         );
         let manager = self.inner.project_mcp(cwd).await.map_err(to_rpc)?;
         let snapshot = manager.snapshot().await;

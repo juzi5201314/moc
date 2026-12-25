@@ -330,11 +330,6 @@ fn builtin_available(ctx: &ToolCtx, name: &str) -> bool {
     })
 }
 
-/// 建议中的工作区写/改内置工具是否真的允许写工作区（排除仅限 WebUI 组件的 `write`）。
-fn workspace_builtin_available(ctx: &ToolCtx, name: &str) -> bool {
-    builtin_available(ctx, name) && !(name == "write" && ctx.catalog.widget_only())
-}
-
 /// 带有显式 shell 运行选项（后台/PTY/常驻/自定义环境变量）时不介入 prefer_builtin 转发或拦截。
 fn has_shell_exec_options(args: &Value) -> bool {
     args.get("async").and_then(Value::as_bool) == Some(true)
@@ -784,20 +779,6 @@ async fn execute_tool(
             diff: None,
         });
     }
-    if name == "write"
-        && ctx.catalog.widget_only()
-        && (caps.frontend != "webui"
-            || !inner.effective_web_widgets_enabled(&caps, false)
-            || !args
-                .get("path")
-                .and_then(Value::as_str)
-                .is_some_and(crate::resources::is_widget_artifact_uri))
-    {
-        return Ok(ToolOutcome::failure(
-            "E_MODE",
-            "Swarm coordinators may only write enabled WebUI widget artifacts.",
-        ));
-    }
     // 除 YOLO 外，先检查原命令，再做内置工具转发和内部 URI 映射。
     let mut history_view = false;
     if name == "bash"
@@ -864,7 +845,7 @@ async fn execute_tool(
             } else if verdict
                 .suggestions
                 .iter()
-                .all(|suggestion| workspace_builtin_available(ctx, suggestion.tool))
+                .all(|suggestion| builtin_available(ctx, suggestion.tool))
             {
                 return Ok(ToolOutcome::failure(
                     "E_PREFER_BUILTIN",
@@ -872,7 +853,7 @@ async fn execute_tool(
                 ));
             } else if verdict.suggestions.iter().any(|suggestion| {
                 matches!(suggestion.tool, "write" | "edit")
-                    && !workspace_builtin_available(ctx, suggestion.tool)
+                    && !builtin_available(ctx, suggestion.tool)
             }) {
                 return Ok(ToolOutcome::failure(
                     "E_MODE",
