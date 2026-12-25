@@ -110,6 +110,7 @@ import {
   pinnedSegment,
   type Segment,
   type Turn,
+  turnDelivery,
   type WorkRun,
   workDurationMs,
   workParts,
@@ -1805,37 +1806,26 @@ function AssistantTurn({
   const segments = turn.segments;
   const parts = useMemo(() => workParts(turn), [turn]);
   const userShell = turn.activity[0]?.kind === "bash" && !turn.user;
-  let finalIndex = -1;
-  for (let index = segments.length - 1; index >= 0; index--) {
-    if (segments[index].kind === "text") {
-      finalIndex = index;
-      break;
-    }
-    if (
-      segments[index].kind === "activity" ||
-      segments[index].kind === "compaction" ||
-      segments[index].kind === "yield"
-    )
-      break;
-  }
-  const processCount = segments.filter(
-    (segment, index) => !userShell && index !== finalIndex && !pinnedSegment(segment),
-  ).length;
+  const delivery = live ? undefined : turnDelivery(turn);
+  const final = delivery?.kind === "text" ? delivery : undefined;
+  // 只有正常交付后才收纳中间正文。仅含常显片段的工作段不占折叠层级。
+  const inner = parts.filter((part) =>
+    part.kind === "text"
+      ? delivery && part !== final
+      : part.kind === "work" && part.blocks.length > 0,
+  );
+  const hasProcess = !userShell && inner.length > 0;
   // 两个空文本块拼接后也有分隔换行，保持原复制入口的显示条件。
   const hasCopyText = turn.texts.length > 1 || turn.texts.some((block) => block.text.length > 0);
-  const finalBlock =
-    finalIndex >= 0
-      ? (segments[finalIndex] as Extract<Segment, { kind: "text" }>).block
-      : undefined;
-  const durationMs = workDurationMs(turn, finalBlock);
+  const finalBlock = final?.block;
+  const durationMs = delivery ? workDurationMs(turn, finalBlock) : undefined;
   // 纯文本回复没有外层「Worked」折叠行，在回复尾注补展示本次耗时（与 TUI 对齐）。
-  const replyDurationMs =
-    processCount === 0
-      ? (turn.footer?.durationMs ??
-        (turn.footer && turn.user && turn.footer.atMs > turn.user.atMs
-          ? turn.footer.atMs - turn.user.atMs
-          : undefined))
-      : undefined;
+  const replyDurationMs = hasProcess
+    ? undefined
+    : (turn.footer?.durationMs ??
+      (turn.footer && turn.user && turn.footer.atMs > turn.user.atMs
+        ? turn.footer.atMs - turn.user.atMs
+        : undefined));
   const finish = turn.footer?.finishReason;
   const finishText = finishLabel(finish);
   const promptTerminalReason =
@@ -1870,7 +1860,7 @@ function AssistantTurn({
     turn.activity.length > 0 &&
     turn.activity.every((block) => block.kind === "bash");
   const canRetry = abnormal && !commandOnly && !context.readOnly && !context.running;
-  // 非正常收尾（取消、中断、长度上限、循环保护或末尾缺 footer）：保持工作流折叠，在外层常显单行原因与 Retry。
+  // 非正常收尾时，在各工作段之后常显原因与 Retry。
   const incompleteNotice =
     !live &&
     !commandOnly &&
@@ -2019,13 +2009,6 @@ function AssistantTurn({
       {activityOf(run)}
     </WorkFold>
   );
-  // 外层收起的是最后一段正文之外的全部内容；常显片段提到外层之外，内层只剩活动与中间正文。
-  // 排除仅含常显片段的空工作段，避免在无中间正文时破坏 innerFlat、平白多套一层折叠。
-  const inner = parts.filter((part) =>
-    part.kind === "text"
-      ? finalIndex < 0 || part !== segments[finalIndex]
-      : part.kind === "work" && part.blocks.length > 0,
-  );
   const innerFlat = inner.length === 1 && inner[0].kind === "work";
 
   const lastPart = parts.at(-1);
@@ -2033,9 +2016,10 @@ function AssistantTurn({
 
   // live 与完成态统一产出扁平数组：单工作段（innerFlat）在流式结束时保持同一 WorkFold key 与树位，
   // 原位触发 FoldPanel 收拢动画而不销毁重建；多段轮次则由外层 WorkFold 接管并平滑收拢。
-  // 便签所在轮次始终保持片段顺序，完成时只原位收起各工作段。
+  // 未交付或含便签的轮次保留中间正文，只原位收起各工作段。
+  const foldTurn = delivery && !hasErrorNotice && !parts.some((part) => part.kind === "note");
   const bodyNodes: ReactElement[] =
-    live || parts.some((part) => part.kind === "note")
+    !foldTurn && !userShell
       ? parts.flatMap((part, index) => {
           if (part.kind !== "work") return [renderSegment(part)];
           if (part.blocks.length === 0)
@@ -2058,7 +2042,7 @@ function AssistantTurn({
           ];
         })
       : [
-          ...(processCount > 0
+          ...(hasProcess
             ? innerFlat
               ? [
                   <WorkFold
@@ -2084,8 +2068,8 @@ function AssistantTurn({
                   </WorkFold>,
                 ]
             : []),
-          ...segments.flatMap((segment, index) =>
-            index === finalIndex || pinnedSegment(segment) || processCount === 0
+          ...segments.flatMap((segment) =>
+            segment === final || pinnedSegment(segment) || !hasProcess
               ? [renderSegment(segment)]
               : [],
           ),

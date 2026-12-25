@@ -83,6 +83,72 @@ async fn folded_work_keeps_messages_together_and_expands_separately() {
 }
 
 #[tokio::test]
+async fn chat_preview_keeps_intermediate_text_until_a_normal_reply() {
+    use moc_llm::FinishReason;
+
+    let directory = tempfile::tempdir().unwrap();
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let info = create_plugin_state_session(&table).await;
+    for (reason, terminal) in [
+        (FinishReason::Length, None),
+        (
+            FinishReason::Stop,
+            Some(FinishReason::Other("suspended".into())),
+        ),
+        (FinishReason::StopSequence, None),
+    ] {
+        for (message, finish) in [
+            (Message::user_text("提问"), None),
+            (Message::assistant_text("中间说明"), None),
+            (Message::assistant_text("末段正文"), Some(reason)),
+        ] {
+            table
+                .append_message(&info.id, message, None, finish)
+                .await
+                .unwrap();
+        }
+        if let Some(finish_reason) = terminal {
+            table
+                .append(
+                    &info.id,
+                    EntryPayload::PromptEnd {
+                        finish_reason,
+                        failure: None,
+                        error: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let page = table
+        .load_pages_with_options(
+            &info.id,
+            LoadPageOptions {
+                before_entry_id: None,
+                max_entries: 20,
+                max_message_bytes: None,
+                redo_page: None,
+                plan_page: None,
+                full_messages: false,
+                chat_preview: true,
+            },
+        )
+        .await
+        .unwrap();
+    let folded = page.chat.unwrap().folded_work;
+    assert_eq!(folded.len(), 1);
+    assert!(folded.contains_key(&page.entries.last().unwrap().id));
+    assert_eq!(
+        page.entries
+            .iter()
+            .filter(|entry| entry.message.text() == "中间说明")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn history_window_seeks_by_turn_and_keeps_tool_pairs_on_one_work_page() {
     use moc_protocol::methods::{HistoryView, HistoryViewTarget};
 

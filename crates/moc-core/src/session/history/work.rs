@@ -1,7 +1,7 @@
 //! 只为已有收尾正文的工作段生成摘要，不读取归档的工具结果正文。
 use super::FrozenPageRefs;
 use super::preview::file_stats;
-use moc_llm::{ContentPart, ReasoningBlock, Role, ToolCall};
+use moc_llm::{ContentPart, FinishReason, ReasoningBlock, Role, ToolCall};
 use moc_protocol::methods::{
     HistoryTurnOutline, HistoryViewTarget, HistoryWork, HistoryWorkChange, ToolDiff,
     TranscriptEntry,
@@ -132,17 +132,27 @@ pub(super) fn before_reply(
     reply: &mut TranscriptEntry,
 ) -> Option<(usize, HistoryWork)> {
     if reply.message.role != Role::Assistant
+        || !matches!(
+            reply.finish_reason,
+            None | Some(FinishReason::Stop | FinishReason::StopSequence)
+        )
         || reply.message.content.tool_call_ids().next().is_some()
         || !frozen.transcript_ids_unique
     {
         return None;
     }
-    // 只有本轮最后一条回复能收拢前文，续跑中的中间回复不能截断工作段。
+    // 旧日志的正文可能没有结束原因。后续活动或单独补写的提示终态可能使正文成为中间回复，
+    // 此时保留各段原文，交给 Web 根据完整轮次判断。
     if frozen.transcript[end + 1..]
         .iter()
         .find(|entry| {
             entry.message.role != Role::Custom
                 || entry.bash.is_some()
+                || entry.finish_reason.is_some()
+                || entry.compaction.is_some()
+                || entry.agent.is_some()
+                || entry.agent_result.is_some()
+                || entry.goal_round.is_some()
                 || entry.swarm_wake.is_some()
         })
         .is_some_and(|entry| !starts_turn(entry))

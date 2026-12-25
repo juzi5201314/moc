@@ -1,7 +1,6 @@
 // 轮次重组：把扁平的 block 流切成「用户提示 → 按时间排列的片段」的轮次结构。
 // 片段保留原始先后：连续的思考/工具/命令合成一个活动组，中间穿插的正文、
-// 计划卡与告警各自成段；正文再把片段切成一个个「工作了」段，完成后的轮次只露出
-// 最后一段正文，其余整体收进外层「工作了」。
+// 计划卡与告警各自成段。正文把过程切成多个工作段，正常交付后才收进外层「工作了」。
 
 import { firstChangedBlock } from "@/lib/block-changes";
 import { type MsgKey, t } from "@/lib/i18n";
@@ -507,6 +506,42 @@ export function workDurationMs(turn: Turn, final: TextBlock | undefined): number
     return Math.max(1000, endMs - startedAt);
   }
   return turnDurationMs(turn);
+}
+
+/** 只有正常收尾的正文或交付工具能收起整轮。旧日志的正文有尾注但可能没有结束原因。 */
+export function turnDelivery(turn: Turn): Segment | undefined {
+  const { footer, segments } = turn;
+  if (!footer || footer.empty) return;
+  const finish = footer.finishReason;
+  if (finish !== undefined && finish !== "Stop" && finish !== "StopSequence") return;
+
+  let skippedCancelled = false;
+  for (let index = segments.length - 1; index >= 0; index--) {
+    const segment = segments[index];
+    if (segment.kind === "text") return skippedCancelled ? undefined : segment;
+    if (segment.kind === "compaction") return;
+    if (segment.kind === "yield") return finish === "Stop" ? segment : undefined;
+    if (segment.kind !== "activity") continue;
+    if (finish !== "Stop") return;
+    // EndTurn 后同批未执行的调用会补取消占位。只允许越过占位查找交付工具。
+    const last = segment.blocks.findLast(
+      (block) => block.kind !== "tool" || block.status !== "cancelled",
+    );
+    if (!last) {
+      skippedCancelled = true;
+      continue;
+    }
+    // swarm_wait 也会返回 Stop，但仍在等消息。swarm 提交和自主轮 update_goal 完成才算交付。
+    if (
+      last.kind === "tool" &&
+      last.status === "completed" &&
+      !last.isError &&
+      (last.name === "exit_plan" || last.name === "swarm" || last.name === "update_goal")
+    ) {
+      return segment;
+    }
+    return;
+  }
 }
 
 /** 常显片段含子代理交付卡、计划卡、末尾或活跃会话告警与本地命令 Note；已有后续工作推进的告警、压缩与后台任务异常随工作流折叠。 */

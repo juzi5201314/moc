@@ -9,6 +9,7 @@ import {
   groupTurns,
   pinnedSegment,
   summarizeActivity,
+  turnDelivery,
   turnDurationMs,
   workDurationMs,
   workParts,
@@ -251,6 +252,18 @@ describe("groupTurns", () => {
       report: "首段\n…[truncated]…\n尾段",
     });
   });
+});
+
+it("交付工具后的取消占位不影响收尾，等待、普通工具和缺尾注的正文不算交付", () => {
+  const text: Block = { kind: "text", id: "progress", text: "进展说明" };
+  const stop: Block = { kind: "footer", id: "f", atMs: 2, finishReason: "Stop" };
+  const delivery = (...tail: Block[]) => turnDelivery(groupTurns([text, ...tail])[0]);
+  expect(delivery()).toBeUndefined();
+  expect(delivery(tool("wait_agent"), stop)).toBeUndefined();
+  expect(delivery(tool("wait_agent", { status: "cancelled" }), stop)).toBeUndefined();
+  expect(delivery(tool("read"), stop)).toBeUndefined();
+  expect(delivery(tool("exit_plan"), tool("read", { status: "cancelled" }), stop)).toBeTruthy();
+  expect(delivery(tool("yield"), tool("read", { status: "cancelled" }), stop)?.kind).toBe("yield");
 });
 
 describe("summarizeActivity", () => {
