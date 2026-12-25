@@ -343,7 +343,11 @@ impl Core {
         flags.swarm =
             crate::swarm::inspect_role(&self.inner, session_id, &ctx.client().frontend, swarm)
                 .await;
-        let skills = self.inner.session_skills(&cwd, flags).map_err(to_rpc)?;
+        let skills = self
+            .inner
+            .session_skills_async(&cwd, flags)
+            .await
+            .map_err(to_rpc)?;
         Ok((record, cwd, skills))
     }
 
@@ -476,14 +480,13 @@ impl Core {
             interactions: Arc::new(super::interactions::InteractionRegistry::default()),
             skills_compact: parking_lot::Mutex::new(None),
             runtimes: Mutex::new(HashMap::new()),
-            project_configs: RwLock::new(HashMap::new()),
+            project_configs: Arc::new(RwLock::new(HashMap::new())),
             mcp_managers: Mutex::new(HashMap::new()),
             mcp_config_errors: RwLock::new(HashMap::new()),
             mcp_status_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             mcp_watchers: Mutex::new(tokio::task::JoinSet::new()),
             skill_indexes: Arc::new(RwLock::new(HashMap::new())),
-            skill_watch_roots: parking_lot::Mutex::new(std::collections::HashSet::new()),
-            skill_watcher: parking_lot::Mutex::new(None),
+            skill_watcher: Default::default(),
             workspace_files,
             plugin_hosts: Mutex::new(HashMap::new()),
             ptc_host: Mutex::new(None),
@@ -797,7 +800,11 @@ impl Core {
             .admit_operation_context(ctx, session_id, admission)
             .await?;
         let cancel = guard.cancel.clone();
-        self.run_operation(cancel, run(op, guard)).await
+        let result = self.run_operation(cancel, run(op, guard)).await;
+        self.inner
+            .flush_session_updates_for_connection(session_id, ctx.connection_id())
+            .await;
+        result
     }
 
     /// 把 Core 托管的长操作挂在 `CoreInner.prompts` 上运行：
@@ -1155,7 +1162,6 @@ mod tests {
             ClientCapabilities {
                 ask_requests: true,
                 permission_requests: true,
-                ..Default::default()
             },
         );
 

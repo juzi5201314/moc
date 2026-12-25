@@ -275,7 +275,7 @@ impl PlaygroundIndex {
                 image_count: s.turns.iter().map(|t| t.outputs.len()).sum(),
             })
             .collect();
-        list.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        list.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
         list
     }
 

@@ -56,9 +56,7 @@ const fn sort_route_index<const N: usize>(
         while j > 0 {
             match cmp_str(table[j - 1].0, table[j].0) {
                 Ordering::Greater => {
-                    let tmp = table[j - 1];
-                    table[j - 1] = table[j];
-                    table[j] = tmp;
+                    table.swap(j - 1, j);
                     j -= 1;
                 }
                 Ordering::Equal => panic!("duplicate RPC method in routing table"),

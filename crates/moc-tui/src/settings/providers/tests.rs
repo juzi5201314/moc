@@ -574,7 +574,7 @@ fn discovery_popup_cursor_aligns_with_locale_search_prefix_width() {
         let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
         let theme = crate::theme::Theme::global();
         term.draw(|frame| {
-            super::super::render::draw(frame, &mut p, false, &theme);
+            super::super::render::draw(frame, &mut p, false, theme);
         })
         .unwrap();
         let pos = term.get_cursor_position().unwrap();

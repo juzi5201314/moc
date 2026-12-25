@@ -276,6 +276,25 @@ pub(super) async fn session_load_page(
     Ok(result)
 }
 
+async fn sync_fusion_history(
+    core: &Core,
+    record: &crate::session::SessionRecord,
+    frontend: &str,
+) -> Result<(), RpcError> {
+    for id in core
+        .inner
+        .sessions
+        .sync_fusion_history(record, frontend)
+        .await
+        .map_err(to_rpc)?
+    {
+        // 注册表中的交付报告属于旧分支，等待时从已经同步的日志重新读取。
+        core.inner.agents.lock().await.items.remove(&id);
+        core.stop_orphaned_agents(&id).await;
+    }
+    Ok(())
+}
+
 pub(super) async fn session_rewind(
     core: &Core,
     ctx: RequestContext,
@@ -308,6 +327,7 @@ pub(super) async fn session_rewind(
         )
         .await
         .map_err(to_rpc)?;
+    sync_fusion_history(core, &record, &ctx.client().frontend).await?;
     core.inner
         .sessions
         .display_load(
@@ -670,13 +690,17 @@ pub(super) async fn session_reask(
                 prompt_id: None,
                 started_at_ms: now_ms(),
             });
-            let reask_res = prompt::run_reask(
-                &inner,
-                &op,
-                &params.session_id,
-                &record,
-                &params.tool_call_id,
-            )
+            let reask_res = async {
+                prompt::run_reask(
+                    &inner,
+                    &op,
+                    &params.session_id,
+                    &record,
+                    &params.tool_call_id,
+                )
+                .await?;
+                sync_fusion_history(&core_cloned, &record, &op.capabilities.frontend).await
+            }
             .await;
             if let Err(error) = reask_res {
                 op.emit(SessionUpdate::OperationFinished {
@@ -743,12 +767,14 @@ pub(super) async fn session_reask(
                     finished_at_ms: now_ms(),
                 },
             });
-            if params.auto_retry && !cancelled {
-                if let Ok(next_guard) = inner.operations.handoff_main_op(
+            if params.auto_retry
+                && !cancelled
+                && let Ok(next_guard) = inner.operations.handoff_main_op(
                     params.session_id.clone(),
                     &mut guard,
                     &inner.shutdown,
-                ) {
+                )
+            {
                     let effective_caps = inner
                         .effective_session_capabilities(&params.session_id, &op.capabilities)
                         .await;
@@ -775,10 +801,9 @@ pub(super) async fn session_reask(
                         },
                         record,
                         prompt_lock,
-                        prompt::PromptRun::Retry,
-                    )
-                    .await;
-                }
+                    prompt::PromptRun::Retry,
+                )
+                .await;
             }
             Ok(loaded)
         },
@@ -818,6 +843,7 @@ pub(super) async fn session_redo(
         )
         .await
         .map_err(to_rpc)?;
+    sync_fusion_history(core, &record, &ctx.client().frontend).await?;
     core.inner
         .sessions
         .display_load(

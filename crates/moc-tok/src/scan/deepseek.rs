@@ -81,12 +81,13 @@ fn main_end(bytes: &[u8], pos: usize) -> Option<usize> {
     if is_lm(c) {
         return Some(lm_run_end(bytes, pos + n));
     }
-    if c != '\r' && c != '\n' && !is_ps(c) {
-        if let Some((c2, n2)) = decode_at(bytes, pos + n)
-            && is_lm(c2)
-        {
-            return Some(lm_run_end(bytes, pos + n + n2));
-        }
+    if c != '\r'
+        && c != '\n'
+        && !is_ps(c)
+        && let Some((c2, n2)) = decode_at(bytes, pos + n)
+        && is_lm(c2)
+    {
+        return Some(lm_run_end(bytes, pos + n + n2));
     }
 
     if let Some(e) = ps_end(bytes, pos) {

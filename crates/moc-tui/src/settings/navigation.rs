@@ -291,7 +291,7 @@ impl SettingsPanel {
                 if let Some(title) = tool_title(&tool) {
                     chain.push((
                         format!("tools/{tool}"),
-                        title.into(),
+                        title,
                         vec!["tools".into(), tool.clone()],
                         None,
                     ));
@@ -300,7 +300,7 @@ impl SettingsPanel {
                     {
                         chain.push((
                             format!("tools/{tool}/{sub}"),
-                            subtitle.into(),
+                            subtitle,
                             vec!["tools".into(), tool.clone(), sub.clone()],
                             None,
                         ));

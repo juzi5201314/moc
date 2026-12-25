@@ -201,7 +201,7 @@ impl LlmError {
             Self::Transport(error) => {
                 error
                     .message
-                    .push_str(&t!("llm.err.diagnostics_fmt", stats = diagnostics).into_owned());
+                    .push_str(&t!("llm.err.diagnostics_fmt", stats = diagnostics));
             }
             Self::RetriesExhausted { last, .. } => {
                 **last = last.as_ref().clone().with_request_diagnostics(diagnostics);

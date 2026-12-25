@@ -711,21 +711,19 @@ async fn serve(
                                 }
                             }
                             ClientMessage::Navigate { url } => {
-                                if let Some(session) = manager.get_session(&root_id).await {
-                                    if let Err(err) = session.human_navigate_ws(&url).await
-                                        && !send_error(&mut ws_tx, err.to_string()).await
-                                    {
-                                        break;
-                                    }
+                                if let Some(session) = manager.get_session(&root_id).await
+                                    && let Err(err) = session.human_navigate_ws(&url).await
+                                    && !send_error(&mut ws_tx, err.to_string()).await
+                                {
+                                    break;
                                 }
                             }
                             ClientMessage::History { action } => {
-                                if let Some(session) = manager.get_session(&root_id).await {
-                                    if let Err(err) = session.human_history_ws(&action).await
-                                        && !send_error(&mut ws_tx, err.to_string()).await
-                                    {
-                                        break;
-                                    }
+                                if let Some(session) = manager.get_session(&root_id).await
+                                    && let Err(err) = session.human_history_ws(&action).await
+                                    && !send_error(&mut ws_tx, err.to_string()).await
+                                {
+                                    break;
                                 }
                             }
                             ClientMessage::DialogResponse { id, accept, prompt_text } => {

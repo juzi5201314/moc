@@ -865,26 +865,26 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
         .await
         .expect("webui prompt (widgets enabled)");
 
-    // 3. 关闭 web.toml 的 widgets 并开启 visual_boost：系统提示不含 widget/generative-ui，保留画板并注入可视化倾向提醒。
+    // 3. 关闭 web.toml 的 widgets 与 visual_boost：系统提示不含 widget/generative-ui 与可视化倾向提醒，保留画板。
     let state_doc = web_client
         .call::<WebStateGet>(WebStateGetParams {})
         .await
         .expect("read web state");
     assert!(state_doc.state.widgets);
-    assert!(!state_doc.state.visual_boost);
+    assert!(state_doc.state.visual_boost);
     let saved = web_client
         .call::<WebStateSave>(WebStateSaveParams {
             revision: state_doc.revision,
             state: WebState {
                 widgets: false,
-                visual_boost: true,
+                visual_boost: false,
                 ..state_doc.state
             },
         })
         .await
-        .expect("disable web widgets and enable visual boost");
+        .expect("disable web widgets and visual boost");
     assert!(!saved.state.widgets);
-    assert!(saved.state.visual_boost);
+    assert!(!saved.state.visual_boost);
     let web_skills_off = web_client
         .call::<ResourceList>(ResourceListParams {
             session_id: web_session.id.clone(),
@@ -928,19 +928,20 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             max_turns: None,
         })
         .await
-        .expect("webui prompt (widgets disabled, visual boost enabled)");
+        .expect("webui prompt (widgets and visual boost disabled)");
 
-    // 重新开启 widgets（保持 visual_boost = true）后卸载，换 TUI 续聊同一会话：TUI 下不包含可视化提示词、visual_boost 与内置 skill。
+    // 重新开启 widgets 与 visual_boost 后卸载，换 TUI 续聊同一会话：TUI 下不包含可视化提示词、visual_boost 与内置 skill。
     web_client
         .call::<WebStateSave>(WebStateSaveParams {
             revision: saved.revision,
             state: WebState {
                 widgets: true,
+                visual_boost: true,
                 ..saved.state
             },
         })
         .await
-        .expect("re-enable web widgets");
+        .expect("re-enable web widgets and visual boost");
     web_client
         .call::<SessionUnload>(SessionUnloadParams {
             session_id: web_session.id.clone(),
@@ -1010,28 +1011,28 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
     assert!(!sys0.contains("vector-sketch"));
     assert!(!rest0.contains("generative-ui"));
 
-    // 请求 1：WebUI（widgets & sketches 开启，visual_boost 默认关闭）— 启发式入口与 <skills> 目录在 system，详细契约不常驻。
+    // 请求 1：WebUI（widgets、sketches 与 visual_boost 默认全开）— 启发式入口、可视化倾向提醒与 <skills> 目录在 system，详细契约不常驻。
     let (sys1, rest1) = parse_messages(&requests[1]);
     assert!(sys1.contains(media_piece));
     assert!(sys1.contains(widget_piece));
     assert!(sys1.contains(sketch_piece));
-    assert!(!sys1.contains(visual_boost_header));
+    assert!(sys1.contains(visual_boost_header));
+    assert!(sys1.contains("1. Mermaid"));
+    assert!(sys1.contains("2. Vector sketch"));
+    assert!(sys1.contains("3. HTML widget"));
     assert!(sys1.contains("- generative-ui:"));
     assert!(sys1.contains("- vector-sketch:"));
     assert!(!sys1.contains("moc-theme-change"));
     assert!(!sys1.contains("SketchSpec"));
     assert!(!rest1.contains(widget_piece));
 
-    // 请求 2：WebUI（widgets 关闭 + visual_boost 开启）— 保留基础媒体、画板与可视化倾向提醒（仅含 Mermaid + Vector sketch），不含 widget 与 generative-ui。
+    // 请求 2：WebUI（widgets 与 visual_boost 均关闭）— 保留基础媒体与画板，不含 widget、generative-ui 与可视化倾向提醒。
     let (sys2, rest2) = parse_messages(&requests[2]);
     assert!(sys2.contains(media_piece));
     assert!(!sys2.contains(widget_piece));
     assert!(!sys2.contains("generative-ui"));
     assert!(sys2.contains("- vector-sketch:"));
-    assert!(sys2.contains(visual_boost_header));
-    assert!(sys2.contains("1. Mermaid"));
-    assert!(sys2.contains("2. Vector sketch"));
-    assert!(!sys2.contains("HTML widget"));
+    assert!(!sys2.contains(visual_boost_header));
     assert!(!rest2.contains(widget_piece));
 
     // 请求 3：切到 TUI 续聊（web.toml 中 visual_boost 仍为 true）— system 不含 webui 媒体、可视化提示词、visual_boost 与内置可视化 skill。

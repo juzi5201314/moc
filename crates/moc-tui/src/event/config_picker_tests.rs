@@ -806,6 +806,8 @@ fn usage_table_marks_descendant_sources() {
         model: model.into(),
         source,
         calls: 1,
+        failed_calls: u64::from(source == UsageSource::Sidekick),
+        unknown_calls: 0,
         input_tokens: 100,
         output_tokens: 10,
         cached_input_tokens: None,
@@ -817,20 +819,35 @@ fn usage_table_marks_descendant_sources() {
         gen_ms: 0,
         pricing: None,
     };
-    let lines = usage_table(
-        &SessionUsageResult {
-            models: vec![
-                summary("p/lead:off", UsageSource::Session),
-                summary("p/cheap:off", UsageSource::Sidekick),
-                summary("p/lead:off", UsageSource::Subagent),
-            ],
-            total: summary("total", UsageSource::Session),
-            tool_ms: 0,
-            swarm: None,
+    let result = SessionUsageResult {
+        models: vec![
+            summary("p/lead:off", UsageSource::Session),
+            summary("p/cheap:off", UsageSource::Sidekick),
+            summary("p/lead:off", UsageSource::Subagent),
+        ],
+        total: ModelUsageSummary {
+            calls: 3,
+            failed_calls: 1,
+            input_tokens: 300,
+            output_tokens: 30,
+            ..summary("total", UsageSource::Session)
         },
-        100,
-    );
+        tool_ms: 0,
+        swarm: None,
+    };
+    let lines = usage_table(&result, 100);
     let text = lines.join("\n");
     assert!(text.contains("p/lead (subagent)"), "{text}");
     assert!(text.contains("p/cheap (sidekick)"), "{text}");
+    let detail = crate::event::usage::format_usage_with_models(&result, &[], 100);
+    assert!(
+        detail.contains("Sidekick · 调用 1 次 · 失败 1 次"),
+        "{detail}"
+    );
+    assert!(detail.contains("Total · 调用 3 次 · 失败 1 次"), "{detail}");
+    assert!(
+        detail.contains("调用/失败") && detail.contains("1/1"),
+        "{detail}"
+    );
+    assert!(detail.contains("单价不全"), "{detail}");
 }

@@ -1,4 +1,6 @@
-// 会话级矢量画板 URI（`artifact://sketches/<name>.json`）白名单校验与不可变版本命名工具。
+// 会话级矢量画板 URI（`artifact://sketches/<name>.json`）白名单校验、不可变版本命名与自动持久化判断工具。
+
+import type { SketchDocument } from "@/components/sketch/types";
 
 const SKETCH_URI_RE = /^artifact:\/\/sketches\/[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.json$/;
 
@@ -73,4 +75,21 @@ export function allocateNextSketchUri(
 /** 从 URI 提取可读文件名。 */
 export function sketchTitleFromUri(uri: string): string {
   return uri.slice("artifact://sketches/".length);
+}
+
+/**
+ * 判断画板确认时是否自动保存为不可变会话画板 `artifact://sketches/<base>-vN.json`：
+ * - 无矢量元素时无结构可存；
+ * - 已有 `sourceUri` 的协作画板始终保存新版本；
+ * - 带内联 `data:` 底图的标注在序列化时会丢弃底图，自动保存只会留下悬空标注，
+ *   仅在前端内存 `image.sketch` 保留以便发送前继续编辑。
+ */
+export function shouldAutoPersistSketch(
+  doc: Pick<SketchDocument, "elements" | "backgroundImage">,
+  sourceUri?: string,
+): boolean {
+  if (doc.elements.length === 0) return false;
+  if (sourceUri) return true;
+  if (doc.backgroundImage?.src.startsWith("data:")) return false;
+  return true;
 }

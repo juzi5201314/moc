@@ -57,6 +57,9 @@ pub fn model_cost(
 }
 
 pub fn usage_cost(models: &[ModelInfo], row: &ModelUsageSummary) -> Option<f64> {
+    if row.calls == 0 {
+        return Some(0.0);
+    }
     let pricing = row
         .pricing
         .as_ref()

@@ -215,23 +215,21 @@ impl rmcp::transport::Transport<RoleClient> for StdioGroupTransport {
         self.inner.receive()
     }
 
-    fn close(&mut self) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            let result = self.inner.graceful_shutdown().await;
-            if let Some(pgid) = self.pgid.take()
-                && signal_group(pgid, 0)
-            {
-                let _ = signal_group(pgid, libc::SIGTERM);
-                let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
-                while tokio::time::Instant::now() < deadline && signal_group(pgid, 0) {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                if signal_group(pgid, 0) {
-                    let _ = signal_group(pgid, libc::SIGKILL);
-                }
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        let result = self.inner.graceful_shutdown().await;
+        if let Some(pgid) = self.pgid.take()
+            && signal_group(pgid, 0)
+        {
+            let _ = signal_group(pgid, libc::SIGTERM);
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+            while tokio::time::Instant::now() < deadline && signal_group(pgid, 0) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            result
+            if signal_group(pgid, 0) {
+                let _ = signal_group(pgid, libc::SIGKILL);
+            }
         }
+        result
     }
 }
 

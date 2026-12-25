@@ -76,7 +76,7 @@ impl TokenCounter {
         self.encoding.count(text)
     }
 
-    pub fn prefix_within_tokens<'a>(self, text: &'a str, budget: u64) -> &'a str {
+    pub fn prefix_within_tokens(self, text: &str, budget: u64) -> &str {
         self.encoding.prefix_within_tokens(text, budget)
     }
 
@@ -488,8 +488,9 @@ pub(crate) async fn model_context(
     if crate::swarm::supported(&effective_caps.frontend) {
         skill_flags.swarm = state.swarm_role();
     }
-    let skills = inner.session_skills(cwd, skill_flags)?;
-    let summary = inner.mcp_summary(config).await?;
+    let project = inner.prompt_project(&state.session.id, cwd).await?;
+    let skills = inner.prompt_skills(&project, skill_flags).await?;
+    let summary = inner.mcp_summary(&project).await?;
     let plugins = inner.project_plugins(cwd).await?;
     let tool_scope = crate::tools::ToolScope::for_session(
         state,
@@ -506,9 +507,9 @@ pub(crate) async fn model_context(
     );
     let ask_supported = inner.ask_available_for_caps(&effective_caps, state.session.autonomy);
     let tool_declarations = inner
-        .tool_declarations(state.engine, config, ask_supported, tool_scope.clone())
+        .tool_declarations(state.engine, &project, ask_supported, tool_scope.clone())
         .await?;
-    let context_files = inner.project_context_files(&state.session.id, cwd).await;
+    let context_files = project.context_files().await?;
     let plugin_prompt = plugins
         .prompt_text(&crate::service::plugin_context(state, &model.selector))
         .await;
@@ -519,7 +520,7 @@ pub(crate) async fn model_context(
         config,
         model,
         cwd,
-        &context_files,
+        &context_files.files,
         &skills,
         &summary,
         &tool_declarations,

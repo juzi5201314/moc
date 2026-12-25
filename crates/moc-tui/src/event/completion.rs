@@ -199,12 +199,11 @@ fn strip_trigger_from_text(
         return (format!("{before}{after}"), caret);
     }
 
-    if !preceded_by_newline
+    if (!preceded_by_newline
         && before.ends_with([' ', '\t'])
-        && (after.is_empty() || after.starts_with([' ', '\t', '\r', '\n']))
+        && (after.is_empty() || after.starts_with([' ', '\t', '\r', '\n'])))
+        || (preceded_by_newline && before.ends_with('\n') && after.is_empty())
     {
-        before = &before[..before.len() - 1];
-    } else if preceded_by_newline && before.ends_with('\n') && after.is_empty() {
         before = &before[..before.len() - 1];
     }
     let caret = before.len();

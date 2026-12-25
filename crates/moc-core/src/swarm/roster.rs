@@ -516,6 +516,7 @@ impl State {
         self.kill_targets(actor, targets)
     }
 
+    #[cfg(test)]
     pub fn kill(&mut self, actor: &str, name: &str) -> Result<Vec<String>, CoreError> {
         Ok(self.kill_with_orphans(actor, name)?.0)
     }

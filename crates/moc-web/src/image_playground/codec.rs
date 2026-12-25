@@ -506,7 +506,7 @@ fn collect_bounded_frames(
         let frame = frame_result
             .with_context(|| t!("web.playground.codec.anim_frame_read").into_owned())?;
         let (num, den) = frame.delay().numer_denom_ms();
-        let delay_ms = if den == 0 { 100 } else { (num / den).max(20) };
+        let delay_ms = num.checked_div(den).map_or(100, |d| d.max(20));
         let buf: RgbaImage = frame.into_buffer();
         let (fw, fh) = (buf.width(), buf.height());
         if out.is_empty() {

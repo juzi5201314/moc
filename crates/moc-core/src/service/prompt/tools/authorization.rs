@@ -57,6 +57,7 @@ pub(super) async fn check_bash_guard(
     command: &str,
     shell_kind: Option<crate::shell::ShellKind>,
     cwd: &std::path::Path,
+    env: Option<&std::collections::BTreeMap<String, String>>,
     os_sandboxed: bool,
 ) -> Result<Option<ToolOutcome>, CoreError> {
     use crate::tools::bash::guard::normalize_absolute_path;
@@ -77,13 +78,22 @@ pub(super) async fn check_bash_guard(
             )
         };
         let sandbox_writable_dirs = if os_sandboxed {
-            config
+            let mut dirs: Vec<_> = config
                 .sandbox
                 .extra_write_paths
                 .iter()
                 .chain(session_write_paths.iter())
                 .filter_map(|path| normalize_absolute_path(path))
-                .collect()
+                .collect();
+            for rule in &config.sandbox.allowed_dirs {
+                if let Some((norm, lex)) = rule.literal_normalized_paths() {
+                    dirs.push(norm.clone());
+                    if let Some(lex) = lex {
+                        dirs.push(lex.clone());
+                    }
+                }
+            }
+            dirs
         } else {
             Vec::new()
         };
@@ -91,6 +101,7 @@ pub(super) async fn check_bash_guard(
             shell_kind,
             workspace: &ctx.cwd,
             cwd,
+            env,
             safety_guard: config.tools.bash.safety_guard,
             deny_patterns: &config.tools.bash.deny_patterns,
             grants: &grants,

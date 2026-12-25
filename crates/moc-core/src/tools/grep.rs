@@ -1,7 +1,11 @@
 //! grep 工具：遵守 ignore 规则的并行搜索，输出有上限；分页按路径排序。
 
+mod pool;
+
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
@@ -856,7 +860,7 @@ impl Search {
         cwd: PathBuf,
         config: crate::config::GrepConfig,
         cancel: CancellationToken,
-    ) -> Result<Self, ToolError> {
+    ) -> Result<Arc<Self>, ToolError> {
         let matcher = build_matcher(&args)?;
         // cwd 与 walker 产出需同形（canonical）才能相对化展示路径；
         // macOS 上 cwd 常是 /var/...，walker 给的是 /private/var/...。
@@ -872,7 +876,7 @@ impl Search {
         let overrides = build_overrides(&root, single_file, args.glob.as_deref())?;
         let deadline = Instant::now() + Duration::from_millis(config.timeout_ms);
         let match_budget = match_budget(&args, &config);
-        Ok(Self {
+        Ok(Arc::new(Self {
             args,
             root,
             cwd,
@@ -883,14 +887,18 @@ impl Search {
             deadline,
             single_file,
             match_budget,
-        })
+        }))
     }
 
     fn stopped(&self) -> bool {
         self.cancel.is_cancelled() || Instant::now() >= self.deadline
     }
 
-    fn run(&self, anchors: &AnchorStore, max_edit_bytes: u64) -> Result<SearchOutput, ToolError> {
+    fn run(
+        self: &Arc<Self>,
+        anchors: &AnchorStore,
+        max_edit_bytes: u64,
+    ) -> Result<SearchOutput, ToolError> {
         let mut walker = ignore::WalkBuilder::new(&self.root);
         let gitignore = self.args.gitignore.unwrap_or(true);
         walker
@@ -959,48 +967,8 @@ impl Search {
         let mut skipped_unreadable = 0usize;
         let mut skipped_files = Vec::new();
         let skip = self.args.skip.unwrap_or(0);
-        // 分块搜索：块内用短生命周期 scoped threads 并行，用完即退出，避免常驻全局 Rayon 线程池。
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .clamp(1, 8);
-        let width = (workers * 4).clamp(1, 32);
-        'blocks: for block in paths.chunks(width) {
-            let results: Vec<_> = if workers == 1 || block.len() <= 2 {
-                block.iter().map(|path| self.search_file(path)).collect()
-            } else {
-                let next = AtomicUsize::new(0);
-                let n_threads = workers.min(block.len());
-                let mut per_thread: Vec<Vec<(usize, _)>> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = (0..n_threads)
-                        .map(|_| {
-                            scope.spawn(|| {
-                                let mut local = Vec::new();
-                                loop {
-                                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                                    if idx >= block.len() {
-                                        break;
-                                    }
-                                    local.push((idx, self.search_file(&block[idx])));
-                                }
-                                local
-                            })
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().expect("grep worker panicked"))
-                        .collect()
-                });
-                let mut ordered: Vec<_> = (0..block.len()).map(|_| None).collect();
-                for chunk in per_thread.drain(..) {
-                    for (idx, res) in chunk {
-                        ordered[idx] = Some(res);
-                    }
-                }
-                ordered.into_iter().map(Option::unwrap).collect()
-            };
-            for (path, result) in block.iter().zip(results) {
+        let mut consume_result =
+            |path: &Path, result: std::io::Result<Matches>| -> ControlFlow<()> {
                 let result = match result {
                     Ok(result) => result,
                     Err(error) => {
@@ -1011,34 +979,34 @@ impl Search {
                             skipped_files
                                 .push(format!("[skipped {}: {error}]", relative.display()));
                         }
-                        continue;
+                        return ControlFlow::Continue(());
                     }
                 };
                 if result.skipped {
                     skipped_large_files += 1;
                     incomplete.store(true, Ordering::Relaxed);
-                    continue;
+                    return ControlFlow::Continue(());
                 }
                 if result.matches == 0 {
-                    continue;
+                    return ControlFlow::Continue(());
                 }
                 matched_files += 1;
                 if matched_files <= skip {
-                    continue;
+                    return ControlFlow::Continue(());
                 }
                 // files_only：每个命中文件只输出相对路径一行；每页文件数直接用
                 // 总匹配预算（limit 可调），不走 max_files 的分页档。
                 if self.args.files_only {
                     if shown_files >= self.match_budget {
                         limited = true;
-                        break 'blocks;
+                        return ControlFlow::Break(());
                     }
                     let relative = path.strip_prefix(&self.cwd).unwrap_or(path);
                     let line = relative.display().to_string();
                     let needed = line.len() + usize::from(!output.is_empty());
                     if !output.is_empty() && output.len() + needed > self.config.output_bytes {
                         capped = true;
-                        break 'blocks;
+                        return ControlFlow::Break(());
                     }
                     if !output.is_empty() {
                         output.push('\n');
@@ -1046,11 +1014,11 @@ impl Search {
                     output.push_str(&line);
                     shown_files += 1;
                     shown_matches += 1;
-                    continue;
+                    return ControlFlow::Continue(());
                 }
                 if shown_files >= self.config.max_files || shown_matches >= self.match_budget {
                     limited = true;
-                    break 'blocks;
+                    return ControlFlow::Break(());
                 }
                 let allowance = self.match_budget - shown_matches;
                 let count = result.matches.min(allowance);
@@ -1098,7 +1066,7 @@ impl Search {
                 // 整组判断，不切半个文件：预算封顶时的 skip 才是精确的。
                 if !output.is_empty() && output.len() + needed > self.config.output_bytes {
                     capped = true;
-                    break 'blocks;
+                    return ControlFlow::Break(());
                 }
                 if let Some((path, snapshot)) = snapshot {
                     let windows = editable_windows(&rows, &snapshot);
@@ -1137,10 +1105,28 @@ impl Search {
                 if result.truncated || result.matches > count {
                     page.continue_file(&relative, last_match + 1, "Match budget reached");
                 }
+                ControlFlow::Continue(())
+            };
+
+        if paths.len() <= 2 || pool::global_pool().worker_limit() == 1 {
+            let mut cache = None;
+            for path in &paths {
+                if self.stopped()
+                    || consume_result(path, self.search_file(path, &mut cache)).is_break()
+                {
+                    break;
+                }
             }
-            if self.stopped() {
-                incomplete.store(true, Ordering::Relaxed);
-                break;
+        } else if !self.stopped() {
+            let paths: Arc<[PathBuf]> = paths.into();
+            let mut job = pool::global_pool().submit(self.clone(), paths.clone())?;
+            for path in paths.iter() {
+                let Some(result) = job.next()? else {
+                    break;
+                };
+                if consume_result(path, result).is_break() {
+                    break;
+                }
             }
         }
         if output.is_empty() && !incomplete.load(Ordering::Relaxed) && !self.stopped() {
@@ -1203,7 +1189,8 @@ impl Search {
         page.matches = shown_matches;
         Ok(page)
     }
-    fn search_file(&self, path: &Path) -> std::io::Result<Matches> {
+
+    fn search_file(&self, path: &Path, cache: &mut Option<Searcher>) -> std::io::Result<Matches> {
         let mut sink = Matches::default();
         if self.stopped() {
             return Ok(sink);
@@ -1216,6 +1203,7 @@ impl Search {
         }
         let epoch = SnapshotId::from_metadata(&metadata);
         use std::io::{BufRead, BufReader, Read};
+        // 保留首次预读的边界：Searcher 先检查整批 NUL，再派发匹配，分段会影响提前停止。
         let mut reader = BufReader::new((&file).take(self.config.max_file_bytes));
         let bom = if reader.fill_buf()?.starts_with(b"\xef\xbb\xbf") {
             reader.consume(3);
@@ -1223,29 +1211,40 @@ impl Search {
         } else {
             0
         };
-        let mut searcher = SearcherBuilder::new()
-            .line_number(true)
-            .multi_line(false)
-            .before_context(
-                self.args
-                    .context_before
-                    .unwrap_or(self.config.context_before),
-            )
-            .after_context(self.args.context_after.unwrap_or(self.config.context_after))
-            .binary_detection(BinaryDetection::quit(0))
-            .build();
-        // 不用 mmap：文件在扫描过程中变大时，读取量也不能超过字节预算。
-
+        let context_before = self
+            .args
+            .context_before
+            .unwrap_or(self.config.context_before);
+        let context_after = self.args.context_after.unwrap_or(self.config.context_after);
+        let mut searcher = cache
+            .take()
+            .filter(|s| s.before_context() == context_before && s.after_context() == context_after)
+            .unwrap_or_else(|| {
+                SearcherBuilder::new()
+                    .line_number(true)
+                    .multi_line(false)
+                    .before_context(context_before)
+                    .after_context(context_after)
+                    .binary_detection(BinaryDetection::quit(0))
+                    .build()
+            });
         searcher.search_reader(
             &self.matcher,
-            reader,
+            &mut reader,
             MatchSink {
                 search: self,
                 result: &mut sink,
                 bom,
             },
         )?;
-        if SnapshotId::from_metadata(&file.metadata()?) == epoch {
+        // 行缓冲扩容会改变下一文件的 NUL 检查边界。UTF-8 直通，仅带 BOM 的 UTF-16 转码；
+        // 即使每个源字节都按 3 字节替换字符计，实读 16 KiB（含预读）也至多输出 48 KiB，
+        // 不会填满 grep-searcher 的 64 KiB 初始行缓冲。
+        if self.config.max_file_bytes - reader.get_ref().limit() <= 16 * 1024 {
+            *cache = Some(searcher);
+        }
+        // 仅在有命中时执行第二次 metadata 校验；零命中文件结果会被调用方直接跳过。
+        if sink.matches > 0 && SnapshotId::from_metadata(&file.metadata()?) == epoch {
             sink.epoch = Some(epoch);
         }
         Ok(sink)
@@ -1540,7 +1539,7 @@ mod tests {
                 .contains("E_UNSEEN")
         );
 
-        let result = search.search_file(&path).unwrap();
+        let result = search.search_file(&path, &mut None).unwrap();
         std::fs::write(&path, "changed after search\n").unwrap();
         assert!(edit_snapshot(&path, result.epoch, 4096).is_none());
     }
@@ -2007,5 +2006,323 @@ mod pattern_mode_tests {
         .err()
         .expect("空排除模式应报错");
         assert_eq!(err.code, "E_BAD_GLOB");
+    }
+
+    #[test]
+    fn concurrent_requests_isolate_context_cancel_and_limit() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..40 {
+            std::fs::write(
+                root.path().join(format!("f_{index:02}.txt")),
+                "before2\nbefore1\nhit\nafter1\nafter2\n",
+            )
+            .unwrap();
+        }
+        let workers = pool::global_pool().worker_limit();
+        assert!((1..=8).contains(&workers));
+
+        let root_path = root.path().to_path_buf();
+        let config = crate::config::GrepConfig {
+            max_files: 40,
+            ..Default::default()
+        };
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for round in 0..3 {
+                let p1 = root_path.clone();
+                let c1 = config.clone();
+                handles.push(scope.spawn(move || {
+                    let page = Search::new(
+                        serde_json::from_value(serde_json::json!({
+                            "pattern": "hit",
+                            "context_before": 2,
+                            "context_after": 0,
+                        }))
+                        .unwrap(),
+                        p1,
+                        c1,
+                        CancellationToken::new(),
+                    )
+                    .unwrap()
+                    .run(&AnchorStore::new(), 4096)
+                    .unwrap();
+                    assert!(!page.incomplete, "round {round} before-only");
+                    assert!(page.content.contains("1-before2"));
+                    assert!(page.content.contains("2-before1"));
+                    assert!(page.content.contains("3:hit"));
+                    assert!(!page.content.contains("after1"));
+                    assert!(!page.content.contains("after2"));
+                    // 校验输出严格按路径排序。
+                    let mut last_pos = 0;
+                    for index in 0..40 {
+                        let marker = format!("[f_{index:02}.txt#");
+                        let pos = page.content.find(&marker).expect("应包含有序文件头");
+                        assert!(pos >= last_pos, "输出顺序被并发打乱");
+                        last_pos = pos;
+                    }
+                }));
+
+                let p2 = root_path.clone();
+                let c2 = config.clone();
+                handles.push(scope.spawn(move || {
+                    let page = Search::new(
+                        serde_json::from_value(serde_json::json!({
+                            "pattern": "hit",
+                            "context_before": 0,
+                            "context_after": 2,
+                        }))
+                        .unwrap(),
+                        p2,
+                        c2,
+                        CancellationToken::new(),
+                    )
+                    .unwrap()
+                    .run(&AnchorStore::new(), 4096)
+                    .unwrap();
+                    assert!(!page.incomplete, "round {round} after-only");
+                    assert!(page.content.contains("3:hit"));
+                    assert!(page.content.contains("4-after1"));
+                    assert!(page.content.contains("5-after2"));
+                    assert!(!page.content.contains("before1"));
+                    assert!(!page.content.contains("before2"));
+                }));
+
+                let p3 = root_path.clone();
+                let c3 = config.clone();
+                handles.push(scope.spawn(move || {
+                    let page = Search::new(
+                        serde_json::from_value(serde_json::json!({
+                            "pattern": "hit",
+                            "context_before": 0,
+                            "context_after": 0,
+                            "limit": 5,
+                        }))
+                        .unwrap(),
+                        p3,
+                        c3,
+                        CancellationToken::new(),
+                    )
+                    .unwrap()
+                    .run(&AnchorStore::new(), 4096)
+                    .unwrap();
+                    assert_eq!(page.matches, 5);
+                    assert!(page.content.contains("skip=5"), "{}", page.content);
+                    assert!(!page.content.contains("before1"));
+                    assert!(!page.content.contains("after1"));
+                }));
+
+                let p4 = root_path.clone();
+                let c4 = config.clone();
+                handles.push(scope.spawn(move || {
+                    let cancel = CancellationToken::new();
+                    cancel.cancel();
+                    let page = Search::new(
+                        serde_json::from_value(serde_json::json!({"pattern": "hit"})).unwrap(),
+                        p4,
+                        c4,
+                        cancel,
+                    )
+                    .unwrap()
+                    .run(&AnchorStore::new(), 4096)
+                    .unwrap();
+                    assert!(page.incomplete);
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("并发 grep 线程不应 panic");
+            }
+        });
+    }
+
+    #[test]
+    fn slow_large_miss_scan_does_not_starve_concurrent_short_queries() {
+        let large_dir = tempfile::tempdir().unwrap();
+        let filler = "alpha beta gamma delta epsilon zeta eta theta\n".repeat(256);
+        for index in 0..800 {
+            std::fs::write(large_dir.path().join(format!("m_{index:04}.txt")), &filler).unwrap();
+        }
+        let small_dir = tempfile::tempdir().unwrap();
+        for index in 0..8 {
+            std::fs::write(
+                small_dir.path().join(format!("s_{index:02}.txt")),
+                format!("line 1\nneedle_{index}\nline 3\n"),
+            )
+            .unwrap();
+        }
+
+        let large_path = large_dir.path().to_path_buf();
+        let small_path = small_dir.path().to_path_buf();
+        let config = crate::config::GrepConfig::default();
+
+        std::thread::scope(|scope| {
+            let slow = scope.spawn({
+                let config = config.clone();
+                move || {
+                    let page = Search::new(
+                        serde_json::from_value(serde_json::json!({
+                            "pattern": "NEVER_MATCH_SENTINEL"
+                        }))
+                        .unwrap(),
+                        large_path,
+                        config,
+                        CancellationToken::new(),
+                    )
+                    .unwrap()
+                    .run(&AnchorStore::new(), 4096)
+                    .unwrap();
+                    assert_eq!(page.content, "No matches found");
+                    assert!(!page.incomplete);
+                }
+            });
+
+            let mut fast_handles = Vec::new();
+            for _ in 0..4 {
+                let small_path = small_path.clone();
+                let config = config.clone();
+                fast_handles.push(scope.spawn(move || {
+                    let started = Instant::now();
+                    let page = Search::new(
+                        serde_json::from_value(serde_json::json!({
+                            "pattern": "needle_",
+                            "files_only": true,
+                        }))
+                        .unwrap(),
+                        small_path,
+                        config,
+                        CancellationToken::new(),
+                    )
+                    .unwrap()
+                    .run(&AnchorStore::new(), 4096)
+                    .unwrap();
+                    let expected: Vec<String> =
+                        (0..8).map(|index| format!("s_{index:02}.txt")).collect();
+                    assert_eq!(page.content, expected.join("\n"));
+                    assert!(!page.incomplete);
+                    assert!(
+                        started.elapsed() < Duration::from_secs(10),
+                        "短查询耗时异常：{:?}",
+                        started.elapsed()
+                    );
+                }));
+            }
+
+            for handle in fast_handles {
+                handle.join().expect("短查询不应 panic 或死锁");
+            }
+            slow.join().expect("大仓零命中扫描不应 panic 或死锁");
+        });
+    }
+
+    #[test]
+    fn files_only_preserves_binary_detection_across_long_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let search = Search::new(
+            serde_json::from_value(serde_json::json!({"pattern": "hit", "files_only": true}))
+                .unwrap(),
+            root.path().to_owned(),
+            Default::default(),
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let target = root.path().join("target");
+        let long = root.path().join("long");
+        std::fs::write(&long, vec![b'x'; 70_000]).unwrap();
+        let mut cache = None;
+        // 第一批由 BufReader 预读；第二批由 Searcher 的初始行缓冲决定。
+        // 两次都应先命中并停止，不能提前看到后续批次的 NUL。
+        for (prefix, tail) in [(0, 9_000), (8_192, 80_000)] {
+            let mut bytes = vec![b'\n'; prefix];
+            bytes.extend_from_slice(b"hit\n");
+            bytes.resize(bytes.len() + tail, b'x');
+            bytes.push(0);
+            std::fs::write(&target, bytes).unwrap();
+            assert_eq!(search.search_file(&target, &mut cache).unwrap().matches, 1);
+            assert_eq!(search.search_file(&long, &mut cache).unwrap().matches, 0);
+            assert!(cache.is_none());
+            assert_eq!(search.search_file(&target, &mut cache).unwrap().matches, 1);
+        }
+    }
+
+    #[test]
+    fn bom_binary_and_cached_searcher_context_switching_are_accurate() {
+        let root = tempfile::tempdir().unwrap();
+        let bom_path = root.path().join("bom.txt");
+        let mut bom_bytes = b"\xef\xbb\xbf".to_vec();
+        bom_bytes.extend_from_slice(b"before\nhit\nafter\n");
+        std::fs::write(&bom_path, &bom_bytes).unwrap();
+        let bin_path = root.path().join("bin.dat");
+        std::fs::write(&bin_path, b"hit\x00binary\n").unwrap();
+        let miss_path = root.path().join("miss.txt");
+        std::fs::write(&miss_path, b"no match here\n").unwrap();
+        let tiny_path = root.path().join("tiny.txt");
+        std::fs::write(&tiny_path, b"ok").unwrap();
+
+        let config = crate::config::GrepConfig::default();
+
+        // 1. 带上下文扫描 BOM 文件，验证位置坐标计入 3 字节 BOM。
+        let search_ctx = Search::new(
+            serde_json::from_value(serde_json::json!({
+                "pattern": "hit",
+                "context_before": 1,
+                "context_after": 1,
+                "positions": true,
+            }))
+            .unwrap(),
+            root.path().to_path_buf(),
+            config.clone(),
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let mut cache = None;
+        let res_bom = search_ctx.search_file(&bom_path, &mut cache).unwrap();
+        assert!(cache.is_some());
+        assert_eq!(res_bom.matches, 1);
+        assert!(res_bom.epoch.is_some());
+        assert_eq!(res_bom.rows.len(), 3);
+        // "before\n" 占 7 字节，加上 3 字节 BOM，第 2 行起始字节偏移应为 10。
+        assert_eq!(res_bom.rows[1].positions.as_ref().unwrap().0, 10);
+
+        // 2. 二进制文件触发 BinaryDetection::quit(0) 后，不应污染同线程缓存的 Searcher。
+        let res_bin = search_ctx.search_file(&bin_path, &mut cache).unwrap();
+        assert_eq!(res_bin.matches, 0);
+        assert!(res_bin.epoch.is_none());
+
+        // 3. 零命中文件跳过第二次 metadata，epoch 保持 None。
+        let res_miss = search_ctx.search_file(&miss_path, &mut cache).unwrap();
+        assert_eq!(res_miss.matches, 0);
+        assert!(res_miss.epoch.is_none());
+
+        // 4. 同线程切换上下文配置 (1, 1) -> (0, 0)，缓存 Searcher 按需重建不残留旧上下文。
+        let search_no_ctx = Search::new(
+            serde_json::from_value(serde_json::json!({
+                "pattern": "hit",
+                "context_before": 0,
+                "context_after": 0,
+            }))
+            .unwrap(),
+            root.path().to_path_buf(),
+            config,
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let res_after_switch = search_no_ctx.search_file(&bom_path, &mut cache).unwrap();
+        assert_eq!(res_after_switch.matches, 1);
+        assert_eq!(res_after_switch.rows.len(), 1);
+        assert_eq!(res_after_switch.rows[0].text, "hit");
+
+        // 5. max_file_bytes < 3 时 BOM 探测不报错且正常匹配。
+        let tiny_search = Search::new(
+            serde_json::from_value(serde_json::json!({"pattern": "ok"})).unwrap(),
+            root.path().to_path_buf(),
+            crate::config::GrepConfig {
+                max_file_bytes: 2,
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .unwrap();
+        let res_tiny = tiny_search.search_file(&tiny_path, &mut cache).unwrap();
+        assert_eq!(res_tiny.matches, 1);
+        assert!(res_tiny.epoch.is_some());
     }
 }

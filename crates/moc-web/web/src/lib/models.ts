@@ -124,6 +124,7 @@ export function autoPricingOriginOf(
 
 /** 单行模型调用估算费用（美元）；未配置或未匹配到价格时返回 null。 */
 export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number | null {
+  if (row.calls === 0) return 0;
   let pricing = row.pricing ?? null;
   if (!pricing) {
     // 目录移除 p/name:8b 后，历史 p/name:8b:low 不能按 p/name 的单价估算。

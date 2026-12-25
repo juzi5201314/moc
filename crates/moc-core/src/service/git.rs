@@ -542,7 +542,7 @@ async fn list_branches(
         })
         .unwrap_or_default();
     // 远程名按长度降序匹配，避免某个远程名是另一个的前缀时切错。
-    remote_names.sort_by(|left, right| right.len().cmp(&left.len()));
+    remote_names.sort_by_key(|name| std::cmp::Reverse(name.len()));
 
     let mut remote = Vec::new();
     if let Ok(output) = remote_out
@@ -666,7 +666,7 @@ async fn sync_sessions_after_switch(
         }
         if let Some(runtime) = runtimes.get(&session_id) {
             runtime.anchors.invalidate_all();
-            *runtime.context_files.lock().await = None;
+            runtime.invalidate_context_files();
         }
         let mut state = record.state.lock().await;
         if !state.transcript.is_empty() {
@@ -935,7 +935,7 @@ pub(super) async fn git_switch(
                     .collect()
             })
             .unwrap_or_default();
-        remotes.sort_by(|left, right| right.len().cmp(&left.len()));
+        remotes.sort_by_key(|name| std::cmp::Reverse(name.len()));
         let (_, branch_name) = split_remote_branch(target, &remotes);
         if branch_name.is_empty() || branch_name.starts_with('-') {
             return blocked(
@@ -1361,6 +1361,18 @@ mod tests {
         let wt_probed = git_branch(wt.to_str().unwrap()).await;
         assert_eq!(wt_probed.branch.as_deref(), Some("wt-branch"));
         assert!(!wt_probed.unborn && wt_probed.head_oid.is_some());
+        let wt_sub = wt.join("nested");
+        std::fs::create_dir(&wt_sub).unwrap();
+        for gitfile in [None, Some("gitdir: ../repo/.git/worktrees/repo-wt\n")] {
+            if let Some(pointer) = gitfile {
+                std::fs::write(wt.join(".git"), pointer).unwrap();
+            }
+            let root = crate::system_prompt::context_files::git_root(&wt_sub).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(root).unwrap(),
+                std::fs::canonicalize(&wt).unwrap()
+            );
+        }
 
         // Detached HEAD
         let oid = git(&repo, &["rev-parse", "HEAD"]);

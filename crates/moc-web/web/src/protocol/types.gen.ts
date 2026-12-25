@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: d3e08d50f20fa465
+// schema sha256: e4dd4c8fa7ef3709
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -5500,6 +5500,10 @@ export interface ModelUsageSummary {
    */
   calls: number;
   /**
+   * 上游失败的请求次数，含自动重试前的失败，不含用户取消。
+   */
+  failed_calls?: number;
+  /**
    * 首 token 之后的生成总时长，单位为毫秒；只统计上报了首 token 的请求。
    */
   gen_ms?: number;
@@ -5536,6 +5540,10 @@ export interface ModelUsageSummary {
    * 首 token 等待（TTFT）总时长，单位为毫秒；只统计上报了首 token 的请求。
    */
   ttft_ms?: number;
+  /**
+   * 无法判定成败的旧日志请求数。
+   */
+  unknown_calls?: number;
 }
 /**
  * 最近一次已完成操作的有限终态摘要；正文归入持久化历史或旁路投影。
@@ -8763,6 +8771,10 @@ export interface ModelUsageSummary1 {
    */
   calls: number;
   /**
+   * 上游失败的请求次数，含自动重试前的失败，不含用户取消。
+   */
+  failed_calls?: number;
+  /**
    * 首 token 之后的生成总时长，单位为毫秒；只统计上报了首 token 的请求。
    */
   gen_ms?: number;
@@ -8799,6 +8811,10 @@ export interface ModelUsageSummary1 {
    * 首 token 等待（TTFT）总时长，单位为毫秒；只统计上报了首 token 的请求。
    */
   ttft_ms?: number;
+  /**
+   * 无法判定成败的旧日志请求数。
+   */
+  unknown_calls?: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

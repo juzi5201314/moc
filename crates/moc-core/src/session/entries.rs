@@ -94,6 +94,36 @@ pub struct PersistedContextAnchor {
     pub estimated_input_tokens: u64,
 }
 
+/// Fusion 交接的持久状态。模型选择变化不会改变交接所有权。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FusionHandoffState {
+    Running,
+    Suspended,
+    Delivered,
+    Collected,
+    TakenOver,
+    Cancelled,
+}
+
+impl Default for FusionHandoffState {
+    fn default() -> Self {
+        Self::Running
+    }
+}
+
+/// 主会话当前交接的不可变身份和最新上下文投影。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FusionHandoffRecord {
+    pub handoff_id: String,
+    pub agent_id: String,
+    pub lead_entry_id: String,
+    pub state: FusionHandoffState,
+    /// 只保存可复核的进展证据，不保存供应商错误或模型私有推理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
 pub use moc_protocol::methods::{FailureCategory, FailurePhase, PromptFailure};
 /// 一个会话 JSONL 文件的一行记录。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -353,9 +383,12 @@ pub enum Entry {
         model: String,
         usage: moc_llm::Usage,
         active_ms: u64,
-        /// 首 token 等待（TTFT）；非流式请求与失败请求为 `None`。
+        /// 首 token 等待（TTFT）。非流式或收到首包前已终止的请求为 `None`。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ttft_ms: Option<u64>,
+        /// 旧日志没有请求结果，不能用 token 或首包时间推测成败。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<crate::service::CallOutcome>,
     },
     /// CLM 模式当前实时上下文的版本快照；不进入普通 transcript。
     ClmContext {
@@ -395,12 +428,25 @@ pub enum Entry {
         at_ms: u64,
         lead_entry_id: String,
     },
-    /// Lead 尚未收回的异步交接；只记录引用，不复制任务、报告或模型上下文。
+    /// Lead 尚未收回的交接。只记录引用，不复制任务、报告或模型上下文。
     FusionPending {
         id: String,
         parent_id: Option<String>,
         at_ms: u64,
         agent_id: Option<String>,
+    },
+    /// Fusion 交接状态及供主会话使用的最新证据投影。
+    FusionHandoff {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        handoff_id: String,
+        agent_id: String,
+        lead_entry_id: String,
+        #[serde(default)]
+        state: FusionHandoffState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<String>,
     },
     /// 会话挂起或休眠原因与被终止的后台命令清单；不进入模型对话，供前端展示与续跑提醒。
     SessionSuspend {
@@ -561,6 +607,7 @@ pub enum EntryPayload {
         usage: moc_llm::Usage,
         active_ms: u64,
         ttft_ms: Option<u64>,
+        outcome: crate::service::CallOutcome,
     },
     ClmContext {
         content: String,
@@ -587,6 +634,13 @@ pub enum EntryPayload {
     /// `None` 表示已由显式等待或后续阻塞交接收回。
     FusionPending {
         agent_id: Option<String>,
+    },
+    FusionHandoff {
+        handoff_id: String,
+        agent_id: String,
+        lead_entry_id: String,
+        state: FusionHandoffState,
+        context: Option<String>,
     },
     /// 会话挂起或休眠原因与被终止的后台命令清单。
     SessionSuspend {
@@ -666,7 +720,10 @@ pub struct AgentSessionMeta {
 impl AgentSessionMeta {
     pub fn retired_actor(&self) -> bool {
         self.workflow_run.is_some()
-            || self.swarm.as_ref().is_some_and(|member| member.kind.is_none())
+            || self
+                .swarm
+                .as_ref()
+                .is_some_and(|member| member.kind.is_none())
     }
     /// 契约字段全空时不向会话头写入 agent。
     pub fn is_empty(&self) -> bool {
@@ -760,6 +817,10 @@ pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<Str
             ids.insert(id.clone());
             continue;
         }
+        if let Entry::FusionHandoff { agent_id, .. } = entry {
+            ids.insert(agent_id.clone());
+            continue;
+        }
         let Entry::Message {
             message,
             agent,
@@ -779,7 +840,8 @@ pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<Str
             message.content.with_parts(|parts| {
                 for part in parts {
                     if let moc_llm::ContentPart::ToolResult(result) = part
-                        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&result.content)
+                        && let Ok(value) =
+                            serde_json::from_str::<serde_json::Value>(&result.content)
                     {
                         collect_agent_id_keys(&value, &mut ids);
                     }

@@ -403,7 +403,7 @@ function Feed({
     const el = list.current;
     if (!el || !page.posts.length) return;
     if (follow) {
-      el.scrollTop = el.scrollHeight;
+      el.scrollTop = 0;
     } else if (target && !jumped.current) {
       jumped.current = true;
       el.querySelector(`[data-seq="${target}"]`)?.scrollIntoView?.({ block: "center" });
@@ -414,8 +414,6 @@ function Feed({
     const oldest = page.posts[0];
     if (!oldest || busy) return;
     const seq = ++reqSeq.current;
-    const el = list.current;
-    const prevHeight = el?.scrollHeight ?? 0;
     setLoadingOlder(true);
     setFollow(false);
     try {
@@ -427,11 +425,6 @@ function Feed({
         head: prev.head,
         filterKey: prev.filterKey,
       }));
-      requestAnimationFrame(() => {
-        if (el && prevHeight > 0) {
-          el.scrollTop += el.scrollHeight - prevHeight;
-        }
-      });
     } catch (err) {
       if (seq === reqSeq.current) setError(errorText(err));
     } finally {
@@ -456,24 +449,21 @@ function Feed({
       return;
     }
     setFollow(true);
-    if (list.current) {
-      list.current.scrollTop = list.current.scrollHeight;
-    }
   };
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {/* 只反转外层滚动轴，内层仍按时间正序排版。底部恒为 0，行高重测和前插旧帖都保留距底偏移。 */}
       <div
         ref={list}
-        className="min-h-0 flex-1 overflow-y-auto px-4 pt-1 pb-6 text-ui [overflow-anchor:none]"
+        className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-4 pt-1 pb-6 text-ui [overflow-anchor:none]"
         onScroll={(e) => {
-          const el = e.currentTarget;
-          const distToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          const distToBottom = -e.currentTarget.scrollTop;
           if (distToBottom > 64 && follow) setFollow(false);
           else if (distToBottom <= 8 && !follow && !target && page.head >= head) setFollow(true);
         }}
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-0.5">
+        <div className="mx-auto flex w-full max-w-3xl grow shrink-0 flex-col gap-0.5">
           {page.more && (
             <div className="mb-2 flex justify-center">
               <Button variant="secondary" size="xs" disabled={busy} onClick={older}>

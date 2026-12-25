@@ -1040,12 +1040,10 @@ async fn background_pipes_and_pty_reap_killed_jobs_and_keep_logs() {
         let mut reaped = std::collections::HashSet::new();
         while reaped.len() < 2 {
             if let SessionUpdate::JobFinished { job } = events.recv().await.expect("事件流开启")
+                && job.status == JobStatus::Killed
+                && matches!(job.job_id.as_str(), "job_1" | "job_2")
             {
-                if job.status == JobStatus::Killed
-                    && matches!(job.job_id.as_str(), "job_1" | "job_2")
-                {
-                    reaped.insert(job.job_id.clone());
-                }
+                reaped.insert(job.job_id.clone());
             }
         }
     })
@@ -1842,10 +1840,13 @@ async fn compaction_failure_keeps_entries_appended_by_the_failed_method() {
         })
         .await
         .unwrap();
-    assert!(
-        failed.total.calls > before.total.calls,
-        "失败摘要也必须计量"
+    assert_eq!(_upstream.received_requests().await.unwrap().len(), 2);
+    assert_eq!(
+        failed.total.calls,
+        before.total.calls + 2,
+        "摘要和修复请求均须计量"
     );
+    assert_eq!(failed.total.failed_calls, before.total.failed_calls + 1);
     let cwd = h.root.path().join("work").to_string_lossy().into_owned();
     let moc_protocol::ConfigReply::Settings(view) = h
         .client
@@ -1885,10 +1886,14 @@ async fn compaction_failure_keeps_entries_appended_by_the_failed_method() {
         })
         .await
         .expect("会话用量");
-    // 首次退化摘要已记录用量，修复请求失败后整表 rewrite 不得丢掉这条 entry。
+    // 手动压缩在本地裁剪后仍会请求摘要，第二次 401 也要计量。整表重写须保留原有用量。
+    assert_eq!(_upstream.received_requests().await.unwrap().len(), 3);
+    assert_eq!(usage.total.calls, failed.total.calls + 1);
+    assert_eq!(usage.total.failed_calls, failed.total.failed_calls + 1);
     assert_eq!(
-        usage.total.calls, failed.total.calls,
-        "本地裁剪不新增模型调用，也不能丢掉失败摘要用量"
+        (usage.total.input_tokens, usage.total.output_tokens),
+        (failed.total.input_tokens, failed.total.output_tokens),
+        "本地裁剪和零 token 的失败请求不能改变已有 token 用量"
     );
     let disk = support::transcript_entries(&h, &id)
         .await

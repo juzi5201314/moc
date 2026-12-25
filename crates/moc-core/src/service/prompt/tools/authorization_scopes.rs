@@ -846,7 +846,7 @@ mod tests {
 
     use super::*;
 
-    fn slice_span<'a>(text: &'a str, span: Option<PermissionTextSpan>) -> Option<&'a str> {
+    fn slice_span(text: &str, span: Option<PermissionTextSpan>) -> Option<&str> {
         let span = span?;
         slice_by_char_span(text, span.start, span.end)
     }
@@ -859,6 +859,7 @@ mod tests {
             workspace: Path::new("/home/alice/project"),
             cwd: Path::new("/home/alice/project"),
             safety_guard: true,
+            env: None,
             deny_patterns: &[],
             grants: &[],
             allowed_dirs: &[],
@@ -925,6 +926,7 @@ mod tests {
             workspace: Path::new("/home/alice/project"),
             cwd: Path::new("/home/alice/project"),
             safety_guard: true,
+            env: None,
             deny_patterns: &[],
             grants: &[],
             allowed_dirs: &[],
@@ -965,6 +967,7 @@ mod tests {
             workspace: Path::new("/home/alice/project"),
             cwd: Path::new("/home/alice/project"),
             safety_guard: true,
+            env: None,
             deny_patterns: &[],
             grants: &[],
             allowed_dirs: &[],
@@ -1003,6 +1006,7 @@ mod tests {
             workspace: Path::new(r"C:\Users\alice\repo"),
             cwd: Path::new(r"C:\Users\alice\repo"),
             safety_guard: true,
+            env: None,
             deny_patterns: &[],
             grants: &[],
             allowed_dirs: &[],
@@ -1040,6 +1044,7 @@ mod tests {
             workspace: Path::new("/work"),
             cwd: Path::new("/work"),
             safety_guard: true,
+            env: None,
             deny_patterns: &patterns,
             grants: &[],
             allowed_dirs: &[],

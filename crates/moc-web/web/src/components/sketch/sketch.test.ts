@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { allocateNextSketchUri, isSketchArtifactUri } from "@/lib/sketch-uri";
+import {
+  allocateNextSketchUri,
+  isSketchArtifactUri,
+  shouldAutoPersistSketch,
+} from "@/lib/sketch-uri";
 import { compileSketchSource } from "./compiler";
 import {
   computeElbowRoute,
@@ -518,5 +522,50 @@ describe("sketch snapping, binding, grouping & serialization", () => {
     expect(allocateNextSketchUri({ title: "Payment Flow" }, [])).toBe(
       "artifact://sketches/payment-flow-v1.json",
     );
+  });
+
+  it("内联 data URL 底图标注不自动保存为脱离底图的画板 artifact", () => {
+    const stroke: FreehandElement = {
+      id: "s1",
+      kind: "stroke",
+      brush: "pen",
+      points: [
+        [0, 0, 0.5],
+        [10, 10, 0.5],
+      ],
+      color: "#ef4444",
+      size: 3,
+      opacity: 1,
+      rotation: 0,
+    };
+
+    const empty = createEmptyDocument();
+    expect(shouldAutoPersistSketch(empty)).toBe(false);
+
+    const pureVector = { ...empty, elements: [stroke] };
+    expect(shouldAutoPersistSketch(pureVector)).toBe(true);
+
+    const dataBg = {
+      ...pureVector,
+      backgroundImage: {
+        src: "data:image/png;base64,iVBORw0KGgo=",
+        naturalWidth: 100,
+        naturalHeight: 100,
+        rotate: 0 as const,
+      },
+    };
+    expect(shouldAutoPersistSketch(dataBg)).toBe(false);
+    expect(shouldAutoPersistSketch(dataBg, "artifact://sketches/shot-v1.json")).toBe(true);
+
+    const uriBg = {
+      ...pureVector,
+      backgroundImage: {
+        src: "artifact://browser/shot.png",
+        naturalWidth: 100,
+        naturalHeight: 100,
+        rotate: 0 as const,
+      },
+    };
+    expect(shouldAutoPersistSketch(uriBg)).toBe(true);
   });
 });

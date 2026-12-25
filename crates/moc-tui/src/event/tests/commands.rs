@@ -73,6 +73,8 @@ fn usage_table_aligns_columns_with_units() {
         model: model.into(),
         source: moc_protocol::methods::UsageSource::Session,
         calls,
+        failed_calls: 0,
+        unknown_calls: 0,
         input_tokens: 1_200_000,
         output_tokens: 12_345,
         cached_input_tokens: Some(1_100_000),
@@ -176,6 +178,8 @@ fn usage_table_aligns_columns_with_units() {
                 model: "total".into(),
                 source: moc_protocol::methods::UsageSource::Session,
                 calls: 0,
+                failed_calls: 0,
+                unknown_calls: 0,
                 input_tokens: 0,
                 output_tokens: 0,
                 cached_input_tokens: None,
@@ -252,6 +256,8 @@ async fn statusline_usage_click_runs_usage_command() {
         model: "p/m".into(),
         source: moc_protocol::methods::UsageSource::Session,
         calls: 1,
+        failed_calls: 0,
+        unknown_calls: 0,
         input_tokens: 1_200,
         output_tokens: 340,
         cached_input_tokens: None,
@@ -860,6 +866,8 @@ fn usage_formats_cost_and_pricing_status() {
         model: "relay/claude-sonnet-4-5:high".into(),
         source: UsageSource::Session,
         calls: 2,
+        failed_calls: 0,
+        unknown_calls: 0,
         input_tokens: 1_000_000,
         output_tokens: 100_000,
         cached_input_tokens: Some(400_000),
@@ -913,4 +921,3 @@ fn usage_formats_cost_and_pricing_status() {
     assert!(pricing_text.contains("1200"), "{pricing_text}");
     assert!(pricing_text.contains("models.dev"), "{pricing_text}");
 }
-

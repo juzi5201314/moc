@@ -107,24 +107,6 @@ const fn is_supported_in_repl(id: CommandId) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use moc_protocol::commands::BuiltinCommandId;
-
-    #[test]
-    fn projected_cli_commands_all_have_repl_handlers() {
-        for &id in BuiltinCommandId::ALL {
-            let projected = crate::commands::commands().iter().any(|spec| spec.id == id);
-            assert_eq!(
-                projected,
-                is_supported_in_repl(id),
-                "CLI 投影与 REPL 处理器分支不一致：{id:?}"
-            );
-        }
-    }
-}
-
 pub(super) async fn run_command(
     client: &ClientHandle,
     registry: &Registry,
@@ -831,4 +813,22 @@ pub(super) fn print_plugin_list(plugins: &[PluginInfo]) {
 
 pub(super) fn print_unknown_command(name: &str) {
     eprintln!("{}", t!("cli.cmd.unknown", name = name));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moc_protocol::commands::BuiltinCommandId;
+
+    #[test]
+    fn projected_cli_commands_all_have_repl_handlers() {
+        for &id in BuiltinCommandId::ALL {
+            let projected = crate::commands::commands().iter().any(|spec| spec.id == id);
+            assert_eq!(
+                projected,
+                is_supported_in_repl(id),
+                "CLI 投影与 REPL 处理器分支不一致：{id:?}"
+            );
+        }
+    }
 }

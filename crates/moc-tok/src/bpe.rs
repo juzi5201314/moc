@@ -161,7 +161,7 @@ impl RankTable {
         let mut arena_len = 0usize;
         let mut slot_items = 0usize;
         let mut huge_count = 0usize;
-        for chunk in rest.chunks_exact(3) {
+        for chunk in rest.as_chunks::<3>().0 {
             let pid =
                 u32::from(chunk[0]) | (u32::from(chunk[1]) << 8) | (u32::from(chunk[2]) << 16);
             if pid == EMPTY_POOL_ID {
@@ -189,7 +189,7 @@ impl RankTable {
         let mut slots = vec![0u64; slot_cap].into_boxed_slice();
         let mut huge = Vec::with_capacity(huge_count);
 
-        for (rank_usize, chunk) in rest.chunks_exact(3).enumerate() {
+        for (rank_usize, chunk) in rest.as_chunks::<3>().0.iter().enumerate() {
             let pid =
                 u32::from(chunk[0]) | (u32::from(chunk[1]) << 8) | (u32::from(chunk[2]) << 16);
             if pid == EMPTY_POOL_ID {

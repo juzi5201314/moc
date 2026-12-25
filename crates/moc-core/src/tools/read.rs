@@ -550,7 +550,7 @@ fn list_directory(
     // path 已由 resolve_path 规范化，cwd 未必（macOS /var→/private/var）；
     // 相对化前先归一化，否则退化为输出绝对路径。
     let relative = path
-        .strip_prefix(&crate::tools::normalized(cwd))
+        .strip_prefix(crate::tools::normalized(cwd))
         .unwrap_or(path);
     let mut output = format!("[{}]", relative.display());
     // 显式 limit 时改为单层分页列表；否则保持现有两层预览。

@@ -439,8 +439,10 @@ mod tests {
         later_args: &str,
         later_is_error: bool,
     ) -> String {
-        let mut config = crate::config::CompactionConfig::default();
-        config.protect_recent_tool_tokens = 0;
+        let config = crate::config::CompactionConfig {
+            protect_recent_tool_tokens: 0,
+            ..Default::default()
+        };
         let read = |id: &str, args: &str| Message {
             role: Role::Assistant,
             content: moc_llm::message_content![ContentPart::ToolCall(ToolCall::new(
@@ -543,10 +545,15 @@ mod tests {
 
     #[test]
     fn prune_reclaims_old_tool_outputs_within_single_user_prompt() {
-        let mut config = crate::config::CompactionConfig::default();
-        config.protect_recent_tool_tokens = 100;
-        config.shake.soft_trim_chars = 80;
-        config.shake.hard_clear_tool_tokens = 300;
+        let config = crate::config::CompactionConfig {
+            protect_recent_tool_tokens: 100,
+            shake: crate::config::ShakeConfig {
+                soft_trim_chars: 80,
+                hard_clear_tool_tokens: 300,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let mut entries = vec![
             entry(Message::user_text("一个 prompt 跑完整个长任务"), "root"),
             entry(Message::tool_result("old_small", "short-old", false), "e1"),

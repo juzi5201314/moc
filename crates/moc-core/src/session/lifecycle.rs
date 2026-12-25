@@ -310,7 +310,8 @@ impl SessionTable {
             let records = self.records.read();
             records
                 .iter()
-                .filter_map(|(id, record)| record.lease.lock().is_some().then(|| id.clone()))
+                .filter(|&(_, record)| record.lease.lock().is_some())
+                .map(|(id, _)| id.clone())
                 .collect()
         };
         let to_probe: Vec<String> = items

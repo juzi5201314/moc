@@ -657,7 +657,8 @@ export function UsageTab({
       </div>
     );
   }
-  if (data.total.calls === 0) {
+  const fusion = data.models.some((row) => row.source === "sidekick");
+  if (data.total.calls === 0 && !fusion) {
     return (
       <div className="flex flex-col">
         {header}
@@ -668,7 +669,14 @@ export function UsageTab({
 
   const total = data.total;
   const cost = sessionCost(data, models);
-  const fusion = data.models.some((row) => row.source === "sidekick");
+  const callStats = (calls: number, failed: number, unknown: number) =>
+    calls === 0
+      ? t("it.no_calls")
+      : [
+          t("it.calls", { n: calls }),
+          t("it.failed_calls", { n: failed }),
+          ...(unknown ? [t("it.unknown_calls", { n: unknown })] : []),
+        ].join(" · ");
   const tpsVal = outputTpsValue(total);
   const tokens = (value: number | undefined) => (value == null ? "—" : value.toLocaleString());
   const ttft = total.ttft_calls ? formatDuration((total.ttft_ms ?? 0) / total.ttft_calls) : null;
@@ -723,10 +731,37 @@ export function UsageTab({
         <div className="px-0.5">
           {fusion && (
             <>
-              <UsageRow label="Lead" value={formatCost(sessionCost(data, models, "session"))} />
+              {(["session", "sidekick"] as const).map((source) => {
+                const rows = data.models.filter((row) => (row.source ?? "session") === source);
+                const sum = (
+                  key:
+                    | "calls"
+                    | "failed_calls"
+                    | "unknown_calls"
+                    | "input_tokens"
+                    | "output_tokens",
+                ) => rows.reduce((value, row) => value + (row[key] ?? 0), 0);
+                const calls = sum("calls");
+                return (
+                  <div key={source} className="mb-2">
+                    <UsageRow
+                      label={source === "session" ? "Lead" : "Sidekick"}
+                      value={
+                        calls ? formatCost(sessionCost(data, models, source)) : t("it.no_calls")
+                      }
+                    />
+                    {calls > 0 && (
+                      <div className="text-2xs text-muted-foreground tabular-nums">
+                        {callStats(calls, sum("failed_calls"), sum("unknown_calls"))} ·{" "}
+                        {tokens(sum("input_tokens"))} in · {tokens(sum("output_tokens"))} out
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               <UsageRow
-                label="Sidekick"
-                value={formatCost(sessionCost(data, models, "sidekick"))}
+                label={t("it.total")}
+                value={callStats(total.calls, total.failed_calls ?? 0, total.unknown_calls ?? 0)}
               />
             </>
           )}
@@ -791,7 +826,13 @@ export function UsageTab({
                     <div className="mt-0.5 font-mono text-2xs tabular-nums text-text-tertiary">
                       {compactTokens(summary.input_tokens) || "0"} in ·{" "}
                       {compactTokens(summary.output_tokens) || "0"} out ·{" "}
-                      {t("it.calls", { n: summary.calls })}
+                      {fusion
+                        ? callStats(
+                            summary.calls,
+                            summary.failed_calls ?? 0,
+                            summary.unknown_calls ?? 0,
+                          )
+                        : t("it.calls", { n: summary.calls })}
                     </div>
                   </div>
                   <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-foreground">

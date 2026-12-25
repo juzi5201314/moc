@@ -1128,6 +1128,11 @@ empty = { zh = "暂无内容。", en = "Nothing here yet." }
 node_error_fmt = { zh = "%{err} · n Retry", en = "%{err} · n Retry" }
 
 [tui.usage]
+unused = { zh = "未调用", en = "No calls" }
+missing_price = { zh = "单价不全", en = "Missing prices" }
+calls_fmt = { zh = "调用 %{calls} 次 · 失败 %{failed} 次", en = "Calls %{calls} · Failed %{failed}" }
+unknown_calls_fmt = { zh = " · 结果未知 %{n} 次", en = " · Unknown %{n}" }
+col_calls_failed = { zh = "调用/失败", en = "Calls/Failed" }
 load_failed_fmt = { zh = "读取用量失败：%{err}", en = "Failed to load usage: %{err}" }
 title = { zh = "Session Usage", en = "Session Usage" }
 est_cost = { zh = "Est. cost", en = "Est. cost" }

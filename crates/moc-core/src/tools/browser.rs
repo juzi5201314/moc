@@ -212,7 +212,6 @@ async fn spill_large_script_output(
     }
     let uri = crate::resources::ArtifactStore::new(paths.clone())
         .uri_for_path(&full_path)
-        .map(|u| u)
         .unwrap_or_else(|_| format!("artifact://browser/{filename}"));
     let preview: String = text.chars().take(2000).collect();
     format!(

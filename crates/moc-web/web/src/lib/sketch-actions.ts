@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import type { SketchDocument, SketchResult } from "@/components/sketch/types";
 import { t } from "@/lib/i18n";
 import { insertToken } from "@/lib/refs";
+import { shouldAutoPersistSketch } from "@/lib/sketch-uri";
 import { useComposer } from "@/store/composer";
 import { PLAYGROUND_DRAFT_ID, useImagePlayground } from "@/store/image-playground";
 import { openSketch } from "@/store/sketch";
@@ -51,17 +52,22 @@ export async function persistSketchSnapshot(
 
 /**
  * 将画板确认导出的图片追加到指定 Agent 会话草稿末尾，自动插入 `#N`；
- * 处于真实会话且存在矢量元素时，同步保存不可变新版本 `artifact://sketches/<base>-vN.json` 并附带引用，
+ * 对可完整持久化的矢量画板同步保存不可变新版本 `artifact://sketches/<base>-vN.json` 并附带引用，
  * 让助手同时获得视觉画面（PNG）与精确矢量结构（JSON）。
  */
 export async function appendSketchToSession(
   sessionId: string,
   result: SketchResult,
-  options?: { sourceUri?: string; title?: string },
+  options?: { sourceUri?: string; title?: string; autoPersist?: boolean },
 ): Promise<void> {
   const composer = useComposer.getState();
   let savedUri: string | null = null;
-  if (sessionId && sessionId !== "draft-session" && result.document.elements.length > 0) {
+  if (
+    options?.autoPersist !== false &&
+    sessionId &&
+    sessionId !== "draft-session" &&
+    shouldAutoPersistSketch(result.document, options?.sourceUri)
+  ) {
     try {
       savedUri = await persistSketchSnapshot(sessionId, result.document, {
         sourceUri: options?.sourceUri,
@@ -111,6 +117,7 @@ export function openSessionSketch(
     onConfirm: async (result) => {
       await appendSketchToSession(sessionId, result, {
         title: options?.defaultName ?? options?.backgroundImage?.name,
+        autoPersist: !options?.backgroundImage,
       });
     },
     onSaveVersion:

@@ -391,6 +391,10 @@ pub(super) async fn session_set_model(
     session.permission = core.inner.effective_permission(session.permission);
     let state = record.state.lock().await.metadata();
     emit_session_config_changed(&core.inner, &state, "model", &model_before, &session.model).await;
+    drop(_prompt);
+    core.inner
+        .flush_session_updates_for_connection(&params.session_id, ctx.connection_id())
+        .await;
     Ok(SessionSetModelResult {
         session,
         overflow: outcome.overflow,

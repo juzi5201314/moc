@@ -6658,6 +6658,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "failed_calls": {
+          "default": 0,
+          "description": "上游失败的请求次数，含自动重试前的失败，不含用户取消。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "gen_ms": {
           "default": 0,
           "description": "首 token 之后的生成总时长，单位为毫秒；只统计上报了首 token 的请求。",
@@ -6715,6 +6722,13 @@
         "ttft_ms": {
           "default": 0,
           "description": "首 token 等待（TTFT）总时长，单位为毫秒；只统计上报了首 token 的请求。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown_calls": {
+          "default": 0,
+          "description": "无法判定成败的旧日志请求数。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -15849,7 +15863,7 @@
           "description": "工具块的显示档位：隐藏只留标题行，简略按工具给少量预览，完整显示全部输出。"
         },
         "visual_boost": {
-          "default": false,
+          "default": true,
           "description": "开启后向顶层 WebUI 会话的系统提示词追加可视化倾向提醒，按复杂度引导选用 Mermaid、矢量画板或 HTML 组件。",
           "type": "boolean"
         },

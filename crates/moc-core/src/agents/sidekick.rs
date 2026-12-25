@@ -128,7 +128,7 @@ async fn spawn_sidekick(
     task: &str,
     model: &str,
 ) -> Result<AgentSpawnResult, CoreError> {
-    super::spawn(
+    let spawned = super::spawn(
         Arc::clone(inner),
         capabilities.clone(),
         session_id.to_owned(),
@@ -140,7 +140,9 @@ async fn spawn_sidekick(
             },
         },
     )
-    .await
+    .await?;
+    collection::register(inner, session_id, &spawned.agent.id).await?;
+    Ok(spawned)
 }
 
 /// 提示锁已在手时把 sidekick 会话模型同步到配置 selector。
@@ -466,15 +468,7 @@ pub(crate) async fn handoff(
     let agent_model = model_of(inner, &agent_id).await;
 
     if !block {
-        return collection::pending_receipt(
-            inner,
-            session_id,
-            &agent_id,
-            delivery,
-            &agent_model,
-            notes,
-        )
-        .await;
+        return collection::pending_receipt(inner, &agent_id, delivery, &agent_model, notes).await;
     }
 
     await_handoff(
@@ -563,38 +557,86 @@ async fn await_handoff(
         return Ok(Handoff::Cancelled);
     }
     notes.push("New messages arrived for you during the handoff.".to_owned());
-    collection::pending_receipt(inner, session_id, &agent_id, delivery, &agent_model, notes).await
+    collection::pending_receipt(inner, &agent_id, delivery, &agent_model, notes).await
 }
 
-/// lead 的提示被用户取消后，停掉仍在后台运行的 sidekick。
-///
-/// 阻塞 handoff 的取消由 `handoff` 自己处理；这条覆盖的是 `block=false`
-/// 留下继续跑的会话——lead 提示都没了，它的工作不应继续计费。
-/// 只针对 sidekick：普通 `spawn_agent` 子代理行为不变。
-pub(crate) async fn stop_running(inner: &CoreInner, lead_id: &str) {
-    let mut recovering = None;
+/// Lead 失败时冻结后台交接，等待注册表收尾后才能让用户重试。
+pub(crate) async fn settle_failure(inner: &Arc<CoreInner>, id: &str) {
+    if live(status_of(inner, id).await)
+        && let Err(error) = crate::service::pause::pause_session_tree(
+            inner,
+            id,
+            moc_protocol::methods::SuspendReasonKind::Escalated,
+            true,
+        )
+        .await
     {
-        let mut registry = inner.agents.lock().await;
-        for runtime in registry.items.values_mut() {
-            if runtime.info.parent_id != lead_id
-                || !super::roles::is_sidekick(runtime.info.preset.as_deref())
-            {
-                continue;
-            }
-            if live(runtime.info.status) {
-                runtime.user_cancelled = true;
-                inner.supervisor.remove(&runtime.info.id);
-                runtime.cancel.cancel();
-            } else if runtime.info.auto_recovering {
-                // 同一 Lead 只允许一个活跃搭档。冷却期间没有活跃请求，必须撤销监督器任务并持久化停止。
-                debug_assert!(recovering.is_none());
-                recovering = Some(runtime.info.id.clone());
-            }
+        tracing::warn!(%error, "保存 Fusion 搭档现场失败");
+    }
+    inner.runtime(id).await.wait_agent_finish().await;
+}
+
+/// 只有根会话当前交接可恢复，禁止普通子代理的批量恢复唤醒旧搭档。
+pub(crate) async fn resume_pending(
+    inner: &Arc<CoreInner>,
+    op: &OperationContext,
+    agent_id: &str,
+    desired: &crate::ResolvedModel,
+) -> Result<(), CoreError> {
+    let record = inner.sessions.get(agent_id).await?;
+    let child = {
+        let state = record.state.lock().await;
+        if state.session.parent_session_id.as_deref() != Some(&op.session_id)
+            || !super::roles::is_sidekick(state.session.agent_preset.as_deref())
+        {
+            return Err(CoreError::Session("无效的 Fusion 交接目标".into()));
         }
+        let status = super::roster::persisted_status_with_reason(
+            state.last_finish_reason.as_ref(),
+            None,
+            !state.transcript.is_empty(),
+        )
+        .0;
+        if status != AgentStatus::Suspended {
+            return Ok(());
+        }
+        state.session_info()
+    };
+    if live(status_of(inner, agent_id).await) {
+        return Ok(());
     }
-    if let Some(id) = recovering
-        && let Err(error) = super::stop(inner, lead_id.to_owned(), id, None).await
-    {
-        tracing::warn!(%error, "停止自动恢复中的 Sidekick 失败");
+    let lock = record.try_prompt_lock()?;
+    let (target, _) = switch_to_desired(
+        inner,
+        &op.capabilities,
+        &op.cancel,
+        &record,
+        &child,
+        desired,
+    )
+    .await?;
+    super::retry_wakeup(
+        Arc::clone(inner),
+        op.capabilities.clone(),
+        op.session_id.clone(),
+        &target,
+        lock,
+    )
+    .await
+}
+
+/// 用户取消时停掉当前交接。已交付的报告仍可复核，主动停止的任务不在下一轮收回。
+pub(crate) async fn stop_running(
+    inner: &CoreInner,
+    lead_id: &str,
+    id: &str,
+) -> Result<(), CoreError> {
+    if live(status_of(inner, id).await) {
+        super::stop(inner, lead_id.to_owned(), id.to_owned(), None).await?;
     }
+    inner.runtime(id).await.wait_agent_finish().await;
+    if status_of(inner, id).await == AgentStatus::Stopped {
+        collection::cancel(inner, lead_id, id).await?;
+    }
+    Ok(())
 }

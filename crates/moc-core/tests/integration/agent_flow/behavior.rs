@@ -268,6 +268,10 @@ async fn fusion_lead_hands_off_to_a_persistent_sidekick() {
         .expect("系统提示");
     assert!(system.contains("<fusion>"), "{system}");
     assert!(
+        system.contains("Delegate routine implementation and verification by default"),
+        "{system}"
+    );
+    assert!(
         system.contains("- tool://agents:")
             && system.contains("  - browser:")
             && system.contains("  - explorer:"),

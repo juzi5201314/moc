@@ -82,6 +82,10 @@ impl SessionNotice {
 #[derive(Debug, Clone, Default)]
 pub struct ModelUsage {
     pub calls: u64,
+    /// 已发出的取消请求计入用量，但不推进蜂群成员步数。
+    pub cancelled_calls: u64,
+    pub failed_calls: u64,
+    pub unknown_calls: u64,
     pub usage: Usage,
     pub active_ms: u64,
     /// 首 token 等待总时长；只统计上报了首 token 的请求。
@@ -96,6 +100,9 @@ impl ModelUsage {
     /// 把另一份累计用量逐项加进来。
     pub fn merge(&mut self, other: &ModelUsage) {
         self.calls = self.calls.saturating_add(other.calls);
+        self.cancelled_calls = self.cancelled_calls.saturating_add(other.cancelled_calls);
+        self.failed_calls = self.failed_calls.saturating_add(other.failed_calls);
+        self.unknown_calls = self.unknown_calls.saturating_add(other.unknown_calls);
         add_usage(&mut self.usage, other.usage);
         self.active_ms = self.active_ms.saturating_add(other.active_ms);
         self.ttft_ms = self.ttft_ms.saturating_add(other.ttft_ms);
@@ -169,7 +176,7 @@ pub struct SessionState {
     /// 切回单模型后，旧的 Fusion 操作仍需按同一展示规则回放。
     pub(super) has_fusion: bool,
     /// 仅搭档会话有值：(搭档 transcript 起点，主会话交接消息 ID)。
-    pub(super) fusion_anchors: Arc<Vec<(usize, String)>>,
+    pub(crate) fusion_anchors: Arc<Vec<(usize, String)>>,
     /// 轮次起点随 transcript 回放、追加和回退重建，组内工具结果重排不改变轮次边界。
     pub(super) history_turns: Arc<Vec<super::history::TurnMark>>,
     transcript_log_indices: Arc<Vec<usize>>,
@@ -253,6 +260,8 @@ pub struct SessionState {
     pub last_yield: Option<PersistedYield>,
     /// 顶层 Fusion 同时只允许一个执行搭档。异步交接直到报告送达 Lead 才收回。
     pub pending_sidekick: Option<String>,
+    /// 当前交接的持久状态与最新证据投影。模型切换不会丢弃它。
+    pub(crate) fusion_handoff: Option<super::entries::FusionHandoffRecord>,
     /// 最近一次已持久化的挂起/休眠记录；新一轮输入或重置时清零。
     pub last_suspend: Option<PersistedSuspend>,
     /// 回放阶段收集的尚未送达父模型的 `AgentResult` 通知；仅在 `finalize_replay` 转入 `notices`。
@@ -316,7 +325,11 @@ impl SessionState {
     /// 当前可见历史在 `log_entries()` 中的最早下标；没有可见消息时返回 `None`。
     pub(crate) fn visible_log_start(&self) -> Option<usize> {
         let start = crate::compact::replay::visible_history_start(self);
-        self.transcript_log_indices.get(start..)?.iter().copied().min()
+        self.transcript_log_indices
+            .get(start..)?
+            .iter()
+            .copied()
+            .min()
     }
 
     /// 当前锚点覆盖到的最后一条 transcript 消息在 `log_entries()` 中的开区间上界；无锚点返回 `0`。
@@ -448,6 +461,7 @@ impl SessionState {
             last_finish_reason: None,
             last_yield: None,
             pending_sidekick: None,
+            fusion_handoff: None,
             last_suspend: None,
             pending_agent_result_notices: Vec::new(),
             notices: Vec::new(),
@@ -481,7 +495,12 @@ impl SessionState {
         let runtime_errors: HashMap<String, String> = self
             .transcript
             .iter()
-            .filter_map(|entry| entry.error.as_ref().map(|err| (entry.id.clone(), err.clone())))
+            .filter_map(|entry| {
+                entry
+                    .error
+                    .as_ref()
+                    .map(|err| (entry.id.clone(), err.clone()))
+            })
             .collect();
         if !runtime_errors.is_empty() {
             let log_indices = Arc::clone(&replayed.transcript_log_indices);
@@ -518,11 +537,7 @@ impl SessionState {
     }
 
     /// 把已写入的 entry 应用到会话状态，并可选地为内存中的 `TranscriptEntry` 附着有界报错正文。
-    pub(super) fn apply_entry_with_error(
-        &mut self,
-        entry: Entry,
-        runtime_error: Option<String>,
-    ) {
+    pub(super) fn apply_entry_with_error(&mut self, entry: Entry, runtime_error: Option<String>) {
         self.session.updated_at_ms = self.session.updated_at_ms.max(entry.at_ms());
         let projected = entry.transcript_entry().map(|mut projected| {
             if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
@@ -562,9 +577,7 @@ impl SessionState {
                     // 后台任务唤醒写入 JobNotice 后代表新一轮待处理上下文，需清空先前终态以便崩溃恢复判定。
                     self.last_finish_reason = None;
                     self.last_suspend = None;
-                } else if message.role == Role::Tool
-                    && *finish_reason != Some(FinishReason::Stop)
-                {
+                } else if message.role == Role::Tool && *finish_reason != Some(FinishReason::Stop) {
                     // 工具执行进行中或刚结束但尚未形成本轮终态：清空先前遗留终态，便于崩溃恢复准确判定。
                     self.last_finish_reason = None;
                     self.last_suspend = None;
@@ -604,7 +617,10 @@ impl SessionState {
                 }
                 if let Some(stamp) = reminder {
                     for item in &stamp.items {
-                        if item.key == crate::system_prompt::reminder::key::FUSION_REVIEW {
+                        if item.key == crate::system_prompt::reminder::key::FUSION_REVIEW
+                            && self.fusion_handoff.is_none()
+                        {
+                            // 兼容旧版只写提醒、没有 FusionHandoff 状态的交接记录。
                             self.pending_sidekick = None;
                         }
                         self.reminder_digests
@@ -703,6 +719,7 @@ impl SessionState {
                 self.last_suspend = None;
                 self.last_yield = None;
                 self.pending_sidekick = None;
+                self.fusion_handoff = None;
                 self.swarm = None;
                 self.swarm_usage.clear();
                 self.pending_agent_result_notices.clear();
@@ -806,9 +823,7 @@ impl SessionState {
             Entry::ModelChange { model, .. } => {
                 // 真实发请求的模型（Fusion 的 lead 侧）没变时，用量基线仍然有效，
                 // 只换 sidekick 不应重置它。
-                if !crate::config::model::is_fusion_selector(model) {
-                    self.pending_sidekick = None;
-                } else {
+                if crate::config::model::is_fusion_selector(model) {
                     self.has_fusion = true;
                 }
                 let lead_changed = crate::config::model::request_selector(&self.model)
@@ -944,12 +959,25 @@ impl SessionState {
                 usage,
                 active_ms,
                 ttft_ms,
+                outcome,
                 ..
             } => {
-                // 只有流式请求上报首 token，失败请求和压缩摘要只计总时间。
+                // 只有流式请求上报首 token。收到首包后中断的请求也有等待时间。
                 let first = ttft_ms.map(|ms| ms.min(*active_ms));
                 let request = ModelUsage {
                     calls: 1,
+                    cancelled_calls: u64::from(matches!(
+                        outcome,
+                        Some(crate::service::CallOutcome::Cancelled)
+                    )),
+                    failed_calls: u64::from(matches!(
+                        outcome,
+                        Some(
+                            crate::service::CallOutcome::Failed
+                                | crate::service::CallOutcome::CapacityRejected
+                        )
+                    )),
+                    unknown_calls: u64::from(outcome.is_none()),
                     usage: *usage,
                     active_ms: *active_ms,
                     ttft_ms: first.unwrap_or_default(),
@@ -1036,6 +1064,30 @@ impl SessionState {
                     self.discard_agent_preview(id);
                 }
                 self.pending_sidekick.clone_from(agent_id);
+            }
+            Entry::FusionHandoff {
+                handoff_id,
+                agent_id,
+                lead_entry_id,
+                state,
+                context,
+                ..
+            } => {
+                self.fusion_handoff = Some(super::entries::FusionHandoffRecord {
+                    handoff_id: handoff_id.clone(),
+                    agent_id: agent_id.clone(),
+                    lead_entry_id: lead_entry_id.clone(),
+                    state: *state,
+                    context: context.clone(),
+                });
+                self.pending_sidekick = matches!(
+                    state,
+                    super::entries::FusionHandoffState::Running
+                        | super::entries::FusionHandoffState::Suspended
+                        | super::entries::FusionHandoffState::Delivered
+                )
+                .then(|| agent_id.clone());
+                self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
             }
             Entry::SessionSuspend {
                 reason,
@@ -1232,10 +1284,27 @@ impl SessionState {
 
     /// 读取指定 transcript 条目的模型视图消息：带包装文本且已缓存时 O(1) 复用，否则回退即时构造。
     pub(crate) fn context_message(&self, index: usize) -> Option<moc_llm::Message> {
+        // 恢复标记只供内核重放用。换型或新消息接续时保留工具配对，不给模型重试指令。
+        let entry = self.transcript.get(index)?;
+        if self.has_fusion
+            && entry
+                .tool
+                .as_ref()
+                .is_some_and(|tool| tool.status == moc_protocol::methods::ToolStatus::Cancelled)
+            && let Some(result) = entry.message.tool_results().next()
+            && (crate::service::prompt::tools::suspended_sidekick_id(&result.content).is_some()
+                || result.content == crate::service::prompt::tools::SUSPENDED_WAIT)
+        {
+            return Some(moc_llm::Message::tool_result(
+                &result.tool_call_id,
+                "Work paused before completion.",
+                false,
+            ));
+        }
         if let Some(message) = self.wrapped_context_messages.get(&index) {
             return Some(message.clone());
         }
-        self.transcript.get(index)?.context_message()
+        entry.context_message()
     }
 
     /// 查看归档消息后不让其完整解码副本永久驻留；近期未归档正文保持热数据。
@@ -1281,7 +1350,6 @@ impl SessionState {
         indices
     }
 
-    #[cfg(test)]
     pub(crate) fn transcript_position(&self, id: &str) -> Option<usize> {
         if !self.transcript_ids_unique {
             return self.transcript.iter().rposition(|entry| entry.id == id);

@@ -25,6 +25,16 @@ function row(
 }
 
 describe("sessionCost", () => {
+  it("未调用的搭档不影响总价，失败但缺价的调用仍标记价格不全", () => {
+    const lead = row("p/m", "session", 1_000_000, 0, 0);
+    const partner = { ...row("p/other", "sidekick", 0, 0, 0), calls: 0, failed_calls: 0 };
+    const usage = { models: [lead, partner], total: lead, tool_ms: 0 };
+    const models = [{ id: "p/m", display_name: "m", pricing: { input: 1, output: 4 } }];
+    expect(sessionCost(usage, models)).toBe(1);
+    partner.calls = partner.failed_calls = 1;
+    expect(sessionCost(usage, models)).toBeNull();
+  });
+
   it("每行按自身模型定价，缓存读取和子代理费用独立计入", () => {
     const models: ModelInfo[] = [
       {

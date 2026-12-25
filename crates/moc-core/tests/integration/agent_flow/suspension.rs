@@ -21,7 +21,7 @@ async fn manual_suspension_harness(upstream: &MockServer) -> Harness {
     .await
 }
 
-async fn retry_parent(h: &Harness, id: &str) -> moc_protocol::methods::PromptResult {
+pub(super) async fn retry_parent(h: &Harness, id: &str) -> moc_protocol::methods::PromptResult {
     tokio::time::timeout(
         Duration::from_secs(10),
         h.client.call::<SessionRetry>(SessionRetryParams {
@@ -176,9 +176,52 @@ async fn suspended_children_resume_in_place_with_wait_replay_after_restart() {
     }
 }
 
+pub(super) async fn fusion_failure(h: &Harness, id: &str, status: u16) {
+    let error = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.into(),
+            input: vec![InputPart::Text {
+                text: "委托".into(),
+            }],
+            mode: None,
+            enter_plan: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .expect_err("任一侧 API 故障都必须终止主回合");
+    assert!(error.to_string().contains("test/gpt-cheap"), "{error}");
+    let loaded = h.load(id).await;
+    let end = loaded.entries.last().expect("主会话终态");
+    assert_eq!(
+        end.failure.as_ref().and_then(|f| f.http_status),
+        Some(status)
+    );
+    assert_eq!(end.finish_reason, Some(FinishReason::Other("error".into())));
+    let usage = h
+        .client
+        .call::<SessionUsage>(SessionUsageParams {
+            session_id: id.into(),
+        })
+        .await
+        .unwrap();
+    let partner = usage
+        .models
+        .iter()
+        .find(|m| m.source == UsageSource::Sidekick)
+        .unwrap();
+    assert!(partner.calls > 0);
+    assert_eq!(partner.failed_calls, partner.calls);
+    assert_eq!(usage.total.failed_calls, partner.calls);
+    assert_eq!(partner.input_tokens + partner.output_tokens, 0);
+}
+
 #[tokio::test]
-async fn suspended_sidekick_resumes_wait_without_duplicate_handoff() {
-    for block in [true, false] {
+async fn fusion_api_failure_resumes_wait_without_duplicate_handoff() {
+    for path in ["blocking", "background", "wait_agent", "execute"] {
         let upstream = MockServer::builder().start().await;
         let recovered = Arc::new(AtomicBool::new(false));
         let ready = recovered.clone();
@@ -193,16 +236,18 @@ async fn suspended_sidekick_resumes_wait_without_duplicate_handoff() {
                 };
             }
             if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                return ResponseTemplate::new(200).set_body_raw(
-                    support::tool_stream(vec![(
-                        "handoff",
-                        "sidekick",
-                        json!({"message":"HANDOFF_ONCE", "block":block}),
-                    )]),
-                    "text/event-stream",
-                );
+                let mut tools = vec![("handoff","sidekick",json!({"message":"HANDOFF_ONCE", "block":path == "blocking"}))];
+                if path == "wait_agent" {
+                    tools.push(("wait", "wait_agent", json!({})));
+                } else if path == "execute" {
+                    tools = vec![("nested", "execute", json!({
+                        "description":"Delegate and verify",
+                        "code":"const report = await tools.sidekick({message:'HANDOFF_ONCE'}); return report.content;"
+                    }))];
+                }
+                return ResponseTemplate::new(200).set_body_raw(support::tool_stream(tools), "text/event-stream");
             }
-            if !block && !ready.load(Ordering::SeqCst) {
+            if path == "background" && !ready.load(Ordering::SeqCst) {
                 return text_response("NOT_YET_REVIEWED");
             }
             assert_eq!(
@@ -218,13 +263,13 @@ async fn suspended_sidekick_resumes_wait_without_duplicate_handoff() {
         let h = Harness::with_roles(&upstream.uri(), "openai_chat", "fusion", "fusion",
             "[providers.test.models.gpt-cheap]\ncontext_window=1000000\nmax_output_tokens=4096\n[models.fusion]\nlead='test/gpt-test'\nsidekick='test/gpt-cheap'\n[agents]\nauto_resume_window_secs=0\n").await;
         let parent = h.session(moc_protocol::SessionEngine::Standard).await;
-        assert_eq!(h.prompt(&parent, "委托").await.finish_reason, suspended());
+        fusion_failure(&h, &parent, 503).await;
         let child = agents(&h, &parent).await.remove(0);
         let calls_before_resume = parent_calls.load(Ordering::SeqCst);
-        if block {
+        if path != "background" {
             assert_eq!(calls_before_resume, 1);
         }
-        let h = if block {
+        let h = if path == "blocking" {
             h
         } else {
             let restarted = h.restart().await;

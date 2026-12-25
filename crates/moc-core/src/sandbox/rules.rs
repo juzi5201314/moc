@@ -124,6 +124,20 @@ impl AllowedDirRule {
         }
     }
 
+    /// 若为静态目录规则，返回其规范化路径及可选的符号链接解析前词法路径，供沙盒护栏防止误删允许目录自身。
+    pub(crate) fn literal_normalized_paths(
+        &self,
+    ) -> Option<(&NormalizedPath, Option<&NormalizedPath>)> {
+        match &self.0 {
+            AllowedDirRuleKind::Literal {
+                normalized,
+                lexical_normalized,
+                ..
+            } => Some((normalized, lexical_normalized.as_ref())),
+            AllowedDirRuleKind::Regex { .. } => None,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn raw(&self) -> &str {
         match &self.0 {
@@ -209,7 +223,11 @@ pub(crate) fn parse_allowed_dir_rule(raw: &str) -> Result<AllowedDirRule, CoreEr
             .any(|probe| matcher.is_match(probe.as_bytes()).unwrap_or(false));
         if too_broad {
             return Err(CoreError::Config(
-                t!("core.err.sandbox_allowed_dir_regex_broad", pattern = pattern).into_owned(),
+                t!(
+                    "core.err.sandbox_allowed_dir_regex_broad",
+                    pattern = pattern
+                )
+                .into_owned(),
             ));
         }
         return Ok(AllowedDirRule(AllowedDirRuleKind::Regex {
@@ -304,7 +322,11 @@ pub(crate) fn parse_allowed_command_rule(raw: &str) -> Result<AllowedCommandRule
             .any(|probe| matcher.is_match(probe.as_bytes()).unwrap_or(false));
         if too_broad {
             return Err(CoreError::Config(
-                t!("core.err.sandbox_allowed_cmd_regex_broad", pattern = pattern).into_owned(),
+                t!(
+                    "core.err.sandbox_allowed_cmd_regex_broad",
+                    pattern = pattern
+                )
+                .into_owned(),
             ));
         }
         return Ok(AllowedCommandRule::Regex {

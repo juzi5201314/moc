@@ -1029,15 +1029,15 @@ async fn coordinator_can_run_sync_bash_checks_but_not_background_jobs_or_workspa
         .flat_map(|e| e.message.tool_results())
         .map(|r| (r.tool_call_id.as_str(), (r.is_error, r.content.as_str())))
         .collect();
-    assert_eq!(results["probe"].0, false);
+    assert!(!results["probe"].0);
     assert!(results["probe"].1.contains("probe-ok"));
-    assert_eq!(results["bg"].0, true);
+    assert!(results["bg"].0);
     assert!(
         results["bg"].1.contains("E_TOOL_DISABLED"),
         "无 job 权限时应拒绝异步 bash：{}",
         results["bg"].1
     );
-    assert_eq!(results["mutate"].0, true);
+    assert!(results["mutate"].0);
     assert!(
         results["mutate"].1.contains("E_MODE"),
         "协调者只读角色应拒绝工作区写命令：{}",

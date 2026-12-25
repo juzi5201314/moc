@@ -1159,7 +1159,7 @@ pub async fn list_images(
                     )
                 })
                 .collect();
-            items.sort_by(|a, b| b.image.created_at_ms.cmp(&a.image.created_at_ms));
+            items.sort_by_key(|item| std::cmp::Reverse(item.image.created_at_ms));
             items
         };
         Ok::<_, anyhow::Error>(list)

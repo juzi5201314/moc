@@ -2120,7 +2120,7 @@ impl<I: 'static> CommandRegistry<I> {
     /// 含额外 `/`（如 `/etc/hosts`）或 `:`（如 `/skill:demo`）的 token 视为路径或技能调用，不误报；
     /// 仅当首 token 为 `/<name>` 且能解析为已注册的内置/插件命令时返回命中的命令名（不含 `/`）。
     pub fn find_nested_command<'a>(&self, text: &'a str) -> Option<&'a str> {
-        let token = text.trim_start().split_whitespace().next()?;
+        let token = text.split_whitespace().next()?;
         let name = token.strip_prefix('/')?;
         if name.is_empty() || name.contains('/') || name.contains(':') {
             return None;

@@ -35,6 +35,8 @@ const SUBSCRIBER_MAX_BYTES: usize = 8 * 1024 * 1024;
 const LAGGED_NOTIFY_TIMEOUT: Duration = Duration::from_secs(2);
 /// `session/status_updated` 在出站通道瞬时满载时的异步补发超时。
 const STATUS_NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
+/// 返回 RPC 响应前等待发起连接排空已入队会话通知的上限，避免慢连接阻塞请求收尾。
+const FLUSH_CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 全局事件扇出器引用：由 `CoreInner` 提供给每个 `SessionEventHub` 推送 `session/status_updated`。
 pub(crate) type StatusBroadcaster = Arc<dyn Fn(SessionStatusSummary) + Send + Sync>;
@@ -43,6 +45,8 @@ pub(crate) type StatusBroadcaster = Arc<dyn Fn(SessionStatusSummary) + Send + Sy
 struct SubscriberQueue {
     inner: Mutex<QueueInner>,
     notify: Notify,
+    /// 排空任务每成功发出一条事件后通知等待本连接排空的 RPC。
+    flushed: Notify,
     /// 队列溢出或关闭时立即取消，唤醒并中止正在等待 `sink.emit` 的排空任务。
     closed: CancellationToken,
 }
@@ -51,6 +55,8 @@ struct QueueInner {
     items: VecDeque<(SessionUpdateParams, usize)>,
     bytes: usize,
     closed: bool,
+    /// 排空任务已完成 `sink.emit().await`（写入连接 FIFO 队列）的最大序号。
+    emitted_seq: u64,
 }
 
 impl SubscriberQueue {
@@ -60,8 +66,10 @@ impl SubscriberQueue {
                 items: VecDeque::new(),
                 bytes: 0,
                 closed: false,
+                emitted_seq: 0,
             }),
             notify: Notify::new(),
+            flushed: Notify::new(),
             closed: CancellationToken::new(),
         }
     }
@@ -113,6 +121,39 @@ impl SubscriberQueue {
             params
         });
         (item, guard.closed)
+    }
+
+    fn mark_emitted(&self, seq: u64) {
+        let mut guard = self.inner.lock();
+        if seq > guard.emitted_seq {
+            guard.emitted_seq = seq;
+        }
+        drop(guard);
+        self.flushed.notify_waiters();
+    }
+
+    /// 等待排空任务将序号 `<= target_seq` 的已入队事件全部写入底层连接队列，或队列关闭。
+    async fn wait_flushed(&self, target_seq: u64) {
+        if target_seq == 0 {
+            return;
+        }
+        loop {
+            let notified = self.flushed.notified();
+            tokio::pin!(notified);
+            // 先注册 waiter 再加锁检查状态，消除释放锁与首次 poll 之间的丢唤醒窗口。
+            notified.as_mut().enable();
+            {
+                let guard = self.inner.lock();
+                if guard.closed || guard.emitted_seq >= target_seq {
+                    return;
+                }
+            }
+            tokio::select! {
+                biased;
+                () = self.closed.cancelled() => return,
+                () = notified => {}
+            }
+        }
     }
 }
 
@@ -400,6 +441,7 @@ impl SessionEventHub {
             update,
             SessionUpdate::ToolStarted { .. }
                 | SessionUpdate::ToolFinished { .. }
+                | SessionUpdate::GenerationRetry { .. }
                 | SessionUpdate::PermissionRequested { .. }
                 | SessionUpdate::PermissionResolved { .. }
                 | SessionUpdate::JobStarted { .. }
@@ -648,6 +690,31 @@ impl SessionEventHub {
             (self.broadcaster)(summary);
         }
     }
+
+    /// 等待发起连接对应的订阅者将当前已入队事件全部写入连接 FIFO 通道，
+    /// 确保先发布的通知严格先于随后的 RPC 响应抵达客户端（带超时防慢连接阻塞）。
+    pub(crate) async fn flush_connection(&self, connection_id: u64) {
+        let targets: Vec<(Arc<SubscriberQueue>, u64)> = {
+            let guard = self.state.lock();
+            guard
+                .subscribers
+                .values()
+                .filter(|entry| {
+                    entry.connection_id == connection_id && entry.last_enqueued_seq > 0
+                })
+                .map(|entry| (Arc::clone(&entry.queue), entry.last_enqueued_seq))
+                .collect()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let _ = tokio::time::timeout(FLUSH_CONNECTION_TIMEOUT, async move {
+            for (queue, target_seq) in targets {
+                queue.wait_flushed(target_seq).await;
+            }
+        })
+        .await;
+    }
 }
 
 fn spawn_subscriber_drain(queue: Arc<SubscriberQueue>, sink: UpdateSink) {
@@ -659,6 +726,7 @@ fn spawn_subscriber_drain(queue: Arc<SubscriberQueue>, sink: UpdateSink) {
             let notified = queue.notify.notified();
             match queue.pop_one() {
                 (Some(params), _) => {
+                    let seq = params.seq;
                     let sent = tokio::select! {
                         biased;
                         _ = queue.closed.cancelled() => return,
@@ -668,6 +736,7 @@ fn spawn_subscriber_drain(queue: Arc<SubscriberQueue>, sink: UpdateSink) {
                         queue.close();
                         return;
                     }
+                    queue.mark_emitted(seq);
                     continue;
                 }
                 (None, true) => return,
@@ -2277,5 +2346,49 @@ mod tests {
         assert_eq!(running.state, SessionRunState::Running);
         assert!(running.version > initial.version);
         assert!(running.version > unloaded.version);
+    }
+
+    #[tokio::test]
+    async fn subscriber_queue_wait_flushed_tracks_emitted_seq_and_close() {
+        let queue = Arc::new(SubscriberQueue::new());
+        let sample = |seq| SessionUpdateParams {
+            session_id: "ses_flush".into(),
+            subscription_id: "sub_1".into(),
+            epoch: 1,
+            seq,
+            operation_id: None,
+            update: SessionUpdate::ContextCompactionStarted,
+        };
+        assert!(queue.try_push(sample(1), 64));
+        assert!(queue.try_push(sample(2), 64));
+
+        // 未完成 emit 前 wait_flushed 必须等待；推进到 1 仍不放行，到 2 立即返回。
+        let waiter = {
+            let queue = Arc::clone(&queue);
+            tokio::spawn(async move { queue.wait_flushed(2).await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        queue.mark_emitted(1);
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        queue.mark_emitted(2);
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("mark_emitted(2) 后应立即唤醒")
+            .expect("waiter 不 panic");
+
+        // 队列关闭时等待者应立即退出，不挂起。
+        let closed_waiter = {
+            let queue = Arc::clone(&queue);
+            tokio::spawn(async move { queue.wait_flushed(3).await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!closed_waiter.is_finished());
+        queue.close();
+        tokio::time::timeout(Duration::from_secs(1), closed_waiter)
+            .await
+            .expect("close 后应立即唤醒")
+            .expect("waiter 不 panic");
     }
 }

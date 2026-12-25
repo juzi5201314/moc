@@ -10,7 +10,7 @@ use moc_protocol::RpcError;
 pub(super) async fn apply_skill_invocation(
     inner: &CoreInner,
     message: Message,
-    cwd: &str,
+    project: &crate::service::runtime::PromptProject,
     skill_flags: crate::service::runtime::BuiltinSkillFlags,
 ) -> Result<Message, RpcError> {
     let text = message.text();
@@ -26,11 +26,17 @@ pub(super) async fn apply_skill_invocation(
     }
     // 会话级索引：未激活的能力对应内置 skill 一律不可见（/skill: 也不例外）。
     let skills = inner
-        .session_skills(std::path::Path::new(cwd), skill_flags)
+        .prompt_skills(project, skill_flags)
+        .await
         .map_err(to_rpc)?;
-    let mut loaded = std::collections::HashSet::new();
-    let content = crate::skills::tool::render_for_invocation(&skills, name, &mut loaded)
-        .map_err(crate::service::invalid_params)?;
+    let skill_name = name.to_owned();
+    let content = tokio::task::spawn_blocking(move || {
+        let mut loaded = std::collections::HashSet::new();
+        crate::skills::tool::render_for_invocation(&skills, &skill_name, &mut loaded)
+    })
+    .await
+    .map_err(|error| to_rpc(crate::CoreError::Session(error.to_string())))?
+    .map_err(crate::service::invalid_params)?;
     let mut injected = format!(
         "<system-reminder>The user injected this via /skill:{name}; follow it now.</system-reminder>\n{content}"
     );

@@ -172,12 +172,18 @@ pub(crate) async fn run_prompt_with_lock(
     inner.user_cancelled_sessions.write().remove(&session_id);
     runtime.steering.lock().await.accepting = true;
     runtime.agent_inbox.lock().await.accepting = true;
-    let parent_id = record.state.lock().await.session.parent_session_id.clone();
+    let (parent_id, partner) = {
+        let state = record.state.lock().await;
+        (
+            state.session.parent_session_id.clone(),
+            crate::agents::roles::is_sidekick(state.session.agent_preset.as_deref()),
+        )
+    };
     let parent_guard = match parent_id {
         Some(parent_id) => inner.runtime(&parent_id).await.guard.lock().clone(),
         None => None,
     };
-    let guard = PromptGuard::new(op_ctx.cancel.child_token(), parent_guard);
+    let guard = PromptGuard::new(op_ctx.cancel.child_token(), parent_guard.clone());
     *runtime.guard.lock() = Some(Arc::clone(&guard));
     // `/goal pause` 按这个标记识别该不该中止当前提示；仅续跑轮有值。
     *runtime.goal_active_round.lock() = params.goal_round.clone();
@@ -187,7 +193,7 @@ pub(crate) async fn run_prompt_with_lock(
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let is_swarm_start = run == PromptRun::Swarm;
     let sequence_before = record.state.lock().await.prompt_sequence;
-    let result = run_prompt_locked(
+    let mut result = run_prompt_locked(
         Arc::clone(&inner),
         &scoped_op,
         params,
@@ -195,10 +201,63 @@ pub(crate) async fn run_prompt_with_lock(
         run,
     )
     .await;
+    if !op_ctx.cancel.is_cancelled() {
+        if partner
+            && let Some(parent) = parent_guard
+            && let Err(error) = &result
+            && error.model_failure
+        {
+            // API 故障属于主回合。执行侧仅保存可重试的现场，绝不生成失败报告。
+            let (model_selector, parent_id, prompt_sequence) = {
+                let state = record.state.lock().await;
+                (
+                    state.model.clone(),
+                    state.session.parent_session_id.clone(),
+                    state.prompt_sequence,
+                )
+            };
+            parent.fail_fusion(error.clone(), &model_selector);
+            if let Some(parent_id) = parent_id {
+                let _ =
+                    crate::agents::sidekick::collection::suspend(&inner, &parent_id, &session_id)
+                        .await;
+            }
+            result = Ok(PromptResult {
+                session_id: session_id.clone(),
+                prompt_id: crate::ids::prompt_id(prompt_sequence),
+                message: Message::default(),
+                finish_reason: FinishReason::Other(super::FINISH_SUSPENDED.into()),
+                usage: Usage::default(),
+            });
+        } else if let Some(error) = guard.take_partner_failure() {
+            result = Err(error);
+            let pending = record.state.lock().await.pending_sidekick.clone();
+            if let Some(id) = pending {
+                inner.runtime(&id).await.wait_agent_finish().await;
+            }
+        } else if let Err(error) = &mut result {
+            let pending = {
+                let state = record.state.lock().await;
+                if error.model_failure && crate::config::model::is_fusion_selector(&state.model) {
+                    error.identify_model(crate::config::model::request_selector(&state.model));
+                }
+                state.pending_sidekick.clone()
+            };
+            if let Some(id) = pending {
+                crate::agents::sidekick::settle_failure(&inner, &id).await;
+            }
+        }
+    }
     // 用户取消 lead 的提示时，后台（block=false）仍在跑的 sidekick 一并停掉；
     // 休眠（停机或 `/pause`）期间不主动停杀，让 sidekick 按 `Suspended` 保留进度。
     if op_ctx.cancel.is_cancelled() && !inner.is_hibernating(&session_id) {
-        crate::agents::sidekick::stop_running(&inner, &session_id).await;
+        let pending = record.state.lock().await.pending_sidekick.clone();
+        if let Some(id) = pending
+            && let Err(error) =
+                crate::agents::sidekick::stop_running(&inner, &session_id, &id).await
+        {
+            tracing::warn!(%error, "停止 Fusion 搭档失败");
+        }
     }
     let result = if let Some(violation) = guard.violation() {
         async {
@@ -252,7 +311,6 @@ pub(crate) async fn run_prompt_with_lock(
     if prompt_started {
         if let Err(error) = &result
             && finish_reason != FinishReason::Cancelled
-            && !error.notified
         {
             let message = error.rpc.message.trim();
             if !message.is_empty() {
@@ -286,12 +344,13 @@ pub(crate) async fn run_prompt_with_lock(
     // 仅为真正启动过的提示补齐缺失终态，避免输入校验失败或拒绝重试改写先前回合的状态。
     let needs_finish = {
         let state = record.state.lock().await;
-        (result.is_ok() || state.prompt_sequence != sequence_before)
-            && state
-                .transcript
-                .last()
-                .and_then(|entry| entry.finish_reason.as_ref())
-                != Some(&finish_reason)
+        prompt_started
+            && (result.is_err()
+                || state
+                    .transcript
+                    .last()
+                    .and_then(|entry| entry.finish_reason.as_ref())
+                    != Some(&finish_reason))
     };
     if needs_finish {
         inner
@@ -401,8 +460,10 @@ pub(crate) async fn run_prompt_with_lock(
     );
 
     inner.user_cancelled_sessions.write().remove(&session_id);
-    // 提示成功结束：决定是否抑制唤醒以及是否原子交接给下一个 Core 内建续跑。
-    if result.is_ok() && op_ctx.cancel.is_cancelled() {
+    // 后台命令完成不能替用户重试失败的 Fusion，也不能在只读查询后唤醒待恢复的搭档。
+    let hold_fusion = crate::config::model::is_fusion_selector(&plugin_state.model)
+        && (result.is_err() || record.state.lock().await.pending_sidekick.is_some());
+    if hold_fusion || (result.is_ok() && op_ctx.cancel.is_cancelled()) {
         runtime.jobs.suppress_wake(true);
     } else if result.is_ok() {
         runtime.jobs.suppress_wake(false);
@@ -464,11 +525,10 @@ pub(crate) async fn run_prompt_with_lock(
                 .map(|plan| plan.plan_id.clone())
         };
         if let Some(plan_id) = submitted_plan_id
-            && let Ok(next_guard) = inner.operations.handoff_main_op(
-                session_id.clone(),
-                &mut op_guard,
-                &inner.shutdown,
-            )
+            && let Ok(next_guard) =
+                inner
+                    .operations
+                    .handoff_main_op(session_id.clone(), &mut op_guard, &inner.shutdown)
         {
             let next_op = OperationContext::new(
                 next_guard.operation_id.clone(),
@@ -518,40 +578,41 @@ pub(crate) async fn run_prompt_with_lock(
     }
 
     // 优先级 2：后台任务完成唤醒。
-    if finished_normally && !is_subagent && runtime.jobs.wants_wake() {
-        if let Ok(next_guard) = inner.operations.handoff_main_op(
+    if finished_normally
+        && !is_subagent
+        && runtime.jobs.wants_wake()
+        && let Ok(next_guard) =
+            inner
+                .operations
+                .handoff_main_op(session_id.clone(), &mut op_guard, &inner.shutdown)
+    {
+        let next_op = OperationContext::new(
+            next_guard.operation_id.clone(),
             session_id.clone(),
-            &mut op_guard,
-            &inner.shutdown,
-        ) {
-            let next_op = OperationContext::new(
-                next_guard.operation_id.clone(),
-                session_id.clone(),
-                next_guard.cancel.clone(),
-                effective_caps.clone(),
-                Arc::clone(&op_ctx.events),
-            );
-            CoreInner::spawn_detached_prompt(
-                &inner,
-                next_op,
-                next_guard,
-                PromptParams {
-                    session_id,
-                    input: Vec::new(),
-                    mode: None,
-                    enter_plan: false,
-                    grill: None,
-                    agent_message: None,
-                    goal_round: None,
-                    max_turns: None,
-                },
-                record,
-                prompt_lock,
-                PromptRun::Wake,
-            )
-            .await;
-            return result;
-        }
+            next_guard.cancel.clone(),
+            effective_caps.clone(),
+            Arc::clone(&op_ctx.events),
+        );
+        CoreInner::spawn_detached_prompt(
+            &inner,
+            next_op,
+            next_guard,
+            PromptParams {
+                session_id,
+                input: Vec::new(),
+                mode: None,
+                enter_plan: false,
+                grill: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            },
+            record,
+            prompt_lock,
+            PromptRun::Wake,
+        )
+        .await;
+        return result;
     }
 
     // 优先级 3：目标自动续跑（受统一控制面门控与控制端排队让位约束）。
@@ -576,11 +637,10 @@ pub(crate) async fn run_prompt_with_lock(
                 .flatten()
         };
         if let Some((meta, objective)) = next_goal
-            && let Ok(next_guard) = inner.operations.handoff_main_op(
-                session_id.clone(),
-                &mut op_guard,
-                &inner.shutdown,
-            )
+            && let Ok(next_guard) =
+                inner
+                    .operations
+                    .handoff_main_op(session_id.clone(), &mut op_guard, &inner.shutdown)
         {
             let next_op = OperationContext::new(
                 next_guard.operation_id.clone(),

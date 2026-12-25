@@ -486,7 +486,8 @@ pub(super) async fn run(
         }
     }
     guest.shutdown().await;
-    let hibernating = ctx.cancel.is_cancelled() && ctx.core.is_hibernating(&ctx.session_id);
+    let hibernating = ctx.cancel.is_cancelled()
+        && (ctx.core.is_hibernating(&ctx.session_id) || ctx.guard.fusion_interrupted());
     if matches!(outcome.control, ToolControl::SuspendTurn { .. }) || hibernating {
         // 外层重放 execute；内部 sidekick 目标与已完成子调用已写入恢复记录，不可让提示层跳过脚本后半段。
         outcome = ToolOutcome::suspend_wait(crate::service::prompt::tools::SUSPENDED_WAIT);

@@ -926,7 +926,14 @@ mod tests {
         let path = PathBuf::from("sample");
         let guard = store.begin_rollback_scope();
         let mut block = "[sample#0000]\n1│one\n2│two".to_owned();
-        store.record_page(path.clone(), id(1), 2, || 9, &[0..2], Some((&mut block, 8)));
+        store.record_page(
+            path.clone(),
+            id(1),
+            2,
+            || 9,
+            std::slice::from_ref(&(0..2)),
+            Some((&mut block, 8)),
+        );
         let forged = block.replace("two", "changed");
         let revoked = guard.retain_visible(&[&forged]);
         assert_eq!(revoked.files, 1);
@@ -944,7 +951,7 @@ mod tests {
             id(1),
             2,
             || content_hash(&original),
-            &[1..2],
+            std::slice::from_ref(&(1..2)),
             None,
         );
         let guard = store.begin_rollback_scope();
@@ -954,15 +961,17 @@ mod tests {
             id(1),
             2,
             || unreachable!(),
-            &[0..1],
+            std::slice::from_ref(&(0..1)),
             Some((&mut page, 3)),
         );
         let lines = rows(&["new", "one", "two"]);
         let mut edited = store.served(&path).unwrap().advanced(&[(0, 1)], &lines);
         edited.epoch = Some(id(2));
-        edited.serve(id(2), &lines, &[0..1]);
+        edited.serve(id(2), &lines, std::slice::from_ref(&(0..1)));
         store.commit_edit(path.clone(), edited);
-        store.track_diff(&path, "f", "[f#1234]\n+ 1│new", || vec![0..1]);
+        store.track_diff(&path, "f", "[f#1234]\n+ 1│new", || {
+            std::iter::once(0..1).collect()
+        });
         guard.retain_visible(&["done"]);
         let kept = store.served(&path).unwrap();
         assert_eq!(kept.epoch, Some(id(2)));
