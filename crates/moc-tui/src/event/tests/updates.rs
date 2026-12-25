@@ -1155,7 +1155,12 @@ fn provider_waiting_and_retry_override_working_status_with_warning_activity() {
                 wait_ms: Some(10_000),
                 in_flight: None,
                 limit: None,
-                message: "10.0s 后发送请求 · 供应商 cpa-cx 限流冷却中".into(),
+                message: moc_i18n::t!(
+                    "core.err.provider_cooldown_wait",
+                    secs = "10.0",
+                    provider = "cpa-cx"
+                )
+                .into_owned(),
                 at_ms: 100,
             }),
         },
@@ -1177,7 +1182,13 @@ fn provider_waiting_and_retry_override_working_status_with_warning_activity() {
                 wait_ms: None,
                 in_flight: Some(1),
                 limit: Some(1),
-                message: "供应商 cpa-cx 并发已达上限（1/1），正在排队等待发送请求".into(),
+                message: moc_i18n::t!(
+                    "core.err.provider_concurrency_wait",
+                    provider = "cpa-cx",
+                    in_flight = 1,
+                    limit = 1
+                )
+                .into_owned(),
                 at_ms: 101,
             }),
         },
