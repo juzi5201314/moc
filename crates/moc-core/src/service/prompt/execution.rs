@@ -188,6 +188,12 @@ pub(super) async fn run_prompt_locked(
         turn.register(&mut plugin_tools);
     }
     let subagent = state_snapshot.session.is_subagent();
+    let partner = crate::agents::roles::is_sidekick(state_snapshot.session.agent_preset.as_deref());
+    let grants = if partner && let Some(parent) = &state_snapshot.session.parent_session_id {
+        Arc::clone(&inner.runtime(parent).await.sandbox_grants)
+    } else {
+        Arc::clone(&runtime.sandbox_grants)
+    };
     let effective_caps = inner
         .effective_session_capabilities(&params.session_id, &op.capabilities)
         .await;
@@ -309,7 +315,36 @@ pub(super) async fn run_prompt_locked(
     let mut model_turns = 0u32;
     let mut suspend_meta: Option<crate::service::SuspendExecutionMeta> = None;
     // 恢复只续等已派发的工作；平时先允许 Lead 并行，准备收尾才强制等齐。
+    let fusion = model.fusion.as_ref().filter(|_| {
+        !subagent && state_snapshot.swarm.is_none() && mode == crate::service::mode::Mode::Default
+    });
+    if !crate::config::model::is_fusion_selector(&state_snapshot.model)
+        && !subagent
+        && state_snapshot.swarm.is_none()
+    {
+        let pending = record.state.lock().await.pending_sidekick.clone();
+        if let Some(id) = pending {
+            // 单模型真正收到新一轮输入后，任务所有权转给主会话。仅切换模型不会走到这里，
+            // 因此用户可以在没有新请求的情况下切回 Fusion 并继续原 Sidekick。
+            collection::take_over(&inner, &params.session_id, &id)
+                .await
+                .map_err(PromptError::from)?;
+        }
+    }
     let mut join_sidekick = run == PromptRun::Retry;
+    if let Some(pair) = fusion {
+        let pending = record.state.lock().await.pending_sidekick.clone();
+        if let Some(id) = pending {
+            let desired = project_config.resolve_model(&pair.sidekick)?;
+            match crate::agents::sidekick::resume_pending(&inner, op, &id, &desired).await {
+                Err(error @ crate::CoreError::Llm(_)) => {
+                    guard.fail_partner_compaction(error, &desired.selector);
+                }
+                result => result?,
+            }
+            join_sidekick = true;
+        }
+    }
     let mut waiting_on_children = false;
     'turns: loop {
         if cancel.is_cancelled() {
@@ -322,7 +357,7 @@ pub(super) async fn run_prompt_locked(
             Some(calls) => calls,
             None => {
                 let mut parallel = false;
-                if model.fusion.is_some() && !subagent && state_snapshot.swarm.is_none() {
+                if fusion.is_some() {
                     // 最后一轮额度留给复核，而不是生成一份注定不能交付的答复。
                     let join = std::mem::take(&mut join_sidekick)
                         || params
@@ -529,6 +564,7 @@ pub(super) async fn run_prompt_locked(
                 // 蜂群角色不能静默换供应商。不可退避自愈的拒绝也保留现场，等用户修正配置后恢复。
                 let suspend_member = |error: &moc_llm::LlmError| {
                     subagent
+                        && !partner
                         && (error.is_transient_upstream()
                             || (state_snapshot.swarm.is_some() && error.is_quota_or_auth()))
                 };
@@ -569,13 +605,11 @@ pub(super) async fn run_prompt_locked(
                                 pending_overflow = Some((error, None));
                             }
                             Err(error) => {
-                                emit_fatal(op, &prompt_id, &error.to_string());
                                 return Err(PromptError::model(
                                     error,
                                     FailurePhase::Preparation,
                                     None,
-                                )
-                                .mark_notified());
+                                ));
                             }
                         }
                     }
@@ -693,13 +727,11 @@ pub(super) async fn run_prompt_locked(
                         };
                         if codex.is_some_and(|turn| turn.expired()) {
                             let message = moc_i18n::t!("llm.err.persistent_expired").into_owned();
-                            emit_fatal(op, &prompt_id, &message);
                             return Err(PromptError::model(
                                 moc_llm::LlmError::Persistent(message),
                                 FailurePhase::Preparation,
                                 None,
-                            )
-                            .mark_notified());
+                            ));
                         }
                         let request_started = Instant::now();
                         first_token_ms = None;
@@ -713,6 +745,11 @@ pub(super) async fn run_prompt_locked(
                         let prepared_ref = prepared.as_ref().expect("请求体已准备");
                         let streamed = tokio::select! {
                             _ = cancel.cancelled() => {
+                                drop(permit);
+                                crate::service::record_model_usage(
+                                    &inner, &params.session_id, model.actual_selector(), Usage::default(),
+                                    request_started.elapsed().as_millis() as u64, None, CallOutcome::Cancelled,
+                                ).await?;
                                 final_reason = FinishReason::Cancelled;
                                 break 'turns;
                             }
@@ -737,6 +774,7 @@ pub(super) async fn run_prompt_locked(
                                 Usage::default(),
                                 request_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
                                 None,
+                                CallOutcome::Failed,
                             )
                             .await?;
                         }
@@ -833,15 +871,15 @@ pub(super) async fn run_prompt_locked(
                                             Some(&error.to_string()),
                                         )
                                         .await;
-                                        emit_fatal(op, &prompt_id, &error.to_string());
                                         if suspend_member(&error) {
+                                            emit_fatal(op, &prompt_id, &error.to_string());
                                             last_message = Message::assistant_text(error.summary());
                                             suspend_meta = Some(make_suspend_meta(&error));
                                             final_reason =
                                                 FinishReason::Other(FINISH_SUSPENDED.into());
                                             break 'turns;
                                         }
-                                        if subagent && error.is_quota_or_auth() {
+                                        if subagent && !partner && error.is_quota_or_auth() {
                                             let mut meta = make_suspend_meta(&error);
                                             meta.reason =
                                                 moc_protocol::methods::SuspendReasonKind::Escalated;
@@ -855,8 +893,7 @@ pub(super) async fn run_prompt_locked(
                                             error,
                                             FailurePhase::Request,
                                             Some(retry_budget.attempts()),
-                                        )
-                                        .mark_notified());
+                                        ));
                                     }
                                 }
                             }
@@ -879,10 +916,8 @@ pub(super) async fn run_prompt_locked(
                                 let message = format!(
                                     "{error}; overflow recovery did not create enough context space"
                                 );
-                                emit_fatal(op, &prompt_id, &message);
                                 let mut failure =
-                                    PromptError::model(error, FailurePhase::Compaction, attempts)
-                                        .mark_notified();
+                                    PromptError::model(error, FailurePhase::Compaction, attempts);
                                 failure.rpc.message = message;
                                 return Err(failure);
                             }
@@ -902,9 +937,7 @@ pub(super) async fn run_prompt_locked(
                                 }
                                 let message =
                                     format!("{error}; overflow recovery failed: {compact_error}");
-                                emit_fatal(op, &prompt_id, &message);
-                                let mut failure =
-                                    PromptError::compaction(compact_error).mark_notified();
+                                let mut failure = PromptError::compaction(compact_error);
                                 failure.rpc = RpcError::new(
                                     moc_protocol::RpcErrorCode::InternalError.code(),
                                     message,
@@ -952,7 +985,7 @@ pub(super) async fn run_prompt_locked(
                 let mut text_spans = super::stream::TextSpans::default();
                 let mut reasoning_timing = super::stream::ReasoningTiming::default();
                 let mut delta_batcher = DeltaBatcher::default();
-                let response: Result<_, StreamRecovery> = loop {
+                let response: Result<_, (StreamRecovery, Usage)> = loop {
                     let delta_sleep = async {
                         match delta_batcher.deadline() {
                             Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -1039,9 +1072,7 @@ pub(super) async fn run_prompt_locked(
                                     delta_batcher.clear();
                                     thinking_redirects += 1;
                                     thinking_redirect = Some(violation.detail);
-                                    let _ = stream.discard(FinishReason::Cancelled);
-                                    previews.resolve(op, &prompt_id, &[]);
-                                    continue 'turns;
+                                    break Err((StreamRecovery::Redirect, stream.discard(FinishReason::Cancelled).usage));
                                 }
                                 Some(Err(moc_llm::LlmError::Guard(violation))) => {
                                     delta_batcher.flush(op, &prompt_id, &response_id);
@@ -1052,8 +1083,7 @@ pub(super) async fn run_prompt_locked(
                                 Some(Err(error)) if error.is_capacity_error()
                                     && project_config.compaction.enabled && stream_overflows < 2 => {
                                     delta_batcher.clear();
-                                    let _ = stream.interrupt();
-                                    break Err(StreamRecovery::Overflow);
+                                    break Err((StreamRecovery::Overflow, stream.discard(FinishReason::Cancelled).usage));
                                 }
                                 Some(Err(error))
                                     if error.api_error().is_some_and(|api| {
@@ -1062,13 +1092,11 @@ pub(super) async fn run_prompt_locked(
                                         && stream_signature_recoveries < 1 =>
                                 {
                                     delta_batcher.clear();
-                                    let _ = stream.interrupt();
-                                    break Err(StreamRecovery::StripReasoning(error));
+                                    break Err((StreamRecovery::StripReasoning(error), stream.discard(FinishReason::Cancelled).usage));
                                 }
                                 Some(Err(error)) => {
                                     delta_batcher.flush(op, &prompt_id, &response_id);
-                                    let failed = stream.discard(FinishReason::Cancelled);
-                                    break Err(StreamRecovery::Retry(error, failed.usage));
+                                    break Err((StreamRecovery::Retry(error), stream.discard(FinishReason::Cancelled).usage));
                                 }
                                 None => {
                                     delta_batcher.flush(op, &prompt_id, &response_id);
@@ -1081,23 +1109,23 @@ pub(super) async fn run_prompt_locked(
                                             &model.selector,
                                             request_images,
                                         ) {
-                                            break Err(StreamRecovery::Retry(error, response.usage));
+                                            break Err((StreamRecovery::Retry(error), response.usage));
                                         }
                                         if let Some(p) = request_permit.as_mut() {
                                             p.report_success();
                                         }
                                         break Ok(response);
                                     }
-                                    Err(error) if error.is_capacity_error() && project_config.compaction.enabled && stream_overflows < 2 => break Err(StreamRecovery::Overflow),
+                                    Err(error) if error.is_capacity_error() && project_config.compaction.enabled && stream_overflows < 2 => break Err((StreamRecovery::Overflow, failed_usage)),
                                     Err(error)
                                         if error.api_error().is_some_and(|api| {
                                             api.kind == moc_llm::ApiErrorKind::ThinkingSignatureInvalid
                                         }) && first_token_ms.is_none()
                                             && stream_signature_recoveries < 1 =>
                                     {
-                                        break Err(StreamRecovery::StripReasoning(error));
+                                        break Err((StreamRecovery::StripReasoning(error), failed_usage));
                                     }
-                                    Err(error) => break Err(StreamRecovery::Retry(error, failed_usage)),
+                                    Err(error) => break Err((StreamRecovery::Retry(error), failed_usage)),
                                     }
                                 },
                         }
@@ -1107,48 +1135,41 @@ pub(super) async fn run_prompt_locked(
                 if let Some(observation) = &mut observation {
                     match &response {
                         Ok(response) => observation.finished(response),
-                        Err(StreamRecovery::Retry(error, usage)) => {
-                            observation.failed(error);
+                        Err((recovery, usage)) => {
                             observation.call.usage = Some(*usage);
+                            observation.call.outcome = recovery.outcome();
                         }
-                        Err(StreamRecovery::Overflow) => {
-                            observation.call.outcome = CallOutcome::CapacityRejected;
-                        }
-                        Err(StreamRecovery::StripReasoning(error)) => observation.failed(error),
                     }
                 }
                 drop(observation);
                 if response.is_err() || interrupted || guard.violation().is_some() {
                     previews.resolve(op, &prompt_id, &[]);
                 }
-                if let Err(StreamRecovery::Retry(error, _)) = &response
+                if let Err((StreamRecovery::Retry(error), _)) = &response
                     && let Some(p) = request_permit.as_mut()
                 {
                     p.report_llm_error(error, &model.llm.retry);
                 }
                 drop(request_warning);
                 drop(request_permit);
+                let active_ms = request_started.elapsed().as_millis() as u64;
+                if let Err((recovery, failed_usage)) = &response {
+                    crate::session::state::add_usage(&mut usage, *failed_usage);
+                    crate::service::record_model_usage(
+                        &inner,
+                        &params.session_id,
+                        model.actual_selector(),
+                        *failed_usage,
+                        active_ms,
+                        first_token_ms,
+                        recovery.outcome(),
+                    )
+                    .await?;
+                }
                 let response = match response {
                     Ok(response) => response,
-                    Err(StreamRecovery::Retry(error, failed_usage)) => {
-                        usage.input_tokens =
-                            usage.input_tokens.saturating_add(failed_usage.input_tokens);
-                        usage.output_tokens = usage
-                            .output_tokens
-                            .saturating_add(failed_usage.output_tokens);
-                        usage.total_tokens =
-                            Some(usage.input_tokens.saturating_add(usage.output_tokens));
-                        let active_ms = u64::try_from(request_started.elapsed().as_millis())
-                            .unwrap_or(u64::MAX);
-                        crate::service::record_model_usage(
-                            &inner,
-                            &params.session_id,
-                            model.actual_selector(),
-                            failed_usage,
-                            active_ms,
-                            first_token_ms,
-                        )
-                        .await?;
+                    Err((StreamRecovery::Redirect, _)) => continue 'turns,
+                    Err((StreamRecovery::Retry(error), failed_usage)) => {
                         crate::service::plugin_events::after_model_call(
                             &plugins,
                             &plugin_context,
@@ -1166,14 +1187,14 @@ pub(super) async fn run_prompt_locked(
                         let delay = match retry_budget.next_delay(&model.llm.retry, error) {
                             Ok(delay) => delay,
                             Err(error) => {
-                                emit_fatal(op, &prompt_id, &error.to_string());
                                 if suspend_member(&error) {
+                                    emit_fatal(op, &prompt_id, &error.to_string());
                                     last_message = Message::assistant_text(error.summary());
                                     suspend_meta = Some(make_suspend_meta(&error));
                                     final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                     break 'turns;
                                 }
-                                if subagent && error.is_quota_or_auth() {
+                                if subagent && !partner && error.is_quota_or_auth() {
                                     let mut meta = make_suspend_meta(&error);
                                     meta.reason =
                                         moc_protocol::methods::SuspendReasonKind::Escalated;
@@ -1187,8 +1208,7 @@ pub(super) async fn run_prompt_locked(
                                     error,
                                     FailurePhase::Stream,
                                     Some(retry_budget.attempts()),
-                                )
-                                .mark_notified());
+                                ));
                             }
                         };
                         let next_attempt = retry_budget.attempts() + 1;
@@ -1220,7 +1240,7 @@ pub(super) async fn run_prompt_locked(
                         model_turns = model_turns.saturating_sub(1);
                         continue 'turns;
                     }
-                    Err(StreamRecovery::Overflow) => {
+                    Err((StreamRecovery::Overflow, _)) => {
                         stream_overflows += 1;
                         let compact_report = match compact::compact_turn(
                             &sampler,
@@ -1254,7 +1274,7 @@ pub(super) async fn run_prompt_locked(
                         }
                         continue 'turns;
                     }
-                    Err(StreamRecovery::StripReasoning(error)) => {
+                    Err((StreamRecovery::StripReasoning(error), _)) => {
                         stream_signature_recoveries += 1;
                         if try_strip_old_reasoning(
                             &inner,
@@ -1281,13 +1301,11 @@ pub(super) async fn run_prompt_locked(
                             Some(&error.to_string()),
                         )
                         .await;
-                        emit_fatal(op, &prompt_id, &error.to_string());
                         return Err(PromptError::model(
                             error,
                             FailurePhase::Stream,
                             Some(retry_budget.attempts()),
-                        )
-                        .mark_notified());
+                        ));
                     }
                 };
                 retry_budget = moc_llm::retry::RetryBudget::default();
@@ -1296,7 +1314,8 @@ pub(super) async fn run_prompt_locked(
                 } else {
                     response.finish_reason.clone()
                 };
-                let discard_answer = parallel && response.message.tool_calls().next().is_none();
+                let discard_answer =
+                    parallel && (interrupted || response.message.tool_calls().next().is_none());
                 last_message = if discard_answer {
                     Message::default()
                 } else {
@@ -1304,6 +1323,16 @@ pub(super) async fn run_prompt_locked(
                 };
                 if guard.violation().is_some() {
                     final_reason = guard.reason();
+                    crate::service::record_model_usage(
+                        &inner,
+                        &params.session_id,
+                        model.actual_selector(),
+                        response.usage,
+                        active_ms,
+                        first_token_ms,
+                        CallOutcome::Cancelled,
+                    )
+                    .await?;
                     crate::service::plugin_events::after_model_call(
                         &plugins,
                         &plugin_context,
@@ -1312,7 +1341,7 @@ pub(super) async fn run_prompt_locked(
                         Some(&final_reason),
                         Some(response.usage),
                         first_token_ms,
-                        u64::try_from(request_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        active_ms,
                         &[],
                         Some(&final_reason.to_string()),
                     )
@@ -1415,7 +1444,6 @@ pub(super) async fn run_prompt_locked(
                         fields: mismatches.clone(),
                     });
                 }
-                let active_ms = request_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 crate::service::record_model_usage(
                     &inner,
                     &params.session_id,
@@ -1423,6 +1451,11 @@ pub(super) async fn run_prompt_locked(
                     response.usage,
                     active_ms,
                     first_token_ms,
+                    if interrupted {
+                        CallOutcome::Cancelled
+                    } else {
+                        CallOutcome::Finished(final_reason.clone())
+                    },
                 )
                 .await?;
                 crate::service::plugin_events::after_model_call(
@@ -1438,13 +1471,7 @@ pub(super) async fn run_prompt_locked(
                     None,
                 )
                 .await;
-                usage.input_tokens = usage
-                    .input_tokens
-                    .saturating_add(response.usage.input_tokens);
-                usage.output_tokens = usage
-                    .output_tokens
-                    .saturating_add(response.usage.output_tokens);
-                usage.total_tokens = Some(usage.input_tokens.saturating_add(usage.output_tokens));
+                crate::session::state::add_usage(&mut usage, response.usage);
                 if discard_answer {
                     previews.resolve(op, &prompt_id, &[]);
                     if interrupted {
@@ -1590,7 +1617,7 @@ pub(super) async fn run_prompt_locked(
             tool_call_id: String::new(),
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: inner.sandbox_support.clone(),
-            sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+            sandbox_grants: Arc::clone(&grants),
             call_grants: crate::sandbox::SandboxGrants::default(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };
@@ -1639,6 +1666,11 @@ pub(super) async fn run_prompt_locked(
             };
             break;
         }
+    }
+    if guard.fusion_interrupted() {
+        // 真正的上游错误由主回合收尾，不能再追加等待子代理的挂起记录。
+        waiting_on_children = false;
+        final_reason = FinishReason::Cancelled;
     }
     if waiting_on_children {
         let reason = inner
@@ -1721,9 +1753,21 @@ pub(super) async fn run_prompt_locked(
 }
 
 enum StreamRecovery {
+    Redirect,
     Overflow,
     StripReasoning(moc_llm::LlmError),
-    Retry(moc_llm::LlmError, Usage),
+    Retry(moc_llm::LlmError),
+}
+
+impl StreamRecovery {
+    fn outcome(&self) -> CallOutcome {
+        match self {
+            Self::Redirect => CallOutcome::Cancelled,
+            Self::Overflow => CallOutcome::CapacityRejected,
+            Self::Retry(error) if error.is_capacity_error() => CallOutcome::CapacityRejected,
+            _ => CallOutcome::Failed,
+        }
+    }
 }
 
 /// 统计本次请求中携带的图片总数（含历史用户图片与工具结果图片），用于空响应诊断。

@@ -207,6 +207,7 @@ pub(crate) async fn record_model_usage(
     usage: moc_llm::Usage,
     active_ms: u64,
     ttft_ms: Option<u64>,
+    outcome: CallOutcome,
 ) -> Result<(), CoreError> {
     inner
         .sessions
@@ -217,6 +218,7 @@ pub(crate) async fn record_model_usage(
                 usage,
                 active_ms,
                 ttft_ms,
+                outcome,
             },
         )
         .await

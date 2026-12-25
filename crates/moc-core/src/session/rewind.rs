@@ -12,6 +12,93 @@ use moc_protocol::methods::TranscriptEntry;
 use std::collections::BTreeSet;
 
 impl SessionTable {
+    /// 同一个搭档可执行多轮交接。主会话保留了搭档 ID 时，仍需按消息锚点同步
+    /// 搭档的上下文、工具结果和用量。整个搭档被撤回时沿用原有的孤儿标记。
+    pub(crate) async fn sync_fusion_history(
+        &self,
+        lead: &super::SessionRecord,
+        frontend: &str,
+    ) -> Result<Vec<String>, CoreError> {
+        let state = {
+            let state = lead.state.lock().await;
+            if !state.has_fusion || state.session.is_subagent() {
+                return Ok(Vec::new());
+            }
+            state.clone()
+        };
+        let mut changed = Vec::new();
+        let orphans = self.orphan_marks(&state.session.id).await;
+        for child in self.peer_summaries(&state.session.id).await? {
+            let id = child.info.id;
+            if child.info.parent_session_id.as_ref() != Some(&state.session.id)
+                || !crate::agents::roles::is_sidekick(child.info.agent_preset.as_deref())
+                || orphans.contains(&id)
+            {
+                continue;
+            }
+            let record = self.get(&id).await?;
+            let has_tail = !record.rewind_stash.lock().is_empty();
+            let needs_sync = has_tail
+                || record
+                    .state
+                    .lock()
+                    .await
+                    .fusion_anchors
+                    .iter()
+                    .any(|(_, anchor)| state.transcript_position(anchor).is_none());
+            if !needs_sync {
+                continue;
+            }
+            let _lock = record.try_prompt_lock()?;
+            self.ensure_write_lease(&id, &record, frontend).await?;
+            let mut entries = record.state.lock().await.log_entries();
+            let cut = |entry: &entries::Entry| {
+                matches!(entry,
+                    entries::Entry::FusionAnchor { lead_entry_id, .. } if state.transcript_position(lead_entry_id).is_none()
+                )
+            };
+            let (tail, reason) = if let Some(index) = entries.iter().position(cut) {
+                (
+                    entries.split_off(index),
+                    moc_protocol::methods::HistoryResetReason::Rewind,
+                )
+            } else {
+                let Some(tail) = record.rewind_stash.lock().last().cloned() else {
+                    continue;
+                };
+                let end = tail.iter().position(cut).unwrap_or(tail.len());
+                if end == 0 || tail[0].parent_id() != entries.last().map(entries::Entry::id) {
+                    continue;
+                }
+                entries.extend_from_slice(&tail[..end]);
+                (
+                    tail[end..].to_vec(),
+                    moc_protocol::methods::HistoryResetReason::Redo,
+                )
+            };
+            let retained = entries::referenced_agent_ids(&entries);
+            let mut marks = record.orphaned_agents.lock().clone();
+            marks.extend(entries::referenced_agent_ids(&tail));
+            marks.retain(|key| !retained.contains(key));
+            self.rewrite_with_reason(&id, entries, reason).await?;
+            {
+                let mut stash = record.rewind_stash.lock();
+                if reason == moc_protocol::methods::HistoryResetReason::Redo {
+                    stash.pop();
+                }
+                if !tail.is_empty() {
+                    stash.push(std::sync::Arc::new(tail.into()));
+                }
+            }
+            if *record.orphaned_agents.lock() != marks {
+                persist_orphans(&record.paths, &marks).await?;
+                *record.orphaned_agents.lock() = marks;
+            }
+            changed.push(id);
+        }
+        Ok(changed)
+    }
+
     /// 原地回退：把会话历史截回目标消息，不产生新会话。
     ///
     /// 用户消息作为待重新编辑的内容不保留（回到输入框）；助手的工具调用连同紧随其后的

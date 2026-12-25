@@ -309,6 +309,7 @@ mod tests {
                 },
                 active_ms: 150,
                 ttft_ms,
+                outcome: moc_core::service::CallOutcome::Finished(moc_llm::FinishReason::Stop),
             },
             String::new(),
             at,

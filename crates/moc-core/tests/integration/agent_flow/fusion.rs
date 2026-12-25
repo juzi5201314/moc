@@ -11,6 +11,499 @@ fn tool(id: &str, name: &str, arguments: Value) -> ResponseTemplate {
 }
 
 #[tokio::test]
+async fn fusion_switch_to_single_preserves_progress_without_restarting_partner() {
+    let upstream = MockServer::builder().start().await;
+    let lead = AtomicUsize::new(0);
+    let side = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            return match side.fetch_add(1, Ordering::SeqCst) {
+                0 => tool(
+                    "write",
+                    "write",
+                    json!({"path":"progress.txt","content":"done"}),
+                ),
+                _ => ResponseTemplate::new(401).set_body_string("auth_error"),
+            };
+        }
+        if lead.fetch_add(1, Ordering::SeqCst) == 0 {
+            return tool("handoff", "sidekick", json!({"message":"CREATE_AND_CHECK"}));
+        }
+        let messages = body["messages"].to_string();
+        assert!(
+            messages.contains("CREATE_AND_CHECK") && messages.contains("progress.txt"),
+            "{messages}"
+        );
+        assert!(!messages.contains("auth_error") && !messages.contains("retry will resume"));
+        text_response("CONTINUED")
+    })
+    .await;
+    let h = fusion_harness(&upstream).await;
+    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+    let usage = h
+        .client
+        .call::<SessionUsage>(SessionUsageParams {
+            session_id: parent.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        usage
+            .models
+            .iter()
+            .any(|row| row.source == UsageSource::Sidekick && row.calls == 0)
+    );
+    let error = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: parent.clone(),
+            input: vec![InputPart::Text {
+                text: "实施".into(),
+            }],
+            mode: None,
+            enter_plan: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("401"), "{error}");
+    h.client
+        .call::<SessionSetModel>(SessionSetModelParams {
+            session_id: parent.clone(),
+            selector: "test/gpt-test".into(),
+            overflow: SessionModelOverflowAction::Switch,
+        })
+        .await
+        .unwrap();
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
+    let h = h.restart().await;
+    support::attach_control(&h.client, &parent).await;
+    assert_eq!(
+        suspension::retry_parent(&h, &parent).await.message.text(),
+        "CONTINUED"
+    );
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 4);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn fusion_single_flip_restores_the_same_pending_sidekick() {
+    let upstream = MockServer::builder().start().await;
+    let lead_calls = AtomicUsize::new(0);
+    let side_calls = Arc::new(AtomicUsize::new(0));
+    let side_calls_for_router = side_calls.clone();
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            return if side_calls_for_router.fetch_add(1, Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(503).set_body_string("temporary sidekick outage")
+            } else {
+                sidekick_yield_call("RESUMED_SIDEKICK")
+            };
+        }
+        if lead_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            return tool("handoff", "sidekick", json!({"message":"PERSIST_TASK"}));
+        }
+        let messages = body["messages"].to_string();
+        assert_eq!(
+            messages.matches("RESUMED_SIDEKICK").count(),
+            1,
+            "{messages}"
+        );
+        text_response("LEAD_AFTER_FLIP")
+    })
+    .await;
+    let h = fusion_harness(&upstream).await;
+    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+    suspension::fusion_failure(&h, &parent, 503).await;
+
+    h.client
+        .call::<SessionSetModel>(SessionSetModelParams {
+            session_id: parent.clone(),
+            selector: "test/gpt-test".into(),
+            overflow: SessionModelOverflowAction::Switch,
+        })
+        .await
+        .unwrap();
+    h.client
+        .call::<SessionSetModel>(SessionSetModelParams {
+            session_id: parent.clone(),
+            selector: "fusion".into(),
+            overflow: SessionModelOverflowAction::Switch,
+        })
+        .await
+        .unwrap();
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+    assert_eq!(
+        suspension::retry_parent(&h, &parent).await.message.text(),
+        "LEAD_AFTER_FLIP"
+    );
+    assert_eq!(side_calls.load(Ordering::SeqCst), 2);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn single_model_history_becomes_lead_context_when_fusion_is_enabled() {
+    let upstream = MockServer::builder().start().await;
+    let lead_calls = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            return sidekick_yield_call("SIDEKICK_REPORT");
+        }
+        match lead_calls.fetch_add(1, Ordering::SeqCst) {
+            0 => text_response("SINGLE_CONTEXT"),
+            1 => tool("handoff", "sidekick", json!({"message":"CHECK_SINGLE"})),
+            _ => {
+                let messages = body["messages"].to_string();
+                assert!(messages.contains("SINGLE_CONTEXT"), "{messages}");
+                assert!(messages.contains("SIDEKICK_REPORT"), "{messages}");
+                text_response("FUSION_REVIEW")
+            }
+        }
+    })
+    .await;
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "test/gpt-test",
+        "test/gpt-test",
+        concat!(
+            "[providers.test.models.gpt-cheap]\n",
+            "context_window=1000000\nmax_output_tokens=4096\n",
+            "[models.fusion]\nlead='test/gpt-test'\nsidekick='test/gpt-cheap'\n",
+        ),
+    )
+    .await;
+    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+    assert_eq!(
+        h.prompt(&parent, "先完成单模型工作").await.message.text(),
+        "SINGLE_CONTEXT"
+    );
+    h.client
+        .call::<SessionSetModel>(SessionSetModelParams {
+            session_id: parent.clone(),
+            selector: "fusion".into(),
+            overflow: SessionModelOverflowAction::Switch,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        h.prompt(&parent, "再委派验证").await.message.text(),
+        "FUSION_REVIEW"
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn fusion_parallel_failure_stops_the_other_request_and_resumes_once() {
+    for lead_fails in [false, true] {
+        let upstream = MockServer::builder().start().await;
+        let lead = AtomicUsize::new(0);
+        let recovered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ready = recovered.clone();
+        mount_router(&upstream, move |body| {
+            let partner = body["model"] == "gpt-cheap";
+            if !partner && lead.fetch_add(1, Ordering::SeqCst) == 0 {
+                return tool("a", "sidekick", json!({"message":"PARALLEL_TASK","block":false}));
+            }
+            if ready.load(Ordering::SeqCst) {
+                if partner { return sidekick_yield_call("PARALLEL_REPORT"); }
+                let messages = body["messages"].to_string();
+                assert!(!messages.contains("PRIVATE_FAILURE") && !messages.contains("STALE"));
+                assert_eq!(messages.matches("PARALLEL_REPORT").count(), 1);
+                return text_response("REVIEWED");
+            }
+            if partner == lead_fails {
+                return text_response("STALE").set_delay(Duration::from_secs(8));
+            }
+            ResponseTemplate::new(200).set_body_raw(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"STALE\"}}]}\n\ndata: {\"error\":{\"message\":\"PRIVATE_FAILURE\"}}\n\n",
+                "text/event-stream",
+            ).set_delay(Duration::from_millis(150))
+        }).await;
+        let h = fusion_harness(&upstream).await;
+        let id = h.session(moc_protocol::SessionEngine::Standard).await;
+        let failure = tokio::time::timeout(
+            Duration::from_secs(4),
+            h.client.call::<SessionPrompt>(PromptParams {
+                session_id: id.clone(),
+                input: vec![InputPart::Text {
+                    text: "并行验证".into(),
+                }],
+                mode: None,
+                enter_plan: false,
+                grill: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            }),
+        )
+        .await
+        .expect("必须及时打断另一个请求")
+        .unwrap_err();
+        assert!(failure.to_string().contains("PRIVATE_FAILURE"), "{failure}");
+        let selector = if lead_fails {
+            "test/gpt-test:low"
+        } else {
+            "test/gpt-cheap:low"
+        };
+        assert!(failure.to_string().contains(selector), "{failure}");
+        let entries = h.load(&id).await.entries;
+        assert_eq!(
+            entries.last().unwrap().failure.unwrap().phase,
+            moc_protocol::methods::FailurePhase::Stream
+        );
+        assert_eq!(
+            h.updates
+                .lock()
+                .iter()
+                .filter(|u| matches!(u, SessionUpdate::Error { .. }))
+                .count(),
+            1
+        );
+        let usage = h
+            .client
+            .call::<SessionUsage>(SessionUsageParams {
+                session_id: id.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(usage.total.calls, 3);
+        assert_eq!(usage.total.failed_calls, 1);
+        for row in &usage.models {
+            assert_eq!(
+                row.failed_calls,
+                u64::from(row.model == selector),
+                "{row:?}"
+            );
+            assert_eq!(row.unknown_calls, 0);
+        }
+        recovered.store(true, Ordering::SeqCst);
+        assert_eq!(
+            suspension::retry_parent(&h, &id).await.message.text(),
+            "REVIEWED"
+        );
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn fusion_ask_leaves_handoff_paused_and_task_failure_reaches_review() {
+    let upstream = MockServer::start().await;
+    let calls = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        let messages = body["messages"].to_string();
+        assert!(!messages.contains("PRIVATE_API_ERROR") && !messages.contains("retry will resume"));
+        match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => tool("handoff", "sidekick", json!({"message":"CHECK_TESTS"})),
+            1 => ResponseTemplate::new(401).set_body_string("PRIVATE_API_ERROR"),
+            2 => {
+                assert_eq!(body["model"], "gpt-test");
+                text_response("READ_ONLY")
+            }
+            3 => {
+                assert_eq!(body["model"], "gpt-cheap");
+                assert_eq!(messages.matches("CHECK_TESTS").count(), 1);
+                tool(
+                    "report",
+                    "yield",
+                    json!({
+                        "report": "TESTS_FAILED",
+                        "result": {
+                            "status": "blocked", "changes": [],
+                            "verification": [{"command": "cargo test", "outcome": "failed"}],
+                            "open_issues": ["assertion failed"]
+                        }
+                    }),
+                )
+            }
+            4 => {
+                assert_eq!(body["model"], "gpt-test");
+                assert!(messages.contains("TESTS_FAILED") && messages.contains("assertion failed"));
+                text_response("REVIEWED")
+            }
+            _ => panic!("意外的重复调用"),
+        }
+    })
+    .await;
+    let h = fusion_harness(&upstream).await;
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    suspension::fusion_failure(&h, &id, 401).await;
+    let reply = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Text {
+                text: "只读确认".into(),
+            }],
+            mode: Some(moc_protocol::PromptMode::Ask),
+            enter_plan: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.message.text(), "READ_ONLY");
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
+    assert_eq!(h.prompt(&id, "继续执行").await.message.text(), "REVIEWED");
+    let usage = h
+        .client
+        .call::<SessionUsage>(SessionUsageParams { session_id: id })
+        .await
+        .unwrap();
+    assert_eq!((usage.total.calls, usage.total.failed_calls), (5, 1));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn fusion_plan_denies_handoff_and_goal_stops_on_partner_failure() {
+    use moc_protocol::methods::{
+        GoalAction, SessionGoal, SessionGoalParams, SessionPlanMode, SessionPlanModeParams,
+    };
+    let upstream = MockServer::start().await;
+    let calls = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            assert!(body["messages"].to_string().contains("GOAL_TASK"));
+            return ResponseTemplate::new(401);
+        }
+        match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => tool("plan", "sidekick", json!({"message":"PLAN_TASK"})),
+            1 => text_response("PLAN_ONLY"),
+            2 => tool("goal", "sidekick", json!({"message":"GOAL_TASK"})),
+            _ => panic!("目标不应在上游失败后自动续跑"),
+        }
+    })
+    .await;
+    let h = fusion_harness(&upstream).await;
+    let id = h.session_plan(moc_protocol::SessionEngine::Standard).await;
+    assert_eq!(h.prompt(&id, "只规划").await.message.text(), "PLAN_ONLY");
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+    h.client
+        .call::<SessionPlanMode>(SessionPlanModeParams {
+            session_id: id.clone(),
+            active: false,
+        })
+        .await
+        .unwrap();
+    h.client
+        .call::<SessionGoal>(SessionGoalParams {
+            session_id: id.clone(),
+            action: GoalAction::Create {
+                objective: "实施并验收".into(),
+            },
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = h.load(&id).await;
+            let goal = snapshot.goal.unwrap();
+            if goal.rounds_started > 0 && !goal.armed {
+                assert_eq!(goal.rounds_started, 1);
+                assert_eq!(
+                    snapshot
+                        .entries
+                        .last()
+                        .unwrap()
+                        .failure
+                        .unwrap()
+                        .http_status,
+                    Some(401)
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("搭档故障后目标必须停止续跑");
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 4);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn fusion_rewind_and_redo_follow_the_retained_handoffs() {
+    let upstream = MockServer::builder().start().await;
+    let lead = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            let text = body["messages"].to_string();
+            if text.contains("BRANCH_C") {
+                assert!(
+                    text.contains("FIRST_A") && !text.contains("REMOVED_B"),
+                    "{text}"
+                );
+            }
+            return sidekick_yield_call("OK");
+        }
+        match lead.fetch_add(1, Ordering::SeqCst) {
+            0 => tool("a", "sidekick", json!({"message":"FIRST_A"})),
+            2 => tool("b", "sidekick", json!({"message":"REMOVED_B"})),
+            4 => tool("c", "sidekick", json!({"message":"BRANCH_C"})),
+            _ => text_response("REVIEWED"),
+        }
+    })
+    .await;
+    let h = fusion_harness(&upstream).await;
+    let session_id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.prompt(&session_id, "第一轮").await;
+    h.prompt(&session_id, "第二轮").await;
+    let history = h.load(&session_id).await;
+    let entry_id = history
+        .entries
+        .iter()
+        .find(|row| row.message.text() == "第二轮")
+        .unwrap()
+        .id
+        .clone();
+    let tip = history.entries.last().unwrap().id.clone();
+    let calls = || async {
+        let usage = h
+            .client
+            .call::<SessionUsage>(SessionUsageParams {
+                session_id: session_id.clone(),
+            })
+            .await
+            .unwrap();
+        usage
+            .models
+            .iter()
+            .find(|m| m.source == UsageSource::Sidekick)
+            .unwrap()
+            .calls
+    };
+    let rewind = || {
+        h.client.call::<SessionRewind>(SessionRewindParams {
+            session_id: session_id.clone(),
+            entry_id: entry_id.clone(),
+            max_entries: None,
+            omit_auxiliary: false,
+        })
+    };
+    rewind().await.unwrap();
+    assert_eq!(calls().await, 1);
+    h.client
+        .call::<SessionRedo>(SessionRedoParams {
+            session_id: session_id.clone(),
+            entry_id: tip,
+            max_entries: None,
+            omit_auxiliary: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(calls().await, 2);
+    rewind().await.unwrap();
+    h.prompt(&session_id, "改走另一条分支").await;
+    assert_eq!(calls().await, 2);
+    h.close().await;
+}
+
+#[tokio::test]
 async fn fusion_handoff_changes_survive_reload_but_do_not_leak_into_the_next_report() {
     let upstream = MockServer::builder().start().await;
     let lead = AtomicUsize::new(0);

@@ -346,6 +346,13 @@ pub(crate) async fn check_session_action(
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
     let snapshot = {
         let state = record.state.lock().await;
+        if crate::agents::roles::is_sidekick(state.session.agent_preset.as_deref())
+            && !matches!(action, SessionAction::AgentWait)
+        {
+            return Err(super::invalid_params(
+                moc_i18n::t!("core.err.fusion_control").into_owned(),
+            ));
+        }
         SessionControlSnapshot::from_state(&state)
     };
     check_action(&snapshot, action).map_err(ControlConflict::into_rpc)

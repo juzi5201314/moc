@@ -36,7 +36,7 @@ pub(crate) async fn switch(
     remember: bool,
 ) -> Result<SwitchOutcome, CoreError> {
     let record = inner.sessions.get(session_id).await?;
-    let state = record.state.lock().await.clone();
+    let mut state = record.state.lock().await.clone();
     let config = inner.project_config(Path::new(&state.session.cwd))?;
     if state.model == model.selector {
         if remember {
@@ -47,6 +47,26 @@ pub(crate) async fn switch(
             overflow: None,
             compaction_error: None,
         });
+    }
+    if model.fusion.is_none()
+        && let Some(id) = state.pending_sidekick.clone()
+    {
+        let context = crate::agents::sidekick::collection::handoff_context(inner, &id).await?;
+        if let Some(handoff) = state
+            .fusion_handoff
+            .as_mut()
+            .filter(|handoff| handoff.agent_id == id)
+        {
+            handoff.context = Some(context);
+        } else {
+            state.fusion_handoff = Some(crate::session::entries::FusionHandoffRecord {
+                handoff_id: format!("legacy_handoff_{id}"),
+                agent_id: id,
+                lead_entry_id: state.last_entry_id.clone(),
+                state: crate::session::entries::FusionHandoffState::Running,
+                context: Some(context),
+            });
+        }
     }
     let overflow = if config.compaction.enabled && state.engine != SessionEngine::ClmExperimental {
         let tokens = compact::model_context(inner, caps, &state, &config, model)
@@ -71,6 +91,12 @@ pub(crate) async fn switch(
             overflow,
             compaction_error: None,
         });
+    }
+    // 切成单模型只生成一次可复核的交接投影，交接所有权仍保留给原 Sidekick。
+    if model.fusion.is_none()
+        && let Some(id) = &state.pending_sidekick
+    {
+        crate::agents::sidekick::collection::handover(inner, session_id, id).await?;
     }
     let session = inner
         .sessions
@@ -109,7 +135,15 @@ pub(crate) async fn switch(
             )
             .await
             .err()
-            .map(|error| error.to_string())
+            .map(|error| match error {
+                crate::CoreError::Llm(_)
+                    if crate::agents::roles::is_sidekick(state.session.agent_preset.as_deref()) =>
+                {
+                    Err(error)
+                }
+                _ => Ok(error.to_string()),
+            })
+            .transpose()?
         }
         _ => None,
     };

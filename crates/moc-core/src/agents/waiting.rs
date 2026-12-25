@@ -339,7 +339,16 @@ pub(crate) async fn wait_checked(
 ) -> Result<WaitOutcome, CoreError> {
     let targets = resolve_wait_targets(inner, session_id, agent_ids).await?;
     let session_runtime = inner.runtime(session_id).await;
-    let mut remaining_budget = Duration::from_secs(timeout_secs.unwrap_or(WAIT_DEFAULT_WINDOW_SECS));
+    let preserve_wait = || {
+        inner.is_hibernating(session_id)
+            || session_runtime
+                .guard
+                .lock()
+                .as_ref()
+                .is_some_and(|g| g.fusion_interrupted())
+    };
+    let mut remaining_budget =
+        Duration::from_secs(timeout_secs.unwrap_or(WAIT_DEFAULT_WINDOW_SECS));
     // 首个 tick 立即就绪：先消费掉，进度节奏由下面的循环控制。
     let mut ticker = tokio::time::interval(WAIT_PROGRESS_INTERVAL);
     ticker.tick().await;
@@ -384,7 +393,7 @@ pub(crate) async fn wait_checked(
             )));
         }
         if cancel.is_cancelled() {
-            if inner.is_hibernating(session_id) {
+            if preserve_wait() {
                 return Ok(WaitOutcome::AllSuspended(wait_result(
                     rows, false, false, false,
                 )));
@@ -412,7 +421,7 @@ pub(crate) async fn wait_checked(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
-                if inner.is_hibernating(session_id) {
+                if preserve_wait() {
                     return Ok(WaitOutcome::AllSuspended(wait_result(rows, false, false, false)));
                 }
                 return Ok(WaitOutcome::Ready(wait_result(rows, false, false, false)));

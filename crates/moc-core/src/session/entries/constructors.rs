@@ -15,10 +15,7 @@ impl Entry {
     /// 统一走 `&mut dyn std::io::Write` 写入 JSON，将全 crate 的 `Entry::serialize`
     /// 单态化合并为唯一一份，避免按不同 Writer 类型重复展开大型 Serde 状态机。
     #[inline(never)]
-    pub(crate) fn write_json_to(
-        &self,
-        writer: &mut dyn std::io::Write,
-    ) -> serde_json::Result<()> {
+    pub(crate) fn write_json_to(&self, writer: &mut dyn std::io::Write) -> serde_json::Result<()> {
         serde_json::to_writer(writer, self)
     }
 
@@ -405,6 +402,7 @@ impl Entry {
                 usage,
                 active_ms,
                 ttft_ms,
+                outcome,
             } => Self::Usage {
                 id,
                 parent_id,
@@ -413,6 +411,7 @@ impl Entry {
                 usage,
                 active_ms,
                 ttft_ms,
+                outcome: Some(outcome),
             },
             EntryPayload::ClmContext { content } => Self::ClmContext {
                 id,
@@ -466,6 +465,22 @@ impl Entry {
                 at_ms,
                 agent_id,
             },
+            EntryPayload::FusionHandoff {
+                handoff_id,
+                agent_id,
+                lead_entry_id,
+                state,
+                context,
+            } => Self::FusionHandoff {
+                id,
+                parent_id,
+                at_ms,
+                handoff_id,
+                agent_id,
+                lead_entry_id,
+                state,
+                context,
+            },
             EntryPayload::SessionSuspend {
                 reason,
                 detail,
@@ -509,6 +524,7 @@ impl Entry {
             | Self::AgentYield { id, .. }
             | Self::FusionAnchor { id, .. }
             | Self::FusionPending { id, .. }
+            | Self::FusionHandoff { id, .. }
             | Self::SessionSuspend { id, .. } => id,
         }
     }
@@ -551,6 +567,7 @@ impl Entry {
             | Self::AgentYield { parent_id, .. }
             | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
+            | Self::FusionHandoff { parent_id, .. }
             | Self::SessionSuspend { parent_id, .. } => parent_id.as_deref(),
         }
     }
@@ -585,6 +602,7 @@ impl Entry {
             | Self::AgentYield { parent_id, .. }
             | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
+            | Self::FusionHandoff { parent_id, .. }
             | Self::SessionSuspend { parent_id, .. } => *parent_id = Some(parent),
         }
     }
@@ -617,6 +635,7 @@ impl Entry {
             | Self::AgentYield { at_ms, .. }
             | Self::FusionAnchor { at_ms, .. }
             | Self::FusionPending { at_ms, .. }
+            | Self::FusionHandoff { at_ms, .. }
             | Self::SessionSuspend { at_ms, .. } => *at_ms,
         }
     }

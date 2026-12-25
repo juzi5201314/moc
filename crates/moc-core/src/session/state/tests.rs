@@ -2,7 +2,7 @@ use moc_llm::Message;
 use moc_protocol::methods::{PlanStatus, SessionAutonomy, SessionEngine};
 
 use super::*;
-use crate::session::entries::{EntryPayload, SessionOrigin};
+use crate::session::entries::{EntryPayload, FusionHandoffState, SessionOrigin};
 
 #[test]
 fn retired_orchestration_records_preserve_session_history() {
@@ -459,7 +459,10 @@ fn fusion_sidekick_switch_preserves_lead_state() {
         switch(&mut state, next);
         assert!(state.summary.is_some(), "{next} 不应作废 summary");
         assert_eq!(
-            state.anchor.as_ref().map(|a| (a.input_tokens, a.transcript_len)),
+            state
+                .anchor
+                .as_ref()
+                .map(|a| (a.input_tokens, a.transcript_len)),
             Some((7, 1)),
             "{next} 不应重置 anchor"
         );
@@ -469,6 +472,75 @@ fn fusion_sidekick_switch_preserves_lead_state() {
     switch(&mut state, "fusion:p/d+p/c");
     assert!(state.summary.is_some(), "文本 checkpoint 跨模型保留");
     assert!(state.anchor.is_none());
+}
+
+#[test]
+fn fusion_handoff_survives_model_flips_until_single_model_takes_over() {
+    let mut state = SessionState::from_entries(vec![Entry::header(
+        "ses_fusion_flip".into(),
+        "/tmp/project".into(),
+        "fusion:p/lead+p/side".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "标题".into(),
+        10,
+    )])
+    .expect("记录链完整");
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::FusionHandoff {
+            handoff_id: "handoff_1".into(),
+            agent_id: "ses_sidekick".into(),
+            lead_entry_id: state.last_entry_id.clone(),
+            state: FusionHandoffState::Running,
+            context: Some(r#"{"changes":["a.rs"]}"#.into()),
+        },
+        state.last_entry_id.clone(),
+        11,
+    ));
+    assert_eq!(state.pending_sidekick.as_deref(), Some("ses_sidekick"));
+    assert!(
+        crate::compact::replay::model_messages(&state, None, None)
+            .iter()
+            .any(|message| message.text().contains("a.rs"))
+    );
+
+    for model in ["p/lead", "fusion:p/lead+p/side"] {
+        state.apply_entry(Entry::from_payload(
+            EntryPayload::ModelChange {
+                model: model.into(),
+            },
+            state.last_entry_id.clone(),
+            12,
+        ));
+        assert_eq!(state.pending_sidekick.as_deref(), Some("ses_sidekick"));
+        assert_eq!(
+            state.fusion_handoff.as_ref().map(|handoff| handoff.state),
+            Some(FusionHandoffState::Running)
+        );
+    }
+
+    state.apply_entry(Entry::from_payload(
+        EntryPayload::FusionHandoff {
+            handoff_id: "handoff_1".into(),
+            agent_id: "ses_sidekick".into(),
+            lead_entry_id: state.last_entry_id.clone(),
+            state: FusionHandoffState::TakenOver,
+            context: Some(r#"{"changes":["a.rs"]}"#.into()),
+        },
+        state.last_entry_id.clone(),
+        13,
+    ));
+    assert!(state.pending_sidekick.is_none());
+    assert_eq!(
+        state.fusion_handoff.as_ref().map(|handoff| handoff.state),
+        Some(FusionHandoffState::TakenOver)
+    );
+    assert!(
+        crate::compact::replay::model_messages(&state, None, None)
+            .iter()
+            .any(|message| message.text().contains("a.rs"))
+    );
 }
 
 #[test]
@@ -488,7 +560,10 @@ fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
         1,
     );
     let mut state = SessionState::from_entries(vec![header]).unwrap();
-    assert_eq!(state.transcript_token_encoding, moc_tok::Encoding::DeepSeekV3);
+    assert_eq!(
+        state.transcript_token_encoding,
+        moc_tok::Encoding::DeepSeekV3
+    );
 
     // 1. 新版响应自带 PersistedContextAnchor，持久化重放后无损恢复。
     state.apply_entry(Entry::from_payload(
@@ -541,7 +616,10 @@ fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
     ));
     let after_shake = SessionState::from_entries(state.log_entries()).unwrap();
     assert_eq!(
-        after_shake.anchor.as_ref().map(|a| a.rewritten_tokens_removed),
+        after_shake
+            .anchor
+            .as_ref()
+            .map(|a| a.rewritten_tokens_removed),
         Some(500)
     );
 
@@ -588,7 +666,10 @@ fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
         state.last_entry_id.clone(),
         5,
     ));
-    assert_eq!(state.transcript_token_encoding, moc_tok::Encoding::Cl100kBase);
+    assert_eq!(
+        state.transcript_token_encoding,
+        moc_tok::Encoding::Cl100kBase
+    );
     assert_ne!(
         state.transcript_token_counts[0], before_count,
         "中文回复从 DeepSeekV3 切到 Cl100kBase 应重算 token 缓存"
@@ -622,21 +703,21 @@ fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
         legacy.last_entry_id.clone(),
         2,
     ));
-    legacy.apply_entry(Entry::from_payload(
-        EntryPayload::Usage {
-            model: "openai/gpt-5".into(),
-            usage: Usage {
-                input_tokens: 9_000,
-                output_tokens: 800,
-                reasoning_tokens: Some(600),
-                ..Usage::default()
-            },
-            active_ms: 100,
-            ttft_ms: Some(10),
+    legacy.apply_entry(Entry::Usage {
+        id: "legacy_usage".into(),
+        parent_id: Some(legacy.last_entry_id.clone()),
+        at_ms: 3,
+        model: "openai/gpt-5".into(),
+        usage: Usage {
+            input_tokens: 9_000,
+            output_tokens: 800,
+            reasoning_tokens: Some(600),
+            ..Usage::default()
         },
-        legacy.last_entry_id.clone(),
-        3,
-    ));
+        active_ms: 100,
+        ttft_ms: Some(10),
+        outcome: None,
+    });
     // 紧接一条旁路 prefire/摘要 Usage（不同或相同模型）：紧邻前一条已是 Usage，绝不能覆盖锚点。
     legacy.apply_entry(Entry::from_payload(
         EntryPayload::Usage {
@@ -648,11 +729,20 @@ fn context_anchor_persists_recovers_legacy_and_honors_boundaries() {
             },
             active_ms: 50,
             ttft_ms: None,
+            outcome: crate::service::CallOutcome::Failed,
         },
         legacy.last_entry_id.clone(),
         4,
     ));
-    let legacy_anchor = legacy.anchor.as_ref().expect("旧日志应从紧邻主响应的 Usage 恢复");
+    let usage = &legacy.model_usage["openai/gpt-5"];
+    assert_eq!(
+        (usage.calls, usage.unknown_calls, usage.failed_calls),
+        (2, 1, 1)
+    );
+    let legacy_anchor = legacy
+        .anchor
+        .as_ref()
+        .expect("旧日志应从紧邻主响应的 Usage 恢复");
     assert_eq!(legacy_anchor.input_tokens, 9_000);
     // 无 Reasoning 块时自动扣除不回传的 reasoning_tokens（800 - 600 = 200）。
     assert_eq!(legacy_anchor.replayed_output_tokens, 200);

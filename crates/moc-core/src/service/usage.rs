@@ -22,6 +22,8 @@ fn summary(
         model,
         source,
         calls: usage.calls,
+        failed_calls: usage.failed_calls,
+        unknown_calls: usage.unknown_calls,
         input_tokens: usage.usage.input_tokens,
         output_tokens: usage.usage.output_tokens,
         cached_input_tokens: usage.usage.cached_input_tokens,
@@ -63,6 +65,16 @@ pub(super) async fn session_usage(
             && let Ok(project_cfg) = core.inner.project_config(Path::new(&state.session.cwd))
         {
             effective_config = project_cfg;
+            if crate::config::model::is_fusion_selector(&state.model)
+                && let Ok(model) = effective_config.resolve_model(&state.model)
+                && let Some(pair) = model.fusion
+            {
+                // 零次调用也展示当前配对，保留“未调用”与“请求失败”的区别。
+                groups.entry((UsageSource::Session, pair.lead)).or_default();
+                groups
+                    .entry((UsageSource::Sidekick, pair.sidekick))
+                    .or_default();
+            }
         }
         tool_ms = tool_ms.saturating_add(state.tool_ms);
         for (model, usage) in &state.model_usage {

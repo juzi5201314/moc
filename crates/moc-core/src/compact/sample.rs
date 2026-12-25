@@ -98,7 +98,15 @@ impl<'a> Sampler<'a> {
         );
         let response = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+            _ = cancel.cancelled() => {
+                drop(permit);
+                drop(observation);
+                crate::service::record_model_usage(
+                    self.inner, self.session_id, self.model.actual_selector(), moc_llm::Usage::default(),
+                    request_started.elapsed().as_millis() as u64, None, crate::service::CallOutcome::Cancelled,
+                ).await?;
+                return Err(CoreError::Cancelled);
+            },
             result = self.inner.client.complete(&llm, &request) => match result {
                 Ok(response) => {
                     permit.report_success();
@@ -110,6 +118,11 @@ impl<'a> Sampler<'a> {
                         observation.failed(&error);
                     }
                     drop(observation);
+                    drop(permit);
+                    crate::service::record_model_usage(
+                        self.inner, self.session_id, self.model.actual_selector(), moc_llm::Usage::default(),
+                        request_started.elapsed().as_millis() as u64, None, crate::service::CallOutcome::Failed,
+                    ).await?;
                     if let moc_llm::LlmError::Guard(violation) = &error
                         && let Some(guard) =
                             self.inner.runtime(self.session_id).await.guard.lock().clone()
@@ -137,6 +150,7 @@ impl<'a> Sampler<'a> {
             active_ms,
             // 摘要用非流式 complete，没有可观测的首 token。
             None,
+            crate::service::CallOutcome::Finished(response.finish_reason.clone()),
         )
         .await?;
         // 有界交接不能把输出上限截断或工具调用当成完整状态；Grok 原采样语义不变。

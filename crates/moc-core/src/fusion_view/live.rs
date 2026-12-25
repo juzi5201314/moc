@@ -274,6 +274,16 @@ impl Display {
         let Some(prompt) = prompt else { return false };
         let starting = matches!(update, ToolStarted { .. });
         match update {
+            // 搭档重试不清空主模型正在生成的正文。
+            GenerationRetry { message, .. } => {
+                *update = GuardNotice {
+                    prompt_id: prompt.to_owned(),
+                    message: std::mem::take(message),
+                    terminal: false,
+                    transient: true,
+                };
+                return true;
+            }
             ToolStarted {
                 tool_call_id,
                 prompt_id,

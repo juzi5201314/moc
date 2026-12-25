@@ -387,7 +387,7 @@ pub(super) fn stats(
     } else {
         &state.model_usage
     };
-    m.steps = usage.values().map(|u| u.calls).sum();
+    m.steps = usage.values().map(|u| u.calls - u.cancelled_calls).sum();
     m.tokens = usage
         .values()
         .map(|u| u.usage.input_tokens + u.usage.output_tokens)

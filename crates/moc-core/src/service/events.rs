@@ -441,6 +441,7 @@ impl SessionEventHub {
             update,
             SessionUpdate::ToolStarted { .. }
                 | SessionUpdate::ToolFinished { .. }
+                | SessionUpdate::GenerationRetry { .. }
                 | SessionUpdate::PermissionRequested { .. }
                 | SessionUpdate::PermissionResolved { .. }
                 | SessionUpdate::JobStarted { .. }

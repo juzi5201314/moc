@@ -369,9 +369,7 @@ async fn nested_delegation_respects_max_depth() {
     harness.close().await;
 }
 
-/// sidekick `mode="retry"`：上游失败进入 Failed 后，用户在模型选择器里把
-/// sidekick 换成别的模型，retry 必须先把会话切到新模型再重放——重跑请求落在
-/// 新模型上、会话头已切换、不追加新的 handoff 消息，结果 delivery=retried。
+/// Sidekick 鉴权失败只交给用户。主会话重试时先同步新模型，再接续原交接。
 #[tokio::test]
 async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
     let upstream = MockServer::builder().start().await;
@@ -390,30 +388,18 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
             .as_array()
             .and_then(|messages| messages.last());
         if last.is_some_and(|message| message["role"] == "tool") {
-            // 失败的 handoff 结果回来就收尾；retry 结果回来也收尾。
+            assert!(body.to_string().contains("RETRIED_REPORT"));
+            assert!(!body.to_string().contains("unauthorized"));
             return text_response("LEAD_DONE");
         }
-        // 首个用户提示发 handoff，第二个提示发 retry。
-        let calls = recorded
-            .lock()
-            .iter()
-            .filter(|request| request["model"] == "gpt-test")
-            .count();
-        if calls <= 2 {
-            ResponseTemplate::new(200).set_body_raw(
-                support::tool_stream(vec![(
-                    "call_sk",
-                    "sidekick",
-                    json!({"message": "HANDOFF_ONE"}),
-                )]),
-                "text/event-stream",
-            )
-        } else {
-            ResponseTemplate::new(200).set_body_raw(
-                support::tool_stream(vec![("call_retry", "sidekick", json!({"mode": "retry"}))]),
-                "text/event-stream",
-            )
-        }
+        ResponseTemplate::new(200).set_body_raw(
+            support::tool_stream(vec![(
+                "call_sk",
+                "sidekick",
+                json!({"message": "HANDOFF_ONE"}),
+            )]),
+            "text/event-stream",
+        )
     })
     .await;
     let harness = Harness::with_roles(
@@ -427,11 +413,8 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
     )
     .await;
     let lead_id = harness.session(moc_protocol::SessionEngine::Standard).await;
-    // 首轮 handoff：sidekick 上游 401 → 注册表 Failed，lead 拿到 failed。
-    assert_eq!(
-        harness.prompt(&lead_id, "开工").await.message.text(),
-        "LEAD_DONE"
-    );
+    suspension::fusion_failure(&harness, &lead_id, 401).await;
+    assert_eq!(bodies.lock().len(), 2, "Lead 不得接管 API 故障");
     let agents = harness
         .client
         .call::<AgentList>(AgentListParams {
@@ -444,7 +427,21 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
         .iter()
         .find(|agent| agent.preset.as_deref() == Some("sidekick"))
         .expect("sidekick 会话存在");
-    assert_eq!(sidekick.status, AgentStatus::Failed, "{:?}", agents.agents);
+    assert_eq!(
+        sidekick.status,
+        AgentStatus::Suspended,
+        "{:?}",
+        agents.agents
+    );
+    harness
+        .client
+        .call::<moc_protocol::methods::AgentRetry>(moc_protocol::methods::AgentRetryParams {
+            session_id: lead_id.clone(),
+            agent_id: sidekick.id.clone(),
+        })
+        .await
+        .expect_err("独立重试会绕过主会话的错误处理和换型");
+    assert_eq!(bodies.lock().len(), 2);
 
     // 用户在模型选择器里换 sidekick 模型。
     harness
@@ -457,7 +454,10 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
         .await
         .expect("set_model 成功");
     assert_eq!(
-        harness.prompt(&lead_id, "再试一次").await.message.text(),
+        suspension::retry_parent(&harness, &lead_id)
+            .await
+            .message
+            .text(),
         "LEAD_DONE"
     );
 
@@ -496,13 +496,13 @@ async fn fusion_sidekick_retry_runs_on_the_new_sidekick_model() {
         .collect();
     let retry = results
         .iter()
-        .find(|value| value["delivery"] == "retried")
-        .expect("应有一条 retried 结果");
+        .find(|value| value["delivery"] == "resumed")
+        .expect("应有一条 resumed 结果");
     assert_eq!(retry["status"], "completed");
     assert_eq!(retry["report"], "RETRIED_REPORT");
     assert_eq!(retry["model"], "test/gpt-alt:low");
     assert_eq!(retry["result"]["status"], "done");
-    assert_eq!(results[0]["status"], "failed", "首轮 handoff 是 failed");
+    assert_eq!(results.len(), 1, "API 故障不能生成交付报告");
     harness.close().await;
 }
 

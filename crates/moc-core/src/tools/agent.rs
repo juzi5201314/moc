@@ -526,7 +526,7 @@ impl Tool for SidekickTool {
         "sidekick"
     }
     fn description(&self) -> &'static str {
-        "Delegate a scoped task to your persistent Fusion partner. Give the objective, boundaries and acceptance checks. keep (default) continues or adds guidance to running work; compact summarizes first; fresh starts a new session; retry resumes an interrupted run without a message. block=true (default) returns the report; use block=false only for independent parallel work, then wait_agent for its ID. Review result.status and verification, not just the run status."
+        "Delegate routine implementation, builds, tests, and verification here by default. Give the objective, file scope, constraints, and acceptance checks. keep (default) continues or adds guidance to running work; compact summarizes first; fresh starts a new session; retry resumes an interrupted run without a message. block=true (default) returns the report. Use block=false only for independent work in the shared workspace, then wait_agent for its ID. Review result.status, changes, and verification."
     }
     fn tier(&self) -> Tier {
         Tier::Write
@@ -642,6 +642,12 @@ impl Tool for SidekickTool {
                     );
                     outcome.status = Some(moc_protocol::methods::ToolStatus::Cancelled);
                     Ok(outcome)
+                }
+                Err(error @ crate::CoreError::Llm(_)) => {
+                    ctx.guard.fail_partner_compaction(error, &sidekick.selector);
+                    Ok(ToolOutcome::suspend_wait(
+                        crate::service::prompt::tools::SUSPENDED_WAIT,
+                    ))
                 }
                 Err(error) => Err(ToolError::new("E_AGENT", error.to_string())),
             }

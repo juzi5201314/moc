@@ -152,6 +152,7 @@ fn retry_bookkeeping(entry: &Entry) -> bool {
             | Entry::PtcState { .. }
             | Entry::SessionSuspend { .. }
             | Entry::FusionPending { .. }
+            | Entry::FusionHandoff { .. }
             | Entry::SwarmCommit { .. }
             | Entry::AgentYield { .. }
     )

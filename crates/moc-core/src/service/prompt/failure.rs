@@ -6,11 +6,12 @@ use crate::session::entries::{FailureCategory as Category, FailurePhase as Phase
 use moc_llm::LlmError;
 use moc_protocol::{RpcError, RpcErrorCode};
 
+#[derive(Clone)]
 pub(super) struct PromptError {
     pub rpc: RpcError,
     pub failure: PromptFailure,
-    /// 是否已在底层分支发送过 `SessionUpdate::Error`，避免生命周期收尾重复推送。
-    pub notified: bool,
+    /// 在转换成 RPC 文本前识别上游故障。普通任务、工具和本地守卫失败仍按原路径处理。
+    pub model_failure: bool,
 }
 
 fn failure_new(phase: Phase, category: Category) -> PromptFailure {
@@ -50,10 +51,11 @@ fn failure_from_model(phase: Phase, error: &LlmError, attempts: Option<u32>) -> 
 
 impl PromptError {
     pub fn model(error: LlmError, phase: Phase, attempts: Option<u32>) -> Self {
+        let failure = failure_from_model(phase, &error, attempts);
         Self {
-            failure: failure_from_model(phase, &error, attempts),
+            model_failure: failure.category != Category::Guard,
+            failure,
             rpc: RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()),
-            notified: false,
         }
     }
 
@@ -61,7 +63,7 @@ impl PromptError {
         Self {
             rpc,
             failure: failure_new(Phase::ToolDispatch, Category::Tool),
-            notified: false,
+            model_failure: false,
         }
     }
 
@@ -71,10 +73,8 @@ impl PromptError {
         result
     }
 
-    /// 标记调用点已提前推送 `SessionUpdate::Error`，生命周期收尾不再重复补发。
-    pub fn mark_notified(mut self) -> Self {
-        self.notified = true;
-        self
+    pub fn identify_model(&mut self, model: &str) {
+        self.rpc.message = format!("{model} · {}", self.rpc.message);
     }
 }
 
@@ -90,10 +90,11 @@ impl From<CoreError> for PromptError {
             CoreError::Tool(_) => Category::Tool,
             CoreError::ContextOverflow(_) => Category::Capacity,
             CoreError::Llm(cause) => {
+                let failure = failure_from_model(Phase::Unknown, cause, None);
                 return Self {
-                    failure: failure_from_model(Phase::Unknown, cause, None),
+                    model_failure: failure.category != Category::Guard,
+                    failure,
                     rpc: to_rpc(error),
-                    notified: false,
                 };
             }
             CoreError::Cancelled => Category::Unknown,
@@ -101,7 +102,7 @@ impl From<CoreError> for PromptError {
         Self {
             rpc: to_rpc(error),
             failure: failure_new(Phase::Local, category),
-            notified: false,
+            model_failure: false,
         }
     }
 }
@@ -116,7 +117,7 @@ impl From<RpcError> for PromptError {
         Self {
             rpc,
             failure,
-            notified: false,
+            model_failure: false,
         }
     }
 }

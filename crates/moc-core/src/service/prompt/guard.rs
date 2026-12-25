@@ -22,6 +22,8 @@ struct ReadUsage {
 }
 pub(crate) struct PromptGuard {
     violation: Mutex<Option<LoopViolation>>,
+    /// 只中断本轮执行，不取消用户操作。主回合收尾时取走第一次搭档故障。
+    partner_failure: Mutex<Option<Box<super::failure::PromptError>>>,
     reads: Mutex<ReadUsage>,
     progress: AtomicU64,
     pub(crate) cancel: CancellationToken,
@@ -34,6 +36,7 @@ impl PromptGuard {
     pub(crate) fn new(cancel: CancellationToken, parent: Option<Arc<Self>>) -> Arc<Self> {
         Arc::new(Self {
             violation: Mutex::new(None),
+            partner_failure: Mutex::new(None),
             reads: Mutex::default(),
             progress: AtomicU64::new(0),
             stopped: parent
@@ -81,6 +84,26 @@ impl PromptGuard {
         }
         self.stopped.cancel();
         self.cancel.cancel();
+    }
+
+    pub(super) fn fail_fusion(&self, mut error: super::failure::PromptError, model: &str) {
+        error.identify_model(model);
+        self.partner_failure
+            .lock()
+            .get_or_insert_with(|| Box::new(error));
+        self.cancel.cancel();
+    }
+
+    pub(crate) fn fail_partner_compaction(&self, error: crate::CoreError, model: &str) {
+        self.fail_fusion(super::failure::PromptError::compaction(error), model);
+    }
+
+    pub(crate) fn fusion_interrupted(&self) -> bool {
+        self.partner_failure.lock().is_some()
+    }
+
+    pub(super) fn take_partner_failure(&self) -> Option<super::failure::PromptError> {
+        self.partner_failure.lock().take().map(|error| *error)
     }
 
     pub(crate) fn violation(&self) -> Option<LoopViolation> {

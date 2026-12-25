@@ -1344,6 +1344,7 @@ tip_19 = { zh = "CLM 实验引擎让模型自主维护工作上下文，不必�
 # ---- CoreError 分类前缀与内嵌消息 ----
 
 [core.err]
+fusion_control = { zh = "请通过 Fusion 主会话控制执行搭档", en = "Control the Fusion partner through the main session" }
 prefix_config = { zh = "配置错误：", en = "Config error: " }
 prefix_session = { zh = "会话错误：", en = "Session error: " }
 prefix_tool = { zh = "工具错误：", en = "Tool error: " }

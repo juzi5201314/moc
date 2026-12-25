@@ -183,9 +183,17 @@ pub(super) fn activate(
         let tool_display = if partner {
             let hub = inner.session_hub(&parent_id);
             hub.register_partner(&agent_id);
+            let parent = inner.sessions.get(&parent_id).await?;
+            let permission = parent.state.lock().await.permission;
+            if record.state.lock().await.permission != permission {
+                inner
+                    .sessions
+                    .ensure_write_lease(&agent_id, &record, &capabilities.frontend)
+                    .await?;
+                inner.sessions.set_permission(&agent_id, permission).await?;
+            }
             if !retry {
                 // 只记录委派所在的消息 ID。搭档复用时，撤回其中一轮不会让旧操作串入新分支。
-                let parent = inner.sessions.get(&parent_id).await?;
                 let lead_entry_id = parent
                     .state
                     .lock()
@@ -353,7 +361,9 @@ async fn finish(
                     Some(result.message),
                     Some(result.finish_reason),
                 )
-            } else if hibernating && (cancel.is_cancelled() || result.finish_reason == FinishReason::Cancelled) {
+            } else if hibernating
+                && (cancel.is_cancelled() || result.finish_reason == FinishReason::Cancelled)
+            {
                 (
                     AgentStatus::Suspended,
                     Some(result.message),
@@ -787,10 +797,12 @@ pub(crate) async fn retry_agent(
     if crate::swarm::is_member(&child.session) {
         return Err(super::invalid("Use swarm/control to manage swarm members."));
     }
-    if from_tool && child.session.agent_preset.as_deref() == Some(super::preset::SIDEKICK_PRESET) {
-        return Err(super::invalid(
-            "Address the sidekick through the sidekick tool with mode=\"retry\".",
-        ));
+    if super::roles::is_sidekick(child.session.agent_preset.as_deref()) {
+        return Err(super::invalid(if from_tool {
+            "Address the sidekick through the sidekick tool with mode=\"retry\".".to_owned()
+        } else {
+            moc_i18n::t!("core.err.fusion_control").into_owned()
+        }));
     }
     let is_auto_recovering = {
         let registry = inner.agents.lock().await;
@@ -844,7 +856,7 @@ pub(crate) async fn retry_agent(
     current_info(&inner, &child.session.id).await
 }
 
-/// 恢复 `root_id` 子树中挂起的非孤儿代理（含 sidekick 与崩溃中断项），跳过已退役的编排角色子树。
+/// 恢复普通子代理。Fusion 执行侧由根回合按当前模型和权限单独恢复。
 ///
 /// 挂起的子代理先启动，再由自己的提示入口恢复后代；其取消令牌已重新挂到父节点，
 /// 因而跨进程恢复也保留完整的取消关系。批量恢复时自动为对应供应商开启错峰发射节拍。
@@ -900,7 +912,10 @@ pub(crate) async fn resume_suspended_descendants(
         };
         let orphans = inner.sessions.orphan_marks(&parent_id).await;
         for (session, status) in children {
-            if orphans.contains(&session.id) || status == AgentStatus::Stopped {
+            if orphans.contains(&session.id)
+                || status == AgentStatus::Stopped
+                || super::roles::is_sidekick(session.agent_preset.as_deref())
+            {
                 continue;
             }
             if status != AgentStatus::Suspended {
@@ -990,15 +1005,21 @@ pub(crate) async fn count_recoverable_descendants(
                 );
                 (status, reason, false)
             });
-        by_parent
-            .entry(parent_id)
-            .or_default()
-            .push((summary.info, status, reason, auto_recovering));
+        by_parent.entry(parent_id).or_default().push((
+            summary.info,
+            status,
+            reason,
+            auto_recovering,
+        ));
     }
     drop(registry);
 
     let mut count = 0u32;
     let mut partner_suspended = false;
+    let partner = match inner.sessions.get(root_id).await {
+        Ok(record) => record.state.lock().await.pending_sidekick.clone(),
+        Err(_) => None,
+    };
     let mut first_reason = None;
     let mut pending = vec![root_id.to_owned()];
     while let Some(parent_id) = pending.pop() {
@@ -1007,6 +1028,11 @@ pub(crate) async fn count_recoverable_descendants(
         };
         let orphans = inner.sessions.orphan_marks(&parent_id).await;
         for (session, status, reason, auto_recovering) in children {
+            if super::roles::is_sidekick(session.agent_preset.as_deref())
+                && partner.as_deref() != Some(session.id.as_str())
+            {
+                continue;
+            }
             if orphans.contains(&session.id) || status == AgentStatus::Stopped {
                 continue;
             }

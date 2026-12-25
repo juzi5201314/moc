@@ -42,6 +42,12 @@ pub struct ModelUsageSummary {
     pub source: UsageSource,
     /// 模型请求次数。
     pub calls: u64,
+    /// 上游失败的请求次数，含自动重试前的失败，不含用户取消。
+    #[serde(default)]
+    pub failed_calls: u64,
+    /// 无法判定成败的旧日志请求数。
+    #[serde(default)]
+    pub unknown_calls: u64,
     /// 输入 token 总数，包含缓存命中与缓存写入部分。
     pub input_tokens: u64,
     /// 输出 token 总数。

@@ -162,6 +162,10 @@ pub(in super::super) async fn execute_tool_batch(
                 break 'calls;
             }
         }
+        if tool_ctx.guard.fusion_interrupted() {
+            suspend_prompt = true;
+            break 'calls;
+        }
         started[index] = true;
         if tool_ctx.subagent {
             crate::agents::note_activity(inner, session_id, call).await;

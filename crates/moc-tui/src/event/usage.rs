@@ -66,19 +66,68 @@ pub(super) fn format_usage_with_models(
     };
     // 再窄也先保住模型列，超出部分交给 note 折行（极窄终端才会发生）。
     let max_width = content_width.max(40);
-    let has_any_cost = result
+    let fusion = result
         .models
         .iter()
-        .any(|row| moc_shared::model::usage_cost(models, row).is_some());
+        .any(|row| row.source == moc_protocol::methods::UsageSource::Sidekick);
+    let has_any_cost = fusion
+        || result
+            .models
+            .iter()
+            .any(|row| moc_shared::model::usage_cost(models, row).is_some());
 
     let mut lines = usage_summary_with_cost(
         result,
         has_any_cost.then(|| moc_shared::model::session_cost(models, result, None)),
     );
+    if fusion {
+        use moc_protocol::methods::UsageSource;
+        for (label, source) in [
+            ("Lead", Some(UsageSource::Session)),
+            ("Sidekick", Some(UsageSource::Sidekick)),
+            (t!("tui.usage.total").as_ref(), None),
+        ] {
+            let mut calls = 0;
+            let mut failed = 0;
+            let mut unknown = 0;
+            let mut input = 0;
+            let mut output = 0;
+            for row in result
+                .models
+                .iter()
+                .filter(|row| source.is_none_or(|s| s == row.source))
+            {
+                calls += row.calls;
+                failed += row.failed_calls;
+                unknown += row.unknown_calls;
+                input += row.input_tokens;
+                output += row.output_tokens;
+            }
+            if calls == 0 {
+                lines.push(format!("{label} · {}", t!("tui.usage.unused")));
+                continue;
+            }
+            let cost = moc_shared::model::session_cost(models, result, source).map_or_else(
+                || t!("tui.usage.missing_price").into_owned(),
+                |v| moc_shared::model::format_cost(Some(v)),
+            );
+            let counts = t!("tui.usage.calls_fmt", calls = calls, failed = failed);
+            let mut line = format!("{label} · {counts} · {input} in · {output} out · {cost}");
+            if unknown > 0 {
+                line.push_str(&t!("tui.usage.unknown_calls_fmt", n = unknown));
+            }
+            lines.push(line);
+        }
+    }
     if !lines.is_empty() {
         lines.push(String::new());
     }
-    lines.extend(usage_table_with_models(result, models, has_any_cost, max_width));
+    lines.extend(usage_table_with_models(
+        result,
+        models,
+        has_any_cost,
+        max_width,
+    ));
     lines.join("\n")
 }
 
@@ -354,9 +403,14 @@ pub(super) fn usage_table_with_models(
     show_cost: bool,
     max_width: usize,
 ) -> Vec<String> {
+    let show_failures = result.total.failed_calls > 0;
     let columns: [String; 10] = [
         t!("tui.usage.col_model").into_owned(),
-        t!("tui.usage.col_calls").into_owned(),
+        if show_failures {
+            t!("tui.usage.col_calls_failed").into_owned()
+        } else {
+            t!("tui.usage.col_calls").into_owned()
+        },
         t!("tui.usage.col_input").into_owned(),
         t!("tui.usage.col_output").into_owned(),
         t!("tui.usage.col_cache").into_owned(),
@@ -384,11 +438,16 @@ pub(super) fn usage_table_with_models(
                 moc_protocol::methods::UsageSource::Session => label,
             };
             let row_cost = moc_shared::model::usage_cost(models, summary);
-            usage_row(summary, &label, row_cost)
+            usage_row(summary, &label, row_cost, show_failures)
         })
         .collect();
     let total_cost = moc_shared::model::session_cost(models, result, None);
-    rows.push(usage_row(&result.total, &t!("tui.usage.total"), total_cost));
+    rows.push(usage_row(
+        &result.total,
+        &t!("tui.usage.total"),
+        total_cost,
+        show_failures,
+    ));
 
     let mut widths: [usize; 10] = std::array::from_fn(|index| str_width(&columns[index]));
     for row in &rows {
@@ -465,6 +524,7 @@ pub(super) fn usage_row(
     summary: &moc_protocol::ModelUsageSummary,
     label: &str,
     cost: Option<f64>,
+    show_failures: bool,
 ) -> [String; 10] {
     let cached = summary.cached_input_tokens.unwrap_or(0);
     let cache_rate = if summary.input_tokens == 0 {
@@ -474,7 +534,11 @@ pub(super) fn usage_row(
     };
     [
         label.to_owned(),
-        summary.calls.to_string(),
+        if show_failures {
+            format!("{}/{}", summary.calls, summary.failed_calls)
+        } else {
+            summary.calls.to_string()
+        },
         crate::render::format_tokens(summary.input_tokens),
         crate::render::format_tokens(summary.output_tokens),
         format!("{cache_rate:.1}%"),

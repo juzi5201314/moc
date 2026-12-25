@@ -84,6 +84,47 @@ pub(crate) async fn resume_suspended_sidekick(
     call_id: &str,
     agent_id: &str,
 ) -> ToolOutcome {
+    let legacy = {
+        let state = ctx.state.lock().await;
+        if ctx.mode.read_only()
+            || ctx.subagent
+            || state.swarm_role().is_some()
+            || !crate::config::model::is_fusion_selector(&state.model)
+            || state
+                .pending_sidekick
+                .as_deref()
+                .is_some_and(|id| id != agent_id)
+        {
+            return ToolOutcome::failure(
+                "E_AGENT",
+                "This handoff is unavailable in the current mode.",
+            );
+        }
+        state.pending_sidekick.is_none()
+    };
+    // 旧版阻塞交接只在等待占位（含 execute 子调用）记录目标，没有 FusionPending。
+    if legacy {
+        let desired = ctx.config.resolve_model(&ctx.model).and_then(|model| {
+            let pair = model.fusion.expect("已检查 Fusion 选择器");
+            ctx.config.resolve_model(&pair.sidekick)
+        });
+        let desired = match desired {
+            Ok(desired) => desired,
+            Err(error) => return ToolOutcome::failure("E_AGENT", error.to_string()),
+        };
+        match crate::agents::sidekick::resume_pending(&ctx.core, &ctx.op, agent_id, &desired).await
+        {
+            Ok(()) => {}
+            Err(error @ CoreError::Llm(_)) => {
+                ctx.guard.fail_partner_compaction(error, &desired.selector);
+                return ToolOutcome::suspend_sidekick(
+                    agent_id.to_owned(),
+                    format!("{SUSPENDED_SIDEKICK_PREFIX}{agent_id}"),
+                );
+            }
+            Err(error) => return ToolOutcome::failure("E_AGENT", error.to_string()),
+        }
+    }
     let progress = crate::agents::WaitProgress {
         op: ctx.op.clone(),
         prompt_id: ctx.prompt_id.clone(),
@@ -1001,7 +1042,7 @@ pub(crate) const SUSPENDED_WAIT: &str =
 pub(crate) const SUSPENDED_SIDEKICK_PREFIX: &str =
     "Suspended while waiting for sidekick; retry will resume and continue waiting. sidekick_id=";
 
-pub(super) fn suspended_sidekick_id(content: &str) -> Option<&str> {
+pub(crate) fn suspended_sidekick_id(content: &str) -> Option<&str> {
     content
         .strip_prefix(SUSPENDED_SIDEKICK_PREFIX)
         .map(str::trim)
