@@ -1046,15 +1046,6 @@ function SessionStatusIndicator({ status }: { status: ResolvedSessionStatus }) {
       />
     );
   }
-  if (status.kind === "swarm_idle") {
-    return (
-      <HexagonIcon
-        data-indicator={indicator}
-        data-status-kind={status.kind}
-        className="size-2.5 shrink-0 fill-current text-brand"
-      />
-    );
-  }
   if (status.kind === "retrying" || status.kind === "rate_limited" || status.kind === "queued") {
     return (
       <span
@@ -1073,7 +1064,7 @@ function SessionStatusIndicator({ status }: { status: ResolvedSessionStatus }) {
       />
     );
   }
-  if (status.isBlocking && status.kind !== "waiting_plan") {
+  if (status.isBlocking) {
     return (
       <span
         data-indicator={indicator}
@@ -1172,7 +1163,7 @@ function SessionRow({
 
   const unread = useSessionMeta((state) => Boolean(state.unread[session.id]));
   const todo = useSessionMeta((state) => Boolean(state.todos[session.id]));
-  const dismissedOutcome = useSessionMeta((state) => state.dismissedOutcomes[session.id]);
+  const dismissedAlerts = useSessionMeta((state) => state.dismissedAlerts[session.id]);
 
   const resolved = useMemo(
     () =>
@@ -1193,7 +1184,7 @@ function SessionRow({
           : undefined,
         unread,
         todo,
-        dismissedOutcome,
+        dismissedAlerts,
         translate,
       }),
     [
@@ -1210,7 +1201,7 @@ function SessionRow({
       localSwarm,
       unread,
       todo,
-      dismissedOutcome,
+      dismissedAlerts,
       translate,
     ],
   );
@@ -1242,7 +1233,7 @@ function SessionRow({
       icon: <CircleDotIcon className="text-brand" />,
       label: translate("sb.mark_todo"),
       disabled: resolved.isTodo,
-      onSelect: () => useSessionMeta.getState().markTodo(session.id, resolved.outcomeKey),
+      onSelect: () => useSessionMeta.getState().markTodo(session.id, resolved.dismissible),
     },
     {
       key: "mark-done",
@@ -1250,7 +1241,7 @@ function SessionRow({
       label: translate("sb.mark_done"),
       disabled: markingDone || !resolved.canMarkDone,
       onSelect: () => {
-        const markDone = () => useSessionMeta.getState().markDone(session.id, resolved.outcomeKey);
+        const markDone = () => useSessionMeta.getState().markDone(session.id, resolved.dismissible);
         if (!resolved.canDismissPlans) {
           markDone();
           return;

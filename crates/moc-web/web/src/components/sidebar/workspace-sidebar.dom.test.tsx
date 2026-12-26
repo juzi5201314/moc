@@ -53,7 +53,7 @@ afterEach(() => {
     orderByCwd: {},
     unread: {},
     todos: {},
-    dismissedOutcomes: {},
+    dismissedAlerts: {},
     workspaceOrder: [],
     recentWorkspaces: [],
   });
@@ -977,6 +977,15 @@ it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色�
     sidebar
       .getByRole("button", { name: "RimWorld 移植为 Web 游戏" })
       .parentElement?.querySelector('[data-status-kind="swarm_interrupted"]'),
+  ).toBeTruthy();
+
+  // 蜂群中断已读后恢复普通空闲会话，不再显示提醒态
+  act(() => useSessionMeta.getState().markRead("s-swarm", { swarm: "swarm:interrupted:1:paused" }));
+  expect(sidebar.queryByText("Swarm · 1 interrupted")).toBeNull();
+  expect(
+    sidebar
+      .getByRole("button", { name: "RimWorld 移植为 Web 游戏" })
+      .parentElement?.querySelector('[data-status-kind="idle"]'),
   ).toBeTruthy();
 });
 

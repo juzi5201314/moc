@@ -11,7 +11,7 @@ import {
 } from "@/lib/session-status";
 import type { SessionInfo } from "@/protocol/types";
 import { useBrowser } from "@/store/browser";
-import { useSessionMeta } from "@/store/session-meta";
+import { type DismissedSessionAlerts, useSessionMeta } from "@/store/session-meta";
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
@@ -46,7 +46,7 @@ export function useSessionStatusResolver(
   const statuses = useSessions((state) => state.statuses);
   const unread = useSessionMeta((state) => state.unread);
   const todos = useSessionMeta((state) => state.todos);
-  const dismissedOutcomes = useSessionMeta((state) => state.dismissedOutcomes);
+  const dismissedAlerts = useSessionMeta((state) => state.dismissedAlerts);
 
   const activeActivity = useTranscript((state) => (active ? state.activity[active] : undefined));
   const activeMeta = useTranscript((state) => (active ? state.metaBySession[active] : undefined));
@@ -91,7 +91,7 @@ export function useSessionStatusResolver(
           : undefined,
         unread: Boolean(unread[session.id]),
         todo: Boolean(todos[session.id]),
-        dismissedOutcome: dismissedOutcomes[session.id],
+        dismissedAlerts: dismissedAlerts[session.id],
         translate,
       });
     },
@@ -100,7 +100,7 @@ export function useSessionStatusResolver(
       statuses,
       unread,
       todos,
-      dismissedOutcomes,
+      dismissedAlerts,
       activeActivity?.running,
       activeCompacting,
       activePerms,
@@ -118,7 +118,7 @@ export function useGlobalSessionSummary(): {
   summary: StatusBucketSummary;
   backgroundSummary: StatusBucketSummary;
   activeSession: SessionInfo | undefined;
-  activeAbnormalOutcomeKey: string | undefined;
+  activeDismissibleAlerts: DismissedSessionAlerts | undefined;
 } {
   const translate = useT();
   const list = useSessions((state) => state.list);
@@ -131,14 +131,16 @@ export function useGlobalSessionSummary(): {
     const allResolved: ResolvedSessionStatus[] = [];
     const bgResolved: ResolvedSessionStatus[] = [];
     let activeSession: SessionInfo | undefined;
-    let activeAbnormalOutcomeKey: string | undefined;
+    let activeDismissibleAlerts: DismissedSessionAlerts | undefined;
 
     for (const session of sessions) {
       const resolved = resolve(session);
       allResolved.push(resolved);
       if (session.id === active) {
         activeSession = session;
-        if (resolved.isAbnormal) activeAbnormalOutcomeKey = resolved.outcomeKey;
+        if (resolved.hasUndismissedAlert && resolved.dismissible) {
+          activeDismissibleAlerts = resolved.dismissible;
+        }
       } else {
         bgResolved.push(resolved);
       }
@@ -148,7 +150,7 @@ export function useGlobalSessionSummary(): {
       summary: summarizeStatuses(allResolved, translate),
       backgroundSummary: summarizeStatuses(bgResolved, translate),
       activeSession,
-      activeAbnormalOutcomeKey,
+      activeDismissibleAlerts,
     };
   }, [list, extra, active, resolve, translate]);
 }
@@ -157,20 +159,20 @@ export function useGlobalSessionSummary(): {
 export function useSessionAlertSync(): void {
   const translate = useT();
   const route = useRoute();
-  const { summary, activeSession, activeAbnormalOutcomeKey } = useGlobalSessionSummary();
+  const { summary, activeSession, activeDismissibleAlerts } = useGlobalSessionSummary();
   const viewedSessionId = route === "agent" ? activeSession?.id : undefined;
 
   useEffect(() => {
     if (!viewedSessionId) return;
     const markViewed = () => {
       if (!document.hidden) {
-        useSessionMeta.getState().markRead(viewedSessionId, activeAbnormalOutcomeKey);
+        useSessionMeta.getState().markRead(viewedSessionId, activeDismissibleAlerts);
       }
     };
     markViewed();
     document.addEventListener("visibilitychange", markViewed);
     return () => document.removeEventListener("visibilitychange", markViewed);
-  }, [viewedSessionId, activeAbnormalOutcomeKey]);
+  }, [viewedSessionId, activeDismissibleAlerts]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;

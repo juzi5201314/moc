@@ -1629,7 +1629,6 @@ export const zh = {
   "sb.status_swarm_pending": "Swarm · pending",
   "sb.status_swarm_planning": "Swarm · planning",
   "sb.status_swarm_running": "Swarm · running",
-  "sb.status_swarm_waiting": "Swarm · waiting",
   "sb.status_todo": "Todo",
   "sb.status_cancelled": "已取消",
   "sb.status_locked": "只读 ({frontend})",

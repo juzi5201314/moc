@@ -38,7 +38,7 @@ function RailButton({
   active?: boolean;
   /** 开关型按钮（折叠）：只表达按下态，不是当前页。 */
   pressed?: boolean;
-  badge?: "waiting" | "error" | "todo" | "unread" | null;
+  badge?: "waiting" | "error" | "warning" | "todo" | "unread" | null;
   preload?: () => void;
   onClick: () => void;
   children: ReactNode;
@@ -222,7 +222,7 @@ export function AppRail({
                       aria-hidden="true"
                       className={cn(
                         "absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-chrome",
-                        badge === "waiting"
+                        badge === "waiting" || badge === "warning"
                           ? "bg-warn"
                           : badge === "error"
                             ? "bg-destructive"

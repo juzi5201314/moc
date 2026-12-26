@@ -1672,7 +1672,6 @@ export const en: Record<MsgKey, string> = {
   "sb.status_swarm_pending": "Swarm · pending",
   "sb.status_swarm_planning": "Swarm · planning",
   "sb.status_swarm_running": "Swarm · running",
-  "sb.status_swarm_waiting": "Swarm · waiting",
   "sb.status_todo": "Todo",
   "sb.status_cancelled": "Cancelled",
   "sb.status_locked": "Locked ({frontend})",
