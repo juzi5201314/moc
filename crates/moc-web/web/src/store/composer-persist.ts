@@ -1,4 +1,5 @@
 // 输入框草稿的持久化协调器：将 useComposer.drafts 与本地 IndexedDB、页面生命周期及跨标签页广播连接。
+// 启动时仅加载轻量目录并按活跃会话/展开态 Ask 懒加载单条草稿，避免后台闲置附件占用首屏 I/O 与堆内存。
 // 不持久化 pending（待发队列），避免刷新或重启后在用户不知情的情况下自动重发旧消息。
 
 import { nanoid } from "nanoid";
@@ -7,11 +8,13 @@ import {
   createIndexedDbDraftBackend,
   DRAFT_SESSION_KEY,
   DraftStorage,
-  sanitizeDraftForStorage,
+  isDraftLikelyEmpty,
 } from "@/lib/draft-storage";
 import { t } from "@/lib/i18n";
-import { type Draft, useComposer } from "./composer";
+import { useAsk } from "./ask";
+import { askDraftKey, type Draft, useComposer } from "./composer";
 import { useTabs } from "./tabs";
+import { useTranscript } from "./transcript";
 
 const CHANNEL_NAME = "moc-web-drafts";
 /** 连续打字防抖与最长落盘间隔：保证频繁输入不放大 I/O，同时崩溃/断电最多丢失约 1 秒内输入。 */
@@ -39,6 +42,8 @@ type PendingWrite = {
   draft: Draft;
   timer: ReturnType<typeof setTimeout>;
   firstAt: number;
+  /** 仅当本防抖窗口内合并的全部改动都属于纯文本修改时为 true。 */
+  textOnly: boolean;
 };
 
 export type ComposerPersistenceOptions = {
@@ -50,6 +55,7 @@ export type ComposerPersistenceOptions = {
   sweepIntervalMs?: number;
   now?: () => number;
   getActiveKey?: () => string;
+  getActiveAskKeys?: (sessionId: string) => readonly string[];
   getProtectedKeys?: () => ReadonlySet<string>;
   onWarn?: (kind: DraftWarnKind) => void;
   attachWindowEvents?: boolean;
@@ -57,6 +63,7 @@ export type ComposerPersistenceOptions = {
 
 export type ComposerPersistenceController = {
   ready: Promise<void>;
+  hydrateKey: (key: string) => Promise<void>;
   flush: () => Promise<void>;
   sweepExpired: () => Promise<string[]>;
   pruneSessions: (liveSessionIds: ReadonlySet<string>) => Promise<string[]>;
@@ -71,6 +78,14 @@ function defaultWarn(kind: DraftWarnKind): void {
 
 function defaultActiveKey(): string {
   return useTabs.getState().active ?? DRAFT_SESSION_KEY;
+}
+
+function defaultActiveAskKeys(sessionId: string): string[] {
+  const activeAsk = useTranscript.getState().asks[sessionId]?.[0];
+  if (!activeAsk) return [];
+  const askState = useAsk.getState().byRequest[activeAsk.request_id];
+  if (askState?.parked) return [];
+  return activeAsk.questions.map((question) => askDraftKey(activeAsk.request_id, question.id));
 }
 
 function defaultProtectedKeys(): ReadonlySet<string> {
@@ -101,6 +116,7 @@ export function createComposerPersistence(
     sweepIntervalMs = SWEEP_INTERVAL_MS,
     now = () => Date.now(),
     getActiveKey = defaultActiveKey,
+    getActiveAskKeys = defaultActiveAskKeys,
     getProtectedKeys = defaultProtectedKeys,
     onWarn = defaultWarn,
     attachWindowEvents = true,
@@ -109,11 +125,18 @@ export function createComposerPersistence(
   const senderId = nanoid();
   const pendingWrites = new Map<string, PendingWrite>();
   const lastWarningByKey = new Map<string, DraftWarnKind>();
-  const touchedBeforeHydrate = new Set<string>();
+  /** 已尝试或完成按需恢复（或本地已编辑）的草稿键集合。 */
+  const loadedKeys = new Set<string>();
+  /** 正在进行中的单键恢复任务，防止重复并发读库。 */
+  const inflightHydrations = new Map<string, Promise<void>>();
+  /** 跨标签页收到更新但尚未加载到本页内存的键，后续切入时需触发 loadOne。 */
+  const remoteUpdatedKeys = new Set<string>();
+  /** 每个键的本地交互单调代际：异步恢复晚于本地输入/清空时绝不覆盖最新状态。 */
+  const touchedVersions = new Map<string, number>();
   const inflightOps = new Set<Promise<unknown>>();
 
   let disposed = false;
-  let hydrating = true;
+  let catalogLoaded = false;
   let applyingExternal = false;
   let lastSweepAt = now();
 
@@ -138,6 +161,12 @@ export function createComposerPersistence(
     onWarn(kind);
   };
 
+  const isCurrentlyActiveKey = (key: string): boolean => {
+    const activeSession = getActiveKey();
+    if (key === activeSession) return true;
+    return getActiveAskKeys(activeSession).includes(key);
+  };
+
   const applyExternalDraftPatch = (
     mutator: (drafts: Record<string, Draft>) => Record<string, Draft> | null,
   ): void => {
@@ -152,9 +181,9 @@ export function createComposerPersistence(
     }
   };
 
-  const commitSave = (key: string, draft: Draft): Promise<void> => {
+  const commitSave = (key: string, draft: Draft, textOnly: boolean): Promise<void> => {
     return track(
-      storage.save(key, draft).then((result) => {
+      storage.save(key, draft, { textOnly }).then((result) => {
         if (disposed) return;
         if (result.status === "saved") {
           lastWarningByKey.delete(key);
@@ -177,9 +206,11 @@ export function createComposerPersistence(
     const existing = pendingWrites.get(key);
     if (existing) clearTimeout(existing.timer);
     const firstAt = existing ? existing.firstAt : currentTime;
+    const textOnly = existing ? existing.textOnly && !discrete : !discrete;
+    const useDiscreteDelay = discrete || (existing !== undefined && !existing.textOnly);
 
     let delay: number;
-    if (discrete) {
+    if (useDiscreteDelay) {
       delay = discreteDebounceMs;
     } else {
       const elapsed = Math.max(0, currentTime - firstAt);
@@ -191,10 +222,10 @@ export function createComposerPersistence(
       const entry = pendingWrites.get(key);
       if (!entry) return;
       pendingWrites.delete(key);
-      void commitSave(key, entry.draft);
+      void commitSave(key, entry.draft, entry.textOnly);
     }, delay);
 
-    pendingWrites.set(key, { draft, timer, firstAt });
+    pendingWrites.set(key, { draft, timer, firstAt, textOnly });
   };
 
   const cancelPending = (key: string): void => {
@@ -209,29 +240,70 @@ export function createComposerPersistence(
     for (const [key, entry] of pendingWrites.entries()) {
       clearTimeout(entry.timer);
       pendingWrites.delete(key);
-      tasks.push(commitSave(key, entry.draft));
+      tasks.push(commitSave(key, entry.draft, entry.textOnly));
     }
     return Promise.all([...tasks, ...inflightOps]).then(() => undefined);
   };
 
+  /** 按单键懒加载草稿；若在异步读盘完成前用户已抢先输入或清空，晚到结果自动丢弃。 */
+  const hydrateKey = (key: string): Promise<void> => {
+    if (disposed || !key || loadedKeys.has(key)) return Promise.resolve();
+    const existing = inflightHydrations.get(key);
+    if (existing) return existing;
+
+    if (catalogLoaded && !storage.hasInIndex(key) && !remoteUpdatedKeys.has(key)) {
+      loadedKeys.add(key);
+      return Promise.resolve();
+    }
+
+    remoteUpdatedKeys.delete(key);
+    const versionAtStart = touchedVersions.get(key) ?? 0;
+    const task = track(
+      storage
+        .loadOne(key)
+        .then((record) => {
+          if (disposed) return;
+          if ((touchedVersions.get(key) ?? 0) !== versionAtStart || pendingWrites.has(key)) {
+            loadedKeys.add(key);
+            return;
+          }
+          loadedKeys.add(key);
+          if (!record) return;
+          applyExternalDraftPatch((current) => {
+            if (!isDraftLikelyEmpty(current[key])) return null;
+            return { ...current, [key]: record.draft };
+          });
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inflightHydrations.delete(key);
+        }),
+    );
+
+    inflightHydrations.set(key, task);
+    return task;
+  };
+
+  const hydrateSessionAndAsks = (sessionKey: string): Promise<void> => {
+    const keys = [sessionKey, ...getActiveAskKeys(sessionKey)];
+    return Promise.all(keys.map((key) => hydrateKey(key))).then(() => undefined);
+  };
+
+  // 按键热路径：基于轻量字段 O(1) 判断空草稿与变更键，避免每次按键同步执行正则与文件遍历。
   const unsubscribe = useComposer.subscribe((state, prev) => {
     if (disposed || applyingExternal || state.drafts === prev.drafts) return;
 
-    const changedKeys = new Set<string>([
-      ...Object.keys(state.drafts),
-      ...Object.keys(prev.drafts),
-    ]);
     const deletedKeys: string[] = [];
 
-    for (const key of changedKeys) {
+    for (const key in state.drafts) {
       const nextDraft = state.drafts[key];
       const prevDraft = prev.drafts[key];
       if (nextDraft === prevDraft) continue;
 
-      if (hydrating) touchedBeforeHydrate.add(key);
+      touchedVersions.set(key, (touchedVersions.get(key) ?? 0) + 1);
+      loadedKeys.add(key);
 
-      const cleaned = sanitizeDraftForStorage(key, nextDraft);
-      if (!cleaned) {
+      if (isDraftLikelyEmpty(nextDraft)) {
         // 清空或删除草稿零防抖立刻删库，避免刚发送就刷新导致幽灵草稿复活。
         cancelPending(key);
         lastWarningByKey.delete(key);
@@ -243,6 +315,15 @@ export function createComposerPersistence(
       scheduleSave(key, nextDraft, discrete);
     }
 
+    for (const key in prev.drafts) {
+      if (key in state.drafts) continue;
+      touchedVersions.set(key, (touchedVersions.get(key) ?? 0) + 1);
+      loadedKeys.add(key);
+      cancelPending(key);
+      lastWarningByKey.delete(key);
+      deletedKeys.push(key);
+    }
+
     if (deletedKeys.length > 0) {
       void track(
         storage.remove(deletedKeys).then(() => {
@@ -252,14 +333,36 @@ export function createComposerPersistence(
     }
   });
 
+  const unsubscribeTabs = useTabs.subscribe((state, prev) => {
+    if (disposed || state.active === prev.active) return;
+    void hydrateSessionAndAsks(state.active ?? DRAFT_SESSION_KEY);
+  });
+
+  const unsubscribeTranscript = useTranscript.subscribe((state, prev) => {
+    if (disposed || state.asks === prev.asks) return;
+    const activeSession = getActiveKey();
+    for (const askKey of getActiveAskKeys(activeSession)) {
+      void hydrateKey(askKey);
+    }
+  });
+
+  const unsubscribeAsk = useAsk.subscribe((state, prev) => {
+    if (disposed || state.byRequest === prev.byRequest) return;
+    const activeSession = getActiveKey();
+    for (const askKey of getActiveAskKeys(activeSession)) {
+      void hydrateKey(askKey);
+    }
+  });
+
   const sweepExpired = async (): Promise<string[]> => {
     if (disposed) return [];
     lastSweepAt = now();
     const expired = await track(storage.sweepExpired());
     if (disposed || expired.length === 0) return expired;
 
-    const activeKey = getActiveKey();
-    const removable = expired.filter((key) => key !== activeKey && !pendingWrites.has(key));
+    const removable = expired.filter(
+      (key) => !isCurrentlyActiveKey(key) && !pendingWrites.has(key),
+    );
     if (removable.length > 0) {
       applyExternalDraftPatch((current) => {
         let changed = false;
@@ -308,7 +411,10 @@ export function createComposerPersistence(
       );
       if (keys.length === 0) return;
       storage.forgetFromIndex(keys);
-      for (const key of keys) lastWarningByKey.delete(key);
+      for (const key of keys) {
+        lastWarningByKey.delete(key);
+        remoteUpdatedKeys.delete(key);
+      }
       applyExternalDraftPatch((current) => {
         let changed = false;
         const next = { ...current };
@@ -325,11 +431,23 @@ export function createComposerPersistence(
 
     if (msg.type === "updated" && typeof msg.key === "string") {
       const targetKey = msg.key;
-      // 不抢占本页当前正在编辑或正在查看的会话输入框光标；仅同步后台会话。
-      if (pendingWrites.has(targetKey) || getActiveKey() === targetKey) return;
+      // 尚未加载到本页内存的后台会话不主动拉入堆内存，仅做标记待用户切换时按需读取。
+      if (!loadedKeys.has(targetKey)) {
+        remoteUpdatedKeys.add(targetKey);
+        return;
+      }
+      // 不抢占本页当前正在编辑或正在查看的会话输入框光标；仅同步已加载的后台会话。
+      if (pendingWrites.has(targetKey) || isCurrentlyActiveKey(targetKey)) return;
+      const versionAtStart = touchedVersions.get(targetKey) ?? 0;
       void track(
         storage.loadOne(targetKey).then((record) => {
-          if (disposed || !record || pendingWrites.has(targetKey) || getActiveKey() === targetKey) {
+          if (
+            disposed ||
+            !record ||
+            pendingWrites.has(targetKey) ||
+            isCurrentlyActiveKey(targetKey) ||
+            (touchedVersions.get(targetKey) ?? 0) !== versionAtStart
+          ) {
             return;
           }
           applyExternalDraftPatch((current) => ({
@@ -363,27 +481,17 @@ export function createComposerPersistence(
     }
   }
 
-  // 启动恢复：读回未过期草稿，绝不覆盖启动期间用户已抢先编辑/清空的会话。
+  // 启动阶段仅加载轻量目录（完成过期清扫与配额统计）并按需恢复当前活跃会话与展开态 Ask 草稿。
   const ready = track(
     storage
-      .loadAll()
-      .then((records) => {
-        hydrating = false;
-        if (disposed || records.length === 0) return;
-        applyExternalDraftPatch((current) => {
-          let changed = false;
-          const next = { ...current };
-          for (const record of records) {
-            if (touchedBeforeHydrate.has(record.key)) continue;
-            if (sanitizeDraftForStorage(record.key, current[record.key]) !== null) continue;
-            next[record.key] = record.draft;
-            changed = true;
-          }
-          return changed ? next : null;
-        });
+      .loadCatalog()
+      .then(() => {
+        catalogLoaded = true;
+        if (disposed) return;
+        return hydrateSessionAndAsks(getActiveKey());
       })
       .catch(() => {
-        hydrating = false;
+        catalogLoaded = true;
       }),
   );
 
@@ -391,8 +499,12 @@ export function createComposerPersistence(
     if (disposed) return;
     disposed = true;
     unsubscribe();
+    unsubscribeTabs();
+    unsubscribeTranscript();
+    unsubscribeAsk();
     for (const entry of pendingWrites.values()) clearTimeout(entry.timer);
     pendingWrites.clear();
+    inflightHydrations.clear();
     channel?.removeEventListener("message", onChannelMessage);
     channel?.close?.();
     if (attachWindowEvents && typeof window !== "undefined") {
@@ -403,7 +515,7 @@ export function createComposerPersistence(
     }
   };
 
-  return { ready, flush, sweepExpired, pruneSessions, dispose };
+  return { ready, hydrateKey, flush, sweepExpired, pruneSessions, dispose };
 }
 
 let activeController: ComposerPersistenceController | null = null;
