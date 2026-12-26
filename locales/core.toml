@@ -709,11 +709,11 @@ desc = { zh = "将只读文件 bash 命令自动转发到内置工具，并引�
 
 [core.config.keys.safety_guard]
 label = { zh = "Safety Guard", en = "Safety Guard" }
-desc = { zh = "拦截危险命令语法陷阱并对破坏性删除分级确认。", en = "Block dangerous command syntax traps and confirm destructive deletes." }
+desc = { zh = "沙盒内提醒直接清空工作区；Full 下检查语法陷阱和删除目标。", en = "Warn on direct workspace wipes in the sandbox. In Full, check syntax traps and deletion targets." }
 
 [core.config.keys.deny_patterns]
 label = { zh = "Deny Patterns", en = "Deny Patterns" }
-desc = { zh = "命中的高危命令正则表达式需用户确认后执行。", en = "Regex patterns for dangerous commands requiring user approval." }
+desc = { zh = "自定义正则替换默认规则，沙盒内命中也需确认。", en = "Custom patterns replace the defaults and require confirmation even in the sandbox." }
 
 [core.config.keys.head_bytes]
 label = { zh = "Head Bytes", en = "Head Bytes" }

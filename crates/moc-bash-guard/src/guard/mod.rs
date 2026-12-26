@@ -1,8 +1,5 @@
-//! 方言感知的 bash 安全护栏：
-//! 1. 第一层（`GuardVerdict::Reject`）：高确定性语法陷阱直接报错退回模型改写
-//!    （PowerShell 双引号 `\"` 断串、POSIX 空变量拼接根目录删除），不弹窗防误放行。
-//! 2. 第二层（`GuardVerdict::Confirm`）：跨平台语义破坏性分析（PowerShell/Cmd/POSIX/Git Bash/内联脚本）
-//!    与自定义 `deny_patterns` 正则规则，按目标路径分级给出人类可读风险摘要与精准片段。
+//! 危险命令护栏。沙盒内仅检查直接清空工作区和独立命令规则；
+//! Full 还需检查语法陷阱，按删除目标判定风险和授权。
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -14,6 +11,7 @@ use crate::{GuardError, ShellKind};
 pub mod paths;
 mod patterns;
 mod posix;
+mod sandbox;
 mod script;
 mod windows;
 
@@ -154,11 +152,10 @@ pub struct GuardContext<'a> {
     pub grants: &'a [DangerousGrant],
     pub allowed_dirs: &'a [crate::rules::AllowedDirRule],
     pub allowed_commands: &'a [crate::rules::AllowedCommandRule],
-    /// 本次命令确定运行在 OS 沙盒（`workspace` / `workspace-only` 且未申请升级为 `full`）中；
-    /// 宿主机目录已由内核只读保护，未命中真写盘宿主目录的 `OutsideWorkspace` 与 `DeleteDynamic` 交由沙盒兜底。
+    /// 按本次执行权限分流；申请 Full 的命令不在沙盒内。
     pub os_sandboxed: bool,
-    /// `os_sandboxed == true` 时额外挂载为真写盘的宿主机目录（`extra_write_paths` 与本会话已授权写目录）。
-    pub sandbox_writable_dirs: &'a [NormalizedPath],
+    /// 用户显式设置的规则不参与默认路径规则的过滤和去重。
+    pub explicit_deny_patterns: bool,
 }
 
 /// 护栏判定结论。
@@ -244,7 +241,9 @@ pub fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, G
     let mut findings: Vec<DangerFinding> = Vec::new();
 
     let mut suppressed_rm_spans: Vec<(usize, usize)> = Vec::new();
-    if ctx.safety_guard {
+    if ctx.safety_guard && ctx.os_sandboxed {
+        findings.extend(sandbox::inspect(command, ctx));
+    } else if ctx.safety_guard {
         let outcome = match ctx.shell_kind {
             Some(ShellKind::PowerShell) => {
                 windows::inspect_powershell(command, ctx.workspace, ctx.cwd, 0)
@@ -266,16 +265,31 @@ pub fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, G
         }
     }
 
+    let patterns = if ctx.os_sandboxed && !ctx.explicit_deny_patterns {
+        crate::sandbox_deny_patterns()
+    } else {
+        ctx.deny_patterns
+    };
     let mut pattern_finding: Option<DangerFinding> = None;
     if let Some(matched) = patterns::match_rule_with_suppressed(
-        ctx.deny_patterns,
+        patterns,
         command,
         ctx.shell_kind,
-        &suppressed_rm_spans,
+        if ctx.explicit_deny_patterns {
+            &[]
+        } else {
+            &suppressed_rm_spans
+        },
     )? {
-        let pattern = &ctx.deny_patterns[matched.index];
+        let pattern = &patterns[matched.index];
         let matched_text = &command[matched.start..matched.end];
-        let rm_prefix = patterns::recursive_force_prefix(matched_text);
+        let rm_prefix = if !ctx.explicit_deny_patterns
+            && crate::DEFAULT_RM_DENY_PATTERNS.contains(&pattern.as_str())
+        {
+            patterns::recursive_force_prefix(matched_text)
+        } else {
+            None
+        };
         let snippet = rm_prefix.unwrap_or(matched_text);
         let span = byte_span_to_char_span(command, matched.start, matched.start + snippet.len());
         pattern_finding = Some(DangerFinding {
@@ -335,11 +349,6 @@ pub fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, G
 fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContext<'_>) -> bool {
     if !finding.allow_session {
         return false;
-    }
-    // 0. OS 沙盒已生效时，宿主机目录只读且 `/tmp` 会话隔离：未触及真写盘额外目录的工作区外删除与动态路径删除
-    //    直接交由沙盒内核强制兜底；仍保留语法硬拒、Critical、WorkspaceRoot 与自定义规则。
-    if ctx.os_sandboxed && is_sandbox_contained_finding(finding, ctx.sandbox_writable_dirs) {
-        return true;
     }
     // 1. 持久化允许文件夹：视同扩展工作目录，放行其严格子项删除（不放行目录本身及 WorkspaceRoot）。
     match &finding.kind {
@@ -457,41 +466,6 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
                 && crate::rules::matches_argv_prefix(command, prefix)
         }
     })
-}
-
-fn is_sandbox_contained_finding(
-    finding: &DangerFinding,
-    sandbox_writable_dirs: &[NormalizedPath],
-) -> bool {
-    match &finding.kind {
-        DangerKind::DeleteDynamic => true,
-        DangerKind::DeletePath {
-            risk: TargetRisk::OutsideWorkspace,
-            normalized,
-            ..
-        } => !touches_writable_dir(normalized, sandbox_writable_dirs),
-        DangerKind::DeletePaths {
-            risk: TargetRisk::OutsideWorkspace,
-            normalized,
-        } => {
-            !normalized.is_empty()
-                && normalized
-                    .iter()
-                    .all(|path| !touches_writable_dir(path, sandbox_writable_dirs))
-        }
-        DangerKind::DeleteWithinDir {
-            risk: TargetRisk::OutsideWorkspace,
-            parent,
-        } => !touches_writable_dir(parent, sandbox_writable_dirs),
-        _ => false,
-    }
-}
-
-/// 判断删除目标或其子树是否触及沙盒内真写盘挂载的宿主机额外目录（包含删除目录自身、子项或上级祖先）。
-fn touches_writable_dir(target: &NormalizedPath, writable_dirs: &[NormalizedPath]) -> bool {
-    writable_dirs
-        .iter()
-        .any(|dir| target.is_same_or_descendant(dir) || dir.is_strict_descendant(target))
 }
 
 /// 在未豁免的危险项中选取最严重的一条呈现给用户；同属工作区外或工作区根的多目标静态删除

@@ -690,11 +690,11 @@ fn is_host_native_absolute(path: &Path) -> bool {
     }
 }
 
-/// `realpath`/`readlink -f/-e/-m` 专用物理路径核验函数：
+/// 为 `realpath`、`readlink` 与内联脚本核验本机路径的实际落点：
 /// 1. 优先尝试 `std::fs::canonicalize`（入参必须是未词法折叠的 `joined` 路径，防止提前消去 `link/..`）。
 /// 2. 失败时回退到最深存在祖先，对剩余段逐段调用 `symlink_metadata`，
 ///    遇悬空符号链接或未知 I/O 错误返回 `None` 保守退化，遇 `..` 物理越过 `/` 时返回 `"/.."` 命中 `Critical`。
-fn resolve_realpath_physical(joined: &Path) -> Option<String> {
+pub(in crate::guard) fn resolve_realpath_physical(joined: &Path) -> Option<String> {
     if !is_host_native_absolute(joined) {
         return None;
     }

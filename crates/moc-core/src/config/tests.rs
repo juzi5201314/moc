@@ -30,6 +30,30 @@ fn yolo_is_a_user_preference_not_a_project_sandbox_mode() {
 }
 
 #[test]
+fn bash_defaults_match_lifecycle_contract_after_project_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(project.join(".moc")).unwrap();
+    fs::write(dir.path().join("config.toml"), provider_config("literal")).unwrap();
+    let global = ResolvedConfig::load(&core_config(dir.path(), &project, vec![])).unwrap();
+    let inherited = global.for_project(&project).unwrap();
+    assert!(!inherited.tools.bash.explicit_deny_patterns);
+    let defaults = moc_bash_guard::default_deny_patterns();
+    assert_eq!(inherited.tools.bash.deny_patterns, defaults);
+
+    // 即使用户逐字复制默认列表，沙盒内也要应用用户明确要求的全部规则。
+    let patterns = toml::Value::try_from(&defaults).unwrap();
+    fs::write(
+        project.join(".moc/config.toml"),
+        format!("[tools.bash]\ndeny_patterns = {patterns}\n"),
+    )
+    .unwrap();
+    let explicit = global.for_project(&project).unwrap();
+    assert!(explicit.tools.bash.explicit_deny_patterns);
+    assert_eq!(explicit.tools.bash.deny_patterns, defaults);
+}
+
+#[test]
 fn sandbox_paths_are_expanded_and_allow_paths_must_exist() {
     let dir = tempfile::tempdir().expect("临时目录");
     let home = dir.path().join("home");

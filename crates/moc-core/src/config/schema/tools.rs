@@ -180,10 +180,12 @@ pub struct BashConfig {
     /// 开启后，纯读/搜/列工作区文件的 bash 命令自动转发至 read/grep/find 执行，
     /// 写/改命令被拒并提示改用 edit/write；关闭后完全不做此类检查。
     pub prefer_builtin: bool,
-    /// 开启后，执行前做方言感知的语法陷阱硬拒（PowerShell `\"` 断串、POSIX 空变量拼根）
-    /// 与破坏性删除语义分析（Windows/PowerShell/Cmd/POSIX 盘根、系统目录、工作区外与动态目标）。
+    /// 沙盒内提醒直接清空工作区；Full 下检查语法陷阱和删除目标。
     pub safety_guard: bool,
     pub deny_patterns: Vec<String>,
+    /// 显式配置的整组规则在沙盒内同样生效，即便其中某条与默认值相同。
+    #[serde(skip)]
+    pub explicit_deny_patterns: bool,
     /// 每条 bash 的资源上限；默认关闭。
     pub limits: crate::limits::BashLimitsConfig,
 }
@@ -205,6 +207,7 @@ impl Default for BashConfig {
             prefer_builtin: true,
             safety_guard: true,
             deny_patterns: default_bash_deny_patterns(),
+            explicit_deny_patterns: false,
             limits: crate::limits::BashLimitsConfig::default(),
         }
     }

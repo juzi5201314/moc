@@ -342,6 +342,84 @@ pub(super) fn inspect_cmd(
     }
 }
 
+/// 沙盒内只读取直接命令的位置参数，不展开变量、管道或嵌套执行器。
+pub(super) fn inspect_sandbox(
+    source: &str,
+    kind: ShellKind,
+    ctx: &super::GuardContext<'_>,
+) -> Option<DangerFinding> {
+    let ps = kind == ShellKind::PowerShell;
+    let commands = if ps {
+        lex_powershell(source).0
+    } else {
+        lex_cmd(source).0
+    };
+    let mut cwd = Some(ctx.cwd);
+    for cmd in commands {
+        let Some((head, args)) = cmd.words.split_first() else {
+            continue;
+        };
+        let name = verb_name(&head.text);
+        if matches!(
+            name.as_str(),
+            "cd" | "chdir" | "set-location" | "pushd" | "popd"
+        ) {
+            cwd = None;
+            continue;
+        }
+        let snippet = &source[cmd.start..cmd.end];
+        let span = byte_span_to_char_span(source, cmd.start, cmd.end);
+        if (ps && PS_DESTRUCTIVE_CMDLETS.contains(&name.as_str()))
+            || matches!(name.as_str(), "format" | "diskpart" | "shutdown")
+        {
+            return Some(DangerFinding::destructive(
+                snippet.to_owned(),
+                span,
+                name,
+                "safety_guard:win_system",
+            ));
+        }
+        let recursive = if ps {
+            PS_REMOVE_VERBS.contains(&name.as_str())
+                && args.iter().any(|arg| {
+                    matches!(
+                        arg.text.to_ascii_lowercase().as_str(),
+                        "-r" | "-rec" | "-recurse"
+                    )
+                })
+        } else {
+            matches!(name.as_str(), "rd" | "rmdir" | "del" | "erase")
+                && args.iter().any(|arg| {
+                    arg.text
+                        .split('/')
+                        .skip(1)
+                        .any(|flag| flag.eq_ignore_ascii_case("s"))
+                })
+        };
+        if !recursive {
+            continue;
+        }
+        let mut literal = false;
+        for word in args {
+            if word.dynamic {
+                continue;
+            }
+            if ps && word.text.starts_with('-') {
+                literal = word.text.eq_ignore_ascii_case("-literalpath");
+                continue;
+            }
+            if !ps && word.text.starts_with('/') {
+                continue;
+            }
+            if let Some(mut hit) = super::sandbox::root(snippet, ctx, cwd, &word.text, !literal) {
+                hit.snippet_span = span;
+                return Some(hit);
+            }
+            literal = false;
+        }
+    }
+    None
+}
 /// 供 `patterns.rs` 使用的方言感知字面量/注释区间：
 /// 非执行型命令的引号字面量与注释可以豁免自定义正则，避免 `Select-String "rm -rf /"` 误报。
 pub(super) fn literal_spans(source: &str, kind: ShellKind) -> Vec<(usize, usize)> {

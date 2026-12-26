@@ -161,6 +161,76 @@ async fn yolo_skips_bash_guard_and_full_restores_it() {
     h.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_guard_uses_the_requested_execution_mode_before_escalation() {
+    use crate::support::{mount_tool_rounds, text_stream, tool_stream};
+    use serde_json::json;
+
+    let upstream = wiremock::MockServer::builder().start().await;
+    let h = Harness::with_sandbox_support(
+        &upstream.uri(),
+        "openai_chat",
+        "test/gpt-test:off",
+        "test/gpt-test:off",
+        "[sandbox]\non_denied='deny'\n[tools.bash]\nshell='sh'\ndeny_patterns=['guard_probe']",
+        all_modes(),
+    )
+    .await;
+    // 缺少 description 的调用会在启动进程前失败；只比较护栏、升级审批和参数校验的顺序。
+    let cmd = r#"true || rm -rf "$target/""#;
+    mount_tool_rounds(&upstream, [
+        tool_stream(vec![
+            ("narrow", "bash", json!({"command":cmd})),
+            ("read_wider", "bash", json!({"command":cmd, "sandbox_permissions":"workspace", "justification":"检查升级"})),
+            ("escape", "bash", json!({"command":cmd, "sandbox_permissions":"full", "justification":"检查升级"})),
+        ]),
+        text_stream("完成"),
+        tool_stream(vec![
+            ("normal", "bash", json!({"command":cmd})),
+            ("custom", "bash", json!({"command":"echo guard_probe"})),
+        ]),
+    ]).await;
+    let id = h.session(SessionEngine::Standard).await;
+    for permission in [
+        SessionPermission::WorkspaceOnly,
+        SessionPermission::Workspace,
+    ] {
+        h.client
+            .call::<SessionSetPermission>(SessionSetPermissionParams {
+                session_id: id.clone(),
+                permission,
+                clear_grants: false,
+            })
+            .await
+            .unwrap();
+        h.prompt(&id, permission.as_str()).await;
+    }
+    let loaded = h.load(&id).await;
+    let results: Vec<_> = loaded
+        .entries
+        .iter()
+        .flat_map(|e| e.message.tool_results())
+        .collect();
+    assert_eq!(results.len(), 5);
+    for result in results {
+        let prefix = match result.tool_call_id.as_str() {
+            "narrow" | "normal" => "[E_BAD_PAYLOAD]",
+            "read_wider" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: cannot escalate",
+            "escape" => "[E_BASH_GUARD]",
+            "custom" => "[E_SANDBOX_DENIED] sandbox.on_denied=deny: command matched",
+            id => panic!("未知的探针：{id}"),
+        };
+        assert!(
+            result.content.starts_with(prefix),
+            "{}: {}",
+            result.tool_call_id,
+            result.content
+        );
+    }
+    h.close().await;
+}
+
 #[tokio::test]
 async fn set_permission_accepts_only_supported_modes_and_clear_grants() {
     let harness = harness_with(all_modes()).await;

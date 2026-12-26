@@ -137,7 +137,7 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 
 ### 权限与计划语义
 
-- **沙盒与白名单**：`full` 模式无路径/网络隔离，但危险命令护栏始终生效；`workspace` 与 `workspace-only` 先在 OS 沙盒内执行（Linux `bwrap`、macOS `sandbox-exec`，原生 Windows 仅支持 `full`），失败后可按单次、本会话细粒度范围或一键持久化写入 `[sandbox].allowed_dirs` / `allowed_commands` 放行。详见 [docs/sandbox.md](../../docs/sandbox.md)。
+- **沙盒与 Bash 护栏**：`workspace` 和 `workspace-only` 由操作系统限制文件读写（Linux `bwrap`、macOS `sandbox-exec`）。护栏只提醒直接清空工作区根的操作，并检查独立命令规则。使用或申请 `full` 时，护栏还检查语法陷阱和删除目标；工作区与已授权目录的严格子项可直接删除。YOLO 跳过护栏。授权范围与平台差异见 [沙盒与路径权限](../../docs/sandbox.md)。
 - **计划模式**：`plan` 工具起草与增量修订计划，`exit_plan` 提交审阅；审批支持当前会话执行、压缩后执行、新会话执行与标记不执行（`reject`，可通过 `restore` 恢复待审）。切换计划模式不改变当前模型。
 
 ### 循环保护与请求时限

@@ -140,6 +140,7 @@ fn build_layers(
     let other_raw = read_optional_toml(&other_path)?;
 
     let mut base = defaults.clone();
+    super::use_bash_rule_defaults(&mut base);
     match scope {
         ConfigScope::Global => merge_value(&mut base, document.clone()),
         ConfigScope::Project => {
@@ -217,6 +218,17 @@ fn build_view(
     mut inherited: toml::Value,
     mut effective: toml::Value,
 ) -> Result<SettingsDocument, CoreError> {
+    // 设置页面展示完整默认值，但运行时需要区分默认规则与显式配置。
+    for layer in [&mut inherited, &mut effective] {
+        if let Some(bash) = layer
+            .get_mut("tools")
+            .and_then(|t| t.get_mut("bash"))
+            .and_then(toml::Value::as_table_mut)
+        {
+            bash.entry("deny_patterns")
+                .or_insert_with(|| defaults_table()["tools"]["bash"]["deny_patterns"].clone());
+        }
+    }
     super::selection::remove_legacy_roles(&mut inherited);
     super::remove_deprecated_keys(&mut inherited);
     super::selection::remove_legacy_roles(&mut effective);

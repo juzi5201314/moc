@@ -3320,7 +3320,7 @@ fn resolve_env_var_candidates(
     }
 }
 
-fn is_recursive_flag(flag: &str, is_rm: bool) -> bool {
+pub(in crate::guard) fn is_recursive_flag(flag: &str, is_rm: bool) -> bool {
     if flag == "--recursive" {
         return true;
     }

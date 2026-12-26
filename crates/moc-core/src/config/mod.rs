@@ -128,6 +128,14 @@ pub struct ResolvedConfig {
     overlays: Vec<PathBuf>,
 }
 
+/// 运行时由 BashConfig 提供默认正则，合并后的字段是否存在即表示用户是否配置过。
+fn use_bash_rule_defaults(defaults: &mut Value) {
+    defaults["tools"]["bash"]
+        .as_table_mut()
+        .unwrap()
+        .remove("deny_patterns");
+}
+
 impl ResolvedConfig {
     /// 读取内置默认、全局配置与命令行覆盖层。
     pub fn load(config: &CoreConfig) -> Result<Self, CoreError> {
@@ -143,6 +151,7 @@ impl ResolvedConfig {
             toml::from_str(include_str!("defaults.toml")).map_err(|error| {
                 CoreError::Config(t!("core.err.defaults_invalid", error = error).into_owned())
             })?;
+        use_bash_rule_defaults(&mut base_raw);
         if let Some(settings) = settings {
             merge_value(&mut base_raw, settings);
         } else {
@@ -421,9 +430,14 @@ impl ResolvedConfig {
         selection::remove_legacy_roles(&mut raw);
         remove_deprecated_keys(&mut raw);
         apply_model_defaults(&mut raw)?;
-        let document: ConfigDocument = raw.try_into().map_err(|error| {
+        let explicit_deny_patterns = raw
+            .get("tools")
+            .and_then(|t| t.get("bash"))
+            .is_some_and(|bash| bash.get("deny_patterns").is_some());
+        let mut document: ConfigDocument = raw.try_into().map_err(|error| {
             CoreError::Config(t!("core.err.field_invalid", error = error).into_owned())
         })?;
+        document.tools.bash.explicit_deny_patterns = explicit_deny_patterns;
         crate::pricing::validate_pricing_config(&document.models.pricing)?;
         let providers = resolve_catalog(&document.providers)?;
         validate_models(&document.models, &providers)?;

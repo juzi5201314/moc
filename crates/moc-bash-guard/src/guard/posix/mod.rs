@@ -27,6 +27,8 @@ use env::{
     get_scalar_val, invalidate_var, is_shell_ident, join_sym_envs, join_var_envs, merge_cwd_sets,
     merge_dir_stacks, set_array_elem, set_array_val, set_scalar_val,
 };
+pub(super) use inspect::is_recursive_flag;
+pub(super) use pure_cmd::resolve_realpath_physical;
 use pure_cmd::{ReadClause, StaticStdin};
 use word_eval::extract_single_command_substitution;
 

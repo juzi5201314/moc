@@ -78,43 +78,115 @@ pub const DEFAULT_RM_DENY_PATTERNS: [&str; 2] = [
     r#"(?i)\brm\b[^;&|\n]*?(?:^|[\s;&|"'{(=,:])(?:/{1,2}(?:\.{0,2}|\*)?/?\*?|~[-\w]*/?\*?|\$\{?HOME\}?/?\*?|/(?:etc|usr|var|bin|sbin|lib(?:32|64)?|boot|root|home|opt|srv|sys|proc|dev|mnt|media|run)(?:/[-\w.]+)?/?\*?|/tmp/?\*?)(?:[\s;&|"'{)`]|$)[^;&|\n]*?(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|(?:-[a-z]*r[a-z]*|--recursive)[^;&|\n]*?\s+(?:-[a-z]*f[a-z]*|--force)\b|(?:-[a-z]*f[a-z]*|--force)[^;&|\n]*?\s+(?:-[a-z]*r[a-z]*|--recursive)\b)"#,
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Filesystem,
+    Command,
+}
+
+use Scope::{Command, Filesystem};
+
+// 与 defaults.toml 的顺序一致，沙盒只使用独立于可写范围的命令规则。
+const DEFAULT_RULES: &[(Scope, &str)] = &[
+    // 递归删除作用于整个文件环境；rm 标志可前可后，支持长短选项混写。
+    (Filesystem, DEFAULT_RM_DENY_PATTERNS[0]),
+    (Filesystem, DEFAULT_RM_DENY_PATTERNS[1]),
+    // find 对整个环境 -delete / -exec rm / 管道进 xargs rm。
+    (
+        Filesystem,
+        r#"(?i)\bfind\b[^;&|\n]*?(?:^|[\s;&|"'{(=,:])(?:/{1,2}(?:\.{0,2}|\*)?/?\*?|~[-\w]*/?\*?|\$\{?HOME\}?/?\*?|/(?:etc|usr|var|bin|sbin|lib(?:32|64)?|boot|root|home|opt|srv|sys|proc|dev|mnt|media|run)(?:/[-\w.]+)?/?\*?|/tmp/?\*?)(?:[\s;&|"'{)`]|$)[^;&|\n]*(?:-delete\b|-exec(?:dir)?[^;&|\n]*\brm\b)"#,
+    ),
+    (
+        Filesystem,
+        r#"(?i)\bfind\b[^;&|\n]*?(?:^|[\s;&|"'{(=,:])(?:/{1,2}(?:\.{0,2}|\*)?/?\*?|~[-\w]*/?\*?|\$\{?HOME\}?/?\*?|/(?:etc|usr|var|bin|sbin|lib(?:32|64)?|boot|root|home|opt|srv|sys|proc|dev|mnt|media|run)(?:/[-\w.]+)?/?\*?|/tmp/?\*?)(?:[\s;&|"'{)`]|$)[^;&\n]*\|\s*xargs[^;&|\n]*\brm\b"#,
+    ),
+    // chmod/chown/chgrp 递归作用于整个环境。
+    (
+        Filesystem,
+        r#"(?i)\b(?:chmod|chown|chgrp)\s+[^;&|\n]*-[a-z]*r[a-z]*\s[^;&|\n]*?(?:^|[\s;&|"'{(=,:])(?:/{1,2}(?:\.{0,2}|\*)?/?\*?|~[-\w]*/?\*?|\$\{?HOME\}?/?\*?|/(?:etc|usr|var|bin|sbin|lib(?:32|64)?|boot|root|home|opt|srv|sys|proc|dev|mnt|media|run)(?:/[-\w.]+)?/?\*?|/tmp/?\*?)(?:[\s;&|"'{)`]|$)"#,
+    ),
+    // fork 炸弹。
+    (Command, r":\(\)\s*\{\s*:\|\s*:\s*&\s*\};:"),
+    // 格式化或覆写块设备与分区表。
+    (
+        Command,
+        r#"(?i)\b(?:mkfs(?:\.[\w-]+)?|mke2fs|mkdosfs|mkntfs|mkexfatfs|mkudffs|mkhfs|mkswap)\b"#,
+    ),
+    (
+        Command,
+        r"(?i)\bdd\s+.*of=/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)",
+    ),
+    (
+        Command,
+        r"(?i)(?:>\s*|\btee\b[^;&|\n]*?)/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)",
+    ),
+    (
+        Command,
+        r"(?i)\b(?:cp|mv|install|rsync)\s+\S+\s+[^;&|\n]*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)",
+    ),
+    (
+        Command,
+        r"(?i)\btar\s+[^;&|\n]*-[a-z]*c[a-z]*f[a-z]*\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)",
+    ),
+    (
+        Command,
+        r"(?i)\bshred\b[^;&|\n]*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)",
+    ),
+    (Command, r"(?i)\bwipefs\b[^;&|\n]*(?:-a\b|--all\b)"),
+    (
+        Command,
+        r"(?i)\b(?:fdisk|sfdisk)\s+/dev/|\bparted\s+(?:-\S+\s+)*/dev/\S+\s+(?:mklabel|mkpart|rm|move|resize|rescue|set)\b|\bsgdisk\b[^;&|\n]*(?:-Z\b|--zap-all\b)",
+    ),
+    // 覆写关键系统账户/引导文件。
+    (
+        Filesystem,
+        r"(?i)(?:>\s*|\btee\b[^;&|\n]*?)/etc/(?:passwd|shadow|sudoers|gshadow|fstab)\b",
+    ),
+    // 命令位置的关机/磁盘破坏动词；分隔符锚定避免误伤 clang-format 等命令名。
+    (
+        Command,
+        r#"(?i)(?:^|[;&|`'"({\n])\s*(?:(?:sudo|doas|pkexec|run0|busybox)\s+)?(?:shutdown|reboot|halt|poweroff|diskpart|stop-computer|restart-computer|clear-disk|initialize-disk|remove-partition|format-volume)\b"#,
+    ),
+    // Windows 磁盘格式化命令 format（要求同行后跟盘符、/开关或 UNC 卷路径，避免误伤 JS/JSON 字段）。
+    (
+        Command,
+        r#"(?i)(?:^|[;&|`'"({\n])[ \t]*(?:(?:sudo|doas|pkexec|run0|busybox)[ \t]+)?format(?:\.(?:com|exe))?[ \t]+['"]?(?:[a-z]:|/[a-z]|\\\\)"#,
+    ),
+    (
+        Command,
+        r"(?i)\bsystemctl\s+[^;&|\n]*\b(?:halt|poweroff|reboot|kexec|soft-reboot)\b",
+    ),
+    // 销毁存储卷、系统账户、防火墙规则、swap、cron。
+    (
+        Command,
+        r"(?i)\b(?:lvremove|vgremove|pvremove|userdel|groupdel|deluser|delgroup)\b|\bcryptsetup\s+(?:luksFormat|luksErase|erase|reencrypt)\b|\bzpool\s+(?:destroy|labelclear)\b|\bzfs\s+destroy\b[^;&|\n]*-[a-z]*r[a-z]*",
+    ),
+    (
+        Command,
+        r"(?i)\bip6?tables\b[^;&|\n]*-F\b|\bnft\s+flush\b|\bswapoff\s+[^;&|\n]*-a\b|\bcrontab\s+-[a-z]*r",
+    ),
+    // 向全部进程发信号。
+    (
+        Command,
+        r#"\b(?:kill|skill)\b[^;&|\n]*\s-1\s*(?:[;&|]|$)|\bpkill\s+[^;&|\n]*-f\s*['"]?\.['"]?\s*(?:[;&|]|$)"#,
+    ),
+];
+
 /// `[tools.bash].deny_patterns` 的默认规则集合。
 pub fn default_deny_patterns() -> Vec<String> {
-    // 与 defaults.toml 中的 deny_patterns 保持一致：动词本身不拦，拦“作用于整个
-    // 文件环境（/、~、$HOME、顶层系统目录及其一级子项）”的组合与必然毁灭性的命令；
-    // Windows/PowerShell 常规删除动词（rd/rmdir/del/erase/Remove-Item/ri）改由
-    // safety_guard 按路径分级处理，避免工作区内常规删除引发弹窗疲劳。
-    vec![
-        // 递归删除作用于整个文件环境；rm 标志可前可后，支持长短选项混写。
-        DEFAULT_RM_DENY_PATTERNS[0].into(),
-        DEFAULT_RM_DENY_PATTERNS[1].into(),
-        // find 对整个环境 -delete / -exec rm / 管道进 xargs rm。
-        r#"(?i)\bfind\b[^;&|\n]*?(?:^|[\s;&|"'{(=,:])(?:/{1,2}(?:\.{0,2}|\*)?/?\*?|~[-\w]*/?\*?|\$\{?HOME\}?/?\*?|/(?:etc|usr|var|bin|sbin|lib(?:32|64)?|boot|root|home|opt|srv|sys|proc|dev|mnt|media|run)(?:/[-\w.]+)?/?\*?|/tmp/?\*?)(?:[\s;&|"'{)`]|$)[^;&|\n]*(?:-delete\b|-exec(?:dir)?[^;&|\n]*\brm\b)"#.into(),
-        r#"(?i)\bfind\b[^;&|\n]*?(?:^|[\s;&|"'{(=,:])(?:/{1,2}(?:\.{0,2}|\*)?/?\*?|~[-\w]*/?\*?|\$\{?HOME\}?/?\*?|/(?:etc|usr|var|bin|sbin|lib(?:32|64)?|boot|root|home|opt|srv|sys|proc|dev|mnt|media|run)(?:/[-\w.]+)?/?\*?|/tmp/?\*?)(?:[\s;&|"'{)`]|$)[^;&\n]*\|\s*xargs[^;&|\n]*\brm\b"#.into(),
-        // chmod/chown/chgrp 递归作用于整个环境。
-        r#"(?i)\b(?:chmod|chown|chgrp)\s+[^;&|\n]*-[a-z]*r[a-z]*\s[^;&|\n]*?(?:^|[\s;&|"'{(=,:])(?:/{1,2}(?:\.{0,2}|\*)?/?\*?|~[-\w]*/?\*?|\$\{?HOME\}?/?\*?|/(?:etc|usr|var|bin|sbin|lib(?:32|64)?|boot|root|home|opt|srv|sys|proc|dev|mnt|media|run)(?:/[-\w.]+)?/?\*?|/tmp/?\*?)(?:[\s;&|"'{)`]|$)"#.into(),
-        // fork 炸弹。
-        r":\(\)\s*\{\s*:\|\s*:\s*&\s*\};:".into(),
-        // 格式化或覆写块设备与分区表。
-        r#"(?i)\b(?:mkfs(?:\.[\w-]+)?|mke2fs|mkdosfs|mkntfs|mkexfatfs|mkudffs|mkhfs|mkswap)\b"#.into(),
-        r"(?i)\bdd\s+.*of=/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)".into(),
-        r"(?i)(?:>\s*|\btee\b[^;&|\n]*?)/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)".into(),
-        r"(?i)\b(?:cp|mv|install|rsync)\s+\S+\s+[^;&|\n]*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)".into(),
-        r"(?i)\btar\s+[^;&|\n]*-[a-z]*c[a-z]*f[a-z]*\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)".into(),
-        r"(?i)\bshred\b[^;&|\n]*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|loop|dm-|disk)".into(),
-        r"(?i)\bwipefs\b[^;&|\n]*(?:-a\b|--all\b)".into(),
-        r"(?i)\b(?:fdisk|sfdisk)\s+/dev/|\bparted\s+(?:-\S+\s+)*/dev/\S+\s+(?:mklabel|mkpart|rm|move|resize|rescue|set)\b|\bsgdisk\b[^;&|\n]*(?:-Z\b|--zap-all\b)".into(),
-        // 覆写关键系统账户/引导文件。
-        r"(?i)(?:>\s*|\btee\b[^;&|\n]*?)/etc/(?:passwd|shadow|sudoers|gshadow|fstab)\b".into(),
-        // 命令位置的关机/磁盘破坏动词；分隔符锚定避免误伤 clang-format 等命令名。
-        r#"(?i)(?:^|[;&|`'"({\n])\s*(?:(?:sudo|doas|pkexec|run0|busybox)\s+)?(?:shutdown|reboot|halt|poweroff|diskpart|stop-computer|restart-computer|clear-disk|initialize-disk|remove-partition|format-volume)\b"#.into(),
-        // Windows 磁盘格式化命令 format（要求同行后跟盘符、/开关或 UNC 卷路径，避免误伤 JS/JSON 字段）。
-        r#"(?i)(?:^|[;&|`'"({\n])[ \t]*(?:(?:sudo|doas|pkexec|run0|busybox)[ \t]+)?format(?:\.(?:com|exe))?[ \t]+['"]?(?:[a-z]:|/[a-z]|\\\\)"#.into(),
-        r"(?i)\bsystemctl\s+[^;&|\n]*\b(?:halt|poweroff|reboot|kexec|soft-reboot)\b".into(),
-        // 销毁存储卷、系统账户、防火墙规则、swap、cron。
-        r"(?i)\b(?:lvremove|vgremove|pvremove|userdel|groupdel|deluser|delgroup)\b|\bcryptsetup\s+(?:luksFormat|luksErase|erase|reencrypt)\b|\bzpool\s+(?:destroy|labelclear)\b|\bzfs\s+destroy\b[^;&|\n]*-[a-z]*r[a-z]*".into(),
-        r"(?i)\bip6?tables\b[^;&|\n]*-F\b|\bnft\s+flush\b|\bswapoff\s+[^;&|\n]*-a\b|\bcrontab\s+-[a-z]*r".into(),
-        // 向全部进程发信号。
-        r#"\b(?:kill|skill)\b[^;&|\n]*\s-1\s*(?:[;&|]|$)|\bpkill\s+[^;&|\n]*-f\s*['"]?\.['"]?\s*(?:[;&|]|$)"#.into(),
-    ]
+    DEFAULT_RULES
+        .iter()
+        .map(|&(_, rule)| rule.to_owned())
+        .collect()
+}
+
+fn sandbox_deny_patterns() -> &'static [String] {
+    static RULES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        DEFAULT_RULES
+            .iter()
+            .filter(|(scope, _)| *scope == Command)
+            .map(|&(_, rule)| rule.to_owned())
+            .collect()
+    });
+    &RULES
 }

@@ -201,19 +201,19 @@ pub(super) fn match_rule_with_suppressed(
         return Ok(None);
     }
     let matchers = compiled_matchers(patterns)?;
-    let literals = match shell_kind {
-        Some(ShellKind::PowerShell | ShellKind::Cmd) => {
-            super::windows::literal_spans(command, shell_kind.unwrap())
-        }
-        _ => posix_literal_spans(command),
-    };
+    let mut literals = None;
     for (index, matcher) in matchers.iter().enumerate() {
         let is_default_rm = !suppressed_rm_spans.is_empty()
-            && crate::DEFAULT_RM_DENY_PATTERNS
-                .contains(&patterns[index].as_str());
+            && crate::DEFAULT_RM_DENY_PATTERNS.contains(&patterns[index].as_str());
         let mut offset = 0usize;
         while let Some(matched) = matcher.find_at(command.as_bytes(), offset).unwrap_or(None) {
-            let quoted = literals.iter().any(|(start, end)| {
+            let spans = literals.get_or_insert_with(|| match shell_kind {
+                Some(kind @ (ShellKind::PowerShell | ShellKind::Cmd)) => {
+                    super::windows::literal_spans(command, kind)
+                }
+                _ => posix_literal_spans(command),
+            });
+            let quoted = spans.iter().any(|(start, end)| {
                 matched.start() >= start.saturating_sub(1) && matched.end() <= end + 1
             });
             let suppressed = is_default_rm

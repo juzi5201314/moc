@@ -790,11 +790,15 @@ async fn execute_tool(
         let requests_full_escalation =
             args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
         let os_sandboxed = !ctx.permission.is_unsandboxed() && !requests_full_escalation;
-        let extra_env = args.get("env").and_then(Value::as_object).map(|map| {
-            map.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
-                .collect::<std::collections::BTreeMap<String, String>>()
-        });
+        let extra_env = args
+            .get("env")
+            .filter(|_| !os_sandboxed)
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                    .collect::<std::collections::BTreeMap<String, String>>()
+            });
         if ctx.permission != moc_protocol::SessionPermission::Yolo
             && let Some(outcome) = check_bash_guard(
                 ctx,

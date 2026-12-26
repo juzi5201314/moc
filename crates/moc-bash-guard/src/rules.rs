@@ -18,9 +18,7 @@ use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use moc_i18n::t;
 
 use crate::ShellKind;
-use crate::guard::{
-    self, NormalizedPath, is_non_prefixable_danger_verb, normalize_absolute_path,
-};
+use crate::guard::{self, NormalizedPath, is_non_prefixable_danger_verb, normalize_absolute_path};
 use crate::sandbox_paths::within_root;
 
 /// 剥离路径前缀获取命令名 basename（兼容 POSIX `/` 与 Windows `\`）。
@@ -180,20 +178,6 @@ impl AllowedDirRule {
         match &self.0 {
             AllowedDirRuleKind::Literal { path, .. } if path.exists() => Some(path.as_path()),
             _ => None,
-        }
-    }
-
-    /// 若为静态目录规则，返回其规范化路径及可选的符号链接解析前词法路径，供沙盒护栏防止误删允许目录自身。
-    pub fn literal_normalized_paths(
-        &self,
-    ) -> Option<(&NormalizedPath, Option<&NormalizedPath>)> {
-        match &self.0 {
-            AllowedDirRuleKind::Literal {
-                normalized,
-                lexical_normalized,
-                ..
-            } => Some((normalized, lexical_normalized.as_ref())),
-            AllowedDirRuleKind::Regex { .. } => None,
         }
     }
 

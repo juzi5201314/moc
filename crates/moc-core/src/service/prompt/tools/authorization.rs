@@ -60,43 +60,12 @@ pub(super) async fn check_bash_guard(
     env: Option<&std::collections::BTreeMap<String, String>>,
     os_sandboxed: bool,
 ) -> Result<Option<ToolOutcome>, CoreError> {
-    use crate::tools::bash::guard::normalize_absolute_path;
     use crate::tools::bash::{GuardContext, GuardVerdict, guard_command};
 
     const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let config = ctx.live_config();
-        let (grants, session_write_paths) = {
-            let guard = ctx.sandbox_grants.read();
-            (
-                guard.dangerous.clone(),
-                if os_sandboxed {
-                    guard.write_paths.clone()
-                } else {
-                    Vec::new()
-                },
-            )
-        };
-        let sandbox_writable_dirs = if os_sandboxed {
-            let mut dirs: Vec<_> = config
-                .sandbox
-                .extra_write_paths
-                .iter()
-                .chain(session_write_paths.iter())
-                .filter_map(|path| normalize_absolute_path(path))
-                .collect();
-            for rule in &config.sandbox.allowed_dirs {
-                if let Some((norm, lex)) = rule.literal_normalized_paths() {
-                    dirs.push(norm.clone());
-                    if let Some(lex) = lex {
-                        dirs.push(lex.clone());
-                    }
-                }
-            }
-            dirs
-        } else {
-            Vec::new()
-        };
+        let grants = ctx.sandbox_grants.read().dangerous.clone();
         let guard_ctx = GuardContext {
             shell_kind,
             workspace: &ctx.cwd,
@@ -104,11 +73,11 @@ pub(super) async fn check_bash_guard(
             env,
             safety_guard: config.tools.bash.safety_guard,
             deny_patterns: &config.tools.bash.deny_patterns,
+            explicit_deny_patterns: config.tools.bash.explicit_deny_patterns,
             grants: &grants,
             allowed_dirs: &config.sandbox.allowed_dirs,
             allowed_commands: &config.sandbox.allowed_commands,
             os_sandboxed,
-            sandbox_writable_dirs: &sandbox_writable_dirs,
         };
         let finding = match guard_command(command, &guard_ctx) {
             Err(error) => return Ok(Some(error.into_outcome())),

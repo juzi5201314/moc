@@ -27,7 +27,7 @@ fn eval_in_env(
         allowed_dirs: &[],
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     evaluate(command, &ctx).expect("规则评估不应报错")
 }
@@ -70,7 +70,7 @@ fn pattern_finding_highlights_rm_flags_and_explains_recursive_force() {
             allowed_dirs: &[],
             allowed_commands: &[],
             os_sandboxed: false,
-            sandbox_writable_dirs: &[],
+            explicit_deny_patterns: false,
         };
         let GuardVerdict::Confirm(finding) = evaluate(&command, &ctx).expect("规则评估不应报错")
         else {
@@ -539,7 +539,7 @@ fn delete_within_grant_allows_strict_subtree_and_blocks_bypasses() {
             allowed_dirs: &[],
             allowed_commands: &[],
             os_sandboxed: false,
-            sandbox_writable_dirs: &[],
+            explicit_deny_patterns: false,
         };
         evaluate(cmd, &ctx).expect("评估不应报错")
     };
@@ -598,7 +598,7 @@ fn command_prefix_danger_grant_blocks_chains_and_deletes() {
             allowed_dirs: &[],
             allowed_commands: &[],
             os_sandboxed: false,
-            sandbox_writable_dirs: &[],
+            explicit_deny_patterns: true,
         };
         evaluate(cmd, &ctx).expect("评估不应报错")
     };
@@ -645,7 +645,7 @@ fn persistent_allowed_dirs_and_commands_exempt_scoped_targets_without_bypassing_
             allowed_dirs: &allowed_dirs,
             allowed_commands: &allowed_commands,
             os_sandboxed: false,
-            sandbox_writable_dirs: &[],
+            explicit_deny_patterns: true,
         };
         evaluate(cmd, &ctx).expect("评估不应报错")
     };
@@ -768,7 +768,7 @@ fn posix_for_loop_resolves_static_targets_and_aggregates_common_grant_dirs() {
         allowed_dirs: &[],
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow);
 
@@ -931,7 +931,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
         allowed_dirs: &[],
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     assert_eq!(evaluate(fig1, &ctx_grant).unwrap(), GuardVerdict::Allow);
 
@@ -947,7 +947,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
         allowed_dirs: &allowed_tmp,
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     assert_eq!(evaluate(fig1, &ctx_allowed).unwrap(), GuardVerdict::Allow);
 
@@ -965,7 +965,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
         allowed_dirs: &allowed_regex,
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     assert!(matches!(
         evaluate(fig1, &ctx_regex).unwrap(),
@@ -1151,7 +1151,7 @@ try {
         allowed_dirs: &[],
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     assert_eq!(evaluate(fig2, &ctx_tmp).unwrap(), GuardVerdict::Allow);
 
@@ -1170,7 +1170,7 @@ try {
         allowed_dirs: &allowed_tmp_and_slash_tmp,
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     for allowed_script in [
         r#"node -e 'const { rmSync, mkdtempSync } = require("node:fs"); const { join } = require("node:path"); const d = mkdtempSync(join("/tmp", "app-")); rmSync(`${d}/cache`, { recursive: true, force: true });'"#,
@@ -1446,7 +1446,7 @@ fn posix_pure_command_substitutions_and_symlink_safety() {
         allowed_dirs: &allowed_tmp,
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     let eval_bash = |cmd: &str| {
         eval_in(
@@ -1725,7 +1725,7 @@ fn posix_hardening_functions_dirstack_trap_and_nested() {
         allowed_dirs: &allowed_tmp,
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     let eval_bash = |cmd: &str| {
         eval_in(
@@ -1960,7 +1960,7 @@ fn guard_cross_module_patterns_paths_script_and_env() {
             allowed_dirs: &allowed_tmp,
             allowed_commands: &[],
             os_sandboxed: false,
-            sandbox_writable_dirs: &[],
+            explicit_deny_patterns: false,
         };
         evaluate(cmd, &ctx).unwrap()
     };
@@ -2256,7 +2256,7 @@ run_redirect role tools/role-runtime/evidence tools/role-runtime/e2e-cdp.mjs"#;
         allowed_dirs: &allowed_tmp,
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
     assert_eq!(
         evaluate(single_call, &ctx_tmp).unwrap(),
@@ -2400,7 +2400,7 @@ fn posix_dynamic_fallback_preserves_symbolic_definition_and_critical_env() {
         allowed_dirs: &allowed_tmp,
         allowed_commands: &[],
         os_sandboxed: false,
-        sandbox_writable_dirs: &[],
+        explicit_deny_patterns: false,
     };
 
     // 1. 含未知变量的赋值模板：仍判 DeleteDynamic（绝不被 /tmp 静默放行），但弹窗明确展示展开模板
@@ -2465,102 +2465,132 @@ run_redirect "$TARGET_NAME""#;
 }
 
 #[test]
-fn os_sandboxed_guard_delegates_outside_and_dynamic_while_preserving_invariants() {
-    let mut patterns = defaults();
-    patterns.push(r"\bgit\s+push\s+--force\b".into());
-    let writable = vec![
-        paths::normalize_target(
-            "/data/shared",
-            false,
-            Path::new("/work/proj"),
-            Path::new("/work/proj"),
-        )
-        .unwrap(),
-    ];
-
-    let eval_sandboxed = |cmd: &str, writable_dirs: &[NormalizedPath]| {
-        let ctx = GuardContext {
-            shell_kind: Some(ShellKind::Bash),
-            workspace: Path::new("/work/proj"),
-            cwd: Path::new("/work/proj"),
-            env: None,
-            safety_guard: true,
-            deny_patterns: &patterns,
-            grants: &[],
-            allowed_dirs: &[],
-            allowed_commands: &[],
-            os_sandboxed: true,
-            sandbox_writable_dirs: writable_dirs,
-        };
-        evaluate(cmd, &ctx).expect("沙盒护栏评估不应报错")
+fn sandbox_checks_direct_workspace_cleanup_and_independent_rules_only() {
+    let patterns = defaults();
+    let ws = Path::new("/work/proj");
+    let ctx = GuardContext {
+        shell_kind: Some(ShellKind::Bash),
+        workspace: ws,
+        cwd: ws,
+        env: None,
+        safety_guard: true,
+        deny_patterns: &patterns,
+        explicit_deny_patterns: false,
+        grants: &[],
+        allowed_dirs: &[],
+        allowed_commands: &[],
+        os_sandboxed: true,
     };
-
-    // 1. OS 沙盒已物理隔离宿主机：工作区外普通目录、/tmp 与动态未知路径交由内核兜底
-    for delegated in [
+    let full = GuardContext {
+        os_sandboxed: false,
+        ..ctx
+    };
+    for cmd in [
         "rm -rf /tmp/combat-vfx-gates/role-evidence",
         r#"rm -rf "$unknown_dir""#,
         "d=$(mktemp -d /tmp/test-XXXX); rm -rf \"$d\"",
         r#"node -e 'import fs from "node:fs"; fs.rmSync(process.env.OUT, { recursive: true });'"#,
+        r#"python -c 'import shutil; shutil.rmtree("/")'"#,
+        "rm -rf /data/shared",
+        "rm -rf /data/shared/sub",
+        "rm -rf /data",
+        "rm -rf /tmp/unrelated",
+        "chmod -R 777 /etc",
+        "echo x > /etc/passwd",
+        "find / -delete",
     ] {
-        assert_eq!(
-            eval_sandboxed(delegated, &[]),
-            GuardVerdict::Allow,
-            "OS 沙盒内工作区外/动态删除应交由沙盒兜底: {delegated}"
+        assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow, "{cmd}");
+        assert!(
+            matches!(evaluate(cmd, &full).unwrap(), GuardVerdict::Confirm(_)),
+            "{cmd}"
         );
     }
-
-    // 2. 仍必须拦截：语法硬拒、工作区根自身、Critical 系统根与自定义非删除规则
+    for cmd in ["rm -rf /", "rm -rf ~"] {
+        assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow);
+        assert!(
+            matches!(evaluate(cmd, &full).unwrap(), GuardVerdict::Confirm(f) if !f.allow_session)
+        );
+    }
+    let trap = r#"rm -rf "$dir/""#;
+    assert_eq!(evaluate(trap, &ctx).unwrap(), GuardVerdict::Allow);
     assert!(matches!(
-        eval_sandboxed(r#"rm -rf "$dir/""#, &[]),
+        evaluate(trap, &full).unwrap(),
         GuardVerdict::Reject {
             code: "E_BASH_GUARD",
             ..
         }
     ));
-    assert!(matches!(
-        eval_sandboxed("rm -rf .", &[]),
-        GuardVerdict::Confirm(DangerFinding {
-            kind: DangerKind::DeletePath {
-                risk: TargetRisk::WorkspaceRoot,
-                ..
-            },
-            ..
-        })
-    ));
-    assert!(matches!(
-        eval_sandboxed("rm -rf /", &[]),
-        GuardVerdict::Confirm(ref f) if !f.allow_session
-    ));
-    assert!(matches!(
-        eval_sandboxed("rm -rf ~", &[]),
-        GuardVerdict::Confirm(ref f) if !f.allow_session
-    ));
-    assert!(matches!(
-        eval_sandboxed("git push --force origin main", &[]),
-        GuardVerdict::Confirm(DangerFinding {
-            kind: DangerKind::Other,
-            ..
-        })
-    ));
-
-    // 3. 触及沙盒真写盘额外目录（extra_write_paths / 会话写授权）的删除仍须确认，不能静默删坏宿主机数据
-    for touches_writable in [
-        "rm -rf /data/shared",
-        "rm -rf /data/shared/sub",
-        "rm -rf /data",
+    for cmd in [
+        "rm -rf .",
+        "rm --recursive -- /work/proj",
+        "rm -fr ./*",
+        "echo hi && rm -r *",
+        "find . -delete",
     ] {
         assert!(
             matches!(
-                eval_sandboxed(touches_writable, &writable),
-                GuardVerdict::Confirm(_)
+                evaluate(cmd, &ctx).unwrap(),
+                GuardVerdict::Confirm(DangerFinding {
+                    kind: DangerKind::DeletePath {
+                        risk: TargetRisk::WorkspaceRoot,
+                        ..
+                    },
+                    ..
+                })
             ),
-            "触及真写盘额外目录的删除在沙盒内也必须确认: {touches_writable}"
+            "{cmd}"
         );
     }
-    assert_eq!(
-        eval_sandboxed("rm -rf /tmp/unrelated", &writable),
-        GuardVerdict::Allow
-    );
+    for cmd in [
+        "rm -rf dist",
+        "rm -rf ./*.tmp",
+        "rm -rf './*'",
+        "cd dist && rm -rf .",
+        "echo 'rm -rf .; reboot'",
+        "true # kill -1",
+        "find . -name build -delete",
+    ] {
+        assert_eq!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Allow, "{cmd}");
+    }
+    let sub = GuardContext {
+        cwd: Path::new("/work/proj/dist"),
+        ..ctx
+    };
+    assert_eq!(evaluate("rm -rf .", &sub).unwrap(), GuardVerdict::Allow);
+    assert!(matches!(
+        evaluate("rm -r ..", &sub).unwrap(),
+        GuardVerdict::Confirm(_)
+    ));
+    for cmd in ["kill -1", "reboot", "mkfs.ext4 /dev/sda"] {
+        assert!(
+            matches!(evaluate(cmd, &ctx).unwrap(), GuardVerdict::Confirm(_)),
+            "{cmd}"
+        );
+    }
+    let rules = vec![
+        r"\bgit\s+push\s+--force\b".into(),
+        r"rm\s+-rf\s+dist".into(),
+        crate::DEFAULT_RM_DENY_PATTERNS[0].into(),
+    ];
+    let custom = GuardContext {
+        deny_patterns: &rules,
+        explicit_deny_patterns: true,
+        safety_guard: false,
+        ..ctx
+    };
+    for cmd in ["git push --force origin main", "rm -rf dist", "rm -rf /"] {
+        assert!(
+            matches!(
+                evaluate(cmd, &custom).unwrap(),
+                GuardVerdict::Confirm(DangerFinding {
+                    kind: DangerKind::Other,
+                    ..
+                })
+            ),
+            "{cmd}"
+        );
+    }
+    assert_eq!(evaluate("rm -rf .", &custom).unwrap(), GuardVerdict::Allow);
 }
 
 fn encode_base64_for_test(input: &[u8]) -> String {
