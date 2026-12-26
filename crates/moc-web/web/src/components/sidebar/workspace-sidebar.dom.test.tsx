@@ -979,3 +979,65 @@ it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色�
       .parentElement?.querySelector('[data-status-kind="swarm_interrupted"]'),
   ).toBeTruthy();
 });
+
+it("失败会话被 More 折叠时在组头、More 行与栏头给出入口并支持一键筛选定位", () => {
+  useLayout.setState({ expandedWorkspaces: { "/repo/moc": true } });
+  const sessions: SessionInfo[] = Array.from({ length: 9 }, (_, i) => ({
+    id: `s-${i + 1}`,
+    title: `会话 ${i + 1}`,
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 100 - i,
+    updated_at_ms: 1000 - i,
+  }));
+  act(() => {
+    useSessions.setState({ list: sessions });
+    useSessions.getState().applyStatus({
+      session_id: "s-8",
+      version: 1,
+      state: "idle",
+      last_outcome: { operation_id: "op-8", phase: "failed", error: "boom 8" },
+    });
+    useSessions.getState().applyStatus({
+      session_id: "s-9",
+      version: 1,
+      state: "idle",
+      last_outcome: { operation_id: "op-9", phase: "failed", error: "boom 9" },
+    });
+  });
+
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+
+  // s-8 与 s-9 默认被 More 折叠隐藏
+  expect(sidebar.queryByRole("button", { name: "会话 8" })).toBeNull();
+  const topChip = sidebar.container.querySelector('[data-attention-filter="idle"]');
+  const headerChip = sidebar.container.querySelector('[data-ws-hidden-attention="error"]');
+  const moreChip = sidebar.container.querySelector('[data-more-attention="error"]');
+  expect(topChip?.textContent).toBe("2");
+  expect(headerChip?.textContent).toBe("2");
+  expect(moreChip?.textContent).toBe("2");
+
+  // 点击 More 旁徽标直接切到仅看异常，立即显现全部隐藏失败项且隐去正常会话
+  fireEvent.click(moreChip as HTMLElement);
+  expect(sidebar.getByRole("button", { name: "会话 8" })).toBeTruthy();
+  expect(sidebar.getByRole("button", { name: "会话 9" })).toBeTruthy();
+  expect(sidebar.queryByRole("button", { name: "会话 1" })).toBeNull();
+  expect(sidebar.container.querySelector('[data-attention-filter="active"]')).toBeTruthy();
+
+  // 再点顶部筛选徽标恢复常规列表
+  fireEvent.click(
+    sidebar.container.querySelector('[data-attention-filter="active"]') as HTMLElement,
+  );
+  expect(sidebar.getByRole("button", { name: "会话 1" })).toBeTruthy();
+  expect(sidebar.queryByRole("button", { name: "会话 8" })).toBeNull();
+});

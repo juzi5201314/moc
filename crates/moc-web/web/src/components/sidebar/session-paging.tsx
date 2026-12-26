@@ -1,5 +1,6 @@
 // 会话侧栏的分段展开与一键收起：避免长列表一次性挂载数百条会话。
 
+import type { ReactNode } from "react";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -20,18 +21,21 @@ export function nextPageStep(hidden: number, step = SESSION_PAGE_STEP): number {
 export function SessionPagingRow({
   hidden,
   canCollapse,
+  trailing,
   onMore,
   onCollapse,
   className,
 }: {
   hidden: number;
   canCollapse: boolean;
+  /** 折叠会话内存在待处理/失败项时展示的可点击提示徽标。 */
+  trailing?: ReactNode;
   onMore: (step: number) => void;
   onCollapse: () => void;
   className?: string;
 }) {
   const t = useT();
-  if (hidden <= 0 && !canCollapse) return null;
+  if (hidden <= 0 && !canCollapse && !trailing) return null;
   const step = nextPageStep(hidden);
   return (
     <div
@@ -51,17 +55,19 @@ export function SessionPagingRow({
             : t("sb.more_n", { n: hidden })}
         </button>
       )}
-      {canCollapse && (
-        <button
-          type="button"
-          onClick={onCollapse}
-          className={cn(
-            "inline-flex h-9 shrink-0 items-center transition-colors hover:text-foreground",
-            hidden > 0 && "ml-auto",
+      {(trailing || canCollapse) && (
+        <div className={cn("flex shrink-0 items-center gap-2", hidden > 0 && "ml-auto")}>
+          {trailing}
+          {canCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              className="inline-flex h-9 shrink-0 items-center transition-colors hover:text-foreground"
+            >
+              {t("th.collapse")}
+            </button>
           )}
-        >
-          {t("th.collapse")}
-        </button>
+        </div>
       )}
     </div>
   );

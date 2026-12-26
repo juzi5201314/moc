@@ -1,6 +1,6 @@
 // 全局会话状态汇总 Hook、浏览器标签页标题前缀与动态 SVG Favicon 状态角标。
 
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { useT } from "@/lib/i18n";
 import { useRoute } from "@/lib/route";
 import {
@@ -37,18 +37,12 @@ const FAVICON_BY_LEAD: Record<"waiting" | "error" | "todo" | "unread", string> =
   unread: buildFaviconSvg("#3b6ff5"),
 };
 
-/** 汇总所有顶层会话的状态分布，供 AppRail 与浏览器标签页标题/Favicon 共用。 */
-export function useGlobalSessionSummary(): {
-  summary: StatusBucketSummary;
-  backgroundSummary: StatusBucketSummary;
-  activeSession: SessionInfo | undefined;
-  activeAbnormalOutcomeKey: string | undefined;
-} {
+/** 仅订阅状态摘要与活跃会话元数据（不订阅流式正文切片），供全局汇总与侧栏徽标复用。 */
+export function useSessionStatusResolver(
+  active: string | null,
+): (session: SessionInfo) => ResolvedSessionStatus {
   const translate = useT();
-  const list = useSessions((state) => state.list);
-  const extra = useSessions((state) => state.extra);
   const statuses = useSessions((state) => state.statuses);
-  const active = useTabs((state) => state.active);
   const unread = useSessionMeta((state) => state.unread);
   const todos = useSessionMeta((state) => state.todos);
   const dismissedOutcomes = useSessionMeta((state) => state.dismissedOutcomes);
@@ -71,22 +65,15 @@ export function useGlobalSessionSummary(): {
       : false,
   );
   const activeSwarm = activeMeta?.swarm;
-
   const activePendingPlans = useMemo(
     () => activeMeta?.plans.filter((plan) => plan.status === "submitted").length,
     [activeMeta?.plans],
   );
 
-  return useMemo(() => {
-    const sessions = allSessions({ list, extra });
-    const allResolved: ResolvedSessionStatus[] = [];
-    const bgResolved: ResolvedSessionStatus[] = [];
-    let activeSession: SessionInfo | undefined;
-    let activeAbnormalOutcomeKey: string | undefined;
-
-    for (const session of sessions) {
+  return useCallback(
+    (session: SessionInfo) => {
       const isActive = session.id === active;
-      const resolved = resolveSessionStatus({
+      return resolveSessionStatus({
         session,
         summary: statuses[session.id],
         active: isActive,
@@ -106,8 +93,49 @@ export function useGlobalSessionSummary(): {
         dismissedOutcome: dismissedOutcomes[session.id],
         translate,
       });
+    },
+    [
+      active,
+      statuses,
+      unread,
+      todos,
+      dismissedOutcomes,
+      activeActivity?.running,
+      activeCompacting,
+      activePerms,
+      activeAsks,
+      activePendingPlans,
+      activeBrowserWaiting,
+      activeSwarm,
+      translate,
+    ],
+  );
+}
+
+/** 汇总所有顶层会话的状态分布，供 AppRail 与浏览器标签页标题/Favicon 共用。 */
+export function useGlobalSessionSummary(): {
+  summary: StatusBucketSummary;
+  backgroundSummary: StatusBucketSummary;
+  activeSession: SessionInfo | undefined;
+  activeAbnormalOutcomeKey: string | undefined;
+} {
+  const translate = useT();
+  const list = useSessions((state) => state.list);
+  const extra = useSessions((state) => state.extra);
+  const active = useTabs((state) => state.active);
+  const resolve = useSessionStatusResolver(active);
+
+  return useMemo(() => {
+    const sessions = allSessions({ list, extra });
+    const allResolved: ResolvedSessionStatus[] = [];
+    const bgResolved: ResolvedSessionStatus[] = [];
+    let activeSession: SessionInfo | undefined;
+    let activeAbnormalOutcomeKey: string | undefined;
+
+    for (const session of sessions) {
+      const resolved = resolve(session);
       allResolved.push(resolved);
-      if (isActive) {
+      if (session.id === active) {
         activeSession = session;
         if (resolved.isAbnormal) activeAbnormalOutcomeKey = resolved.outcomeKey;
       } else {
@@ -121,23 +149,7 @@ export function useGlobalSessionSummary(): {
       activeSession,
       activeAbnormalOutcomeKey,
     };
-  }, [
-    list,
-    extra,
-    statuses,
-    active,
-    unread,
-    todos,
-    dismissedOutcomes,
-    activeActivity?.running,
-    activeCompacting,
-    activePerms,
-    activeAsks,
-    activePendingPlans,
-    activeBrowserWaiting,
-    activeSwarm,
-    translate,
-  ]);
+  }, [list, extra, active, resolve, translate]);
 }
 
 /** 在根 App 同步前台会话已读状态，以及浏览器标题与 Favicon 提醒。 */
