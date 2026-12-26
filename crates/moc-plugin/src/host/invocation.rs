@@ -15,18 +15,22 @@ use crate::runtime::HostOperation;
 use crate::runtime::HostRequest;
 use moc_i18n::t;
 use serde_json::Value;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 impl PluginHost {
     /// 调用一个插件工具。
-    pub async fn call_tool(
-        &self,
-        name: &str,
+    #[inline(never)]
+    pub fn call_tool<'a>(
+        &'a self,
+        name: &'a str,
         args: Value,
-        context: &CallContext,
+        context: &'a CallContext,
         bridge: Arc<dyn HostBridge>,
-    ) -> Result<ToolResult> {
+    ) -> Pin<Box<dyn Future<Output = Result<ToolResult>> + Send + 'a>> {
+        Box::pin(async move {
         let (index, parameters) = self
             .tools
             .get(name)
@@ -55,15 +59,18 @@ impl PluginHost {
             )
             .await?;
         Ok(interpret_tool_result(value))
+        })
     }
 
     /// 执行插件斜杠命令，返回给前端显示的文本。
-    pub async fn run_command(
-        &self,
-        name: &str,
-        args: &str,
-        context: &CallContext,
-    ) -> Result<String> {
+    #[inline(never)]
+    pub fn run_command<'a>(
+        &'a self,
+        name: &'a str,
+        args: &'a str,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
+        Box::pin(async move {
         let index = self
             .commands
             .get(name)
@@ -89,6 +96,7 @@ impl PluginHost {
             Value::Null => String::new(),
             other => other.to_string(),
         })
+        })
     }
 
     /// 串行调用一个插件；超时或线程退出后本进程内禁用该插件。
@@ -113,8 +121,32 @@ impl PluginHost {
         .await
     }
 
+    /// 装箱隔离调用状态机，避免在各 hook 与 `moc-core` 侧重复展开。
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn invoke_context(
+    pub(super) fn invoke_context<'a>(
+        &'a self,
+        index: usize,
+        op: CallOp,
+        payload: Value,
+        context: Option<&'a CallContext>,
+        tools_allowed: bool,
+        bridge: Option<Arc<dyn HostBridge>>,
+        timeout: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
+        Box::pin(self.invoke_context_inner(
+            index,
+            op,
+            payload,
+            context,
+            tools_allowed,
+            bridge,
+            timeout,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn invoke_context_inner(
         &self,
         index: usize,
         op: CallOp,

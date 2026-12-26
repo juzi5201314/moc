@@ -53,7 +53,7 @@ impl From<SessionEngine> for PersistedEngine {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PtcStateChange {
     Put {
@@ -126,7 +126,7 @@ pub struct FusionHandoffRecord {
 
 pub use moc_protocol::methods::{FailureCategory, FailurePhase, PromptFailure};
 /// 一个会话 JSONL 文件的一行记录。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Entry {
     /// 文件首行的稳定会话元信息。
@@ -790,6 +790,7 @@ pub type HeaderFields<'a> = (
 );
 
 mod constructors;
+mod tagged_de;
 
 /// 收集 transcript 条目里引用到的子代理会话 id 集合。
 ///

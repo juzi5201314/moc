@@ -16,9 +16,11 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use super::ResourceCandidate;
 
+#[cfg(test)]
+pub use moc_shared::attach::Attachment;
 pub use moc_shared::attach::{
-    ATTACHMENT_CLOSE, ATTACHMENT_OPEN, Attachment, is_attachment, parse_attachment,
-    stub_attachment, wrap_attachment, wrap_image_label, wrap_reference,
+    is_attachment, parse_attachment, stub_attachment, wrap_attachment, wrap_image_label,
+    wrap_reference,
 };
 
 /// `@path` 引用的校验：与发送时同一套路径解析（`~` 展开、相对 cwd），只看是否存在。

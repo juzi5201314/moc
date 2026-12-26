@@ -14,6 +14,7 @@ use moc_ptc_protocol::wire::*;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
+    pin::Pin,
     sync::Arc,
     time::Instant,
 };
@@ -34,16 +35,15 @@ struct ExecutionClock {
 }
 
 impl ExecutionClock {
-    async fn wait<F: Future>(
+    #[inline(never)]
+    async fn wait_interrupt(
         &mut self,
-        future: F,
         cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<F::Output, Box<ToolOutcome>> {
-        tokio::pin!(future);
+    ) -> Box<ToolOutcome> {
         loop {
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(Box::new(ToolOutcome::failure("E_CANCELLED", "script cancelled"))),
+                _ = cancel.cancelled() => return Box::new(ToolOutcome::failure("E_CANCELLED", "script cancelled")),
                 Some((started, at)) = self.events.recv() => {
                     if started {
                         if self.waiting == 0 { self.paused_at = Some(at); }
@@ -57,11 +57,33 @@ impl ExecutionClock {
                     }
                 }
                 _ = tokio::time::sleep_until(self.deadline), if self.waiting == 0 => {
-                    return Err(Box::new(ToolOutcome::failure("E_TIMEOUT", "script timed out")));
+                    return Box::new(ToolOutcome::failure("E_TIMEOUT", "script timed out"));
                 }
-                result = &mut future => return Ok(result),
             }
         }
+    }
+
+    /// 通过 `Pin<&mut dyn Future>` 擦除被等待的 future 类型，避免在调用方重复单态化 `select!` 状态机。
+    #[inline(never)]
+    async fn wait_erased<T>(
+        &mut self,
+        future: Pin<&mut (dyn Future<Output = T> + Send)>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<T, Box<ToolOutcome>> {
+        tokio::select! {
+            biased;
+            error = self.wait_interrupt(cancel) => Err(error),
+            result = future => Ok(result),
+        }
+    }
+
+    async fn wait<F: Future + Send>(
+        &mut self,
+        future: F,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<F::Output, Box<ToolOutcome>> {
+        let mut future = std::pin::pin!(future);
+        self.wait_erased(future.as_mut(), cancel).await
     }
 }
 

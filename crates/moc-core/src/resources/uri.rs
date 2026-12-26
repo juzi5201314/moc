@@ -84,6 +84,7 @@ impl InternalUri {
         })
     }
 
+    #[allow(dead_code)]
     pub fn raw(&self) -> &str {
         &self.raw
     }
@@ -157,6 +158,7 @@ pub enum ResourceScheme {
 }
 
 impl ResourceScheme {
+    #[allow(dead_code)]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Artifact => "artifact",

@@ -14,36 +14,35 @@ pub fn version() -> &'static str {
 }
 
 pub(crate) mod agents;
-pub use moc_chart as chart;
-pub mod clm;
+pub(crate) use moc_chart as chart;
+pub(crate) mod clm;
 pub mod compact;
 mod concurrency;
 pub mod config;
 pub use moc_shared::error;
-pub mod fs;
+pub(crate) mod fs;
 mod fusion_view;
 pub(crate) mod goal;
 pub(crate) mod grill;
 pub mod hashline;
 pub use moc_shared::i18n;
 pub mod ids;
-pub mod limits;
+pub(crate) mod limits;
 pub use moc_shared::logging;
-pub use moc_shared::memory;
 pub(crate) use moc_shared::paths;
-pub mod pricing;
+pub(crate) mod pricing;
 pub use moc_shared::procstats;
-pub mod resources;
+pub(crate) mod resources;
 pub mod sandbox;
 pub mod service;
 pub mod session;
 pub use moc_shared::shell;
-pub mod skills;
+pub(crate) mod skills;
 mod swarm;
 pub mod system_prompt;
 mod tips;
 pub mod tools;
-pub mod webfetch;
+pub(crate) mod webfetch;
 pub use service::{Core, CoreServer};
 
 pub use config::model::{ModelCapabilities, ResolvedModel, ThinkingLevel};

@@ -405,6 +405,40 @@ pub(super) async fn session_attach<T: Send + 'static>(
     params: SessionAttachParams,
     inline: fn(SessionSnapshot, Vec<u8>) -> Result<T, RpcError>,
 ) -> Result<SessionAttachResult<T>, RpcError> {
+    let (hub, subscription_id, epoch, seq, read_only, snapshot) =
+        attach_snapshot(core, &ctx, params).await?;
+    let payload = match history::freeze_snapshot(core, &ctx, snapshot, inline).await {
+        Ok(payload) => payload,
+        Err(error) => {
+            hub.detach(ctx.connection_id(), &subscription_id);
+            return Err(error);
+        }
+    };
+    Ok(SessionAttachResult {
+        subscription_id,
+        epoch,
+        seq,
+        read_only,
+        snapshot: payload,
+    })
+}
+
+/// `session_attach` 的非泛型主体，避免 `RawValue` 与 `SessionSnapshot` 两条入口重复生成大型状态机。
+async fn attach_snapshot(
+    core: &Core,
+    ctx: &RequestContext,
+    params: SessionAttachParams,
+) -> Result<
+    (
+        Arc<super::events::SessionEventHub>,
+        String,
+        u64,
+        u64,
+        bool,
+        SessionSnapshot,
+    ),
+    RpcError,
+> {
     let record = core
         .inner
         .sessions
@@ -658,20 +692,14 @@ pub(super) async fn session_attach<T: Send + 'static>(
         plugins,
         mcp_status,
     };
-    let payload = match history::freeze_snapshot(core, &ctx, snapshot, inline).await {
-        Ok(payload) => payload,
-        Err(error) => {
-            hub.detach(ctx.connection_id(), &frozen_hub.subscription_id);
-            return Err(error);
-        }
-    };
-    Ok(SessionAttachResult {
-        subscription_id: frozen_hub.subscription_id,
-        epoch: frozen_hub.epoch,
-        seq: frozen_hub.seq,
+    Ok((
+        hub,
+        frozen_hub.subscription_id,
+        frozen_hub.epoch,
+        frozen_hub.seq,
         read_only,
-        snapshot: payload,
-    })
+        snapshot,
+    ))
 }
 
 pub(super) async fn session_detach(

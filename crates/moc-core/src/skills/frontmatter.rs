@@ -24,6 +24,7 @@ pub struct SkillFrontmatter {
     /// 环境要求说明；仅作元数据保留。
     pub compatibility: Option<String>,
     /// 任意 string→string 扩展元数据；标量值自动字符串化，其他形态忽略。
+    #[allow(dead_code)]
     #[serde(default, deserialize_with = "stringify_metadata")]
     pub metadata: BTreeMap<String, String>,
     /// Experimental：空格分隔的工具授权清单；记录但不强制。
@@ -271,6 +272,7 @@ fn frontmatter_options() -> Options {
 
 impl SkillFrontmatter {
     /// 归一化 globs（`globs` / `paths`，单串或列表）。
+    #[allow(dead_code)]
     pub fn glob_list(&self) -> Vec<String> {
         self.globs
             .as_ref()

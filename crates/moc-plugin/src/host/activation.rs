@@ -17,7 +17,9 @@ use moc_i18n::t;
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,32 +28,37 @@ impl PluginHost {
     ///
     /// `reserved` 是宿主已有的工具名（内置工具）；撞名的插件工具会被忽略并告警，
     /// 否则重名会让整轮提示的工具目录构建失败。
-    pub async fn start(
-        cwd: &Path,
-        home: &Path,
-        settings: &Settings,
-        reserved: &[&str],
-    ) -> Arc<Self> {
-        Self::start_inner(cwd, home, settings, reserved, None).await
+    #[inline(never)]
+    pub fn start<'a>(
+        cwd: &'a Path,
+        home: &'a Path,
+        settings: &'a Settings,
+        reserved: &'a [&'a str],
+    ) -> Pin<Box<dyn Future<Output = Arc<Self>> + Send + 'a>> {
+        Self::start_inner(cwd, home, settings, reserved, None)
     }
 
-    pub async fn start_with_persistence(
-        cwd: &Path,
-        home: &Path,
-        settings: &Settings,
-        reserved: &[&str],
+    #[inline(never)]
+    pub fn start_with_persistence<'a>(
+        cwd: &'a Path,
+        home: &'a Path,
+        settings: &'a Settings,
+        reserved: &'a [&'a str],
         persistence: Arc<dyn PersistenceBridge>,
-    ) -> Arc<Self> {
-        Self::start_inner(cwd, home, settings, reserved, Some(persistence)).await
+    ) -> Pin<Box<dyn Future<Output = Arc<Self>> + Send + 'a>> {
+        Self::start_inner(cwd, home, settings, reserved, Some(persistence))
     }
 
-    pub(super) async fn start_inner(
-        cwd: &Path,
-        home: &Path,
-        settings: &Settings,
-        reserved: &[&str],
+    /// 装箱隔离异步状态机，避免 `moc-core` 跨 crate 重复实例化插件加载状态机。
+    #[inline(never)]
+    pub(super) fn start_inner<'a>(
+        cwd: &'a Path,
+        home: &'a Path,
+        settings: &'a Settings,
+        reserved: &'a [&'a str],
         persistence: Option<Arc<dyn PersistenceBridge>>,
-    ) -> Arc<Self> {
+    ) -> Pin<Box<dyn Future<Output = Arc<Self>> + Send + 'a>> {
+        Box::pin(async move {
         let discovered = discovery::discover(cwd, home, &discovery_config(cwd, settings));
         let stamp = fingerprint_of(&discovered);
         let limits = Limits {
@@ -227,5 +234,6 @@ impl PluginHost {
             }
         }
         host
+        })
     }
 }

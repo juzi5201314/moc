@@ -11,6 +11,8 @@ use super::results::prompt_text_of;
 use crate::descriptor::HookKind;
 use crate::runtime::CallOp;
 use serde_json::Value;
+use std::future::Future;
+use std::pin::Pin;
 
 impl PluginHost {
     /// 是否有存活插件声明了该钩子；没有时调用方不必构造事件载荷。
@@ -23,7 +25,14 @@ impl PluginHost {
     /// 派发一次观察型事件：按加载顺序调用声明了该钩子的插件，返回值忽略。
     ///
     /// 失败（抛错、超时、线程退出）只记日志；`invoke` 内部已经停用该插件并产生通知。
-    pub async fn emit(&self, kind: HookKind, event: Value, context: &CallContext) {
+    #[inline(never)]
+    pub fn emit<'a>(
+        &'a self,
+        kind: HookKind,
+        event: Value,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
         for (index, plugin) in self.plugins.iter().enumerate() {
             if !plugin.alive() || !plugin.descriptor.has_hook(kind) {
                 continue;
@@ -47,15 +56,18 @@ impl PluginHost {
                 );
             }
         }
+        })
     }
 
     /// 按发现顺序调用全部 `beforeToolCall`。抛错或超时的插件按 fail-open 跳过。
-    pub async fn before_tool_call(
-        &self,
-        tool: &str,
-        arguments: &Value,
-        context: &CallContext,
-    ) -> BeforeToolCall {
+    #[inline(never)]
+    pub fn before_tool_call<'a>(
+        &'a self,
+        tool: &'a str,
+        arguments: &'a Value,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = BeforeToolCall> + Send + 'a>> {
+        Box::pin(async move {
         let mut current = arguments.clone();
         for (index, plugin) in self.plugins.iter().enumerate() {
             if !plugin.alive() || !plugin.descriptor.has_hook(HookKind::BeforeToolCall) {
@@ -92,12 +104,19 @@ impl PluginHost {
             }
         }
         BeforeToolCall::Allow(current)
+        })
     }
 
     /// 按发现顺序调用全部 `messageReceived`，返回最后一个有效正文改写。
     ///
     /// `event` 必须带 `text`；后一个插件看到前一个改写后的正文。
-    pub async fn message_received(&self, event: &Value, context: &CallContext) -> MessageRewrite {
+    #[inline(never)]
+    pub fn message_received<'a>(
+        &'a self,
+        event: &'a Value,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = MessageRewrite> + Send + 'a>> {
+        Box::pin(async move {
         let mut current = event
             .get("text")
             .and_then(Value::as_str)
@@ -139,16 +158,19 @@ impl PluginHost {
             }
         }
         MessageRewrite { text: rewritten }
+        })
     }
 
     /// 调用全部 `sessionStart`，汇总插件要求注入的初始消息。
     ///
     /// 非法条目只告警并跳过；总量受条数与字符预算约束，避免一个插件写爆会话。
-    pub async fn session_start(
-        &self,
-        event: &Value,
-        context: &CallContext,
-    ) -> Vec<InjectedMessage> {
+    #[inline(never)]
+    pub fn session_start<'a>(
+        &'a self,
+        event: &'a Value,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = Vec<InjectedMessage>> + Send + 'a>> {
+        Box::pin(async move {
         let mut injected = Vec::new();
         let mut budget = MAX_INJECTED_CHARS;
         for (index, plugin) in self.plugins.iter().enumerate() {
@@ -173,16 +195,19 @@ impl PluginHost {
             }
         }
         injected
+        })
     }
 
     /// 调用全部 `permissionRequested`，返回插件代答的选项 ID。
     ///
     /// 只接受本次实际提供的选项，且只允许一次性放行或拒绝；会话级授权必须由人选择。
-    pub async fn permission_requested(
-        &self,
-        event: &Value,
-        context: &CallContext,
-    ) -> Option<String> {
+    #[inline(never)]
+    pub fn permission_requested<'a>(
+        &'a self,
+        event: &'a Value,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
         let offered = event.get("options").and_then(Value::as_array)?;
         for (index, plugin) in self.plugins.iter().enumerate() {
             if !plugin.alive() || !plugin.descriptor.has_hook(HookKind::PermissionRequested) {
@@ -233,10 +258,17 @@ impl PluginHost {
             return Some(option.to_owned());
         }
         None
+        })
     }
 
     /// 按发现顺序调用全部 `agentStarted`，返回最后一个有效的任务改写。
-    pub async fn agent_started(&self, event: &Value, context: &CallContext) -> Option<String> {
+    #[inline(never)]
+    pub fn agent_started<'a>(
+        &'a self,
+        event: &'a Value,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
         let mut current = event
             .get("task")
             .and_then(Value::as_str)
@@ -277,18 +309,21 @@ impl PluginHost {
             }
         }
         rewritten
+        })
     }
 
     /// 按发现顺序调用全部 `afterToolCall`，返回被改写的字段。
     ///
     /// 后一个插件看到前一个改写后的结果；抛错或超时的插件按 fail-open 跳过。
-    pub async fn after_tool_call(
-        &self,
-        tool: &str,
-        arguments: &Value,
-        result: &ToolResult,
-        context: &CallContext,
-    ) -> AfterToolCall {
+    #[inline(never)]
+    pub fn after_tool_call<'a>(
+        &'a self,
+        tool: &'a str,
+        arguments: &'a Value,
+        result: &'a ToolResult,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = AfterToolCall> + Send + 'a>> {
+        Box::pin(async move {
         let mut content = result.content.clone();
         let mut structured = result.structured.clone();
         let mut rewritten = AfterToolCall::default();
@@ -338,10 +373,16 @@ impl PluginHost {
             }
         }
         rewritten
+        })
     }
 
     /// 汇总各插件的提示词贡献；按插件名字典序拼接并截断到配置上限。
-    pub async fn prompt_text(&self, context: &CallContext) -> String {
+    #[inline(never)]
+    pub fn prompt_text<'a>(
+        &'a self,
+        context: &'a CallContext,
+    ) -> Pin<Box<dyn Future<Output = String> + Send + 'a>> {
+        Box::pin(async move {
         let mut ordered: Vec<usize> = (0..self.plugins.len())
             .filter(|index| {
                 let plugin = &self.plugins[*index];
@@ -380,5 +421,6 @@ impl PluginHost {
             }
         }
         sections.join("\n\n")
+        })
     }
 }
