@@ -816,6 +816,29 @@ function TranscriptRows({
 
   const totalSize = virtualizer.getTotalSize();
 
+  // 容器宽度变化（如旋转屏幕或缩放视口）后强制重测虚拟行高度，防止行间出现短暂纵向重叠。
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastWidth = Math.round(el.clientWidth);
+    let frame: number | null = null;
+    const observer = new ResizeObserver((entries) => {
+      const nextWidth = Math.round(entries[0]?.contentRect.width ?? el.clientWidth);
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        virtualizer.measure();
+      });
+    });
+    observer.observe(el);
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [scrollRef, virtualizer]);
+
   // 非贴底恢复：首帧直接同步落位到上次阅读偏移，并经由 stickState 忽略本次程序定位。
   useLayoutEffect(() => {
     if (startAtBottom) return;
