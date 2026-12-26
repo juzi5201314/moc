@@ -399,13 +399,11 @@ function MissingPricingBanner({
   models,
   refreshing,
   onRefresh,
-  onReload,
 }: {
   data: SessionUsageResult;
   models: ModelInfo[];
   refreshing: boolean;
   onRefresh: () => void;
-  onReload: () => void;
 }) {
   const t = useT();
   const suggestPricing = useConnection((state) => state.suggestPricing);
@@ -470,7 +468,6 @@ function MissingPricingBanner({
     setBusyId(modelId);
     try {
       await setPricingAlias(modelId, candidate.target);
-      onReload();
       toast.success(
         t("it.pricing_bound", { model: displayShortModel(modelId), target: candidate.target }),
       );
@@ -612,7 +609,6 @@ export function UsageTab({
   const handleRefreshPricing = async () => {
     try {
       const status = await refreshPricing();
-      reload();
       toast.success(
         t("slash.pricing_refreshed", {
           matched: status.matched_models,
@@ -726,7 +722,6 @@ export function UsageTab({
             models={models}
             refreshing={pricingRefreshing}
             onRefresh={() => void handleRefreshPricing()}
-            onReload={reload}
           />
         )}
 

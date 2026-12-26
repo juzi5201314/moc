@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ComposerBar } from "@/components/chat/composer-bar";
+import { SessionStatusPopover } from "@/components/chat/session-status-popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { findModelRefLabels, renameModelInDoc, renameProviderInDoc } from "@/lib/settings-doc";
@@ -22,7 +23,13 @@ import type {
   SwarmSummary,
 } from "@/protocol/types";
 import * as actions from "@/store/actions";
-import { beginAttach, commitAttach, resetSubscriptionsForTest } from "@/store/subscriptions";
+import { runSessionCleanups } from "@/store/session-cleanup";
+import {
+  beginAttach,
+  commitAttach,
+  resetSubscriptionsForTest,
+  useSubscriptions,
+} from "@/store/subscriptions";
 import { useTranscript } from "@/store/transcript";
 import { historyAfter, useHistory } from "./data";
 import { Messages } from "./messages";
@@ -35,6 +42,7 @@ import {
 import { cleanPostSnippet, memberTaskTitle, parseBriefPost, plainPreview } from "./post-body";
 import { buildIndex, countAt } from "./replay";
 import SwarmPanel from "./swarm-panel";
+import { SwarmBreakdown, UsagePage } from "./usage";
 
 const summary: SwarmSummary = {
   root_id: "test",
@@ -82,6 +90,7 @@ const board: SwarmBoard = {
 const initialLang = useI18n.getState().locale;
 afterEach(() => {
   cleanup();
+  runSessionCleanups("test");
   vi.restoreAllMocks();
   useI18n.setState({ locale: initialLang });
 });
@@ -190,6 +199,115 @@ it("蜂群实时中断后主会话空闲即显示 Resume，关闭后仅新中断
     ui.unmount();
     useTranscript.setState({ bySession: previous });
   }
+});
+
+it("会话同步后状态条与蜂群共用在途请求，切页复用缓存，连续提交只补拉最新用量", async () => {
+  vi.useFakeTimers();
+  const previous = useTranscript.getState().bySession;
+  const session = createView({ id: "test", model: "demo/a", cwd: "" } as SessionInfo);
+  session.swarm = summary;
+  useTranscript.setState({ bySession: { ...previous, test: session } });
+  useSubscriptions.setState({ syncing: { test: true } });
+  const pending = Promise.withResolvers<unknown>();
+  const total = { calls: 1, input_tokens: 10_000_000_000, output_tokens: 20, active_ms: 1000 };
+  const usage = { total, models: [], swarm: { swarm_id: "a", total, members: [] } };
+  const call = vi.spyOn(rpc, "call").mockReturnValueOnce(pending.promise).mockResolvedValue(usage);
+  const panel = (show: boolean) => (
+    <TooltipProvider>
+      <SessionStatusPopover sessionId="test" />
+      {show && <UsagePage board={board} />}
+    </TooltipProvider>
+  );
+  const ui = render(panel(true));
+  try {
+    expect(call).not.toHaveBeenCalled();
+    act(() => {
+      useTranscript.getState().mutate("test", (view) => {
+        view.context = { total_tokens: 15, context_window: 100, sections: [] };
+      });
+      useSubscriptions.setState({ syncing: {} });
+    });
+    expect(call).toHaveBeenCalledExactlyOnceWith("session/usage", { session_id: "test" });
+    ui.rerender(panel(false));
+    ui.rerender(panel(true));
+    expect(call).toHaveBeenCalledTimes(1);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const commit = (revision: number) =>
+      act(() => {
+        useTranscript.getState().mutate("test", (view) => {
+          view.swarm = { ...summary, revision };
+        });
+      });
+    commit(13);
+    await act(async () => pending.resolve(usage));
+    expect(ui.getByText("20.0 tps")).toBeTruthy();
+    ui.rerender(panel(false));
+    ui.rerender(panel(true));
+    expect(ui.getByText("10B tokens")).toBeTruthy();
+    await advance(1_000);
+    commit(14);
+    await advance(499);
+    expect(call).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(call).toHaveBeenCalledTimes(2);
+    fireEvent.click(ui.getByRole("button", { name: "Refresh" }));
+    expect(call).toHaveBeenCalledTimes(3);
+    await advance(1_500);
+    expect(call).toHaveBeenCalledTimes(3);
+  } finally {
+    ui.unmount();
+    useTranscript.setState({ bySession: previous });
+    useSubscriptions.setState({ syncing: {} });
+    vi.useRealTimers();
+  }
+});
+
+it("蜂群费用按成员汇总，明细按需展开并在排序后跟随成员", () => {
+  const row = {
+    model: "demo/a",
+    input_tokens: 10_000_000_000,
+    output_tokens: 0,
+    calls: 1,
+    active_ms: 500,
+    pricing: { input: 2, output: 3 },
+  };
+  const other = { ...row, model: "demo/b", input_tokens: 1_000_000, calls: 2 };
+  const usage = {
+    swarm_id: "a",
+    total: { ...row, calls: 3, input_tokens: row.input_tokens + other.input_tokens },
+    members: [
+      { name: "author", total: row, models: [row] },
+      { name: "reader", total: other, models: [other] },
+    ],
+  };
+  const ui = render(<SwarmBreakdown usage={usage} />);
+  expect(ui.getByText("$20002.00")).toBeTruthy();
+  expect(ui.queryByText("demo/a")).toBeNull();
+  fireEvent.click(ui.getByRole("button", { name: /@author/ }));
+  expect(ui.getByText("demo/a")).toBeTruthy();
+  fireEvent.click(ui.getByRole("button", { name: "Calls" }));
+  const rows = ui.getAllByRole("button", { name: /@(author|reader)/ });
+  expect(rows[0].textContent).toContain("@reader");
+  expect(rows[1].getAttribute("aria-expanded")).toBe("true");
+  expect(ui.queryByText("demo/b")).toBeNull();
+});
+
+it("清理会话后，旧请求的迟到响应不能覆盖重新打开的用量", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const call = vi.spyOn(rpc, "call").mockReturnValueOnce(pending.promise);
+  const open = () => render(<UsagePage board={board} />, { wrapper: TooltipProvider });
+  open().unmount();
+  runSessionCleanups("test");
+  const total = { input_tokens: 15, output_tokens: 5 };
+  call.mockResolvedValue({ total, models: [] });
+  const ui = open();
+  await ui.findByText(/20 tokens/);
+  await act(async () => pending.resolve({ total: { ...total, output_tokens: 50 }, models: [] }));
+  expect(ui.getByText(/20 tokens/)).toBeTruthy();
+  expect(call).toHaveBeenCalledTimes(2);
 });
 
 it("挂起时可经更多菜单查看用量，点击 Resume swarm 后自动进入管理态预选中中断成员", async () => {

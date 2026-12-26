@@ -1,23 +1,23 @@
 // 看板和会话用量浮层复用相同的本群小计；模型费用按每位成员的实际调用分别折算。
 
 import { ChevronRightIcon, RefreshCwIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { IconButton } from "@/components/common/icon-button";
 import { FoldPanel } from "@/components/common/motion";
 import { SegmentedControl } from "@/components/settings/settings-controls";
 import { useT } from "@/lib/i18n";
 import { compactTokens, modelCost, sessionCost } from "@/lib/models";
 import { cacheHitRate, formatCost } from "@/lib/usage";
-import { useFetch } from "@/lib/use-fetch";
 import { cn } from "@/lib/utils";
-import { rpc } from "@/protocol/client";
 import type {
   ModelUsageSummary,
   SessionUsageResult,
   SwarmBoard,
+  SwarmMemberUsage,
   SwarmUsage,
 } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
+import { useSessionUsage } from "@/store/session-usage";
 import { BeeSprite, beeColor } from "./bees";
 
 type SortKey = "tokens" | "cost" | "calls";
@@ -49,42 +49,142 @@ function Metrics({ data }: { data: SessionUsageResult }) {
   );
 }
 
-export function SwarmBreakdown({ usage }: { usage: SwarmUsage }) {
+const MemberUsageRow = memo(function MemberUsageRow({
+  member,
+  tokens,
+  cost,
+  total,
+  longList,
+}: {
+  member: SwarmMemberUsage;
+  tokens: number;
+  cost: number | null;
+  total: number;
+  longList: boolean;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const share = total ? tokens / total : 0;
+  return (
+    <div className="overflow-hidden rounded-xl bg-code">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex w-full flex-col gap-1.5 px-3 py-2.5 text-left transition-colors hover:bg-surface-hover"
+      >
+        <span className="flex w-full min-w-0 items-center gap-2 text-xs">
+          <BeeSprite name={member.name} pose="landed" size="xs" />
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+            @{member.name}
+          </span>
+          <span
+            className="shrink-0 font-mono text-xs text-foreground"
+            title={`${tokens.toLocaleString()} tokens`}
+          >
+            {formatCompact(tokens)}
+          </span>
+          <span className="w-10 shrink-0 text-right font-mono text-2xs text-text-tertiary">
+            {(100 * share).toFixed(1)}%
+          </span>
+          <span
+            title={t("pop.estimated_cost")}
+            className="min-w-12 shrink-0 text-right font-mono text-xs font-medium text-foreground"
+          >
+            {formatCost(cost)}
+          </span>
+          <ChevronRightIcon
+            className={cn(
+              "size-3.5 shrink-0 text-text-tertiary transition-transform duration-150",
+              open && "rotate-90",
+            )}
+          />
+        </span>
+        <span aria-hidden="true" className="block pl-7">
+          <span className="block h-1 overflow-hidden rounded-full bg-accent">
+            <span
+              className="block h-full rounded-full motion-safe:transition-[width]"
+              style={{
+                width: `${Math.max(tokens > 0 ? 2 : 0, share * 100)}%`,
+                backgroundColor: beeColor(member.name),
+                opacity: 0.78,
+              }}
+            />
+          </span>
+        </span>
+      </button>
+      <FoldPanel open={open} longList={longList}>
+        {open && <MemberDetails member={member} />}
+      </FoldPanel>
+    </div>
+  );
+});
+
+function MemberDetails({ member }: { member: SwarmMemberUsage }) {
+  const t = useT();
+  const models = useConnection(selectModels);
+  return (
+    <div className="flex flex-col gap-2 border-t border-border-subtle px-3 py-2.5">
+      <Metrics data={member} />
+      {!member.models.length ? (
+        <span className="text-xs text-muted-foreground">{t("pop.usage_empty")}</span>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          {member.models.map((row) => (
+            <div
+              key={row.model}
+              className="flex flex-col gap-1 rounded-lg bg-background/75 px-2.5 py-2"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2 font-mono text-2xs">
+                <span className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
+                  {row.model}
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {formatCost(modelCost(row, models))}
+                </span>
+              </div>
+              <Metrics data={{ total: row, models: [row] }} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export const SwarmBreakdown = memo(function SwarmBreakdown({ usage }: { usage: SwarmUsage }) {
   const t = useT();
   const models = useConnection(selectModels);
   const [sortBy, setSortBy] = useState<SortKey>("tokens");
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
   const data = useMemo(
     () => ({ total: usage.total, models: usage.members.flatMap((m) => m.models) }),
     [usage],
   );
   const total = tokensOf(usage.total);
-  const totalCost = sessionCost(data, models);
-
-  const sortedMembers = useMemo(() => {
-    const list = usage.members.map((m) => ({
-      member: m,
-      tokens: tokensOf(m.total),
-      cost: sessionCost(m, models),
-    }));
-    list.sort((a, b) => {
-      if (sortBy === "cost") return (b.cost ?? -1) - (a.cost ?? -1) || b.tokens - a.tokens;
-      if (sortBy === "calls")
-        return b.member.total.calls - a.member.total.calls || b.tokens - a.tokens;
-      return b.tokens - a.tokens;
+  const { members, totalCost } = useMemo(() => {
+    // 复用成员计价结果；未调用的成员不影响总价，有调用但缺价则不展示部分金额。
+    let totalCost: number | null = usage.total.calls ? 0 : null;
+    const members = usage.members.map((member) => {
+      const cost = sessionCost(member, models);
+      if (member.total.calls && totalCost !== null) {
+        totalCost = cost === null ? null : totalCost + cost;
+      }
+      return { member, tokens: tokensOf(member.total), cost };
     });
-    return list;
-  }, [usage.members, models, sortBy]);
+    return { members, totalCost };
+  }, [usage, models]);
 
-  const toggle = (name: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
-  };
+  const sortedMembers = useMemo(
+    () =>
+      members.toSorted((a, b) => {
+        if (sortBy === "cost") return (b.cost ?? -1) - (a.cost ?? -1) || b.tokens - a.tokens;
+        if (sortBy === "calls")
+          return b.member.total.calls - a.member.total.calls || b.tokens - a.tokens;
+        return b.tokens - a.tokens;
+      }),
+    [members, sortBy],
+  );
 
   return (
     <section
@@ -153,107 +253,27 @@ export function SwarmBreakdown({ usage }: { usage: SwarmUsage }) {
           </div>
 
           <div className="flex flex-col gap-1.5">
-            {sortedMembers.map(({ member: m, tokens: amount, cost }) => {
-              const share = total ? amount / total : 0;
-              const open = expanded.has(m.name);
-              return (
-                <div key={m.name} className="overflow-hidden rounded-xl bg-code">
-                  <button
-                    type="button"
-                    aria-expanded={open}
-                    onClick={() => toggle(m.name)}
-                    className="flex w-full flex-col gap-1.5 px-3 py-2.5 text-left transition-colors hover:bg-surface-hover"
-                  >
-                    <span className="flex w-full min-w-0 items-center gap-2 text-xs">
-                      <BeeSprite name={m.name} pose="landed" size="xs" />
-                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                        @{m.name}
-                      </span>
-                      <span
-                        className="shrink-0 font-mono text-xs text-foreground"
-                        title={`${amount.toLocaleString()} tokens`}
-                      >
-                        {formatCompact(amount)}
-                      </span>
-                      <span className="w-10 shrink-0 text-right font-mono text-2xs text-text-tertiary">
-                        {(100 * share).toFixed(1)}%
-                      </span>
-                      <span
-                        title={t("pop.estimated_cost")}
-                        className="w-12 shrink-0 text-right font-mono text-xs font-medium text-foreground"
-                      >
-                        {formatCost(cost)}
-                      </span>
-                      <ChevronRightIcon
-                        className={cn(
-                          "size-3.5 shrink-0 text-text-tertiary transition-transform duration-150",
-                          open && "rotate-90",
-                        )}
-                      />
-                    </span>
-                    <span aria-hidden="true" className="block pl-7">
-                      <span className="block h-1 overflow-hidden rounded-full bg-accent">
-                        <span
-                          className="block h-full rounded-full motion-safe:transition-[width]"
-                          style={{
-                            width: `${Math.max(amount > 0 ? 2 : 0, share * 100)}%`,
-                            backgroundColor: beeColor(m.name),
-                            opacity: 0.78,
-                          }}
-                        />
-                      </span>
-                    </span>
-                  </button>
-
-                  <FoldPanel open={open}>
-                    <div className="flex flex-col gap-2 border-t border-border-subtle px-3 py-2.5">
-                      <Metrics data={m} />
-                      {!m.models.length ? (
-                        <span className="text-xs text-muted-foreground">
-                          {t("pop.usage_empty")}
-                        </span>
-                      ) : (
-                        <div className="flex flex-col gap-1.5">
-                          {m.models.map((row) => (
-                            <div
-                              key={row.model}
-                              className="flex flex-col gap-1 rounded-lg bg-background/75 px-2.5 py-2"
-                            >
-                              <div className="flex flex-wrap items-baseline justify-between gap-2 font-mono text-2xs">
-                                <span className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
-                                  {row.model}
-                                </span>
-                                <span className="shrink-0 text-muted-foreground">
-                                  {formatCost(modelCost(row, models))}
-                                </span>
-                              </div>
-                              <Metrics data={{ total: row, models: [row] }} />
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </FoldPanel>
-                </div>
-              );
-            })}
+            {sortedMembers.map(({ member, tokens, cost }) => (
+              <MemberUsageRow
+                key={member.name}
+                member={member}
+                tokens={tokens}
+                cost={cost}
+                total={total}
+                longList={sortedMembers.length > 24}
+              />
+            ))}
           </div>
         </div>
       )}
     </section>
   );
-}
+});
 
 export function UsagePage({ board }: { board: SwarmBoard }) {
   const t = useT();
   const { root_id, swarm_id } = board.summary;
-  const calls = board.members.reduce((sum, member) => sum + member.steps, 0);
-  const pricingRevision = useConnection((state) => state.pricingRevision);
-  const { data, error, loading, reload } = useFetch(
-    swarm_id,
-    () => rpc.call<SessionUsageResult>("session/usage", { session_id: root_id }),
-    `${calls}:${pricingRevision}`,
-  );
+  const { data, error, loading, reload } = useSessionUsage(root_id, true, board.summary);
   const sessionTokens = data ? tokensOf(data.total) : null;
 
   return (

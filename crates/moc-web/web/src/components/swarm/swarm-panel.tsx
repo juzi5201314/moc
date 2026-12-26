@@ -266,7 +266,10 @@ function Overview(props: BoardProps & { paused?: boolean; onRecover: () => void 
   const allWorkers = useMemo(() => board.members.filter(isWorker), [board.members]);
   const activeFilter =
     selectedWorker && allWorkers.some((m) => m.name === selectedWorker) ? selectedWorker : null;
-  const workers = activeFilter ? allWorkers.filter((m) => m.name === activeFilter) : allWorkers;
+  const workers = useMemo(
+    () => (activeFilter ? allWorkers.filter((m) => m.name === activeFilter) : allWorkers),
+    [allWorkers, activeFilter],
+  );
 
   const runningMembers = useMemo(
     () =>
