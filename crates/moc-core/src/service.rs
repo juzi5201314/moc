@@ -257,6 +257,7 @@ mod config_api;
 mod debug_info;
 pub(crate) mod export;
 mod git;
+pub(crate) use git::git_ignore_paths;
 mod inspect;
 mod mcp_api;
 mod plugin_api;

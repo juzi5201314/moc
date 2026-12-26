@@ -33,7 +33,7 @@ pub(super) async fn resource_complete(
     params: ResourceCompleteParams,
 ) -> Result<ResourceCompleteResult, RpcError> {
     let candidates = if let Some(query) = params.prefix.strip_prefix('@') {
-        // `@` 文件补全不依赖 skills / tools / sessions，直接短路跳过 `resource_context` 与 `session_skills` 加载。
+        // 文件补全只需要会话的工作目录，无需初始化技能和工具目录。
         if query.starts_with('@') {
             Vec::new()
         } else {
@@ -52,8 +52,13 @@ pub(super) async fn resource_complete(
                     .map(std::path::PathBuf::from)
                     .unwrap_or_else(|| core.inner.boot.cwd.clone())
             };
-            let canonical =
-                crate::resources::workspace_index::WorkspaceFileIndex::canonical_key(&cwd);
+            let canonical = moc_shared::task::spawn_blocking(move || {
+                std::fs::canonicalize(&cwd).unwrap_or(cwd)
+            })
+            .await
+            .map_err(|error| {
+                RpcError::new(RpcErrorCode::InternalError.code(), error.to_string())
+            })?;
             core.inner.touch_cwd(&canonical);
             let entries = core.inner.workspace_files.entries(&canonical).await;
             let query = query.to_owned();

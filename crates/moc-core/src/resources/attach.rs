@@ -132,7 +132,7 @@ pub(crate) fn file_candidates(
 
 /// 基于已索引的 `(相对路径, 是否目录)` 切片执行 Top-K 模糊匹配与高亮计算。
 pub(crate) fn file_candidates_from_entries(
-    entries: &[(String, bool)],
+    entries: &[(impl AsRef<str>, bool)],
     query: &str,
     kind: Option<&str>,
 ) -> Vec<ResourceCandidate> {
@@ -142,19 +142,13 @@ pub(crate) fn file_candidates_from_entries(
     }
     let filtered = entries
         .iter()
-        .filter(|(_, is_dir)| kind.is_none_or(|kind| (kind == "dir") == *is_dir));
+        .filter(|(_, is_dir)| kind.is_none_or(|kind| (kind == "dir") == *is_dir))
+        .map(|(path, is_dir)| (path.as_ref(), *is_dir));
     if query.is_empty() {
         // 无查询：目录在前、浅层优先，仅维护 MATCH_LIMIT 大小的 Top-K 堆。
         let mut top: BinaryHeap<EmptyTopItem<'_>> = BinaryHeap::with_capacity(MATCH_LIMIT);
         for (path, is_dir) in filtered {
-            push_top_k(
-                &mut top,
-                EmptyTopItem {
-                    path: path.as_str(),
-                    is_dir: *is_dir,
-                },
-                MATCH_LIMIT,
-            );
+            push_top_k(&mut top, EmptyTopItem { path, is_dir }, MATCH_LIMIT);
         }
         return top
             .into_sorted_vec()
@@ -185,8 +179,8 @@ pub(crate) fn file_candidates_from_entries(
             &mut top,
             ScoredTopItem {
                 score,
-                path: path.as_str(),
-                is_dir: *is_dir,
+                path,
+                is_dir,
                 base,
                 base_hit: base_score.is_some(),
             },
@@ -236,13 +230,17 @@ fn candidate(path: String, is_dir: bool, matches: Vec<u32>) -> ResourceCandidate
     }
 }
 
+/// 直接补全、索引扫描和增量匹配共用项目的忽略规则。
+pub(super) fn workspace_walk(cwd: &Path) -> ignore::WalkBuilder {
+    let mut builder = ignore::WalkBuilder::new(cwd);
+    builder.sort_by_file_name(|a, b| a.cmp(b));
+    builder
+}
+
 /// 收集 cwd 下的相对路径；`(相对路径, 是否目录)`。
 fn workspace_entries(cwd: &Path) -> Vec<(String, bool)> {
     let mut entries = Vec::new();
-    let walker = ignore::WalkBuilder::new(cwd)
-        .sort_by_file_name(|a, b| a.cmp(b))
-        .build();
-    for entry in walker.flatten() {
+    for entry in workspace_walk(cwd).build().flatten() {
         if entry.depth() == 0 {
             continue;
         }

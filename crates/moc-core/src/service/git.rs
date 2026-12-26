@@ -84,6 +84,12 @@ fn find_repo_root_fast(cwd: &Path) -> Option<PathBuf> {
     discover_git_fast(cwd).map(|found| found.work_tree)
 }
 
+/// 补全索引还需要观察上层忽略文件和工作树共享的 info/exclude。
+pub(crate) fn git_ignore_paths(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
+    let git = discover_git_fast(cwd)?;
+    Some((git.work_tree, common_git_dir(&git.git_dir).join("info")))
+}
+
 /// 读取 linked worktree 的 `commondir`（普通仓库返回 `git_dir` 自身）。
 fn common_git_dir(git_dir: &Path) -> PathBuf {
     let marker = git_dir.join("commondir");
