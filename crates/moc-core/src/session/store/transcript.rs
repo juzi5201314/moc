@@ -325,6 +325,7 @@ fn read_positioned_entries(
 
 impl super::SessionStore {
     /// 只把严格扫描所得的位置附在同版本摘要上；复访按行或帧提取，不保留回复正文。
+    #[cfg(test)]
     pub(in crate::session) async fn last_agent_message(&self, session_id: &str) -> Option<String> {
         let mut results = self.last_agent_messages(&[session_id.to_owned()]).await;
         results.remove(session_id)

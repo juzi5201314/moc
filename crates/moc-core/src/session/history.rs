@@ -394,25 +394,6 @@ pub(crate) fn build_load_page_result(
 }
 
 impl SessionTable {
-    /// 名册只取最近 128 条展示记录中的最后一条助手回复，不加载计划、工具状态或完整会话。
-    pub(crate) async fn last_agent_message(&self, session_id: &str) -> Option<String> {
-        let loaded = self.records.read().get(session_id).cloned();
-        if let Some(record) = loaded {
-            let entry = record
-                .state
-                .lock()
-                .await
-                .transcript
-                .iter()
-                .rev()
-                .take(super::store::AGENT_MESSAGE_WINDOW)
-                .find(|entry| entry.message.role == moc_llm::Role::Assistant)
-                .cloned()?;
-            return Some(entry.message.text());
-        }
-        self.store.last_agent_message(session_id).await
-    }
-
     /// 批量读取多条子会话最近 128 条展示记录中的末条助手回复：已驻留内存的直接读取，未加载的并行批量扫描。
     pub(crate) async fn last_agent_messages(
         &self,
