@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: cc0190f009db24a6
+// schema sha256: f9039c60c4e2ea1e
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1020,6 +1020,16 @@ export type PlanAction =
   | ("execute" | "execute_compacted" | "execute_new_session" | "reject")
   | "restore";
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanDisposition".
+ */
+export type PlanDisposition = "open" | "resolved" | "dismissed" | "suggested";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanSeverity".
+ */
+export type PlanSeverity = "P0" | "P1" | "P2" | "P3";
+/**
  * 计划生命周期状态。
  *
  * 一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`
@@ -1035,6 +1045,21 @@ export type PlanStatus =
   | "submitted"
   | "revised"
   | "superseded";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewPhase".
+ */
+export type PlanReviewPhase =
+  | "reviewing"
+  | "revising"
+  | "verifying"
+  | "arbitrating"
+  | "checking_impossibility"
+  | "passed"
+  | "impossible"
+  | "cancelled"
+  | "failed"
+  | "suspended";
 /**
  * 单次提示的执行模式：仅约束该次 `session/prompt`，提示结束即失效。
  *
@@ -1644,6 +1669,14 @@ export type SessionUpdate =
   | {
       plan: PlanInfo;
       type: "plan_updated";
+    }
+  | {
+      review: PlanReviewSummary;
+      type: "plan_review_updated";
+    }
+  | {
+      conclusion: PlanImpossible;
+      type: "plan_impossible";
     }
   | {
       type: "context_compaction_started";
@@ -5633,6 +5666,42 @@ export interface PlanAnnotation {
   start_line: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanFinding".
+ */
+export interface PlanFinding {
+  disposition: PlanDisposition;
+  end_line?: number | null;
+  evidence: string;
+  id: string;
+  impact: string;
+  problem: string;
+  recommendation: string;
+  severity: PlanSeverity;
+  source?: string | null;
+  source_line?: number | null;
+  start_line?: number | null;
+  title: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanImpossibility".
+ */
+export interface PlanImpossibility {
+  alternatives: string;
+  goal: string;
+  proof: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanImpossible".
+ */
+export interface PlanImpossible {
+  planner: PlanImpossibility;
+  review_id: string;
+  reviewer: PlanImpossibility;
+}
+/**
  * 会话当前已知的计划版本。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5669,6 +5738,49 @@ export interface PlanPageParams {
    * 0 表示本次不读取计划；非零值受 core 的条数和序列化字节预算限制。
    */
   max_entries: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReview".
+ */
+export interface PlanReview {
+  focus?: string | null;
+  rounds: PlanReviewRound[];
+  summary: PlanReviewSummary;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewRound".
+ */
+export interface PlanReviewRound {
+  arbitration: boolean;
+  findings: PlanFinding[];
+  limitations: string[];
+  plan_id?: string | null;
+  response?: string | null;
+  round: number;
+  summary: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewSummary".
+ */
+export interface PlanReviewSummary {
+  base_plan_id?: string | null;
+  cost_microusd?: number | null;
+  detail: string;
+  elapsed_ms: number;
+  impossible?: PlanImpossible | null;
+  model: string;
+  open: number;
+  phase: PlanReviewPhase;
+  plan_id?: string | null;
+  resolved: number;
+  review_id: string;
+  round: number;
+  started_at_ms: number;
+  suggestions: number;
+  tokens: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -6324,6 +6436,7 @@ export interface SessionSnapshot {
    */
   mcp_status?: McpStatusSnapshot | null;
   pending_interactions?: PendingInteraction[];
+  plan_reviews?: PlanReviewSummary[];
   /**
    * 附带采集的项目插件列表（仅在 `include_side_data` 为真且采集成功时返回）。
    */
@@ -7298,6 +7411,7 @@ export interface SessionPlanApproveResult {
  * via the `definition` "SessionPlanDiffParams".
  */
 export interface SessionPlanDiffParams {
+  base_plan_id?: string | null;
   plan_id: string;
   session_id: string;
 }
@@ -7345,6 +7459,38 @@ export interface SessionPlanModeParams {
    * 目标会话。
    */
   session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPlanReviewCancelParams".
+ */
+export interface SessionPlanReviewCancelParams {
+  review_id: string;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPlanReviewParams".
+ */
+export interface SessionPlanReviewParams {
+  focus?: string | null;
+  plan_id: string;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPlanReviewsParams".
+ */
+export interface SessionPlanReviewsParams {
+  plan_id?: string | null;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPlanReviewsResult".
+ */
+export interface SessionPlanReviewsResult {
+  reviews: PlanReview[];
 }
 /**
  * 计划修订请求参数。
@@ -8539,6 +8685,14 @@ export interface SessionUpdateParams {
     | {
         plan: PlanInfo;
         type: "plan_updated";
+      }
+    | {
+        review: PlanReviewSummary;
+        type: "plan_review_updated";
+      }
+    | {
+        conclusion: PlanImpossible;
+        type: "plan_impossible";
       }
     | {
         type: "context_compaction_started";

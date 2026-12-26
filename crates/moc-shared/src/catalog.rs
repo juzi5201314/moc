@@ -157,6 +157,7 @@ fn rank(key: &str) -> usize {
         "logs_days" => 2,
         // 子代理与角色
         "explore" => 0,
+        "plan_reviewer" => 3,
         "title" => 1,
         "browser" => 2,
         "max_depth" => 1,
@@ -453,6 +454,10 @@ fn walk(
         }
     };
     let options: &[(&str, &str)] = match key {
+        "mode" if joined == "plan.review.mode" => &[
+            ("manual", "core.config.opt.plan_review.manual"),
+            ("auto", "core.config.opt.plan_review.auto"),
+        ],
         "language" => &[
             ("auto", "core.config.opt.language.auto"),
             ("zh", "core.config.opt.language.zh"),

@@ -532,6 +532,8 @@ pub struct SessionSnapshot {
     /// 当前 Plan 周期内累计的访谈决策短签（`include_history = false` 时亦可独立同步）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grill_decisions: Vec<super::plan::GrillDecision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_reviews: Vec<super::PlanReviewSummary>,
     /// 附带采集的上下文占用摘要（仅在 `include_side_data` 为真且采集成功时返回）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage: Option<super::session::ContextUsageResult>,

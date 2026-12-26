@@ -202,7 +202,7 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         label: "sd.session",
         description: "sd.session_desc",
         icon: <HardDriveIcon />,
-        fields: byPath("session"),
+        fields: byPath("session", "plan"),
       },
       {
         id: "advanced",

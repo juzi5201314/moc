@@ -497,6 +497,7 @@ async fn attach_snapshot(
         frozen_page_refs,
         frozen_hub,
         prompt_state_for_recovery,
+        plan_reviews,
         grill_decisions,
         fusion_pending,
     ) = {
@@ -523,7 +524,10 @@ async fn attach_snapshot(
             state.last_finish_reason.clone(),
         );
         let has_prompt = state.prompt_sequence > 0;
-        let prompt_suspended = has_prompt
+        let prompt_suspended = state.review.as_ref().is_some_and(|cp| {
+            cp.summary.phase.running()
+                || cp.summary.phase == moc_protocol::PlanReviewPhase::Suspended
+        }) || has_prompt
             && (crate::service::prompt::is_suspended_reason(state.last_finish_reason.as_ref())
                 || state.last_finish_reason.is_none());
         let goal_paused = state
@@ -546,6 +550,7 @@ async fn attach_snapshot(
                 last_suspend_reason,
                 crash_prompt,
             ),
+            std::sync::Arc::clone(&state.reviews),
             grill_decisions,
             fusion_pending,
         )
@@ -673,6 +678,16 @@ async fn attach_snapshot(
         (None, None, None)
     };
     let snapshot = SessionSnapshot {
+        plan_reviews: plan_reviews
+            .iter()
+            .cloned()
+            .map(|mut r| {
+                if frozen_hub.active_operation.is_none() && r.phase.running() {
+                    r.phase = moc_protocol::PlanReviewPhase::Suspended;
+                }
+                r
+            })
+            .collect(),
         session: session_info,
         read_only,
         history: page_result,

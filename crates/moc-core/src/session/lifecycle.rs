@@ -39,7 +39,20 @@ impl SessionTable {
         compress: bool,
     ) -> Result<SessionInfo, CoreError> {
         let cwd = cwd.as_ref();
-        let session_id = ids::session_id();
+        let session_id = if origin
+            .agent
+            .as_ref()
+            .and_then(|meta| meta.preset.as_deref())
+            == Some(crate::agents::preset::PLAN_REVIEWER)
+        {
+            format!(
+                "{}{}",
+                ids::REVIEW_PREFIX,
+                ids::session_id().trim_start_matches(ids::SESSION_PREFIX)
+            )
+        } else {
+            ids::session_id()
+        };
         let created_at_ms = now_ms();
         let title = title
             .map(sanitize_title)

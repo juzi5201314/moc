@@ -385,6 +385,7 @@ pub trait Tool: Send + Sync {
 /// 工具可见范围：同一个注册表在顶层会话和子代理里暴露的工具不同。
 #[derive(Debug, Clone)]
 pub struct ToolScope {
+    plan_reviewer: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
     pub control_agents: bool,
@@ -406,6 +407,7 @@ impl ToolScope {
     /// 顶层会话：所有代理控制工具都可用。
     pub fn top() -> Self {
         Self {
+            plan_reviewer: false,
             control_agents: true,
             swarm: None,
             subagent: false,
@@ -437,6 +439,8 @@ impl ToolScope {
     ) -> Self {
         Self {
             swarm: state.swarm,
+            plan_reviewer: state.session.agent_preset.as_deref()
+                == Some(crate::agents::preset::PLAN_REVIEWER),
             control_agents: state.swarm.is_none()
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
@@ -455,6 +459,9 @@ impl ToolScope {
     }
 
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if self.plan_reviewer && !crate::agents::plan_review::TOOLS.contains(&name) {
+            return false;
+        }
         if let Some(role) = self.swarm {
             if !role.permits(name) {
                 return false;

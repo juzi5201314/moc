@@ -886,6 +886,30 @@ pub trait AgentService: Send + Sync + 'static {
         params: SessionPlanDiffParams,
     ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>>;
 
+    fn session_plan_review(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewParams,
+    ) -> ServiceFuture<'_, Result<crate::PlanReviewSummary, RpcError>> {
+        not_supported()
+    }
+
+    fn session_plan_review_cancel(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewCancelParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
+
+    fn session_plan_reviews(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewsParams,
+    ) -> ServiceFuture<'_, Result<crate::SessionPlanReviewsResult, RpcError>> {
+        not_supported()
+    }
+
     /// 手动压缩会话上下文。
     fn session_compact(
         &self,

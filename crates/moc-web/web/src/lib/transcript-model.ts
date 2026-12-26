@@ -31,6 +31,7 @@ import type {
   OperationKind,
   OperationOutcomeSummary,
   PlanInfo,
+  PlanReviewSummary,
   PluginInfo,
   PromptFailure,
   ProviderWaitKind,
@@ -382,6 +383,7 @@ export type SessionView = {
   rewindable: RewindableGeneration | null;
   todos: TodoPhase[];
   plans: PlanInfo[];
+  planReviews: PlanReviewSummary[];
   agents: Record<string, AgentInfo>;
   diffs: ToolDiffRecord[];
   pluginNotice: { plugin: string; code: string; message: string } | null;
@@ -428,6 +430,7 @@ export function createView(info: SessionInfo): SessionView {
     rewindable: null,
     todos: [],
     plans: [],
+    planReviews: [],
     agents: {},
     diffs: [],
     pluginNotice: null,
@@ -2906,6 +2909,21 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         text: t("tm.todo_reminder", { n: update.open_items }),
       });
       trackLiveBlock(view, id);
+      break;
+    }
+    case "plan_review_updated": {
+      const index = view.planReviews.findIndex(
+        (item) => item.review_id === update.review.review_id,
+      );
+      if (index < 0) view.planReviews.push(update.review);
+      else view.planReviews[index] = update.review;
+      break;
+    }
+    case "plan_impossible": {
+      const review = view.planReviews.find(
+        (item) => item.review_id === update.conclusion.review_id,
+      );
+      if (review) review.impossible = update.conclusion;
       break;
     }
     case "plan_submitted": {

@@ -91,6 +91,11 @@ impl AgentService for Core {
         method: &str,
         params: Option<&Value>,
     ) -> Admission {
+        if str_field(params, "session_id")
+            .is_some_and(|id| id.starts_with(crate::ids::REVIEW_PREFIX))
+        {
+            return Admission::Busy;
+        }
         if self.inner.shutdown.is_cancelled() {
             return Admission::NotOperation;
         }
@@ -1095,11 +1100,15 @@ impl AgentService for Core {
             .map_err(to_rpc)?;
         let mut sessions = Vec::with_capacity(listed.len());
         let mut statuses = self.inner.all_session_statuses();
+        statuses.retain(|s| !s.session_id.starts_with(crate::ids::REVIEW_PREFIX));
         let live_ids: std::collections::HashSet<String> = statuses
             .iter()
             .map(|summary| summary.session_id.clone())
             .collect();
         for (mut session, last_finish_reason) in listed {
+            if session.agent_preset.as_deref() == Some(crate::agents::preset::PLAN_REVIEWER) {
+                continue;
+            }
             session.permission = self.inner.effective_permission(session.permission);
             if !live_ids.contains(&session.id) {
                 let last_outcome = last_finish_reason.as_ref().and_then(|reason| {
@@ -1447,6 +1456,57 @@ impl AgentService for Core {
         control::check_session_action(&self.inner, &params.session_id, SessionAction::PlanRevise)
             .await?;
         mode::revise_plan(&self.inner, ctx, params).await
+        })
+    }
+
+    fn session_plan_review(
+        &self,
+        ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::PlanReviewSummary, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &p.session_id)?;
+            control::check_session_action(&self.inner, &p.session_id, SessionAction::PlanRevise)
+                .await?;
+            super::prompt::review::start(&self.inner, ctx, p).await
+        })
+    }
+
+    fn session_plan_review_cancel(
+        &self,
+        ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewCancelParams,
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &p.session_id)?;
+            super::prompt::review::cancel(&self.inner, p).await
+        })
+    }
+
+    fn session_plan_reviews(
+        &self,
+        _ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewsParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionPlanReviewsResult, RpcError>> {
+        Box::pin(async move {
+            let record = self
+                .inner
+                .sessions
+                .get(&p.session_id)
+                .await
+                .map_err(to_rpc)?;
+            let entries = record.state.lock().await.entries.clone();
+            let mut reviews = super::prompt::review::history(&entries, p.plan_id.as_deref());
+            if !self.inner.operations.is_session_busy(&p.session_id) {
+                for review in &mut reviews {
+                    if review.summary.phase.running() {
+                        review.summary.phase = moc_protocol::PlanReviewPhase::Suspended;
+                    }
+                }
+            }
+            Ok(moc_protocol::SessionPlanReviewsResult { reviews })
         })
     }
 

@@ -376,6 +376,12 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         previous_plan_id: Option<String>,
     },
+    PlanReview {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        checkpoint: Box<ReviewCheckpoint>,
+    },
     /// 用户对某个计划版本提交的一批批注。
     PlanFeedback {
         id: String,
@@ -614,6 +620,9 @@ pub enum EntryPayload {
         version: u32,
         previous_plan_id: Option<String>,
     },
+    PlanReview {
+        checkpoint: Box<ReviewCheckpoint>,
+    },
     /// 用户提交的审阅批注；只更新计划投影，不进入模型 transcript。
     PlanFeedback {
         plan_id: String,
@@ -688,6 +697,21 @@ pub struct GoalSnapshot {
     pub blocked_reason: Option<moc_protocol::methods::GoalBlockReason>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+}
+
+/// 每次交接只追加本轮的增量，子会话 ID 永不进入对外协议。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewCheckpoint {
+    pub owner: String,
+    pub operation: String,
+    pub summary: moc_protocol::PlanReviewSummary,
+    pub focus: Option<String>,
+    pub child: Option<String>,
+    pub planner: Option<moc_protocol::PlanImpossibility>,
+    pub reviewer: Option<moc_protocol::PlanImpossibility>,
+    pub step: moc_protocol::PlanReviewPhase,
+    pub unchanged: u32,
+    pub round: Option<moc_protocol::PlanReviewRound>,
 }
 
 impl EntryPayload {
@@ -826,6 +850,10 @@ mod tagged_de;
 pub fn referenced_agent_ids(entries: &[Entry]) -> std::collections::BTreeSet<String> {
     let mut ids = std::collections::BTreeSet::new();
     for entry in entries {
+        if let Entry::PlanReview { checkpoint, .. } = entry {
+            ids.extend(checkpoint.child.iter().cloned());
+            continue;
+        }
         if let Entry::SwarmCommit { commit, .. } = entry {
             ids.extend(
                 commit

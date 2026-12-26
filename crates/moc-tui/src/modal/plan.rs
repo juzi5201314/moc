@@ -4,6 +4,22 @@ use super::PlanReviewState;
 use super::truncate_chars;
 use moc_i18n::t;
 
+pub(crate) fn review_label(phase: moc_protocol::PlanReviewPhase) -> std::borrow::Cow<'static, str> {
+    use moc_protocol::PlanReviewPhase::*;
+    match phase {
+        Reviewing => t!("tui.plan.review_reviewing"),
+        Revising => t!("tui.plan.review_revising"),
+        Verifying => t!("tui.plan.review_verifying"),
+        CheckingImpossibility => t!("tui.plan.review_checkingimpossibility"),
+        Passed => t!("tui.plan.review_passed"),
+        Cancelled => t!("tui.plan.review_cancelled"),
+        Failed => t!("tui.plan.review_failed"),
+        Suspended => t!("tui.plan.review_suspended"),
+        Arbitrating => t!("tui.plan.arbitration"),
+        Impossible => t!("tui.plan.impossible"),
+    }
+}
+
 impl PlanReviewState {
     pub fn new(
         plan: moc_protocol::methods::PlanInfo,
@@ -27,6 +43,13 @@ impl PlanReviewState {
             drafts: Vec::new(),
             next_annotation_id: 1,
             tab,
+            audits: Vec::new(),
+            review_focus: None,
+            review_history: false,
+            review_index: 0,
+            review_busy: false,
+            audit_request: 0,
+            diff_pair: None,
             cursor: 0,
             anchor: None,
             editor: None,
@@ -107,7 +130,115 @@ impl PlanReviewState {
 
     /// 当前版本是否还能批注（只有待审阅的计划可以）。
     pub fn can_annotate(&self) -> bool {
-        self.status == moc_protocol::methods::PlanStatus::Submitted
+        self.status == moc_protocol::methods::PlanStatus::Submitted && !self.review_busy
+    }
+
+    pub fn review_base(&self) -> Option<&str> {
+        self.audits
+            .iter()
+            .rev()
+            .find(|r| {
+                r.summary.plan_id.as_ref() == Some(&self.plan_id)
+                    && r.summary
+                        .base_plan_id
+                        .as_ref()
+                        .is_some_and(|id| id != &self.plan_id)
+            })
+            .and_then(|r| r.summary.base_plan_id.as_deref())
+    }
+
+    pub fn review_text(&self) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        if let Some(focus) = &self.review_focus {
+            let _ = writeln!(text, "**{}** {focus}▏\n", t!("tui.plan.review_focus"));
+        }
+        if self.audits.is_empty() {
+            text.push_str(&t!("tui.plan.review_empty"));
+        }
+        for (index, review) in self.audits.iter().rev().enumerate() {
+            let s = &review.summary;
+            let cost = s
+                .cost_microusd
+                .map(|n| format!(" · ${:.4}", n as f64 / 1e6))
+                .unwrap_or_default();
+            let _ = writeln!(
+                text,
+                "### {} · {} · #{} · {}s · {} tokens{cost}\n",
+                review_label(s.phase),
+                s.model,
+                s.round,
+                s.elapsed_ms / 1000,
+                s.tokens
+            );
+            let _ = writeln!(
+                text,
+                "{} {} · {} {} · {} {}\n\n{}\n",
+                t!("tui.plan.review_open"),
+                s.open,
+                t!("tui.plan.review_resolved"),
+                s.resolved,
+                t!("tui.plan.review_optional"),
+                s.suggestions,
+                s.detail
+            );
+            if let Some(focus) = &review.focus {
+                let _ = writeln!(text, "**{}** {focus}\n", t!("tui.plan.review_focus"));
+            }
+            for (offset, r) in review.rounds.iter().rev().enumerate() {
+                if !self.review_history && (index != 0 || offset != self.review_index) {
+                    continue;
+                }
+                let kind = if r.arbitration {
+                    t!("tui.plan.arbitration")
+                } else {
+                    t!("tui.plan.tab_review")
+                };
+                let _ = writeln!(
+                    text,
+                    "#### {kind} #{} · {}\n\n{}\n",
+                    r.round,
+                    r.plan_id.as_deref().unwrap_or_default(),
+                    r.summary
+                );
+                for item in &r.findings {
+                    let _ = writeln!(
+                        text,
+                        "**{:?} {} · {} · {}**",
+                        item.severity,
+                        item.id,
+                        match item.disposition {
+                            moc_protocol::PlanDisposition::Open => t!("tui.plan.review_open"),
+                            moc_protocol::PlanDisposition::Suggested =>
+                                t!("tui.plan.review_optional"),
+                            moc_protocol::PlanDisposition::Resolved =>
+                                t!("tui.plan.review_resolved"),
+                            moc_protocol::PlanDisposition::Dismissed =>
+                                t!("tui.plan.review_dismissed"),
+                        },
+                        item.title
+                    );
+                    if let Some(start) = item.start_line {
+                        let _ = writeln!(text, "Plan L{start}–{}", item.end_line.unwrap_or(start));
+                    }
+                    if let Some(source) = &item.source {
+                        let _ = writeln!(text, "`{source}` L{}", item.source_line.unwrap_or(1));
+                    }
+                    let _ = writeln!(
+                        text,
+                        "\n{}\n\n{}\n\n{}\n\n{}\n",
+                        item.problem, item.evidence, item.impact, item.recommendation
+                    );
+                }
+                for limitation in &r.limitations {
+                    let _ = writeln!(text, "> {limitation}\n");
+                }
+                if let Some(response) = &r.response {
+                    let _ = writeln!(text, "**{}** {response}\n", t!("tui.plan.response"));
+                }
+            }
+        }
+        text
     }
 
     /// 与选区重叠的第一条草稿。

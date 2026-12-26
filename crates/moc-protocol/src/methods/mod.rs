@@ -34,6 +34,8 @@ pub mod management;
 pub mod mcp;
 pub mod permission;
 pub mod plan;
+pub mod plan_review;
+pub use plan_review::*;
 pub mod plugin;
 pub mod prompt;
 pub mod resources;

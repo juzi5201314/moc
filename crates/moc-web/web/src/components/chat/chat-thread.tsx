@@ -75,6 +75,7 @@ import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
+import { ReviewConclusion, reviewRunning } from "@/components/plan/plan-audit";
 import { BeeSprite } from "@/components/swarm/bees";
 import {
   AlertDialog,
@@ -2120,6 +2121,7 @@ function AssistantTurn({
         />
       )}
 
+      {last && !context.parentSessionId && <ReviewConclusion sessionId={context.sessionId} />}
       {last && !context.parentSessionId && <SwarmChatEntry sessionId={context.sessionId} />}
 
       {!live && (hasCopyText || turn.footer) && (
@@ -2400,6 +2402,9 @@ function PlanCard({
     const view = state.bySession[sessionId];
     return Boolean(view?.readOnly || view?.running);
   });
+  const review = useTranscript((state) =>
+    state.bySession[sessionId]?.planReviews.findLast((item) => item.plan_id === block.planId),
+  );
   const draftCount = usePlanReview((state) => selectPlanDraftCount(state, sessionId, block.planId));
   const [busy, setBusy] = useState(false);
   const status = PLAN_STATUS_META[plan?.status ?? "draft"];
@@ -2426,6 +2431,11 @@ function PlanCard({
           <span className="tabular-nums">v{plan?.version ?? block.version}</span>
           <span>·</span>
           <span className={status.tone}>{t(status.label)}</span>
+          {review && (
+            <span>
+              · {t(`pr.${review.phase}`)} #{review.round}
+            </span>
+          )}
           {pending && draftCount > 0 && (
             <>
               <span>·</span>
@@ -2440,7 +2450,7 @@ function PlanCard({
         <Button
           size="sm"
           variant={pending ? "ghost" : "success"}
-          disabled={busy || unavailable}
+          disabled={busy || unavailable || reviewRunning(review)}
           onClick={() => void toggleReview()}
           title={t(pending ? "pr.dismiss_hint" : "pr.restore_hint")}
         >

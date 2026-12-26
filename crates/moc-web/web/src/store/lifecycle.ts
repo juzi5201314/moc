@@ -376,6 +376,7 @@ function applySnapshotToStores(
       view.goal = page.goal ?? null;
     }
     view.grillDecisions = snapshot.grill_decisions ?? page?.grill_decisions ?? [];
+    view.planReviews = snapshot.plan_reviews ?? [];
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
     view.fusionPending = Boolean(snapshot.fusion_pending);

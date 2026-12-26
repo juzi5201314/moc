@@ -113,6 +113,8 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   todo_reminder: true,
   plan_submitted: true,
   plan_updated: true,
+  plan_review_updated: true,
+  plan_impossible: true,
   context_compaction_started: true,
   context_compacted: true,
   context_compaction_failed: true,

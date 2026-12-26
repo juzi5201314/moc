@@ -949,6 +949,7 @@ pub(crate) async fn resume_suspended_descendants(
         for (session, status) in children {
             if orphans.contains(&session.id)
                 || status == AgentStatus::Stopped
+                || session.agent_preset.as_deref() == Some(super::preset::PLAN_REVIEWER)
                 || super::roles::is_sidekick(session.agent_preset.as_deref())
             {
                 continue;
@@ -1064,6 +1065,9 @@ pub(crate) async fn count_recoverable_descendants(
         };
         let orphans = inner.sessions.orphan_marks(&parent_id).await;
         for (session, status, reason, auto_recovering) in children {
+            if session.agent_preset.as_deref() == Some(super::preset::PLAN_REVIEWER) {
+                continue;
+            }
             if super::roles::is_sidekick(session.agent_preset.as_deref())
                 && partner.as_deref() != Some(session.id.as_str())
             {

@@ -141,6 +141,7 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
             .saturating_add(path.len())
             .saturating_add(markdown.len())
             .saturating_add(128),
+        Entry::PlanReview { checkpoint, .. } => serialized_bytes(checkpoint),
         Entry::PlanFeedback {
             annotations, note, ..
         } => annotations

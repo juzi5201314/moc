@@ -162,7 +162,12 @@ pub(super) fn run_prompt_locked<'a>(
     const MCP_PROMPT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
     let cancel = op.cancel.clone();
     // 一次提示内按每轮边界同步 MCP 状态与工具变更；宽限期内未完成握手的慢服务在后台继续连接。
-    let mut mcp = inner.prompt_mcp(&project).await?;
+    let reviewing = params.session_id.starts_with(crate::ids::REVIEW_PREFIX);
+    let mut mcp = if reviewing {
+        moc_mcp::McpManager::new(Vec::new(), cancel.child_token())
+    } else {
+        inner.prompt_mcp(&project).await?
+    };
     mcp.start().await;
     let connecting = mcp.connecting();
     let notified_mcp = !connecting.is_empty();
@@ -222,7 +227,11 @@ pub(super) fn run_prompt_locked<'a>(
             )
             .map_err(|error| crate::CoreError::Tool(error.to_string()))?,
     );
-    let skills = inner.prompt_skills(&project, skill_flags).await?;
+    let skills = if reviewing {
+        Arc::new(crate::skills::SkillIndex::empty())
+    } else {
+        inner.prompt_skills(&project, skill_flags).await?
+    };
     let ask_supported =
         inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
     let tools_available = inner.tools.definitions(
@@ -408,7 +417,7 @@ pub(super) fn run_prompt_locked<'a>(
                     });
                 }
                 crate::agents::drain_inbox(&inner, op, &params.session_id, false).await?;
-                if let Ok(latest_mcp) = inner.project_mcp(&cwd).await
+                if !reviewing && let Ok(latest_mcp) = inner.project_mcp(&cwd).await
                     && !Arc::ptr_eq(&mcp, &latest_mcp)
                 {
                     mcp = latest_mcp;

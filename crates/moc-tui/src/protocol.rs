@@ -43,6 +43,7 @@ pub enum AppEvent {
         swarm: Option<moc_protocol::methods::SwarmSummary>,
         last_outcome: Option<moc_protocol::methods::OperationOutcomeSummary>,
         grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
+        last_review: Option<Box<moc_protocol::PlanReviewSummary>>,
         fusion_pending: bool,
     },
     BtwReturned {
@@ -92,6 +93,11 @@ pub enum AppEvent {
     PlanRevised(anyhow::Result<moc_protocol::methods::SessionPlanReviseResult>),
     /// 计划版本 diff 回执。
     PlanDiff(anyhow::Result<moc_protocol::methods::SessionPlanDiffResult>),
+    PlanAudits(
+        String,
+        u64,
+        anyhow::Result<moc_protocol::SessionPlanReviewsResult>,
+    ),
     /// 从权威会话状态重新载入待审计划。
     PlanReview(anyhow::Result<moc_protocol::methods::PlanInfo>),
     /// 新执行会话加载完成后，前端才能发起执行提示。

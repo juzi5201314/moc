@@ -25,6 +25,7 @@ pub(crate) mod title;
 pub(crate) mod tools;
 
 mod retry;
+pub(crate) mod review;
 pub(crate) use retry::finish_reask;
 pub(crate) use retry::turn_completed;
 mod lifecycle;
@@ -101,7 +102,17 @@ pub(crate) async fn run_retry(
     // 父回合已结束时只恢复挂起的后台工作，不再请求父模型（非 Plan 模式下挂起的 Fusion 搭档须走 Lead 恢复/接管路径）。
     let completed = {
         let state = record.state.lock().await;
-        (!state.session.is_subagent() && retry::stored_turn_completed(&state.entries)).then(|| {
+        (!state.session.is_subagent()
+            && !state.review.as_ref().is_some_and(|cp| {
+                cp.summary.phase.running()
+                    || matches!(
+                        cp.summary.phase,
+                        moc_protocol::PlanReviewPhase::Failed
+                            | moc_protocol::PlanReviewPhase::Suspended
+                    )
+            })
+            && retry::stored_turn_completed(&state.entries))
+        .then(|| {
             (
                 state.prompt_sequence,
                 state.model.clone(),

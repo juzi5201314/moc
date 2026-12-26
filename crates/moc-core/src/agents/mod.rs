@@ -187,6 +187,7 @@ async fn parent_snapshot(
     Ok(record.state.lock().await.clone())
 }
 
+pub(crate) mod plan_review;
 mod spawn;
 pub(crate) use spawn::spawn;
 mod lifecycle;
@@ -244,6 +245,7 @@ fn info_from_session(
 #[derive(Debug)]
 pub(crate) enum SpawnProfile {
     FixedRole(String),
+    PlanReviewer,
     Sidekick {
         model: String,
     },

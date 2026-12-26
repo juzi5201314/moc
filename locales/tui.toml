@@ -1019,6 +1019,30 @@ not_annotatable = { zh = "当前版本不可添加批注。", en = "This version
 annotation_empty = { zh = "批注正文不能为空。", en = "Annotation body cannot be empty." }
 tab_diff = { zh = "Changes", en = "Changes" }
 tab_plan = { zh = "Plan", en = "Plan" }
+tab_review = { zh = "审查", en = "Review" }
+review_hint = { zh = "Enter 开始或停止 · f 指定重点 · h 展开历史 · [ ] 切换轮次 · g 定位 · d 差异", en = "Enter start/stop · f focus · h history · [ ] round · g jump · d diff" }
+review_focus = { zh = "审查重点", en = "Focus" }
+review_empty = { zh = "独立审查会核对用户需求和代码，自动修订并复核计划。按 Enter 开始，或按 f 输入审查重点。", en = "Check the plan against requirements and code, revise, and verify. Press Enter to start or f to set a focus." }
+review_start = { zh = "开始审查", en = "Start review" }
+review_cancel = { zh = "停止审查", en = "Stop review" }
+review_open = { zh = "待解决", en = "Open" }
+review_dismissed = { zh = "已排除", en = "Dismissed" }
+review_reviewing = { zh = "审查中", en = "Reviewing" }
+review_revising = { zh = "修订中", en = "Revising" }
+review_verifying = { zh = "复核中", en = "Verifying" }
+review_checkingimpossibility = { zh = "核验可行性", en = "Checking feasibility" }
+review_passed = { zh = "审查通过", en = "Passed" }
+review_cancelled = { zh = "已取消", en = "Cancelled" }
+review_failed = { zh = "审查失败", en = "Review failed" }
+review_suspended = { zh = "已挂起", en = "Suspended" }
+review_resolved = { zh = "已处理", en = "Settled" }
+review_optional = { zh = "建议", en = "Suggestions" }
+arbitration = { zh = "独立仲裁", en = "Arbitration" }
+response = { zh = "主代理答复", en = "Planner response" }
+history = { zh = "历史", en = "History" }
+round = { zh = "轮次", en = "Round" }
+impossible = { zh = "目标无法实现", en = "Impossible goal" }
+review_drafts = { zh = "请先提交或清除批注草稿，以免修订后丢失。", en = "Submit or remove draft annotations before reviewing." }
 tab_source = { zh = "Source", en = "Source" }
 chip_model = { zh = "Model", en = "Model" }
 chip_new_model = { zh = "New-session model", en = "New-session model" }
