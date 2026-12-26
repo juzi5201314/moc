@@ -177,18 +177,18 @@ function PriceGrid({
   return (
     <div
       className={cn(
-        "grid gap-1 border-t border-border-subtle px-2 pt-2.5 pb-1",
+        "@container/price grid gap-1 border-t border-border-subtle px-2 pt-2.5 pb-1",
         cells.length === 2 && "grid-cols-2",
         cells.length === 3 && "grid-cols-3",
-        cells.length === 4 && "grid-cols-4",
+        cells.length === 4 && "grid-cols-2 @min-[22rem]/price:grid-cols-4",
       )}
     >
       {cells.map(([label, value]) => (
-        <div key={label} className="rounded-lg px-2 py-1.5">
-          <div className="text-2xs text-text-tertiary">{label}</div>
-          <div className="mt-0.5 text-ui text-foreground tabular-nums">
+        <div key={label} className="min-w-0 rounded-lg px-2 py-1.5">
+          <div className="truncate text-2xs text-text-tertiary">{label}</div>
+          <div className="mt-0.5 whitespace-nowrap text-ui text-foreground tabular-nums">
             {price(value)}
-            <span className="text-2xs text-text-tertiary"> / 1M</span>
+            <span className="whitespace-nowrap text-2xs text-text-tertiary"> / 1M</span>
           </div>
         </div>
       ))}
@@ -813,7 +813,10 @@ export function PickerPanel({
           placeholder={t("mp.search")}
           className="h-10 text-ui"
         />
-        <CommandList className="max-h-80 min-h-0 p-1" onWheel={(event) => event.stopPropagation()}>
+        <CommandList
+          className="max-h-[min(20rem,45dvh)] min-h-0 p-1"
+          onWheel={(event) => event.stopPropagation()}
+        >
           <CommandEmpty className="py-8 text-center text-xs text-text-tertiary">
             {models.length === 0 && !specials?.length ? t("mp.empty") : t("mp.no_match")}
           </CommandEmpty>
@@ -956,7 +959,7 @@ export function PickerPanel({
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
-        className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto p-0 pb-1"
+        className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1.5rem))] max-w-[calc(100vw-1.5rem)] overflow-y-auto p-0 pb-1"
       >
         {activeModel ? (
           <ModelCard
@@ -1009,12 +1012,12 @@ export function ModelPicker({ sessionId, disabled }: { sessionId: string; disabl
         <button
           type="button"
           disabled={disabled}
-          className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-ui text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
+          className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-lg px-2.5 text-ui text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
           aria-label={t("mp.pick")}
         >
-          <span className="max-w-[180px] truncate">{label}</span>
+          <span className="min-w-0 max-w-[180px] truncate">{label}</span>
           {!fusion && parsed.level && parsed.level !== "off" && (
-            <span className="text-text-tertiary">· {parsed.level}</span>
+            <span className="shrink-0 whitespace-nowrap text-text-tertiary">· {parsed.level}</span>
           )}
         </button>
       </PopoverTrigger>

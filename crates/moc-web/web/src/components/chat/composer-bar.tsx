@@ -2598,7 +2598,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     </>
                   )}
 
-                  <div className="ml-auto flex min-w-0 items-center gap-1">
+                  <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-1">
                     {askExpanded && activeAsk ? (
                       <>
                         {activeAsk.questions.length > 1 && (
@@ -2875,7 +2875,9 @@ function ComposerDock({ inline, children }: { inline: boolean; children: React.R
     <div className="moc-chat-pane relative shrink-0 bg-background">
       {/* 渐隐遮罩：转写滚到输入框下方时不硬切 */}
       <div className="pointer-events-none absolute inset-x-0 -top-8 h-8 bg-gradient-to-t from-background to-transparent" />
-      <div className="moc-chat-column pt-1 pb-5">{children}</div>
+      <div className="moc-chat-column pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5">
+        {children}
+      </div>
     </div>
   );
 }
