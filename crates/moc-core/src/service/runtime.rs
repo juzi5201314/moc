@@ -26,6 +26,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PluginRefreshMode {
+    UseFreshnessTtl,
+    CheckFingerprint,
+    ForceRebuild,
+}
+
 async fn project_key(cwd: &Path) -> PathBuf {
     tokio::fs::canonicalize(cwd)
         .await
@@ -1456,23 +1463,76 @@ impl CoreInner {
         )
     }
 
-    /// 获取该项目的插件宿主：没有就发现并加载，目录内容变了就重建。
+    /// 获取该项目的插件宿主：新鲜度窗口内直接返回缓存，过期后在阻塞线程池校验指纹，
+    /// 目录内容变了再重建。
     ///
-    /// 缓存键是工作目录；命中之后还要比对目录指纹，插件目录增删或清单/模块改动都会
-    /// 让旧宿主失效。配置改动改不到文件，由保存配置时清空缓存。
+    /// 缓存键是规范化后的工作目录，同时缓存原始路径到规范化键的映射以保证热命中零系统调用。
+    /// 配置改动改不到插件文件，由保存配置时清空缓存并立即绕过新鲜度窗口重建。
     pub(crate) async fn project_plugins(
         &self,
         cwd: &Path,
     ) -> Result<Arc<moc_plugin::PluginHost>, CoreError> {
-        let config = self.project_config(cwd)?;
-        let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        self.project_plugins_inner(cwd, PluginRefreshMode::UseFreshnessTtl)
+            .await
+    }
+
+    /// 绕过新鲜度窗口在阻塞线程池校验目录指纹：目录未变时复用既有宿主，目录改动则立即重建。
+    /// 供 `plugin/list`、`session/context` 等显式检查接口使用。
+    pub(crate) async fn refresh_project_plugins(
+        &self,
+        cwd: &Path,
+    ) -> Result<Arc<moc_plugin::PluginHost>, CoreError> {
+        self.project_plugins_inner(cwd, PluginRefreshMode::CheckFingerprint)
+            .await
+    }
+
+    async fn project_plugins_inner(
+        &self,
+        cwd: &Path,
+        mode: PluginRefreshMode,
+    ) -> Result<Arc<moc_plugin::PluginHost>, CoreError> {
+        const PLUGIN_HOST_FRESHNESS_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+        let generation = if mode == PluginRefreshMode::UseFreshnessTtl {
+            let now = tokio::time::Instant::now();
+            let (fresh, generation) = {
+                let cache = self.plugin_hosts.lock().await;
+                (
+                    cache.get_fresh(cwd, now, PLUGIN_HOST_FRESHNESS_TTL),
+                    cache.generation(),
+                )
+            };
+            if let Some((canonical_key, host)) = fresh {
+                self.touch_cwd(&canonical_key);
+                return Ok(host);
+            }
+            generation
+        } else {
+            self.plugin_hosts.lock().await.generation()
+        };
+
+        // 以下文件系统与插件激活操作均不得持有 `self.plugin_hosts` 锁，也不能在 Tokio 工作线程上阻塞。
+        let key = project_key(cwd).await;
+        self.touch_cwd(&key);
+        let config = self.config_for_key(&key, true).await?;
         let settings = config.plugins.settings();
-        let stamp = moc_plugin::fingerprint(&key, &config.home, &settings);
-        if let Some(host) = self.plugin_hosts.lock().await.get(&key).cloned()
-            && host.stamp() == stamp
-        {
-            return Ok(host);
+        #[cfg(test)]
+        self.plugin_scan_count.fetch_add(1, Ordering::Relaxed);
+        let inventory =
+            moc_plugin::scan_inventory(key.clone(), config.home.clone(), settings.clone()).await;
+
+        if mode != PluginRefreshMode::ForceRebuild {
+            let mut cache = self.plugin_hosts.lock().await;
+            if let Some(host) = cache.refresh_if_matching(
+                cwd,
+                &key,
+                inventory.stamp(),
+                tokio::time::Instant::now(),
+            ) {
+                return Ok(host);
+            }
         }
+
         // 加载期间不持锁：模块求值可能耗到 load_timeout，不能挡住其它会话。
         let reserved: Vec<&str> = self.tools.all().iter().map(|tool| tool.name()).collect();
         let mut boot = self.boot.clone();
@@ -1482,31 +1542,34 @@ impl CoreInner {
             sessions: Arc::clone(&self.sessions),
             cwd: key.clone(),
         });
-        let host = moc_plugin::PluginHost::start_with_persistence(
-            &key,
-            &config.home,
+        let host = moc_plugin::PluginHost::start_with_inventory(
             &settings,
             &reserved,
-            bridge,
+            Some(bridge),
+            inventory,
         )
         .await;
         // 必须覆盖：命中的旧宿主指纹过期了，`or_insert` 会把它留下、丢掉刚加载的这份。
-        self.plugin_hosts
-            .lock()
-            .await
-            .insert(key, Arc::clone(&host));
+        self.plugin_hosts.lock().await.insert(
+            cwd,
+            key,
+            Arc::clone(&host),
+            tokio::time::Instant::now(),
+            generation,
+        );
         Ok(host)
     }
 
-    /// 丢弃该项目的宿主缓存并重建，忽略指纹；插件在本进程内被停用后靠它恢复。
+    /// 丢弃该项目的宿主缓存并立即绕过新鲜度窗口重建，忽略指纹；插件在本进程内被停用后靠它恢复。
     pub(crate) async fn reload_plugins(
         &self,
         cwd: &Path,
     ) -> Result<Arc<moc_plugin::PluginHost>, CoreError> {
-        // 键必须与 `project_plugins` 一致：先按 canonicalize 后的 cwd 移除，再走正常加载。
-        let key = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+        // 键必须与 `project_plugins` 一致：先按 canonicalize 后的 cwd 移除，再绕过新鲜度窗口重建。
+        let key = project_key(cwd).await;
         self.plugin_hosts.lock().await.remove(&key);
-        self.project_plugins(&key).await
+        self.project_plugins_inner(&key, PluginRefreshMode::ForceRebuild)
+            .await
     }
 
     /// 该项目的插件工具；插件宿主不可用时退化成空列表。
@@ -2116,5 +2179,241 @@ mod tests {
         assert!(is_skill_mutation_event(&make(EventKind::Remove(
             RemoveKind::File
         ))));
+    }
+
+    /// 8 个插件（其中 1 个含 500 文件 `node_modules`）夹具：用于采集冷启动、连续 50 次热查找与
+    /// 并发 Tokio 定时器任务唤醒抖动指标。
+    fn install_benchmark_plugins(cwd: &Path, activate_work_ms: u64) {
+        let plugins_root = cwd.join(".moc/plugins");
+        for idx in 0..8 {
+            let name = format!("bench-{idx}");
+            let dir = plugins_root.join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("plugin.json"),
+                format!(r#"{{"name":"{name}"}}"#),
+            )
+            .unwrap();
+            let body = if activate_work_ms > 0 {
+                format!(
+                    r#"export default {{
+                        activate() {{
+                            const until = Date.now() + {activate_work_ms};
+                            while (Date.now() < until) {{}}
+                        }},
+                        tools: {{
+                            tool_{idx}: {{
+                                description: "bench tool {idx}",
+                                parameters: {{ type: "object" }},
+                                run: () => "ok-{idx}"
+                            }}
+                        }}
+                    }};"#
+                )
+            } else {
+                format!(
+                    r#"export default {{
+                        tools: {{
+                            tool_{idx}: {{
+                                description: "bench tool {idx}",
+                                parameters: {{ type: "object" }},
+                                run: () => "ok-{idx}"
+                            }}
+                        }}
+                    }};"#
+                )
+            };
+            std::fs::write(dir.join("index.js"), body).unwrap();
+            if idx == 0 {
+                let nm = dir.join("node_modules");
+                for pkg in 0..10 {
+                    let pkg_dir = nm.join(format!("pkg-{pkg}"));
+                    std::fs::create_dir_all(&pkg_dir).unwrap();
+                    for file in 0..50 {
+                        std::fs::write(
+                            pkg_dir.join(format!("mod_{file}.js")),
+                            format!("export const v = {file};"),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn plugin_lookup_benchmark_fixture() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = crate::CoreConfig {
+            home: root.path().join("home"),
+            cwd: root.path().join("work"),
+            user_home: Some(root.path().join("userhome")),
+            session_dir: Some(root.path().join("sessions")),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&boot.home).unwrap();
+        std::fs::create_dir_all(&boot.cwd).unwrap();
+        install_benchmark_plugins(&boot.cwd, 30);
+
+        let core = crate::Core::new_with_sandbox_support(
+            boot.clone(),
+            crate::sandbox::SandboxSupport::full_only(),
+        )
+        .unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_timer = Arc::clone(&stop);
+        let timer = tokio::spawn(async move {
+            let interval = std::time::Duration::from_millis(2);
+            let mut max_jitter = std::time::Duration::ZERO;
+            let mut ticks = 0usize;
+            while !stop_timer.load(Ordering::Relaxed) {
+                let start = std::time::Instant::now();
+                tokio::time::sleep(interval).await;
+                let jitter = start.elapsed().saturating_sub(interval);
+                if jitter > max_jitter {
+                    max_jitter = jitter;
+                }
+                ticks += 1;
+            }
+            (ticks, max_jitter)
+        });
+
+        let cold_start = std::time::Instant::now();
+        let host = core.inner.project_plugins(&boot.cwd).await.unwrap();
+        let cold_elapsed = cold_start.elapsed();
+        assert_eq!(host.info().len(), 8);
+        assert_eq!(
+            core.inner.plugin_scan_count.load(Ordering::Relaxed),
+            1,
+            "冷启动应仅执行一次目录扫描"
+        );
+
+        let hot_start = std::time::Instant::now();
+        for _ in 0..50 {
+            let next = core.inner.project_plugins(&boot.cwd).await.unwrap();
+            assert!(Arc::ptr_eq(&host, &next));
+        }
+        let hot_50_elapsed = hot_start.elapsed();
+        assert_eq!(
+            core.inner.plugin_scan_count.load(Ordering::Relaxed),
+            1,
+            "新鲜度窗口内连续 50 次热查找不得重新扫描文件系统"
+        );
+
+        // 模拟 TTL 过期后的后台指纹刷新（目录未变动，复用同一宿主）。
+        {
+            let mut cache = core.inner.plugin_hosts.lock().await;
+            cache.expire_all_for_test();
+        }
+        let refresh_start = std::time::Instant::now();
+        let refreshed = core.inner.project_plugins(&boot.cwd).await.unwrap();
+        let refresh_elapsed = refresh_start.elapsed();
+        assert!(Arc::ptr_eq(&host, &refreshed));
+        assert_eq!(
+            core.inner.plugin_scan_count.load(Ordering::Relaxed),
+            2,
+            "TTL 过期后应执行一次后台指纹刷新"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let (ticks, max_jitter) = timer.await.unwrap();
+        eprintln!(
+            "[plugin-bench] cold_start={:?}, hot_50={:?} ({:?}/call), ttl_refresh={:?}, timer_ticks={}, max_jitter={:?}",
+            cold_elapsed,
+            hot_50_elapsed,
+            hot_50_elapsed / 50,
+            refresh_elapsed,
+            ticks,
+            max_jitter
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn project_plugins_ttl_cache_avoids_rescan_and_reload_bypasses_ttl() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = crate::CoreConfig {
+            home: root.path().join("home"),
+            cwd: root.path().join("work"),
+            user_home: Some(root.path().join("userhome")),
+            session_dir: Some(root.path().join("sessions")),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&boot.home).unwrap();
+        std::fs::create_dir_all(&boot.cwd).unwrap();
+        let plugin_dir = boot.cwd.join(".moc/plugins/demo");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("plugin.json"), r#"{"name":"demo"}"#).unwrap();
+        std::fs::write(
+            plugin_dir.join("index.js"),
+            "export default { prompt: () => 'v1' };",
+        )
+        .unwrap();
+
+        let core = crate::Core::new_with_sandbox_support(
+            boot.clone(),
+            crate::sandbox::SandboxSupport::full_only(),
+        )
+        .unwrap();
+
+        let alias_cwd = boot.cwd.join(".");
+        let first = core.inner.project_plugins(&alias_cwd).await.unwrap();
+        assert_eq!(core.inner.plugin_scan_count.load(Ordering::Relaxed), 1);
+
+        // 新鲜度窗口内即使修改文件，热查找也应直接命中内存缓存且不触发扫描。
+        std::fs::write(
+            plugin_dir.join("index.js"),
+            "export default { prompt: () => 'v2-changed' };",
+        )
+        .unwrap();
+        let second = core.inner.project_plugins(&alias_cwd).await.unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "TTL 内热查找必须返回同一个 Arc<PluginHost>"
+        );
+        assert_eq!(
+            core.inner.plugin_scan_count.load(Ordering::Relaxed),
+            1,
+            "TTL 内连续热查找不得重新扫描文件系统"
+        );
+
+        // 显式 reload_plugins 必须立即绕过新鲜度窗口并重建宿主。
+        let reloaded = core.inner.reload_plugins(&alias_cwd).await.unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &reloaded),
+            "reload_plugins 必须立即绕过 TTL 返回新宿主"
+        );
+        assert_eq!(core.inner.plugin_scan_count.load(Ordering::Relaxed), 2);
+
+        // 修改文件并推进时钟超过 2s TTL，下一次查找应检测到改动并重建宿主。
+        std::fs::write(
+            plugin_dir.join("index.js"),
+            "export default { prompt: () => 'v3-after-ttl-expiry' };",
+        )
+        .unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(3)).await;
+        let after_ttl = core.inner.project_plugins(&alias_cwd).await.unwrap();
+        assert!(
+            !Arc::ptr_eq(&reloaded, &after_ttl),
+            "TTL 过期后应检测到插件文件变更并重建宿主"
+        );
+        assert_eq!(core.inner.plugin_scan_count.load(Ordering::Relaxed), 3);
+
+        // 再次推进时钟超过 2s 但不改文件：指纹一致，应复用同一宿主并刷新新鲜度窗口。
+        tokio::time::advance(std::time::Duration::from_secs(3)).await;
+        let refreshed = core.inner.project_plugins(&alias_cwd).await.unwrap();
+        assert!(
+            Arc::ptr_eq(&after_ttl, &refreshed),
+            "指纹未变时 TTL 刷新应复用既有宿主"
+        );
+        assert_eq!(core.inner.plugin_scan_count.load(Ordering::Relaxed), 4);
+
+        let hot_again = core.inner.project_plugins(&alias_cwd).await.unwrap();
+        assert!(Arc::ptr_eq(&after_ttl, &hot_again));
+        assert_eq!(
+            core.inner.plugin_scan_count.load(Ordering::Relaxed),
+            4,
+            "刷新后重新进入新鲜度窗口，热查找不应再次扫描"
+        );
     }
 }
