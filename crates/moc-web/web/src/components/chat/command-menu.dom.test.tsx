@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { MotionConfig } from "motion/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -703,7 +703,7 @@ it("ComposerBar 已有正文时可直接输入 /swarm 前置命令，输入 /hel
   }
 });
 
-it("ComposerBar 方案 C：/us 回车展开 /usage 并保持无高亮，/usage 精确回车直达，Default 行可点击", () => {
+it("ComposerBar 方案 C：/us 回车展开 /usage 并保持无高亮，/usage 精确回车直达，Default 行可点击", async () => {
   stubBrowserEnv(1280);
   Object.defineProperties(Range.prototype, {
     getClientRects: { configurable: true, value: () => [] },
@@ -769,7 +769,12 @@ it("ComposerBar 方案 C：/us 回车展开 /usage 并保持无高亮，/usage �
         </TooltipProvider>
       </MotionConfig>,
     );
-    const editor = view.container.querySelector(".cm-content") as HTMLElement;
+    let editor: HTMLElement | null = null;
+    await waitFor(() => {
+      editor = view.container.querySelector(".cm-content") as HTMLElement | null;
+      expect(editor).not.toBeNull();
+    });
+    if (!editor) throw new Error("expected .cm-content");
 
     // 1. 模糊输入 `/us` 按 Enter：展开 `/usage ` 并打开参数菜单，但子命令均未选中。
     fireEvent.keyDown(editor, { key: "Enter" });

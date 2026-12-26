@@ -134,10 +134,12 @@ it("排队后 Ask 隔离撤销历史，编辑器一次 Esc 收起并恢复待发
     </TooltipProvider>,
   );
   const editor = () => view.container.querySelector(".cm-content") as HTMLElement;
+  await waitFor(() => expect(editor()).toBeTruthy());
   fireEvent.keyDown(editor(), { key: "Enter", ctrlKey: !usePrefs.getState().queueOnEnter });
   expect(view.getByText("稍后发送")).toBeTruthy();
   act(() => useTranscript.setState({ asks: { [SESSION_ID]: [request] } }));
   await waitFor(() => expect(view.queryByText("稍后发送")).toBeNull());
+  await view.findByRole("button", { name: "Skip" });
   act(() => editor().focus());
   fireEvent.keyDown(editor(), { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
   const key = askDraftKey(request.request_id, "mode");

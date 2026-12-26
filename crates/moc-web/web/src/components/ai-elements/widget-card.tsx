@@ -52,6 +52,7 @@ import {
   buildWidgetFontCss,
   readWidgetTokens,
 } from "./widget-document";
+import { WIDGET_INTERACTIVE_GROW_EVENT } from "./widget-events";
 import { sanitizeFilename, type WidgetChrome } from "./widget-fence";
 
 /** 轻度折中隔离策略：放行脚本、表单、下载与弹窗；不授予 allow-same-origin，阻断读取 moc-token 与宿主 DOM。 */
@@ -68,8 +69,7 @@ const PAINT_FALLBACK_MS = 450;
 const MAX_BRIDGE_COPY_BYTES = 512 * 1024;
 const MAX_BRIDGE_PROMPT_BYTES = 16 * 1024;
 
-/** 光标位于 iframe 内时组件变高前在 iframe 元素上派发的冒泡事件；会话列表据此暂停贴底与末尾锚定，让内容向下展开。 */
-export const WIDGET_INTERACTIVE_GROW_EVENT = "moc-widget-interactive-grow";
+export { WIDGET_INTERACTIVE_GROW_EVENT };
 
 function readResponsiveMaxHeight(): number {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {

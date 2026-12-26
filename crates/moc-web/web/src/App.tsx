@@ -2,15 +2,11 @@ import { Loader2Icon } from "lucide-react";
 import { domAnimation, LazyMotion, MotionConfig } from "motion/react";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { BrowserWaitingBar } from "@/components/chat/browser-waiting-bar";
-import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
 import { useDelayedFlag } from "@/components/common/motion";
-import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
-import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
 import { AppFrame } from "@/components/layout/AppFrame";
-import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { settingsDialog } from "@/components/settings/settings-entry";
 import { SettingsContent, SettingsFrame } from "@/components/settings/settings-loading";
 import { WorkspaceSidebar } from "@/components/sidebar/workspace-sidebar";
@@ -33,6 +29,22 @@ import "@/store/composer-persist";
 import "@/store/connection";
 import "@/store/dispatch";
 
+const ChatThread = lazy(() =>
+  import("@/components/chat/chat-thread").then((m) => ({ default: m.ChatThread })),
+);
+const SubagentComposer = lazy(() =>
+  import("@/components/panels/subagent-composer").then((m) => ({ default: m.SubagentComposer })),
+);
+const DeleteSessionDialog = lazy(() =>
+  import("@/components/dialogs/delete-session-dialog").then((m) => ({
+    default: m.DeleteSessionDialog,
+  })),
+);
+const DeleteWorkspaceDialog = lazy(() =>
+  import("@/components/dialogs/delete-workspace-dialog").then((m) => ({
+    default: m.DeleteWorkspaceDialog,
+  })),
+);
 const InspectorPanel = lazy(() =>
   import("@/components/panels/inspector-panel").then((m) => ({ default: m.InspectorPanel })),
 );
@@ -128,6 +140,8 @@ export function App() {
   const doctorOpen = useUi((state) => state.doctor);
   const monitorOpen = useUi((state) => state.monitor);
   const contextDialogOpen = useUi((state) => state.contextDialog !== null);
+  const confirmDeleteOpen = useUi((state) => state.confirmDelete !== null);
+  const confirmDeleteWorkspaceOpen = useUi((state) => state.confirmDeleteWorkspace !== null);
   const settingsOpen = useUi((state) => state.settings.open);
   const active = useTabs((state) => state.active);
   const sessionId = active ?? "draft-session";
@@ -257,7 +271,9 @@ export function App() {
                     >
                       <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
                       {focusedReady ? (
-                        <ChatThread sessionId={focusedAgentId} />
+                        <Suspense fallback={<InspectorLoadingFallback />}>
+                          <ChatThread sessionId={focusedAgentId} />
+                        </Suspense>
                       ) : (
                         <div className="flex flex-1 items-center justify-center">
                           {showFocusedSpinner && (
@@ -265,12 +281,14 @@ export function App() {
                           )}
                         </div>
                       )}
-                      <SubagentComposer
-                        parentSessionId={focusedParentId}
-                        agentId={focusedAgentId}
-                        variant="full"
-                        onEscapeEmpty={() => popSubagentFocus(sessionId)}
-                      />
+                      <Suspense fallback={null}>
+                        <SubagentComposer
+                          parentSessionId={focusedParentId}
+                          agentId={focusedAgentId}
+                          variant="full"
+                          onEscapeEmpty={() => popSubagentFocus(sessionId)}
+                        />
+                      </Suspense>
                     </div>
                   ) : stage === "welcome" ? (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
@@ -285,7 +303,9 @@ export function App() {
                   ) : (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
                       <SessionHeader sessionId={sessionId} />
-                      <ChatThread sessionId={sessionId} />
+                      <Suspense fallback={<InspectorLoadingFallback />}>
+                        <ChatThread sessionId={sessionId} />
+                      </Suspense>
                       <BrowserWaitingBar sessionId={sessionId} />
                       <ComposerBar sessionId={sessionId} />
                     </div>
@@ -312,8 +332,12 @@ export function App() {
               <LazyModal active={quickOpen}>
                 <QuickOpenDialog sessionId={sessionId} />
               </LazyModal>
-              <DeleteSessionDialog />
-              <DeleteWorkspaceDialog />
+              <LazyModal active={confirmDeleteOpen}>
+                <DeleteSessionDialog />
+              </LazyModal>
+              <LazyModal active={confirmDeleteWorkspaceOpen}>
+                <DeleteWorkspaceDialog />
+              </LazyModal>
               <LazyModal active={toolsSession !== null}>
                 <ToolsDialog
                   sessionId={toolsSession}

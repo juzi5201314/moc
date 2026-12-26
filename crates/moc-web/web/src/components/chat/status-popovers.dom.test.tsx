@@ -178,7 +178,7 @@ it("展示 Messages 与 Overhead 分组（含子项占比），点击 Compact…
   const modelTrigger = ui.getByRole("button", { name: "压缩模型" });
   expect(modelTrigger.textContent).toContain("Current model (m)");
   fireEvent.click(modelTrigger);
-  fireEvent.click(ui.getByText("fast"));
+  fireEvent.click(await ui.findByText("fast"));
   expect(modelTrigger.textContent).toContain("fast · medium");
   fireEvent.click(ui.getByRole("button", { name: "Compact" }));
 

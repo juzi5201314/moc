@@ -38,7 +38,7 @@ export type ComposerEditorHandle = {
   commandChipElement: () => HTMLElement | null;
 };
 
-type Props = {
+export type ComposerEditorProps = {
   value: string;
   /** 升序、互不重叠，坐标对应 `value`。 */
   chips: EditorChip[];
@@ -55,8 +55,8 @@ type Props = {
   onBlur?: () => void;
   /** 点击可交互胶囊（如带非自然语言参数的命令胶囊）时触发。 */
   onChipClick?: (chip: EditorChip, element: HTMLElement) => void;
-  /** 返回 true 表示已处理，编辑器不再按默认键位响应。 */
-  onKeyDown: (event: KeyboardEvent, view: EditorView) => boolean;
+  /** 返回 true 表示已处理，编辑器不再按默认键位响应。回退 textarea 阶段 view 为 null。 */
+  onKeyDown: (event: KeyboardEvent, view: EditorView | null) => boolean;
   onPaste: (event: ClipboardEvent, view: EditorView) => boolean;
   onCopy: (event: ClipboardEvent, view: EditorView, cut: boolean) => boolean;
   ref?: Ref<ComposerEditorHandle>;
@@ -243,7 +243,7 @@ export function ComposerEditor({
   onPaste,
   onCopy,
   ref,
-}: Props) {
+}: ComposerEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const handlers = useRef({ onChange, onCursor, onBlur, onChipClick, onKeyDown, onPaste, onCopy });
