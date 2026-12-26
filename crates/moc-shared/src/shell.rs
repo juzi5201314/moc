@@ -15,7 +15,7 @@ use std::time::Duration;
 use moc_i18n::t;
 use moc_protocol::ShellTestResult;
 
-pub use moc_env::ShellKind;
+pub use moc_env_types::ShellKind;
 
 /// 选中的 shell：类型与可执行文件路径。
 #[derive(Debug, Clone, PartialEq, Eq)]

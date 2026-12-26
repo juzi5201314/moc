@@ -1,8 +1,7 @@
-//! 零外部依赖的跨 crate 基础环境类型与用户目录工具。
-//!
-//! 抽离 `ShellKind` 与 `home_dir` 供 `moc-shared` 与 `moc-bash-guard` 共同重导出，
-//! 既解除前端对 `moc-bash-guard` / `brush-parser` 的编译依赖，也避免 `moc-bash-guard`
-//! 反向依赖 `moc-shared` 而阻塞工作区早期并行编译。
+//! `moc-bash-guard` 与 `moc-shared` 共用的 Shell 类型和主目录探测。
+//! 只用标准库，两个调用方可独立编译。
+
+#![forbid(unsafe_code)]
 
 #[cfg(windows)]
 use std::ffi::OsString;

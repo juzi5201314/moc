@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-env", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workspace-hack"]
+members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-env-types", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-web-host", "crates/moc-workspace-hack"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -74,8 +74,8 @@ rustix = { version = "1", features = ["event"] }
 rquickjs = { version = "=0.14.0", features = ["loader"] }
 # 命令语法扫描、安全护栏与持久化放行规则（独立于协议/LLM，提前并行编译）
 moc-bash-guard = { path = "crates/moc-bash-guard" }
-# 零外部依赖的环境基础类型（ShellKind / home_dir），供 moc-shared 与 moc-bash-guard 共用
-moc-env = { path = "crates/moc-env" }
+# 零外部依赖的运行环境基础类型（ShellKind 与主目录探测）
+moc-env-types = { path = "crates/moc-env-types" }
 # 用户面文案本地化：workspace 单份静态排序目录（build.rs 线性解析 locales/*.toml）
 moc-i18n = { path = "crates/moc-i18n" }
 moc-llm-types = { path = "crates/moc-llm-types" }
@@ -85,6 +85,8 @@ moc-tok = { path = "crates/moc-tok" }
 moc-chart = { path = "crates/moc-chart" }
 # 前端与核心共用的轻量运行时基础库与宿主契约（打破前端与 moc-core 串行编译依赖）
 moc-shared = { path = "crates/moc-shared" }
+# Web 前端专属宿主契约与浏览器 DTO 映射（隔离 moc-browser 与生图重型依赖，避免波及 TUI / ACP）
+moc-web-host = { path = "crates/moc-web-host" }
 # 工作区内部特征统一占位库（零新外部依赖，消除切换 -p / build / test 的级联重编）
 moc-workspace-hack = { path = "crates/moc-workspace-hack" }
 # 图像编解码（moc-llm / moc-browser / moc-tui / moc-web 统一 feature 集合；AVIF 仅 moc-web 直接走 ravif，避免 rav1e 阻塞关键路径）

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-pub use moc_env::home_dir;
+pub use moc_env_types::home_dir;
 
 /// 返回用户主目录下的内置默认工作区路径。
 pub fn default_workspace(home: &std::path::Path) -> PathBuf {

@@ -10,10 +10,9 @@ doctest = false
 
 [dependencies]
 moc-workspace-hack.workspace = true
-moc-env.workspace = true
-moc-browser = { path = "../moc-browser" }
+moc-env-types.workspace = true
 moc-i18n.workspace = true
-moc-llm = { path = "../moc-llm" }
+moc-llm-types.workspace = true
 moc-protocol = { path = "../moc-protocol" }
 fs4.workspace = true
 libc.workspace = true

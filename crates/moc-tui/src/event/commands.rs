@@ -438,7 +438,7 @@ pub(super) fn dispatch_command(
         }
         CommandId::Monitor => app.set_modal(Some(Modal::Monitor)),
         CommandId::Doctor => app.push_note(
-            crate::doctor::report(app),
+            crate::doctor::report(app, &connection.host.probe_browser()),
             crate::transcript::NoteTone::Info,
         ),
         CommandId::Help => app.set_modal(Some(Modal::Help { scroll: 0 })),

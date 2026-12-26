@@ -34,20 +34,21 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 ## Workspace 结构
 
 - `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、循环保护
+- `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind` 与主目录探测），供 `moc-bash-guard` 与 `moc-shared` 共用
 - `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）
-- `crates/moc-env` — 零外部依赖的环境基础类型（`ShellKind` 与 `home_dir`），供 `moc-shared` 与 `moc-bash-guard` 共用，解除前端对安全护栏的编译耦合
-- `crates/moc-shared` — 前后端与内核共用基础库与类型擦除宿主契约（版本、配置目录、预设、共享 DTO、`TuiHost`/`WebHost`/`AcpHost`）
+- `crates/moc-shared` — 前后端与内核共用轻量基础库与类型擦除宿主契约（版本、配置目录、预设、路径/Shell/附件/进程监控、`SharedError`、`TuiHost`/`AcpHost`），不依赖 `moc-bash-guard`、`moc-browser` 或 `moc-llm`
+- `crates/moc-web-host` — Web 前端专属宿主契约（`WebHost`/`WebImageModel`/`WebImageRequest`）与浏览器 DTO 映射，隔离 `moc-browser` 与生图重型依赖以免波及 TUI / ACP
 - `crates/moc-chart` — 表格转图表规划层（零外部依赖）
 - `crates/moc-workspace-hack` — 内部特性统一占位库，避免切换 `-p` / `build` / `test` 触发重复编译
 - `crates/moc-browser` — Chromium 探测、CDP 1.3 双模传输、跨帧 ARIA 快照、QuickJS Playwright Facade 与 Screencast 推流（见 `docs/browser.md`）
 - `crates/moc-i18n` — 全工作区本地化目录（构建期解析 `locales/*.toml`，零运行时依赖）
 - `crates/moc-tok` — 多家族离线分词计数（OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
-- `crates/moc-llm-types` — 协议层与供应商共用的消息、归档正文、媒体描述、工具和用量类型，不依赖网络或异步运行时
+- `crates/moc-llm-types` — 消息、归档正文、媒体、工具、用量与模型协议配置类型，以及进程级 HTTP 流量计数器，不依赖 HTTP 客户端或异步运行时
 - `crates/moc-llm` — 上游模型传输与编解码（OpenAI / Anthropic / Gemini / 兼容网关）
 - `crates/moc-protocol` — JSON-RPC 协议层与按需 `schema` 特性
 - `crates/moc-mcp` — MCP 客户端（rmcp）
 - `crates/moc-plugin` / `moc-ptc-protocol` / `moc-ptc-worker` — 本地 JS 插件系统与 PTC（内嵌 QuickJS worker）
-- `crates/moc-tui` / `moc-web` / `moc-acp` — 三套前端（编译期仅依赖 `moc-shared` / `moc-protocol`，与 `moc-core` 并行构建）
+- `crates/moc-tui` / `moc-web` / `moc-acp` — 三套前端通过 `moc-shared` 和 `moc-protocol` 接入内核，Web 另用 `moc-web-host`；生产构建时可与 `moc-core` 并行编译
 - `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）与内嵌 PTC worker 入口
 - `webui` — `crates/moc-web/web` 的 symlink
 - `assets/icons/` — 品牌图标母版（深/浅 1024px PNG）与 Windows 多尺寸 `.ico`
