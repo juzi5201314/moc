@@ -64,8 +64,7 @@ ruff_text_size = "=0.0.25"
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts"] }
 flate2 = "1"
 zstd = "0.13"
-# WebUI 静态资源预压缩（构建期 Brotli 编码器 + 运行期轻量纯 Rust 解压器）
-brotli = { version = "9.1.5", default-features = false, features = ["std"] }
+# WebUI 静态资源运行期轻量纯 Rust 解压器（仅面向不支持 Accept-Encoding: br 的客户端回退）
 brotli-decompressor = { version = "6.4.2", default-features = false, features = ["std"] }
 # 全局内存分配器：消除 Linux musl 默认 mallocng 锁争用并改善跨平台 RSS 碎片归还
 mimalloc = { version = "0.1.52", features = ["no_thp"] }
@@ -101,7 +100,7 @@ tokio-tungstenite = "0.29.0"
 [profile.dev]
 debug = "line-tables-only"
 
-# proc-macro 与 build.rs 去除调试信息并采用中度优化（opt-level=2），加速宏展开与构建期 Brotli 压缩。
+# proc-macro 与构建脚本去除调试信息并采用中度优化（opt-level=2），加速宏展开与代码生成。
 [profile.dev.build-override]
 opt-level = 2
 debug = false
@@ -137,14 +136,21 @@ opt-level = 2
 [profile.test]
 debug = "line-tables-only"
 
-# 发布产物采用体积优先分层优化：全局 opt-level = "s" + ThinLTO + 单 CGU + strip，
-# 消除跨 crate 死代码与泛型重复单态化，大幅缩小 .text 与 unwind 表并降低冷启动代码页 RSS；
+# 发布产物采用体积与构建速度平衡的分层优化：全局 opt-level = "s" + ThinLTO + 并行 CGU + strip，
+# 在跨 crate 死代码消除与代码体积可控的前提下并行代码生成（4 核冷编译实测：CGU=1 耗时 732.8s、
+# moc-core 167.8s、moc-cli 141.9s、体积 66.69 MiB；CGU=16 下 moc-cli ThinLTO 达 313.0s、体积 74.10 MiB
+# (+11.12%，超 3% 门禁)；收敛至 CGU=8 后总耗时 713.3s、moc-core 降至 90.4s、体积 72.33 MiB (+8.47%)）；
 # 保留 panic = "unwind" 以维持工具 E_TOOL_PANIC 隔离、TUI 终端恢复与 Web 多会话稳定性。
 [profile.release]
 opt-level = "s"
 lto = "thin"
-codegen-units = 1
+codegen-units = 8
 strip = true
+
+# 极致体积归档档位：显式需要最小二进制体积时以单 CGU 换取更深跨函数优化（cargo build --profile dist --bin moc）。
+[profile.dist]
+inherits = "release"
+codegen-units = 1
 
 # CPU 密集型热路径底层库保留高优化等级，确保压缩、加密、分词、搜索与图像处理吞吐不降级。
 [profile.release.package.moc-tok]
@@ -176,7 +182,7 @@ opt-level = 3
 [profile.release.package.rav1e]
 opt-level = 2
 
-# release 构建脚本与 proc-macro 开启优化且不生成调试信息，防止 moc-web build.rs 在 -O0 下慢速压缩。
+# release 下 proc-macro 与构建脚本开启中度优化且不生成调试信息，加速宏展开。
 [profile.release.build-override]
 opt-level = 2
 debug = false

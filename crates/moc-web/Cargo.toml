@@ -45,5 +45,4 @@ flate2.workspace = true
 ttf-parser.workspace = true
 
 [build-dependencies]
-brotli.workspace = true
 serde_json.workspace = true

@@ -20,6 +20,28 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_package_supports_default_release_and_custom_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                for profile in ("release", "dist"):
+                    with self.subTest(profile=profile):
+                        binary = root / "target" / release.PLATFORMS["linux-x86_64-musl"] / profile / "moc"
+                        binary.parent.mkdir(parents=True, exist_ok=True)
+                        binary.write_text("#!/usr/bin/env bash\nprintf 'moc 1.2.3\\n'\n", encoding="utf-8")
+                        binary.chmod(0o755)
+                        out = root / f"out-{profile}"
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            if profile == "release":
+                                release.package("v1.2.3", "linux-x86_64-musl", out)
+                            else:
+                                release.package("v1.2.3", "linux-x86_64-musl", out, profile=profile)
+                        release.verify_platform_assets("v1.2.3", "linux-x86_64-musl", out)
+            finally:
+                os.chdir(original_cwd)
+
     def test_semver_channels_and_invalid_tags(self):
         ordered = [
             "v0.1.9", "v0.2.0-beta.1", "v0.2.0-beta.2", "v0.2.0-rc.2",
