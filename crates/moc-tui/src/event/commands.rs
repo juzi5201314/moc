@@ -128,7 +128,7 @@ pub(super) fn gate_notice(
     }
 }
 
-pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, line: String) {
+pub(crate) fn execute_command(app: &mut App, connection: &EmbeddedConnection, line: String) {
     if app.skills_compacting && !matches!(line.trim(), "/quit" | "/exit") {
         app.set_notice(t!("tui.cmd.skills_busy"));
         return;

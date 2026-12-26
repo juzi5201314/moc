@@ -22,7 +22,7 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyModifiers;
 
 /// 鼠标事件：上下文点击需要连接，其余交互保持无连接处理。
-pub(super) fn handle_mouse_with_connection(
+pub(crate) fn handle_mouse_with_connection(
     app: &mut App,
     connection: &EmbeddedConnection,
     mouse: crossterm::event::MouseEvent,

@@ -6,7 +6,9 @@ mod forms;
 mod providers;
 mod render;
 
-use providers::{ModelSubTab, ProviderAction, ProviderSubTab, Providers};
+#[doc(hidden)]
+pub use providers::{ProviderAction, Providers, TAB as PROVIDERS_TAB};
+use providers::{ModelSubTab, ProviderSubTab};
 
 use crate::{
     app::{App, ConfigWrite},
@@ -524,6 +526,29 @@ pub use persistence::apply_model_role;
 pub use persistence::browser_test_response;
 pub use persistence::finish_save;
 pub use persistence::response;
+
+pub(crate) fn adopt_for_test(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    document: SettingsDocument,
+    keep_local: bool,
+) {
+    persistence::adopt(app, connection, document, keep_local);
+}
+
+impl SettingsPanel {
+    pub(crate) fn set_value_for_test(&mut self, path: &[String], value: Value) {
+        self.set_value(path, value);
+    }
+
+    pub(crate) fn select_path_for_test(&mut self, path: &[String]) {
+        self.select_path(path);
+    }
+
+    pub(crate) fn snapshot_for_test(&self, label: &str) -> Snapshot {
+        self.snapshot(label)
+    }
+}
 
 pub fn get<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
     let mut value = value;

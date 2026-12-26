@@ -99,7 +99,8 @@ impl App {
         }
     }
 
-    pub(crate) fn open_model_picker_for(
+    #[doc(hidden)]
+    pub fn open_model_picker_for(
         &mut self,
         current: String,
         specials: &[(&str, String)],

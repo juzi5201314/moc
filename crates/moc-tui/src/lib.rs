@@ -22,6 +22,8 @@ mod history_page;
 pub mod input;
 pub mod interaction;
 pub mod modal;
+#[cfg(test)]
+pub(crate) mod mock_host;
 pub mod model_history;
 pub mod protocol;
 pub mod queue;
@@ -30,6 +32,8 @@ pub mod render;
 pub mod settings;
 pub mod subagent;
 pub mod terminal;
+#[doc(hidden)]
+pub mod test_support;
 pub mod theme;
 pub mod transcript;
 pub mod transcript_restore;

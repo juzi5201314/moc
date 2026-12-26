@@ -1,14 +1,20 @@
-use super::*;
-use crate::event::modal_key::handle_modal_key;
-use crate::event::usage::usage_table;
-use crossterm::event::KeyCode;
-use crossterm::event::KeyModifiers;
-use moc_core::Core;
-use moc_protocol::ConfigGet;
-use moc_protocol::ConfigGetParams;
-use moc_protocol::SessionNew;
-use moc_protocol::SessionNewParams;
-use moc_protocol::SessionUpdate;
+//! TUI 模型与配置选择器对接真实 Core 的集成测试。
+
+use moc_core::{Core, CoreConfig};
+use moc_protocol::{
+    ConfigGet, ConfigGetParams, SessionEngine, SessionNew, SessionNewParams, SessionUpdate,
+};
+use moc_tui::TuiOptions;
+use moc_tui::app::App;
+use moc_tui::modal::{DetailRow, FUSION_ENTRY_SELECTOR, Modal, ModelTarget, detail_rows, fusion_selector};
+use moc_tui::protocol::{AppEvent, EmbeddedConnection, UiUpdate, connect_embedded};
+use moc_tui::test_support::crossterm::event::{KeyCode, KeyModifiers};
+use moc_tui::test_support::{
+    History, RowKind, SettingsPanel, View, apply_ui_update, attach_session, bootstrap,
+    handle_modal_key, settings_handle_key,
+};
+use moc_tui::theme::Theme;
+use tokio::sync::mpsc::unbounded_channel;
 
 #[tokio::test]
 async fn startup_selects_then_remembers_model_and_resume_ignores_missing_preference() {
@@ -30,7 +36,7 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
         format!("language='zh'\n[models.roles]\ntitle='local'\n[providers.p]\napi='openai_chat'\nbase_url='{}/v1'\n[providers.p.models.m]\n[plugins]\nenabled=false\n", upstream.uri()),
     )
     .unwrap();
-    let core = Core::new(moc_core::CoreConfig {
+    let core = Core::new(CoreConfig {
         home: root.path().to_owned(),
         cwd: root.path().to_owned(),
         session_dir: Some(root.path().join("sessions")),
@@ -126,12 +132,9 @@ async fn startup_selects_then_remembers_model_and_resume_ignores_missing_prefere
 
 /// `/config` 的模型角色字段与 `Ctrl+P` 共用选择器：候选取自 core（带思考等级），
 /// 选中后写回该字段的配置值，不切换会话模型。
-
 #[tokio::test]
 async fn config_model_role_picker_shares_the_searchable_picker() {
     moc_i18n::set_locale("zh");
-    use crate::settings::{History, RowKind, SettingsPanel, View};
-    use moc_core::{Core, CoreConfig};
     use moc_protocol::methods::SettingsDocument;
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
@@ -153,7 +156,7 @@ async fn config_model_role_picker_shares_the_searchable_picker() {
     })
     .unwrap();
     let (events, _receiver) = unbounded_channel();
-    let connection = crate::protocol::connect_embedded(core.clone(), events.clone())
+    let connection = connect_embedded(core.clone(), events.clone())
         .await
         .unwrap();
     let mut app = App::new(Theme::global(), events);
@@ -225,12 +228,12 @@ async fn config_model_role_picker_shares_the_searchable_picker() {
         panel.selected = index;
     }
 
-    crate::settings::handle_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
+    settings_handle_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
     assert!(
         matches!(
             &app.modal,
             Some(Modal::Model {
-                target: crate::modal::ModelTarget::Config { path, .. },
+                target: ModelTarget::Config { path, .. },
                 ..
             }) if *path == role
         ),
@@ -318,7 +321,6 @@ async fn config_model_role_picker_shares_the_searchable_picker() {
 #[tokio::test]
 async fn session_fusion_pair_flows_through_slot_pickers() {
     moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
 
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -337,7 +339,7 @@ async fn session_fusion_pair_flows_through_slot_pickers() {
     })
     .unwrap();
     let (events, _receiver) = unbounded_channel();
-    let connection = crate::protocol::connect_embedded(core.clone(), events.clone())
+    let connection = connect_embedded(core.clone(), events.clone())
         .await
         .unwrap();
     let mut app = App::new(Theme::global(), events);
@@ -348,11 +350,7 @@ async fn session_fusion_pair_flows_through_slot_pickers() {
         .unwrap()
         .models;
 
-    app.open_model_picker_for(
-        "test/big:low".into(),
-        &[],
-        crate::modal::ModelTarget::Session,
-    );
+    app.open_model_picker_for("test/big:low".into(), &[], ModelTarget::Session);
 
     // Fusion 特殊项排在候选首位；→ 进入详情卡，焦点落在 Lead 行。
     let Some(Modal::Model {
@@ -361,13 +359,13 @@ async fn session_fusion_pair_flows_through_slot_pickers() {
     else {
         panic!("模型选择器应打开");
     };
-    assert_eq!(entries[0].selector, crate::modal::FUSION_ENTRY_SELECTOR);
+    assert_eq!(entries[0].selector, FUSION_ENTRY_SELECTOR);
     picker.selected = 0;
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Right);
     let Some(Modal::Model { detail, .. }) = app.modal.as_ref() else {
         panic!("模型选择器应保持打开");
     };
-    assert_eq!(detail.focus, Some(crate::modal::DetailRow::Lead));
+    assert_eq!(detail.focus, Some(DetailRow::Lead));
     assert_eq!(
         detail.fusion.lead, "test/big:low",
         "无默认组合时沿用当前执行模型"
@@ -397,7 +395,7 @@ async fn session_fusion_pair_flows_through_slot_pickers() {
     };
     assert_eq!(detail.fusion.lead, "test/big:max");
     assert_eq!(
-        crate::modal::fusion_selector(&detail.fusion.lead, &detail.fusion.sidekick),
+        fusion_selector(&detail.fusion.lead, &detail.fusion.sidekick),
         "fusion:test/big:max+test/small:medium"
     );
 
@@ -418,7 +416,6 @@ async fn session_fusion_pair_flows_through_slot_pickers() {
 #[tokio::test]
 async fn session_fusion_pair_applies_and_closes() {
     moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
 
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -437,7 +434,7 @@ async fn session_fusion_pair_applies_and_closes() {
     })
     .unwrap();
     let (events, mut receiver) = unbounded_channel();
-    let mut connection = crate::protocol::connect_embedded(core.clone(), events.clone())
+    let mut connection = connect_embedded(core.clone(), events.clone())
         .await
         .unwrap();
     let mut app = App::new(Theme::global(), events);
@@ -460,7 +457,7 @@ async fn session_fusion_pair_applies_and_closes() {
         })
         .await
         .unwrap();
-    super::bootstrap::attach_session(&connection.client, &session.id, false)
+    attach_session(&connection.client, &session.id, false)
         .await
         .unwrap();
     app.session = Some(session);
@@ -503,7 +500,7 @@ async fn session_fusion_pair_applies_and_closes() {
     })
     .await
     .expect("应收到切换收尾回执");
-    crate::interaction::handle_event(&mut app, &connection, event);
+    moc_tui::interaction::handle_event(&mut app, &connection, event);
     assert!(app.modal.is_none(), "收尾后模型选择器应关闭");
 
     // 会话模型经 SessionUpdate 推送更新为规范组合串。
@@ -512,7 +509,7 @@ async fn session_fusion_pair_applies_and_closes() {
             let update = connection.updates.recv().await.unwrap();
             let model_changed = matches!(
                 &update,
-                crate::protocol::UiUpdate::Session(params)
+                UiUpdate::Session(params)
                     if matches!(&params.update, SessionUpdate::ModelChanged { .. })
             );
             apply_ui_update(&mut app, &connection, update);
@@ -536,7 +533,6 @@ async fn session_fusion_pair_applies_and_closes() {
 #[tokio::test]
 async fn session_level_pick_applies_inline_and_stays_open() {
     moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
 
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -555,7 +551,7 @@ async fn session_level_pick_applies_inline_and_stays_open() {
     })
     .unwrap();
     let (events, mut receiver) = unbounded_channel();
-    let mut connection = crate::protocol::connect_embedded(core.clone(), events.clone())
+    let mut connection = connect_embedded(core.clone(), events.clone())
         .await
         .unwrap();
     let mut app = App::new(Theme::global(), events);
@@ -578,7 +574,7 @@ async fn session_level_pick_applies_inline_and_stays_open() {
         })
         .await
         .unwrap();
-    super::bootstrap::attach_session(&connection.client, &session.id, false)
+    attach_session(&connection.client, &session.id, false)
         .await
         .unwrap();
     app.session = Some(session);
@@ -586,7 +582,7 @@ async fn session_level_pick_applies_inline_and_stays_open() {
     // 收掉一次切换的收尾回执与 ModelChanged 推送，返回会话模型。
     async fn settle(
         app: &mut App,
-        connection: &mut crate::protocol::EmbeddedConnection,
+        connection: &mut EmbeddedConnection,
         receiver: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
     ) -> Option<String> {
         let event = tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -599,13 +595,13 @@ async fn session_level_pick_applies_inline_and_stays_open() {
         })
         .await
         .expect("应收到切换收尾回执");
-        crate::interaction::handle_event(app, connection, event);
+        moc_tui::interaction::handle_event(app, connection, event);
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 let update = connection.updates.recv().await.unwrap();
                 let changed = matches!(
                     &update,
-                    crate::protocol::UiUpdate::Session(params)
+                    UiUpdate::Session(params)
                         if matches!(&params.update, SessionUpdate::ModelChanged { .. })
                 );
                 apply_ui_update(app, connection, update);
@@ -660,7 +656,6 @@ async fn session_level_pick_applies_inline_and_stays_open() {
 #[tokio::test]
 async fn fast_mode_row_only_for_fast_models_and_session_target() {
     moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
 
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -679,7 +674,7 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
     })
     .unwrap();
     let (events, _receiver) = unbounded_channel();
-    let mut connection = crate::protocol::connect_embedded(core.clone(), events.clone())
+    let mut connection = connect_embedded(core.clone(), events.clone())
         .await
         .unwrap();
     let mut app = App::new(Theme::global(), events);
@@ -702,7 +697,7 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
         })
         .await
         .unwrap();
-    super::bootstrap::attach_session(&connection.client, &session.id, false)
+    attach_session(&connection.client, &session.id, false)
         .await
         .unwrap();
     app.session = Some(session);
@@ -719,11 +714,9 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
     else {
         panic!("模型选择器应打开");
     };
-    let rows_of = |index: usize| {
-        crate::modal::detail_rows(entries.get(index), entries, target, &detail.fusion)
-    };
+    let rows_of = |index: usize| detail_rows(entries.get(index), entries, target, &detail.fusion);
     assert!(
-        rows_of(picker.selected).contains(&crate::modal::DetailRow::Fast),
+        rows_of(picker.selected).contains(&DetailRow::Fast),
         "fast 模型的会话目标详情行含 Fast"
     );
     let small = entries
@@ -731,7 +724,7 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
         .position(|entry| entry.selector == "test/small")
         .expect("small 条目");
     assert!(
-        !rows_of(small).contains(&crate::modal::DetailRow::Fast),
+        !rows_of(small).contains(&DetailRow::Fast),
         "非 fast 模型不显示 Fast 行"
     );
 
@@ -753,13 +746,8 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
         panic!("配置选择器应打开");
     };
     assert!(
-        !crate::modal::detail_rows(
-            entries.get(picker.selected),
-            entries,
-            target,
-            &detail.fusion,
-        )
-        .contains(&crate::modal::DetailRow::Fast),
+        !detail_rows(entries.get(picker.selected), entries, target, &detail.fusion)
+            .contains(&DetailRow::Fast),
         "配置目标不显示 Fast 行"
     );
 
@@ -768,14 +756,14 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
     let Some(Modal::Model { detail, .. }) = app.modal.as_mut() else {
         panic!("模型选择器应打开");
     };
-    detail.focus = Some(crate::modal::DetailRow::Fast);
+    detail.focus = Some(DetailRow::Fast);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let update = connection.updates.recv().await.unwrap();
             let fast_changed = matches!(
                 &update,
-                crate::protocol::UiUpdate::Session(params)
+                UiUpdate::Session(params)
                     if matches!(&params.update, SessionUpdate::FastModeChanged { enabled: true })
             );
             apply_ui_update(&mut app, &connection, update);
@@ -794,60 +782,4 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
     );
     connection.shutdown().await;
     core.shutdown().await;
-}
-/// 后代会话的用量行在 /usage 表上标出来源。
-#[test]
-fn usage_table_marks_descendant_sources() {
-    moc_i18n::set_locale("zh");
-    use moc_protocol::methods::UsageSource;
-    use moc_protocol::{ModelUsageSummary, SessionUsageResult};
-
-    let summary = |model: &str, source| ModelUsageSummary {
-        model: model.into(),
-        source,
-        calls: 1,
-        failed_calls: u64::from(source == UsageSource::Sidekick),
-        unknown_calls: 0,
-        input_tokens: 100,
-        output_tokens: 10,
-        cached_input_tokens: None,
-        cache_creation_input_tokens: None,
-        reasoning_tokens: None,
-        active_ms: 10,
-        ttft_ms: 0,
-        ttft_calls: 0,
-        gen_ms: 0,
-        pricing: None,
-    };
-    let result = SessionUsageResult {
-        models: vec![
-            summary("p/lead:off", UsageSource::Session),
-            summary("p/cheap:off", UsageSource::Sidekick),
-            summary("p/lead:off", UsageSource::Subagent),
-        ],
-        total: ModelUsageSummary {
-            calls: 3,
-            failed_calls: 1,
-            input_tokens: 300,
-            output_tokens: 30,
-            ..summary("total", UsageSource::Session)
-        },
-        tool_ms: 0,
-        swarm: None,
-    };
-    let lines = usage_table(&result, 100);
-    let text = lines.join("\n");
-    assert!(text.contains("p/lead (subagent)"), "{text}");
-    assert!(text.contains("p/cheap (sidekick)"), "{text}");
-    let detail = crate::event::usage::format_usage_with_models(&result, &[], 100);
-    assert!(
-        detail.contains("Sidekick · 调用 1 次 · 失败 1 次"),
-        "{detail}"
-    );
-    assert!(detail.contains("Total · 调用 3 次 · 失败 1 次"), "{detail}");
-    assert!(
-        detail.contains("调用/失败") && detail.contains("1/1"),
-        "{detail}"
-    );
-    assert!(detail.contains("单价不全"), "{detail}");
 }

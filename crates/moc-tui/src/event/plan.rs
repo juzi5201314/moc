@@ -961,7 +961,7 @@ pub(crate) fn apply_plan_diff(app: &mut App, result: anyhow::Result<SessionPlanD
     }
 }
 
-pub(super) fn apply_plan_review(
+pub(crate) fn apply_plan_review(
     app: &mut App,
     connection: &EmbeddedConnection,
     result: anyhow::Result<moc_protocol::methods::PlanInfo>,

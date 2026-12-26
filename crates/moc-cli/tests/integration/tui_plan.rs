@@ -1,20 +1,26 @@
-use super::*;
-use crate::event::commands::execute_command;
-use crate::event::modal_key::handle_modal_key;
-use crate::event::mouse::handle_mouse_with_connection;
-use crossterm::event::KeyCode;
-use crossterm::event::KeyModifiers;
+//! TUI Plan 审阅、批注、审批与执行全链路对接真实 Core 的集成测试。
+
+use std::sync::Arc;
+
 use moc_core::Core;
-use moc_protocol::InputPart;
-use moc_protocol::SessionLoad;
-use moc_protocol::SessionLoadParams;
-use moc_protocol::SessionModelOverflowAction;
-use moc_protocol::SessionNew;
-use moc_protocol::SessionNewParams;
-use moc_protocol::SessionPermission;
-use moc_protocol::SessionSetModel;
-use moc_protocol::SessionSetModelParams;
-use moc_protocol::{ConfigGet, ConfigGetParams, PlanInfo, PlanStatus};
+use moc_protocol::{
+    ConfigGet, ConfigGetParams, InputPart, PlanInfo, PlanStatus, SessionEngine, SessionLoad,
+    SessionLoadParams, SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPermission,
+    SessionSetModel, SessionSetModelParams,
+};
+use moc_tui::app::App;
+use moc_tui::modal::{Modal, ModelTarget, PlanControl, PlanTab};
+use moc_tui::protocol::{AppEvent, EmbeddedConnection, UiUpdate, connect_embedded};
+use moc_tui::render;
+use moc_tui::test_support::crossterm;
+use moc_tui::test_support::crossterm::event::{KeyCode, KeyModifiers};
+use moc_tui::test_support::ratatui;
+use moc_tui::test_support::{
+    apply_plan_review, apply_plan_revised, apply_ui_update, attach_session, commit_prompt,
+    execute_command, handle_modal_key, handle_mouse_with_connection, load_display_session,
+    restore_parked_plan,
+};
+use moc_tui::theme::Theme;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -109,7 +115,7 @@ impl PlanHarness {
             })
             .await
             .expect("计划会话");
-        let attached = super::bootstrap::attach_session(&connection.client, &session.id, false)
+        let attached = attach_session(&connection.client, &session.id, false)
             .await
             .expect("订阅计划会话");
         let mut app = App::new(Theme::global(), tx);
@@ -184,7 +190,7 @@ impl PlanHarness {
                 .expect("事件通道");
             if matches!(event, AppEvent::PlanApproval(_)) {
                 self.updates();
-                crate::interaction::handle_event(&mut self.app, &self.connection, event);
+                moc_tui::interaction::handle_event(&mut self.app, &self.connection, event);
                 break;
             }
         }
@@ -223,7 +229,7 @@ async fn plan_command_submits_arguments_and_bare_command_only_toggles() {
     let prompts = ["设计第一步\n再写第二步", "补充风险清单"];
     for text in prompts {
         h.app.prompt.insert_str_raw(&format!("/plan  {text}  "));
-        crate::event::keyboard::commit_prompt(&mut h.app, &h.connection);
+        commit_prompt(&mut h.app, &h.connection);
         assert!(h.app.prompt_running, "切换模式与提交提示之间也必须占住会话");
         let event = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
@@ -237,7 +243,7 @@ async fn plan_command_submits_arguments_and_bare_command_only_toggles() {
         .await
         .expect("提示回执");
         h.updates();
-        crate::interaction::handle_event(&mut h.app, &h.connection, event);
+        moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
         assert!(h.app.session.as_ref().unwrap().plan_active);
         assert!(!h.app.prompt_running);
     }
@@ -247,7 +253,7 @@ async fn plan_command_submits_arguments_and_bare_command_only_toggles() {
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
                 let update = h.connection.updates.recv().await.unwrap();
-                let changed = matches!(&update, crate::protocol::UiUpdate::Session(params)
+                let changed = matches!(&update, UiUpdate::Session(params)
                     if matches!(params.update, moc_protocol::SessionUpdate::PlanModeChanged { active: value } if value == active));
                 apply_ui_update(&mut h.app, &h.connection, update);
                 if changed { break; }
@@ -299,7 +305,7 @@ async fn plan_command_does_not_send_prompt_when_mode_change_fails() {
     })
     .await
     .expect("失败回执");
-    crate::interaction::handle_event(&mut h.app, &h.connection, event);
+    moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
     assert!(!h.app.prompt_running);
     assert!(h.app.inflight_prompts.is_empty());
     assert!(h._upstream.received_requests().await.unwrap().is_empty());
@@ -325,7 +331,7 @@ async fn plan_review_preserves_model_and_loaded_history() {
         .expect("历史")
         .entries;
     if let Some(Modal::Plan { state }) = h.app.modal.as_mut() {
-        state.focus = crate::modal::PlanControl::RunNew;
+        state.focus = PlanControl::RunNew;
         state.scroll_offset = 1;
         state.error = Some("保留错误状态".into());
     }
@@ -338,7 +344,7 @@ async fn plan_review_preserves_model_and_loaded_history() {
     let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
         panic!("模型快捷键不得切走审阅窗口")
     };
-    assert_eq!(state.focus, crate::modal::PlanControl::RunNew);
+    assert_eq!(state.focus, PlanControl::RunNew);
     assert_eq!(state.scroll_offset, 1);
     assert_eq!(state.error.as_deref(), Some("保留错误状态"));
     assert_eq!(state.path, plan.path);
@@ -363,7 +369,7 @@ async fn plan_review_preserves_model_and_loaded_history() {
     assert_eq!(loaded.session.model, original.model);
     assert!(matches!(&h.app.modal, Some(Modal::Plan { state }) if state.scroll_offset == 1));
     if let Some(Modal::Plan { state }) = h.app.modal.as_mut() {
-        state.focus = crate::modal::PlanControl::Run;
+        state.focus = PlanControl::Run;
     }
     h.key(KeyCode::Enter);
     h.approval().await;
@@ -463,7 +469,7 @@ async fn plan_review_action_rows_accept_mouse_clicks() {
         .app
         .plan_control_hits
         .iter()
-        .find(|(control, _)| *control == crate::modal::PlanControl::Resume)
+        .find(|(control, _)| *control == PlanControl::Resume)
         .copied()
         .expect("「继续计划」按钮可点");
     handle_mouse_with_connection(
@@ -610,13 +616,13 @@ async fn plan_button_hover_focuses_and_click_approves() {
         .draw(|frame| render::draw(frame, &mut h.app, &mut view))
         .expect("绘制审阅");
     if let Some(Modal::Plan { state }) = h.app.modal.as_mut() {
-        state.focus = crate::modal::PlanControl::Resume;
+        state.focus = PlanControl::Resume;
     }
     let (_, rect) = h
         .app
         .plan_control_hits
         .iter()
-        .find(|(control, _)| *control == crate::modal::PlanControl::Run)
+        .find(|(control, _)| *control == PlanControl::Run)
         .copied()
         .expect("「执行」按钮可点");
     handle_mouse_with_connection(
@@ -632,7 +638,7 @@ async fn plan_button_hover_focuses_and_click_approves() {
     let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
         panic!("审阅窗口仍在");
     };
-    assert_eq!(state.focus, crate::modal::PlanControl::Run, "悬停移焦点");
+    assert_eq!(state.focus, PlanControl::Run, "悬停移焦点");
     handle_mouse_with_connection(
         &mut h.app,
         &h.connection,
@@ -675,7 +681,7 @@ async fn plan_model_chip_parks_and_esc_restores() {
         .app
         .plan_control_hits
         .iter()
-        .find(|(control, _)| *control == crate::modal::PlanControl::Model)
+        .find(|(control, _)| *control == PlanControl::Model)
         .copied()
         .expect("模型芯片可点");
     handle_mouse_with_connection(
@@ -694,7 +700,7 @@ async fn plan_model_chip_parks_and_esc_restores() {
         "模型选择器打开"
     );
     h.key(KeyCode::Esc);
-    crate::event::restore_parked_plan(&mut h.app);
+    restore_parked_plan(&mut h.app);
     let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
         panic!("Esc 后还原计划审阅");
     };
@@ -720,7 +726,7 @@ async fn plan_new_model_chip_picks_execution_model() {
             panic!("n 打开模型选择器");
         };
         assert!(
-            matches!(target, crate::modal::ModelTarget::PlanExecution),
+            matches!(target, ModelTarget::PlanExecution),
             "选择器目标是新会话模型"
         );
         picker.selected = entries
@@ -729,7 +735,7 @@ async fn plan_new_model_chip_picks_execution_model() {
             .expect("候选里有 executor");
     }
     h.key(KeyCode::Enter);
-    crate::event::restore_parked_plan(&mut h.app);
+    restore_parked_plan(&mut h.app);
     let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
         panic!("确认后还原计划审阅");
     };
@@ -771,7 +777,7 @@ async fn plan_review_approval_loads_new_session() {
     h.write_and_review().await;
     let parent = h.app.session.as_ref().expect("会话").id.clone();
     if let Some(Modal::Plan { state }) = h.app.modal.as_mut() {
-        state.focus = crate::modal::PlanControl::RunNew;
+        state.focus = PlanControl::RunNew;
     }
     h.key(KeyCode::Enter);
     h.approval().await;
@@ -786,7 +792,7 @@ async fn plan_review_approval_loads_new_session() {
             .expect("执行会话加载")
             .expect("事件");
         if matches!(event, AppEvent::PlanExecutionLoaded { .. }) {
-            crate::interaction::handle_event(&mut h.app, &h.connection, event);
+            moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
             break;
         }
     }
@@ -840,11 +846,11 @@ async fn plan_review_approval_loads_new_session() {
             loaded.plans[0].path
         )]
     );
-    let restored = crate::transcript_restore::blocks_from_entries(&loaded.entries);
+    let restored = moc_tui::transcript_restore::blocks_from_entries(&loaded.entries);
     assert!(
         !restored
             .iter()
-            .any(|entry| matches!(entry.block, crate::transcript::Block::User { .. })),
+            .any(|entry| matches!(entry.block, moc_tui::transcript::Block::User { .. })),
         "自动执行计划的子会话没有手动输入"
     );
     assert!(!h.app.inflight_prompts.contains(&parent));
@@ -878,7 +884,7 @@ async fn plan_execution_load_does_not_switch_after_user_changes_session() {
     let mut h = PlanHarness::new().await;
     h.write_and_review().await;
     if let Some(Modal::Plan { state }) = h.app.modal.as_mut() {
-        state.focus = crate::modal::PlanControl::RunNew;
+        state.focus = PlanControl::RunNew;
     }
     h.key(KeyCode::Enter);
     h.approval().await;
@@ -908,7 +914,7 @@ async fn plan_execution_load_does_not_switch_after_user_changes_session() {
         .expect("新会话");
     let other_id = other.id.clone();
     h.app.switch_session(other, Vec::new());
-    crate::interaction::handle_event(&mut h.app, &h.connection, event);
+    moc_tui::interaction::handle_event(&mut h.app, &h.connection, event);
     assert_eq!(h.app.session.as_ref().expect("当前会话").id, other_id);
     assert!(h.app.inflight_prompts.is_empty());
     h.close().await;
@@ -953,7 +959,7 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
         })
         .await
         .expect("卸载后恢复实体计划");
-    let reattached = super::bootstrap::attach_session(&h.connection.client, &session.id, false)
+    let reattached = attach_session(&h.connection.client, &session.id, false)
         .await
         .expect("卸载后重新订阅会话");
     h.app
@@ -1072,7 +1078,7 @@ async fn plan_annotate_flow_sends_revision_prompt() {
     let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
         panic!("审阅窗口仍在");
     };
-    assert_eq!(state.tab, crate::modal::PlanTab::Source);
+    assert_eq!(state.tab, PlanTab::Source);
     let editor = state.editor.as_ref().expect("编辑器已打开");
     assert_eq!((editor.start_line, editor.end_line), (2, 3));
 
@@ -1125,7 +1131,7 @@ async fn plan_revised_closes_review_and_sends_prompt() {
     let mut h = PlanHarness::new().await;
     h.write_and_review().await;
     let session = h.app.session.as_ref().expect("会话").id.clone();
-    crate::event::apply_plan_revised(
+    apply_plan_revised(
         &mut h.app,
         &h.connection,
         Ok(moc_protocol::methods::SessionPlanReviseResult {
@@ -1139,7 +1145,7 @@ async fn plan_revised_closes_review_and_sends_prompt() {
     assert!(h.app.inflight_prompts.contains(&session));
     assert!(h.app.prompt_running);
     assert!(h.app.blocks.iter().any(|entry| match &entry.block {
-        crate::transcript::Block::User { text } => text == "已根据批注修订",
+        moc_tui::transcript::Block::User { text } => text == "已根据批注修订",
         _ => false,
     }));
     h.close().await;
