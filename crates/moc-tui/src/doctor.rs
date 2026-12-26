@@ -150,12 +150,13 @@ mod tests {
         moc_i18n::set_locale("zh");
         let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let app = App::new(crate::theme::Theme::global(), events);
+        let guidance = "测试浏览器安装指引";
         let browser = moc_protocol::methods::BrowserProbeResult {
             platform: "linux/x86_64".into(),
             wsl_mode: moc_protocol::methods::BrowserWslMode::NotWsl,
             candidates: Vec::new(),
             resolved: None,
-            guidance: None,
+            guidance: Some(guidance.into()),
         };
         let text = report(&app, &browser);
         for section in [
@@ -171,5 +172,6 @@ mod tests {
         ] {
             assert!(text.contains(section), "缺少分区「{section}」：{text}");
         }
+        assert!(text.contains(guidance), "缺少浏览器安装指引：{text}");
     }
 }

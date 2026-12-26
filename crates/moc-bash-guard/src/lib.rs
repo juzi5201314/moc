@@ -1,7 +1,6 @@
 //! 方言感知的命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则。
 //!
-//! 从 `moc-core` 独立后仅依赖 `moc-i18n` 与解析/正则底层库，不依赖 `moc-protocol`、
-//! `moc-llm`、`moc-shared` 或异步运行时，可在工作区构建最早期完全脱离关键路径并行编译。
+//! 通过 `moc-env-types` 与 `moc-shared` 共用环境类型，护栏可独立于协议层和 LLM 并行编译。
 
 use std::fmt;
 

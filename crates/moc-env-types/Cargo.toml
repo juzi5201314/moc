@@ -7,6 +7,3 @@ authors = ["soeur@soeur.dev@gmail.com"]
 # 无文档测试；避免 cargo test --workspace 对零用例库重复跑 rustdoc。
 [lib]
 doctest = false
-
-[dependencies]
-moc-workspace-hack.workspace = true

@@ -1,8 +1,7 @@
 //! moc-shared：前端（TUI / Web / ACP）与 `moc-core` 共用的轻量运行时基础库与宿主契约。
 //!
-//! 把纯配置目录、预设、路径/Shell/附件/进程监控与类型擦除宿主 trait 从
-//! `moc-core` 抽离到本 crate 后，`moc-core`、`moc-tui`、`moc-web`、`moc-acp` 可完全并行编译，
-//! 且修改 `moc-core` 实现不再波及前端重编。
+//! 配置、路径、Shell、附件和进程监控由各前端共用。前端通过宿主契约访问内核，
+//! 生产构建时可与 `moc-core` 并行编译。
 
 pub mod attach;
 pub mod catalog;

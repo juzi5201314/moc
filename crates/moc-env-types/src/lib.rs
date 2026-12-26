@@ -1,7 +1,5 @@
-//! 零外部依赖的极薄运行环境基础类型与主目录探测。
-//!
-//! 由 `moc-bash-guard` 与 `moc-shared` 共同依赖并重导出，避免 `moc-shared` 反向依赖
-//! `moc-bash-guard`，同时维持 `moc-bash-guard` 不依赖协议层或异步运行时的早期并行编译约束。
+//! `moc-bash-guard` 与 `moc-shared` 共用的 Shell 类型和主目录探测。
+//! 只用标准库，两个调用方可独立编译。
 
 #![forbid(unsafe_code)]
 

@@ -3053,9 +3053,6 @@ dependencies = [
 [[package]]
 name = "moc-env-types"
 version = "0.1.0"
-dependencies = [
- "moc-workspace-hack",
-]
 
 [[package]]
 name = "moc-i18n"

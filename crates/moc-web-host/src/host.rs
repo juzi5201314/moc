@@ -42,8 +42,10 @@ pub trait WebHost: Send + Sync + 'static {
         &'a self,
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<PathBuf, String>>;
-    fn stop_browser_agent<'a>(&'a self, session_id: &'a str)
-    -> BoxFuture<'a, Result<usize, String>>;
+    fn stop_browser_agent<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<usize, String>>;
     fn root_session_id<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, String>;
     fn session_browser_config<'a>(
         &'a self,

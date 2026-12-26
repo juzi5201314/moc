@@ -1,7 +1,5 @@
-//! 前端（TUI / Web / ACP）与 `moc-core` 之间的类型擦除宿主契约。
-//!
-//! 三个前端仅依赖本模块 trait 与 [`CoreServerHandle`]，不再直接依赖 `moc-core`，
-//! 从而在编译期与 `moc-core` 完全解耦并并行构建。
+//! TUI 与 ACP 的宿主契约，以及三个前端共用的内嵌服务端句柄 [`CoreServerHandle`]。
+//! Web 宿主契约在 `moc-web-host` 中，避免其他前端因浏览器和生图接口引入额外依赖。
 
 use std::future::Future;
 use std::path::PathBuf;
