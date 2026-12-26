@@ -30,9 +30,10 @@ function buildFaviconSvg(dotColor: string): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
-const FAVICON_BY_LEAD: Record<"waiting" | "error" | "todo" | "unread", string> = {
+const FAVICON_BY_LEAD: Record<"waiting" | "error" | "warning" | "todo" | "unread", string> = {
   waiting: buildFaviconSvg("#d97706"),
   error: buildFaviconSvg("#dc2626"),
+  warning: buildFaviconSvg("#d97706"),
   todo: buildFaviconSvg("#3b6ff5"),
   unread: buildFaviconSvg("#3b6ff5"),
 };

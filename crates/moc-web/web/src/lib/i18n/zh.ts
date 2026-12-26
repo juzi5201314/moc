@@ -1640,6 +1640,7 @@ export const zh = {
   "sb.mark_done_failed": "标为已完成失败：{error}",
   "sb.summary_waiting": "{n} 项待处理",
   "sb.summary_failed": "{n} 个失败",
+  "sb.summary_warning": "{n} 项提醒",
   "sb.summary_running": "{n} 个运行中",
   "sb.summary_todo": "{n} 个 Todo",
   "sb.summary_unread": "{n} 个未读",

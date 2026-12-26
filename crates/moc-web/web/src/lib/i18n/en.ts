@@ -1683,6 +1683,7 @@ export const en: Record<MsgKey, string> = {
   "sb.mark_done_failed": "Failed to mark as done: {error}",
   "sb.summary_waiting": "{n} waiting",
   "sb.summary_failed": "{n} failed",
+  "sb.summary_warning": "{n} warnings",
   "sb.summary_running": "{n} working",
   "sb.summary_todo": "{n} todo",
   "sb.summary_unread": "{n} unread",

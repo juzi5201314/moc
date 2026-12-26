@@ -765,11 +765,12 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
 export type StatusBucketSummary = {
   waiting: number;
   failed: number;
+  warning: number;
   running: number;
   todo: number;
   unread: number;
   /** 组内或全局最具代表性的状态类别（用于单个指示点/角标配色）。 */
-  lead: "waiting" | "error" | "running" | "todo" | "unread" | null;
+  lead: "waiting" | "error" | "warning" | "running" | "todo" | "unread" | null;
   /** 对应 `lead` 的条目数。 */
   leadCount: number;
   /** 悬停 Tooltip 用的一行汇总文案。 */
@@ -782,13 +783,15 @@ export function summarizeStatuses(
 ): StatusBucketSummary {
   let waiting = 0;
   let failed = 0;
+  let warning = 0;
   let running = 0;
   let todo = 0;
   let unread = 0;
 
   for (const status of statuses) {
     if (status.category === "waiting") waiting += 1;
-    else if (status.category === "error" || status.category === "warning") failed += 1;
+    else if (status.category === "error") failed += 1;
+    else if (status.category === "warning") warning += 1;
     else if (status.category === "running") running += 1;
     else if (status.category === "todo") todo += 1;
     else if (status.category === "unread") unread += 1;
@@ -802,6 +805,9 @@ export function summarizeStatuses(
   } else if (failed > 0) {
     lead = "error";
     leadCount = failed;
+  } else if (warning > 0) {
+    lead = "warning";
+    leadCount = warning;
   } else if (running > 0) {
     lead = "running";
     leadCount = running;
@@ -816,6 +822,7 @@ export function summarizeStatuses(
   const parts: string[] = [];
   if (waiting > 0) parts.push(translate("sb.summary_waiting", { n: waiting }));
   if (failed > 0) parts.push(translate("sb.summary_failed", { n: failed }));
+  if (warning > 0) parts.push(translate("sb.summary_warning", { n: warning }));
   if (running > 0) parts.push(translate("sb.summary_running", { n: running }));
   if (todo > 0) parts.push(translate("sb.summary_todo", { n: todo }));
   if (unread > 0) parts.push(translate("sb.summary_unread", { n: unread }));
@@ -823,6 +830,7 @@ export function summarizeStatuses(
   return {
     waiting,
     failed,
+    warning,
     running,
     todo,
     unread,

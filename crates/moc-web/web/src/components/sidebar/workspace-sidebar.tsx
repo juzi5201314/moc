@@ -189,6 +189,7 @@ function attentionSummaryText(bucket: StatusBucketSummary, translate: typeof t):
   const parts: string[] = [];
   if (bucket.waiting > 0) parts.push(translate("sb.summary_waiting", { n: bucket.waiting }));
   if (bucket.failed > 0) parts.push(translate("sb.summary_failed", { n: bucket.failed }));
+  if (bucket.warning > 0) parts.push(translate("sb.summary_warning", { n: bucket.warning }));
   return parts.join(" · ");
 }
 
@@ -207,8 +208,8 @@ function AttentionFilterChip({
   className?: string;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
-  const isWaiting = bucket.waiting > 0;
-  const count = bucket.waiting + bucket.failed;
+  const isError = bucket.waiting === 0 && bucket.failed > 0;
+  const count = bucket.waiting + bucket.failed + bucket.warning;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -220,15 +221,15 @@ function AttentionFilterChip({
           onClick={onClick}
           className={cn(
             "inline-flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-2xs font-medium tabular-nums transition-colors",
-            isWaiting
-              ? "bg-warn/10 text-warn hover:bg-warn/15"
-              : "bg-destructive/10 text-destructive hover:bg-destructive/15",
+            isError
+              ? "bg-destructive/10 text-destructive hover:bg-destructive/15"
+              : "bg-warn/10 text-warn hover:bg-warn/15",
             className,
           )}
         >
           <span
             aria-hidden="true"
-            className={cn("size-1.5 rounded-full", isWaiting ? "bg-warn" : "bg-destructive")}
+            className={cn("size-1.5 rounded-full", isError ? "bg-destructive" : "bg-warn")}
           />
           {count}
           {active && <XIcon className="size-2.5" />}
@@ -359,7 +360,7 @@ export function WorkspaceSidebar() {
     () => summarizeStatuses([...resolvedById.values()], t),
     [resolvedById, t],
   );
-  const attentionCount = attentionBucket.waiting + attentionBucket.failed;
+  const attentionCount = attentionBucket.waiting + attentionBucket.failed + attentionBucket.warning;
   useEffect(() => {
     if (attentionOnly && attentionCount === 0) setAttentionOnly(false);
   }, [attentionOnly, attentionCount]);
@@ -570,7 +571,9 @@ export function WorkspaceSidebar() {
                   : null;
               const hasHiddenAttention =
                 hiddenAttention !== null &&
-                (hiddenAttention.waiting > 0 || hiddenAttention.failed > 0);
+                (hiddenAttention.waiting > 0 ||
+                  hiddenAttention.failed > 0 ||
+                  hiddenAttention.warning > 0);
               return (
                 /* biome-ignore lint/a11y/noStaticElementInteractions: 分组容器仅作为工作区拖动排序的原生落点 */
                 <div
@@ -678,7 +681,11 @@ export function WorkspaceSidebar() {
                           bucket={hiddenAttention}
                           dataAttr={{
                             "data-ws-hidden-attention":
-                              hiddenAttention.waiting > 0 ? "waiting" : "error",
+                              hiddenAttention.waiting > 0
+                                ? "waiting"
+                                : hiddenAttention.failed > 0
+                                  ? "error"
+                                  : "warning",
                           }}
                           tooltip={t("sb.hidden_attention_tip", {
                             summary: attentionSummaryText(hiddenAttention, t),
@@ -825,7 +832,11 @@ export function WorkspaceSidebar() {
                               bucket={hiddenAttention}
                               dataAttr={{
                                 "data-more-attention":
-                                  hiddenAttention.waiting > 0 ? "waiting" : "error",
+                                  hiddenAttention.waiting > 0
+                                    ? "waiting"
+                                    : hiddenAttention.failed > 0
+                                      ? "error"
+                                      : "warning",
                               }}
                               tooltip={t("sb.hidden_attention_tip", {
                                 summary: attentionSummaryText(hiddenAttention, t),
@@ -960,7 +971,7 @@ export function WorkspaceFoldedBadge({
             <span
               className={cn(
                 "size-1.5 rounded-full",
-                bucket.lead === "waiting"
+                bucket.lead === "waiting" || bucket.lead === "warning"
                   ? "bg-warn"
                   : bucket.lead === "error"
                     ? "bg-destructive"
@@ -970,12 +981,13 @@ export function WorkspaceFoldedBadge({
           )}
           {(bucket.lead === "waiting" ||
             bucket.lead === "error" ||
+            bucket.lead === "warning" ||
             bucket.lead === "todo" ||
             bucket.leadCount > 1) && (
             <span
               className={cn(
                 "text-2xs font-medium tabular-nums",
-                bucket.lead === "waiting"
+                bucket.lead === "waiting" || bucket.lead === "warning"
                   ? "text-warn"
                   : bucket.lead === "error"
                     ? "text-destructive"

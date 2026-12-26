@@ -68,7 +68,11 @@ function RailButton({
               aria-hidden="true"
               className={cn(
                 "pointer-events-none absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-chrome",
-                badge === "waiting" ? "bg-warn" : badge === "error" ? "bg-destructive" : "bg-brand",
+                badge === "waiting" || badge === "warning"
+                  ? "bg-warn"
+                  : badge === "error"
+                    ? "bg-destructive"
+                    : "bg-brand",
               )}
             />
           )}
@@ -93,10 +97,10 @@ const TABS: {
 ];
 
 function sessionBadgeOf(
-  lead: "waiting" | "error" | "todo" | "unread" | "running" | null,
+  lead: "waiting" | "error" | "warning" | "todo" | "unread" | "running" | null,
   includeLowPriority: boolean,
-): "waiting" | "error" | "todo" | "unread" | null {
-  if (lead === "waiting" || lead === "error") return lead;
+): "waiting" | "error" | "warning" | "todo" | "unread" | null {
+  if (lead === "waiting" || lead === "error" || lead === "warning") return lead;
   if (includeLowPriority && (lead === "todo" || lead === "unread")) return lead;
   return null;
 }
@@ -122,7 +126,11 @@ export function MobileNavButton({ className }: { className?: string }) {
           aria-hidden="true"
           className={cn(
             "pointer-events-none absolute top-1 right-1 size-1.5 rounded-full",
-            badge === "waiting" ? "bg-warn" : badge === "error" ? "bg-destructive" : "bg-brand",
+            badge === "waiting" || badge === "warning"
+              ? "bg-warn"
+              : badge === "error"
+                ? "bg-destructive"
+                : "bg-brand",
           )}
         />
       )}

@@ -290,6 +290,24 @@ describe("resolveSessionStatus", () => {
     });
     expect(summarizeStatuses([resting], t)).toMatchObject({ running: 0, lead: null });
 
+    // swarm_paused（warning）计入 warning 而非 failed，不与真实失败混淆。
+    const paused = resolve({
+      state: "idle",
+      swarm: {
+        phase: "running",
+        paused: true,
+        pulse: { members: 2, working: 0, queued: 0, interrupted: 0 },
+      },
+    });
+    expect(paused).toMatchObject({ kind: "swarm_paused", category: "warning", tone: "warn" });
+    expect(summarizeStatuses([paused], t)).toMatchObject({
+      failed: 0,
+      warning: 1,
+      lead: "warning",
+      leadCount: 1,
+      tooltip: "1 warnings",
+    });
+
     // 已完成且无活动成员时回退为空闲
     expect(
       resolve({
