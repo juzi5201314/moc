@@ -110,7 +110,11 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
         }
         Event::Mouse(mouse) => {
             let previous_revision = app.prompt_revision;
+            let previous_cursor = app.prompt.cursor;
             handle_mouse_with_connection(app, connection, mouse);
+            if app.prompt.cursor != previous_cursor {
+                app.cancel_resource_completion();
+            }
             if app.focus == Focus::Prompt && app.prompt_revision != previous_revision {
                 crate::refs::request_inspection(app, connection);
             }

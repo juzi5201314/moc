@@ -226,6 +226,8 @@ pub struct App {
     pub completion_prefix: Option<String>,
     /// 进行中的异步资源补全任务句柄；新请求或输入变化时主动取消前序任务。
     pub completion_task: Option<tokio::task::JoinHandle<()>>,
+    /// 已发送的文件补全 RPC 持有此锁，连续输入只保留最新的等待者。
+    pub file_completion_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// 引用控件的 `resource/inspect` 校验缓存（按会话隔离、TTL 复验）。
     pub refs: crate::refs::RefCache,
     /// 打开的模态；更换时统一使用 `set_modal` / `take_modal`。
@@ -645,6 +647,7 @@ impl App {
             prompt_revision: 0,
             completion_prefix: None,
             completion_task: None,
+            file_completion_gate: Default::default(),
             refs: crate::refs::RefCache::default(),
             modal: None,
             modal_drawn: false,
@@ -957,6 +960,9 @@ impl App {
 
     /// 换窗时作废绘制状态，避免旧卡片的输入误答新请求。
     pub fn set_modal(&mut self, modal: Option<Modal>) {
+        if modal.is_some() {
+            self.cancel_resource_completion();
+        }
         self.modal = modal;
         self.modal_drawn = false;
         self.modal_frame_seen = false;
