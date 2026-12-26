@@ -268,6 +268,8 @@ export function PlaygroundFavoritesView() {
           <Button
             size="xs"
             variant="secondary"
+            aria-label={t("ip.new_folder")}
+            title={t("ip.new_folder")}
             onClick={() => {
               setCreatingFolder(true);
               setNewFolderName("");
@@ -280,6 +282,8 @@ export function PlaygroundFavoritesView() {
           <Button
             size="xs"
             variant="secondary"
+            aria-label={t("ip.new_preset")}
+            title={t("ip.new_preset")}
             onClick={() => openPresetEditor({ initialFolderId: currentFolderId })}
             className="h-7 px-2.5"
           >
