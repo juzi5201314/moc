@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelCost, sessionCost } from "@/lib/models";
+import { compactTokens, modelCost, sessionCost } from "@/lib/models";
 import { cacheHitRate, formatCost, formatTpsLabel, outputTps } from "@/lib/usage";
 import type { ModelInfo, ModelUsageSummary } from "@/protocol/types";
 
@@ -23,6 +23,13 @@ function row(
     gen_ms: 0,
   };
 }
+
+it("compactTokens 从十亿起使用 B，并保留有效小数", () => {
+  expect(compactTokens(980_000_000)).toBe("980M");
+  expect(compactTokens(1_000_000_000)).toBe("1B");
+  expect(compactTokens(10_000_000_000)).toBe("10B");
+  expect(compactTokens(10_250_000_000)).toBe("10.25B");
+});
 
 describe("sessionCost", () => {
   it("未调用行返回 null 且不影响搭档总价，无匹配调用或失败缺价时返回 null", () => {
