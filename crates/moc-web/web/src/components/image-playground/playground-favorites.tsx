@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { type DragEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
@@ -250,7 +251,8 @@ export function PlaygroundFavoritesView() {
       )}
     >
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
-        <h1 className="text-sm font-medium text-foreground">{t("ip.nav_favorites")}</h1>
+        <MobileNavButton />
+        <h1 className="shrink-0 text-sm font-medium text-foreground">{t("ip.nav_favorites")}</h1>
         <span className="font-mono text-xs tabular-nums text-text-tertiary">{totalVisible}</span>
 
         <div className="ml-auto flex items-center gap-1.5">

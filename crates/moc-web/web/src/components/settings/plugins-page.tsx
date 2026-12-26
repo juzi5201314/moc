@@ -1,5 +1,6 @@
 // 插件页：标签栏里的独立页面，复用设置里的插件概览与 plugins.* 配置字段。
 
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { useT } from "@/lib/i18n";
 import { FieldList } from "./field";
 import { PluginsOverview } from "./sections";
@@ -15,8 +16,9 @@ export function PluginsPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
-      <header className="flex h-12 shrink-0 items-center gap-3 px-5">
-        <h1 className="text-sm font-medium">{t("sd.plugins")}</h1>
+      <header className="flex h-12 shrink-0 items-center gap-2 px-3 sm:gap-3 sm:px-5">
+        <MobileNavButton />
+        <h1 className="shrink-0 text-sm font-medium">{t("sd.plugins")}</h1>
         <div className="ml-auto flex min-w-0 items-center gap-3">
           <SaveStatus />
           <ScopeSwitch doc={doc} />

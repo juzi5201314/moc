@@ -2,6 +2,7 @@
 
 import { SearchIcon } from "lucide-react";
 import { useMemo, useState } from "react";
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useImagePlayground } from "@/store/image-playground";
@@ -34,7 +35,8 @@ export function PlaygroundGalleryView() {
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
-        <h1 className="text-sm font-medium text-foreground">{t("ip.nav_gallery")}</h1>
+        <MobileNavButton />
+        <h1 className="shrink-0 text-sm font-medium text-foreground">{t("ip.nav_gallery")}</h1>
         <span className="font-mono text-xs tabular-nums text-text-tertiary">{items.length}</span>
 
         <div className="ml-auto flex items-center gap-2">
