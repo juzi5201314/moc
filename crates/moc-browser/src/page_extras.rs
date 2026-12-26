@@ -347,7 +347,15 @@ impl BrowserSession {
     }
 
     /// 配置当前会话的浏览器下载目录，并通过 CDP `Browser.setDownloadBehavior` 启用下载事件。
-    pub async fn set_download_dir(&self, dir: PathBuf) -> Result<(), BrowserError> {
+    #[inline(never)]
+    pub fn set_download_dir(
+        &self,
+        dir: PathBuf,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), BrowserError>> {
+        Box::pin(self.set_download_dir_inner(dir))
+    }
+
+    async fn set_download_dir_inner(&self, dir: PathBuf) -> Result<(), BrowserError> {
         let changed = {
             let mut slot = self.download_dir.write();
             if slot.as_ref() == Some(&dir) {
@@ -567,7 +575,17 @@ impl BrowserSession {
     }
 
     /// 人工或脚本响应当前待处理的 JS 对话框（`alert` / `confirm` / `prompt` / `beforeunload`）。
-    pub async fn respond_dialog(
+    #[inline(never)]
+    pub fn respond_dialog<'a>(
+        &'a self,
+        dialog_id: Option<&'a str>,
+        accept: bool,
+        prompt_text: Option<&'a str>,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, BrowserError>> {
+        Box::pin(self.respond_dialog_inner(dialog_id, accept, prompt_text))
+    }
+
+    async fn respond_dialog_inner(
         &self,
         dialog_id: Option<&str>,
         accept: bool,
@@ -605,7 +623,17 @@ impl BrowserSession {
     }
 
     /// 人工或脚本响应当前待处理的 FileChooser（传入已校验文件路径，空列表表示取消选择）。
-    pub async fn respond_file_chooser(
+    #[inline(never)]
+    pub fn respond_file_chooser<'a>(
+        &'a self,
+        chooser_id: Option<&'a str>,
+        raw_files: &'a [String],
+        upload_guard: &'a UploadGuard,
+    ) -> futures_util::future::BoxFuture<'a, Result<usize, BrowserError>> {
+        Box::pin(self.respond_file_chooser_inner(chooser_id, raw_files, upload_guard))
+    }
+
+    async fn respond_file_chooser_inner(
         &self,
         chooser_id: Option<&str>,
         raw_files: &[String],
@@ -662,7 +690,15 @@ impl BrowserSession {
     }
 
     /// 清理指定源（origin）的 Cookies 与站点存储数据（`Storage.clearDataForOrigin`）。
-    pub async fn human_clear_site_data(&self, origin: &str) -> Result<(), BrowserError> {
+    #[inline(never)]
+    pub fn human_clear_site_data<'a>(
+        &'a self,
+        origin: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), BrowserError>> {
+        Box::pin(self.human_clear_site_data_inner(origin))
+    }
+
+    async fn human_clear_site_data_inner(&self, origin: &str) -> Result<(), BrowserError> {
         let _guard = self.action_lock.lock().await;
         if !self.human_interactive_allowed() {
             return Err(BrowserError::HumanControlled);
@@ -689,7 +725,17 @@ impl BrowserSession {
     }
 
     /// 页内查找文本（高亮匹配并滚动至当前项）。
-    pub async fn human_find_in_page(
+    #[inline(never)]
+    pub fn human_find_in_page<'a>(
+        &'a self,
+        query: &'a str,
+        forward: bool,
+        match_case: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<FindResult, BrowserError>> {
+        Box::pin(self.human_find_in_page_inner(query, forward, match_case))
+    }
+
+    async fn human_find_in_page_inner(
         &self,
         query: &str,
         forward: bool,
@@ -713,7 +759,12 @@ impl BrowserSession {
     }
 
     /// 清除页内查找高亮。
-    pub async fn human_clear_find(&self) -> Result<(), BrowserError> {
+    #[inline(never)]
+    pub fn human_clear_find(&self) -> futures_util::future::BoxFuture<'_, Result<(), BrowserError>> {
+        Box::pin(self.human_clear_find_inner())
+    }
+
+    async fn human_clear_find_inner(&self) -> Result<(), BrowserError> {
         let tab = self.resolve_tab(None)?;
         let _ = self
             .call_page_agent(&tab.target_id, "clearFind", json!([]), false)
@@ -723,7 +774,16 @@ impl BrowserSession {
     }
 
     /// 查询画布指定视口坐标处的右键上下文信息（链接、图片、选区、是否可编辑等）。
-    pub async fn human_context_menu_hit(
+    #[inline(never)]
+    pub fn human_context_menu_hit(
+        &self,
+        x: f64,
+        y: f64,
+    ) -> futures_util::future::BoxFuture<'_, Result<ContextMenuInfo, BrowserError>> {
+        Box::pin(self.human_context_menu_hit_inner(x, y))
+    }
+
+    async fn human_context_menu_hit_inner(
         &self,
         x: f64,
         y: f64,
@@ -762,7 +822,16 @@ impl BrowserSession {
     }
 
     /// Inspect 模式悬停查询：返回命中元素矩形框、标签、语义定位器。
-    pub async fn human_inspect_hover(
+    #[inline(never)]
+    pub fn human_inspect_hover(
+        &self,
+        x: f64,
+        y: f64,
+    ) -> futures_util::future::BoxFuture<'_, Result<InspectHoverInfo, BrowserError>> {
+        Box::pin(self.human_inspect_hover_inner(x, y))
+    }
+
+    async fn human_inspect_hover_inner(
         &self,
         x: f64,
         y: f64,
@@ -808,7 +877,16 @@ impl BrowserSession {
     }
 
     /// Inspect 模式点击拾取：返回稳定 Playwright 定位器、摘要文本并附带元素局部 PNG 截图。
-    pub async fn human_inspect_pick(
+    #[inline(never)]
+    pub fn human_inspect_pick(
+        &self,
+        x: f64,
+        y: f64,
+    ) -> futures_util::future::BoxFuture<'_, Result<InspectPickInfo, BrowserError>> {
+        Box::pin(self.human_inspect_pick_inner(x, y))
+    }
+
+    async fn human_inspect_pick_inner(
         &self,
         x: f64,
         y: f64,
@@ -880,7 +958,15 @@ impl BrowserSession {
     }
 
     /// 供 WebUI "添加到聊天" 按钮抓取当前视口高清 PNG（返回 `(base64_png, width, height, url, title)`）。
-    pub async fn human_capture_viewport_png(
+    #[inline(never)]
+    pub fn human_capture_viewport_png(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<(String, u32, u32, String, String), BrowserError>>
+    {
+        Box::pin(self.human_capture_viewport_png_inner())
+    }
+
+    async fn human_capture_viewport_png_inner(
         &self,
     ) -> Result<(String, u32, u32, String, String), BrowserError> {
         let tab = self.resolve_tab(None)?;

@@ -1,7 +1,6 @@
 //! moc-protocol：前端（TUI / Web / ACP）与 `moc-core` 之间的传输无关 JSON-RPC 2.0 协议层。
 //!
-//! 依赖方向为 `moc-core → moc-protocol → moc-llm`：协议层只复用 `moc-llm` 的线内容类型
-//! （如 [`Message`]、[`ContentPart`]、[`ToolCall`]、[`Usage`]），不依赖 `moc-core`。
+//! 协议层与供应商层共用 `moc-llm-types` 中的消息模型，不依赖 `moc-llm` 或 `moc-core`。
 //!
 //! # 职责边界
 //!
@@ -52,7 +51,8 @@ pub use message::{Id, Notification, ParseFailure, Request, Response, RpcMessage}
 pub use method::{ClientRequest, Method, ServerNotification, ServerRequest};
 pub use server::{Server, ServerConnection, ServerOptions};
 pub use service::{
-    Admission, AdmittedOperation, AgentService, RequestContext, Requester, UpdateSink,
+    Admission, AdmittedOperation, AgentService, RequestContext, Requester, ServiceFuture,
+    UpdateSink,
 };
 
 // 方法契约（标记类型与 DTO）整体转发到 crate 根：前端与 core 写
@@ -60,7 +60,7 @@ pub use service::{
 // [`methods`] 模块本身照旧可用。与上面的重导出无重名。
 pub use methods::*;
 
-pub use moc_llm::{
+pub use moc_llm_types::{
     ContentPart, FinishReason, ImageDetail, ImageSource, Message, MessageContent, ReasoningBlock,
     Role, ToolCall, ToolDef, ToolResult, Usage, message_content,
 };

@@ -308,7 +308,7 @@ impl ScrollbackView {
                 cost: started.elapsed(),
             }
         });
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let _ = send.send(job.await);
             let _ = events.send(crate::protocol::AppEvent::LayoutReady);
         });

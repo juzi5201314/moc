@@ -64,7 +64,7 @@ pub(super) async fn send(
         }
         request
     };
-    let bytes = media.bytes().await?;
+    let bytes = super::bytes(media).await?;
     let extension = Path::new(&media.path)
         .extension()
         .and_then(|s| s.to_str())

@@ -147,6 +147,34 @@ pub(crate) async fn child_cancel(inner: &CoreInner, parent_id: &str) -> Cancella
 
 /// 启动一次子代理提示。
 ///
+pub(super) async fn record_fusion_anchor(
+    inner: &CoreInner,
+    parent_id: &str,
+    agent_id: &str,
+) -> Result<(), CoreError> {
+    let parent = inner.sessions.get(parent_id).await?;
+    // 只记录委派所在的消息 ID。搭档复用时，撤回其中一轮不会让旧操作串入新分支。
+    let lead_entry_id = parent
+        .state
+        .lock()
+        .await
+        .transcript
+        .iter()
+        .rev()
+        .find(|entry| entry.message.role == moc_llm::Role::Assistant)
+        .map(|entry| entry.id.clone());
+    if let Some(lead_entry_id) = lead_entry_id {
+        inner
+            .sessions
+            .append(
+                agent_id,
+                crate::session::entries::EntryPayload::FusionAnchor { lead_entry_id },
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 /// `wakeup` 只对「代理消息唤醒」给出。
 /// 返回显式 `+ Send` 的 `BoxFuture`，切断 `activate -> run_prompt_with_lock -> retry_wakeup -> activate`
 /// 之间的异步自递归 `Send` 推断环（与 `spawn_detached_prompt` 同理）。
@@ -166,6 +194,8 @@ pub(super) fn activate(
             prompt_lock,
             retry,
             emit_user,
+            awaited,
+            anchored,
         } = wakeup;
         let record = inner.sessions.get(&agent_id).await?;
         let op_guard = inner
@@ -183,6 +213,10 @@ pub(super) fn activate(
         let tool_display = if partner {
             let hub = inner.session_hub(&parent_id);
             hub.register_partner(&agent_id);
+            // 先写回退锚点再改权限或起任务，保证回退 Lead 时能一并裁掉本轮搭档变更。
+            if !retry && !anchored {
+                record_fusion_anchor(&inner, &parent_id, &agent_id).await?;
+            }
             let parent = inner.sessions.get(&parent_id).await?;
             let permission = parent.state.lock().await.permission;
             if record.state.lock().await.permission != permission {
@@ -192,31 +226,17 @@ pub(super) fn activate(
                     .await?;
                 inner.sessions.set_permission(&agent_id, permission).await?;
             }
-            if !retry {
-                // 只记录委派所在的消息 ID。搭档复用时，撤回其中一轮不会让旧操作串入新分支。
-                let lead_entry_id = parent
-                    .state
-                    .lock()
-                    .await
-                    .transcript
-                    .iter()
-                    .rev()
-                    .find(|entry| entry.message.role == moc_llm::Role::Assistant)
-                    .map(|entry| entry.id.clone());
-                if let Some(lead_entry_id) = lead_entry_id {
-                    inner
-                        .sessions
-                        .append(
-                            &agent_id,
-                            crate::session::entries::EntryPayload::FusionAnchor { lead_entry_id },
-                        )
-                        .await?;
-                }
-            }
             Some(hub)
         } else {
             None
         };
+        if partner {
+            if !inner.agents.lock().await.items.contains_key(&agent_id) {
+                return Err(CoreError::Session(format!("SESSION_NOT_FOUND: {agent_id}")));
+            }
+            // 在任务启动前登记交接，避免快速失败或快速完成绕过屏障/丢失挂起状态。
+            super::sidekick::collection::register(&inner, &parent_id, &agent_id).await?;
+        }
         {
             let mut registry = inner.agents.lock().await;
             let runtime = registry
@@ -228,6 +248,9 @@ pub(super) fn activate(
             runtime.info.auto_recovering = false;
             runtime.info.retry_at_ms = None;
             runtime.info.updated_at_ms = now_ms();
+            if awaited {
+                runtime.awaited = true;
+            }
             // 通知正在等待状态切换的监听者。
             runtime.notify.notify_waiters();
         }
@@ -441,7 +464,7 @@ async fn finish(
                     super::supervisor::EnqueueRecovery {
                         agent_id: agent_id.clone(),
                         parent_id: parent_id.clone(),
-                        provider_id: meta.provider_id.clone(),
+                        rate_key: meta.rate_key.clone(),
                         capabilities: capabilities.clone(),
                         suspend_reason: meta.reason,
                         detail: meta.detail.clone(),
@@ -753,6 +776,7 @@ pub(crate) async fn retry_wakeup(
     parent_id: String,
     target: &SessionInfo,
     prompt_lock: tokio::sync::OwnedMutexGuard<()>,
+    awaited: bool,
 ) -> Result<(), CoreError> {
     let cancel = child_cancel(&inner, &parent_id).await;
     inner.runtime(&target.id).await.wait_agent_finish().await;
@@ -771,6 +795,8 @@ pub(crate) async fn retry_wakeup(
             prompt_lock: Some(prompt_lock),
             retry: true,
             emit_user: false,
+            awaited,
+            anchored: false,
         },
     )
     .await
@@ -828,8 +854,10 @@ pub(crate) async fn retry_agent(
     // 人类显式重试时解除该供应商的配额/鉴权熔断并清空恢复周期，允许立即探活。
     if !from_tool {
         inner.supervisor.remove(&agent_id);
-        if let Some((provider_id, _)) = child.session.model.split_once('/') {
-            inner.provider_gate(provider_id).clear_recovery_block();
+        if let Some(key) = inner.recovery_key(&child.session.cwd, &child.session.model) {
+            inner
+                .provider_gate(&key.provider_id)
+                .clear_recovery_block(&key.scope);
         }
     }
     // 是否可重试看 transcript 正向标记，不依赖可能已清空的内存注册表（跨重启仍准确）。
@@ -851,6 +879,7 @@ pub(crate) async fn retry_agent(
         parent_id,
         &child.session,
         prompt_lock,
+        false,
     )
     .await?;
     current_info(&inner, &child.session.id).await
@@ -929,16 +958,16 @@ pub(crate) async fn resume_suspended_descendants(
     // 批量唤醒时为相关供应商开启短期错峰节拍，同时解除用户显式恢复前的配额熔断。
     if !targets.is_empty() {
         let burst = targets.len() > 1;
-        let mut touched_providers = std::collections::HashSet::new();
+        let mut touched_scopes = std::collections::HashSet::new();
         for (_, session) in &targets {
             inner.supervisor.remove(&session.id);
-            if let Some((provider_id, _)) = session.model.split_once('/')
-                && touched_providers.insert(provider_id.to_owned())
+            if let Some(key) = inner.recovery_key(&session.cwd, &session.model)
+                && touched_scopes.insert(key.clone())
             {
-                let gate = inner.provider_gate(provider_id);
-                gate.clear_recovery_block();
+                let gate = inner.provider_gate(&key.provider_id);
+                gate.clear_recovery_block(&key.scope);
                 if burst {
-                    gate.enable_burst_pacing(std::time::Duration::from_secs(10));
+                    gate.enable_burst_pacing(&key.scope, std::time::Duration::from_secs(10));
                 }
             }
         }
@@ -954,6 +983,7 @@ pub(crate) async fn resume_suspended_descendants(
             parent_id,
             &session,
             prompt_lock,
+            false,
         )
         .await?;
         resumed.push(current_info(&inner, &session.id).await?);

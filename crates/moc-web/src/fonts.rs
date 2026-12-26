@@ -1115,7 +1115,7 @@ fn family_id_for_faces(faces: &[UploadedFontFace]) -> String {
 /// `GET /fonts`：返回已上传字体族列表。
 pub async fn list(State(state): State<AppState>) -> Response {
     let dir = fonts_dir(&state);
-    let fonts = tokio::task::spawn_blocking(move || read_index_sync(&dir))
+    let fonts = moc_shared::task::spawn_blocking(move || read_index_sync(&dir))
         .await
         .unwrap_or_default();
     Json(FontListResponse { fonts }).into_response()
@@ -1168,7 +1168,7 @@ async fn save_font(
         .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
 
     let dir_for_temp = dir.to_owned();
-    let staged = tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(dir_for_temp))
+    let staged = moc_shared::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(dir_for_temp))
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
         .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
@@ -1213,7 +1213,7 @@ async fn save_font(
 
     let is_zip = is_zip_magic(&magic);
     let raw_name_owned = raw_name.to_owned();
-    let prepared = tokio::task::spawn_blocking(move || -> Result<PreparedFontFamily, Failure> {
+    let prepared = moc_shared::task::spawn_blocking(move || -> Result<PreparedFontFamily, Failure> {
         if is_zip {
             let mut file = std::fs::File::open(&*temporary)
                 .map_err(|error| bad("web.err.body_read", error.to_string()))?;
@@ -1230,7 +1230,7 @@ async fn save_font(
     let _guard = store.write_lock.lock().await;
     let dir_owned = dir.to_owned();
     let raw_name_for_save = raw_name.to_owned();
-    tokio::task::spawn_blocking(move || -> Result<UploadedFont, Failure> {
+    moc_shared::task::spawn_blocking(move || -> Result<UploadedFont, Failure> {
         let mut fonts = read_index_sync(&dir_owned);
         let face_metas: Vec<UploadedFontFace> = prepared
             .faces
@@ -1304,7 +1304,7 @@ async fn delete_font(dir: &Path, store: &FontStore, id: &str) -> Result<(), Fail
     let _guard = store.write_lock.lock().await;
     let dir_owned = dir.to_owned();
     let id_owned = id.to_owned();
-    tokio::task::spawn_blocking(move || -> Result<(), Failure> {
+    moc_shared::task::spawn_blocking(move || -> Result<(), Failure> {
         let mut fonts = read_index_sync(&dir_owned);
         let mut removed_faces: Vec<(String, String)> = Vec::new();
         let before = fonts.len();

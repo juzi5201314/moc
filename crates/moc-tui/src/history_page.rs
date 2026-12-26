@@ -25,7 +25,7 @@ impl Drop for Release {
             let client = self.client.clone();
             // 即使上层取消加载也主动释放；断线/进程退出还有服务端连接清理。
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                runtime.spawn(async move {
+                moc_shared::task::spawn_on(&runtime, async move {
                     let _ = client
                         .call::<SessionHistory>(SessionHistoryParams::Close { transfer_id })
                         .await;

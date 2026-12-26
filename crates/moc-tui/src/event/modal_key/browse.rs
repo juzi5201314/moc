@@ -109,7 +109,7 @@ pub(super) fn handle(
                         let job_id = job.job_id.clone();
                         let client = connection.client.clone();
                         let session_id = app.session.as_ref().map(|s| s.id.clone());
-                        tokio::spawn(async move {
+                        moc_shared::task::spawn(async move {
                             if let Some(session_id) = session_id {
                                 let _ = client
                                     .call::<moc_protocol::methods::JobKill>(

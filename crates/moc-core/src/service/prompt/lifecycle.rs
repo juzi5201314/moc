@@ -85,20 +85,22 @@ pub(crate) async fn wake_for_jobs(
     .await;
 }
 
-pub(crate) async fn run_prompt_entry(
+pub(crate) fn run_prompt_entry(
     inner: Arc<CoreInner>,
     op_ctx: OperationContext,
     guard: OperationGuard,
     params: PromptParams,
     run: PromptRun,
-) -> Result<PromptResult, RpcError> {
-    let record = inner
-        .sessions
-        .get(&params.session_id)
-        .await
-        .map_err(to_rpc)?;
-    let prompt = record.try_prompt_lock().map_err(to_rpc)?;
-    run_prompt_with_lock(inner, op_ctx, guard, params, record, prompt, run).await
+) -> futures_util::future::BoxFuture<'static, Result<PromptResult, RpcError>> {
+    Box::pin(async move {
+        let record = inner
+            .sessions
+            .get(&params.session_id)
+            .await
+            .map_err(to_rpc)?;
+        let prompt = record.try_prompt_lock().map_err(to_rpc)?;
+        run_prompt_with_lock(inner, op_ctx, guard, params, record, prompt, run).await
+    })
 }
 
 /// 用调用方已经拿到的提示锁与操作守卫跑一次提示。
@@ -106,7 +108,7 @@ pub(crate) async fn run_prompt_entry(
 /// 代理唤醒、计划自动执行与目标续跑都在调用前持有主操作槽位与提示锁；
 /// 本函数收尾时按固定优先级（Unattended 计划批准 → 后台任务唤醒 → 目标续跑）
 /// 在释放提示锁前原子交接给下一个 Core 操作，不产生空闲窗口。
-pub(crate) async fn run_prompt_with_lock(
+pub(crate) fn run_prompt_with_lock(
     inner: Arc<CoreInner>,
     op_ctx: OperationContext,
     mut op_guard: OperationGuard,
@@ -114,7 +116,8 @@ pub(crate) async fn run_prompt_with_lock(
     record: Arc<crate::session::SessionRecord>,
     prompt_lock: tokio::sync::OwnedMutexGuard<()>,
     run: PromptRun,
-) -> Result<PromptResult, RpcError> {
+) -> futures_util::future::BoxFuture<'static, Result<PromptResult, RpcError>> {
+    Box::pin(async move {
     if record.retired_actor() {
         return Err(to_rpc(crate::CoreError::ArchivedActor));
     }
@@ -193,17 +196,16 @@ pub(crate) async fn run_prompt_with_lock(
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let is_swarm_start = run == PromptRun::Swarm;
     let sequence_before = record.state.lock().await.prompt_sequence;
-    let mut result = run_prompt_locked(
+    let mut result = Box::pin(run_prompt_locked(
         Arc::clone(&inner),
         &scoped_op,
         params,
         Arc::clone(&record),
         run,
-    )
+    ))
     .await;
     if !op_ctx.cancel.is_cancelled() {
         if partner
-            && let Some(parent) = parent_guard
             && let Err(error) = &result
             && error.model_failure
         {
@@ -216,11 +218,32 @@ pub(crate) async fn run_prompt_with_lock(
                     state.prompt_sequence,
                 )
             };
-            parent.fail_fusion(error.clone(), &model_selector);
-            if let Some(parent_id) = parent_id {
-                let _ =
-                    crate::agents::sidekick::collection::suspend(&inner, &parent_id, &session_id)
-                        .await;
+            let live_parent = match parent_id.as_deref() {
+                Some(parent_id) => inner.runtime(parent_id).await.guard.lock().clone(),
+                None => None,
+            };
+            // 必须先持久化挂起状态再唤醒/取消父回合，避免父回合读不到挂起交接而跳过等待收尾。
+            if let Some(parent_id) = &parent_id
+                && let Err(suspend_err) =
+                    crate::agents::sidekick::collection::suspend(&inner, parent_id, &session_id)
+                        .await
+            {
+                tracing::warn!(%suspend_err, "持久化 Fusion 搭档挂起状态失败");
+            }
+            if let Some(parent) = live_parent {
+                parent.fail_fusion(error.clone(), &model_selector);
+            } else {
+                let _ = inner
+                    .sessions
+                    .append(
+                        &session_id,
+                        crate::session::entries::EntryPayload::SessionSuspend {
+                            reason: moc_protocol::methods::SuspendReasonKind::Escalated,
+                            detail: Some(error.rpc.message.clone()),
+                            terminated_jobs: Vec::new(),
+                        },
+                    )
+                    .await;
             }
             result = Ok(PromptResult {
                 session_id: session_id.clone(),
@@ -244,7 +267,7 @@ pub(crate) async fn run_prompt_with_lock(
                 state.pending_sidekick.clone()
             };
             if let Some(id) = pending {
-                crate::agents::sidekick::settle_failure(&inner, &id).await;
+                crate::agents::sidekick::settle_failure(&inner, &session_id, &id).await;
             }
         }
     }
@@ -295,6 +318,21 @@ pub(crate) async fn run_prompt_with_lock(
     } else {
         result
     };
+    // Lead 在非收回出口（compacted / LoopDetected / MaxTurns / Length / 自身挂起）结束时，
+    // 冻结仍在运行的后台搭档，避免其脱离主回合后丢失失败通知或悬挂。
+    if !partner
+        && !op_ctx.cancel.is_cancelled()
+        && matches!(
+            result.as_ref().map(|outcome| &outcome.finish_reason),
+            Ok(FinishReason::LoopDetected
+                | FinishReason::MaxTurns
+                | FinishReason::Length
+                | FinishReason::Other(_))
+        )
+        && let Some(id) = record.state.lock().await.pending_sidekick.clone()
+    {
+        crate::agents::sidekick::settle_failure(&inner, &session_id, &id).await;
+    }
     *runtime.guard.lock() = None;
     *runtime.goal_active_round.lock() = None;
     let finish_reason = match &result {
@@ -538,42 +576,30 @@ pub(crate) async fn run_prompt_with_lock(
                 Arc::clone(&op_ctx.events),
             );
             let task_inner = Arc::clone(&inner);
-            let task_record = Arc::clone(&record);
-            let task_sid = session_id.clone();
             let cancel = next_guard.cancel.clone();
-            let mut prompts = inner.prompts.lock().await;
-            if !inner.shutdown.is_cancelled() {
-                prompts.spawn(async move {
-                    let running = crate::service::mode::run_plan_approve_with_lock(
-                        Arc::clone(&task_inner),
-                        next_op,
-                        next_guard,
-                        SessionPlanApproveParams {
-                            session_id: task_sid.clone(),
-                            plan_id,
-                            action: PlanAction::ExecuteCompacted,
-                            execution_engine: None,
-                            execution_model: None,
-                            auto_execute: true,
-                        },
-                        task_record,
-                        prompt_lock,
-                    );
-                    tokio::pin!(running);
-                    let outcome = tokio::select! {
-                        biased;
-                        _ = task_inner.shutdown.cancelled() => {
-                            cancel.cancel();
-                            running.await
-                        }
-                        outcome = &mut running => outcome,
-                    };
-                    if let Err(error) = outcome {
-                        tracing::warn!(session_id = %task_sid, %error, "Unattended 自动批准并执行计划失败");
-                    }
-                });
-                return result;
-            }
+            let task = async move {
+                let outcome = crate::service::mode::run_plan_approve_with_lock(
+                    task_inner,
+                    next_op,
+                    next_guard,
+                    SessionPlanApproveParams {
+                        session_id: session_id.clone(),
+                        plan_id,
+                        action: PlanAction::ExecuteCompacted,
+                        execution_engine: None,
+                        execution_model: None,
+                        auto_execute: true,
+                    },
+                    record,
+                    prompt_lock,
+                )
+                .await;
+                if let Err(error) = outcome {
+                    tracing::warn!(%session_id, %error, "Unattended 自动批准并执行计划失败");
+                }
+            };
+            inner.spawn_operation(cancel, Box::pin(task)).await;
+            return result;
         }
     }
 
@@ -675,6 +701,7 @@ pub(crate) async fn run_prompt_with_lock(
     }
 
     result
+    })
 }
 
 fn mark_pre_start_error(mut error: RpcError) -> RpcError {

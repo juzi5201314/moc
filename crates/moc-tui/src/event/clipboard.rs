@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 /// ctrl+v：异步读剪贴板（图片优先，其次文本），完成后经事件队列回主循环。
 /// 两条通道并行探测，图片命中时不留文本读取的等待。
 pub(super) fn spawn_clipboard_paste(events: UnboundedSender<AppEvent>) {
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let (image, text) = tokio::join!(
             crate::clipboard::read_clipboard_image(),
             crate::clipboard::read_clipboard_text()
@@ -31,7 +31,7 @@ pub(super) fn copy_selection(app: &mut App) -> bool {
         return false;
     }
     write_osc52(&body);
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match crate::clipboard::copy_text_to_clipboard(&body).await {
             Ok(()) => tracing::debug!("选区已复制"),
             Err(error) => tracing::debug!(%error, "复制选区失败"),

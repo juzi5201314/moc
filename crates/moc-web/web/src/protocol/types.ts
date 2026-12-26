@@ -81,6 +81,7 @@ export const SESSION_UPDATE_TYPES: Record<SessionUpdateType, true> = {
   mcp_connecting: true,
   provider_waiting: true,
   fusion_wait: true,
+  fusion_pending_changed: true,
   generation_started: true,
   generation_retry: true,
   bash_started: true,

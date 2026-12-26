@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { ComposerBar } from "@/components/chat/composer-bar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import { findModelRefLabels, renameModelInDoc, renameProviderInDoc } from "@/lib/settings-doc";
@@ -20,6 +21,7 @@ import type {
   SwarmMessage,
   SwarmSummary,
 } from "@/protocol/types";
+import * as actions from "@/store/actions";
 import { beginAttach, commitAttach, resetSubscriptionsForTest } from "@/store/subscriptions";
 import { useTranscript } from "@/store/transcript";
 import { historyAfter, useHistory } from "./data";
@@ -104,8 +106,9 @@ it("观察者能核查完整简报，但不能操作名单或换模", async () =
 
 it("打开与关闭看板不触发开工；重连显示原版本，并锁定重复确认", async () => {
   useI18n.setState({ locale: "zh" });
+  const draft = { ...board, model_roles: ["role:explore"], models: { execute: "role:explore" } };
   const call = vi.spyOn(rpc, "call").mockImplementation(async (method) => {
-    if (method === "swarm/view") return { board, read_only: false };
+    if (method === "swarm/view") return { board: draft, read_only: false };
     if (method === "swarm/control") return new Promise(() => {});
     throw new Error(method);
   });
@@ -117,7 +120,8 @@ it("打开与关闭看板不触发开工；重连显示原版本，并锁定重�
     );
   const first = panel();
   expect((await first.findAllByText(author.brief)).length).toBeGreaterThan(0);
-  expect(first.getByRole("button", { name: "Set by kind · Execute" })).toBeTruthy();
+  const byKind = first.getByRole("button", { name: "Set by kind · Execute" });
+  expect(byKind.textContent).toContain("继承全局 Explore");
   expect(first.getByRole("button", { name: "Model · author" })).toBeTruthy();
   first.unmount();
   expect(call.mock.calls.map(([m]) => m)).toEqual(["swarm/view"]);
@@ -132,6 +136,60 @@ it("打开与关闭看板不触发开工；重连显示原版本，并锁定重�
     version: 3,
     action: { type: "approve" },
   });
+});
+
+it("蜂群实时中断后主会话空闲即显示 Resume，关闭后仅新中断重新提示", async () => {
+  const previous = useTranscript.getState().bySession;
+  const session = createView({ id: "test", model: "demo/a", cwd: "/tmp" } as SessionInfo);
+  const retry = vi.spyOn(actions, "retrySession").mockResolvedValue(undefined);
+  const update = (revision: number, interrupted: number) =>
+    act(() => {
+      useTranscript.getState().mutate("test", (view) => {
+        applyUpdate(view, {
+          type: "swarm_changed",
+          summary: {
+            ...summary,
+            phase: "running",
+            revision,
+            pulse: { members: 3, working: 0, queued: 0, interrupted },
+          },
+        });
+      });
+    });
+  applyUpdate(session, { type: "prompt_started", prompt_id: "p", model: "demo/a", at_ms: 0 });
+  useTranscript.setState({ bySession: { ...previous, test: session } });
+  const ui = render(<ComposerBar sessionId="test" />, { wrapper: TooltipProvider });
+  try {
+    const resume = () => ui.queryByRole("button", { name: "Resume" });
+    update(1, 1);
+    expect(resume()).toBeNull();
+    await act(async () => {
+      useTranscript.getState().mutate("test", (view) => {
+        applyUpdate(view, {
+          type: "prompt_finished",
+          prompt_id: "p",
+          message: { role: "Assistant", content: [] },
+          finish_reason: "Stop",
+          usage: { input_tokens: 0, output_tokens: 0 },
+        });
+      });
+    });
+    expect(resume()).toBeTruthy();
+    fireEvent.click(ui.getByRole("button", { name: "Dismiss" }));
+    update(2, 1);
+    await waitFor(() => expect(resume()).toBeNull());
+    update(3, 2);
+    expect(ui.getByText(/Swarm · 2 interrupted/)).toBeTruthy();
+    update(4, 1);
+    expect(ui.getByText(/Swarm · 1 interrupted/)).toBeTruthy();
+    fireEvent.click(ui.getByRole("button", { name: "Resume" }));
+    expect(retry).toHaveBeenCalledExactlyOnceWith("test");
+    update(5, 0);
+    await waitFor(() => expect(resume()).toBeNull());
+  } finally {
+    ui.unmount();
+    useTranscript.setState({ bySession: previous });
+  }
 });
 
 it("挂起时可经更多菜单查看用量，点击 Resume swarm 后自动进入管理态预选中中断成员", async () => {
@@ -530,6 +588,11 @@ it("Board 采用正序聊天流、顶部加载旧帖，点击折叠简报帖展�
   // 正序展示最新窗口 [3, 4] 且带 New 未读分隔线
   expect(seqs()).toEqual([3, 4]);
   expect(view.getByText("New")).toBeTruthy();
+  for (const row of view.getAllByRole("article")) {
+    expect(row.className).not.toMatch(/(?:^|\s)bg-/);
+    expect(row.classList.contains("hover:bg-surface-hover")).toBe(true);
+    expect(within(row).queryByRole("button", { name: "Show more" })).toBeNull();
+  }
 
   // 顶部续页加载旧帖：拼在上方保持正序 [1, 2, 3, 4]
   fireEvent.click(view.getByRole("button", { name: "Load earlier posts" }));
@@ -542,6 +605,45 @@ it("Board 采用正序聊天流、顶部加载旧帖，点击折叠简报帖展�
   fireEvent.click(within(post1).getByRole("button", { name: "Show more" }));
   expect(within(post1).getByText("src/render/camera.js")).toBeTruthy();
   expect(within(post1).getByText("node --check 通过")).toBeTruthy();
+});
+
+it("Board 长帖只预览两行纯文本，展开后可查看完整校验值和跳转引用", async () => {
+  const digest = "5502f948".repeat(8);
+  const post: SwarmMessage = {
+    seq: 2,
+    at_ms: 2_000,
+    author: "verifier",
+    channel: "main",
+    text: `@coordinator **交付核对通过**，见 #1。\nsha256 \`${digest}\`\n${"交付记录。".repeat(50)}`,
+    recipients: ["coordinator"],
+    broadcast: false,
+    control: false,
+  };
+  const live = { ...summary, head: 2 };
+  vi.spyOn(rpc, "call").mockResolvedValue({ summary: live, messages: [post], more: false });
+  const jump = vi.fn();
+  const view = render(
+    <TooltipProvider>
+      <Messages board={{ ...board, summary: live }} target={2} jump={jump} />
+    </TooltipProvider>,
+  );
+  const row = await view.findByRole("article");
+  expect(row.className).not.toMatch(/(?:^|\s)bg-/);
+  expect(row.querySelector('[aria-current="location"]')?.textContent).toBe("#2");
+  const preview = within(row).getByText(/^交付核对通过，见 #1。/);
+  expect(preview.classList.contains("line-clamp-2")).toBe(true);
+  expect(row.textContent).not.toContain(digest);
+  expect(row.querySelector("strong, code")).toBeNull();
+
+  const toggle = within(row).getByRole("button", { name: "Show more" });
+  expect(toggle.classList.contains("sr-only")).toBe(false);
+  fireEvent.click(toggle);
+  expect(row.querySelector("strong")?.textContent).toBe("交付核对通过");
+  expect(row.querySelector("code")?.textContent).toBe(digest);
+  fireEvent.click(within(row).getByRole("button", { name: "#1" }));
+  expect(jump).toHaveBeenCalledWith(1);
+  fireEvent.click(within(row).getByRole("button", { name: "Show less" }));
+  expect(row.textContent).not.toContain(digest);
 });
 
 it("Board 首次排版后内容增高仍跟随最新帖，手动上翻后暂停跟随", async () => {

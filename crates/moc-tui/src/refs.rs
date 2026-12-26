@@ -461,7 +461,7 @@ pub fn request_inspection(app: &mut App, connection: &crate::protocol::EmbeddedC
     }
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let infos = client
             .call::<moc_protocol::ResourceInspect>(moc_protocol::ResourceInspectParams {
                 session_id: Some(session_id.clone()),

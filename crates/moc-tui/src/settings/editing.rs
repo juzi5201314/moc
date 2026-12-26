@@ -85,7 +85,7 @@ impl SettingsPanel {
         let client = connection.client.clone();
         let events = events.clone();
         let panel = self.id;
-        let task = tokio::spawn(async move {
+        let task = moc_shared::task::spawn(async move {
             let result = client
                 .call::<ConfigManage>(action)
                 .await
@@ -194,7 +194,7 @@ impl SettingsPanel {
         let client = connection.client.clone();
         let events = app.events.clone();
         let panel = self.id;
-        let task = tokio::spawn(async move {
+        let task = moc_shared::task::spawn(async move {
             let result = client
                 .call::<ConfigManage>(ConfigAction::ExecutableChoices { kind, refresh })
                 .await
@@ -451,7 +451,7 @@ impl SettingsPanel {
         let events = app.events.clone();
         let panel = self.id;
         let target = executable.clone();
-        let task = tokio::spawn(async move {
+        let task = moc_shared::task::spawn(async move {
             let result = client
                 .call::<moc_protocol::BrowserTest>(moc_protocol::BrowserTestParams {
                     executable: Some(target),

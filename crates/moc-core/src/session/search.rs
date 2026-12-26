@@ -533,7 +533,7 @@ async fn search_candidates(
         let cache_clone = Arc::clone(&cache);
         let needle_clone = Arc::clone(&needle);
 
-        let prefix = tokio::task::spawn_blocking(move || {
+        let prefix = moc_shared::task::spawn_blocking(move || {
             scan_warm_prefix(
                 &remaining_paths,
                 &needle_clone,
@@ -580,7 +580,7 @@ async fn search_candidates(
             let cursor = Arc::clone(&cursor);
             let cache = Arc::clone(&cache);
             let needle = Arc::clone(&needle);
-            handles.push(tokio::task::spawn_blocking(move || {
+            handles.push(moc_shared::task::spawn_blocking(move || {
                 let finder = memchr::memmem::Finder::new(needle.as_bytes());
                 let mut local = Vec::new();
                 loop {

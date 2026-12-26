@@ -11,21 +11,13 @@ use crate::types::{
     ReasoningSummary, ResponseFormat, Role, ToolCall, ToolChoice, ToolDef, ToolResult,
 };
 
-/// 编码请求。
-pub(crate) fn encode(
-    cfg: &LlmConfig,
-    req: &ChatRequest,
-    stream: bool,
-) -> Result<EncodedRequest, LlmError> {
-    encode_inspected(cfg, req, stream, None)?.into_wire("Gemini")
-}
-
 /// 编码请求并按需收集检查来源坐标。
 pub(in super::super) fn encode_inspected(
     cfg: &LlmConfig,
     req: &ChatRequest,
     stream: bool,
     sources: Option<&mut Vec<RequestSource>>,
+    media: crate::media::Blocks<'_>,
 ) -> Result<EncodedRequest<Value>, LlmError> {
     let plan = echo::plan(cfg, req);
     let include_call_ids = !matches!(cfg.endpoint, EndpointStyle::VertexAi { .. });
@@ -37,6 +29,7 @@ pub(in super::super) fn encode_inspected(
         include_call_ids,
         allow_signature_bypass,
         sources,
+        media,
     )?;
 
     let mut body = cfg.extra_body.clone();
@@ -296,6 +289,7 @@ fn encode_contents(
     include_call_ids: bool,
     allow_signature_bypass: bool,
     mut sources: Option<&mut Vec<RequestSource>>,
+    mut media: crate::media::Blocks<'_>,
 ) -> Result<(Vec<String>, Vec<Value>), LlmError> {
     let mut system_parts: Vec<String> = Vec::new();
     let mut contents: Vec<Value> = Vec::with_capacity(req.messages.len());
@@ -306,16 +300,7 @@ fn encode_contents(
     let mut index = 0;
     while index < req.messages.len() {
         let message = &req.messages[index];
-        let temporary;
-        let message = if message.content.is_archived() {
-            temporary = Message {
-                role: message.role,
-                content: message.content.detached_archive(),
-            };
-            &temporary
-        } else {
-            message
-        };
+        let message = &*message.for_encoding();
 
         match message.role {
             Role::System | Role::Developer => {
@@ -444,7 +429,7 @@ fn encode_contents(
                         }
                     }
                 }
-                let parts = encode_user_parts(message)?;
+                let parts = encode_user_parts(message, &mut media)?;
                 if !parts.is_empty() {
                     last_assistant_calls.clear();
                     let base_offset = open_role_len(&contents, "user");
@@ -500,13 +485,16 @@ fn push_content_parts(contents: &mut Vec<Value>, role: &str, parts: Vec<Value>) 
     contents.len() - 1
 }
 
-fn encode_user_parts(message: &Message) -> Result<Vec<Value>, LlmError> {
+fn encode_user_parts(
+    message: &Message,
+    media: &mut crate::media::Blocks<'_>,
+) -> Result<Vec<Value>, LlmError> {
     let mut parts = Vec::with_capacity(message.content.len());
     for part in &message.content {
         match part {
             ContentPart::Text(text) => parts.push(json!({"text": text})),
             ContentPart::Image { source, .. } => parts.push(encode_image_part(source)),
-            ContentPart::Media(media) => parts.push(media.block()),
+            ContentPart::Media(item) => parts.push(media.next(item)?),
             other => return Err(unsupported_part(message.role, other)),
         }
     }

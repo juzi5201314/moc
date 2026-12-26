@@ -29,7 +29,7 @@ pub(crate) use guard::{
 };
 mod process;
 pub(crate) use process::Process;
-pub(crate) mod syntax;
+pub(crate) use moc_bash_guard::syntax;
 pub(crate) mod urlfs;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]

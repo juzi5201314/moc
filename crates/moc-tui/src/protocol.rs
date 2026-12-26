@@ -43,6 +43,7 @@ pub enum AppEvent {
         swarm: Option<moc_protocol::methods::SwarmSummary>,
         last_outcome: Option<moc_protocol::methods::OperationOutcomeSummary>,
         grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
+        fusion_pending: bool,
     },
     BtwReturned {
         session_id: String,

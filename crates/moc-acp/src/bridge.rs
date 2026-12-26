@@ -72,7 +72,7 @@ impl<B: Backend> Bridge<B> {
         let session_id = interaction.session_id.clone();
         let operation_id = interaction.operation_id.clone();
         let cancel_rx = self.register_interaction_cancel(interaction_id.clone());
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let resolution = match interaction.payload {
                 InteractionPayload::Permission { params } => {
                     bridge.resolve_permission(params, cancel_rx).await

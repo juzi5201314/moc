@@ -28,6 +28,57 @@ pub(super) struct Journal {
     dir: PathBuf,
 }
 
+pub(crate) fn journal_dir(sidecar: &std::path::Path, entry_id: &str, tool_call_id: &str) -> PathBuf {
+    let key = xxhash_rust::xxh3::xxh3_128(format!("{entry_id}:{tool_call_id}").as_bytes());
+    sidecar.join("execute-replay").join(format!("{key:032x}"))
+}
+
+pub(crate) async fn has_suspended_sidekick(
+    sidecar: &std::path::Path,
+    entry_id: &str,
+    tool_call_id: &str,
+) -> bool {
+    let dir = journal_dir(sidecar, entry_id, tool_call_id);
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+        return false;
+    };
+    let mut any_suspended = false;
+    let mut any_sidekick_tool = false;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+            continue;
+        };
+        if record.suspended && record.sidekick.is_some() {
+            return true;
+        }
+        let is_sidekick = matches!(
+            serde_json::from_value::<moc_ptc_protocol::wire::Operation>(record.operation),
+            Ok(moc_ptc_protocol::wire::Operation::Tool { name, .. }) if name == "sidekick"
+        );
+        if record.suspended && is_sidekick {
+            return true;
+        }
+        any_suspended |= record.suspended;
+        any_sidekick_tool |= is_sidekick;
+    }
+    any_suspended && any_sidekick_tool
+}
+
+pub(crate) async fn clear_journal(dir: &std::path::Path) {
+    if let Err(error) = tokio::fs::remove_dir_all(dir).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "清理 execute 恢复记录失败");
+    }
+}
+
 impl Journal {
     pub(super) async fn new(ctx: &ToolCtx) -> Self {
         // 上游可能在不同回合复用 call_id；绑定持久化 assistant 条目，回退重派也不会误取旧结果。
@@ -44,14 +95,8 @@ impl Journal {
             })
             .map(|entry| entry.id.as_str())
             .unwrap_or(&ctx.prompt_id);
-        let key =
-            xxhash_rust::xxh3::xxh3_128(format!("{entry_id}:{}", ctx.tool_call_id).as_bytes());
         Self {
-            dir: ctx
-                .paths
-                .sidecar
-                .join("execute-replay")
-                .join(format!("{key:032x}")),
+            dir: journal_dir(&ctx.paths.sidecar, entry_id, &ctx.tool_call_id),
         }
     }
 

@@ -16,7 +16,7 @@ pub async fn serve(socket: WebSocket, server: CoreServerHandle) {
     let (mut reader, mut writer) = tokio::io::split(frontend_side);
 
     // 浏览器 → core：每条 WS 消息补一个换行，凑成一行 JSON。
-    let to_core = tokio::spawn(async move {
+    let to_core = moc_shared::task::spawn(async move {
         while let Some(Ok(message)) = stream.next().await {
             let slice: &[u8] = match &message {
                 Message::Text(text) => text.as_bytes(),
@@ -32,7 +32,7 @@ pub async fn serve(socket: WebSocket, server: CoreServerHandle) {
     });
 
     // core → 浏览器：NDJSON 一行一帧。
-    let to_ws = tokio::spawn(async move {
+    let to_ws = moc_shared::task::spawn(async move {
         let mut lines = BufReader::new(&mut reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if line.is_empty() {

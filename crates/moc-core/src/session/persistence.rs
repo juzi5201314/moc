@@ -104,7 +104,7 @@ impl SessionTable {
 
         let sid = session_id.to_owned();
         let commit_hook = self.commit_hook();
-        tokio::spawn(async move {
+        moc_shared::task::spawn_result(async move {
             let _append = record.append_lock.lock().await;
             if !record.active.load(Ordering::Acquire) {
                 tracing::info!(session_id = %sid, "会话已卸载或删除，跳过模型标题回写");
@@ -184,7 +184,7 @@ impl SessionTable {
         let sid = session_id.to_owned();
         let commit_hook = self.commit_hook();
         // 写入事务放在独立任务里：即使请求的 future 被丢弃，磁盘和内存的提交也必须完成。
-        tokio::spawn(async move {
+        moc_shared::task::spawn_result(async move {
             let _append = record.append_lock.lock().await;
             let _lease = if result_lease {
                 Some(record.lease.lock().clone().ok_or_else(|| {
@@ -249,7 +249,7 @@ impl SessionTable {
             };
             if freeze_old {
                 let snapshot = record.state.lock().await.clone();
-                let frozen = tokio::task::spawn_blocking(move || {
+                let frozen = moc_shared::task::spawn_blocking(move || {
                     archive::prepare(&snapshot, 0..archive::cold_end(&snapshot))
                 })
                 .await;
@@ -459,7 +459,7 @@ impl SessionTable {
         let session_id = session_id.to_owned();
         let commit_hook = self.commit_hook();
         // 与 append 一样，提交开始后不随调用方取消，避免磁盘与内存只更新一边。
-        tokio::spawn(async move {
+        moc_shared::task::spawn_result(async move {
             let _append = record.append_lock.lock().await;
             if !record.active.load(Ordering::Acquire) {
                 return Err(CoreError::Session(
@@ -469,7 +469,7 @@ impl SessionTable {
             let snapshot = record.state.lock().await.clone();
             let (entries, output) = prepare(snapshot).await?;
             let replay_entries = entries.clone();
-            let state = tokio::task::spawn_blocking(move || archive::replay(replay_entries))
+            let state = moc_shared::task::spawn_blocking(move || archive::replay(replay_entries))
                 .await
                 .map_err(|error| CoreError::Session(error.to_string()))??;
             if state.session.id != session_id {

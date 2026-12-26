@@ -511,7 +511,7 @@ fn plan_approve(app: &mut App, connection: &EmbeddedConnection, control: PlanCon
     }
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionPlanApprove>(SessionPlanApproveParams {
                 session_id,
@@ -826,7 +826,7 @@ pub(super) fn submit_plan_review(app: &mut App, connection: &EmbeddedConnection)
     }
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionPlanRevise>(SessionPlanReviseParams {
                 session_id,
@@ -852,7 +852,7 @@ pub(super) fn confirm_plan(app: &mut App, connection: &EmbeddedConnection) {
     let session_id = session.id.clone();
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result =
             async {
                 let loaded = client
@@ -934,7 +934,7 @@ pub(super) fn request_plan_diff(app: &mut App, connection: &EmbeddedConnection, 
     }
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionPlanDiff>(SessionPlanDiffParams {
                 session_id,
@@ -1039,7 +1039,7 @@ pub(crate) fn apply_plan_approval(
                 let target_session_id = result.session_id.clone();
                 let client = connection.client.clone();
                 let events = app.events.clone();
-                tokio::spawn(async move {
+                moc_shared::task::spawn(async move {
                     let loaded =
                         load_and_attach_session(&client, &events, target_session_id, false)
                             .await
@@ -1095,6 +1095,9 @@ pub(crate) fn apply_plan_execution_loaded(
                     &loaded.child_calls,
                 ),
             );
+            if let Some(pending) = app.attached_fusion_pending.remove(&id) {
+                app.fusion_pending = pending;
+            }
             detach_unused_subscriptions(app, connection);
             app.todos = loaded.todos;
             app.goal = loaded.goal;

@@ -48,6 +48,7 @@ pub(crate) async fn switch(
             compaction_error: None,
         });
     }
+    let previous_model = state.model.clone();
     if model.fusion.is_none()
         && let Some(id) = state.pending_sidekick.clone()
     {
@@ -67,6 +68,17 @@ pub(crate) async fn switch(
                 context: Some(context),
             });
         }
+        state.model.clone_from(&model.selector);
+        state.anchor = None;
+        state.synthetic_rev = state.synthetic_rev.wrapping_add(1);
+    } else if model.fusion.is_some()
+        && let Some(handoff) = state.fusion_handoff.as_mut()
+        && handoff.context.is_some()
+    {
+        handoff.context = None;
+        state.model.clone_from(&model.selector);
+        state.anchor = None;
+        state.synthetic_rev = state.synthetic_rev.wrapping_add(1);
     }
     let overflow = if config.compaction.enabled && state.engine != SessionEngine::ClmExperimental {
         let tokens = compact::model_context(inner, caps, &state, &config, model)
@@ -97,6 +109,8 @@ pub(crate) async fn switch(
         && let Some(id) = &state.pending_sidekick
     {
         crate::agents::sidekick::collection::handover(inner, session_id, id).await?;
+    } else if model.fusion.is_some() {
+        crate::agents::sidekick::collection::clear_context(inner, session_id).await?;
     }
     let session = inner
         .sessions
@@ -124,7 +138,7 @@ pub(crate) async fn switch(
                 caps.clone(),
                 inner.session_hub(session_id),
             );
-            compact::compact(
+            let res = compact::compact(
                 inner,
                 &op,
                 session_id,
@@ -143,7 +157,25 @@ pub(crate) async fn switch(
                 }
                 _ => Ok(error.to_string()),
             })
-            .transpose()?
+            .transpose();
+            match res {
+                Ok(err) => err,
+                Err(error) => {
+                    // 压缩失败时回滚 sidekick 模型，避免下次 /retry 误判为已切换并跳过压缩。
+                    let _ = inner
+                        .sessions
+                        .set_model(session_id, previous_model.clone())
+                        .await;
+                    inner.publish_session_update(
+                        session_id,
+                        None,
+                        SessionUpdate::ModelChanged {
+                            model: previous_model,
+                        },
+                    );
+                    return Err(error);
+                }
+            }
         }
         _ => None,
     };

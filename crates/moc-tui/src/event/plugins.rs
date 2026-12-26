@@ -23,7 +23,7 @@ pub(super) fn refresh_plugins(
     };
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let outcome = if reload {
             client
                 .call::<PluginReload>(PluginReloadParams { session_id })

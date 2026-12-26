@@ -149,7 +149,15 @@ impl BrowserSession {
     }
 
     /// 读取当前焦点选区，交给 WebUI 写入系统剪贴板；密码框按浏览器原生行为不导出。
-    pub async fn human_copy_selection(&self, cut: bool) -> Result<Option<String>, BrowserError> {
+    #[inline(never)]
+    pub fn human_copy_selection(
+        &self,
+        cut: bool,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<String>, BrowserError>> {
+        Box::pin(self.human_copy_selection_inner(cut))
+    }
+
+    async fn human_copy_selection_inner(&self, cut: bool) -> Result<Option<String>, BrowserError> {
         let _guard = self.action_lock.lock().await;
         if !self.human_interactive_allowed() {
             return Err(BrowserError::HumanControlled);

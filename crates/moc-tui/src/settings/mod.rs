@@ -324,7 +324,7 @@ pub enum Hit {
     ProviderAction(ProviderAction),
     /// 供应商详情子页签（Models / Connection / Params）。
     ProviderSubTab(ProviderSubTab),
-    /// 模型详情子页签（General / Compat / Params）。
+    /// 模型详情子页签（General / Runtime / Compat / Params）。
     ModelSubTab(ModelSubTab),
     /// 获取模型弹窗里的第 N 个候选行。
     DiscoveryItem(usize),
@@ -417,10 +417,27 @@ fn model_role(path: &[String]) -> Option<&str> {
     }
 }
 
+/// 设置与看板的按类型选模共用角色引用，单人成员的模型选择仍只覆盖当前成员。
+pub(crate) fn swarm_role_options() -> [(&'static str, String); 3] {
+    [
+        ("role:explore", "Explore"),
+        ("role:browser", "Browser"),
+        ("role:title", "Session Title"),
+    ]
+    .map(|(selector, role)| {
+        let label = t!("tui.swarm.inherit_role", role = role).into_owned();
+        (selector, label)
+    })
+}
+
 /// 角色伪值选项：排在真实模型前面；Fusion 选择不受影响。
 fn role_specials(role: &str) -> Vec<(&'static str, String)> {
     match role {
-        "swarm" => vec![("inherit", t!("tui.swarm.inherit").into_owned())],
+        "swarm" => {
+            let mut options = vec![("inherit", t!("tui.swarm.inherit_coordinator").into_owned())];
+            options.extend(swarm_role_options());
+            options
+        }
         "explore" => vec![
             ("inherit", t!("tui.settings.role_inherit").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),

@@ -13,7 +13,7 @@ use crate::{
 pub fn reload_configuration(app: &App, connection: &EmbeddedConnection) {
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         match client
             .call::<moc_protocol::ConfigGet>(moc_protocol::ConfigGetParams {})
             .await
@@ -69,7 +69,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                 let engine = app.startup_engine;
                 let plan_active = app.startup_plan;
                 let yolo = app.preferences.yolo;
-                tokio::spawn(async move {
+                moc_shared::task::spawn(async move {
                     match crate::protocol::new_session(
                         &client,
                         yolo,

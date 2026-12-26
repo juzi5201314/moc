@@ -99,6 +99,19 @@ pub struct RetryWait {
     pub message: String,
 }
 
+/// 可原位替换并在恢复执行时清除的瞬态警告便签（如转发的 Fusion 搭档重试提示）。
+#[derive(Debug, Clone)]
+pub struct TransientNotice {
+    /// 产生提示的会话；未打开会话（单元测试）时为 `None`。
+    pub session_id: Option<String>,
+    /// 便签在 `blocks` 里的下标提示（前置块增删时通过 `layout_epoch` 兜底定位）。
+    pub note_index: usize,
+    /// 目标 `Entry` 的唯一单调代次，避免与同文案的永久告警便签混淆。
+    pub layout_epoch: u64,
+    /// 当前便签原文，用于确认目标块未被替换。
+    pub text: String,
+}
+
 /// 转写区右缘滚动条上一帧的几何：点击与拖拽都按它换算滚动位置。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScrollbackScrollbar {
@@ -190,6 +203,8 @@ pub struct App {
     pub grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
     /// 决策总览只读浮层的滚动偏移；`Some` 时覆盖显示而不破坏底层 Ask 草稿。
     pub grill_decisions_overlay: Option<usize>,
+    /// 当前会话是否存在未收回或未接管的 Fusion 搭档交接。
+    pub fusion_pending: bool,
     pub(crate) swarm: crate::event::swarm::Board,
     /// 右上角 todo HUD 的交互与命中状态。
     pub todo_hud: TodoHudState,
@@ -327,6 +342,8 @@ pub struct App {
     pub compaction_progress: Option<CompactionProgress>,
     /// 等待自动重试的倒数便签；`None` = 当前不在重试等待中。
     pub retry_wait: Option<RetryWait>,
+    /// 可原位替换并在恢复执行时清除的瞬态警告便签。
+    pub transient_notice: Option<TransientNotice>,
     /// 当前提示正在供应商调度门禁排队（限流冷却、并发上限或恢复探活）。
     pub provider_wait: Option<moc_protocol::methods::LiveProviderWait>,
     /// 当前提示正在等待首次握手的 MCP server；生成开始或提示结束时清空。
@@ -491,6 +508,8 @@ pub struct App {
     pub attached_last_outcome: HashMap<String, moc_protocol::methods::OperationOutcomeSummary>,
     /// `session/attach` 附带的访谈决策快照，供紧随其后的 `Loaded` 恢复。
     pub attached_grill_decisions: HashMap<String, Vec<moc_protocol::methods::GrillDecision>>,
+    /// `session/attach` 附带的 `fusion_pending` 快照，供紧随其后的 `Loaded` 恢复。
+    pub attached_fusion_pending: HashMap<String, bool>,
     /// 当前会话已展示的用户消息 entry ID，用于 `UserMessageCommitted` 与 `SteeringApplied` 去重。
     pub seen_user_entries: std::collections::HashSet<String>,
     /// Core 托管中的活跃交互：`interaction_id -> (request_id, resolved_cancel)`。
@@ -614,6 +633,7 @@ impl App {
             goal: None,
             grill_decisions: Vec::new(),
             grill_decisions_overlay: None,
+            fusion_pending: false,
             swarm: Default::default(),
             todo_hud: TodoHudState::default(),
             thinking_detail: DetailLevel::default(),
@@ -679,6 +699,7 @@ impl App {
             prompt_started_at: None,
             compaction_progress: None,
             retry_wait: None,
+            transient_notice: None,
             provider_wait: None,
             mcp_connecting: Vec::new(),
             persistent_deadline: None,
@@ -771,6 +792,7 @@ impl App {
             attached_sessions: HashMap::new(),
             attached_last_outcome: HashMap::new(),
             attached_grill_decisions: HashMap::new(),
+            attached_fusion_pending: HashMap::new(),
             seen_user_entries: std::collections::HashSet::new(),
             active_interactions: HashMap::new(),
         }
@@ -833,7 +855,7 @@ impl App {
             goal_active,
             goal_unfinished,
             goal_resumable,
-            fusion_pending: false,
+            fusion_pending: self.fusion_pending,
             engine_locked,
             active_work,
         }
@@ -885,7 +907,7 @@ impl App {
             document: write.document,
             revision: write.revision,
         };
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let result = client
                 .call::<moc_protocol::ConfigManage>(action)
                 .await

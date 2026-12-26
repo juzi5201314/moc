@@ -70,6 +70,8 @@ fn tool_use_arguments_become_object() {
         ..Default::default()
     };
     let err = encode(&config(), &broken, false).unwrap_err();
+    assert!(matches!(err, LlmError::Encode(_)), "{err:?}");
+    assert!(err.to_string().contains("get_weather"), "{err}");
     assert!(err.to_string().contains("不是合法 JSON"), "{err}");
 
     let not_object = ChatRequest {

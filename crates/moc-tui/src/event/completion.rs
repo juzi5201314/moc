@@ -76,7 +76,7 @@ pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedCo
     app.completion_prefix = Some(prefix.clone());
     let client = connection.client.clone();
     let events = app.events.clone();
-    app.completion_task = Some(tokio::spawn(async move {
+    app.completion_task = Some(moc_shared::task::spawn(async move {
         let result = client
             .call::<ResourceComplete>(ResourceCompleteParams {
                 session_id: Some(session_id.clone()),

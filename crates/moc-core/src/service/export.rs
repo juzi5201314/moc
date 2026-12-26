@@ -43,7 +43,7 @@ async fn run_with_download_limit(
         .display(&inner.sessions, None)
         .await
         .map_err(to_rpc)?;
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         let content = render_history(&state.session, &state.transcript, &state.child_calls);
         let cwd = Path::new(&state.session.cwd);
         let path = if let Some(path) = params.path {

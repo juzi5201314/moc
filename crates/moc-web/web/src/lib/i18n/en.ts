@@ -829,6 +829,8 @@ export const en: Record<MsgKey, string> = {
     "Use /swarm <task> to plan work. Members share this workspace; write scopes are advisory.",
   "sw.idle": "Start from an idle coordinator session.",
   "sw.inherit": "Inherit preference",
+  "sw.inherit_coordinator": "Follow coordinator model",
+  "sw.inherit_role": "Inherit global {role}",
   "sw.ended": "Swarm ended. History is read-only.",
   "sw.planning": "Planning",
   "sw.pending": "Awaiting approval",
@@ -2011,6 +2013,9 @@ export const en: Record<MsgKey, string> = {
   "sp.show_key": "Show API Key",
   "sp.tab_compat": "Compat",
   "sp.tab_general": "General",
+  "sp.tab_runtime": "Runtime",
+  "sp.provider_cap":
+    "Provider concurrency cap is {n} (0 means unlimited). Unset fields inherit their defaults.",
   "sp.tab_models": "Models",
   "sp.tab_params": "Params & Headers",
   "sp.test_conn": "Test connection",

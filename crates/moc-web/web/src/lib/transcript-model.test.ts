@@ -24,7 +24,9 @@ import {
   mergeLocalNotes,
   type NoteBlock,
   reconcileJobBlocks,
+  recoverableSwarm,
   reusedBlockIds,
+  setRecoverableWork,
   startsHistoryTurn,
   syncJobsSnapshot,
   type ToolBlock,
@@ -534,17 +536,33 @@ describe("applyUpdate", () => {
       delta: { type: "text", delta: "尚未提交" },
     });
     applyUpdate(view, {
+      type: "guard_notice",
+      prompt_id: "p",
+      message: "对端重试中",
+      transient: true,
+      terminal: false,
+    });
+    expect(view.hasTransientNotice).toBe(true);
+    applyUpdate(view, {
       type: "tool_started",
       prompt_id: "p",
       tool_call_id: "work/ses_1/call",
       name: "read",
       arguments: '{"path":"test.txt"}',
     });
+    expect(view.hasTransientNotice).toBe(false);
+    expect(view.blocks.filter((b) => b.kind === "status" && b.transient)).toHaveLength(0);
+    expect(view.live?.generationCommitted).toBe(false);
     applyUpdate(view, start);
     applyUpdate(view, { type: "generation_retry", prompt_id: "p", message: "重试中" });
     applyUpdate(view, { type: "generation_started", prompt_id: "p" });
     expect(view.blocks).toMatchObject([{ kind: "tool", name: "read", status: "running" }]);
     expect(JSON.stringify(view.live)).not.toContain("child");
+    expect(view.fusionPending).toBe(false);
+    applyUpdate(view, { type: "fusion_pending_changed", pending: true });
+    expect(view.fusionPending).toBe(true);
+    applyUpdate(view, { type: "fusion_pending_changed", pending: false });
+    expect(view.fusionPending).toBe(false);
   });
   it("工具执行后请求重试，取消、成功和耗尽失败均保留已提交正文与思考且不重复", () => {
     const cases: [boolean, "error" | "tool" | "cancel" | "success"][] = [
@@ -2164,6 +2182,33 @@ it("终态错误详情经回放/快照/operation_finished 多路径恢复且不�
   expect(diag.tone).toBe("error");
   expect(diag.text).toContain("HTTP 429");
   expect(diag.text).toContain("3");
+});
+
+it("恢复摘要不重复计算蜂群成员，恢复调度后保留无关工作", () => {
+  const view = createView(INFO);
+  view.swarm = {
+    root_id: INFO.id,
+    swarm_id: "sw_1",
+    head: 0,
+    revision: 1,
+    version: 1,
+    phase: "running",
+    title: "验收",
+    automatic: false,
+    paused: true,
+    pulse: { members: 3, working: 0, queued: 0, interrupted: 2 },
+  };
+  setRecoverableWork(view, { suspended_agents: 3, active_goal: true });
+  expect(view.recoverable).toMatchObject({ suspended_agents: 1, active_goal: true });
+  expect(recoverableSwarm(view)?.pulse?.interrupted).toBe(2);
+  const idle = { ...view.swarm, revision: 2, pulse: undefined };
+  applyUpdate(view, { type: "swarm_changed", summary: idle });
+  expect(recoverableSwarm(view)?.paused).toBe(true);
+  applyUpdate(view, { type: "swarm_changed", summary: { ...idle, revision: 3, paused: false } });
+  expect(recoverableSwarm(view)).toBeNull();
+  expect(view.recoverable).toMatchObject({ suspended_agents: 1, active_goal: true });
+  expect(recoverableSwarm({ ...view, swarm: { ...idle, root_id: "other" } })).toBeNull();
+  expect(recoverableSwarm({ ...view, swarm: { ...idle, phase: "off" } })).toBeNull();
 });
 
 it("swarm_wake 历史回放与实时事件渲染为活动块且按 entry_id 去重，不冒充用户消息", () => {

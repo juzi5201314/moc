@@ -25,7 +25,7 @@ pub(super) fn refresh_context(app: &mut App, connection: &EmbeddedConnection) {
     app.context_reading = true;
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let usage = client
             .call::<SessionContext>(moc_protocol::SessionContextParams { session_id })
             .await
@@ -49,7 +49,7 @@ pub(super) fn open_tools(app: &mut App, connection: &EmbeddedConnection) {
     }));
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<moc_protocol::methods::SessionTools>(
                 moc_protocol::methods::SessionToolsParams { session_id },
@@ -77,7 +77,7 @@ pub(super) fn open_context(app: &mut App, connection: &EmbeddedConnection) {
     }));
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<SessionContextContent>(SessionContextContentParams {
                 session_id: session_id.clone(),
@@ -135,7 +135,7 @@ pub(super) fn flush_context_loads(app: &mut App, connection: &EmbeddedConnection
         let events = app.events.clone();
         let view_id = view_id.clone();
         let session_id = session_id.clone();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let result = async {
                 let mut cursor = None;
                 let mut text = String::new();
@@ -170,7 +170,7 @@ pub(super) fn flush_context_loads(app: &mut App, connection: &EmbeddedConnection
         let events = app.events.clone();
         let view_id = view_id.clone();
         let session_id = session_id.clone();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let result = client
                 .call::<moc_protocol::methods::SessionContextRead>(
                     moc_protocol::methods::SessionContextReadParams {

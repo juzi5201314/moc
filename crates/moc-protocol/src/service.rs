@@ -19,6 +19,8 @@
 //! 任务，future 被直接丢弃。因此不要在 `await` 之间留下「半个会话状态」——
 //! 需要跨 `await` 的一致状态要么放进 core 自己的状态机，要么用 Drop guard 收拾。
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
@@ -38,25 +40,23 @@ use crate::methods::{
     FsCreateDirParams, FsCreateDirResult, FsCreateFileParams, FsCreateFileResult, FsDeleteParams,
     FsListDirParams, FsListDirResult, FsListDirsParams, FsListDirsResult, FsReadFileParams,
     FsReadFileResult, FsRenameParams, FsRenameResult, FsStatParams, FsStatResult,
-    FsWriteFileParams, FsWriteFileResult, InitializeParams, InitializeResult,
-    JobListParams, JobListResult, JobOutputParams, JobOutputResult, JobResult, JobTarget,
-    McpListParams, McpReconnectParams, McpStatusSnapshot, PluginListParams, PluginListResult,
-    PluginReloadParams, PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult,
-    PromptParams, PromptResult, ResourceCompleteParams, ResourceCompleteResult,
-    ResourceInspectParams, ResourceInspectResult, ResourceListBatchParams, ResourceListBatchResult,
-    ResourceListParams, ResourceListResult, ResourceReadParams, ResourceReadResult,
-    ResourceWriteParams, ResourceWriteResult,
+    FsWriteFileParams, FsWriteFileResult, InitializeParams, InitializeResult, JobListParams,
+    JobListResult, JobOutputParams, JobOutputResult, JobResult, JobTarget, McpListParams,
+    McpReconnectParams, McpStatusSnapshot, PluginListParams, PluginListResult, PluginReloadParams,
+    PluginReloadResult, PluginRunCommandParams, PluginRunCommandResult, PromptParams, PromptResult,
+    ResourceCompleteParams, ResourceCompleteResult, ResourceInspectParams, ResourceInspectResult,
+    ResourceListBatchParams, ResourceListBatchResult, ResourceListParams, ResourceListResult,
+    ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
     SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
     SessionCompactParams, SessionContextContentParams, SessionContextParams,
-    SessionContinuationHoldParams, SessionDeleteParams,
-    SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
-    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
-    SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
-    SessionLoadResult, SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult,
-    SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams,
-    SessionPlanReviseResult, SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams,
-    SessionRenameParams, SessionRetryParams, SessionRewindParams, SessionSearchParams,
-    SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
+    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
+    SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
+    SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
+    SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApproveParams,
+    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
+    SessionPlanReviseParams, SessionPlanReviseResult, SessionReaskParams, SessionRedoParams,
+    SessionRegenerateTitleParams, SessionRenameParams, SessionRetryParams, SessionRewindParams,
+    SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
     SessionSetFastModeParams, SessionSetGrillParams, SessionSetModelParams, SessionSetModelResult,
     SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
     SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
@@ -123,10 +123,23 @@ pub enum AttachReply {
     Frozen(FrozenAttachResult),
 }
 
-/// core 实现的接口：每方法一个 async 方法。
+/// 服务端异步方法的装箱 future：使 [`AgentService`] 支持对象安全动态派发（`dyn AgentService`），
+/// 避免百余项 RPITIT 方法在单次 `check_well_formed` 中串行阻塞并行前端并消除 `Server<S>` 跨 crate 重复单态化。
+pub type ServiceFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+fn not_supported<'a, T: Send + 'a>() -> ServiceFuture<'a, Result<T, RpcError>> {
+    Box::pin(std::future::ready(Err(RpcError::of(
+        crate::RpcErrorCode::NotSupported,
+    ))))
+}
+
+fn ready_ok<'a, T: Send + 'a>(value: T) -> ServiceFuture<'a, Result<T, RpcError>> {
+    Box::pin(std::future::ready(Ok(value)))
+}
+
+/// core 实现的接口：每方法返回 [`ServiceFuture`]。
 ///
-/// 用 Rust 2024 的 RPITIT（返回位置 impl Trait）而不是 `async-trait`：两者都要
-/// `+ Send` 约束，但 RPITIT 不引入动态派发、不要求额外的 crate 依赖。
+/// 路由层本身已对每条 RPC 装箱分发，直接使用 [`ServiceFuture`] 保持对象安全且不增加额外堆分配。
 pub trait AgentService: Send + Sync + 'static {
     /// 为新建立的连接分配全局唯一的连接编号；返回 `None` 时由单个 `Server` 自行递增。
     fn alloc_connection_id(&self) -> Option<u64> {
@@ -152,15 +165,15 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: InitializeParams,
-    ) -> impl Future<Output = Result<InitializeResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<InitializeResult, RpcError>>;
 
     /// 握手后动态更新连接能力（例如 `moc-acp` 在 ACP 客户端握手完成后同步真实能力）。
     fn client_update_capabilities(
         &self,
         _ctx: RequestContext,
         _params: ClientUpdateCapabilitiesParams,
-    ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        not_supported()
     }
 
     /// 订阅会话实时更新并原子取得同游标冻结快照。
@@ -168,8 +181,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionAttachParams,
-    ) -> impl Future<Output = Result<SessionAttachResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<SessionAttachResult, RpcError>> {
+        not_supported()
     }
 
     /// 已冻结快照的服务可直接交付内联 JSON，省去构造整棵 Value 再编码的开销。
@@ -177,12 +190,12 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: SessionAttachParams,
-    ) -> impl Future<Output = Result<AttachReply, RpcError>> + Send {
-        async move {
+    ) -> ServiceFuture<'_, Result<AttachReply, RpcError>> {
+        Box::pin(async move {
             self.session_attach(ctx, params)
                 .await
                 .map(AttachReply::Typed)
-        }
+        })
     }
 
     /// 解除本连接的会话订阅，不取消正在执行的操作或卸载会话。
@@ -190,8 +203,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionDetachParams,
-    ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        not_supported()
     }
 
     /// 声明本连接在目标会话上有本地排队提示，请求 Core 暂缓自动续跑交接。
@@ -199,8 +212,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionContinuationHoldParams,
-    ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
-        async { Ok(Empty {}) }
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        ready_ok(Empty {})
     }
 
     /// 提交待处理交互的结构化结算（ask / 权限确认）。
@@ -208,8 +221,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionInteractionReplyParams,
-    ) -> impl Future<Output = Result<SessionInteractionReplyResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<SessionInteractionReplyResult, RpcError>> {
+        not_supported()
     }
 
     /// 取消目标会话的运行中主操作（可按 `operation_id` 定向取消）。
@@ -217,8 +230,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionCancelParams,
-    ) -> impl Future<Output = Result<SessionCancelResult, RpcError>> + Send {
-        async { Ok(SessionCancelResult { cancelled: false }) }
+    ) -> ServiceFuture<'_, Result<SessionCancelResult, RpcError>> {
+        ready_ok(SessionCancelResult { cancelled: false })
     }
 
     /// 温和休眠整棵会话工作树（主提示、子代理与目标续跑）以便后续恢复。
@@ -226,40 +239,40 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: crate::methods::SessionPauseParams,
-    ) -> impl Future<Output = Result<crate::methods::SessionPauseResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::methods::SessionPauseResult, RpcError>> {
+        not_supported()
     }
 
     fn swarm_start(
         &self,
         _ctx: RequestContext,
         _params: crate::methods::SwarmStartParams,
-    ) -> impl Future<Output = Result<crate::methods::PromptResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::methods::PromptResult, RpcError>> {
+        not_supported()
     }
 
     fn swarm_control(
         &self,
         _ctx: RequestContext,
         _params: crate::methods::SwarmControlParams,
-    ) -> impl Future<Output = Result<crate::methods::SwarmViewResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::methods::SwarmViewResult, RpcError>> {
+        not_supported()
     }
 
     fn swarm_view(
         &self,
         _ctx: RequestContext,
         _params: crate::methods::SwarmViewParams,
-    ) -> impl Future<Output = Result<crate::methods::SwarmViewResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::methods::SwarmViewResult, RpcError>> {
+        not_supported()
     }
 
     fn swarm_messages(
         &self,
         _ctx: RequestContext,
         _params: crate::methods::SwarmMessagesParams,
-    ) -> impl Future<Output = Result<crate::methods::SwarmMessagesResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::methods::SwarmMessagesResult, RpcError>> {
+        not_supported()
     }
 
     /// 定向取消一条运行中的旁路问答。
@@ -267,8 +280,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: BtwCancelParams,
-    ) -> impl Future<Output = Result<BtwCancelResult, RpcError>> + Send {
-        async { Ok(BtwCancelResult { cancelled: false }) }
+    ) -> ServiceFuture<'_, Result<BtwCancelResult, RpcError>> {
+        ready_ok(BtwCancelResult { cancelled: false })
     }
 
     /// 取消全局技能摘要压缩操作。
@@ -276,8 +289,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: EmptyParams,
-    ) -> impl Future<Output = Result<SessionCancelResult, RpcError>> + Send {
-        async { Ok(SessionCancelResult { cancelled: false }) }
+    ) -> ServiceFuture<'_, Result<SessionCancelResult, RpcError>> {
+        ready_ok(SessionCancelResult { cancelled: false })
     }
 
     /// 只读配置：模型 / agent 候选集与默认值。
@@ -285,15 +298,15 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: ConfigGetParams,
-    ) -> impl Future<Output = Result<ConfigGetResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<ConfigGetResult, RpcError>>;
 
     /// 可选管理能力；不支持本地配置的嵌入式服务须明确拒绝，而非忽略写入。
     fn config_manage(
         &self,
         _ctx: RequestContext,
         _params: crate::ConfigAction,
-    ) -> impl Future<Output = Result<crate::ConfigReply, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::ConfigReply, RpcError>> {
+        not_supported()
     }
 
     /// 读取当前会话或草稿工作区的可用技能与加载状态。
@@ -301,8 +314,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: crate::SkillsListParams,
-    ) -> impl Future<Output = Result<crate::SkillsListResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::SkillsListResult, RpcError>> {
+        not_supported()
     }
 
     /// 手动维护技能摘要；草稿不需要真实会话。
@@ -310,8 +323,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: crate::SkillsCompactParams,
-    ) -> impl Future<Output = Result<crate::SkillsCompactResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::SkillsCompactResult, RpcError>> {
+        not_supported()
     }
 
     /// 读取 webui 前端状态文档（`config_home()/web.toml`）。
@@ -319,8 +332,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: WebStateGetParams,
-    ) -> impl Future<Output = Result<WebStateDocument, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<WebStateDocument, RpcError>> {
+        not_supported()
     }
 
     /// 以 `revision` 乐观锁写回 webui 前端状态文档。
@@ -328,16 +341,16 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: WebStateSaveParams,
-    ) -> impl Future<Output = Result<WebStateDocument, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<WebStateDocument, RpcError>> {
+        not_supported()
     }
 
     fn session_steer(
         &self,
         _ctx: RequestContext,
         _params: crate::SteerParams,
-    ) -> impl Future<Output = Result<crate::SteerResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::SteerResult, RpcError>> {
+        not_supported()
     }
 
     /// 撤回一条尚未写入会话的 steering 消息；不支持时明确拒绝。
@@ -345,64 +358,64 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: UnsteerParams,
-    ) -> impl Future<Output = Result<UnsteerResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<UnsteerResult, RpcError>> {
+        not_supported()
     }
 
     fn agent_spawn(
         &self,
         _ctx: RequestContext,
         _params: AgentSpawnParams,
-    ) -> impl Future<Output = Result<AgentSpawnResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<AgentSpawnResult, RpcError>> {
+        not_supported()
     }
 
     fn agent_list(
         &self,
         _ctx: RequestContext,
         _params: AgentListParams,
-    ) -> impl Future<Output = Result<AgentListResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<AgentListResult, RpcError>> {
+        not_supported()
     }
 
     fn agent_message(
         &self,
         _ctx: RequestContext,
         _params: AgentMessageParams,
-    ) -> impl Future<Output = Result<AgentMessageResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<AgentMessageResult, RpcError>> {
+        not_supported()
     }
 
     fn agent_stop(
         &self,
         _ctx: RequestContext,
         _params: AgentStopParams,
-    ) -> impl Future<Output = Result<AgentStopResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<AgentStopResult, RpcError>> {
+        not_supported()
     }
 
     fn agent_retry(
         &self,
         _ctx: RequestContext,
         _params: AgentRetryParams,
-    ) -> impl Future<Output = Result<AgentRetryResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<AgentRetryResult, RpcError>> {
+        not_supported()
     }
 
     fn job_list(
         &self,
         _ctx: RequestContext,
         _params: JobListParams,
-    ) -> impl Future<Output = Result<JobListResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<JobListResult, RpcError>> {
+        not_supported()
     }
 
     fn job_output(
         &self,
         _ctx: RequestContext,
         _params: JobOutputParams,
-    ) -> impl Future<Output = Result<JobOutputResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<JobOutputResult, RpcError>> {
+        not_supported()
     }
 
     /// 终止任务的进程组并等它退出。
@@ -410,8 +423,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: JobTarget,
-    ) -> impl Future<Output = Result<JobResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<JobResult, RpcError>> {
+        not_supported()
     }
 
     /// 把前台任务转入后台；已在后台的任务原样返回。
@@ -419,8 +432,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: JobTarget,
-    ) -> impl Future<Output = Result<JobResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<JobResult, RpcError>> {
+        not_supported()
     }
 
     // —— browser：探测、校验、Profile 重置与实时控制 ——
@@ -429,61 +442,61 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: BrowserProbeParams,
-    ) -> impl Future<Output = Result<BrowserProbeResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<BrowserProbeResult, RpcError>> {
+        not_supported()
     }
 
     fn browser_test(
         &self,
         _ctx: RequestContext,
         _params: BrowserTestParams,
-    ) -> impl Future<Output = Result<BrowserTestResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<BrowserTestResult, RpcError>> {
+        not_supported()
     }
 
     fn browser_reset_profile(
         &self,
         _ctx: RequestContext,
         _params: BrowserResetProfileParams,
-    ) -> impl Future<Output = Result<BrowserResetProfileResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<BrowserResetProfileResult, RpcError>> {
+        not_supported()
     }
 
     fn browser_control(
         &self,
         _ctx: RequestContext,
         _params: BrowserControlParams,
-    ) -> impl Future<Output = Result<BrowserControlResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<BrowserControlResult, RpcError>> {
+        not_supported()
     }
 
     fn agent_wait(
         &self,
         _ctx: RequestContext,
         _params: AgentWaitParams,
-    ) -> impl Future<Output = Result<AgentWaitResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<AgentWaitResult, RpcError>> {
+        not_supported()
     }
 
     fn plugin_list(
         &self,
         ctx: RequestContext,
         params: PluginListParams,
-    ) -> impl Future<Output = Result<PluginListResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<PluginListResult, RpcError>>;
 
     fn plugin_run_command(
         &self,
         ctx: RequestContext,
         params: PluginRunCommandParams,
-    ) -> impl Future<Output = Result<PluginRunCommandResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<PluginRunCommandResult, RpcError>>;
 
     /// 重新发现并加载插件；插件在本进程内被停用后靠它恢复。
     fn plugin_reload(
         &self,
         _ctx: RequestContext,
         _params: PluginReloadParams,
-    ) -> impl Future<Output = Result<PluginReloadResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<PluginReloadResult, RpcError>> {
+        not_supported()
     }
 
     /// 查询工作目录的 MCP server 状态快照（启动前与会话中均可调用）。
@@ -491,8 +504,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: McpListParams,
-    ) -> impl Future<Output = Result<McpStatusSnapshot, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<McpStatusSnapshot, RpcError>> {
+        not_supported()
     }
 
     /// 手动重连指定或全部已启用的 MCP server 并返回最新快照。
@@ -500,16 +513,16 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: McpReconnectParams,
-    ) -> impl Future<Output = Result<McpStatusSnapshot, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<McpStatusSnapshot, RpcError>> {
+        not_supported()
     }
 
     fn resource_complete(
         &self,
         _ctx: RequestContext,
         _params: ResourceCompleteParams,
-    ) -> impl Future<Output = Result<ResourceCompleteResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<ResourceCompleteResult, RpcError>> {
+        not_supported()
     }
 
     /// 批量校验输入框引用 token；无效项为 `None`。
@@ -517,8 +530,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: ResourceInspectParams,
-    ) -> impl Future<Output = Result<ResourceInspectResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<ResourceInspectResult, RpcError>> {
+        not_supported()
     }
 
     /// 结构化列举会话虚拟空间的一层；`uri == ""` 列出各命名空间入口。
@@ -526,8 +539,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: ResourceListParams,
-    ) -> impl Future<Output = Result<ResourceListResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<ResourceListResult, RpcError>> {
+        not_supported()
     }
 
     /// 批量结构化列举会话虚拟空间的多个 URI。
@@ -535,8 +548,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: ResourceListBatchParams,
-    ) -> impl Future<Output = Result<ResourceListBatchResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<ResourceListBatchResult, RpcError>> {
+        not_supported()
     }
 
     /// 按 URI 读取资源内容；命名空间回 `-32602`。
@@ -544,8 +557,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: ResourceReadParams,
-    ) -> impl Future<Output = Result<ResourceReadResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<ResourceReadResult, RpcError>> {
+        not_supported()
     }
 
     /// 向会话可写资源写入内容；只读资源或路径非法回 `-32602`。
@@ -553,8 +566,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: ResourceWriteParams,
-    ) -> impl Future<Output = Result<ResourceWriteResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<ResourceWriteResult, RpcError>> {
+        not_supported()
     }
 
     /// 列出目录下的子目录，供前端选择工作目录。
@@ -562,8 +575,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsListDirParams,
-    ) -> impl Future<Output = Result<FsListDirResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<FsListDirResult, RpcError>> {
+        not_supported()
     }
 
     /// 批量列出多个目录，单项失败不拖垮整批。
@@ -571,8 +584,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsListDirsParams,
-    ) -> impl Future<Output = Result<FsListDirsResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<FsListDirsResult, RpcError>> {
+        not_supported()
     }
 
     /// 批量获取文件/目录元信息，不读取正文。
@@ -580,8 +593,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsStatParams,
-    ) -> impl Future<Output = Result<FsStatResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<FsStatResult, RpcError>> {
+        not_supported()
     }
 
     /// 在指定目录下新建子目录，供前端的目录选择器建工作区。
@@ -589,8 +602,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsCreateDirParams,
-    ) -> impl Future<Output = Result<FsCreateDirResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<FsCreateDirResult, RpcError>> {
+        not_supported()
     }
 
     /// 读取文件内容；二进制只回元信息，`max_bytes` 截断在字符边界。
@@ -598,8 +611,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsReadFileParams,
-    ) -> impl Future<Output = Result<FsReadFileResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<FsReadFileResult, RpcError>> {
+        not_supported()
     }
 
     /// 覆盖写入已存在的普通文件；mtime 乐观锁冲突回 `-32016`。
@@ -607,8 +620,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsWriteFileParams,
-    ) -> impl Future<Output = Result<FsWriteFileResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<FsWriteFileResult, RpcError>> {
+        not_supported()
     }
 
     /// 在指定目录下新建空文件。
@@ -616,8 +629,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsCreateFileParams,
-    ) -> impl Future<Output = Result<FsCreateFileResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<FsCreateFileResult, RpcError>> {
+        not_supported()
     }
 
     /// 重命名或移动文件/目录；目标已存在时报错。
@@ -625,8 +638,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsRenameParams,
-    ) -> impl Future<Output = Result<FsRenameResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<FsRenameResult, RpcError>> {
+        not_supported()
     }
 
     /// 把文件或目录整体移入系统回收站。
@@ -634,8 +647,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: FsDeleteParams,
-    ) -> impl Future<Output = Result<Empty, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        not_supported()
     }
 
     /// 根据已有 Core 图表语义生成浏览器可消费的数据描述。
@@ -643,8 +656,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: ChartAnalyzeParams,
-    ) -> impl Future<Output = Result<ChartAnalyzeResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<ChartAnalyzeResult, RpcError>> {
+        not_supported()
     }
 
     /// 读取工作目录当前 Git 分支；不是仓库时返回空分支。
@@ -652,8 +665,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: WorkspaceGitBranchParams,
-    ) -> impl Future<Output = Result<WorkspaceGitBranchResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<WorkspaceGitBranchResult, RpcError>> {
+        not_supported()
     }
 
     /// 列举工作目录所在 Git 仓库的分支与工作区状态。
@@ -661,8 +674,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: WorkspaceGitBranchesParams,
-    ) -> impl Future<Output = Result<WorkspaceGitBranchesResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<WorkspaceGitBranchesResult, RpcError>> {
+        not_supported()
     }
 
     /// 安全切换或新建并切换 Git 分支。
@@ -670,8 +683,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: WorkspaceGitSwitchParams,
-    ) -> impl Future<Output = Result<WorkspaceGitSwitchResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<WorkspaceGitSwitchResult, RpcError>> {
+        not_supported()
     }
 
     /// 新建会话。
@@ -679,22 +692,22 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: SessionNewParams,
-    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
 
     /// 列出全部会话（按 `updated_at_ms` 降序）。
     fn session_list(
         &self,
         ctx: RequestContext,
         params: SessionListParams,
-    ) -> impl Future<Output = Result<SessionListResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionListResult, RpcError>>;
 
     /// 跨会话正文子串搜索：消息 `Text` 块的大小写不敏感匹配，按会话最近更新降序。
     fn session_search(
         &self,
         _ctx: RequestContext,
         _params: SessionSearchParams,
-    ) -> impl Future<Output = Result<SessionSearchResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<SessionSearchResult, RpcError>> {
+        not_supported()
     }
 
     /// 冻结一页历史供分块读取；简单服务可以直接返回小页。
@@ -702,8 +715,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: crate::methods::SessionHistoryParams,
-    ) -> impl Future<Output = Result<crate::methods::SessionHistoryResult, RpcError>> + Send {
-        async move {
+    ) -> ServiceFuture<'_, Result<crate::methods::SessionHistoryResult, RpcError>> {
+        Box::pin(async move {
             match params {
                 crate::methods::SessionHistoryParams::Open { page } => {
                     Ok(crate::methods::SessionHistoryResult::Page {
@@ -712,7 +725,7 @@ pub trait AgentService: Send + Sync + 'static {
                 }
                 _ => Err(RpcError::of(crate::RpcErrorCode::NotSupported)),
             }
-        }
+        })
     }
 
     /// 读取一页 transcript；大型完整结果使用 `session/history` 分块读取。
@@ -720,22 +733,22 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionLoadPageParams,
-    ) -> impl Future<Output = Result<SessionLoadPageResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<SessionLoadPageResult, RpcError>> {
+        not_supported()
     }
     /// 读取 transcript；`max_entries` 截断必须由 core 真正执行（`truncated` 是契约）。
     fn session_load(
         &self,
         ctx: RequestContext,
         params: SessionLoadParams,
-    ) -> impl Future<Output = Result<SessionLoadResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>>;
     /// 回退到指定 transcript 消息；用户消息本身不保留。
     fn session_rewind(
         &self,
         _ctx: RequestContext,
         _params: SessionRewindParams,
-    ) -> impl Future<Output = Result<SessionLoadResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        not_supported()
     }
 
     /// 向前滚：把最近一次回退截掉的尾部接回到指定条目。
@@ -743,8 +756,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionRedoParams,
-    ) -> impl Future<Output = Result<SessionLoadResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        not_supported()
     }
 
     /// 重新作答：把某个 `ask` 调用截回未回答状态并原样重放，新答案落库为其结果。
@@ -752,8 +765,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionReaskParams,
-    ) -> impl Future<Output = Result<SessionLoadResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        not_supported()
     }
 
     /// 释放会话常驻资源：不删除会话、不影响列表。
@@ -761,35 +774,35 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: SessionUnloadParams,
-    ) -> impl Future<Output = Result<Empty, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>>;
 
     /// 改标题；被他人持锁时回 [`crate::RpcErrorCode::SessionLocked`]。
     fn session_rename(
         &self,
         ctx: RequestContext,
         params: SessionRenameParams,
-    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
 
     /// 用当前历史中的手动消息重生成标题，可与主提示并行。
     fn session_regenerate_title(
         &self,
         ctx: RequestContext,
         params: SessionRegenerateTitleParams,
-    ) -> impl Future<Output = Result<Empty, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>>;
 
     /// 删除会话；被他人持锁时回 [`crate::RpcErrorCode::SessionLocked`]。
     fn session_delete(
         &self,
         ctx: RequestContext,
         params: SessionDeleteParams,
-    ) -> impl Future<Output = Result<Empty, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>>;
 
     /// 强夺 / 释放锁；`force = false` 只释放本进程持有的锁。
     fn session_unlock(
         &self,
         ctx: RequestContext,
         params: SessionUnlockParams,
-    ) -> impl Future<Output = Result<Empty, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>>;
 
     /// 切换会话引擎；只在空白会话期允许，已有提示历史时回 `InvalidParams`；
     /// 被他人持锁时回 `SessionLocked`。
@@ -797,35 +810,35 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: SessionSetEngineParams,
-    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
 
     /// 切换会话自主程度；随时可改，被他人持锁时回 `SessionLocked`。
     fn session_set_autonomy(
         &self,
         ctx: RequestContext,
         params: SessionSetAutonomyParams,
-    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
 
     /// 进入 / 退出 plan 模式；被他人持锁时回 `SessionLocked`。
     fn session_plan_mode(
         &self,
         ctx: RequestContext,
         params: SessionPlanModeParams,
-    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
 
     /// 实时切换 Plan 模式下的 Grill 访谈强度；运行中随时可改，被他人持锁时回 `SessionLocked`。
     fn session_set_grill(
         &self,
         ctx: RequestContext,
         params: SessionSetGrillParams,
-    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
 
     /// 切换会话命令执行权限；被他人持锁时回 `SessionLocked`。
     fn session_set_permission(
         &self,
         ctx: RequestContext,
         params: SessionSetPermissionParams,
-    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
     /// 切换会话模型（按选择器）；被他人持锁时回 `SessionLocked`。
     ///
     /// 目标模型容不下当前上下文时按 [`SessionSetModelParams::overflow`] 处理。
@@ -833,14 +846,14 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: SessionSetModelParams,
-    ) -> impl Future<Output = Result<SessionSetModelResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionSetModelResult, RpcError>>;
 
     /// 开关会话 Fast Mode；随时可改，被他人持锁时回 `SessionLocked`。
     fn session_set_fast_mode(
         &self,
         ctx: RequestContext,
         params: SessionSetFastModeParams,
-    ) -> impl Future<Output = Result<SessionInfo, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
 
     /// 查看或变更会话目标；目标活跃时每轮提示结束自动续跑，直到达成或被叫停。
     ///
@@ -850,43 +863,43 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: SessionGoalParams,
-    ) -> impl Future<Output = Result<SessionGoalResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionGoalResult, RpcError>>;
 
     /// 批准或拒绝已提交计划。
     fn session_plan_approve(
         &self,
         ctx: RequestContext,
         params: SessionPlanApproveParams,
-    ) -> impl Future<Output = Result<SessionPlanApproveResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionPlanApproveResult, RpcError>>;
 
     /// 提交计划批注并生成修订提示。
     fn session_plan_revise(
         &self,
         ctx: RequestContext,
         params: SessionPlanReviseParams,
-    ) -> impl Future<Output = Result<SessionPlanReviseResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionPlanReviseResult, RpcError>>;
 
     /// 计划版本与上一版的差异。
     fn session_plan_diff(
         &self,
         ctx: RequestContext,
         params: SessionPlanDiffParams,
-    ) -> impl Future<Output = Result<SessionPlanDiffResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>>;
 
     /// 手动压缩会话上下文。
     fn session_compact(
         &self,
         ctx: RequestContext,
         params: SessionCompactParams,
-    ) -> impl Future<Output = Result<CompactResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<CompactResult, RpcError>>;
 
     /// 当前会话下一轮请求的工具定义；与提示发送共用工具过滤逻辑。
     fn session_tools(
         &self,
         _ctx: RequestContext,
         _params: crate::methods::SessionToolsParams,
-    ) -> impl Future<Output = Result<Vec<moc_llm::ToolDef>, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<Vec<crate::ToolDef>, RpcError>> {
+        not_supported()
     }
 
     /// 估算当前会话上下文，并返回系统提示词、工具提示词与历史明细。
@@ -894,20 +907,20 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: SessionContextParams,
-    ) -> impl Future<Output = Result<ContextUsageResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<ContextUsageResult, RpcError>>;
     /// 读取当前上下文里的真实正文（系统提示片段、工具 schema、注入与转写消息）。
     fn session_context_content(
         &self,
         ctx: RequestContext,
         params: SessionContextContentParams,
-    ) -> impl Future<Output = Result<ContextContentResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<ContextContentResult, RpcError>>;
     /// 按需读取冻结上下文节点，文本按 UTF-8 字节分页。
     fn session_context_read(
         &self,
         _ctx: RequestContext,
         _params: crate::methods::SessionContextReadParams,
-    ) -> impl Future<Output = Result<crate::methods::ContextReadResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::methods::ContextReadResult, RpcError>> {
+        not_supported()
     }
 
     /// 释放只存在于内存的上下文视图。
@@ -915,8 +928,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: crate::methods::SessionContextCloseParams,
-    ) -> impl Future<Output = Result<crate::methods::Empty, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::methods::Empty, RpcError>> {
+        not_supported()
     }
 
     /// 返回当前会话各模型的累计调用、token、缓存、思考与激活时间。
@@ -924,8 +937,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionUsageParams,
-    ) -> impl Future<Output = Result<SessionUsageResult, RpcError>> + Send {
-        async { Err(crate::RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<SessionUsageResult, RpcError>> {
+        not_supported()
     }
 
     /// 返回用户侧工具统计便签（纯文本 + 结构化统计），不包含模型用量或会话身份。
@@ -933,8 +946,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: crate::SessionDebugInfoParams,
-    ) -> impl Future<Output = Result<crate::SessionDebugInfoResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::SessionDebugInfoResult, RpcError>> {
+        not_supported()
     }
 
     /// 将持久化会话历史脱敏后写入 Markdown，返回路径与正文。
@@ -942,8 +955,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: crate::SessionExportParams,
-    ) -> impl Future<Output = Result<crate::SessionExportResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::SessionExportResult, RpcError>> {
+        not_supported()
     }
 
     /// 返回用户侧会话身份与存储便签（纯文本 + 结构化元数据），不包含工具或模型用量统计。
@@ -951,8 +964,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: crate::SessionInspectParams,
-    ) -> impl Future<Output = Result<crate::SessionInspectResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::SessionInspectResult, RpcError>> {
+        not_supported()
     }
 
     /// 手动执行命令，不调用模型；与提示共享会话繁忙和取消边界。
@@ -960,8 +973,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: crate::BashParams,
-    ) -> impl Future<Output = Result<crate::BashResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<crate::BashResult, RpcError>> {
+        not_supported()
     }
 
     /// 执行一次提示：挂起到提示结束才返回，过程增量经 `session/update` 通知推送。
@@ -972,7 +985,7 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         ctx: RequestContext,
         params: PromptParams,
-    ) -> impl Future<Output = Result<PromptResult, RpcError>> + Send;
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>>;
 
     /// 不追加任何用户消息，按会话现有上下文重跑一次提示。
     ///
@@ -984,8 +997,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: SessionRetryParams,
-    ) -> impl Future<Output = Result<PromptResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        not_supported()
     }
 
     /// 在只读快照上跑一次旁路问答：不写会话、不抢主提示锁、不执行工具。
@@ -996,8 +1009,8 @@ pub trait AgentService: Send + Sync + 'static {
         &self,
         _ctx: RequestContext,
         _params: BtwParams,
-    ) -> impl Future<Output = Result<BtwResult, RpcError>> + Send {
-        async { Err(RpcError::of(crate::RpcErrorCode::NotSupported)) }
+    ) -> ServiceFuture<'_, Result<BtwResult, RpcError>> {
+        not_supported()
     }
 }
 

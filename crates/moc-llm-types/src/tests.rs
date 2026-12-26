@@ -113,7 +113,8 @@ fn tool_call_arguments_json_parses_or_errors() {
 
     let broken = ToolCall::new("call_2", "get_weather", r#"{"city":"#);
     let err = broken.arguments_json().unwrap_err();
-    assert!(matches!(err, LlmError::Encode(_)), "{err:?}");
+    assert_eq!(err.name, "get_weather");
+    assert!(err.source.is_eof(), "{err:?}");
     assert!(err.to_string().contains("get_weather"), "{err}");
 }
 

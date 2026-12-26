@@ -196,7 +196,7 @@ impl Tx {
     /// `/retry` 的协调者由调用方直接接管，看板操作则经邮箱排队，避免两路重复启动。
     async fn restore(&mut self, selection: Option<&HashSet<&str>>) -> Result<usize, CoreError> {
         let mut count = 0;
-        let mut providers = HashSet::new();
+        let mut scopes = HashSet::new();
         let complete = self.state.view.summary.phase == SwarmPhase::Complete;
         for m in &mut self.state.view.members {
             if !m.suspended
@@ -244,12 +244,12 @@ impl Tx {
                 self.state.mail.insert(m.name.clone(), Delivery::Retry);
             }
             let model = m.next_model.as_ref().unwrap_or(&state.model);
-            if let Some((provider, _)) = model.split_once('/') {
-                providers.insert(provider.to_owned());
+            if let Some(key) = self.inner.recovery_key(&state.session.cwd, model) {
+                scopes.insert(key);
             }
             count += 1;
         }
-        self.recovered_providers = providers;
+        self.recovered_scopes = scopes;
         Ok(count)
     }
 
@@ -341,10 +341,10 @@ pub(crate) async fn resume(
     })
 }
 
-pub(super) fn pace(inner: &CoreInner, providers: HashSet<String>) {
-    for provider in providers {
-        let gate = inner.provider_gate(&provider);
-        gate.clear_recovery_block();
-        gate.enable_burst_pacing(Duration::from_secs(10));
+pub(super) fn pace(inner: &CoreInner, scopes: HashSet<crate::concurrency::RateKey>) {
+    for key in scopes {
+        let gate = inner.provider_gate(&key.provider_id);
+        gate.clear_recovery_block(&key.scope);
+        gate.enable_burst_pacing(&key.scope, Duration::from_secs(10));
     }
 }

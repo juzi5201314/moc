@@ -75,6 +75,27 @@ fn discovery(generation: u64, ids: &[&str]) -> Discovery {
 }
 
 #[test]
+fn model_runtime_tab_shows_inherited_fields_and_independent_cap() {
+    let mut panel = panel(json!({"providers":{"p":{
+        "max_concurrency": 6, "timeout_secs": 50, "retry":{"max_attempts": 4},
+        "models":{"m":{"max_concurrency": 2}}
+    }}}));
+    let path = ["providers", "p", "models", "m", "timeout_secs"].map(String::from);
+    panel.focus_provider_field(&path);
+    panel.rebuild_rows();
+    assert_eq!(panel.providers.model_subtab, ModelSubTab::Runtime);
+    assert_eq!(panel.value(&path), Some(&json!(50)));
+    assert!(!panel.explicit(&path));
+    assert_eq!(
+        panel.effective["providers"]["p"]["models"]["m"]["max_concurrency"],
+        2
+    );
+    assert!(panel.rows.iter().any(|row| matches!(
+        row.kind, RowKind::Field(index) if panel.fields[index].path == ["providers","p","models","m","retry","max_attempts"]
+    )));
+}
+
+#[test]
 fn provider_and_model_subtabs_separate_connection_compat_and_on_demand_params() {
     let mut panel = panel(json!({"providers":{"p":{"api":"openai_responses","models":{"m":{}}}}}));
     // 默认停在 Models 子页：只展示拉取/手动添加动作和模型行，不混杂连接字段与几十个参数。

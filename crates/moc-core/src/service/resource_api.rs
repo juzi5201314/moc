@@ -58,7 +58,7 @@ pub(super) async fn resource_complete(
             let entries = core.inner.workspace_files.entries(&canonical).await;
             let query = query.to_owned();
             let kind = params.kind;
-            tokio::task::spawn_blocking(move || {
+            moc_shared::task::spawn_blocking(move || {
                 crate::resources::attach::file_candidates_from_entries(
                     &entries,
                     &query,
@@ -72,7 +72,7 @@ pub(super) async fn resource_complete(
         let (record, cwd, skills) = core.resource_context(&ctx, &session_id).await?;
         let tools = core.resource_tools(&ctx, &record, &params.prefix).await?;
         let sessions = core.inner.sessions.clone();
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             let context = crate::resources::ResourceContext {
                 session_id: &session_id,
                 cwd: &cwd,
@@ -93,7 +93,7 @@ pub(super) async fn resource_complete(
     } else {
         let core = core.clone();
         let flags = core.inner.builtin_skill_flags(&ctx, false);
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             let cwd = params
                 .cwd
                 .map(std::path::PathBuf::from)
@@ -171,7 +171,7 @@ pub(super) async fn resource_inspect(
             .map_or("", String::as_str);
         let tools = core.resource_tools(&ctx, &record, tool_ref).await?;
         let sessions = core.inner.sessions.clone();
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             let context = crate::resources::ResourceContext {
                 session_id: &session_id,
                 cwd: &cwd,
@@ -191,7 +191,7 @@ pub(super) async fn resource_inspect(
     } else {
         let core = core.clone();
         let flags = core.inner.builtin_skill_flags(&ctx, false);
-        tokio::task::spawn_blocking(move || {
+        moc_shared::task::spawn_blocking(move || {
             let cwd = params
                 .cwd
                 .map(std::path::PathBuf::from)
@@ -242,7 +242,7 @@ pub(super) async fn resource_list(
     let (record, cwd, skills) = core.resource_context(&ctx, &params.session_id).await?;
     let tools = core.resource_tools(&ctx, &record, &params.uri).await?;
     let sessions = core.inner.sessions.clone();
-    let listing = tokio::task::spawn_blocking(move || {
+    let listing = moc_shared::task::spawn_blocking(move || {
         let context = crate::resources::ResourceContext {
             session_id: &params.session_id,
             cwd: &cwd,
@@ -300,7 +300,7 @@ pub(super) async fn resource_list_batch(
         None
     };
     let sessions = core.inner.sessions.clone();
-    let items = tokio::task::spawn_blocking(move || {
+    let items = moc_shared::task::spawn_blocking(move || {
         let context = crate::resources::ResourceContext {
             session_id: &params.session_id,
             cwd: &cwd,
@@ -371,7 +371,7 @@ pub(super) async fn resource_read(
     let (record, cwd, skills) = core.resource_context(&ctx, &params.session_id).await?;
     let tools = core.resource_tools(&ctx, &record, &params.uri).await?;
     let sessions = core.inner.sessions.clone();
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         let context = crate::resources::ResourceContext {
             session_id: &params.session_id,
             cwd: &cwd,
@@ -435,7 +435,7 @@ pub(super) async fn resource_write(
     params: ResourceWriteParams,
 ) -> Result<ResourceWriteResult, RpcError> {
     let (record, _cwd, _skills) = core.resource_context(&ctx, &params.session_id).await?;
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         write_resource_file(
             &record.paths,
             &params.uri,

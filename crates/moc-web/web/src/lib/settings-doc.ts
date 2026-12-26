@@ -21,6 +21,20 @@ export function getPath(root: unknown, path: string[]): unknown {
 
 /** 返回新对象：`value === undefined` 时删除该键，并清掉因此变空的父对象。 */
 export function setPath(root: Json, path: string[], value: unknown): Json {
+  // 空表也声明了一个模型或通配规则，重置最后一项时只清理模型内部的空对象。
+  if (value === undefined) {
+    const depth =
+      path[0] === "providers" && path[2] === "models"
+        ? 4
+        : path[0] === "defaults" && path[1] === "models"
+          ? 3
+          : 0;
+    if (depth && path.length > depth) {
+      const prefix = path.slice(0, depth);
+      const model = getPath(root, prefix);
+      if (isObject(model)) return setPath(root, prefix, setPath(model, path.slice(depth), value));
+    }
+  }
   const [head, ...rest] = path;
   if (head === undefined) return root;
   const next: Json = { ...root };
@@ -400,7 +414,15 @@ function completeOptimisticView(
         const providerHeaders = mergedProvider.headers;
         const models: Json = {};
         for (const [mid, mval] of Object.entries(mergedProvider.models)) {
-          const mergedModel = mergeJson(modelTemplate, mval) as Json;
+          const mergedModel = mergeJson(
+            {
+              ...modelTemplate,
+              cache: mergedProvider.cache,
+              timeout_secs: mergedProvider.timeout_secs,
+              retry: mergedProvider.retry,
+            },
+            mval,
+          ) as Json;
           if (isObject(mergedModel.compat)) {
             const compat: Json = { ...mergedModel.compat };
             if (isObject(providerBody)) {

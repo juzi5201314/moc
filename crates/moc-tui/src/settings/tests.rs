@@ -334,7 +334,27 @@ fn model_role_fields_carry_their_own_specials() {
         assert_eq!(tab_of(&key), "swarm");
         assert_eq!(model_role(&key), Some("swarm"));
     }
-    assert_eq!(role_specials("swarm")[0].0, "inherit");
+    let swarm = role_specials("swarm");
+    assert_eq!(
+        swarm.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        ["inherit", "role:explore", "role:browser", "role:title"]
+    );
+    let review = ConfigField {
+        path: path(["swarm", "models", "review"]),
+        ..model_field("review", FieldKind::Text)
+    };
+    let effective = json!({
+        "models": {"roles": {"explore": "p/m", "browser": "none", "title": "local"}}
+    });
+    let control = controls::control_for(&review, &effective);
+    let Control::Model(options) = &control else {
+        panic!("蜂群角色应使用模型选择器");
+    };
+    assert_eq!(options, &swarm[..2]);
+    assert_eq!(
+        controls::summary(&control, &json!("role:explore")).as_deref(),
+        Some(swarm[1].1.as_str())
+    );
     assert_eq!(model_role(&path(["models", "roles", "plan"])), None);
     assert_eq!(model_role(&path(["models", "roles", "default"])), None);
     assert_eq!(

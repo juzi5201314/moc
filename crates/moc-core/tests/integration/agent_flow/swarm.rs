@@ -982,15 +982,16 @@ async fn non_primary_frontends_cannot_create_or_discover_swarms() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn coordinator_can_run_sync_bash_checks_but_not_background_jobs_or_workspace_edits() {
+async fn coordinator_can_use_workspace_edits_and_background_jobs() {
     let upstream = MockServer::start().await;
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
     mount_router(&upstream, move |body| match count.fetch_add(1, Ordering::SeqCst) {
         0 => {
             let names = tool_names(body);
-            assert!(names.contains(&"bash"), "协调者应可使用 bash：{names:?}");
-            assert!(!names.contains(&"job"), "协调者不应暴露 job：{names:?}");
+            for required in ["bash", "job", "write", "edit"] {
+                assert!(names.contains(&required), "协调者应可使用 {required}：{names:?}");
+            }
             ResponseTemplate::new(200).set_body_raw(
                 support::tool_stream(vec![
                     (
@@ -1001,12 +1002,17 @@ async fn coordinator_can_run_sync_bash_checks_but_not_background_jobs_or_workspa
                     (
                         "bg",
                         "bash",
-                        json!({"description": "Attempt background job", "command": "printf bg", "async": true}),
+                        json!({"description": "Start background job", "command": "printf bg", "async": true}),
                     ),
                     (
-                        "mutate",
+                        "bash_write",
                         "bash",
-                        json!({"description": "Attempt workspace write", "command": "printf hacked > sample.txt"}),
+                        json!({"description": "Check prefer_builtin redirect", "command": "printf hacked > sample.txt"}),
+                    ),
+                    (
+                        "direct_write",
+                        "write",
+                        json!({"path": "sample.txt", "content": "updated\n"}),
                     ),
                 ]),
                 "text/event-stream",
@@ -1031,19 +1037,26 @@ async fn coordinator_can_run_sync_bash_checks_but_not_background_jobs_or_workspa
         .collect();
     assert!(!results["probe"].0);
     assert!(results["probe"].1.contains("probe-ok"));
-    assert!(results["bg"].0);
     assert!(
-        results["bg"].1.contains("E_TOOL_DISABLED"),
-        "无 job 权限时应拒绝异步 bash：{}",
+        !results["bg"].0,
+        "协调者应可启动后台 bash 任务：{}",
         results["bg"].1
     );
-    assert!(results["mutate"].0);
+    assert!(results["bash_write"].0);
     assert!(
-        results["mutate"].1.contains("E_MODE"),
-        "协调者只读角色应拒绝工作区写命令：{}",
-        results["mutate"].1
+        results["bash_write"].1.contains("E_PREFER_BUILTIN"),
+        "协调者可写工作区时 prefer_builtin 应返回 E_PREFER_BUILTIN 而非 E_MODE：{}",
+        results["bash_write"].1
     );
-    assert_eq!(std::fs::read_to_string(work.join("sample.txt")).unwrap(), "original\n");
+    assert!(
+        !results["direct_write"].0,
+        "协调者应可直接写入工作区文件：{}",
+        results["direct_write"].1
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("sample.txt")).unwrap(),
+        "updated\n"
+    );
     h.close().await;
 }
 

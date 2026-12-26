@@ -304,8 +304,8 @@ impl Client {
         req: &ChatRequest,
         stream: bool,
     ) -> Result<crate::images::PreparedRequest, LlmError> {
-        let mut req = req.clone();
-        self.inner.media.prepare(self, cfg, &mut req).await?;
+        let media = self.inner.media.prepare(self, cfg, req).await?;
+        let req = req.clone();
         let permit = Arc::clone(&self.inner.image_workers)
             .acquire_owned()
             .await
@@ -316,7 +316,7 @@ impl Client {
         tokio::task::spawn_blocking(move || {
             // 取消网络等待后也由实际压缩任务持有名额，避免遗留后台任务突破并发限制。
             let _permit = permit;
-            crate::images::prepare_wire(&inner.images, &cfg, &req, stream)
+            crate::images::prepare_wire(&inner.images, &cfg, &req, stream, &media)
         })
         .await
         .map_err(|error| {

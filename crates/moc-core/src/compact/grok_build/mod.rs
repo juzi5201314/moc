@@ -255,6 +255,14 @@ async fn finish(
     let reminder = super::checkpoint::snapshot(sampler.inner, state, "grok_build", archive).await?;
     let counter = super::TokenCounter::for_model(session_model);
     let mut tokens_after = budget.fixed_tokens;
+    if let Some(msg) = state
+        .fusion_handoff
+        .as_ref()
+        .filter(|h| h.state != crate::session::entries::FusionHandoffState::TakenOver)
+        .and_then(|_| super::replay::fusion_handoff_message(state))
+    {
+        tokens_after = tokens_after.saturating_add(counter.message_tokens(&msg));
+    }
     if let Some(query) = pending_last_query(state) {
         tokens_after = tokens_after.saturating_add(counter.message_tokens(&query));
     }

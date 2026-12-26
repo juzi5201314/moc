@@ -121,9 +121,7 @@ impl Role {
             "ask" => matches!(self, Self::Coordinator(_)),
             "execute" | "clm_context" | "skill" => true,
             _ => match self {
-                Self::Coordinator(_) => {
-                    matches!(tool, "read" | "grep" | "find" | "bash" | "todo" | "report")
-                }
+                Self::Coordinator(_) => true,
                 Self::Member(kind) => !kind.auxiliary(),
             },
         }

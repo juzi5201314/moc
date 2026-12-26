@@ -1,0 +1,19 @@
+//! 供应商与 JSON-RPC 共用的消息模型。历史读取、展示和序列化不触发请求准备或媒体上传。
+
+#![forbid(unsafe_code)]
+
+mod content;
+mod media;
+mod message;
+mod usage;
+
+pub use content::MessageContent;
+pub use media::{Media, mime};
+pub use message::{
+    ContentPart, ImageDetail, ImageSource, Message, ReasoningBlock, ReasoningItem, Role,
+    ToolArgumentsError, ToolCall, ToolDef, ToolResult,
+};
+pub use usage::{FinishReason, Usage};
+
+#[cfg(test)]
+mod tests;

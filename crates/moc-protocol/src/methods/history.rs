@@ -19,7 +19,7 @@ impl Method for SessionHistory {
 impl ClientRequest for SessionHistory {}
 
 /// 块偏移以冻结 JSON 的 UTF-8 字节计；同一偏移可重读，直到 close 或过期。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionHistoryParams {
@@ -42,7 +42,19 @@ pub enum SessionHistoryParams {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    SessionHistoryParams,
+    tag = "action",
+    deny_unknown = true,
+    variants = [
+        "open" => Open { page: req },
+        "view" => View { session_id: req, target: req },
+        "read" => Read { transfer_id: req, offset: req, max_bytes: opt },
+        "close" => Close { transfer_id: req },
+    ]
+);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionHistoryResult {
@@ -62,8 +74,20 @@ pub enum SessionHistoryResult {
     Closed,
 }
 
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    SessionHistoryResult,
+    tag = "type",
+    deny_unknown = true,
+    variants = [
+        "page" => Page { page: req },
+        "view" => View { payload: req },
+        "chunk" => Chunk { transfer_id: req, offset: req, data: req, next_offset: opt },
+        "closed" => Closed,
+    ]
+);
+
 /// 只读转写定位符。子调用必须在指定父调用的范围内查找。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HistoryViewTarget {
@@ -105,7 +129,22 @@ pub enum HistoryViewTarget {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    HistoryViewTarget,
+    tag = "kind",
+    deny_unknown = true,
+    variants = [
+        "turns" => Turns { before_id: req, offset: req, count: req, cursor: opt },
+        "work" => Work { first_id: req, last_id: req, offset: req, end_offset: opt },
+        "children" => Children { parent_tool_call_id: req, offset: req },
+        "child" => Child { parent_tool_call_id: req, id: req },
+        "entry" => Entry { id: req },
+        "entry_diff" => EntryDiff { id: req },
+        "child_diff" => ChildDiff { parent_tool_call_id: req, id: req },
+    ]
+);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HistoryView {
@@ -133,6 +172,20 @@ pub enum HistoryView {
         diff: Option<ToolDiff>,
     },
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    HistoryView,
+    tag = "kind",
+    deny_unknown = true,
+    variants = [
+        "turns" => Turns { entries: req, chat: req, next_cursor: opt },
+        "work" => Work { entries: req, chat: req, next_offset: opt },
+        "children" => Children { items: req, next_offset: opt },
+        "child" => Child { call: req },
+        "entry" => Entry { entry: req },
+        "diff" => Diff { diff: opt },
+    ]
+);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

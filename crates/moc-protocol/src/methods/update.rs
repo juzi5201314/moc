@@ -161,7 +161,7 @@ pub struct ToolPreviewResolution {
 }
 
 /// 一条会话更新。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionUpdate {
@@ -217,6 +217,8 @@ pub enum SessionUpdate {
         prompt_id: String,
         agent_id: Option<String>,
     },
+    /// 当前会话是否存在尚未收回或未接管的 Fusion 搭档交接。
+    FusionPendingChanged { pending: bool },
     /// 运行中工具的进度快照（`wait_agent` 和阻塞 `sidekick`）。
     ToolProgress {
         /// 提示 ID。
@@ -622,6 +624,136 @@ pub enum SessionUpdate {
     SessionUnloaded,
 }
 
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    SessionUpdate,
+    tag = "type",
+    deny_unknown = false,
+    variants = [
+        "swarm_changed" => SwarmChanged { summary: req },
+        "swarm_activity_changed" => SwarmActivityChanged { swarm_id: req, member: req, activity: opt },
+        "swarm_wake" => SwarmWake { entry_id: req, at_ms: req, meta: req, body: req },
+        "agent_started" => AgentStarted { agent: req },
+        "agent_status_changed" => AgentStatusChanged {
+            agent_id: req,
+            status: req,
+            last_message: opt,
+            suspend_reason: opt,
+            auto_recovering: opt,
+            retry_at_ms: opt,
+        },
+        "agent_message" => AgentMessage { meta: req, body: req },
+        "agent_result" => AgentResult { entry_id: req, at_ms: req, meta: req, body: req },
+        "fusion_wait" => FusionWait { prompt_id: req, agent_id: opt },
+        "fusion_pending_changed" => FusionPendingChanged { pending: req },
+        "tool_progress" => ToolProgress { prompt_id: req, tool_call_id: req, rows: req },
+        "tool_batch_started" => ToolBatchStarted { prompt_id: req, batch_id: req, calls: req },
+        "prompt_started" => PromptStarted { prompt_id: req, model: req, at_ms: req, user_entry_id: opt },
+        "assistant_delta" => AssistantDelta { prompt_id: req, delta: req, block_id: opt },
+        "tool_preview" => ToolPreview { prompt_id: req, preview_id: req, tool_call_id: opt, name: opt, preview: req },
+        "tool_previews_resolved" => ToolPreviewsResolved { prompt_id: req, calls: req },
+        "mcp_connecting" => McpConnecting { prompt_id: req, servers: req },
+        "provider_waiting" => ProviderWaiting { prompt_id: req, wait: opt },
+        "generation_started" => GenerationStarted { prompt_id: req },
+        "generation_retry" => GenerationRetry {
+            prompt_id: req,
+            message: req,
+            retry_in_ms: opt,
+            attempt: opt,
+            max_attempts: opt,
+            reason: opt,
+        },
+        "bash_started" => BashStarted { tool_call_id: req, command: req },
+        "tool_started" => ToolStarted {
+            prompt_id: req,
+            tool_call_id: req,
+            name: req,
+            parent_tool_call_id: opt,
+            arguments: req,
+        },
+        "tool_finished" => ToolFinished {
+            prompt_id: req,
+            tool_call_id: req,
+            name: req,
+            parent_tool_call_id: opt,
+            arguments: req,
+            status: req,
+            result: req,
+            display: opt,
+            duration_ms: opt,
+            diff: opt,
+        },
+        "permission_requested" => PermissionRequested { prompt_id: req, request_id: req, tool_call_id: req },
+        "permission_resolved" => PermissionResolved { prompt_id: req, request_id: req, option_id: opt },
+        "prompt_finished" => PromptFinished { prompt_id: req, message: req, finish_reason: req, usage: req },
+        "guard_notice" => GuardNotice { prompt_id: req, message: req, terminal: req, transient: opt },
+        "plugin_notice" => PluginNotice { plugin: req, code: req, message: req },
+        "title_changed" => TitleChanged { title: req },
+        "lock_changed" => LockChanged { lock: opt },
+        "permission_changed" => PermissionChanged { permission: req },
+        "engine_changed" => EngineChanged { engine: req },
+        "autonomy_changed" => AutonomyChanged { autonomy: req },
+        "plan_mode_changed" => PlanModeChanged { active: req },
+        "grill_changed" => GrillChanged { intensity: req },
+        "grill_decisions_updated" => GrillDecisionsUpdated { decisions: req },
+        "model_changed" => ModelChanged { model: req },
+        "fast_mode_changed" => FastModeChanged { enabled: req },
+        "goal_changed" => GoalChanged { goal: opt },
+        "goal_round_message" => GoalRoundMessage { meta: req, body: req },
+        "todo_changed" => TodoChanged { phases: req },
+        "todo_reminder" => TodoReminder { prompt_id: req, open_items: req },
+        "plan_submitted" => PlanSubmitted { plan: req },
+        "plan_updated" => PlanUpdated { plan: req },
+        "context_compaction_started" => ContextCompactionStarted,
+        "context_compacted" => ContextCompacted {
+            entry_id: opt,
+            duration_ms: opt,
+            method: req,
+            model: opt,
+            tokens_before: req,
+            tokens_after: req,
+            full: req,
+            stages: opt,
+        },
+        "context_compaction_failed" => ContextCompactionFailed { message: req },
+        "job_started" => JobStarted { job: req },
+        "job_updated" => JobUpdated { job: req },
+        "job_output" => JobOutput { job_id: req, tool_call_id: req, tail: req },
+        "job_finished" => JobFinished { job: req },
+        "job_notified" => JobNotified { entry_id: req, at_ms: req, job: req, body: req },
+        "persistent_deadline" => PersistentDeadline { prompt_id: req, deadline: req, local: opt },
+        "upstream_mismatch" => UpstreamMismatch { prompt_id: req, fields: req },
+        "steering_applied" => SteeringApplied { id: req, text: req, entry_id: opt },
+        "error" => Error { prompt_id: req, message: req, retryable: req },
+        "prompt_rewound" => PromptRewound { replayed_tools: req },
+        "browser_state_changed" => BrowserStateChanged { state: req },
+        "browser_action_hint" => BrowserActionHint { hint: req },
+        "operation_started" => OperationStarted {
+            operation_id: req,
+            kind: req,
+            prompt_id: opt,
+            started_at_ms: req,
+        },
+        "operation_finished" => OperationFinished { outcome: req },
+        "user_message_committed" => UserMessageCommitted { entry: req },
+        "assistant_response_committed" => AssistantResponseCommitted { prompt_id: req, entry: req },
+        "history_reset" => HistoryReset { reason: req },
+        "interaction_requested" => InteractionRequested { interaction: req },
+        "interaction_resolved" => InteractionResolved {
+            interaction_id: req,
+            source_session_id: req,
+            operation_id: req,
+            resolution: req,
+        },
+        "btw_event" => BtwEvent {
+            operation_id: req,
+            request_id: req,
+            question: opt,
+            update: req,
+        },
+        "session_unloaded" => SessionUnloaded,
+    ]
+);
+
 /// 一处「本地请求值 ≠ 上游回显值」。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -647,7 +779,7 @@ pub enum UpstreamField {
 }
 
 /// assistant 增量。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AssistantDelta {
@@ -667,6 +799,17 @@ pub enum AssistantDelta {
         usage: Usage,
     },
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    AssistantDelta,
+    tag = "type",
+    deny_unknown = false,
+    variants = [
+        "text" => Text { delta: req },
+        "reasoning" => Reasoning { delta: req },
+        "usage" => Usage { usage: req },
+    ]
+);
 
 /// `session/prompt` 的提示结束通知与响应共用的构造。
 impl SessionUpdate {
@@ -873,7 +1016,7 @@ mod tests {
                     prompt_id: "prompt_1".into(),
                     message: Message {
                         role: Role::Assistant,
-                        content: moc_llm::message_content![ContentPart::Text("好的".into())],
+                        content: crate::message_content![ContentPart::Text("好的".into())],
                     },
                     finish_reason: FinishReason::Stop,
                     usage: usage(),

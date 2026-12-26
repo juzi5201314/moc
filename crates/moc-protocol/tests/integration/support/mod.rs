@@ -30,15 +30,15 @@ use moc_protocol::methods::{
     SessionPlanReviseParams, SessionPlanReviseResult, SessionRenameParams, SessionRetryParams,
     SessionSetAutonomyParams, SessionSetEngineParams, SessionSetFastModeParams,
     SessionSetGrillParams, SessionSetModelParams, SessionSetPermissionParams, SessionUnloadParams,
-    SessionUnlockParams,
-    SessionUpdate, SessionUpdateParams, ToolExecution, ToolStatus, TranscriptEntry,
-    default_options,
+    SessionUnlockParams, SessionUpdate, SessionUpdateParams, ToolExecution, ToolStatus,
+    TranscriptEntry, default_options,
 };
 use moc_protocol::{
     Admission, AdmittedOperation, AgentService, ClientBuilder, ClientHandle, ClientRequestContext,
     ContentPart, FinishReason, FrameDecoder, FrameEncoder, Framing, Id, Message, Notification,
     PROTOCOL_VERSION, ProtocolError, ReasoningBlock, Request, RequestContext, Response, Role,
-    RpcError, RpcErrorCode, RpcMessage, Server, ServerConnection, ServerOptions, ToolCall,
+    RpcError, RpcErrorCode, RpcMessage, Server, ServerConnection, ServerOptions, ServiceFuture,
+    ToolCall,
     ToolResult, UpdateSink, Usage, transport,
 };
 use serde_json::Value;
@@ -370,7 +370,9 @@ fn transcript(session_id: &str) -> Vec<TranscriptEntry> {
                 } else {
                     Role::Assistant
                 },
-                content: moc_llm::message_content![ContentPart::Text(format!("第 {index} 条"))],
+                content: moc_protocol::message_content![ContentPart::Text(format!(
+                    "第 {index} 条"
+                ))],
             },
             tool: (index == 4).then(|| ToolExecution {
                 tool_call_id: "call_1".to_owned(),
@@ -542,7 +544,7 @@ impl ScriptedService {
 
         let message = Message {
             role: Role::Assistant,
-            content: moc_llm::message_content![
+            content: moc_protocol::message_content![
                 ContentPart::Text("好的".to_owned()),
                 ContentPart::Reasoning(ReasoningBlock::text("先看 README")),
                 ContentPart::ToolCall(ToolCall::new(
@@ -657,11 +659,12 @@ impl AgentService for ScriptedService {
         }))
     }
 
-    async fn session_cancel(
+    fn session_cancel(
         &self,
         _ctx: RequestContext,
         params: SessionCancelParams,
-    ) -> Result<SessionCancelResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionCancelResult, RpcError>> {
+        Box::pin(async move {
         let state = self.state();
         match state.admitted.get(&params.session_id) {
             Some((id, cancel))
@@ -675,13 +678,15 @@ impl AgentService for ScriptedService {
             }
             _ => Ok(SessionCancelResult { cancelled: false }),
         }
+        })
     }
 
-    async fn initialize(
+    fn initialize(
         &self,
         _ctx: RequestContext,
         params: InitializeParams,
-    ) -> Result<InitializeResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<InitializeResult, RpcError>> {
+        Box::pin(async move {
         let mut state = self.state();
         let capabilities = state.capabilities;
         state.initialize = Some(params);
@@ -694,13 +699,15 @@ impl AgentService for ScriptedService {
             capabilities,
             tips: Vec::new(),
         })
+        })
     }
 
-    async fn config_get(
+    fn config_get(
         &self,
         _ctx: RequestContext,
         _params: ConfigGetParams,
-    ) -> Result<ConfigGetResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<ConfigGetResult, RpcError>> {
+        Box::pin(async move {
         let mut state = self.state();
         state.calls.push("config_get".to_owned());
         let mut models = state.models.clone();
@@ -734,32 +741,34 @@ impl AgentService for ScriptedService {
             features: moc_protocol::features::FeatureStates::defaults(),
             language: None,
         })
+        })
     }
-    async fn plugin_list(
+    fn plugin_list(
         &self,
         _ctx: RequestContext,
         _params: PluginListParams,
-    ) -> Result<PluginListResult, RpcError> {
-        Ok(PluginListResult {
+    ) -> ServiceFuture<'_, Result<PluginListResult, RpcError>> {
+        Box::pin(std::future::ready(Ok(PluginListResult {
             plugins: Vec::new(),
-        })
+        })))
     }
 
-    async fn plugin_run_command(
+    fn plugin_run_command(
         &self,
         _ctx: RequestContext,
         params: PluginRunCommandParams,
-    ) -> Result<PluginRunCommandResult, RpcError> {
-        Ok(PluginRunCommandResult {
+    ) -> ServiceFuture<'_, Result<PluginRunCommandResult, RpcError>> {
+        Box::pin(std::future::ready(Ok(PluginRunCommandResult {
             text: format!("plugin command {}", params.name),
-        })
+        })))
     }
 
-    async fn session_new(
+    fn session_new(
         &self,
         _ctx: RequestContext,
         params: SessionNewParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         let mut state = self.state();
         state.calls.push("session_new".to_owned());
         state.next_session += 1;
@@ -797,13 +806,15 @@ impl AgentService for ScriptedService {
             },
         );
         Ok(info)
+        })
     }
 
-    async fn session_list(
+    fn session_list(
         &self,
         _ctx: RequestContext,
         _params: SessionListParams,
-    ) -> Result<SessionListResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionListResult, RpcError>> {
+        Box::pin(async move {
         let gate = {
             let mut state = self.state();
             state.calls.push("session_list".to_owned());
@@ -825,13 +836,15 @@ impl AgentService for ScriptedService {
             sessions,
             statuses: Vec::new(),
         })
+        })
     }
 
-    async fn session_load(
+    fn session_load(
         &self,
         _ctx: RequestContext,
         params: SessionLoadParams,
-    ) -> Result<SessionLoadResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        Box::pin(async move {
         let mut state = self.state();
         state
             .calls
@@ -859,13 +872,15 @@ impl AgentService for ScriptedService {
             goal: None,
             grill_decisions: Vec::new(),
         })
+        })
     }
 
-    async fn session_unload(
+    fn session_unload(
         &self,
         _ctx: RequestContext,
         params: SessionUnloadParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         let mut state = self.state();
         state
             .calls
@@ -874,20 +889,22 @@ impl AgentService for ScriptedService {
             return Err(RpcError::of(RpcErrorCode::SessionNotFound));
         }
         Ok(Empty {})
+        })
     }
 
-    async fn session_regenerate_title(
+    fn session_regenerate_title(
         &self,
         _ctx: RequestContext,
         _params: moc_protocol::methods::SessionRegenerateTitleParams,
-    ) -> Result<Empty, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
-    async fn session_rename(
+    fn session_rename(
         &self,
         ctx: RequestContext,
         params: SessionRenameParams,
-    ) -> Result<SessionInfo, RpcError> {
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(async move {
         let info = {
             let mut state = self.state();
             state
@@ -913,13 +930,15 @@ impl AgentService for ScriptedService {
         )
         .await?;
         Ok(info)
+        })
     }
 
-    async fn session_delete(
+    fn session_delete(
         &self,
         _ctx: RequestContext,
         params: SessionDeleteParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         let mut state = self.state();
         state
             .calls
@@ -933,13 +952,15 @@ impl AgentService for ScriptedService {
         }
         state.sessions.remove(&params.session_id);
         Ok(Empty {})
+        })
     }
 
-    async fn session_unlock(
+    fn session_unlock(
         &self,
         ctx: RequestContext,
         params: SessionUnlockParams,
-    ) -> Result<Empty, RpcError> {
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
         let unlocked = {
             let mut state = self.state();
             state.calls.push(format!(
@@ -969,122 +990,124 @@ impl AgentService for ScriptedService {
             .await?;
         }
         Ok(Empty {})
+        })
     }
 
-    async fn session_set_engine(
+    fn session_set_engine(
         &self,
         _ctx: RequestContext,
         _params: SessionSetEngineParams,
-    ) -> Result<SessionInfo, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_set_autonomy(
+    fn session_set_autonomy(
         &self,
         _ctx: RequestContext,
         _params: SessionSetAutonomyParams,
-    ) -> Result<SessionInfo, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_plan_mode(
+    fn session_plan_mode(
         &self,
         _ctx: RequestContext,
         _params: SessionPlanModeParams,
-    ) -> Result<SessionInfo, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_set_grill(
+    fn session_set_grill(
         &self,
         _ctx: RequestContext,
         _params: SessionSetGrillParams,
-    ) -> Result<SessionInfo, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_set_permission(
+    fn session_set_permission(
         &self,
         _ctx: RequestContext,
         _params: SessionSetPermissionParams,
-    ) -> Result<SessionInfo, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_set_model(
+    fn session_set_model(
         &self,
         _ctx: RequestContext,
         _params: SessionSetModelParams,
-    ) -> Result<moc_protocol::methods::SessionSetModelResult, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionSetModelResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_set_fast_mode(
+    fn session_set_fast_mode(
         &self,
         _ctx: RequestContext,
         _params: SessionSetFastModeParams,
-    ) -> Result<SessionInfo, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_goal(
+    fn session_goal(
         &self,
         _ctx: RequestContext,
         _params: SessionGoalParams,
-    ) -> Result<SessionGoalResult, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionGoalResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_plan_approve(
+    fn session_plan_approve(
         &self,
         _ctx: RequestContext,
         _params: SessionPlanApproveParams,
-    ) -> Result<SessionPlanApproveResult, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionPlanApproveResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_plan_revise(
+    fn session_plan_revise(
         &self,
         _ctx: RequestContext,
         _params: SessionPlanReviseParams,
-    ) -> Result<SessionPlanReviseResult, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionPlanReviseResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_plan_diff(
+    fn session_plan_diff(
         &self,
         _ctx: RequestContext,
         _params: SessionPlanDiffParams,
-    ) -> Result<SessionPlanDiffResult, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
 
-    async fn session_compact(
+    fn session_compact(
         &self,
         _ctx: RequestContext,
         _params: SessionCompactParams,
-    ) -> Result<moc_protocol::methods::CompactResult, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<moc_protocol::methods::CompactResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
-    async fn session_context(
+    fn session_context(
         &self,
         _ctx: RequestContext,
         _params: SessionContextParams,
-    ) -> Result<moc_protocol::methods::ContextUsageResult, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<moc_protocol::methods::ContextUsageResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
-    async fn session_context_content(
+    fn session_context_content(
         &self,
         _ctx: RequestContext,
         _params: SessionContextContentParams,
-    ) -> Result<ContextContentResult, RpcError> {
-        Err(RpcError::of(RpcErrorCode::NotSupported))
+    ) -> ServiceFuture<'_, Result<ContextContentResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(RpcErrorCode::NotSupported))))
     }
-    async fn session_prompt(
+    fn session_prompt(
         &self,
         ctx: RequestContext,
         params: PromptParams,
-    ) -> Result<PromptResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
+        Box::pin(async move {
         let (mode, prompt_id) = {
             let mut state = self.state();
             state
@@ -1159,7 +1182,9 @@ impl AgentService for ScriptedService {
                     prompt_id,
                     message: Message {
                         role: Role::Assistant,
-                        content: moc_llm::message_content![ContentPart::Text("已取消".to_owned())],
+                        content: moc_protocol::message_content![ContentPart::Text(
+                            "已取消".to_owned()
+                        )],
                     },
                     finish_reason: FinishReason::Cancelled,
                     usage: Usage::default(),
@@ -1169,13 +1194,14 @@ impl AgentService for ScriptedService {
         };
         self.with(|state| state.running_prompts -= 1);
         outcome
+        })
     }
 
-    async fn session_retry(
+    fn session_retry(
         &self,
         ctx: RequestContext,
         params: SessionRetryParams,
-    ) -> Result<PromptResult, RpcError> {
+    ) -> ServiceFuture<'_, Result<PromptResult, RpcError>> {
         // 脚本化 core 不区分输入来源：重试就是一次没有用户消息的提示。
         self.session_prompt(
             ctx,
@@ -1190,7 +1216,6 @@ impl AgentService for ScriptedService {
                 max_turns: None,
             },
         )
-        .await
     }
 }
 
@@ -1254,6 +1279,7 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::AgentMessage { .. } => "agent_message",
         SessionUpdate::AgentResult { .. } => "agent_result",
         SessionUpdate::FusionWait { .. } => "fusion_wait",
+        SessionUpdate::FusionPendingChanged { .. } => "fusion_pending_changed",
         SessionUpdate::ToolProgress { .. } => "tool_progress",
         SessionUpdate::ToolBatchStarted { .. } => "tool_batch_started",
         SessionUpdate::PromptStarted { .. } => "prompt_started",
@@ -1355,7 +1381,7 @@ pub async fn wait_until(mut condition: impl FnMut() -> bool) {
 pub fn raw_pair(
     service: ScriptedService,
     options: ServerOptions,
-) -> (Arc<Server<ScriptedService>>, ServerConnection, RawPeer) {
+) -> (Arc<Server>, ServerConnection, RawPeer) {
     let (client_side, server_side) = transport::duplex(64 * 1024);
     let server = Server::with_options(service, options);
     let connection = server.spawn(server_side);
@@ -1371,7 +1397,7 @@ pub async fn local_client(
     service: ScriptedService,
     builder: ClientBuilder,
 ) -> (
-    Arc<Server<ScriptedService>>,
+    Arc<Server>,
     ServerConnection,
     ClientHandle,
     InitializeResult,

@@ -103,10 +103,6 @@ impl moc_shared::host::WebHost for Core {
         Core::sandbox_support(self)
     }
 
-    fn llm_client(&self) -> moc_llm::Client {
-        Core::llm_client(self)
-    }
-
     fn browser_manager(&self) -> Arc<moc_browser::BrowserManager> {
         Core::browser_manager(self)
     }
@@ -158,24 +154,36 @@ impl moc_shared::host::WebHost for Core {
                 id: m.id,
                 provider_id: m.provider_id,
                 model_id: m.model_id,
-                llm: m.llm,
+                protocol: m.llm.protocol,
             })
             .collect()
     }
 
-    fn resolve_image_model(
+    fn prepare_image_request(
         &self,
         selector: &str,
-    ) -> Result<moc_shared::host::WebImageModel, String> {
-        self.config_snapshot()
+    ) -> Result<(moc_llm::Protocol, moc_shared::host::WebImageRequest), String> {
+        let model = self
+            .config_snapshot()
             .resolve_image_model(selector)
-            .map(|m| moc_shared::host::WebImageModel {
-                id: m.id,
-                provider_id: m.provider_id,
-                model_id: m.model_id,
-                llm: m.llm,
-            })
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let inner = Arc::clone(&self.inner);
+        Ok((
+            model.llm.protocol,
+            Box::new(move |prompt, inputs, params| {
+                Box::pin(async move {
+                    inner
+                        .request_images(
+                            &model,
+                            crate::concurrency::RequestPriority::Interactive,
+                            prompt,
+                            inputs,
+                            params,
+                        )
+                        .await
+                })
+            }),
+        ))
     }
 
     fn read_report_month(&self, month: Option<&str>) -> std::io::Result<serde_json::Value> {
@@ -381,14 +389,6 @@ impl Core {
                 &plugins,
                 metadata.session.agent_preset.as_deref(),
             ),
-        )
-        .with_swarm_widgets(
-            metadata.swarm.is_some()
-                && ctx.client().frontend == "webui"
-                && config.skills.enabled
-                && self
-                    .inner
-                    .web_widgets_enabled(ctx, metadata.session.is_subagent()),
         );
         let manager = self.inner.project_mcp(cwd).await.map_err(to_rpc)?;
         let snapshot = manager.snapshot().await;
@@ -815,26 +815,11 @@ impl Core {
         running: impl Future<Output = Result<T, RpcError>> + Send + 'static,
     ) -> Result<T, RpcError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let inner = Arc::clone(&self.inner);
-        {
-            let mut prompts = self.inner.prompts.lock().await;
-            if self.inner.shutdown.is_cancelled() {
-                return Err(RpcError::of(RpcErrorCode::RequestCancelled));
-            }
-            while let Some(result) = prompts.try_join_next() {
-                if let Err(error) = result {
-                    tracing::error!(%error, "会话操作任务失败");
-                }
-            }
-            prompts.spawn(async move {
-                tokio::pin!(running);
-                let result = tokio::select! {
-                    biased;
-                    _ = inner.shutdown.cancelled() => { cancel.cancel(); running.await },
-                    result = &mut running => result,
-                };
-                let _ = sender.send(result);
-            });
+        let task = async move {
+            let _ = sender.send(running.await);
+        };
+        if !self.inner.spawn_operation(cancel, Box::pin(task)).await {
+            return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
         receiver.await.map_err(protocol_to_rpc)?
     }
@@ -848,7 +833,8 @@ mod tests {
         ServerInfo, SessionList, SessionListParams, SessionListResult,
     };
     use moc_protocol::{
-        Admission, AdmittedOperation, AgentService, ClientBuilder, Method, Server, transport,
+        Admission, AdmittedOperation, AgentService, ClientBuilder, Method, Server, ServiceFuture,
+        transport,
     };
 
     struct CaptureService {
@@ -871,13 +857,13 @@ mod tests {
             Admission::NotOperation
         }
 
-        async fn initialize(
+        fn initialize(
             &self,
             ctx: RequestContext,
             params: InitializeParams,
-        ) -> Result<InitializeResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<InitializeResult, RpcError>> {
             *self.captured.lock() = Some(ctx);
-            Ok(InitializeResult {
+            Box::pin(std::future::ready(Ok(InitializeResult {
                 protocol_version: params.protocol_version,
                 server: ServerInfo {
                     name: "capture".into(),
@@ -885,218 +871,218 @@ mod tests {
                 },
                 capabilities: ServerCapabilities::default(),
                 tips: Vec::new(),
-            })
+            })))
         }
 
-        async fn session_list(
+        fn session_list(
             &self,
             ctx: RequestContext,
             _params: SessionListParams,
-        ) -> Result<SessionListResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<SessionListResult, RpcError>> {
             *self.captured.lock() = Some(ctx);
-            Ok(SessionListResult {
+            Box::pin(std::future::ready(Ok(SessionListResult {
                 sessions: Vec::new(),
                 statuses: Default::default(),
-            })
+            })))
         }
 
-        async fn config_get(
+        fn config_get(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::ConfigGetParams,
-        ) -> Result<moc_protocol::methods::ConfigGetResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::ConfigGetResult, RpcError>> {
             unreachable!()
         }
 
-        async fn plugin_list(
+        fn plugin_list(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::PluginListParams,
-        ) -> Result<moc_protocol::methods::PluginListResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::PluginListResult, RpcError>> {
             unreachable!()
         }
 
-        async fn plugin_run_command(
+        fn plugin_run_command(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::PluginRunCommandParams,
-        ) -> Result<moc_protocol::methods::PluginRunCommandResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::PluginRunCommandResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_new(
+        fn session_new(
             &self,
             _: RequestContext,
             _: moc_protocol::SessionNewParams,
-        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionInfo, RpcError>> {
             unreachable!()
         }
 
-        async fn session_load(
+        fn session_load(
             &self,
             _: RequestContext,
             _: moc_protocol::SessionLoadParams,
-        ) -> Result<moc_protocol::SessionLoadResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionLoadResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_unload(
+        fn session_unload(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionUnloadParams,
-        ) -> Result<moc_protocol::Empty, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::Empty, RpcError>> {
             unreachable!()
         }
 
-        async fn session_rename(
+        fn session_rename(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionRenameParams,
-        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionInfo, RpcError>> {
             unreachable!()
         }
 
-        async fn session_regenerate_title(
+        fn session_regenerate_title(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionRegenerateTitleParams,
-        ) -> Result<moc_protocol::Empty, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::Empty, RpcError>> {
             unreachable!()
         }
 
-        async fn session_delete(
+        fn session_delete(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionDeleteParams,
-        ) -> Result<moc_protocol::Empty, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::Empty, RpcError>> {
             unreachable!()
         }
 
-        async fn session_unlock(
+        fn session_unlock(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionUnlockParams,
-        ) -> Result<moc_protocol::Empty, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::Empty, RpcError>> {
             unreachable!()
         }
 
-        async fn session_set_engine(
+        fn session_set_engine(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionSetEngineParams,
-        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionInfo, RpcError>> {
             unreachable!()
         }
 
-        async fn session_set_autonomy(
+        fn session_set_autonomy(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionSetAutonomyParams,
-        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionInfo, RpcError>> {
             unreachable!()
         }
 
-        async fn session_plan_mode(
+        fn session_plan_mode(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanModeParams,
-        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionInfo, RpcError>> {
             unreachable!()
         }
 
-        async fn session_set_grill(
+        fn session_set_grill(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionSetGrillParams,
-        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionInfo, RpcError>> {
             unreachable!()
         }
 
-        async fn session_set_permission(
+        fn session_set_permission(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionSetPermissionParams,
-        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionInfo, RpcError>> {
             unreachable!()
         }
 
-        async fn session_set_model(
+        fn session_set_model(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionSetModelParams,
-        ) -> Result<moc_protocol::methods::SessionSetModelResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionSetModelResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_set_fast_mode(
+        fn session_set_fast_mode(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionSetFastModeParams,
-        ) -> Result<moc_protocol::SessionInfo, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::SessionInfo, RpcError>> {
             unreachable!()
         }
 
-        async fn session_goal(
+        fn session_goal(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionGoalParams,
-        ) -> Result<moc_protocol::methods::SessionGoalResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionGoalResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_plan_approve(
+        fn session_plan_approve(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanApproveParams,
-        ) -> Result<moc_protocol::methods::SessionPlanApproveResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanApproveResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_plan_revise(
+        fn session_plan_revise(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanReviseParams,
-        ) -> Result<moc_protocol::methods::SessionPlanReviseResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanReviseResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_plan_diff(
+        fn session_plan_diff(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanDiffParams,
-        ) -> Result<moc_protocol::methods::SessionPlanDiffResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanDiffResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_compact(
+        fn session_compact(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionCompactParams,
-        ) -> Result<moc_protocol::methods::CompactResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::CompactResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_context(
+        fn session_context(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionContextParams,
-        ) -> Result<moc_protocol::ContextUsageResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::ContextUsageResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_context_content(
+        fn session_context_content(
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionContextContentParams,
-        ) -> Result<moc_protocol::ContextContentResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::ContextContentResult, RpcError>> {
             unreachable!()
         }
 
-        async fn session_prompt(
+        fn session_prompt(
             &self,
             _: RequestContext,
             _: moc_protocol::PromptParams,
-        ) -> Result<moc_protocol::PromptResult, RpcError> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::PromptResult, RpcError>> {
             unreachable!()
         }
     }
@@ -1323,6 +1309,29 @@ mod tests {
         assert_eq!(cancelled.code, RpcErrorCode::RequestCancelled.code());
     }
 
+    #[tokio::test]
+    async fn disconnected_operation_still_drains_on_shutdown() {
+        let (_dir, core) = test_core();
+        // 独立令牌模拟预准入操作，不能依靠 shutdown 的子令牌自动传播取消。
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finished, drained) = tokio::sync::oneshot::channel();
+        let operation = core.run_operation(cancel.clone(), async move {
+            started.send(()).unwrap();
+            cancel.cancelled().await;
+            finished.send(()).unwrap();
+            Ok(())
+        });
+        tokio::select! {
+            result = operation => panic!("未停机就结束了操作：{result:?}"),
+            result = ready => result.unwrap(),
+        }
+        // select 已丢弃 RPC 等待端；停机仍须取消并等待托管任务收尾。
+        tokio::time::timeout(std::time::Duration::from_secs(5), core.shutdown())
+            .await
+            .expect("停机未能排空操作");
+        drained.await.expect("操作在收尾前被丢弃");
+    }
     #[tokio::test]
     async fn run_admitted_operation_cancels_on_shutdown_and_releases_guard() {
         let (_dir, core) = test_core();

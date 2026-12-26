@@ -1,4 +1,4 @@
-// 模型详情编辑子视图（General / Compat / Params & Headers）与通配模型默认规则视图（[defaults.models]）。
+// 模型详情编辑子视图（General / Runtime / Compat / Params & Headers）与通配模型默认规则视图（[defaults.models]）。
 // - 支持原地点击直接重命名现有模型 ID / 通配规则，并实时提示受影响的角色/Fusion 引用；
 // - General 按「定位与能力 / 上下文与输出 / 计费」三张轻卡组织，关闭思考时自动折叠 Thinking Levels；
 // - Compat 按语义分为 Request & Output、Tools & Schema、Reasoning & Thinking 三组。
@@ -35,7 +35,7 @@ import {
 import { useSettings, writeField, writeSettings, writeSettingsWithUndo } from "./settings-store";
 
 type Json = Record<string, unknown>;
-type ModelTab = "general" | "compat" | "params";
+type ModelTab = "general" | "runtime" | "compat" | "params";
 
 function isObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -125,6 +125,7 @@ export function ModelEditor({
   const {
     generalByKey,
     extraGeneral,
+    runtimeFields,
     compatGroups,
     compatCount,
     paramFields,
@@ -143,6 +144,7 @@ export function ModelEditor({
       "pricing",
     ]);
     const extra: ConfigField[] = [];
+    const runtime: ConfigField[] = [];
     const requestCompat: ConfigField[] = [];
     const toolCompat: ConfigField[] = [];
     const reasoningCompat: ConfigField[] = [];
@@ -153,7 +155,9 @@ export function ModelEditor({
     for (const field of allFields) {
       const sub = field.path.slice(prefixLen);
       if (sub.length === 1 && sub[0] === "enabled") continue;
-      if (sub[0] === "compat") {
+      if (["max_concurrency", "timeout_secs", "cache", "retry"].includes(sub[0])) {
+        runtime.push(field);
+      } else if (sub[0] === "compat") {
         if (sub.length === 2 && sub[1] === "headers") {
           headers = field;
           rawParams.push(field);
@@ -188,6 +192,7 @@ export function ModelEditor({
     return {
       generalByKey: byKey,
       extraGeneral: extra,
+      runtimeFields: runtime,
       compatGroups: groups,
       compatCount: requestCompat.length + toolCompat.length + reasoningCompat.length,
       paramFields: params,
@@ -239,6 +244,7 @@ export function ModelEditor({
 
   const tabs: TabItem<ModelTab>[] = [
     { id: "general", label: t("sp.tab_general") },
+    ...(runtimeFields.length ? [{ id: "runtime" as const, label: t("sp.tab_runtime") }] : []),
     ...(!imageGen && compatCount > 0
       ? [{ id: "compat" as const, label: t("sp.tab_compat"), count: compatCount }]
       : []),
@@ -478,6 +484,23 @@ export function ModelEditor({
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === "runtime" && (
+          <section className="space-y-1.5">
+            {isProviderModel && (
+              <h4 className="px-0.5 text-xs font-medium text-text-tertiary">
+                {t("sp.provider_cap", {
+                  n: Number(getPath(doc.effective, ["providers", basePath[1], "max_concurrency"])),
+                })}
+              </h4>
+            )}
+            <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+              {runtimeFields.map((field) => (
+                <FieldRow key={field.path.join("\0")} field={field} doc={doc} />
+              ))}
+            </div>
+          </section>
         )}
 
         {activeTab === "compat" && (

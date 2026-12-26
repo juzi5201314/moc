@@ -20,7 +20,7 @@ pub(super) fn load_subagents(app: &App, connection: &EmbeddedConnection) {
     };
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<moc_protocol::methods::AgentList>(moc_protocol::methods::AgentListParams {
                 session_id: parent_session_id,
@@ -91,7 +91,7 @@ pub(super) fn stop_agent_operation(app: &App, connection: &EmbeddedConnection, a
     };
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<moc_protocol::methods::AgentStop>(moc_protocol::methods::AgentStopParams {
                 session_id: parent_session_id,
@@ -121,7 +121,7 @@ pub(super) fn retry_agent_operation(app: &App, connection: &EmbeddedConnection, 
     };
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<moc_protocol::methods::AgentRetry>(moc_protocol::methods::AgentRetryParams {
                 session_id: parent_session_id,
@@ -156,7 +156,7 @@ pub(super) fn load_focus(
     let read_only = archived_subagent(app, &session_id);
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let _ = super::bootstrap::attach_and_notify(&client, &events, &session_id, read_only).await;
         let result = client
             .history_page(SessionLoadPageParams {
@@ -229,7 +229,7 @@ pub(super) fn load_subagents_for_parent(
     };
     let client = client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = client
             .call::<moc_protocol::methods::AgentList>(moc_protocol::methods::AgentListParams {
                 session_id: parent_session_id,
@@ -275,6 +275,9 @@ pub(super) fn apply_focus_loaded(
             .is_some_and(|p| p.starts_with("swarm-"));
     let session_id = page.session.id.clone();
     app.switch_session(page.session, blocks);
+    if let Some(pending) = app.attached_fusion_pending.remove(&session_id) {
+        app.fusion_pending = pending;
+    }
     app.read_only = read_only;
     super::swarm::loaded(app, connection, &session_id);
     super::bootstrap::detach_unused_subscriptions(app, connection);

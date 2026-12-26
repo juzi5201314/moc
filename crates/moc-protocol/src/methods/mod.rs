@@ -40,6 +40,7 @@ pub mod resources;
 pub mod session;
 pub mod skills;
 pub mod swarm;
+pub(crate) mod tagged_de;
 pub mod todo;
 pub mod update;
 pub mod web;

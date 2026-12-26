@@ -19,7 +19,7 @@ use crate::session::SessionRecord;
 pub(crate) fn kick(inner: &Arc<CoreInner>, root: &str, group: &str) {
     let inner = inner.clone();
     let (root, group) = (root.to_owned(), group.to_owned());
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         if let Err(error) = dispatch(&inner, &root, &group).await {
             tracing::warn!(%root, %error, "蜂群投递失败");
         }
@@ -217,7 +217,7 @@ impl Tx {
         let inner = Arc::downgrade(&self.inner);
         let root = self.root.clone();
         let group = self.state.view.summary.swarm_id.clone();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             if let Some(mut release) = release {
                 let _ = release.changed().await;
             }

@@ -23,7 +23,7 @@ pub(super) async fn report(
         )
     };
     // 冻结的消息可能需要解码；不占用异步执行线程或持有会话状态锁。
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         let stats = collect(&transcript, &children);
         build_result(stats, &transcript)
     })

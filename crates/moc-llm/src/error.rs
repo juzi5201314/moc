@@ -105,6 +105,12 @@ impl std::error::Error for LlmError {
     }
 }
 
+impl From<crate::ToolArgumentsError> for LlmError {
+    fn from(error: crate::ToolArgumentsError) -> Self {
+        Self::Encode(error.to_string())
+    }
+}
+
 impl From<crate::LoopViolation> for LlmError {
     fn from(violation: crate::LoopViolation) -> Self {
         Self::Guard(violation)
@@ -401,7 +407,10 @@ impl ApiError {
 
     /// 是否为上游并发/速率限流或服务过载（429 / 529）。
     pub fn is_rate_limit(&self) -> bool {
-        matches!(self.kind, ApiErrorKind::RateLimit | ApiErrorKind::Overloaded)
+        matches!(
+            self.kind,
+            ApiErrorKind::RateLimit | ApiErrorKind::Overloaded
+        )
     }
 
     /// 是否为上游账户配额、计费或鉴权/权限拒绝（不可通过退避自愈）。

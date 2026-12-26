@@ -10,7 +10,7 @@ use brush_parser::ParserOptions;
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
 use brush_parser::word::{self, WordPiece};
 
-use crate::tools::bash::syntax::{self, Offsets};
+use crate::syntax::{self, Offsets};
 
 use super::paths::{self, ResolvedPath};
 use super::{DangerFinding, GuardOutcome, MAX_NEST_DEPTH, verb_name};
@@ -3294,7 +3294,7 @@ impl<'a> Walker<'a> {
         if self.home_tainted {
             return vec![None];
         }
-        match crate::paths::home_dir() {
+        match crate::home_dir() {
             Some(home) => vec![Some(home)],
             None => vec![None],
         }

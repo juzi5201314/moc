@@ -85,7 +85,7 @@ impl Tx {
         let inner = Arc::downgrade(&self.inner);
         let root = self.root.clone();
         let group = self.state.view.summary.swarm_id.clone();
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => return,

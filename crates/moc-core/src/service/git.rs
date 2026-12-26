@@ -188,7 +188,7 @@ fn probe_head_fast(cwd: &Path) -> Result<Option<WorkspaceGitBranchResult>, ()> {
 pub(super) async fn git_branch(cwd: &str) -> WorkspaceGitBranchResult {
     let path = PathBuf::from(cwd);
     let fast_path = path.clone();
-    let fast = tokio::task::spawn_blocking(move || probe_head_fast(&fast_path)).await;
+    let fast = moc_shared::task::spawn_blocking(move || probe_head_fast(&fast_path)).await;
     match fast {
         Ok(Ok(Some(result))) => return result,
         Ok(Ok(None)) => return WorkspaceGitBranchResult::default(),

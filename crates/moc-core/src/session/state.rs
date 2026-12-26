@@ -174,7 +174,7 @@ pub struct SessionState {
     pub entries: Arc<Vec<super::stored::StoredEntry>>,
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     /// 切回单模型后，旧的 Fusion 操作仍需按同一展示规则回放。
-    pub(super) has_fusion: bool,
+    pub(crate) has_fusion: bool,
     /// 仅搭档会话有值：(搭档 transcript 起点，主会话交接消息 ID)。
     pub(crate) fusion_anchors: Arc<Vec<(usize, String)>>,
     /// 轮次起点随 transcript 回放、追加和回退重建，组内工具结果重排不改变轮次边界。
@@ -693,6 +693,15 @@ impl SessionState {
                     Arc::make_mut(&mut self.wrapped_context_messages)
                         .retain(|&index, _| index >= start);
                 }
+                // 仅在真正生成摘要的完整压缩（排除 shake 原地裁剪与局部写折叠 full=false）且已接管后清理交接投影，
+                // 避免在 Switch & Compact 或未生成摘要时提前丢掉交接上下文。
+                if full.unwrap_or(pruned_tokens.is_none())
+                    && let Some(handoff) = &mut self.fusion_handoff
+                    && handoff.state == super::entries::FusionHandoffState::TakenOver
+                    && handoff.context.is_some()
+                {
+                    handoff.context = None;
+                }
                 self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
             }
             Entry::ResetBoundary { .. } => {
@@ -1073,6 +1082,20 @@ impl SessionState {
                 context,
                 ..
             } => {
+                let active = matches!(
+                    state,
+                    super::entries::FusionHandoffState::Running
+                        | super::entries::FusionHandoffState::Suspended
+                        | super::entries::FusionHandoffState::Delivered
+                );
+                if active {
+                    self.discard_agent_preview(agent_id);
+                }
+                let prev_context = self
+                    .fusion_handoff
+                    .as_ref()
+                    .and_then(|handoff| handoff.context.as_deref());
+                let context_changed = prev_context != context.as_deref();
                 self.fusion_handoff = Some(super::entries::FusionHandoffRecord {
                     handoff_id: handoff_id.clone(),
                     agent_id: agent_id.clone(),
@@ -1080,13 +1103,10 @@ impl SessionState {
                     state: *state,
                     context: context.clone(),
                 });
-                self.pending_sidekick = matches!(
-                    state,
-                    super::entries::FusionHandoffState::Running
-                        | super::entries::FusionHandoffState::Suspended
-                        | super::entries::FusionHandoffState::Delivered
-                )
-                .then(|| agent_id.clone());
+                self.pending_sidekick = active.then(|| agent_id.clone());
+                if context_changed {
+                    self.anchor = None;
+                }
                 self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
             }
             Entry::SessionSuspend {
@@ -1284,27 +1304,12 @@ impl SessionState {
 
     /// 读取指定 transcript 条目的模型视图消息：带包装文本且已缓存时 O(1) 复用，否则回退即时构造。
     pub(crate) fn context_message(&self, index: usize) -> Option<moc_llm::Message> {
-        // 恢复标记只供内核重放用。换型或新消息接续时保留工具配对，不给模型重试指令。
         let entry = self.transcript.get(index)?;
-        if self.has_fusion
-            && entry
-                .tool
-                .as_ref()
-                .is_some_and(|tool| tool.status == moc_protocol::methods::ToolStatus::Cancelled)
-            && let Some(result) = entry.message.tool_results().next()
-            && (crate::service::prompt::tools::suspended_sidekick_id(&result.content).is_some()
-                || result.content == crate::service::prompt::tools::SUSPENDED_WAIT)
-        {
-            return Some(moc_llm::Message::tool_result(
-                &result.tool_call_id,
-                "Work paused before completion.",
-                false,
-            ));
-        }
-        if let Some(message) = self.wrapped_context_messages.get(&index) {
-            return Some(message.clone());
-        }
-        entry.context_message()
+        sanitize_context_message(
+            entry,
+            self.wrapped_context_messages.get(&index),
+            self.has_fusion,
+        )
     }
 
     /// 查看归档消息后不让其完整解码副本永久驻留；近期未归档正文保持热数据。
@@ -1364,6 +1369,33 @@ impl SessionState {
     pub fn session_info(&self) -> SessionInfo {
         self.session.clone()
     }
+}
+
+/// 生成模型可见消息并清洗内部 Fusion 恢复标记（供重放、摘要和压缩归档共用）。
+pub(crate) fn sanitize_context_message(
+    entry: &TranscriptEntry,
+    wrapped: Option<&moc_llm::Message>,
+    has_fusion: bool,
+) -> Option<moc_llm::Message> {
+    if has_fusion
+        && entry
+            .tool
+            .as_ref()
+            .is_some_and(|tool| tool.status == moc_protocol::methods::ToolStatus::Cancelled)
+        && let Some(result) = entry.message.tool_results().next()
+        && (crate::service::prompt::tools::suspended_sidekick_id(&result.content).is_some()
+            || result.content == crate::service::prompt::tools::SUSPENDED_WAIT)
+    {
+        return Some(moc_llm::Message::tool_result(
+            &result.tool_call_id,
+            "Work paused before completion.",
+            false,
+        ));
+    }
+    if let Some(message) = wrapped {
+        return Some(message.clone());
+    }
+    entry.context_message()
 }
 
 /// 从持久化的 `AgentResult` 条目重建尚未送达父模型的通知文本（严格英文，供冷重启恢复）。

@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use crate::shell::ShellKind;
+use crate::ShellKind;
 
 use super::*;
 
 fn defaults() -> Vec<String> {
-    crate::config::BashConfig::default().deny_patterns
+    crate::default_deny_patterns()
 }
 
 fn eval_in_env(
@@ -619,13 +619,13 @@ fn command_prefix_danger_grant_blocks_chains_and_deletes() {
 #[test]
 fn persistent_allowed_dirs_and_commands_exempt_scoped_targets_without_bypassing_baseline() {
     let patterns = defaults();
-    let allowed_dirs = crate::sandbox::rules::parse_allowed_dirs(&[
+    let allowed_dirs = crate::rules::parse_allowed_dirs(&[
         "/tmp".into(),
         "~/tmp".into(),
         "re:^/var/tmp/moc-[a-z0-9]+$".into(),
     ])
     .expect("合法允许目录");
-    let allowed_commands = crate::sandbox::rules::parse_allowed_commands(&[
+    let allowed_commands = crate::rules::parse_allowed_commands(&[
         "git push".into(),
         "re:^rm -r /var/cache/build-[0-9]+$".into(),
     ])
@@ -935,7 +935,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
     };
     assert_eq!(evaluate(fig1, &ctx_grant).unwrap(), GuardVerdict::Allow);
 
-    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
+    let allowed_tmp = crate::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
     let ctx_allowed = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/home/soeur/project/moc"),
@@ -953,7 +953,7 @@ fn posix_mktemp_resolves_bounded_parent_and_enforces_safety_invariants() {
 
     // 正则目录规则绝不静默放行随机名未确定的 mktemp 子目录
     let allowed_regex =
-        crate::sandbox::rules::parse_allowed_dirs(&["re:^/tmp/chrome-.*$".into()]).unwrap();
+        crate::rules::parse_allowed_dirs(&["re:^/tmp/chrome-.*$".into()]).unwrap();
     let ctx_regex = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/home/soeur/project/moc"),
@@ -1158,7 +1158,7 @@ try {
     // CommonJS 解构、模板串、Python tempfile.mkdtemp 与 TemporaryDirectory
     let tmp_str = host_tmp.display_string();
     let allowed_tmp_and_slash_tmp =
-        crate::sandbox::rules::parse_allowed_dirs(&[tmp_str, "/tmp".into()]).unwrap();
+        crate::rules::parse_allowed_dirs(&[tmp_str, "/tmp".into()]).unwrap();
     let ctx_allowed = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/work/proj"),
@@ -1434,7 +1434,7 @@ fn posix_indexed_arrays_and_expansions() {
 #[test]
 fn posix_pure_command_substitutions_and_symlink_safety() {
     let patterns = defaults();
-    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
+    let allowed_tmp = crate::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
     let ctx_tmp = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/work/proj"),
@@ -1713,7 +1713,7 @@ fn posix_while_read_mapfile_and_arithmetic() {
 #[test]
 fn posix_hardening_functions_dirstack_trap_and_nested() {
     let patterns = defaults();
-    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
+    let allowed_tmp = crate::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
     let ctx_tmp = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/work/proj"),
@@ -1942,7 +1942,7 @@ fn posix_hardening_functions_dirstack_trap_and_nested() {
 #[test]
 fn guard_cross_module_patterns_paths_script_and_env() {
     let patterns = defaults();
-    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&[
+    let allowed_tmp = crate::rules::parse_allowed_dirs(&[
         "/tmp".into(),
         "/var/tmp".into(),
         "/private/var/tmp".into(),
@@ -2244,7 +2244,7 @@ run_redirect role tools/role-runtime/evidence tools/role-runtime/e2e-cdp.mjs"#;
     }
 
     // 放行 /tmp 后整条命令直接免弹窗
-    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
+    let allowed_tmp = crate::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
     let ctx_tmp = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/work/proj"),
@@ -2388,7 +2388,7 @@ rm -rf "$target""#;
 #[test]
 fn posix_dynamic_fallback_preserves_symbolic_definition_and_critical_env() {
     let patterns = defaults();
-    let allowed_tmp = crate::sandbox::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
+    let allowed_tmp = crate::rules::parse_allowed_dirs(&["/tmp".into()]).unwrap();
     let ctx_tmp = GuardContext {
         shell_kind: Some(ShellKind::Bash),
         workspace: Path::new("/work/proj"),

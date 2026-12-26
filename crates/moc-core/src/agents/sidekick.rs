@@ -127,8 +127,9 @@ async fn spawn_sidekick(
     session_id: &str,
     task: &str,
     model: &str,
+    block: bool,
 ) -> Result<AgentSpawnResult, CoreError> {
-    let spawned = super::spawn(
+    super::spawn::spawn_with_awaited(
         Arc::clone(inner),
         capabilities.clone(),
         session_id.to_owned(),
@@ -139,10 +140,9 @@ async fn spawn_sidekick(
                 model: model.to_owned(),
             },
         },
+        block,
     )
-    .await?;
-    collection::register(inner, session_id, &spawned.agent.id).await?;
-    Ok(spawned)
+    .await
 }
 
 /// 提示锁已在手时把 sidekick 会话模型同步到配置 selector。
@@ -193,6 +193,8 @@ async fn deliver_handoff(
     message: &str,
     progress: &WaitProgress,
     cancel: &CancellationToken,
+    block: bool,
+    anchored: bool,
 ) -> Result<Delivery, CoreError> {
     let from = AgentMessageMeta {
         from_id: lead.id.clone(),
@@ -227,7 +229,16 @@ async fn deliver_handoff(
         }
         return Ok(Delivery::Word("injected"));
     }
-    let mut receipt = super::deliver(inner, capabilities, Some(&from), &target, message).await;
+    let mut receipt = super::messaging::deliver_with_options(
+        inner,
+        capabilities,
+        Some(&from),
+        &target,
+        message,
+        block,
+        anchored,
+    )
+    .await;
     if receipt.outcome == AgentMessageOutcome::Failed {
         // 「正在收尾」窗口：注册表里还是运行态。等它落定后再投一次；
         // 等待期间 lead 取消就不再投递。
@@ -251,7 +262,16 @@ async fn deliver_handoff(
             if cancel.is_cancelled() {
                 return Ok(Delivery::Cancelled);
             }
-            receipt = super::deliver(inner, capabilities, Some(&from), &target, message).await;
+            receipt = super::messaging::deliver_with_options(
+                inner,
+                capabilities,
+                Some(&from),
+                &target,
+                message,
+                block,
+                anchored,
+            )
+            .await;
         }
     }
     if receipt.outcome == AgentMessageOutcome::Failed {
@@ -314,7 +334,8 @@ pub(crate) async fn handoff(
             {
                 return Err(busy_error());
             }
-            let spawned = spawn_sidekick(inner, capabilities, session_id, message, desired).await?;
+            let spawned =
+                spawn_sidekick(inner, capabilities, session_id, message, desired, block).await?;
             (spawned.agent.id, "spawned")
         }
         HandoffMode::Retry => {
@@ -349,6 +370,7 @@ pub(crate) async fn handoff(
                 session_id.to_owned(),
                 &target,
                 prompt_lock,
+                block,
             )
             .await?;
             (child.id, "retried")
@@ -357,7 +379,8 @@ pub(crate) async fn handoff(
             // 没有既有 sidekick：等同首次 spawn。
             None => {
                 let spawned =
-                    spawn_sidekick(inner, capabilities, session_id, message, desired).await?;
+                    spawn_sidekick(inner, capabilities, session_id, message, desired, block)
+                        .await?;
                 (spawned.agent.id, "spawned")
             }
             Some(child) => {
@@ -368,6 +391,8 @@ pub(crate) async fn handoff(
                 let Ok(prompt_lock) = record.try_prompt_lock() else {
                     return Err(finishing_error());
                 };
+                // 在切换模型与预压缩前写入回退锚点，保证回退 Lead 时连同本次准备动作一起裁掉。
+                super::lifecycle::record_fusion_anchor(inner, session_id, &child.id).await?;
                 let (target, note) =
                     switch_to_desired(inner, capabilities, cancel, &record, &child, sidekick)
                         .await?;
@@ -403,6 +428,8 @@ pub(crate) async fn handoff(
                     message,
                     progress,
                     cancel,
+                    block,
+                    true,
                 )
                 .await?
                 {
@@ -414,11 +441,13 @@ pub(crate) async fn handoff(
         HandoffMode::Keep => match existing {
             None => {
                 let spawned =
-                    spawn_sidekick(inner, capabilities, session_id, message, desired).await?;
+                    spawn_sidekick(inner, capabilities, session_id, message, desired, block)
+                        .await?;
                 (spawned.agent.id, "spawned")
             }
             Some(child) => {
                 let mut target = child.clone();
+                let mut anchored = false;
                 // 执行侧模型变了：空闲切成新 selector；忙则继续用旧模型跑完本轮，
                 // 下次空闲 handoff 再切（结果 note 里写明）。
                 if child.model != desired {
@@ -427,6 +456,24 @@ pub(crate) async fn handoff(
                     });
                     match locked {
                         Some((record, _lock)) => {
+                            let has_pending = inner
+                                .sessions
+                                .get(session_id)
+                                .await?
+                                .state
+                                .lock()
+                                .await
+                                .pending_sidekick
+                                .is_some();
+                            if !has_pending {
+                                super::lifecycle::record_fusion_anchor(
+                                    inner,
+                                    session_id,
+                                    &child.id,
+                                )
+                                .await?;
+                                anchored = true;
+                            }
                             let (switched, note) = switch_to_desired(
                                 inner,
                                 capabilities,
@@ -455,6 +502,8 @@ pub(crate) async fn handoff(
                     message,
                     progress,
                     cancel,
+                    block,
+                    anchored,
                 )
                 .await?
                 {
@@ -560,8 +609,32 @@ async fn await_handoff(
     collection::pending_receipt(inner, &agent_id, delivery, &agent_model, notes).await
 }
 
-/// Lead 失败时冻结后台交接，等待注册表收尾后才能让用户重试。
-pub(crate) async fn settle_failure(inner: &Arc<CoreInner>, id: &str) {
+/// 检查指定搭档当前是否处于人工可恢复的 `Suspended` 状态（兼容重启后仅落盘场景）。
+pub(crate) async fn is_suspended(inner: &CoreInner, agent_id: &str) -> bool {
+    let reg = {
+        let registry = inner.agents.lock().await;
+        registry
+            .items
+            .get(agent_id)
+            .map(|runtime| (runtime.info.status, runtime.info.auto_recovering))
+    };
+    if let Some((status, auto_recovering)) = reg {
+        return status == AgentStatus::Suspended && !auto_recovering;
+    }
+    let Ok(record) = inner.sessions.get(agent_id).await else {
+        return false;
+    };
+    let state = record.state.lock().await;
+    super::roster::persisted_status_with_reason(
+        state.last_finish_reason.as_ref(),
+        state.last_suspend.as_ref().map(|s| s.reason),
+        !state.transcript.is_empty(),
+    )
+    .0 == AgentStatus::Suspended
+}
+
+/// Lead 失败或非收回出口时冻结后台交接，等待注册表收尾并持久化 Suspended 状态。
+pub(crate) async fn settle_failure(inner: &Arc<CoreInner>, lead_id: &str, id: &str) {
     if live(status_of(inner, id).await)
         && let Err(error) = crate::service::pause::pause_session_tree(
             inner,
@@ -574,15 +647,23 @@ pub(crate) async fn settle_failure(inner: &Arc<CoreInner>, id: &str) {
         tracing::warn!(%error, "保存 Fusion 搭档现场失败");
     }
     inner.runtime(id).await.wait_agent_finish().await;
+    if is_suspended(inner, id).await {
+        let _ = collection::suspend(inner, lead_id, id).await;
+    }
 }
 
-/// 只有根会话当前交接可恢复，禁止普通子代理的批量恢复唤醒旧搭档。
-pub(crate) async fn resume_pending(
+pub(crate) struct PreparedResume {
+    target: SessionInfo,
+    lock: tokio::sync::OwnedMutexGuard<()>,
+}
+
+/// 准备恢复当前交接（校验、解除熔断、预切换压缩、清理旧 context），不立即启动搭档任务。
+pub(crate) async fn prepare_resume(
     inner: &Arc<CoreInner>,
     op: &OperationContext,
     agent_id: &str,
     desired: &crate::ResolvedModel,
-) -> Result<(), CoreError> {
+) -> Result<Option<PreparedResume>, CoreError> {
     let record = inner.sessions.get(agent_id).await?;
     let child = {
         let state = record.state.lock().await;
@@ -598,31 +679,58 @@ pub(crate) async fn resume_pending(
         )
         .0;
         if status != AgentStatus::Suspended {
-            return Ok(());
+            return Ok(None);
         }
         state.session_info()
     };
     if live(status_of(inner, agent_id).await) {
-        return Ok(());
+        return Ok(None);
     }
+    // 恢复前只解除搭档目标模型所在限流范围的熔断与冷却，确保预切换压缩可直接探活。
+    inner
+        .provider_gate(&desired.provider_id)
+        .clear_recovery_block(&desired.rate_scope);
     let lock = record.try_prompt_lock()?;
-    let (target, _) = switch_to_desired(
+    let (target, _) = Box::pin(switch_to_desired(
         inner,
         &op.capabilities,
         &op.cancel,
         &record,
         &child,
         desired,
-    )
+    ))
     .await?;
+    collection::clear_context(inner, &op.session_id).await?;
+    Ok(Some(PreparedResume { target, lock }))
+}
+
+pub(crate) async fn launch_resume(
+    inner: &Arc<CoreInner>,
+    op: &OperationContext,
+    prepared: PreparedResume,
+) -> Result<(), CoreError> {
     super::retry_wakeup(
         Arc::clone(inner),
         op.capabilities.clone(),
         op.session_id.clone(),
-        &target,
-        lock,
+        &prepared.target,
+        prepared.lock,
+        false,
     )
     .await
+}
+
+/// 只有根会话当前交接可恢复，禁止普通子代理的批量恢复唤醒旧搭档。
+pub(crate) async fn resume_pending(
+    inner: &Arc<CoreInner>,
+    op: &OperationContext,
+    agent_id: &str,
+    desired: &crate::ResolvedModel,
+) -> Result<(), CoreError> {
+    if let Some(prepared) = prepare_resume(inner, op, agent_id, desired).await? {
+        launch_resume(inner, op, prepared).await?;
+    }
+    Ok(())
 }
 
 /// 用户取消时停掉当前交接。已交付的报告仍可复核，主动停止的任务不在下一轮收回。

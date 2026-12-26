@@ -368,6 +368,163 @@ fn fusion_alias_and_nested_or_half_configured_pairs_are_rejected() {
 }
 
 #[test]
+fn model_runtime_merges_provider_wildcard_and_explicit_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        r#"
+[defaults.models."slow*"]
+timeout_secs = 70
+retry.max_attempts = 4
+retry.jitter = false
+
+[providers.p]
+api = "openai_responses"
+base_url = "https://example.invalid"
+max_concurrency = 6
+timeout_secs = 12
+cache = "long"
+retry.initial_backoff_secs = 2
+retry.max_backoff_secs = 40
+
+[providers.p.models.fast]
+[providers.p.models.slow]
+max_concurrency = 2
+cache = "off"
+retry.max_backoff_secs = 15
+compat.extra_body.prompt_cache_key = "test"
+
+[providers.p.models.image]
+image_gen = true
+cache = "long"
+"#,
+    )
+    .unwrap();
+    let boot = core_config(&home, dir.path(), vec![]);
+    let config = ResolvedConfig::load(&boot).unwrap();
+    let slow = config.resolve_model("p/slow").unwrap();
+    let fast = config.resolve_model("p/fast").unwrap();
+    assert_eq!(slow.max_concurrency, 6);
+    assert_eq!(slow.model_max_concurrency, 2);
+    assert_eq!(slow.rate_key(), fast.rate_key());
+    assert_eq!(slow.llm.timeout_secs, Some(70.0));
+    assert_eq!(slow.llm.retry.max_attempts, 4);
+    assert_eq!(slow.llm.retry.initial_backoff_secs, 2.0);
+    assert_eq!(slow.llm.retry.max_backoff_secs, 15.0);
+    assert!(!slow.llm.retry.jitter);
+    assert_eq!(slow.cache, model::CachePolicy::Off);
+    assert!(!slow.llm.extra_body.contains_key("prompt_cache_key"));
+    assert!(!slow.llm.extra_body.contains_key("prompt_cache_retention"));
+    assert_eq!(fast.llm.extra_body["prompt_cache_retention"], "24h");
+    assert_eq!(fast.model_max_concurrency, 0);
+    assert_eq!(fast.llm.timeout_secs, Some(12.0));
+    assert_eq!(fast.llm.retry.max_attempts, 10);
+    let image = config.resolve_image_model("p/image").unwrap();
+    assert!(!image.llm.extra_body.contains_key("prompt_cache_retention"));
+    let view = editor::inspect(&boot, moc_protocol::ConfigScope::Global, dir.path()).unwrap();
+    let models = &view.effective["providers"]["p"]["models"];
+    assert_eq!(models["fast"]["cache"], "long");
+    assert_eq!(models["slow"]["retry"]["initial_backoff_secs"], 2);
+    assert_eq!(models["slow"]["retry"]["max_attempts"], 4);
+    assert_eq!(models["fast"]["max_concurrency"], 0);
+    assert!(view.document["providers"]["p"]["models"]["fast"]["cache"].is_null());
+}
+
+#[tokio::test(start_paused = true)]
+async fn model_concurrency_shares_total_but_isolates_backoff_and_recovery() {
+    use crate::concurrency::{ProviderGate, RequestPriority};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        r#"
+        [providers.p]
+        api = "openai_chat"
+        base_url = "https://example.invalid"
+        rate_limit_scope = "model"
+        max_concurrency = 2
+        [providers.p.models."a/b"]
+        max_concurrency = 1
+        [providers.p.models.c]
+    "#,
+    )
+    .unwrap();
+    let config = ResolvedConfig::load(&core_config(&home, dir.path(), vec![])).unwrap();
+    let slow = config.resolve_model("p/a/b:high").unwrap();
+    let low = config.resolve_model("p/a/b:low").unwrap();
+    let fast = config.resolve_model("p/c").unwrap();
+    assert_eq!(slow.rate_key(), low.rate_key());
+    assert_ne!(slow.rate_key(), fast.rate_key());
+    let gate = Arc::new(ProviderGate::default());
+    let cancel = CancellationToken::new();
+    let acquire = |model| {
+        gate.acquire_model(
+            model,
+            RequestPriority::Subagent,
+            0,
+            Duration::ZERO,
+            &cancel,
+            |_| {},
+        )
+    };
+    let mut a = acquire(&slow).await.unwrap();
+    let mut queued_a = Box::pin(acquire(&low));
+    assert!(futures_util::poll!(&mut queued_a).is_pending());
+    // 模型 A 还在排队，B 仍能使用第二个供应商名额。
+    let mut b = Box::pin(acquire(&fast));
+    let std::task::Poll::Ready(Some(b)) = futures_util::poll!(&mut b) else {
+        panic!("B 应立即获准");
+    };
+    let mut queued_b = Box::pin(acquire(&fast));
+    assert!(futures_util::poll!(&mut queued_b).is_pending());
+    a.report_rate_limit(Some(Duration::from_secs(5)), Duration::ZERO);
+    drop(a);
+    let std::task::Poll::Ready(Some(mut b2)) = futures_util::poll!(&mut queued_b) else {
+        panic!("A 冷却不应阻塞 B");
+    };
+    let mut health = Box::pin(gate.health_notified(&slow.rate_scope));
+    b2.report_success();
+    assert!(futures_util::poll!(&mut health).is_pending());
+    drop((b, b2));
+    assert!(futures_util::poll!(&mut queued_a).is_pending());
+    gate.clear_recovery_block(&fast.rate_scope);
+    assert!(gate.cooldown_remaining(&slow.rate_scope).is_some());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    let mut probe = queued_a.await.unwrap();
+    probe.report_success();
+    assert!(futures_util::poll!(&mut health).is_ready());
+}
+
+#[test]
+fn invalid_model_runtime_is_rejected_before_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let boot = core_config(&home, dir.path(), vec![]);
+    for bad in [
+        "timeout_secs = -1",
+        "retry.max_attempts = 0",
+        "retry.max_backoff_secs = inf",
+        "retry.initial_backoff_secs = -1",
+        "retry.unknown = true",
+    ] {
+        fs::write(
+            home.join("config.toml"),
+            format!("{}{bad}\n", provider_config("test")),
+        )
+        .unwrap();
+        assert!(ResolvedConfig::load(&boot).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn wildcard_model_defaults_merge_before_provider_overrides() {
     let dir = tempfile::tempdir().expect("临时目录");
     let home = dir.path().join("home");

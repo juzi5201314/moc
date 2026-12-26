@@ -386,7 +386,6 @@ pub trait Tool: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ToolScope {
     pub(crate) swarm: Option<crate::swarm::Role>,
-    widget_only: bool,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
     pub control_agents: bool,
     /// 是否在子代理里（`yield` 只对子代理开放）。
@@ -409,7 +408,6 @@ impl ToolScope {
         Self {
             control_agents: true,
             swarm: None,
-            widget_only: false,
             subagent: false,
             fusion: false,
             policy: None,
@@ -439,7 +437,6 @@ impl ToolScope {
     ) -> Self {
         Self {
             swarm: state.swarm,
-            widget_only: false,
             control_agents: state.swarm.is_none()
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
@@ -457,15 +454,9 @@ impl ToolScope {
         }
     }
 
-    /// 蜂群协调者只能用 write 交付顶层 Web 组件，不能写工作区；执行时再次校验路径。
-    pub(crate) fn with_swarm_widgets(mut self, enabled: bool) -> Self {
-        self.widget_only =
-            enabled && matches!(self.swarm, Some(crate::swarm::Role::Coordinator(_)));
-        self
-    }
     pub(crate) fn permits(&self, name: &str) -> bool {
         if let Some(role) = self.swarm {
-            if !role.permits(name) && !(name == "write" && self.widget_only) {
+            if !role.permits(name) {
                 return false;
             }
         } else if crate::swarm::TOOLS.contains(&name) {
@@ -504,9 +495,9 @@ impl ToolScope {
         documentation::deferred(name) && self.permits("read") && self.permits("execute")
     }
 
-    // 组件交付不是工作区写入。角色权限由会话快照决定，不随本轮执行模式变化。
+    // 角色权限由会话快照决定，不随本轮执行模式变化。
     fn write_without_read(&self) -> bool {
-        !self.widget_only && !self.permits("read") && self.permits("write")
+        !self.permits("read") && self.permits("write")
     }
 
     pub(crate) fn define(&self, tool: &dyn Tool) -> ToolDef {
@@ -518,9 +509,6 @@ impl ToolScope {
             && let Some(role) = self.swarm
         {
             role.define(&mut definition);
-        }
-        if self.widget_only && tool.name() == "write" {
-            definition.description = Some("Only for a user-requested custom visualization: load generative-ui and write artifact://widgets/<name>.html. Workspace writes are prohibited.".into());
         }
         if tool.name() == "bash" {
             definition.description = Some(bash::description_for(self.bash_shell.as_ref()));

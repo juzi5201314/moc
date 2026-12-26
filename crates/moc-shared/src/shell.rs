@@ -15,33 +15,7 @@ use std::time::Duration;
 use moc_i18n::t;
 use moc_protocol::ShellTestResult;
 
-/// 实际执行命令的 shell 类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ShellKind {
-    Bash,
-    Zsh,
-    Sh,
-    Fish,
-    Nushell,
-    GitBash,
-    PowerShell,
-    Cmd,
-}
-
-impl ShellKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Bash => "bash",
-            Self::Zsh => "zsh",
-            Self::Sh => "sh",
-            Self::Fish => "fish",
-            Self::Nushell => "nu",
-            Self::GitBash => "git-bash",
-            Self::PowerShell => "powershell",
-            Self::Cmd => "cmd",
-        }
-    }
-}
+pub use moc_bash_guard::ShellKind;
 
 /// 选中的 shell：类型与可执行文件路径。
 #[derive(Debug, Clone, PartialEq, Eq)]

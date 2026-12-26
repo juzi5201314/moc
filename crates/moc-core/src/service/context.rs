@@ -190,7 +190,7 @@ async fn resolve_fixed_tokens(
         return Ok(hit);
     }
     // 未命中缓存时把 BPE 分词卸载到阻塞池，避免在 440K 会话或 debug 构建下阻塞 Tokio 异步线程。
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         compute_and_cache_fixed_tokens(key, counter, &pieces, &system_messages, &tools)
     })
     .await
@@ -242,11 +242,6 @@ pub(crate) async fn tools(
                 &plugins,
                 state.session.agent_preset.as_deref(),
             ),
-        )
-        .with_swarm_widgets(
-            ctx.client().frontend == "webui"
-                && config.skills.enabled
-                && inner.web_widgets_enabled(&ctx, state.session.is_subagent()),
         ),
         &plugin_tools,
     ))
@@ -372,7 +367,7 @@ pub(crate) async fn usage(
     let model = prepared.model;
     let config = prepared.config;
     let engine = prepared.engine;
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         let messages = compact::replay::model_messages(&state_snapshot, None, Some(&model));
         let history_tokens = compact::cached_messages_tokens_with(&state_snapshot, &messages, counter);
         let measurement = compact::context_measurement_from_local(
@@ -410,7 +405,7 @@ pub(crate) async fn content(
     let snapshot = snapshot(inner, &ctx, &params.session_id).await?;
     let session_id = params.session_id.clone();
     let client = inner.client.clone();
-    let view = tokio::task::spawn_blocking(move || build_view(snapshot, &session_id, &client))
+    let view = moc_shared::task::spawn_blocking(move || build_view(snapshot, &session_id, &client))
         .await
         .map_err(|error| {
             RpcError::new(
@@ -519,12 +514,6 @@ async fn prepare_context(
                     &plugins,
                     state.session.agent_preset.as_deref(),
                 ),
-            )
-            .with_swarm_widgets(
-                state.swarm.is_some()
-                    && ctx.client().frontend == "webui"
-                    && config.skills.enabled
-                    && inner.web_widgets_enabled(ctx, state.session.is_subagent()),
             ),
         )
     };
@@ -610,7 +599,7 @@ async fn snapshot(
     let engine = prepared.engine;
     let config = prepared.config;
     let context_files = prepared.context_files;
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         let mut sources = Vec::new();
         let messages = compact::replay::model_messages_traced(
             &state_snapshot,

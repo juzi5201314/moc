@@ -120,7 +120,7 @@ pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<
 /// 空闲时归还 ELF 只读文件页（`.text`/`.rodata`，含内嵌前端归档与未用词表），
 /// 避免 WebUI 启动或加载静态资源后文件页永久滞留 Linux `VmRSS`。
 fn spawn_idle_reclaim(activity: Arc<tokio::sync::Notify>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let mut reclaim = moc_shared::memory::IdleReclaim::new(std::time::Instant::now());
         loop {
             if let Some(deadline) = reclaim.deadline() {

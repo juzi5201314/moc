@@ -685,7 +685,7 @@ pub async fn create(
         inner.next_id
     };
     let terminals = state.terminals.clone();
-    match tokio::task::spawn_blocking(move || {
+    match moc_shared::task::spawn_blocking(move || {
         let terminal = spawn(cwd, id, body.cols, body.rows)?;
         let info = terminal.info();
         terminals
@@ -787,7 +787,7 @@ async fn serve(socket: WebSocket, terminal: Arc<Terminal>) {
     }
 
     // 服务端 → 客户端：实时输出与退出帧。
-    let mut outbound = tokio::spawn(async move {
+    let mut outbound = moc_shared::task::spawn(async move {
         while let Ok(event) = events.recv().await {
             let message = match event {
                 TermEvent::Output(bytes) => Message::Binary(bytes),
@@ -804,7 +804,7 @@ async fn serve(socket: WebSocket, terminal: Arc<Terminal>) {
 
     // 客户端 → 服务端：binary 帧进 PTY，text 帧做 resize；断开即返回，
     // 进程不死（重连后可继续回放）。
-    let mut inbound = tokio::spawn(async move {
+    let mut inbound = moc_shared::task::spawn(async move {
         while let Some(Ok(message)) = stream.next().await {
             match message {
                 Message::Binary(bytes) => terminal.write(&bytes),

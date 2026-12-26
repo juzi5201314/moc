@@ -106,6 +106,7 @@ impl State {
                     archived: false,
                 }],
                 models: BTreeMap::new(),
+                model_roles: Vec::new(),
                 warnings: Vec::new(),
                 decisions: Vec::new(),
                 recent: Vec::new(),
@@ -137,14 +138,43 @@ impl State {
                 return Ok((resolve(config, sel)?, "member".into()));
             }
         }
+        let coordinator = &self.member(COORDINATOR)?.model;
         let (selector, source) = [
             (self.view.models.get(kind.key()), "group"),
             (config.swarm.models.get(&kind), "settings"),
         ]
         .into_iter()
         .find_map(|(sel, src)| sel.filter(|s| *s != "inherit").map(|s| (s, src)))
-        .unwrap_or((&self.member(COORDINATOR)?.model, "coordinator"));
-        Ok((resolve(config, selector)?, source.into()))
+        .unwrap_or((coordinator, "coordinator"));
+        let model = match config.roles.swarm_role(selector)? {
+            Some(_) if selector == "role:title" => config
+                .resolve_title_model(coordinator)?
+                .map(|model| model.selector)
+                .ok_or_else(|| invalid(moc_i18n::t!("core.swarm.invalid_model")))?,
+            Some("inherit") => resolve(config, coordinator)?,
+            Some(target) => resolve(config, target)?,
+            None => resolve(config, selector)?,
+        };
+        Ok((model, source.into()))
+    }
+
+    pub fn set_kind_model(
+        &mut self,
+        config: &ResolvedConfig,
+        kind: SwarmKind,
+        model: &str,
+    ) -> Result<(), CoreError> {
+        if model == "inherit" {
+            self.view.models.remove(kind.key());
+        } else {
+            let preference = if config.roles.swarm_role(model)?.is_some() {
+                model.to_owned()
+            } else {
+                resolve(config, model)?
+            };
+            self.view.models.insert(kind.key().into(), preference);
+        }
+        self.refresh_draft(config)
     }
 
     pub fn refresh_draft(&mut self, config: &ResolvedConfig) -> Result<(), CoreError> {

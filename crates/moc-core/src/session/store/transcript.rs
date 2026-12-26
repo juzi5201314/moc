@@ -119,7 +119,7 @@ impl SessionFile {
         let payload = match self.format {
             log::Format::Plain => line,
             log::Format::Zstd if line.len() <= INLINE_COMPRESS_LIMIT => log::compress_frame(&line)?,
-            log::Format::Zstd => tokio::task::spawn_blocking(move || log::compress_frame(&line))
+            log::Format::Zstd => moc_shared::task::spawn_blocking(move || log::compress_frame(&line))
                 .await
                 .map_err(|error| CoreError::Session(error.to_string()))??,
         };
@@ -188,7 +188,7 @@ impl SessionFile {
         }
         if self.format == log::Format::Zstd {
             let path = self.path.clone();
-            let truncated = tokio::task::spawn_blocking(move || log::truncate_torn_tail(&path))
+            let truncated = moc_shared::task::spawn_blocking(move || log::truncate_torn_tail(&path))
                 .await
                 .map_err(|error| CoreError::Session(error.to_string()))??;
             if truncated {
@@ -336,7 +336,7 @@ impl super::SessionStore {
                 (item.info.id == session_id).then_some((*revision, item.agent_message?))
             });
         let id = session_id.to_owned();
-        let (path, revision, position, text) = tokio::task::spawn_blocking(move || {
+        let (path, revision, position, text) = moc_shared::task::spawn_blocking(move || {
             // 与 SessionStore::open 使用相同的打开条件；版本和内容取自同一个文件句柄。
             let file = std::fs::OpenOptions::new()
                 .read(true)

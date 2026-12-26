@@ -114,7 +114,7 @@ impl FrozenPageRefs {
         sources.sort_by(|a, b| {
             (a.session.created_at_ms, &a.session.id).cmp(&(b.session.created_at_ms, &b.session.id))
         });
-        tokio::task::spawn_blocking(move || self.merge(roster, sources))
+        moc_shared::task::spawn_blocking(move || self.merge(roster, sources))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))
     }

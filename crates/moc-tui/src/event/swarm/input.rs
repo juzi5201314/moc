@@ -241,12 +241,16 @@ pub(in crate::event) fn key(
                 } else {
                     m.next_model.as_ref().unwrap_or(&m.model).clone()
                 };
+                let mut options = vec![("inherit", t!("tui.swarm.inherit").into_owned())];
+                if group {
+                    options.extend(
+                        crate::settings::swarm_role_options()
+                            .into_iter()
+                            .filter(|(role, _)| b.model_roles.iter().any(|key| key == *role)),
+                    );
+                }
                 s.picker = Some((m.name.clone(), group.then_some(kind), b.summary.version));
-                app.open_model_picker_for(
-                    current,
-                    &[("inherit", t!("tui.swarm.inherit").into_owned())],
-                    ModelTarget::Swarm,
-                );
+                app.open_model_picker_for(current, &options, ModelTarget::Swarm);
             }
         }
         KeyCode::Char('h') if s.tab == Tab::Members => {
@@ -346,7 +350,7 @@ pub(in crate::event) fn key(
         KeyCode::Char('c') if s.tab == Tab::Raw => {
             let text = s.raw.clone();
             super::super::write_osc52(&text);
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let _ = crate::clipboard::copy_text_to_clipboard(&text).await;
             });
             app.set_notice(t!("tui.event.copied_full"));

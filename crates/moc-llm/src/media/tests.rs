@@ -8,7 +8,7 @@ use wiremock::{
 async fn request(extension: &str) -> ChatRequest {
     let file = std::env::temp_dir().join(format!("moc-media-{}.{extension}", std::process::id()));
     std::fs::write(&file, b"abc").unwrap();
-    let media = Media::local(&file, 3).await.unwrap();
+    let media = local(&file, 3).await.unwrap();
     let mut message = Message::user_text("Describe this recording");
     message.content.push(ContentPart::Media(Box::new(media)));
     ChatRequest {
@@ -23,13 +23,18 @@ async fn body(
     cfg: &LlmConfig,
     original: &ChatRequest,
 ) -> Value {
-    let mut req = original.clone();
-    cache.prepare(client, cfg, &mut req).await.unwrap();
+    let req = original.clone();
+    let media = cache.prepare(client, cfg, &req).await.unwrap();
     assert_eq!(
         serde_json::to_value(&req).unwrap(),
         serde_json::to_value(original).unwrap()
     );
-    serde_json::from_slice(&codec::encode(cfg, &req, true).unwrap().body).unwrap()
+    let encoder = codec::Encoder {
+        cfg,
+        stream: true,
+        media: media.blocks(),
+    };
+    serde_json::from_slice(&encoder.encode(&req).unwrap().body).unwrap()
 }
 
 fn file(req: &ChatRequest) -> &str {
@@ -37,6 +42,29 @@ fn file(req: &ChatRequest) -> &str {
         panic!()
     };
     &media.path
+}
+
+#[test]
+fn prepared_media_survives_removed_earlier_messages() {
+    let earlier = Media {
+        path: "earlier.wav".into(),
+        size: 1,
+        sha256: "a".into(),
+    };
+    let later = Media {
+        path: "later.wav".into(),
+        size: 1,
+        sha256: "b".into(),
+    };
+    let prepared = PreparedMedia(vec![
+        (earlier, json!({"file_id":"first"})),
+        (later.clone(), json!({"file_id":"second"})),
+    ]);
+
+    assert_eq!(
+        prepared.blocks().next(&later).unwrap(),
+        json!({"file_id":"second"})
+    );
 }
 
 #[tokio::test]
@@ -77,7 +105,7 @@ async fn video_reference_is_reused_and_scoped_to_provider_headers() {
 async fn inline_audio_uses_each_protocol_and_refuses_changed_files() {
     let client = Client::new();
     let cache = UploadCache::default();
-    let mut req = request("wav").await;
+    let req = request("wav").await;
     let mut cfg = LlmConfig::default();
     let wire = body(&client, &cache, &cfg, &req).await;
     assert_eq!(
@@ -98,7 +126,7 @@ async fn inline_audio_uses_each_protocol_and_refuses_changed_files() {
         json!({"mimeType":"audio/wav","data":"YWJj"})
     );
     std::fs::write(file(&req), b"xyz").unwrap();
-    assert!(cache.prepare(&client, &cfg, &mut req).await.is_err());
+    assert!(cache.prepare(&client, &cfg, &req).await.is_err());
     std::fs::remove_file(file(&req)).unwrap();
 }
 

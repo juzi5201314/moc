@@ -389,10 +389,6 @@ async fn event_loop(
                                 note.push_str("\n\n");
                                 note.push_str(&usage::swarm_lines(swarm, &app.models, width.saturating_sub(3)).join("\n"));
                             }
-                            if let Some(line) = moc_shared::model::fusion_cost_line(&app.models, &result) {
-                                note.push('\n');
-                                note.push_str(&line);
-                            }
                             note
                         });
                         app.apply_session_usage(request, result);
@@ -429,7 +425,7 @@ async fn event_loop(
                         if !matches!(&app.modal, Some(Modal::ContextContent{state}) if state.request==request) {
                             if let Ok(content)=result {
                                 let client=connection.client.clone();
-                                tokio::spawn(async move {let _=client.call::<moc_protocol::methods::SessionContextClose>(moc_protocol::methods::SessionContextCloseParams{session_id,view_id:content.view_id}).await;});
+                                moc_shared::task::spawn(async move {let _=client.call::<moc_protocol::methods::SessionContextClose>(moc_protocol::methods::SessionContextCloseParams{session_id,view_id:content.view_id}).await;});
                             }
                         } else {apply_context_content(app, request, result);}
                     }
@@ -438,7 +434,7 @@ async fn event_loop(
                             match result {
                                 Ok(text) => {
                                     write_osc52(&text);
-                                    tokio::spawn(async move { let _ = crate::clipboard::copy_text_to_clipboard(&text).await; });
+                                    moc_shared::task::spawn(async move { let _ = crate::clipboard::copy_text_to_clipboard(&text).await; });
                                     app.set_notice(t!("tui.event.copied_full").into_owned());
                                 }
                                 Err(error) => app.set_notice(
@@ -580,6 +576,7 @@ async fn event_loop(
                         swarm,
                         last_outcome,
                         grill_decisions,
+                        fusion_pending,
                     }) => {
                         if let Some(old_sub) = app
                             .attached_sessions
@@ -588,7 +585,7 @@ async fn event_loop(
                         {
                             let client = connection.client.clone();
                             let sid = session_id.clone();
-                            tokio::spawn(async move {
+                            moc_shared::task::spawn(async move {
                                 let _ = client
                                     .call::<moc_protocol::SessionDetach>(
                                         moc_protocol::SessionDetachParams {
@@ -610,11 +607,16 @@ async fn event_loop(
                         }
                         if app.session.as_ref().is_some_and(|s| s.id == session_id) {
                             app.grill_decisions = grill_decisions;
-                        } else if !grill_decisions.is_empty() {
-                            app.attached_grill_decisions
-                                .insert(session_id.clone(), grill_decisions);
+                            app.fusion_pending = fusion_pending;
                         } else {
-                            app.attached_grill_decisions.remove(&session_id);
+                            if !grill_decisions.is_empty() {
+                                app.attached_grill_decisions
+                                    .insert(session_id.clone(), grill_decisions);
+                            } else {
+                                app.attached_grill_decisions.remove(&session_id);
+                            }
+                            app.attached_fusion_pending
+                                .insert(session_id.clone(), fusion_pending);
                         }
                         swarm::attached(app, connection, &session_id, swarm);
                         for interaction in pending_interactions {
@@ -697,6 +699,9 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     }
     if let Some(decisions) = app.attached_grill_decisions.remove(&id) {
         app.grill_decisions = decisions;
+    }
+    if let Some(pending) = app.attached_fusion_pending.remove(&id) {
+        app.fusion_pending = pending;
     }
     bootstrap::detach_unused_subscriptions(app, connection);
     app.goal = goal;

@@ -87,7 +87,7 @@ async fn fetch_and_render(
             return Err(status_error("docs.rs", response.status));
         }
         let bytes = response.bytes;
-        let json = tokio::task::spawn_blocking(move || decompress(&bytes))
+        let json = moc_shared::task::spawn_blocking(move || decompress(&bytes))
             .await
             .map_err(|error| {
                 WebFetchFailure::message(format!("docs.rs decompress task: {error}"))

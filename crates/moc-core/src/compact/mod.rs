@@ -501,9 +501,6 @@ pub(crate) async fn model_context(
             &plugins,
             state.session.agent_preset.as_deref(),
         ),
-    )
-    .with_swarm_widgets(
-        skill_flags.web_widgets && config.skills.enabled && effective_caps.frontend == "webui",
     );
     let ask_supported = inner.ask_available_for_caps(&effective_caps, state.session.autonomy);
     let tool_declarations = inner
@@ -920,7 +917,7 @@ pub(crate) async fn manual(
     model_selector: Option<&str>,
     plan: Option<&str>,
 ) -> Result<CompactResult, CoreError> {
-    compact(
+    Box::pin(compact(
         inner,
         op,
         session_id,
@@ -928,7 +925,7 @@ pub(crate) async fn manual(
         instructions,
         model_selector,
         plan,
-    )
+    ))
     .await
     .map(|report| report.result)
 }
@@ -991,7 +988,7 @@ pub(crate) async fn compact(
         ),
     };
     let sampler = sample::Sampler::new(inner, &config, session_id, summary_model, skeleton);
-    run(
+    Box::pin(run(
         SoftInput {
             sampler: &sampler,
             session_model: &session_model,
@@ -1003,7 +1000,7 @@ pub(crate) async fn compact(
             budget: CompactionBudget::new(session_measured.tokens, session_measured.fixed_tokens),
         },
         reason,
-    )
+    ))
     .await
 }
 

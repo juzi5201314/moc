@@ -105,19 +105,6 @@ impl CoreInner {
         self.reset_provider_gates();
     }
 
-    /// 当前请求所属会话是否启用 WebUI 嵌入式交互组件（仅顶层 webui 会话且 `web.toml` 的 `widgets = true`）。
-    pub(crate) fn web_widgets_enabled(&self, ctx: &RequestContext, subagent: bool) -> bool {
-        self.web_render_options(ctx, subagent).widgets
-    }
-
-    pub(crate) fn effective_web_widgets_enabled(
-        &self,
-        caps: &ClientCapabilitySnapshot,
-        subagent: bool,
-    ) -> bool {
-        self.effective_web_render_options(caps, subagent).widgets
-    }
-
     /// 一次性解析当前请求对应的 WebUI 渲染与提示词增强选项（仅顶层 WebUI 会话生效，子代理与非 WebUI 均关闭）。
     pub(crate) fn web_render_options(
         &self,
@@ -371,6 +358,16 @@ impl CoreInner {
         Arc::clone(gates.entry(provider_id.to_owned()).or_default())
     }
 
+    /// 恢复旧会话时按当前项目配置重新解析限流范围，兼容带思考等级和 Fusion 的选择器。
+    pub(crate) fn recovery_key(
+        &self,
+        cwd: &str,
+        selector: &str,
+    ) -> Option<crate::concurrency::RateKey> {
+        let config = self.project_config(Path::new(cwd)).ok()?;
+        Some(config.resolve_model(selector).ok()?.rate_key())
+    }
+
     /// 配置保存重载后清空所有供应商的冷却与熔断状态（不破坏在飞并发计数）。
     pub(crate) fn reset_provider_gates(&self) {
         let gates: Vec<Arc<crate::concurrency::ProviderGate>> =
@@ -393,8 +390,8 @@ impl CoreInner {
         let pacing_cap = std::time::Duration::from_millis(250).min(
             std::time::Duration::from_secs_f64(model.llm.retry.max_backoff_secs.max(0.001)),
         );
-        gate.acquire_with_notice(
-            model.max_concurrency,
+        gate.acquire_model(
+            model,
             priority,
             estimated_tokens,
             pacing_cap,
@@ -406,7 +403,8 @@ impl CoreInner {
                             tracing::info!(
                                 provider = %model.provider_id,
                                 wait_ms = remaining.as_millis() as u64,
-                                "供应商处于共享限流冷却期，等待单探针放行"
+                                scope = ?model.rate_scope,
+                                "处于限流冷却期，等待单探针放行"
                             );
                         }
                     }
@@ -414,13 +412,16 @@ impl CoreInner {
                         in_flight,
                         limit,
                         probing,
+                        model_limited,
                     } => {
                         tracing::info!(
                             provider = %model.provider_id,
+                            model = %model.model_id,
+                            model_limited,
                             in_flight,
                             limit,
                             probing,
-                            "供应商并发槽位已满，排队等待发送请求"
+                            "并发槽位已满，排队等待发送请求"
                         );
                     }
                 }
@@ -455,6 +456,46 @@ impl CoreInner {
             cancel,
         )
         .await
+    }
+
+    /// 工具和 Web 生图共用同一调度器。只重试上游明确的限流拒绝，避免重放可能已计费的生成。
+    pub(crate) async fn request_images(
+        &self,
+        model: &crate::ResolvedModel,
+        priority: crate::concurrency::RequestPriority,
+        prompt: &str,
+        inputs: &[moc_llm::ImageInputFile],
+        params: &moc_llm::ImageGenParams,
+    ) -> Result<moc_llm::ImageGenResponse, moc_llm::ImageGenError> {
+        let retry = &model.llm.retry;
+        let mut attempt = 0;
+        loop {
+            // 两个调用方均在外层 select 取消整个 future，等待守卫和请求许可随之释放。
+            let mut permit = self
+                .provider_permit_with(model, priority, 0, &self.shutdown)
+                .await
+                .map_err(|error| moc_llm::ImageGenError::Transport(error.to_string()))?;
+            attempt += 1;
+            let result = self
+                .client
+                .generate_images(&model.llm, prompt, inputs, params)
+                .await;
+            match &result {
+                Ok(_) => permit.report_success(),
+                Err(moc_llm::ImageGenError::Upstream(api)) => {
+                    permit.report_api_error(api, retry);
+                    if api.is_rate_limit()
+                        && let Some(delay) = retry.delay(attempt, api.retry_after)
+                    {
+                        drop(permit);
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                }
+                Err(_) => {}
+            }
+            return result;
+        }
     }
 
     /// 该会话当前是否处于休眠流程（进程级优雅停机或 `/pause`），且未被用户显式取消。
@@ -524,7 +565,7 @@ impl CoreInner {
         let base = self.config();
         let source = Arc::clone(&base);
         let cwd = key.to_owned();
-        let config = tokio::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
+        let config = moc_shared::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
             .await
             .map_err(|error| CoreError::Config(error.to_string()))??;
         if cache {
@@ -562,6 +603,36 @@ impl CoreInner {
         }
     }
 
+    /// 所有托管操作共用一个 Tokio 任务类型。停机与任务登记在同一把锁下交接，
+    /// 已登记的操作收到取消后仍须跑完收尾，不能直接丢弃 future。
+    pub(super) async fn spawn_operation(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        mut running: futures_util::future::BoxFuture<'static, ()>,
+    ) -> bool {
+        let mut prompts = self.prompts.lock().await;
+        if self.shutdown.is_cancelled() {
+            return false;
+        }
+        while let Some(result) = prompts.try_join_next() {
+            if let Err(error) = result {
+                tracing::error!(%error, "会话操作任务失败");
+            }
+        }
+        let shutdown = self.shutdown.clone();
+        prompts.spawn(async move {
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => {
+                    cancel.cancel();
+                    running.await;
+                }
+                () = &mut running => {}
+            }
+        });
+        true
+    }
+
     /// 在后台跑一次由 Core 托管的提示：任务挂在 `prompts` JoinSet 上，结果只记日志。
     ///
     /// 用于代理消息、后台任务唤醒顶层会话、Unattended 自动批准执行与目标续跑。
@@ -574,44 +645,26 @@ impl CoreInner {
         record: Arc<crate::session::SessionRecord>,
         prompt_lock: tokio::sync::OwnedMutexGuard<()>,
         run: prompt::PromptRun,
-    ) -> futures_util::future::BoxFuture<'_, ()> {
-        Box::pin(async move {
+    ) -> impl Future<Output = bool> + Send + '_ {
+        let cancel = guard.cancel.clone();
+        let task_inner = Arc::clone(inner);
+        let task = async move {
             let session_id = params.session_id.clone();
-            let cancel = guard.cancel.clone();
-            let task_inner = Arc::clone(inner);
-            let mut prompts = inner.prompts.lock().await;
-            if inner.shutdown.is_cancelled() {
-                return;
+            let result = prompt::run_prompt_with_lock(
+                task_inner,
+                op_ctx,
+                guard,
+                params,
+                record,
+                prompt_lock,
+                run,
+            )
+            .await;
+            if let Err(error) = result {
+                tracing::warn!(session_id = %session_id, %error, "后台续跑提示执行失败");
             }
-            while let Some(result) = prompts.try_join_next() {
-                if let Err(error) = result {
-                    tracing::error!(%error, "会话操作任务失败");
-                }
-            }
-            prompts.spawn(async move {
-                let running = prompt::run_prompt_with_lock(
-                    Arc::clone(&task_inner),
-                    op_ctx,
-                    guard,
-                    params,
-                    record,
-                    prompt_lock,
-                    run,
-                );
-                tokio::pin!(running);
-                let result = tokio::select! {
-                    biased;
-                    _ = task_inner.shutdown.cancelled() => {
-                        cancel.cancel();
-                        running.await
-                    }
-                    result = &mut running => result,
-                };
-                if let Err(error) = result {
-                    tracing::warn!(session_id = %session_id, %error, "后台续跑提示执行失败");
-                }
-            });
-        })
+        };
+        inner.spawn_operation(cancel, Box::pin(task))
     }
 
     pub(crate) fn client_supports_ask(&self, connection_id: u64) -> bool {
@@ -711,7 +764,7 @@ impl CoreInner {
             let base = self.config();
             let resolved = self.config_for_key(&key, cache_empty).await?;
             let paths = paths.filter(|paths| paths.cwd == resolved.cwd).cloned();
-            let parsed = tokio::task::spawn_blocking(move || match paths {
+            let parsed = moc_shared::task::spawn_blocking(move || match paths {
                 Some(paths) => resolved.mcp_servers_for(&paths),
                 None => resolved.mcp_servers(),
             })
@@ -821,7 +874,7 @@ impl CoreInner {
         {
             let weak = Arc::downgrade(self);
             let shutdown = self.shutdown.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // 跳过立即触发的首拍，等首个 60s 周期后再扫描。
@@ -856,7 +909,7 @@ impl CoreInner {
         {
             let weak = Arc::downgrade(self);
             let shutdown = self.shutdown.clone();
-            tokio::spawn(async move {
+            moc_shared::task::spawn(async move {
                 // 启动时立即做一次到期检查（不阻塞启动路径），随后按 60s 节拍或配置变更事件唤醒。
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -898,7 +951,7 @@ impl CoreInner {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             let dead: Vec<u64> =
                 futures_util::future::join_all(targets.into_iter().map(|(id, sink)| {
                     let status = status.clone();
@@ -1363,7 +1416,7 @@ impl CoreInner {
 
     fn spawn_broadcast_mcp_status(&self, snapshot: moc_protocol::methods::McpStatusSnapshot) {
         let sinks = Arc::clone(&self.mcp_status_sinks);
-        tokio::spawn(async move {
+        moc_shared::task::spawn(async move {
             broadcast_mcp_status(&sinks, snapshot).await;
         });
     }
@@ -1493,7 +1546,7 @@ impl CoreInner {
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let inner = Arc::clone(self);
         let cwd = cwd.to_owned();
-        tokio::task::spawn_blocking(move || inner.session_skills(&cwd, flags))
+        moc_shared::task::spawn_blocking(move || inner.session_skills(&cwd, flags))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))?
     }
@@ -1506,7 +1559,7 @@ impl CoreInner {
         let discovery = self.skill_discovery();
         let config = self.config_for_key(&project.config.cwd, true).await?;
         let paths = Arc::clone(&project.paths);
-        tokio::task::spawn_blocking(move || discovery.session_skills(&paths, &config, flags))
+        moc_shared::task::spawn_blocking(move || discovery.session_skills(&paths, &config, flags))
             .await
             .map_err(|error| CoreError::Session(error.to_string()))?
     }
@@ -1615,7 +1668,7 @@ impl SkillDiscovery {
                         let skill_indexes = Arc::clone(&skill_indexes);
                         let global_sinks = Arc::clone(&global_sinks);
                         let pending_notify = Arc::clone(&pending_notify);
-                        handle.spawn(async move {
+                        moc_shared::task::spawn_on(handle, async move {
                             tokio::time::sleep(SKILL_WATCH_DEBOUNCE).await;
                             pending_notify.store(false, std::sync::atomic::Ordering::Release);
                             skill_indexes.write().clear();
@@ -1746,7 +1799,7 @@ impl ContextFilesCache {
     ) -> Result<&CachedContextFiles, CoreError> {
         self.0
             .get_or_try_init(|| async move {
-                let report = tokio::task::spawn_blocking(load)
+                let report = moc_shared::task::spawn_blocking(load)
                     .await
                     .map_err(|error| CoreError::Session(error.to_string()))?;
                 Ok(CachedContextFiles {

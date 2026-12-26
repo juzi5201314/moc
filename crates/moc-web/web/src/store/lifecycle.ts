@@ -21,6 +21,7 @@ import {
   messageImages,
   reusedBlockIds,
   type SkillsCompactNoteData,
+  setRecoverableWork,
   startsHistoryTurn,
   syncJobsSnapshot,
   type ToolBlock,
@@ -377,13 +378,14 @@ function applySnapshotToStores(
     view.grillDecisions = snapshot.grill_decisions ?? page?.grill_decisions ?? [];
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
+    view.fusionPending = Boolean(snapshot.fusion_pending);
     const nextAgents: typeof view.agents = {};
     for (const agent of snapshot.agents ?? []) {
       if (agent.parent_id !== sessionId) continue;
       nextAgents[agent.id] = agent;
     }
     view.agents = nextAgents;
-    view.recoverable = snapshot.active_operation ? null : (snapshot.recoverable ?? null);
+    setRecoverableWork(view, snapshot.active_operation ? null : (snapshot.recoverable ?? null));
     hydrateLiveOperation(view, snapshot.active_operation);
     if (!snapshot.active_operation) {
       hydrateLastOutcome(view, snapshot.last_outcome);

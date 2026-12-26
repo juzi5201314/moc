@@ -397,7 +397,7 @@ async fn discover(
 ) -> Result<SkillIndex, CoreError> {
     let cwd = cwd.to_owned();
     let config = Arc::clone(config);
-    tokio::task::spawn_blocking(move || {
+    moc_shared::task::spawn_blocking(move || {
         super::discovery::discover_index(
             &cwd,
             &config.home,

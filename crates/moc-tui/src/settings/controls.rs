@@ -396,12 +396,26 @@ pub fn image_gen_picks(effective: &Value) -> Vec<Pick> {
     picks
 }
 
-/// 带生效配置视图的控件：为 `models.roles.image_gen` 实时填充已配置的生图模型候选。
+/// 根据生效配置填充生图模型，过滤无法为蜂群提供对话模型的角色。
 pub fn control_for(field: &ConfigField, effective: &Value) -> Control {
     if field.path.as_slice() == ["models", "roles", "image_gen"] {
         return Control::Select(image_gen_picks(effective));
     }
-    control(field)
+    let mut control = control(field);
+    if let Control::Model(options) = &mut control {
+        options.retain(|(value, _)| {
+            let Some(role) = value.strip_prefix("role:") else {
+                return true;
+            };
+            effective["models"]["roles"][role]
+                .as_str()
+                .is_none_or(|model| {
+                    !matches!(model, "none" | "local" | "fusion")
+                        && !model.starts_with(moc_shared::model::FUSION_PREFIX)
+                })
+        });
+    }
+    control
 }
 
 /// 打开编辑器时的控件：在基础控件上补运行时才知道的候选。
@@ -532,7 +546,13 @@ pub fn summary(control: &Control, value: &Value) -> Option<String> {
             Some(_) => t!("tui.ctrl.none").into_owned(),
             None => t!("tui.ctrl.unset").into_owned(),
         }),
-        Control::Toggle | Control::Model(_) | Control::Input(_) => None,
+        Control::Model(options) => options
+            .iter()
+            .find(|(selector, _)| {
+                selector.starts_with("role:") && value.as_str() == Some(*selector)
+            })
+            .map(|(_, label)| label.clone()),
+        Control::Toggle | Control::Input(_) => None,
     }
 }
 

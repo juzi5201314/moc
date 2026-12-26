@@ -21,9 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 /// 只影响构建期耗时与嵌入体积：release 用最高等级 11 换最小体积；
-/// 其余 profile 前端一改就要重压，用 4 级兼顾速度与体积。
+/// dev/test 跳过压缩以缩短本地构建耗时（运行时对未压缩资源直接零拷贝借用）。
 const RELEASE_QUALITY: u32 = 11;
-const DEV_QUALITY: u32 = 4;
 const BROTLI_LG_WINDOW: u32 = 22;
 const MIN_COMPRESS_BYTES: usize = 1024;
 
@@ -111,13 +110,11 @@ fn main() {
     }
     assets.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let quality = if env::var("PROFILE").as_deref() == Ok("release") {
-        RELEASE_QUALITY
+    let compressed_slots = if env::var("PROFILE").as_deref() == Ok("release") {
+        compress_parallel(&assets, RELEASE_QUALITY)
     } else {
-        DEV_QUALITY
+        vec![None; assets.len()]
     };
-
-    let compressed_slots = compress_parallel(&assets, quality);
 
     let mut packed = Vec::new();
     let mut source = String::from("static ASSETS: &[Asset] = &[\n");

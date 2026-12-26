@@ -427,7 +427,7 @@ impl ReportSink {
             if state.sender.is_none() {
                 let (tx, rx) = mpsc::channel(QUEUE_CAPACITY);
                 let dir = self.reports_dir.clone();
-                let worker = tokio::spawn(writer_loop(dir, rx));
+                let worker = moc_shared::task::spawn(writer_loop(dir, rx));
                 state.sender = Some(tx);
                 state.worker = Some(worker);
             }
@@ -499,7 +499,7 @@ async fn writer_loop(reports_dir: PathBuf, mut rx: mpsc::Receiver<SinkCommand>) 
             let dir = reports_dir.clone();
             let count = append_counts.get(&month).copied().unwrap_or(0);
             let month_for_io = month.clone();
-            match tokio::task::spawn_blocking(move || {
+            match moc_shared::task::spawn_blocking(move || {
                 persist_month_batch(&dir, &month_for_io, batch, count)
             })
             .await

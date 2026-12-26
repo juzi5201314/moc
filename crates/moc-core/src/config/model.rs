@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::process::Command;
+use std::sync::Arc;
 
 use moc_i18n::t;
 use moc_llm::{
@@ -137,6 +138,43 @@ impl Default for ModelRoles {
     }
 }
 
+impl ModelRoles {
+    /// 设置校验与看板共用同一份可选角色，只允许单个对话模型或继承协调者。
+    pub(crate) fn swarm_roles(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("role:explore", self.explore.as_str()),
+            ("role:browser", self.browser.as_str()),
+            ("role:title", self.title.as_str()),
+        ]
+        .into_iter()
+        .filter(|(_, model)| {
+            !matches!(*model, ROLE_NONE | ROLE_LOCAL) && !is_fusion_selector(model)
+        })
+    }
+
+    /// 返回引用目标，普通选择器不展开。含斜杠的供应商/模型仍按原规则解析。
+    pub(crate) fn swarm_role(&self, preference: &str) -> Result<Option<&str>, CoreError> {
+        if !preference.starts_with("role:") || preference.contains('/') {
+            return Ok(None);
+        }
+        let model = self
+            .swarm_roles()
+            .find_map(|(role, model)| (role == preference).then_some(model))
+            .ok_or_else(|| {
+                CoreError::Config(t!("core.swarm.invalid_role", role = preference).into_owned())
+            })?;
+        Ok(Some(model))
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RateLimitScope {
+    #[default]
+    Provider,
+    Model,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct ProviderDocument {
@@ -150,6 +188,7 @@ pub(super) struct ProviderDocument {
     pub timeout_secs: Option<f64>,
     pub connect_timeout_secs: Option<f64>,
     pub max_concurrency: usize,
+    rate_limit_scope: RateLimitScope,
     pub cache: CachePolicy,
     #[serde(deserialize_with = "deserialize_provider_retry")]
     pub retry: RetryPolicy,
@@ -169,6 +208,7 @@ impl Default for ProviderDocument {
             timeout_secs: None,
             connect_timeout_secs: Some(20.0),
             max_concurrency: 0,
+            rate_limit_scope: RateLimitScope::Provider,
             cache: CachePolicy::Auto,
             retry: provider_retry_defaults(),
             endpoint: EndpointStyle::default(),
@@ -221,6 +261,29 @@ impl ModelPricingOverride {
     }
 }
 
+/// 保留未填写项，通配规则和模型显式值合并后再逐项继承供应商策略。
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ModelRetry {
+    max_attempts: Option<u32>,
+    initial_backoff_secs: Option<f64>,
+    max_backoff_secs: Option<f64>,
+    jitter: Option<bool>,
+}
+
+impl ModelRetry {
+    fn resolve(&self, base: &RetryPolicy) -> RetryPolicy {
+        RetryPolicy {
+            max_attempts: self.max_attempts.unwrap_or(base.max_attempts),
+            initial_backoff_secs: self
+                .initial_backoff_secs
+                .unwrap_or(base.initial_backoff_secs),
+            max_backoff_secs: self.max_backoff_secs.unwrap_or(base.max_backoff_secs),
+            jitter: self.jitter.unwrap_or(base.jitter),
+        }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct ModelDocument {
@@ -230,6 +293,10 @@ pub(super) struct ModelDocument {
     pub max_output_tokens: u32,
     /// 请求体字节上限；留空使用协议无关的 50 MiB 默认值。
     pub max_request_bytes: Option<u64>,
+    max_concurrency: usize,
+    timeout_secs: Option<f64>,
+    retry: ModelRetry,
+    cache: Option<CachePolicy>,
     pub reasoning: bool,
     /// `None` 表示使用统一的默认推理等级集合。
     pub thinking_levels: Option<Vec<ThinkingLevel>>,
@@ -249,6 +316,10 @@ impl Default for ModelDocument {
             context_window: 200_000,
             max_output_tokens: 32_000,
             max_request_bytes: None,
+            max_concurrency: 0,
+            timeout_secs: None,
+            retry: ModelRetry::default(),
+            cache: None,
             reasoning: true,
             thinking_levels: None,
             input: vec![ModelInput::Text],
@@ -361,7 +432,10 @@ pub struct ResolvedModel {
     pub image_gen: bool,
     /// 供应商协议配置。
     pub llm: LlmConfig,
+    /// 供应商总上限与模型独立上限同时生效，各自为 0 时不限制该层。
     pub max_concurrency: usize,
+    pub model_max_concurrency: usize,
+    pub(crate) rate_scope: crate::concurrency::RateScope,
     pub cache: CachePolicy,
     /// 默认思维链回传策略。
     pub echo_reasoning: ReasoningEcho,
@@ -419,6 +493,7 @@ pub(super) struct ResolvedProvider {
     timeout_secs: Option<f64>,
     connect_timeout_secs: Option<f64>,
     max_concurrency: usize,
+    rate_limit_scope: RateLimitScope,
     cache: CachePolicy,
     retry: RetryPolicy,
     endpoint: EndpointStyle,
@@ -486,6 +561,27 @@ impl ResolvedProvider {
         )?;
         // 上下文窗口为 0 会使压缩阈值饱和为 0，导致每一轮都触发压缩。
         for (model_id, model) in &document.models {
+            let valid_duration = |secs| std::time::Duration::try_from_secs_f64(secs).is_ok();
+            if model.timeout_secs.is_some_and(|secs| !valid_duration(secs))
+                || model.retry.max_attempts == Some(0)
+                || model
+                    .retry
+                    .initial_backoff_secs
+                    .is_some_and(|secs| !valid_duration(secs))
+                || model
+                    .retry
+                    .max_backoff_secs
+                    .is_some_and(|secs| !valid_duration(secs))
+            {
+                return Err(CoreError::Config(
+                    t!(
+                        "core.err.model_runtime_invalid",
+                        provider = id,
+                        model = model_id
+                    )
+                    .into_owned(),
+                ));
+            }
             if model.image_gen {
                 // 图片生成模型不走聊天协议，跳过聊天专属校验，允许 compat.extra_body 携带任意生图参数。
                 continue;
@@ -588,6 +684,7 @@ impl ResolvedProvider {
             timeout_secs: document.timeout_secs,
             connect_timeout_secs: document.connect_timeout_secs,
             max_concurrency: document.max_concurrency,
+            rate_limit_scope: document.rate_limit_scope,
             cache: document.cache,
             retry: document.retry,
             endpoint: document.endpoint,
@@ -604,7 +701,9 @@ impl ResolvedProvider {
     ) -> ResolvedModel {
         let mut extra_body =
             super::parameters::merge_body(&self.extra_body, &model.compat.extra_body);
-        if self.cache == CachePolicy::Long
+        let cache = model.cache.unwrap_or(self.cache);
+        if !model.image_gen
+            && cache == CachePolicy::Long
             && matches!(
                 self.api.protocol(),
                 Protocol::OpenAiChat | Protocol::OpenAiResponses
@@ -617,7 +716,7 @@ impl ResolvedProvider {
                 .or_insert_with(|| serde_json::json!("24h"));
         }
         let thinking_levels = effective_thinking_levels(model);
-        if self.cache == CachePolicy::Off || !model.compat.supports_prompt_cache_key {
+        if cache == CachePolicy::Off || !model.compat.supports_prompt_cache_key {
             for name in [
                 "prompt_cache_key",
                 "prompt_cache_options",
@@ -626,7 +725,7 @@ impl ResolvedProvider {
                 extra_body.remove(name);
             }
         }
-        if self.cache == CachePolicy::Off {
+        if cache == CachePolicy::Off {
             extra_body.remove("cache_control");
         }
         let level = level.unwrap_or_else(|| {
@@ -695,11 +794,18 @@ impl ResolvedProvider {
             },
             headers,
             extra_body,
-            timeout_secs: self.timeout_secs,
+            timeout_secs: match model.timeout_secs {
+                Some(0.0) => None,
+                value => value.or(self.timeout_secs),
+            },
             connect_timeout_secs: self.connect_timeout_secs,
-            retry: self.retry.clone(),
+            retry: model.retry.resolve(&self.retry),
         };
         let id = format!("{provider_id}/{model_id}");
+        let rate_scope = match self.rate_limit_scope {
+            RateLimitScope::Provider => crate::concurrency::RateScope::Provider,
+            RateLimitScope::Model => crate::concurrency::RateScope::Model(Arc::from(model_id)),
+        };
         ResolvedModel {
             selector: format!("{id}:{}", level.as_str()),
             display_name: format!("{id} @{}", level.as_str()),
@@ -728,7 +834,9 @@ impl ResolvedProvider {
             image_gen: model.image_gen,
             llm,
             max_concurrency: self.max_concurrency,
-            cache: self.cache,
+            model_max_concurrency: model.max_concurrency,
+            rate_scope,
+            cache,
             echo_reasoning: model.compat.echo_reasoning,
             supports_prompt_cache_key: model.compat.supports_prompt_cache_key,
             requires_reasoning_content_for_tool_calls: model

@@ -66,7 +66,7 @@ pub struct GoalView {
 }
 
 /// `session/goal` 的动作。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum GoalAction {
@@ -84,6 +84,20 @@ pub enum GoalAction {
     #[serde(rename = "clear")]
     Unset,
 }
+
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    GoalAction,
+    tag = "action",
+    deny_unknown = false,
+    variants = [
+        "show" => Show,
+        "create" => Create { objective: req },
+        "edit" => Edit { objective: req },
+        "pause" => Pause,
+        "resume" => Resume,
+        "clear" => Unset,
+    ]
+);
 
 /// `session/goal` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

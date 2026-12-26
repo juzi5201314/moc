@@ -247,7 +247,7 @@ pub(super) fn open_rewind(app: &mut App, connection: &EmbeddedConnection) {
     app.open_rewind();
     let client = connection.client.clone();
     let events = app.events.clone();
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let result = load_rewind_pages(&client, session_id).await;
         let _ = events.send(AppEvent::RewindLoaded(result));
     });

@@ -116,7 +116,7 @@ fn spawn_detached(mut cmd: Command) -> anyhow::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    tokio::spawn(async move {
+    moc_shared::task::spawn(async move {
         let _ = child.wait().await;
     });
     Ok(())

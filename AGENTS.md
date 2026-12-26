@@ -34,12 +34,14 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
 ## Workspace 结构
 
 - `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、循环保护
+- `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）
 - `crates/moc-shared` — 前后端与内核共用基础库与类型擦除宿主契约（版本、配置目录、预设、共享 DTO、`TuiHost`/`WebHost`/`AcpHost`）
 - `crates/moc-chart` — 表格转图表规划层（零外部依赖）
 - `crates/moc-workspace-hack` — 内部特性统一占位库，避免切换 `-p` / `build` / `test` 触发重复编译
 - `crates/moc-browser` — Chromium 探测、CDP 1.3 双模传输、跨帧 ARIA 快照、QuickJS Playwright Facade 与 Screencast 推流（见 `docs/browser.md`）
 - `crates/moc-i18n` — 全工作区本地化目录（构建期解析 `locales/*.toml`，零运行时依赖）
 - `crates/moc-tok` — 多家族离线分词计数（OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
+- `crates/moc-llm-types` — 协议层与供应商共用的消息、归档正文、媒体描述、工具和用量类型，不依赖网络或异步运行时
 - `crates/moc-llm` — 上游模型传输与编解码（OpenAI / Anthropic / Gemini / 兼容网关）
 - `crates/moc-protocol` — JSON-RPC 协议层与按需 `schema` 特性
 - `crates/moc-mcp` — MCP 客户端（rmcp）

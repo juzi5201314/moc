@@ -31,12 +31,13 @@ use crate::types::{
 const MAX_TOOL_CALL_SLOTS: usize = 1024;
 
 /// 编码请求。
+#[cfg(test)]
 pub(crate) fn encode(
     cfg: &LlmConfig,
     req: &ChatRequest,
     stream: bool,
 ) -> Result<EncodedRequest, LlmError> {
-    encode_inspected(cfg, req, stream, None)?.into_wire("Chat")
+    encode_inspected(cfg, req, stream, None, crate::media::Blocks::Preview)?.into_wire("Chat")
 }
 
 pub(super) fn encode_inspected(
@@ -44,6 +45,7 @@ pub(super) fn encode_inspected(
     req: &ChatRequest,
     stream: bool,
     sources: Option<&mut Vec<super::RequestSource>>,
+    media: crate::media::Blocks<'_>,
 ) -> Result<EncodedRequest<Value>, LlmError> {
     let plan = echo::plan(cfg, req);
     let breakpoints = cache_breakpoints(req, req.messages.len())?;
@@ -69,7 +71,14 @@ pub(super) fn encode_inspected(
     body.insert("model".into(), Value::String(cfg.model.clone()));
     body.insert(
         "messages".into(),
-        Value::Array(encode_messages(cfg, req, plan, &breakpoints, sources)?),
+        Value::Array(encode_messages(
+            cfg,
+            req,
+            plan,
+            &breakpoints,
+            sources,
+            media,
+        )?),
     );
     if !req.tools.is_empty() {
         body.insert(
@@ -192,6 +201,7 @@ fn encode_messages(
     plan: ReasoningEchoPlan,
     breakpoints: &BTreeSet<usize>,
     mut sources: Option<&mut Vec<super::RequestSource>>,
+    mut media: crate::media::Blocks<'_>,
 ) -> Result<Vec<Value>, LlmError> {
     let mut out = Vec::with_capacity(req.messages.len());
     // 连续 `Role::Tool` 批次附带的图片延后到该批次所有 `tool` 消息之后合并为一条 `user` 消息补发，
@@ -201,23 +211,14 @@ fn encode_messages(
         if message.role != Role::Tool {
             flush_tool_images(&mut out, &mut pending_tool_images, sources.as_deref_mut());
         }
-        let temporary;
-        let message = if message.content.is_archived() {
-            temporary = Message {
-                role: message.role,
-                content: message.content.detached_archive(),
-            };
-            &temporary
-        } else {
-            message
-        };
+        let message = &*message.for_encoding();
         let first = out.len();
         let breakpoint = breakpoints.contains(&index);
         match message.role {
             Role::System | Role::Developer => {
                 out.push(encode_instruction(cfg, message, breakpoint)?);
             }
-            Role::User => out.push(encode_user(cfg, message, breakpoint)?),
+            Role::User => out.push(encode_user(message, breakpoint, &mut media)?),
             Role::Custom => out.push(encode_custom(cfg, message, breakpoint)?),
             Role::Assistant => out.push(encode_assistant(cfg, plan, message, breakpoint)?),
             Role::Tool => out.push(encode_tool_result(
@@ -263,7 +264,11 @@ fn encode_instruction(
     Ok(json!({"role": role, "content": finish_text_content(text, breakpoint)?}))
 }
 
-fn encode_user(_cfg: &LlmConfig, message: &Message, breakpoint: bool) -> Result<Value, LlmError> {
+fn encode_user(
+    message: &Message,
+    breakpoint: bool,
+    media: &mut crate::media::Blocks<'_>,
+) -> Result<Value, LlmError> {
     let mut blocks = Vec::with_capacity(message.content.len());
     for part in &message.content {
         match part {
@@ -271,7 +276,7 @@ fn encode_user(_cfg: &LlmConfig, message: &Message, breakpoint: bool) -> Result<
             ContentPart::Image { source, detail } => {
                 blocks.push(encode_image(source, *detail)?);
             }
-            ContentPart::Media(media) => blocks.push(media.block()),
+            ContentPart::Media(item) => blocks.push(media.next(item)?),
             other => return Err(unsupported_part(message.role, other)),
         }
     }

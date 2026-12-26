@@ -236,7 +236,7 @@ pub struct TranscriptEntry {
     /// 该消息对应的结束原因；用于回放时区分正常收尾（含 `EndTurn` 工具）与异常中断。
     /// 空 `Custom` 消息携带此字段时是提示级终态记录，只供展示，不进入模型上下文。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finish_reason: Option<moc_llm::FinishReason>,
+    pub finish_reason: Option<crate::FinishReason>,
     /// 提示失败终态的脱敏诊断元数据；随 JSONL 持久化，仅供展示与排查，不进入模型上下文。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<PromptFailure>,
@@ -249,7 +249,7 @@ impl TranscriptEntry {
     pub fn in_context(&self) -> bool {
         self.compaction.is_none()
             && self.agent_result.is_none()
-            && !(self.message.role == moc_llm::Role::Custom && self.finish_reason.is_some())
+            && !(self.message.role == crate::Role::Custom && self.finish_reason.is_some())
             && !self
                 .bash
                 .as_ref()

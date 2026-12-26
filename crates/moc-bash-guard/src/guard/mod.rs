@@ -9,10 +9,9 @@ use std::path::Path;
 
 use moc_i18n::t;
 
-use crate::shell::ShellKind;
-use crate::tools::ToolError;
+use crate::{GuardError, ShellKind};
 
-pub(crate) mod paths;
+pub mod paths;
 mod patterns;
 mod posix;
 mod script;
@@ -21,7 +20,7 @@ mod windows;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use paths::{
+pub use paths::{
     NormalizedPath, TargetRisk, common_safe_grant_dirs, map_literal_segment_spans,
     normalize_absolute_path,
 };
@@ -30,7 +29,7 @@ pub(crate) use paths::{
 pub(super) const MAX_NEST_DEPTH: usize = 4;
 
 /// 跨平台删除/擦除类动词（小写 basename）；按安全策略绝不允许放宽为动词前缀（如 `rm *`）。
-pub(crate) fn is_delete_verb(verb: &str) -> bool {
+pub fn is_delete_verb(verb: &str) -> bool {
     let name = verb_name(verb);
     matches!(
         name.as_str(),
@@ -51,7 +50,7 @@ pub(crate) fn is_delete_verb(verb: &str) -> bool {
 }
 
 /// 不可在危险命令确认中提供命令前缀通配（如 `cmd *`）的动词集合（含所有删除动词与系统/磁盘毁灭动词）。
-pub(crate) fn is_non_prefixable_danger_verb(verb: &str) -> bool {
+pub fn is_non_prefixable_danger_verb(verb: &str) -> bool {
     let name = verb_name(verb);
     if is_delete_verb(&name) || name.starts_with("mkfs") {
         return true;
@@ -104,7 +103,7 @@ pub(crate) fn is_non_prefixable_danger_verb(verb: &str) -> bool {
 
 /// 会话级危险命令豁免规则；只豁免安全护栏确认，不提升沙盒权限模式。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DangerousGrant {
+pub enum DangerousGrant {
     /// 完整命令原文精确匹配（`trim_start` 后）。
     ExactCommand(String),
     /// 删除类操作的精确目标路径（允许删除该目标本身或其内部子项，仅豁免 `OutsideWorkspace`）。
@@ -117,7 +116,7 @@ pub(crate) enum DangerousGrant {
 
 /// 命中的危险项语义分类，供精确豁免判定与细粒度授权范围构造复用。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DangerKind {
+pub enum DangerKind {
     /// 跨平台删除/清空类操作，作用于一个已解析的静态路径目标。
     DeletePath {
         risk: TargetRisk,
@@ -145,26 +144,26 @@ pub(crate) enum DangerKind {
 }
 
 /// 护栏执行上下文。
-pub(crate) struct GuardContext<'a> {
-    pub(crate) shell_kind: Option<ShellKind>,
-    pub(crate) workspace: &'a Path,
-    pub(crate) cwd: &'a Path,
-    pub(crate) env: Option<&'a BTreeMap<String, String>>,
-    pub(crate) safety_guard: bool,
-    pub(crate) deny_patterns: &'a [String],
-    pub(crate) grants: &'a [DangerousGrant],
-    pub(crate) allowed_dirs: &'a [crate::sandbox::AllowedDirRule],
-    pub(crate) allowed_commands: &'a [crate::sandbox::AllowedCommandRule],
+pub struct GuardContext<'a> {
+    pub shell_kind: Option<ShellKind>,
+    pub workspace: &'a Path,
+    pub cwd: &'a Path,
+    pub env: Option<&'a BTreeMap<String, String>>,
+    pub safety_guard: bool,
+    pub deny_patterns: &'a [String],
+    pub grants: &'a [DangerousGrant],
+    pub allowed_dirs: &'a [crate::rules::AllowedDirRule],
+    pub allowed_commands: &'a [crate::rules::AllowedCommandRule],
     /// 本次命令确定运行在 OS 沙盒（`workspace` / `workspace-only` 且未申请升级为 `full`）中；
     /// 宿主机目录已由内核只读保护，未命中真写盘宿主目录的 `OutsideWorkspace` 与 `DeleteDynamic` 交由沙盒兜底。
-    pub(crate) os_sandboxed: bool,
+    pub os_sandboxed: bool,
     /// `os_sandboxed == true` 时额外挂载为真写盘的宿主机目录（`extra_write_paths` 与本会话已授权写目录）。
-    pub(crate) sandbox_writable_dirs: &'a [NormalizedPath],
+    pub sandbox_writable_dirs: &'a [NormalizedPath],
 }
 
 /// 护栏判定结论。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum GuardVerdict {
+pub enum GuardVerdict {
     Allow,
     /// 明确语法/转义陷阱：直接硬拒并给模型精确英文修改指引。
     Reject {
@@ -177,25 +176,25 @@ pub(crate) enum GuardVerdict {
 
 /// 命中高危规则后的结构化摘要，供确认弹窗展示与细粒度授权构造。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DangerFinding {
+pub struct DangerFinding {
     /// 简短风险分类，拼在弹窗标题里。
-    pub(crate) summary: String,
+    pub summary: String,
     /// 命中的危险子句原文；保留空白和完整长度供前端定位高亮。
-    pub(crate) snippet: String,
+    pub snippet: String,
     /// 命中的危险子句在完整命令原文中的 Unicode 字符区间（顶层源码有效）。
-    pub(crate) snippet_span: Option<(usize, usize)>,
+    pub snippet_span: Option<(usize, usize)>,
     /// 面向用户说明“为什么危险”与“识别出的实际目标”。
-    pub(crate) reason: String,
+    pub reason: String,
     /// 底层触发来源（内建语义分析器标识或自定义正则原文）。
-    pub(crate) source: String,
+    pub source: String,
     /// 是否允许提供会话级豁免；盘根/根目录/家目录/系统根删除为 false。
-    pub(crate) allow_session: bool,
+    pub allow_session: bool,
     /// 语义分类，决定允许哪些细粒度授权范围以及如何做豁免比对。
-    pub(crate) kind: DangerKind,
+    pub kind: DangerKind,
 }
 
 impl DangerFinding {
-    pub(crate) fn title_snippet(&self) -> String {
+    pub fn title_snippet(&self) -> String {
         compact_snippet(&self.snippet)
     }
 
@@ -241,7 +240,7 @@ pub(super) enum GuardOutcome {
 
 /// 评估单条 bash 命令的安全风险，并逐项过滤已被 `ctx.grants` 豁免的危险项。
 /// 整条命令只有当全部命中的危险项均被豁免（且无不可豁免的 Critical 项）时才返回 `Allow`。
-pub(crate) fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, ToolError> {
+pub fn evaluate(command: &str, ctx: &GuardContext<'_>) -> Result<GuardVerdict, GuardError> {
     let mut findings: Vec<DangerFinding> = Vec::new();
 
     let mut suppressed_rm_spans: Vec<(usize, usize)> = Vec::new();
@@ -397,10 +396,10 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
         if !is_workspace_root
             && ctx.allowed_commands.iter().any(|rule| {
                 let kind_ok = match rule {
-                    crate::sandbox::AllowedCommandRule::Prefix { .. } => {
+                    crate::rules::AllowedCommandRule::Prefix { .. } => {
                         matches!(finding.kind, DangerKind::Other)
                     }
-                    crate::sandbox::AllowedCommandRule::Regex { .. } => true,
+                    crate::rules::AllowedCommandRule::Regex { .. } => true,
                 };
                 kind_ok && rule.matches(command, ctx.shell_kind)
             })
@@ -455,7 +454,7 @@ fn is_finding_exempted(finding: &DangerFinding, command: &str, ctx: &GuardContex
                 && prefix
                     .first()
                     .is_some_and(|head| !is_non_prefixable_danger_verb(head))
-                && crate::sandbox::matches_argv_prefix(command, prefix)
+                && crate::rules::matches_argv_prefix(command, prefix)
         }
     })
 }
@@ -773,7 +772,7 @@ pub(super) fn finding_for_local_glob(
 }
 
 /// 提取命令 basename 并小写化；兼容 POSIX `/`、Windows `\`、PowerShell 模块前缀与常见扩展名。
-pub(crate) fn verb_name(word: &str) -> String {
+pub fn verb_name(word: &str) -> String {
     let base = word
         .rsplit(['/', '\\'])
         .next()

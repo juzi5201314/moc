@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// 删除/破坏操作目标的风险等级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum TargetRisk {
+pub enum TargetRisk {
     /// 静态可证严格位于当前工作区内部的真子路径。
     SafeInWorkspace,
     /// 含未解析变量、命令替换或不可证明边界的通配符。
@@ -64,7 +64,7 @@ enum PathRoot {
 
 /// 词法归一化后的跨平台路径；可用于权限范围比对与目录层级生成。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct NormalizedPath {
+pub struct NormalizedPath {
     root: PathRoot,
     segments: Vec<String>,
     /// 规范化期间遇到 `..` 试图越过根目录。
@@ -73,7 +73,7 @@ pub(crate) struct NormalizedPath {
 
 impl NormalizedPath {
     /// 供路径层级展示的规范路径文本（如 `/tmp/foo`、`C:\temp\foo`）。
-    pub(crate) fn display_string(&self) -> String {
+    pub fn display_string(&self) -> String {
         match &self.root {
             PathRoot::Posix => {
                 if self.segments.is_empty() {
@@ -108,17 +108,17 @@ impl NormalizedPath {
     }
 
     /// 供 `SandboxGrants::grant_path` 持久化的宿主机 `PathBuf`。
-    pub(crate) fn to_path_buf(&self) -> std::path::PathBuf {
+    pub fn to_path_buf(&self) -> std::path::PathBuf {
         std::path::PathBuf::from(self.display_string())
     }
 
     /// 规范段列表。
-    pub(crate) fn segments(&self) -> &[String] {
+    pub fn segments(&self) -> &[String] {
         &self.segments
     }
 
     /// 返回上一级父目录；已在根部时返回 `None`。
-    pub(crate) fn parent(&self) -> Option<Self> {
+    pub fn parent(&self) -> Option<Self> {
         if self.escaped_root || self.segments.is_empty() {
             return None;
         }
@@ -132,7 +132,7 @@ impl NormalizedPath {
     }
 
     /// `self` 是否等于 `base` 或位于 `base` 之下。
-    pub(crate) fn is_same_or_descendant(&self, base: &Self) -> bool {
+    pub fn is_same_or_descendant(&self, base: &Self) -> bool {
         matches!(
             compare_paths(self, base),
             PathRel::Same | PathRel::StrictDescendant
@@ -140,7 +140,7 @@ impl NormalizedPath {
     }
 
     /// `self` 是否严格位于 `base` 之下（不含 `base` 自身）。
-    pub(crate) fn is_strict_descendant(&self, base: &Self) -> bool {
+    pub fn is_strict_descendant(&self, base: &Self) -> bool {
         matches!(compare_paths(self, base), PathRel::StrictDescendant)
     }
 
@@ -148,7 +148,7 @@ impl NormalizedPath {
     ///
     /// 禁止放宽到盘根、`/`、家目录自身或顶层系统目录；`/tmp`、`/var/tmp`（及 macOS `/private/tmp`、
     /// `/private/var/tmp`）允许作为 `DeleteWithin` / 目录读写根（删除时仅匹配其严格子项，永不放行删自身）。
-    pub(crate) fn is_safe_grant_dir(&self) -> bool {
+    pub fn is_safe_grant_dir(&self) -> bool {
         if self.escaped_root || self.segments.is_empty() {
             return false;
         }
@@ -222,7 +222,7 @@ impl NormalizedPath {
     }
 
     /// 返回从最近父目录到最宽安全目录的有序祖先列表（从窄到宽）。
-    pub(crate) fn ancestor_grant_dirs(&self) -> Vec<Self> {
+    pub fn ancestor_grant_dirs(&self) -> Vec<Self> {
         let mut dirs = Vec::new();
         let mut cursor = self.parent();
         while let Some(dir) = cursor {
@@ -236,7 +236,7 @@ impl NormalizedPath {
 
     /// 返回包含自身及祖先在内的有序安全授权目录列表（从窄到宽）。
     /// 供 `DeleteWithinDir`（已知父目录但子项名动态生成）规划授权范围使用。
-    pub(crate) fn self_and_ancestor_grant_dirs(&self) -> Vec<Self> {
+    pub fn self_and_ancestor_grant_dirs(&self) -> Vec<Self> {
         let mut dirs = Vec::new();
         let mut cursor = Some(self.clone());
         while let Some(dir) = cursor {
@@ -249,12 +249,12 @@ impl NormalizedPath {
     }
 
     /// 是否属于根目录、盘符根、家目录或顶层系统目录等关键路径。
-    pub(crate) fn is_critical(&self) -> bool {
+    pub fn is_critical(&self) -> bool {
         is_critical_normalized(self)
     }
 
     /// 是否已越界到根之上或位于根目录本身。
-    pub(crate) fn is_root_or_escaped(&self) -> bool {
+    pub fn is_root_or_escaped(&self) -> bool {
         self.escaped_root || self.segments.is_empty()
     }
 
@@ -268,7 +268,7 @@ impl NormalizedPath {
 
 /// 静态解析出的路径候选：精确路径文本，或严格位于某已知父目录下的临时/动态子路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ResolvedPath {
+pub enum ResolvedPath {
     Exact(String),
     Bounded(BoundedTempPath),
 }
@@ -278,20 +278,20 @@ pub(crate) enum ResolvedPath {
 /// 具体随机目录名仅在运行时产生；通过显式维护 `tail_segments`，既可证明 `$TMP/sub` 仍在 `parent` 内，
 /// 也能在 `$TMP/..` 向上逃逸时还原为对应精确路径（如 `/tmp` 或 `/`）并触发 Critical 校验。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BoundedTempPath {
-    pub(crate) parent: NormalizedPath,
-    pub(crate) hint: String,
-    pub(crate) tail_segments: Vec<String>,
+pub struct BoundedTempPath {
+    pub parent: NormalizedPath,
+    pub hint: String,
+    pub tail_segments: Vec<String>,
     /// 末尾是否刚拼接过路径分隔符，用于区分 `"$TMP/" + "sub"` 与 `"$TMP" + ".bak"`。
-    pub(crate) trailing_sep: bool,
+    pub trailing_sep: bool,
     /// 末尾是否已附带局域通配符（如 `"$TMP/*"`）；其后再拼接路径时必须保守退化为动态路径。
-    pub(crate) has_trailing_glob: bool,
+    pub has_trailing_glob: bool,
     /// 该路径变量在运行时是否可能因命令失败而为空串（供 POSIX R2 空变量删根硬拒判定）。
-    pub(crate) maybe_empty: bool,
+    pub maybe_empty: bool,
 }
 
 impl BoundedTempPath {
-    pub(crate) fn new(parent: NormalizedPath, hint: String, maybe_empty: bool) -> Self {
+    pub fn new(parent: NormalizedPath, hint: String, maybe_empty: bool) -> Self {
         Self {
             parent,
             hint,
@@ -303,7 +303,7 @@ impl BoundedTempPath {
     }
 
     /// 供弹窗说明展示的人类可读路径（如 `/tmp/chrome-test-<tmp>`、`/tmp/<tmp>`）。
-    pub(crate) fn display_string(&self) -> String {
+    pub fn display_string(&self) -> String {
         let sep = self.parent.path_sep();
         let mut out = self.parent.display_string();
         if !out.ends_with(sep) {
@@ -325,7 +325,7 @@ impl BoundedTempPath {
     }
 
     /// 供 R2 空变量删根检查使用的合成探针路径（仅占位单段，不作真实目标）。
-    pub(crate) fn probe_path(&self) -> String {
+    pub fn probe_path(&self) -> String {
         let sep = self.parent.path_sep();
         let mut out = self.parent.display_string();
         if !out.ends_with(sep) {
@@ -341,7 +341,7 @@ impl BoundedTempPath {
 
     /// 在受界临时路径后追加静态后缀；若通过 `..` 弹出随机子段则转为 `Exact`，
     /// 若出现中间通配符或无法证明边界的拼接则返回 `None`（由调用方保守退化为 `Dynamic`）。
-    pub(crate) fn append_suffix(&self, suffix: &str) -> Option<ResolvedPath> {
+    pub fn append_suffix(&self, suffix: &str) -> Option<ResolvedPath> {
         if suffix.is_empty() {
             return Some(ResolvedPath::Bounded(self.clone()));
         }
@@ -439,7 +439,7 @@ impl BoundedTempPath {
     }
 
     /// 以路径段拼接方式追加一个子路径（如 `path.join(profile, "cache")` / `Path(profile) / "cache"`）。
-    pub(crate) fn join_segment(&self, segment: &str) -> Option<ResolvedPath> {
+    pub fn join_segment(&self, segment: &str) -> Option<ResolvedPath> {
         if segment.is_empty() {
             return Some(ResolvedPath::Bounded(self.clone()));
         }
@@ -453,7 +453,7 @@ impl BoundedTempPath {
 }
 
 /// 返回当前进程环境的默认临时目录（优先尊重宿主机 `TMPDIR` / `TEMP`，Linux 默认 `/tmp`）。
-pub(crate) fn host_temp_dir() -> Option<NormalizedPath> {
+pub fn host_temp_dir() -> Option<NormalizedPath> {
     let dir = std::env::temp_dir();
     normalize_absolute_path(&dir)
 }
@@ -464,7 +464,7 @@ pub(crate) fn host_temp_dir() -> Option<NormalizedPath> {
 /// - `allow_trailing_sep = true`（Node `mkdtempSync`）：`"/tmp/sub/"` 的父目录为 `/tmp/sub`，
 ///   `"/tmp/chrome-"` 的父目录为 `/tmp`，而无尾斜杠的 `"/tmp"` 父目录为 `/`（将触发 Critical）。
 /// - `allow_trailing_sep = false`（POSIX `mktemp` 模板）：禁止以 `/` 结尾，自动剥离末尾 `XXX...` 占位符。
-pub(crate) fn resolve_mktemp_parent_and_hint(
+pub fn resolve_mktemp_parent_and_hint(
     raw: &str,
     allow_trailing_sep: bool,
     workspace: &Path,
@@ -518,7 +518,7 @@ fn strip_mktemp_placeholder(name: &str) -> String {
 /// 当 `parent` 是根目录、盘符根或一级子项属于 Critical 的系统目录（如 `/etc`、`/home`、`C:\Users`）时
 /// 判为 `Critical`；当 `parent` 等于或在 `workspace` 内时，其严格子项必定落在工作区内部，判为 `SafeInWorkspace`；
 /// 其余情况判为 `OutsideWorkspace`。
-pub(crate) fn classify_within_dir(parent: &NormalizedPath, workspace: &Path) -> TargetRisk {
+pub fn classify_within_dir(parent: &NormalizedPath, workspace: &Path) -> TargetRisk {
     if is_within_dir_critical(parent) {
         return TargetRisk::Critical;
     }
@@ -533,7 +533,7 @@ pub(crate) fn classify_within_dir(parent: &NormalizedPath, workspace: &Path) -> 
 }
 
 /// 判定 `parent` 下的直接子项是否触及系统高危边界。
-pub(crate) fn is_within_dir_critical(parent: &NormalizedPath) -> bool {
+pub fn is_within_dir_critical(parent: &NormalizedPath) -> bool {
     if parent.escaped_root || parent.segments.is_empty() {
         return true;
     }
@@ -616,7 +616,7 @@ pub(super) fn parse_local_glob_within_dir(
     let ws_str = workspace.to_string_lossy();
     let ws_norm = parse_absolute(&ws_str);
     let parent = if parent_raw == "~" {
-        let home = crate::paths::home_dir()?;
+        let home = crate::home_dir()?;
         let home_str = home.to_string_lossy();
         parse_absolute(&home_str)?
     } else if parent_raw.starts_with("~/") || parent_raw.starts_with("~\\") {
@@ -704,14 +704,14 @@ fn is_safe_scoped_glob_tail(tail: &str) -> bool {
 /// 将 `~/subpath` 或 `~\subpath` 展开为归一化绝对路径（家目录自身已由 `is_critical_env_or_tilde` 提前拦截）。
 fn resolve_tilde_subpath(raw: &str) -> Option<NormalizedPath> {
     let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))?;
-    let home = crate::paths::home_dir()?;
+    let home = crate::home_dir()?;
     let home_str = home.to_string_lossy();
     let home_norm = parse_absolute(&home_str)?;
     Some(resolve_relative(&home_norm, rest))
 }
 
 /// 静态解析并归一化删除/访问目标路径；含动态表达式、未知根或中间通配符时返回 `None`。
-pub(crate) fn normalize_target(
+pub fn normalize_target(
     raw: &str,
     dynamic: bool,
     workspace: &Path,
@@ -757,7 +757,7 @@ pub(crate) fn normalize_target(
 }
 
 /// 直接解析一条绝对路径（供越界文件读写路径分级使用）。
-pub(crate) fn normalize_absolute_path(path: &Path) -> Option<NormalizedPath> {
+pub fn normalize_absolute_path(path: &Path) -> Option<NormalizedPath> {
     let text = path.to_string_lossy();
     parse_absolute(&text)
 }
@@ -769,7 +769,7 @@ pub(super) fn is_absolute_or_tilde(raw: &str) -> bool {
 }
 
 /// 求多条路径的最深共同安全授权父目录（如存在，再向上继续收集祖先）。
-pub(crate) fn common_safe_grant_dirs(paths: &[NormalizedPath]) -> Vec<NormalizedPath> {
+pub fn common_safe_grant_dirs(paths: &[NormalizedPath]) -> Vec<NormalizedPath> {
     let Some((first, rest)) = paths.split_first() else {
         return Vec::new();
     };
@@ -822,7 +822,7 @@ pub(crate) fn common_safe_grant_dirs(paths: &[NormalizedPath]) -> Vec<Normalized
 /// - 第 0 段（如 `/tmp`、`C:\temp`）包含前导根前缀，点击自然；
 /// - 后续每段覆盖纯段名（不含前导斜杠）；
 /// - 含相对路径、`..`、变量展开或段序不完全对齐时返回 `None`，由前端退化为下拉/方向键选择。
-pub(crate) fn map_literal_segment_spans(
+pub fn map_literal_segment_spans(
     raw_text: &str,
     text_char_start: usize,
     target: &NormalizedPath,
@@ -963,7 +963,7 @@ pub(crate) fn map_literal_segment_spans(
 /// - `dynamic`: 词法层已知该词含未静态解析的变量或命令替换。
 /// - `workspace`: 会话工作区根目录。
 /// - `cwd`: 当前 bash 调用的有效工作目录。
-pub(crate) fn classify_target(
+pub fn classify_target(
     raw: &str,
     dynamic: bool,
     workspace: &Path,
@@ -1057,7 +1057,7 @@ pub(crate) fn classify_target(
 
 /// 仅检查目标本身是否属于“盘根/根目录/家目录/顶层系统目录”（不依赖工作区）。
 /// 供空变量删根陷阱检测（R2）与跨平台系统路径判定复用。
-pub(crate) fn is_critical_path_literal(raw: &str) -> bool {
+pub fn is_critical_path_literal(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return false;

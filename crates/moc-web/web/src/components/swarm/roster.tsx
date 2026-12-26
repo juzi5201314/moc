@@ -31,7 +31,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { type MsgKey, useT } from "@/lib/i18n";
-import { compactTokens, modelName } from "@/lib/models";
+import { compactTokens, modelName, swarmRoleOptions } from "@/lib/models";
 import { cn } from "@/lib/utils";
 import type { SwarmMember } from "@/protocol/types";
 import { navigateToSubagent } from "@/store/panel-actions";
@@ -61,26 +61,31 @@ export function MemberStatus({ member }: { member: SwarmMember }) {
 function Picker({
   label,
   model,
+  roles,
   disabled,
   className,
   onChange,
 }: {
   label: string;
   model: string;
+  roles?: string[];
   disabled: boolean;
   className?: string;
   onChange: (model: string) => void;
 }) {
   const t = useT();
-  const inherit = t("sw.inherit");
+  const specials = [
+    { value: "inherit", label: t("sw.inherit"), keywords: ["inherit"] },
+    ...(roles ? swarmRoleOptions().filter(({ value }) => roles.includes(value)) : []),
+  ];
   return (
     <RoleModelPicker
       ariaLabel={label}
       value={model}
       disabled={disabled}
-      displayLabel={model === "inherit" ? inherit : model}
+      displayLabel={specials.find((option) => option.value === model)?.label ?? model}
       muted={model === "inherit"}
-      specials={[{ value: "inherit", label: inherit, keywords: ["inherit"] }]}
+      specials={specials}
       className={className}
       onChange={onChange}
     />
@@ -1026,6 +1031,7 @@ export function Roster(props: BoardProps & { paused?: boolean; selectSignal?: nu
                       <div key={kind} className="flex flex-col gap-1 text-xs">
                         <span className="text-2xs text-muted-foreground">{t(`sw.${kind}`)}</span>
                         <Picker
+                          roles={board.model_roles}
                           label={`${t("sw.batch")} · ${t(`sw.${kind}`)}`}
                           model={board.models[kind] ?? "inherit"}
                           disabled={busy}

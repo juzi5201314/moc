@@ -92,7 +92,7 @@ impl Renderer {
                     )
                 );
             }
-            SessionUpdate::FusionWait { .. } => {}
+            SessionUpdate::FusionWait { .. } | SessionUpdate::FusionPendingChanged { .. } => {}
             SessionUpdate::ToolProgress { .. } => {}
             SessionUpdate::ToolBatchStarted { .. } => {}
             SessionUpdate::McpConnecting { servers, .. } if !servers.is_empty() => {

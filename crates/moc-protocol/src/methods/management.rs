@@ -25,7 +25,7 @@ pub enum ExecutableKind {
     Browser,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConfigAction {
@@ -91,6 +91,27 @@ pub enum ConfigAction {
     },
 }
 
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    ConfigAction,
+    tag = "action",
+    deny_unknown = true,
+    variants = [
+        "read" => Read { scope: req, cwd: req },
+        "save" => Save { scope: req, cwd: req, document: req, revision: req },
+        "models" => Models { id: req, provider: req },
+        "test_provider" => TestProvider { id: req, provider: req },
+        "executable_choices" => ExecutableChoices { kind: req, refresh: req },
+        "test_shell" => TestShell { shell: req },
+        "select_model" => SelectModel { cwd: req, selector: req },
+        "pin_model" => PinModel { model_id: req, pinned: req },
+        "pricing_status" => PricingStatus,
+        "refresh_pricing" => RefreshPricing { source: opt },
+        "pricing_suggest" => PricingSuggest { model_id: req, query: opt },
+        "set_pricing_alias" => SetPricingAlias { model_id: req, target: opt },
+        "maintenance" => Maintenance { apply: req },
+    ]
+);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SettingsDocument {
@@ -118,7 +139,7 @@ pub struct ConfigField {
     pub advanced: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", content = "options", rename_all = "snake_case")]
 pub enum FieldKind {
@@ -140,6 +161,27 @@ pub enum FieldKind {
     Json,
     Choice(Vec<ChoiceOption>),
 }
+
+crate::methods::tagged_de::impl_adjacent_tagged_deserialize!(
+    FieldKind,
+    tag = "type",
+    content = "options",
+    variants = [
+        "bool" => Bool,
+        "integer" => Integer,
+        "number" => Number,
+        "text" => Text,
+        "secret" => Secret,
+        "multiline" => Multiline,
+        "strings" => Strings,
+        "object" => Object,
+        "optional_bool" => OptionalBool,
+        "signed_integer" => SignedInteger,
+        "signed_number" => SignedNumber,
+        "json" => Json,
+        "choice" => Choice(tuple),
+    ]
+);
 
 /// 枚举候选：`value` 是写入配置的原文，`label` 是界面展示的说明。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -323,7 +365,7 @@ impl Method for PricingUpdated {
 }
 impl ServerNotification for PricingUpdated {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum ConfigReply {
@@ -338,6 +380,23 @@ pub enum ConfigReply {
     PricingSuggestions(Vec<PricingCandidate>),
     Updated(String),
 }
+
+crate::methods::tagged_de::impl_adjacent_tagged_deserialize!(
+    ConfigReply,
+    tag = "kind",
+    content = "data",
+    variants = [
+        "settings" => Settings(tuple),
+        "models" => Models(tuple),
+        "provider_test" => ProviderTest(tuple),
+        "executable_choices" => ExecutableChoices(tuple),
+        "shell_test" => ShellTest(tuple),
+        "maintenance" => Maintenance(tuple),
+        "pricing_status" => PricingStatus(tuple),
+        "pricing_suggestions" => PricingSuggestions(tuple),
+        "updated" => Updated(tuple),
+    ]
+);
 
 #[derive(Debug, Clone, Copy)]
 pub struct ConfigManage;

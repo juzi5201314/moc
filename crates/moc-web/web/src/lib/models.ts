@@ -60,6 +60,20 @@ export function modelName(id: string): string {
   return index > 0 ? id.slice(index + 1) : id;
 }
 
+/** 设置与本群按类型选模都保存角色引用，具体模型由核心按当前项目配置解析。 */
+export function swarmRoleOptions() {
+  return [
+    ["explore", "Explore"],
+    ["browser", "Browser"],
+    ["title", "Session Title"],
+  ].map(([key, role]) => ({
+    key,
+    value: `role:${key}`,
+    label: t("sw.inherit_role", { role }),
+    keywords: ["inherit", "role", key],
+  }));
+}
+
 /** 手动压缩模型选择器中表示「沿用当前会话模型」的哨兵值（不写入命令行或 RPC）。 */
 export const COMPACT_CURRENT_MODEL = "__current__";
 
@@ -122,9 +136,9 @@ export function autoPricingOriginOf(
   return model.auto_pricing_origin?.kind === "auto" ? model.auto_pricing_origin : null;
 }
 
-/** 单行模型调用估算费用（美元）；未配置或未匹配到价格时返回 null。 */
+/** 单行模型调用估算费用（美元）；未调用、未配置或未匹配到价格时返回 null。 */
 export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number | null {
-  if (row.calls === 0) return 0;
+  if (row.calls === 0) return null;
   let pricing = row.pricing ?? null;
   if (!pricing) {
     // 目录移除 p/name:8b 后，历史 p/name:8b:low 不能按 p/name 的单价估算。
@@ -144,19 +158,21 @@ export function modelCost(row: ModelUsageSummary, models: ModelInfo[]): number |
   );
 }
 
-/** 会话估算费用（美元）；有调用的任一模型未配置价格时不显示不完整总价。 */
+/** 会话估算费用（美元）；无实际调用或有调用的任一模型未配置价格时返回 null。 */
 export function sessionCost(
   usage: SessionUsageResult,
   models: ModelInfo[],
   source?: ModelUsageSummary["source"],
 ): number | null {
-  if (usage.models.length === 0) return null;
+  let hasRow = false;
   let total = 0;
   for (const row of usage.models) {
     if (source && (row.source ?? "session") !== source) continue;
+    if (row.calls === 0) continue;
+    hasRow = true;
     const cost = modelCost(row, models);
     if (cost === null) return null;
     total += cost;
   }
-  return total;
+  return hasRow ? total : null;
 }

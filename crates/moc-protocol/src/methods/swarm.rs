@@ -153,7 +153,7 @@ pub struct SwarmControlParams {
     pub action: SwarmAction,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SwarmAction {
@@ -194,6 +194,25 @@ pub enum SwarmAction {
     },
 }
 
+crate::methods::tagged_de::impl_tagged_deserialize!(
+    SwarmAction,
+    tag = "type",
+    deny_unknown = true,
+    variants = [
+        "approve" => Approve,
+        "revise" => Revise { feedback: req },
+        "cancel" => Cancel,
+        "off" => Off,
+        "model" => Model { name: req, model: req },
+        "batch" => Batch { names: req, model: opt, resume: req },
+        "batch_pause" => BatchPause { names: req },
+        "batch_kill" => BatchKill { names: req },
+        "kind_model" => KindModel { kind: req, model: req },
+        "decide_model" => DecideModel { name: req, accept: req },
+        "kill" => Kill { name: req },
+    ]
+);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -223,6 +242,9 @@ pub struct SwarmBoard {
     pub members: Vec<SwarmMember>,
     pub channels: Vec<SwarmChannel>,
     pub models: BTreeMap<String, String>,
+    /// 当前项目可供按类型选模的全局角色引用（如 `role:explore`），只在看板查询时填充。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_roles: Vec<String>,
     pub warnings: Vec<String>,
     pub decisions: Vec<SwarmEvidence>,
     /// 只读投影的最近几条消息摘要，不参与已读游标。

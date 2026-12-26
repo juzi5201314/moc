@@ -93,7 +93,7 @@ async fn append_file(
         enabled,
     )));
     if enabled {
-        let media = moc_llm::media::Media::local(path, size)
+        let media = moc_llm::media::local(path, size)
             .await
             .map_err(crate::CoreError::Llm)?;
         content.push(ContentPart::Media(Box::new(media)));

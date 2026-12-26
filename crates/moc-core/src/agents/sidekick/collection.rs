@@ -22,26 +22,50 @@ pub(crate) enum Next {
     Cancelled,
 }
 
+fn emit_pending_changed(inner: &CoreInner, lead: &str, changed: Option<bool>) {
+    if let Some(pending) = changed {
+        inner.publish_session_update(
+            lead,
+            None,
+            SessionUpdate::FusionPendingChanged { pending },
+        );
+    }
+}
+
 pub(crate) async fn register(
     inner: &CoreInner,
     lead: &str,
     agent_id: &str,
 ) -> Result<(), CoreError> {
     let record = inner.sessions.get(lead).await?;
-    let (pending, handoff_id, lead_entry_id) = {
+    let (active, has_handoff, was_suspended, handoff_id, lead_entry_id) = {
         let state = record.state.lock().await;
+        let active = state.pending_sidekick.as_deref() == Some(agent_id);
+        let existing = active
+            .then(|| {
+                state
+                    .fusion_handoff
+                    .as_ref()
+                    .filter(|handoff| handoff.agent_id == agent_id)
+            })
+            .flatten();
+        let was_suspended = existing.is_some_and(|h| h.state == FusionHandoffState::Suspended);
+        let handoff_id = existing
+            .map(|handoff| handoff.handoff_id.clone())
+            .unwrap_or_else(|| format!("handoff_{}", crate::ids::entry_id()));
+        let lead_entry_id = existing
+            .map(|handoff| handoff.lead_entry_id.clone())
+            .unwrap_or_else(|| state.last_entry_id.clone());
         (
-            state.pending_sidekick.clone(),
-            state
-                .fusion_handoff
-                .as_ref()
-                .filter(|handoff| handoff.agent_id == agent_id)
-                .map(|handoff| handoff.handoff_id.clone())
-                .unwrap_or_else(|| format!("handoff_{}", crate::ids::entry_id())),
-            state.last_entry_id.clone(),
+            active,
+            state.fusion_handoff.is_some(),
+            was_suspended,
+            handoff_id,
+            lead_entry_id,
         )
     };
-    if pending.is_none() || record.state.lock().await.fusion_handoff.is_none() {
+    if !active || !has_handoff || was_suspended {
+        let prev_pending = record.state.lock().await.pending_sidekick.is_some();
         inner
             .sessions
             .append(
@@ -55,8 +79,9 @@ pub(crate) async fn register(
                 },
             )
             .await?;
-    } else {
-        debug_assert_eq!(pending.as_deref(), Some(agent_id));
+        if !prev_pending {
+            emit_pending_changed(inner, lead, Some(true));
+        }
     }
     Ok(())
 }
@@ -69,12 +94,13 @@ async fn transition(
     context: Option<String>,
 ) -> Result<(), CoreError> {
     let record = inner.sessions.get(lead).await?;
-    let (handoff_id, lead_entry_id, context) = {
+    let (prev_pending, handoff_id, lead_entry_id, context, already_same) = {
         let current = record.state.lock().await;
-        let (handoff_id, lead_entry_id, existing_context) = current
+        let existing = current
             .fusion_handoff
             .as_ref()
-            .filter(|handoff| handoff.agent_id == agent_id)
+            .filter(|handoff| handoff.agent_id == agent_id);
+        let (handoff_id, lead_entry_id, existing_context) = existing
             .map(|handoff| {
                 (
                     handoff.handoff_id.clone(),
@@ -96,16 +122,24 @@ async fn transition(
                     })
             })
             .ok_or_else(|| CoreError::Session("Fusion 交接目标已不存在".into()))?;
+        let next_context = match context {
+            Some(context) if context.is_empty() => None,
+            Some(context) => Some(context),
+            None => existing_context,
+        };
+        let already_same =
+            existing.is_some_and(|handoff| handoff.state == state && handoff.context == next_context);
         (
+            current.pending_sidekick.is_some(),
             handoff_id,
             lead_entry_id,
-            match context {
-                Some(context) if context.is_empty() => None,
-                Some(context) => Some(context),
-                None => existing_context,
-            },
+            next_context,
+            already_same,
         )
     };
+    if already_same {
+        return Ok(());
+    }
     inner
         .sessions
         .append(
@@ -119,6 +153,30 @@ async fn transition(
             },
         )
         .await?;
+    let next_pending = matches!(
+        state,
+        FusionHandoffState::Running | FusionHandoffState::Suspended | FusionHandoffState::Delivered
+    );
+    if prev_pending != next_pending {
+        emit_pending_changed(inner, lead, Some(next_pending));
+    }
+    Ok(())
+}
+
+/// 清理残留的 `<fusion-handoff>` 上下文投影，保留当前交接状态与所有权。
+pub(crate) async fn clear_context(inner: &CoreInner, lead: &str) -> Result<(), CoreError> {
+    let record = inner.sessions.get(lead).await?;
+    let target = {
+        let state = record.state.lock().await;
+        state
+            .fusion_handoff
+            .as_ref()
+            .filter(|handoff| handoff.context.is_some())
+            .map(|handoff| (handoff.agent_id.clone(), handoff.state))
+    };
+    if let Some((agent_id, state)) = target {
+        transition(inner, lead, &agent_id, state, Some(String::new())).await?;
+    }
     Ok(())
 }
 
@@ -282,9 +340,30 @@ pub(crate) async fn handover(inner: &CoreInner, lead: &str, id: &str) -> Result<
     transition(inner, lead, id, state, Some(context)).await
 }
 
+const MAX_HANDOFF_CONTEXT_BYTES: usize = 16 * 1024;
+const MAX_HANDOFF_FIELD_BYTES: usize = 4 * 1024;
+const MAX_HANDOFF_OPS: usize = 40;
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_owned(), false);
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (format!("{}… (truncated)", &text[..end]), true)
+}
+
+fn escape_tags(json: &serde_json::Value) -> String {
+    json.to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+}
+
 pub(crate) async fn handoff_context(inner: &CoreInner, id: &str) -> Result<String, CoreError> {
     let child = inner.sessions.get(id).await?;
-    let mut progress = {
+    let (mut instructions, mut operations, report, result, mut changes) = {
         let state = child.state.lock().await;
         let start = state.fusion_anchors.last().map_or(0, |(index, _)| *index);
         let mut instructions = Vec::new();
@@ -303,47 +382,150 @@ pub(crate) async fn handoff_context(inner: &CoreInner, id: &str) -> Result<Strin
                 }));
             }
         }
-        serde_json::json!({
-            "agent_id": id,
-            "assignment": instructions,
-            "operations": operations,
-            "report": state.last_yield.as_ref().map(|y| &y.report),
-            "result": state.last_yield.as_ref().and_then(|y| y.result.clone()),
-            "changes": state.last_yield.as_ref().map(|y| &y.changes),
-        })
+        (
+            instructions,
+            operations,
+            state.last_yield.as_ref().map(|y| y.report.clone()),
+            state.last_yield.as_ref().and_then(|y| y.result.clone()),
+            state
+                .last_yield
+                .as_ref()
+                .map(|y| y.changes.clone())
+                .unwrap_or_default(),
+        )
     };
-    if progress["changes"]
-        .as_array()
-        .is_none_or(|changes| changes.is_empty())
-    {
-        let recorded = super::super::result::recorded_changes(&child).await;
-        if !recorded.is_empty() {
-            progress["changes"] = recorded.into();
+    if changes.is_empty() {
+        changes = super::super::result::recorded_changes(&child)
+            .await
+            .lines()
+            .skip(1)
+            .map(str::to_owned)
+            .collect();
+    }
+    let mut truncated = false;
+    if operations.len() > MAX_HANDOFF_OPS {
+        let drop_count = operations.len() - MAX_HANDOFF_OPS;
+        operations.drain(..drop_count);
+        truncated = true;
+    }
+    let mut bounded_instructions = Vec::new();
+    let mut budget = MAX_HANDOFF_FIELD_BYTES;
+    for text in instructions.drain(..) {
+        if budget == 0 {
+            truncated = true;
+            break;
+        }
+        let (piece, cut) = truncate_utf8(&text, budget.min(MAX_HANDOFF_FIELD_BYTES));
+        budget = budget.saturating_sub(piece.len());
+        truncated |= cut;
+        bounded_instructions.push(piece);
+    }
+    let bounded_report = report.map(|text| {
+        let (piece, cut) = truncate_utf8(&text, MAX_HANDOFF_FIELD_BYTES);
+        truncated |= cut;
+        piece
+    });
+    let bounded_result = result.map(|val| {
+        let raw = val.to_string();
+        if raw.len() <= MAX_HANDOFF_FIELD_BYTES {
+            val
+        } else {
+            let (piece, _) = truncate_utf8(&raw, MAX_HANDOFF_FIELD_BYTES);
+            truncated = true;
+            serde_json::Value::String(piece)
+        }
+    });
+    if changes.len() > MAX_HANDOFF_OPS {
+        changes.truncate(MAX_HANDOFF_OPS);
+        truncated = true;
+    }
+    let mut progress = serde_json::json!({
+        "agent_id": id,
+        "assignment": bounded_instructions,
+        "operations": operations,
+        "report": bounded_report,
+        "result": bounded_result,
+        "changes": changes,
+    });
+    if truncated {
+        progress["truncated"] = true.into();
+        progress["note"] = "Truncated to stay bounded; inspect workspace files and the sidekick session for full details.".into();
+    }
+    let mut context = escape_tags(&progress);
+    // 兜底硬上限：若字段合计仍超过 16 KiB，优先裁剪 report/result/assignment 并保持合法 JSON。
+    if context.len() > MAX_HANDOFF_CONTEXT_BYTES {
+        progress["truncated"] = true.into();
+        progress["note"] = "Truncated to stay bounded; inspect workspace files and the sidekick session for full details.".into();
+        for (key, limit) in [
+            ("report", 1024),
+            ("result", 1024),
+            ("assignment", 1024),
+            ("operations", 10),
+        ] {
+            if context.len() <= MAX_HANDOFF_CONTEXT_BYTES {
+                break;
+            }
+            if key == "operations" {
+                if let Some(arr) = progress[key].as_array_mut()
+                    && arr.len() > limit
+                {
+                    let drop_count = arr.len() - limit;
+                    arr.drain(..drop_count);
+                }
+            } else if key == "assignment" {
+                if let Some(arr) = progress[key].as_array() {
+                    let joined = arr
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let (piece, _) = truncate_utf8(&joined, limit);
+                    progress[key] = serde_json::json!([piece]);
+                }
+            } else if !progress[key].is_null() {
+                let raw = match &progress[key] {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                let (piece, _) = truncate_utf8(&raw, limit);
+                progress[key] = serde_json::Value::String(piece);
+            }
+            context = escape_tags(&progress);
+        }
+        if context.len() > MAX_HANDOFF_CONTEXT_BYTES {
+            let minimal = serde_json::json!({
+                "agent_id": id,
+                "changes": progress["changes"],
+                "truncated": true,
+                "note": "Truncated to stay bounded; inspect workspace files and the sidekick session for full details.",
+            });
+            context = escape_tags(&minimal);
         }
     }
-    let context = progress
-        .to_string()
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e");
     Ok(context)
 }
 
-/// 用户在单模型下继续输入时接管当前任务。此时停止 Sidekick，旧交接只保留证据。
+/// 用户在单模型下继续输入时接管当前任务。先停止并等待 Sidekick 落定（含 Suspended 与磁盘态），再冻结最终证据。
 pub(crate) async fn take_over(inner: &CoreInner, lead: &str, id: &str) -> Result<(), CoreError> {
     let record = inner.sessions.get(lead).await?;
-    handover(inner, lead, id).await?;
-    if live(status_of(inner, id).await) {
-        super::super::stop(inner, lead.to_owned(), id.to_owned(), None).await?;
-    }
+    // `agents::stop` 同时覆盖运行态、内存 Suspended（含自动恢复）与重启后仅在磁盘上的 Suspended。
+    let _ = super::super::stop(inner, lead.to_owned(), id.to_owned(), None).await?;
     inner.runtime(id).await.wait_agent_finish().await;
-    let context = record
-        .state
-        .lock()
-        .await
-        .fusion_handoff
-        .as_ref()
-        .and_then(|handoff| handoff.context.clone());
-    transition(inner, lead, id, FusionHandoffState::TakenOver, context).await
+    let context = handoff_context(inner, id).await?;
+    transition(inner, lead, id, FusionHandoffState::TakenOver, Some(context)).await?;
+    // CLM 引擎使用整段实时上下文替代合成消息，接管证据须同步追加。
+    let clm_handoff = {
+        let state = record.state.lock().await;
+        if state.engine == moc_protocol::SessionEngine::ClmExperimental {
+            crate::compact::replay::fusion_handoff_message(&state)
+        } else {
+            None
+        }
+    };
+    if let Some(message) = clm_handoff {
+        crate::tools::clm::append_message(&inner.sessions, &record.state, lead, &message).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn cancel(inner: &CoreInner, lead: &str, agent_id: &str) -> Result<(), CoreError> {

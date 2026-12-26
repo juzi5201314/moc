@@ -27,6 +27,14 @@ describe("settings document paths", () => {
     expect(doc).toEqual({ a: { b: 1 }, keep: true });
     expect(setPath(doc, ["a", "b"], undefined)).toEqual({ keep: true });
   });
+
+  it("重置最后一个运行参数时保留模型本身", () => {
+    const doc = { providers: { p: { models: { m: { retry: { jitter: false } } } } } };
+    const path = ["providers", "p", "models", "m"];
+    const reset = setPath(doc, [...path, "retry", "jitter"], undefined);
+    expect(getPath(reset, path)).toEqual({});
+    expect(getPath(setPath(reset, path, undefined), path)).toBeUndefined();
+  });
 });
 
 describe("field parsing", () => {

@@ -80,12 +80,40 @@ async fn fusion_switch_to_single_preserves_progress_without_restarting_partner()
         .unwrap();
     assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
     let h = h.restart().await;
-    support::attach_control(&h.client, &parent).await;
+    let attached = support::attach_control(&h.client, &parent).await;
+    let snap = match attached.snapshot {
+        moc_protocol::methods::SessionAttachSnapshotPayload::Inline { snapshot } => snapshot,
+        _ => panic!("预期内联快照"),
+    };
+    assert!(snap.fusion_pending, "切回单模型未接管前 fusion_pending 必须为 true");
     assert_eq!(
         suspension::retry_parent(&h, &parent).await.message.text(),
         "CONTINUED"
     );
     assert_eq!(upstream.received_requests().await.unwrap().len(), 4);
+    let loaded = h.load(&parent).await;
+    for entry in &loaded.entries {
+        if let Some(tool) = &entry.tool {
+            assert_ne!(tool.status, moc_protocol::methods::ToolStatus::Error, "{entry:?}");
+            assert!(!entry.message.text().contains("E_AGENT"), "{entry:?}");
+        }
+    }
+    let agents = h
+        .client
+        .call::<AgentList>(AgentListParams {
+            session_id: parent.clone(),
+        })
+        .await
+        .unwrap()
+        .agents;
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].status, AgentStatus::Stopped);
+    let after = support::attach_control(&h.client, &parent).await;
+    let after_snap = match after.snapshot {
+        moc_protocol::methods::SessionAttachSnapshotPayload::Inline { snapshot } => snapshot,
+        _ => panic!("预期内联快照"),
+    };
+    assert!(!after_snap.fusion_pending, "接管后 fusion_pending 必须为 false");
     h.close().await;
 }
 
@@ -349,7 +377,10 @@ async fn fusion_ask_leaves_handoff_paused_and_task_failure_reaches_review() {
         .unwrap();
     assert_eq!(reply.message.text(), "READ_ONLY");
     assert_eq!(upstream.received_requests().await.unwrap().len(), 3);
-    assert_eq!(h.prompt(&id, "继续执行").await.message.text(), "REVIEWED");
+    assert_eq!(
+        suspension::retry_parent(&h, &id).await.message.text(),
+        "REVIEWED"
+    );
     let usage = h
         .client
         .call::<SessionUsage>(SessionUsageParams { session_id: id })
@@ -973,5 +1004,359 @@ async fn unified_display_preserves_operations_without_exposing_the_handoff() {
     );
     ui.close().await;
     let _ = connection.wait().await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn fusion_second_async_handoff_registers_fresh_id_and_waits() {
+    let upstream = MockServer::builder().start().await;
+    let lead = AtomicUsize::new(0);
+    let side = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            return match side.fetch_add(1, Ordering::SeqCst) {
+                0 => sidekick_yield_call("FIRST_DONE"),
+                _ => sidekick_yield_call("SECOND_DONE").set_delay(Duration::from_millis(80)),
+            };
+        }
+        let messages = body["messages"].to_string();
+        match lead.fetch_add(1, Ordering::SeqCst) {
+            0 => tool(
+                "h1",
+                "sidekick",
+                json!({"message":"FIRST", "block": true}),
+            ),
+            1 => {
+                assert!(messages.contains("FIRST_DONE"), "{messages}");
+                text_response("TURN1")
+            }
+            2 => tool(
+                "h2",
+                "sidekick",
+                json!({"message":"SECOND", "block": false}),
+            ),
+            3 => {
+                if messages.contains("SECOND_DONE") {
+                    text_response("SECOND_REVIEWED")
+                } else {
+                    text_response("PARALLEL_DRAFT")
+                }
+            }
+            4 => {
+                assert!(
+                    messages.contains("SECOND_DONE"),
+                    "第二次异步交接必须经 before_request 等到报告后才交付: {messages}"
+                );
+                text_response("SECOND_REVIEWED")
+            }
+            n => panic!("意外的 Lead 请求 #{n}"),
+        }
+    })
+    .await;
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "fusion",
+        "fusion",
+        "[providers.test.models.gpt-cheap]\ncontext_window=1000000\nmax_output_tokens=4096\n\
+         [models.fusion]\nlead='test/gpt-test'\nsidekick='test/gpt-cheap'\n\
+         [session]\ncompress=false\n",
+    )
+    .await;
+    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+    assert_eq!(h.prompt(&parent, "第一轮").await.message.text(), "TURN1");
+    assert_eq!(
+        h.prompt(&parent, "第二轮").await.message.text(),
+        "SECOND_REVIEWED"
+    );
+    let attached = support::attach_control(&h.client, &parent).await;
+    let snap = match attached.snapshot {
+        moc_protocol::methods::SessionAttachSnapshotPayload::Inline { snapshot } => snapshot,
+        _ => panic!("预期内联快照"),
+    };
+    assert!(!snap.fusion_pending);
+    // 直接核对持久化日志：两次交接必须生成不同的 handoff_id，且终态均为 collected。
+    let mut handoff_ids = Vec::new();
+    let mut stack = vec![h.root.path().to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains(&parent) && n.ends_with(".jsonl"))
+            {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for line in text.lines() {
+                    if let Ok(value) = serde_json::from_str::<Value>(line)
+                        && value["type"] == "fusion_handoff"
+                        && value["state"] == "running"
+                        && let Some(id) = value["handoff_id"].as_str()
+                    {
+                        handoff_ids.push(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(handoff_ids.len(), 2, "{handoff_ids:?}");
+    assert_ne!(handoff_ids[0], handoff_ids[1]);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn fusion_wait_agent_switch_to_single_retry_takes_over_cleanly() {
+    let upstream = MockServer::builder().start().await;
+    let lead = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            return ResponseTemplate::new(401).set_body_string("auth_error");
+        }
+        let messages = body["messages"].to_string();
+        match lead.fetch_add(1, Ordering::SeqCst) {
+            0 => tool(
+                "h1",
+                "sidekick",
+                json!({"message":"ASYNC_TASK", "block": false}),
+            ),
+            1 => tool("w1", "wait_agent", json!({})),
+            2 => text_response("ASK_OK"),
+            3 => {
+                assert!(
+                    messages.contains("<fusion-handoff")
+                        && messages.contains("state=\\\"taken_over\\\"")
+                        && messages.contains("ASYNC_TASK"),
+                    "{messages}"
+                );
+                assert!(!messages.contains("retry will resume"));
+                text_response("TAKEOVER_OK")
+            }
+            n => panic!("意外的 Lead 请求 #{n}"),
+        }
+    })
+    .await;
+    let h = fusion_harness(&upstream).await;
+    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+    let error = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: parent.clone(),
+            input: vec![InputPart::Text {
+                text: "异步委派并等待".into(),
+            }],
+            mode: None,
+            enter_plan: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("401"), "{error}");
+    h.client
+        .call::<SessionSetModel>(SessionSetModelParams {
+            session_id: parent.clone(),
+            selector: "test/gpt-test".into(),
+            overflow: SessionModelOverflowAction::Switch,
+        })
+        .await
+        .unwrap();
+    // 切换后执行只读 /ask 不得触发接管。
+    let ask = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: parent.clone(),
+            input: vec![InputPart::Text {
+                text: "只读问题".into(),
+            }],
+            mode: Some(moc_protocol::PromptMode::Ask),
+            enter_plan: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ask.message.text(), "ASK_OK");
+    let mid = support::attach_control(&h.client, &parent).await;
+    let mid_snap = match mid.snapshot {
+        moc_protocol::methods::SessionAttachSnapshotPayload::Inline { snapshot } => snapshot,
+        _ => panic!("预期内联快照"),
+    };
+    assert!(mid_snap.fusion_pending, "/ask 不得接管并清掉 fusion_pending");
+    // /retry 在单模型下不得死锁重放 wait_agent，应直接接管并停掉搭档。
+    assert_eq!(
+        suspension::retry_parent(&h, &parent).await.message.text(),
+        "TAKEOVER_OK"
+    );
+    let loaded = h.load(&parent).await;
+    for entry in &loaded.entries {
+        if let Some(tool) = &entry.tool {
+            assert_ne!(tool.status, moc_protocol::methods::ToolStatus::Error, "{entry:?}");
+        }
+    }
+    let agents = h
+        .client
+        .call::<AgentList>(AgentListParams {
+            session_id: parent.clone(),
+        })
+        .await
+        .unwrap()
+        .agents;
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].status, AgentStatus::Stopped);
+    let after = support::attach_control(&h.client, &parent).await;
+    let after_snap = match after.snapshot {
+        moc_protocol::methods::SessionAttachSnapshotPayload::Inline { snapshot } => snapshot,
+        _ => panic!("预期内联快照"),
+    };
+    assert!(!after_snap.fusion_pending);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn fusion_rewind_past_turn_one_and_redo_preserves_sidekick_history() {
+    let upstream = MockServer::builder().start().await;
+    let lead = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            return sidekick_yield_call("REPORT_ONE");
+        }
+        match lead.fetch_add(1, Ordering::SeqCst) {
+            0 => tool(
+                "h1",
+                "sidekick",
+                json!({"message":"HANDOFF_ONE", "block": true}),
+            ),
+            _ => text_response("TURN_ONE_DONE"),
+        }
+    })
+    .await;
+    let h = fusion_harness(&upstream).await;
+    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+    assert_eq!(h.prompt(&parent, "第一轮").await.message.text(), "TURN_ONE_DONE");
+    let sk_id = h
+        .client
+        .call::<AgentList>(AgentListParams {
+            session_id: parent.clone(),
+        })
+        .await
+        .unwrap()
+        .agents[0]
+        .id
+        .clone();
+    let sk_len_before = h.load(&sk_id).await.entries.len();
+    let loaded = h.load(&parent).await;
+    let user_1_id = loaded
+        .entries
+        .iter()
+        .find(|e| e.message.role == Role::User && e.message.text() == "第一轮")
+        .unwrap()
+        .id
+        .clone();
+    let last_id = loaded.entries.last().unwrap().id.clone();
+
+    // 回退到第一轮用户消息（孤立搭档）不得把搭档截成空头。
+    h.client
+        .call::<SessionRewind>(SessionRewindParams {
+            session_id: parent.clone(),
+            entry_id: user_1_id,
+            max_entries: None,
+            omit_auxiliary: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.load(&sk_id).await.entries.len(), sk_len_before);
+
+    // 前滚恢复第一轮后，搭档仍保留完整历史。
+    h.client
+        .call::<SessionRedo>(SessionRedoParams {
+            session_id: parent.clone(),
+            entry_id: last_id,
+            max_entries: None,
+            omit_auxiliary: false,
+        })
+        .await
+        .unwrap();
+    let sk_after = h.load(&sk_id).await;
+    assert_eq!(sk_after.entries.len(), sk_len_before);
+    let raw = serde_json::to_string(&sk_after.entries).unwrap();
+    assert!(raw.contains("HANDOFF_ONE") && raw.contains("REPORT_ONE"), "{raw}");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn fusion_switch_to_single_overflow_counts_handoff_context() {
+    let upstream = MockServer::builder().start().await;
+    let big_task: String = (0..260).map(|i| format!("evidence_{i:03} ")).collect();
+    let task_for_router = big_task.clone();
+    mount_router(&upstream, move |body| {
+        if body["model"] == "gpt-cheap" {
+            return ResponseTemplate::new(401).set_body_string("auth_error");
+        }
+        tool("h1", "sidekick", json!({"message": task_for_router}))
+    })
+    .await;
+    let h = Harness::with_roles(
+        &upstream.uri(),
+        "openai_chat",
+        "fusion",
+        "fusion",
+        "[providers.test.models.gpt-cheap]\ncontext_window=1000000\nmax_output_tokens=4096\n\
+         [providers.test.models.gpt-small]\ncontext_window=2048\nmax_output_tokens=256\n\
+         [models.fusion]\nlead='test/gpt-test'\nsidekick='test/gpt-cheap'\n",
+    )
+    .await;
+    let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+    let _ = h
+        .client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: parent.clone(),
+            input: vec![InputPart::Text {
+                text: "委派大任务".into(),
+            }],
+            mode: None,
+            enter_plan: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap_err();
+    let baseline = h
+        .client
+        .call::<moc_protocol::methods::SessionContext>(
+            moc_protocol::methods::SessionContextParams {
+                session_id: parent.clone(),
+            },
+        )
+        .await
+        .unwrap()
+        .total_tokens;
+    let switched = h
+        .client
+        .call::<SessionSetModel>(SessionSetModelParams {
+            session_id: parent.clone(),
+            selector: "test/gpt-small".into(),
+            overflow: SessionModelOverflowAction::Ask,
+        })
+        .await
+        .unwrap();
+    let overflow = switched.overflow.expect("目标小窗口应报告溢出");
+    // 3380 字节唯一词 assignment 注入 <fusion-handoff> 后，即使扣除切到单模型减少的
+    // <fusion> 系统提示与 sidekick 工具 schema 开销（约 600 token），仍应明显高于基线。
+    assert!(
+        overflow.tokens >= baseline + 300,
+        "overflow={} baseline={baseline}",
+        overflow.tokens
+    );
     h.close().await;
 }

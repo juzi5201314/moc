@@ -45,13 +45,14 @@ use moc_protocol::methods::ToolStatus;
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(super) async fn run_prompt_locked(
+pub(super) fn run_prompt_locked<'a>(
     inner: Arc<CoreInner>,
-    op: &OperationContext,
+    op: &'a OperationContext,
     mut params: moc_protocol::methods::PromptParams,
     record: Arc<crate::session::SessionRecord>,
     run: PromptRun,
-) -> Result<PromptResult, PromptError> {
+) -> futures_util::future::BoxFuture<'a, Result<PromptResult, PromptError>> {
+    Box::pin(async move {
     let input::Prepared {
         state_snapshot,
         project,
@@ -70,6 +71,8 @@ pub(super) async fn run_prompt_locked(
         source,
         images,
         first_prompt,
+        prepared_sidekick,
+        abandoned_ptc_journals,
     } = input::prepare(&inner, op, &mut params, &record, &run).await?;
     let project_config = Arc::clone(&project.config);
     let runtime = inner.runtime(&params.session_id).await;
@@ -207,11 +210,6 @@ pub(super) async fn run_prompt_locked(
             &plugins,
             state_snapshot.session.agent_preset.as_deref(),
         ),
-    )
-    .with_swarm_widgets(
-        skill_flags.web_widgets
-            && project_config.skills.enabled
-            && effective_caps.frontend == "webui",
     );
     let catalog = Arc::new(
         inner
@@ -316,22 +314,33 @@ pub(super) async fn run_prompt_locked(
     if !crate::config::model::is_fusion_selector(&state_snapshot.model)
         && !subagent
         && state_snapshot.swarm.is_none()
+        && mode == crate::service::mode::Mode::Default
     {
         let pending = record.state.lock().await.pending_sidekick.clone();
         if let Some(id) = pending {
-            // 单模型真正收到新一轮输入后，任务所有权转给主会话。仅切换模型不会走到这里，
+            // 单模型真正收到新一轮默认输入后，任务所有权转给主会话。仅切换模型或只读查询不会走到这里，
             // 因此用户可以在没有新请求的情况下切回 Fusion 并继续原 Sidekick。
             collection::take_over(&inner, &params.session_id, &id)
                 .await
                 .map_err(PromptError::from)?;
         }
+        for dir in abandoned_ptc_journals {
+            crate::tools::ptc::clear_journal(&dir).await;
+        }
     }
     let mut join_sidekick = run == PromptRun::Retry;
-    if let Some(pair) = fusion {
+    if let Some(prepared) = prepared_sidekick {
+        crate::agents::sidekick::launch_resume(&inner, op, prepared).await?;
+        join_sidekick = true;
+    } else if let Some(pair) = fusion {
         let pending = record.state.lock().await.pending_sidekick.clone();
         if let Some(id) = pending {
             let desired = project_config.resolve_model(&pair.sidekick)?;
-            match crate::agents::sidekick::resume_pending(&inner, op, &id, &desired).await {
+            match Box::pin(crate::agents::sidekick::resume_pending(
+                &inner, op, &id, &desired,
+            ))
+            .await
+            {
                 Err(error @ crate::CoreError::Llm(_)) => {
                     guard.fail_partner_compaction(error, &desired.selector);
                 }
@@ -574,12 +583,11 @@ pub(super) async fn run_prompt_locked(
                     crate::service::SuspendExecutionMeta {
                         reason,
                         detail: Some(error.summary()),
-                        provider_id: model.provider_id.clone(),
+                        rate_key: model.rate_key(),
                         retry_after: error.retry_after(),
                         max_attempts: model.llm.retry.max_attempts,
                         max_backoff_secs: model.llm.retry.max_backoff_secs,
-                        max_concurrency: (model.max_concurrency > 0)
-                            .then_some(model.max_concurrency),
+                        max_concurrency: model.recovery_limit(),
                         auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
                     }
                 };
@@ -636,6 +644,11 @@ pub(super) async fn run_prompt_locked(
                                 context_tokens,
                                 &cancel,
                                 |wait| {
+                                    let scope = if model.rate_scope == crate::concurrency::RateScope::Provider {
+                                        &model.provider_id
+                                    } else {
+                                        &model.id
+                                    };
                                     let live_wait = match wait {
                                         crate::concurrency::GateWait::Cooldown(remaining)
                                             if remaining >= std::time::Duration::from_millis(200) =>
@@ -651,7 +664,7 @@ pub(super) async fn run_prompt_locked(
                                                 message: t!(
                                                     "core.err.provider_cooldown_wait",
                                                     secs = format!("{:.1}", remaining.as_secs_f64()),
-                                                    provider = &model.provider_id
+                                                    provider = scope
                                                 )
                                                 .into_owned(),
                                                 at_ms: now_ms(),
@@ -662,6 +675,7 @@ pub(super) async fn run_prompt_locked(
                                             in_flight,
                                             limit,
                                             probing,
+                                            model_limited,
                                         } => {
                                             let in_flight_u32 =
                                                 u32::try_from(in_flight).unwrap_or(u32::MAX);
@@ -669,13 +683,13 @@ pub(super) async fn run_prompt_locked(
                                             let message = if probing {
                                                 t!(
                                                     "core.err.provider_probing_wait",
-                                                    provider = &model.provider_id
+                                                    provider = scope
                                                 )
                                                 .into_owned()
                                             } else {
                                                 t!(
                                                     "core.err.provider_concurrency_wait",
-                                                    provider = &model.provider_id,
+                                                    provider = if model_limited { &model.id } else { &model.provider_id },
                                                     in_flight = in_flight_u32,
                                                     limit = limit_u32
                                                 )
@@ -1616,7 +1630,7 @@ pub(super) async fn run_prompt_locked(
             call_grants: crate::sandbox::SandboxGrants::default(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };
-        let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls)
+        let batch = Box::pin(execute_tool_batch(&inner, &tool_ctx, &record, &calls))
             .await
             .map_err(PromptError::tool)?;
         if batch.suspend_turn {
@@ -1684,11 +1698,11 @@ pub(super) async fn run_prompt_locked(
         suspend_meta = Some(crate::service::SuspendExecutionMeta {
             reason,
             detail: None,
-            provider_id: model.provider_id.clone(),
+            rate_key: model.rate_key(),
             retry_after: None,
             max_attempts: model.llm.retry.max_attempts,
             max_backoff_secs: model.llm.retry.max_backoff_secs,
-            max_concurrency: (model.max_concurrency > 0).then_some(model.max_concurrency),
+            max_concurrency: model.recovery_limit(),
             auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
         });
     }
@@ -1702,11 +1716,11 @@ pub(super) async fn run_prompt_locked(
         suspend_meta = Some(crate::service::SuspendExecutionMeta {
             reason: hibernate_reason,
             detail: None,
-            provider_id: model.provider_id.clone(),
+            rate_key: model.rate_key(),
             retry_after: None,
             max_attempts: model.llm.retry.max_attempts,
             max_backoff_secs: model.llm.retry.max_backoff_secs,
-            max_concurrency: (model.max_concurrency > 0).then_some(model.max_concurrency),
+            max_concurrency: model.recovery_limit(),
             auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
         });
     }
@@ -1717,11 +1731,11 @@ pub(super) async fn run_prompt_locked(
                 .hibernate_reason(&params.session_id)
                 .unwrap_or(moc_protocol::methods::SuspendReasonKind::TransientUpstream),
             detail: None,
-            provider_id: model.provider_id.clone(),
+            rate_key: model.rate_key(),
             retry_after: None,
             max_attempts: model.llm.retry.max_attempts,
             max_backoff_secs: model.llm.retry.max_backoff_secs,
-            max_concurrency: (model.max_concurrency > 0).then_some(model.max_concurrency),
+            max_concurrency: model.recovery_limit(),
             auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
         });
         *runtime.pending_suspend.lock() = Some(meta.clone());
@@ -1744,6 +1758,7 @@ pub(super) async fn run_prompt_locked(
         message: last_message,
         finish_reason: final_reason,
         usage,
+    })
     })
 }
 

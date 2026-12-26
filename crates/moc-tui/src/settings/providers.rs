@@ -154,12 +154,13 @@ impl ProviderSubTab {
 pub enum ModelSubTab {
     #[default]
     General,
+    Runtime,
     Compat,
     Params,
 }
 
 impl ModelSubTab {
-    pub const ALL: [Self; 3] = [Self::General, Self::Compat, Self::Params];
+    pub const ALL: [Self; 4] = [Self::General, Self::Runtime, Self::Compat, Self::Params];
 
     pub fn cycle(self, reverse: bool) -> Self {
         let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
@@ -601,6 +602,11 @@ impl SettingsPanel {
             {
                 self.providers.pinned_params.insert(path.join("/"));
                 ModelSubTab::Params
+            } else if path
+                .get(4)
+                .is_some_and(|key| moc_shared::catalog::model_runtime_key(key))
+            {
+                ModelSubTab::Runtime
             } else if path.get(4).map(String::as_str) == Some("compat")
                 || path.get(4).map(String::as_str) == Some("max_request_bytes")
             {
@@ -705,13 +711,22 @@ impl SettingsPanel {
                 model.clone(),
             ];
             match self.providers.model_subtab {
-                ModelSubTab::General => {
-                    push_action(&mut rows, ProviderAction::RenameModel);
+                ModelSubTab::General | ModelSubTab::Runtime => {
+                    let runtime = self.providers.model_subtab == ModelSubTab::Runtime;
+                    if !runtime {
+                        push_action(&mut rows, ProviderAction::RenameModel);
+                    }
                     for (index, field) in self.fields.iter().enumerate() {
                         if !field.path.starts_with(&prefix) {
                             continue;
                         }
-                        if field.path.get(4).map(String::as_str) == Some("compat") || field.advanced
+                        if field.path.get(4).map(String::as_str) == Some("compat")
+                            || field.advanced
+                            || field
+                                .path
+                                .get(4)
+                                .is_some_and(|key| moc_shared::catalog::model_runtime_key(key))
+                                != runtime
                         {
                             continue;
                         }
@@ -1512,7 +1527,7 @@ impl SettingsPanel {
         let client = connection.client.clone();
         let events = events.clone();
         let panel = self.id;
-        let task = tokio::spawn(async move {
+        let task = moc_shared::task::spawn(async move {
             let result = client
                 .call::<ConfigManage>(ConfigAction::TestProvider { id, provider })
                 .await
@@ -1579,7 +1594,7 @@ impl SettingsPanel {
         let client = connection.client.clone();
         let events = events.clone();
         let panel = self.id;
-        let task = tokio::spawn(async move {
+        let task = moc_shared::task::spawn(async move {
             let result = client
                 .call::<ConfigManage>(ConfigAction::Models { id, provider })
                 .await
@@ -1713,7 +1728,7 @@ pub fn key(
         param_picker_key(panel, app, connection, mods, code);
         return true;
     }
-    // `Tab` / `Shift+Tab` 在当前视图的子页签间循环（Models ↔ Connection ↔ Params / General ↔ Compat ↔ Params）。
+    // `Tab` / `Shift+Tab` 在当前视图的子页签间循环。
     if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
         let previous = code == KeyCode::BackTab || mods.contains(KeyModifiers::SHIFT);
         if panel.providers.sidebar {

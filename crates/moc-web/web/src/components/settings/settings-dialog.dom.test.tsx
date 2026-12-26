@@ -258,8 +258,11 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
         acme: {
           api: "openai_responses",
           base_url: "https://acme.example/v1",
+          max_concurrency: 6,
           models: {
             "gpt-5": {
+              max_concurrency: 0,
+              timeout_secs: 120,
               context_window: 400000,
               reasoning: true,
               thinking_levels: ["low", "high"],
@@ -286,6 +289,22 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
             { value: "openai_responses", label: "OpenAI Responses" },
           ],
         },
+        advanced: false,
+      },
+      {
+        tab: "providers",
+        path: ["providers", "acme", "models", "gpt-5", "max_concurrency"],
+        label: "Max Concurrency",
+        description: "模型并发上限",
+        kind: { type: "integer" },
+        advanced: false,
+      },
+      {
+        tab: "providers",
+        path: ["providers", "acme", "models", "gpt-5", "timeout_secs"],
+        label: "Request Timeout (s)",
+        description: "请求超时",
+        kind: { type: "number" },
         advanced: false,
       },
       {
@@ -346,6 +365,11 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   expect(view.getByRole("button", { name: "persistent" }).getAttribute("aria-pressed")).toBe(
     "false",
   );
+
+  fireEvent.click(view.getByRole("button", { name: "Runtime" }));
+  expect(view.getByText(/供应商总并发上限为 6/)).toBeTruthy();
+  expect(view.getByLabelText("Max Concurrency").getAttribute("placeholder")).toBe("0");
+  expect(view.getByLabelText("Request Timeout (s)").getAttribute("placeholder")).toBe("120");
 
   // 切到 Params 子页：未配置参数默认折叠，点击 Add parameter 后可在列表中找到
   fireEvent.click(view.getByRole("button", { name: "Params & Headers" }));
@@ -724,7 +748,7 @@ it("tools.bash.shell 下拉展示已探测 shell 与末项自定义输入框，�
   }
 });
 
-it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串写", async () => {
+function stubModelPicker() {
   const prevScrollIntoView = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     "scrollIntoView",
@@ -746,6 +770,52 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     configurable: true,
     value: vi.fn(),
   });
+  return () => {
+    vi.unstubAllGlobals();
+    if (prevScrollIntoView)
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  };
+}
+
+it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除本地标题", async () => {
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const path = ["swarm", "models", "review"];
+  const project: SettingsDocument = {
+    ...doc,
+    inherited: { swarm: { models: { review: "role:browser" } } },
+    effective: { models: { roles: { explore: "p/m:high", browser: "inherit", title: "local" } } },
+    fields: [
+      {
+        tab: "Swarm",
+        path,
+        label: "Review",
+        description: "",
+        kind: { type: "text" },
+        advanced: false,
+      },
+    ],
+  };
+  useSettings.setState({ docs: { project }, scope: "project", cwd: "/work" });
+  useUi.setState({ settings: { open: true, section: "swarm" } });
+  try {
+    const picker = openDialog().getByRole("button", { name: "Review" });
+    expect(picker.textContent).toContain("继承全局 Browser");
+    fireEvent.click(picker);
+    const explore = await screen.findByRole("option", { name: "继承全局 Explore" });
+    expect(screen.queryByText("继承全局 Session Title")).toBeNull();
+    expect(screen.getByRole("option", { name: "跟随协调者模型" })).toBeTruthy();
+    fireEvent.click(explore);
+    expect(save).toHaveBeenCalledWith(path, "role:explore");
+  } finally {
+    save.mockRestore();
+    restore();
+  }
+});
+
+it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串写", async () => {
+  const restore = stubModelPicker();
   const browserDoc: SettingsDocument = {
     ...doc,
     defaults: {
@@ -884,10 +954,7 @@ it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串�
     );
   } finally {
     callSpy.mockRestore();
-    vi.unstubAllGlobals();
-    if (prevScrollIntoView)
-      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", prevScrollIntoView);
-    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    restore();
   }
 });
 

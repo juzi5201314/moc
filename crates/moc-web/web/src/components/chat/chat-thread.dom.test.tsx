@@ -1143,19 +1143,21 @@ it.each([false, true])("子代理结果随工作流折叠并响应工具档位�
       }),
     );
     await waitFor(() => {
-      expect(Boolean(thread.queryByText("父代理回复"))).toBe(!late);
+      expect(thread.getByText("父代理回复")).toBeTruthy();
       expect(thread.queryByText("已折叠的处理过程")).toBeNull();
       expect(thread.queryByRole("button", { name: /Subagent result 探查者/ })).toBeNull();
       expect(thread.queryByText("第一段")).toBeNull();
     });
-    fireEvent.click(thread.getByRole("button", { name: /Worked/ }));
-    expect(thread.getByText("父代理回复")).toBeTruthy();
-    // 正文之后的结果与普通工具一样，归入正文后的内层工作段。
+    // 正文后又收到结果时，两段工作独立收起，正文留在原位。
     if (late) {
       const folds = thread.getAllByRole("button", { name: "Process" });
       expect(folds).toHaveLength(2);
+      expect(thread.queryByRole("button", { name: /Worked/ })).toBeNull();
       fireEvent.click(folds[1]);
+    } else {
+      fireEvent.click(thread.getByRole("button", { name: /Worked/ }));
     }
+    expect(thread.getByText("父代理回复")).toBeTruthy();
     expect(thread.getByText("第一段")).toBeTruthy();
     const header = thread.getByRole("button", { name: /Subagent result 探查者/ });
     fireEvent.click(header);
@@ -1269,6 +1271,70 @@ it("正文把过程切成「工作了」段，完成后整体再折叠一层", a
   expect(trailing.getByRole("button", { name: /printf ONE/ })).toBeTruthy();
   expect(trailing.getAllByRole("button", { name: /Worked/ })).toHaveLength(1);
   trailing.unmount();
+});
+
+it("等待和异常收尾保留中间正文，续跑正常交付后才合并工作段", async () => {
+  mockThreadResize();
+  const view = createView(info);
+  view.blocks = entriesToBlocks([
+    { id: "u", at_ms: 0, message: { role: "User", content: [{ Text: "检查任务" }] } },
+    {
+      id: "a",
+      at_ms: 2000,
+      message: {
+        role: "Assistant",
+        content: [
+          { Text: "正在等候消息" },
+          { ToolCall: { id: "w", name: "swarm_wait", arguments: "{}" } },
+        ],
+      },
+      response: { model: "m", text_spans: [{ start_ms: 1000, end_ms: 2000 }] },
+    },
+    {
+      id: "t",
+      at_ms: 3000,
+      message: {
+        role: "Tool",
+        content: [{ ToolResult: { tool_call_id: "w", content: "{}", is_error: false } }],
+      },
+      finish_reason: "Stop",
+    },
+  ]);
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  await act(async () => {});
+  expect(thread.getByText("正在等候消息")).toBeTruthy();
+  expect(thread.getByRole("button", { name: "Worked 1s" }).getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  const reasons = ["Interrupted", "Length", { Other: "error" }, { Other: "suspended" }] as const;
+  for (const finish of reasons) {
+    act(() =>
+      useTranscript.getState().mutate(info.id, (current) => {
+        current.blocks = [
+          ...view.blocks,
+          { kind: "text", id: "partial", text: "未写完的回复", startMs: 4000 },
+          { kind: "footer", id: "incomplete", finishReason: finish, atMs: 5000 },
+        ];
+      }),
+    );
+    expect(thread.getByText("正在等候消息")).toBeTruthy();
+    expect(thread.getByText("未写完的回复")).toBeTruthy();
+    expect(thread.getByRole("button", { name: "Retry" })).toBeTruthy();
+  }
+  act(() =>
+    useTranscript.getState().mutate(info.id, (current) => {
+      current.blocks.push(
+        { kind: "text", id: "final", text: "任务已完成", startMs: 6000 },
+        { kind: "footer", id: "done", finishReason: "Stop", atMs: 7000 },
+      );
+    }),
+  );
+  expect(thread.getByText("任务已完成")).toBeTruthy();
+  expect(thread.queryByText("正在等候消息")).toBeNull();
+  expect(thread.queryByText("未写完的回复")).toBeNull();
+  expect(thread.getByRole("button", { name: "Worked 6s" })).toBeTruthy();
+  thread.unmount();
 });
 
 it("用户多行消息按显式换行拆分为独立行块，保留空行与引用控件并收敛末尾单换行", async () => {
@@ -1515,7 +1581,8 @@ it("子代理会话把首条父任务渲染为无框 Task 引导线块，后续�
   expect(thread.queryByText("补充检查边界条件")).toBeNull();
   expect(thread.getByText("人类用户直接追问")).toBeTruthy();
 
-  fireEvent.click(thread.getByRole("button", { name: /Worked/ }));
+  expect(thread.getByText("收到，开始排查")).toBeTruthy();
+  expect(thread.queryByRole("button", { name: /Worked/ })).toBeNull();
   fireEvent.click(thread.getByRole("button", { name: /Process/ }));
   fireEvent.click(thread.getByRole("button", { name: /Message from Parent Agent/ }));
   expect(thread.getByText("补充检查边界条件")).toBeTruthy();
@@ -2053,11 +2120,10 @@ it.each(["工具之间", "正文之后", "仅压缩"] as const)(
         "false",
       );
     });
+    if (position === "正文之后") expect(thread.getByText("压缩前的说明")).toBeTruthy();
     fireEvent.click(thread.getByRole("button", { name: /^Worked/ }));
     if (position === "正文之后") {
-      const folds = thread.getAllByRole("button", { name: /^Worked/ });
-      expect(folds).toHaveLength(2);
-      fireEvent.click(folds[1]);
+      expect(thread.getAllByRole("button", { name: /^Worked/ })).toHaveLength(1);
       expect(
         thread.getByText("压缩前的说明").compareDocumentPosition(thread.getByRole("status")) &
           Node.DOCUMENT_POSITION_FOLLOWING,

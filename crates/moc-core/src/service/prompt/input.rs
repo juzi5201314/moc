@@ -34,6 +34,8 @@ pub(super) struct Prepared {
     pub(super) source: &'static str,
     pub(super) images: usize,
     pub(super) first_prompt: bool,
+    pub(super) prepared_sidekick: Option<crate::agents::sidekick::PreparedResume>,
+    pub(super) abandoned_ptc_journals: Vec<std::path::PathBuf>,
 }
 
 pub(super) async fn prepare(
@@ -128,6 +130,8 @@ pub(super) async fn prepare(
         .with_fast_mode(state_snapshot.session.fast_mode);
     // `/retry` 剪掉的失败回合如果整批工具都没跑，就直接重放这批调用，省掉一次模型请求。
     let mut replay_calls: Option<Vec<ReplayCall>> = None;
+    let mut prepared_sidekick: Option<crate::agents::sidekick::PreparedResume> = None;
+    let mut abandoned_ptc_journals = Vec::new();
     let mut input_image_names = Vec::new();
     let swarm_wake = match run {
         PromptRun::SwarmWake(meta) => meta.clone(),
@@ -164,11 +168,55 @@ pub(super) async fn prepare(
                     moc_i18n::t!("core.err.retry_no_context").into_owned(),
                 ));
             }
-            // 用户显式恢复或重试时解除当前供应商的配额/鉴权熔断与共享冷却，允许立即探活。
+            // 显式恢复只解除目标模型所在限流范围的熔断与冷却。
             inner
                 .provider_gate(&model.provider_id)
-                .clear_recovery_block();
-            match trim_failed_tail(inner, &params.session_id, record).await? {
+                .clear_recovery_block(&model.rate_scope);
+            let effective_mode =
+                crate::service::mode::Mode::effective(state_snapshot.plan_active, params.mode);
+            // 先完成搭档可能触发的预切换压缩，再改写 Lead 日志；搭档任务本身延后到
+            // PromptStarted 和 MCP 宽限等待之后再启动，防止快速失败导致 replay_calls 损坏。
+            if *run == PromptRun::Retry
+                && !state_snapshot.session.is_subagent()
+                && state_snapshot.swarm.is_none()
+                && effective_mode == crate::service::mode::Mode::Default
+                && let Some(pair) = model.fusion.as_ref()
+            {
+                let pending = record.state.lock().await.pending_sidekick.clone();
+                if let Some(id) = pending {
+                    let desired = project_config.resolve_model(&pair.sidekick).map_err(to_rpc)?;
+                    match Box::pin(crate::agents::sidekick::prepare_resume(
+                        inner, op, &id, &desired,
+                    ))
+                    .await
+                    {
+                        Ok(prepared) => prepared_sidekick = prepared,
+                        Err(error @ crate::CoreError::Llm(_)) => {
+                            if op.cancel.is_cancelled() {
+                                return Err(to_rpc(crate::CoreError::Cancelled));
+                            }
+                            if let Some(guard) =
+                                inner.runtime(&params.session_id).await.guard.lock().clone()
+                            {
+                                guard.fail_partner_compaction(error, &desired.selector);
+                            }
+                            return Err(to_rpc(crate::CoreError::Session(
+                                "partner compaction failed".into(),
+                            )));
+                        }
+                        Err(error) => return Err(to_rpc(error)),
+                    }
+                }
+            }
+            match trim_failed_tail(
+                inner,
+                &params.session_id,
+                record,
+                prepared_sidekick.is_some(),
+                &mut abandoned_ptc_journals,
+            )
+            .await?
+            {
                 RetryTrim::Nothing => {}
                 RetryTrim::Dropped => {
                     op.emit(SessionUpdate::PromptRewound {
@@ -500,5 +548,7 @@ pub(super) async fn prepare(
         source,
         images,
         first_prompt,
+        prepared_sidekick,
+        abandoned_ptc_journals,
     })
 }

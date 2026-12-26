@@ -396,8 +396,11 @@ export type SessionView = {
   /** Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。 */
   grillDecisions: GrillDecision[];
   swarm: SwarmSummary | null;
-  /** 可恢复的休眠/中断工作摘要（会话重启或 `/pause` 后展示 Resume 入口）。 */
+  /** 是否存在尚未收回或接管的 Fusion 搭档交接。 */
+  fusionPending: boolean;
+  /** 附着或 /pause 时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
   recoverable: RecoverableWorkSummary | null;
+  swarmRecoveryDismissed: boolean;
   /** 最近一次主操作是否在提示启动/落盘前即被服务端拒绝（`operation_finished` 无 `prompt_id`）。 */
   preStartRejected?: boolean;
   /** 当前 `blocks` 中是否存在对应类型的瞬态/等待通知，避免流式增量全表扫描 `blocks`。 */
@@ -435,13 +438,41 @@ export function createView(info: SessionInfo): SessionView {
     goal: null,
     grillDecisions: [],
     swarm: null,
+    fusionPending: false,
     recoverable: null,
+    swarmRecoveryDismissed: false,
     hasRetryNotice: false,
     hasProviderWaitNotice: false,
     hasTransientNotice: false,
     activeToolPaths: {},
     seq: 0,
   };
+}
+
+/** 整群重试只对根会话开放；已验收群的遗留中断须在看板选择恢复。 */
+export function recoverableSwarm(view: SessionView | undefined): SwarmSummary | null {
+  if (!view || view.swarmRecoveryDismissed) return null;
+  const { swarm } = view;
+  if (!swarm || swarm.root_id !== view.info.id) return null;
+  if (swarm.phase !== "running" && swarm.phase !== "planning") return null;
+  return swarm.paused || swarm.pulse?.interrupted ? swarm : null;
+}
+
+/** 快照的子代理数包含工蜂，而蜂群中断数还包含协调者。只保留不随名册变化的部分。 */
+export function setRecoverableWork(view: SessionView, work: RecoverableWorkSummary | null): void {
+  view.swarmRecoveryDismissed = false;
+  const { swarm } = view;
+  if (!work || !swarm || swarm.root_id !== view.info.id) {
+    view.recoverable = work;
+    return;
+  }
+  const interrupted = swarm.pulse?.interrupted ?? 0;
+  const workers = Math.max(0, interrupted - (work.prompt_suspended ? 1 : 0));
+  const agents = Math.max(0, (work.suspended_agents ?? 0) - workers);
+  view.recoverable =
+    work.prompt_suspended || work.active_goal || agents
+      ? { ...work, suspended_agents: agents, swarm_paused: false }
+      : null;
 }
 
 // ---------- 内容辅助 ----------
@@ -2517,9 +2548,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "tool_started": {
+      // 转发的 work/ 工具启动同样表明对端已恢复执行，需清掉瞬态重试/等待提示。
+      clearTransientNotice(view, update.prompt_id);
       // 并行操作与主响应独立提交；它不能截断思考、吞掉空白或让待重试的文字提前定稿。
       if (!update.tool_call_id.startsWith("work/")) {
-        clearTransientNotice(view, update.prompt_id);
         closeReasoning(view, now);
         if (view.live) {
           view.live.generationCommitted = true;
@@ -3049,6 +3081,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "goal_changed":
       view.goal = update.goal ?? null;
       break;
+    case "fusion_pending_changed":
+      view.fusionPending = update.pending;
+      break;
     case "swarm_changed": {
       const prev = view.swarm;
       const next = update.summary;
@@ -3071,6 +3106,14 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         break;
       }
       if (!prev || prev.swarm_id !== next.swarm_id || prev.revision <= next.revision) {
+        // 关闭提示后，普通发帖与活动更新不应让它重新弹出。
+        if (
+          prev?.swarm_id !== next.swarm_id ||
+          (!prev.paused && next.paused) ||
+          (next.pulse?.interrupted ?? 0) > (prev.pulse?.interrupted ?? 0)
+        ) {
+          view.swarmRecoveryDismissed = false;
+        }
         view.swarm = next;
       }
       break;

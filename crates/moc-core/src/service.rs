@@ -25,7 +25,7 @@ use crate::tools::{JobManager, ToolRegistry};
 pub(crate) struct SuspendExecutionMeta {
     pub reason: moc_protocol::methods::SuspendReasonKind,
     pub detail: Option<String>,
-    pub provider_id: String,
+    pub rate_key: crate::concurrency::RateKey,
     pub retry_after: Option<std::time::Duration>,
     pub max_attempts: u32,
     pub max_backoff_secs: f64,
@@ -183,10 +183,10 @@ pub struct Core {
     pub(crate) inner: Arc<CoreInner>,
 }
 
-/// 各前端共用的具体服务端，避免跨 crate 重复实例化 `Server<Core>` 的异步调用链。
+/// 各前端共用的具体服务端句柄（协议层 `Server` 已按 `dyn AgentService` 类型擦除）。
 #[derive(Clone)]
 pub struct CoreServer {
-    server: Arc<moc_protocol::Server<Core>>,
+    server: Arc<moc_protocol::Server>,
 }
 
 /// 把一次完成的模型请求计入会话用量统计；统计 entry 不会出现在模型看到的历史里。

@@ -102,7 +102,7 @@ impl PersistenceBridge for Bridge {
                     let boot = self.boot.clone();
                     let path = config_path.to_owned();
                     let plugin = plugin.to_owned();
-                    tokio::task::spawn_blocking(move || {
+                    moc_shared::task::spawn_blocking(move || {
                         editor::patch_plugin(
                             &boot,
                             &path,

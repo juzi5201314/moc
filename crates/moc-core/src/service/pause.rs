@@ -135,6 +135,7 @@ pub(crate) async fn pause_session_tree(
         for (id, runtime) in registry.items.iter_mut() {
             // Fusion 主回合失败时，从搭档自身开始休眠，也要等它结束注册表收尾。
             if id == session_id && crate::agents::live(runtime.info.status) {
+                runtime.cancel.cancel();
                 cancelled_live_agents.push(id.clone());
             }
             if id == session_id || !tree_set.contains(id.as_str()) {

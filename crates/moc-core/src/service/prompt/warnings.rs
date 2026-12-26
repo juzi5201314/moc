@@ -58,7 +58,7 @@ impl RequestWarning {
     pub(super) fn spawn(op: &OperationContext, prompt_id: &str, warn_secs: u64) -> Self {
         let op = op.clone();
         let prompt_id = prompt_id.to_owned();
-        Self(tokio::spawn(async move {
+        Self(moc_shared::task::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(warn_secs)).await;
             op.emit(SessionUpdate::GuardNotice {
                 prompt_id,

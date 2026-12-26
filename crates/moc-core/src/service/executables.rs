@@ -29,7 +29,7 @@ impl<T: Clone + Send + Sync + 'static> Discovery<T> {
             return task.clone();
         }
         let task = async move {
-            tokio::task::spawn_blocking(scan)
+            moc_shared::task::spawn_blocking(scan)
                 .await
                 .map_err(|err| err.to_string())
         }

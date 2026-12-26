@@ -30,7 +30,7 @@ pub(super) async fn apply_skill_invocation(
         .await
         .map_err(to_rpc)?;
     let skill_name = name.to_owned();
-    let content = tokio::task::spawn_blocking(move || {
+    let content = moc_shared::task::spawn_blocking(move || {
         let mut loaded = std::collections::HashSet::new();
         crate::skills::tool::render_for_invocation(&skills, &skill_name, &mut loaded)
     })

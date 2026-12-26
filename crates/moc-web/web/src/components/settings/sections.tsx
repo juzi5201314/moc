@@ -29,7 +29,8 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/lib/i18n";
-import { modelName, parseSelector } from "@/lib/models";
+import { modelName, parseSelector, swarmRoleOptions } from "@/lib/models";
+import { getPath } from "@/lib/settings-doc";
 import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 import { type DetailLevel, LEVEL_LABEL } from "@/lib/tool-view";
 import { cn } from "@/lib/utils";
@@ -619,9 +620,29 @@ function ChatModelSelectorRow({
   const titleRole = field.path[1] === "roles" && field.path[2] === "title";
   const isFusion = field.path[1] === "fusion";
   const swarm = field.path[0] === "swarm";
+  const swarmOptions: SpecialModelOption[] = swarm
+    ? [
+        {
+          value: "inherit",
+          label: t("sw.inherit_coordinator"),
+          keywords: ["inherit", "coordinator"],
+        },
+        ...swarmRoleOptions().filter(({ key }) => {
+          const model = getPath(doc.effective, ["models", "roles", key]);
+          return (
+            model !== "none" &&
+            model !== "local" &&
+            model !== "fusion" &&
+            !(typeof model === "string" && model.startsWith("fusion:"))
+          );
+        }),
+      ]
+    : [];
+  const swarmFallback = swarmOptions.find((option) => option.value === fallbackText);
+  const swarmSelection = swarmOptions.find((option) => option.value === selector);
 
   let fallbackLabel = isFusion ? t("sf.unset") : t("common.default");
-  if (swarm && fallbackText === "inherit") fallbackLabel = t("sw.inherit");
+  if (swarmFallback) fallbackLabel = swarmFallback.label;
   else if ((explorer || browserRole) && fallbackText === "inherit")
     fallbackLabel = t("ss.use_parent");
   else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
@@ -633,12 +654,8 @@ function ChatModelSelectorRow({
   const specials: SpecialModelOption[] = [
     { value: "", label: fallbackLabel, keywords: ["default", "unset", "clear"] },
   ];
-  if (swarm && fallbackText !== "inherit") {
-    specials.push({
-      value: "inherit",
-      label: t("sw.inherit"),
-      keywords: ["inherit", "coordinator"],
-    });
+  if (swarm) {
+    specials.push(...swarmOptions.filter((option) => option !== swarmFallback));
   } else if (explorer) {
     if (fallbackText !== "inherit") {
       specials.push({
@@ -690,8 +707,8 @@ function ChatModelSelectorRow({
   let displayLevel: string | undefined;
   if (!selector) {
     displayLabel = fallbackLabel;
-  } else if (swarm && selector === "inherit") {
-    displayLabel = t("sw.inherit");
+  } else if (swarmSelection) {
+    displayLabel = swarmSelection.label;
   } else if ((explorer || browserRole) && selector === "inherit") {
     displayLabel = t("ss.use_parent");
   } else if (explorer && selector === "none") {
