@@ -50,6 +50,16 @@ futures-util = "0.3"
 tempfile = "3"
 # shell 词法与语法树：bash/POSIX 解析，替代手写分词
 brush-parser = "0.4.0"
+# Full 下的内联脚本分析。两组 AST 与遍历接口分别按同版使用。
+oxc_allocator = "=0.164.0"
+oxc_ast = "=0.164.0"
+oxc_ast_visit = "=0.164.0"
+oxc_parser = "=0.164.0"
+oxc_semantic = "=0.164.0"
+oxc_span = "=0.164.0"
+ruff_python_ast = "=0.0.25"
+ruff_python_parser = { version = "=0.0.25", default-features = false }
+ruff_text_size = "=0.0.25"
 # 字体元数据解析（仅启用 name/OS/2/fvar 所需特性，去除未用的轮廓与复杂排版表）
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts"] }
 flate2 = "1"

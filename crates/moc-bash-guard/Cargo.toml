@@ -15,6 +15,15 @@ brush-parser.workspace = true
 grep-matcher.workspace = true
 grep-regex.workspace = true
 parking_lot.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+ruff_python_ast.workspace = true
+ruff_python_parser.workspace = true
+ruff_text_size.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

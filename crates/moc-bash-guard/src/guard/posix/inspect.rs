@@ -5,7 +5,10 @@ use std::path::Path;
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
 
 use super::super::paths::{self, ResolvedPath, TargetRisk};
-use super::super::script::{InlineScriptEnv, inspect_inline_script_with_env};
+use super::super::script::{
+    Environment, Script,
+    runner::{self, Input},
+};
 use super::super::{
     DangerFinding, GuardOutcome, ScriptSourceSpan, decode_utf16le_base64, finding_for_local_glob,
     finding_for_target_risk, finding_for_within_dir, is_inline_script_runner, verb_name,
@@ -861,172 +864,71 @@ impl Walker<'_> {
         env_info: &InlineScriptEnvOverride,
     ) {
         self.symlink_tainted = true;
-        let mut i = 0;
-        let mut found_inline = false;
-        let mut reads_module_or_file = false;
-
-        while i < args.len() {
-            let Some(tok) = self.shell_arg_static(&args[i]) else {
-                let best = self.shell_arg_best_effort(&args[i]);
-                if let Some(code) = best.strip_prefix("--eval=") {
-                    found_inline = true;
-                    self.run_inline_script(runner, code, snippet, snippet_span, None, env_info);
-                    i += 1;
-                    continue;
-                }
-                reads_module_or_file = true;
-                break;
-            };
-            if tok == "--" {
-                if let Some(next) = args.get(i + 1)
-                    && self.shell_arg_static(next).as_deref() != Some("-")
-                {
-                    reads_module_or_file = true;
-                }
-                break;
-            }
-            if matches!(tok.as_str(), "-c" | "-e" | "--eval") {
-                found_inline = true;
-                if let Some(code_arg) = args.get(i + 1) {
-                    match self.shell_arg_static(code_arg) {
-                        Some(code) => {
-                            let script_source = match code_arg {
-                                ShellArg::Word(w) => self.inline_script_source_span(w, &code),
-                                ShellArg::Text(_) => None,
-                            };
-                            self.run_inline_script(
-                                runner,
-                                &code,
-                                snippet,
-                                snippet_span,
-                                script_source,
-                                env_info,
-                            );
-                        }
-                        None => {
-                            // 动态脚本词绝不跳过，降级尽力还原片段并送入 `script.rs` 审查。
-                            let code = self.shell_arg_best_effort(code_arg);
-                            self.run_inline_script(
-                                runner,
-                                &code,
-                                snippet,
-                                snippet_span,
-                                None,
-                                env_info,
-                            );
-                        }
+        let input = runner::input(runner, args.len(), |i| {
+            self.shell_arg_static(&args[i]).or_else(|| {
+                let text = self.shell_arg_best_effort(&args[i]);
+                text.starts_with("--eval=").then_some(text)
+            })
+        });
+        let (code, source, dynamic) = match input {
+            Input::Code { index, skip } => {
+                let arg = &args[index];
+                let resolved = self.shell_arg_static(arg);
+                let dynamic = resolved.is_none();
+                let mut text = resolved.unwrap_or_else(|| self.shell_arg_best_effort(arg));
+                let source = match arg {
+                    ShellArg::Word(word) if !dynamic => {
+                        self.inline_script_source_span(word, &text).map(|mut span| {
+                            span.content_char_start += skip;
+                            span
+                        })
                     }
-                }
-                i += 2;
-                continue;
-            }
-            if let Some(code) = tok.strip_prefix("--eval=") {
-                found_inline = true;
-                self.run_inline_script(runner, code, snippet, snippet_span, None, env_info);
-                i += 1;
-                continue;
-            }
-            if tok == "-m" {
-                reads_module_or_file = true;
-                break;
-            }
-            if matches!(
-                tok.as_str(),
-                "--input-type" | "-W" | "-X" | "-r" | "--require" | "--loader" | "--import"
-            ) {
-                i += 2;
-                continue;
-            }
-            if tok == "-" {
-                break;
-            }
-            if tok.starts_with('-') && tok.len() > 1 {
-                i += 1;
-                continue;
-            }
-            reads_module_or_file = true;
-            break;
-        }
-
-        if found_inline || reads_module_or_file {
-            return;
-        }
-        let Some(stdin) = stdin else {
-            return;
-        };
-        let Some(code) = static_stdin_to_exact_script(stdin) else {
-            return;
-        };
-        self.run_inline_script(runner, &code, snippet, snippet_span, None, env_info);
-    }
-
-    fn run_inline_script(
-        &mut self,
-        runner: &str,
-        code: &str,
-        snippet: &str,
-        snippet_span: Option<(usize, usize)>,
-        script_source: Option<ScriptSourceSpan>,
-        env_info: &InlineScriptEnvOverride,
-    ) {
-        self.symlink_tainted = true;
-        let cwds = self.resolve_chdir_cwds(&env_info.chdir);
-        for cwd_opt in cwds {
-            let tmpdirs =
-                resolve_env_var_candidates(&env_info.tmpdir, cwd_opt.as_deref(), self.workspace);
-            let homes =
-                resolve_env_var_candidates(&env_info.home, cwd_opt.as_deref(), self.workspace);
-            let product_too_large = tmpdirs.len().saturating_mul(homes.len()) > 16;
-            if product_too_large {
-                let findings = inspect_inline_script_with_env(
-                    runner,
-                    code,
-                    snippet,
-                    snippet_span,
-                    script_source,
-                    self.workspace,
-                    cwd_opt.as_deref(),
-                    InlineScriptEnv {
-                        tmpdir: Some(None),
-                        home: Some(None),
-                    },
-                );
-                for finding in findings {
-                    self.record_finding(finding);
-                }
-                continue;
-            }
-            for tmpdir in &tmpdirs {
-                let tmp_arg = match tmpdir {
-                    ResolvedEnvSlot::Inherit => None,
-                    ResolvedEnvSlot::Tainted => Some(None),
-                    ResolvedEnvSlot::Static(p) => Some(Some(p)),
+                    _ => None,
                 };
+                text.drain(..skip);
+                (text, source, dynamic)
+            }
+            Input::Stdin => {
+                let Some(code) = stdin.and_then(static_stdin_to_exact_script) else {
+                    return;
+                };
+                (code, None, false)
+            }
+            Input::Other => return,
+        };
+        let mut envs = Vec::new();
+        for cwd in self.resolve_chdir_cwds(&env_info.chdir) {
+            let tmpdirs =
+                resolve_env_var_candidates(&env_info.tmpdir, cwd.as_deref(), self.workspace);
+            let homes = resolve_env_var_candidates(&env_info.home, cwd.as_deref(), self.workspace);
+            if tmpdirs.len().saturating_mul(homes.len()) > 16 {
+                envs.push(Environment {
+                    cwd,
+                    tmpdir: Some(None),
+                    home: Some(None),
+                });
+                continue;
+            }
+            for tmpdir in tmpdirs {
                 for home in &homes {
-                    let home_arg = match home {
-                        ResolvedEnvSlot::Inherit => None,
-                        ResolvedEnvSlot::Tainted => Some(None),
-                        ResolvedEnvSlot::Static(p) => Some(Some(p)),
-                    };
-                    let findings = inspect_inline_script_with_env(
-                        runner,
-                        code,
-                        snippet,
-                        snippet_span,
-                        script_source,
-                        self.workspace,
-                        cwd_opt.as_deref(),
-                        InlineScriptEnv {
-                            tmpdir: tmp_arg,
-                            home: home_arg,
-                        },
-                    );
-                    for finding in findings {
-                        self.record_finding(finding);
-                    }
+                    envs.push(Environment {
+                        cwd: cwd.clone(),
+                        tmpdir: tmpdir.clone(),
+                        home: home.clone(),
+                    });
                 }
             }
         }
+        let script = Script {
+            runner,
+            code: &code,
+            snippet,
+            snippet_span,
+            source,
+            workspace: self.workspace,
+            dynamic,
+        };
+        self.findings.extend(script.inspect(&envs));
     }
 
     /// 结合当前变量快照、命令前缀赋值与外层 `env`/`sudo` 包装器计算 `TMPDIR`、`HOME` 及临时 `chdir`。
@@ -3286,20 +3188,14 @@ enum PositionalOverride {
     AppendUnknown,
 }
 
-enum ResolvedEnvSlot {
-    Inherit,
-    Tainted,
-    Static(paths::NormalizedPath),
-}
-
 fn resolve_env_var_candidates(
     override_state: &EnvVarOverride,
     cwd: Option<&Path>,
     workspace: &Path,
-) -> Vec<ResolvedEnvSlot> {
+) -> Vec<Option<Option<paths::NormalizedPath>>> {
     match override_state {
-        EnvVarOverride::InheritHost => vec![ResolvedEnvSlot::Inherit],
-        EnvVarOverride::Tainted => vec![ResolvedEnvSlot::Tainted],
+        EnvVarOverride::InheritHost => vec![None],
+        EnvVarOverride::Tainted => vec![Some(None)],
         EnvVarOverride::Static(candidates) => {
             let mut out = Vec::with_capacity(candidates.len());
             for raw in candidates {
@@ -3310,10 +3206,7 @@ fn resolve_env_var_candidates(
                     }
                     None => None,
                 };
-                match norm {
-                    Some(n) => out.push(ResolvedEnvSlot::Static(n)),
-                    None => out.push(ResolvedEnvSlot::Tainted),
-                }
+                out.push(Some(norm));
             }
             out
         }

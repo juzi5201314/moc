@@ -13,7 +13,12 @@ use crate::ShellKind;
 use super::paths::{self, TargetRisk};
 use super::{
     DangerFinding, GuardOutcome, MAX_NEST_DEPTH, byte_span_to_char_span, decode_utf16le_base64,
-    finding_for_target_risk, inspect_inline_script, is_inline_script_runner, verb_name,
+    finding_for_target_risk, is_inline_script_runner,
+    script::{
+        Environment, Script, ScriptSourceSpan,
+        runner::{self, Input},
+    },
+    verb_name,
 };
 
 /// PowerShell / Cmd 词法解析出的单个参数词。
@@ -886,27 +891,42 @@ fn inspect_nested_from_win(
         return None;
     }
 
-    // 5. 内联脚本解释器（python -c / node -e / perl -e / ruby -e）
-    if is_inline_script_runner(head) {
-        let mut all_findings = Vec::new();
-        for i in 1..words.len() {
-            if matches!(words[i].text.as_str(), "-c" | "-e" | "--eval")
-                && let Some(code) = words.get(i + 1)
+    if is_inline_script_runner(head)
+        && let Input::Code { index, skip } =
+            runner::input(head, words.len() - 1, |i| Some(words[i + 1].text.as_str()))
+    {
+        let word = &words[index + 1];
+        let (expanded, dynamic) = resolve_word_for_kind(word, outer, vars);
+        let source = snippet_span.and_then(|(start, _)| {
+            let before = snippet.get(..word.start.checked_sub(words[0].start)?)?;
+            let offset = if word.raw == expanded {
+                0
+            } else if word.raw.len() == expanded.len() + 2
+                && word.raw.get(1..word.raw.len() - 1)? == expanded
             {
-                let (expanded, _) = resolve_word_for_kind(code, outer, vars);
-                all_findings.extend(inspect_inline_script(
-                    head,
-                    &expanded,
-                    snippet,
-                    snippet_span,
-                    None,
-                    workspace,
-                    cwd,
-                ));
-            }
-        }
-        if !all_findings.is_empty() {
-            return Some(GuardOutcome::Confirm(all_findings));
+                1
+            } else {
+                return None;
+            };
+            Some(ScriptSourceSpan {
+                content_char_start: start + before.chars().count() + offset + skip,
+            })
+        });
+        let script = Script {
+            runner: head,
+            code: expanded.get(skip..)?,
+            snippet,
+            snippet_span,
+            source,
+            workspace,
+            dynamic,
+        };
+        let findings = script.inspect(&[Environment {
+            cwd: Some(cwd.to_owned()),
+            ..Environment::default()
+        }]);
+        if !findings.is_empty() {
+            return Some(GuardOutcome::Confirm(findings));
         }
     }
 

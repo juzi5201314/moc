@@ -767,7 +767,7 @@ pub(super) fn is_inline_script_runner(head: &str) -> bool {
         || matches!(head, "node" | "deno" | "bun" | "perl" | "ruby")
 }
 
-use script::{ScriptSourceSpan, inspect_inline_script};
+use script::ScriptSourceSpan;
 
 /// 压缩空白并截断单行展示片段（用于确认弹窗标题）。
 fn compact_snippet(text: &str) -> String {

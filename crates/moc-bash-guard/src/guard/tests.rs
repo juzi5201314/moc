@@ -1209,10 +1209,23 @@ with tempfile.TemporaryDirectory(dir="/tmp") as d:
         );
     }
 
-    // 变量二次赋值、函数/箭头参数与 eval 必须保守退化为 Dynamic，绝不可被 `/tmp` 豁免
+    let shadow = r#"node -e 'import fs from "node:fs"; const d = "/tmp/a"; const f = (d) => fs.rmSync(d, { recursive: true }); f("/");'"#;
+    assert!(matches!(
+        evaluate(shadow, &ctx_allowed).unwrap(),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeletePath {
+                risk: TargetRisk::Critical,
+                ..
+            },
+            allow_session: false,
+            ..
+        })
+    ));
+
+    // 变量二次赋值、未知实参与 eval 的影响不能被 `/tmp` 授权覆盖。
     for dynamic_script in [
         r#"node -e 'import fs from "node:fs"; let d = "/tmp/a"; d = "/"; fs.rmSync(d, { recursive: true });'"#,
-        r#"node -e 'import fs from "node:fs"; const d = "/tmp/a"; const f = (d) => fs.rmSync(d, { recursive: true }); f("/");'"#,
+        r#"node -e 'import fs from "node:fs"; const d = "/tmp/a"; const f = (d) => fs.rmSync(d, { recursive: true }); f(process.argv[1]);'"#,
         r#"node -e 'import fs from "node:fs"; const d = "/tmp/a"; eval("d = 1"); fs.rmSync(d, { recursive: true });'"#,
         r#"python3 -c 'import shutil; d = "/tmp/a"; d = "/"; shutil.rmtree(d)'"#,
     ] {
@@ -1227,6 +1240,174 @@ with tempfile.TemporaryDirectory(dir="/tmp") as d:
             "可变/参数/eval 变量必须退化为 DeleteDynamic: {dynamic_script}"
         );
     }
+}
+
+#[test]
+fn inline_script_resolves_local_calls_and_container_elements() {
+    let patterns = defaults();
+    let check = |cmd| {
+        eval_in(
+            cmd,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        )
+    };
+    for cmd in [
+        r#"node -e 'const {rmSync: clean} = require("node:fs"); const path = require("node:path"); function dir(x) { return path.resolve("build", x) } const rm = x => clean(dir(x), {recursive:true}); for (const {name} of [{name:"a"},{name:"b"}]) rm(name); rm("c")'"#,
+        r#"bun -e 'import {rm} from "node:fs/promises"; const {out:[dir]}={out:["dist"]}; await rm(`${dir}/cache`,{recursive:true})'"#,
+        r#"deno eval --ext=ts 'const clean = (x: string) => Deno.removeSync(x, {recursive:true}); clean("dist")'"#,
+        r#"node -e 'const fs=require("fs"); const p=flag ? "dist" : "cache"; fs.rmSync(p)'"#,
+        r#"python -c 'import shutil; shutil.rmtree("dist" if flag else "build/cache")'"#,
+        r#"node -e 'require("fs").rmSync(require("path").join("out", "/dist"))'"#,
+        r#"python3 -c 'from pathlib import Path
+from shutil import rmtree as clean
+def path(d): return Path("build") / d
+def clear(x): clean(path(x))
+cfg = {"items": [("a",1),("b",2)]}
+for name, n in cfg["items"]: clear(f"{name}/cache")
+clear("dist")'"#,
+        r#"node -e 'const r=/fs.rmSync("x")/; /* fs.rmSync("/") */'"#,
+        r#"python -c 'print("""shutil.rmtree("/") text""")'"#,
+        r#"node script.js --eval 'require("fs").rmSync("/")'"#,
+    ] {
+        assert_eq!(check(cmd), GuardVerdict::Allow, "{cmd}");
+    }
+    for cmd in [
+        r#"node -e 'const fs=require("fs"); function clean(x){fs.rmSync(x,{recursive:true})} clean("dist"); clean("/")'"#,
+        r#"deno eval 'Deno.removeSync("/", {recursive:true})'"#,
+        r#"node -e 'require("fs").rmSync(flag ? "dist" : "/")'"#,
+        r#"python -c 'import shutil; shutil.rmtree("/" if flag else unknown)'"#,
+        r#"node -e 'require("fs").rmSync(require("path").resolve("out", "/"))'"#,
+        r#"node -e 'require("fs").rmSync("/"); function f(){f()} f()'"#,
+        r#"node -e 'function schedule(p) {const clean=()=>require("fs").rmSync(p); setTimeout(clean)} schedule("/"); schedule("dist")'"#,
+        r#"python -c 'import shutil
+p = "/"
+class C:
+    p = "dist"
+    def clear(self): shutil.rmtree(p)'"#,
+        r#"node -e 'class C { purge(){require("fs").rmSync("/", {recursive:true})} }'"#,
+        r#"python3 -c 'import shutil
+for x in ["dist", "/"]: shutil.rmtree(x)'"#,
+        r#"python -c 'import shutil; print(f"""{shutil.rmtree(chr(47)) if False else shutil.rmtree("/")}""")'"#,
+    ] {
+        assert!(
+            matches!(
+                check(cmd),
+                GuardVerdict::Confirm(DangerFinding {
+                    allow_session: false,
+                    ..
+                })
+            ),
+            "{cmd}"
+        );
+    }
+    let cmd = r#"node -e 'const fs = require("fs"); const t = "目录"; for (const p of ["dist", "/outside/cache"]) fs.rmSync(p, {recursive:true})'"#;
+    let GuardVerdict::Confirm(finding) = check(cmd) else {
+        panic!("应指出未授权的循环项")
+    };
+    assert!(
+        matches!(finding.kind, DangerKind::DeletePath { normalized, .. } if normalized.display_string() == "/outside/cache")
+    );
+    let (start, end) = finding.snippet_span.unwrap();
+    assert_eq!(
+        cmd.chars()
+            .skip(start)
+            .take(end - start)
+            .collect::<String>(),
+        "fs.rmSync(p, {recursive:true})"
+    );
+}
+
+#[test]
+fn inline_script_unproven_paths_are_not_authorized() {
+    let patterns = defaults();
+    let check = |cmd: &str| {
+        eval_in(
+            cmd,
+            Some(ShellKind::Bash),
+            "/work/proj",
+            "/work/proj",
+            &patterns,
+        )
+    };
+    for cmd in [
+        r#"node -e 'const fs = require("fs"); fs[process.argv[1]]("dist")'"#,
+        r#"node -e 'const f = x => require("fs").rmSync(x); f("dist"); data.forEach(f)'"#,
+        r#"node -e 'const d={p:"dist"}, alias=d; alias.p=input; require("fs").rmSync(d.p)'"#,
+        r#"node -e 'const dirs=["dist"]; dirs.push(input); for (const d of dirs) require("fs").rmSync(d)'"#,
+        r#"python -c 'import shutil; paths=["cache"]; a=paths; a[0]=user_input; shutil.rmtree(paths[0])'"#,
+        r#"python -c 'import shutil; cfg={"out":"cache"}; cfg.update(data); shutil.rmtree(cfg["out"])'"#,
+        r#"node -e 'process.chdir(input); require("fs").rmSync("dist")'"#,
+        r#"python -c 'import os, shutil; os.chdir(folder); shutil.rmtree("dist")'"#,
+        r#"python -c 'from pathlib import Path; Path(input()).unlink()'"#,
+        r#"python -c 'import shutil
+out = "dist"
+def change():
+    global out
+    out = input()
+change()
+shutil.rmtree(out)'"#,
+        r#"deno eval "$script""#,
+        r#"python -c 'import shutil; d="dist"; exec(code); shutil.rmtree(d)'"#,
+        r#"python -c 'def f(:'"#,
+        r#"node -e 'function bad( {'"#,
+        &format!(
+            "node -e 'for (const p of [{}]) require(\"fs\").rmSync(p)'",
+            "\"dist\",".repeat(1024)
+        ),
+    ] {
+        assert!(
+            matches!(
+                check(cmd),
+                GuardVerdict::Confirm(DangerFinding {
+                    kind: DangerKind::DeleteDynamic,
+                    ..
+                })
+            ),
+            "{cmd}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inline_script_distinguishes_unlink_from_traversing_a_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let ws = root.join("project");
+    let out = root.join("outside");
+    std::fs::create_dir(&ws).unwrap();
+    std::fs::create_dir(&out).unwrap();
+    std::os::unix::fs::symlink(&out, ws.join("link")).unwrap();
+    std::os::unix::fs::symlink(out.join("missing"), ws.join("broken")).unwrap();
+    let check = |cmd| {
+        eval_in(
+            cmd,
+            Some(ShellKind::Bash),
+            ws.to_str().unwrap(),
+            ws.to_str().unwrap(),
+            &defaults(),
+        )
+    };
+    assert_eq!(
+        check(r#"node -e 'require("fs").unlinkSync("link")'"#),
+        GuardVerdict::Allow
+    );
+    assert!(
+        matches!(check(r#"python -c 'import shutil; shutil.rmtree("link/dist")'"#), GuardVerdict::Confirm(DangerFinding {kind: DangerKind::DeletePath {normalized, ..}, ..}) if normalized.display_string() == out.join("dist").to_string_lossy())
+    );
+    assert!(matches!(
+        check(r#"node -e 'require("fs").rmSync("broken/dist")'"#),
+        GuardVerdict::Confirm(DangerFinding {
+            kind: DangerKind::DeleteDynamic,
+            ..
+        })
+    ));
+    assert!(
+        matches!(check(r#"python -c 'import shutil; shutil.rmtree("link/../dist")'"#), GuardVerdict::Confirm(DangerFinding { kind: DangerKind::DeletePath { normalized, .. }, .. }) if normalized.display_string() == root.join("dist").to_string_lossy())
+    );
 }
 
 #[test]
