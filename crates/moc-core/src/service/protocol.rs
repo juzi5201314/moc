@@ -1095,7 +1095,7 @@ impl AgentService for Core {
         let listed = self
             .inner
             .sessions
-            .list_with_finish_reasons()
+            .list_root_summaries()
             .await
             .map_err(to_rpc)?;
         let mut sessions = Vec::with_capacity(listed.len());
@@ -1105,18 +1105,20 @@ impl AgentService for Core {
             .iter()
             .map(|summary| summary.session_id.clone())
             .collect();
-        for (mut session, last_finish_reason) in listed {
+        for summary in listed {
+            let mut session = summary.info;
             if session.agent_preset.as_deref() == Some(crate::agents::preset::PLAN_REVIEWER) {
                 continue;
             }
             session.permission = self.inner.effective_permission(session.permission);
             if !live_ids.contains(&session.id) {
-                let last_outcome = last_finish_reason.as_ref().and_then(|reason| {
+                let last_outcome = summary.last_finish_reason.as_ref().and_then(|reason| {
                     super::events::persisted_outcome_status(reason, Some(session.updated_at_ms))
                 });
                 let waiting_kind = (session.pending_plans > 0)
                     .then_some(moc_protocol::methods::SessionWaitingKind::Plan);
-                if last_outcome.is_some() || waiting_kind.is_some() {
+                let swarm = super::events::cold_swarm_status(summary.swarm, session.lock.is_some());
+                if last_outcome.is_some() || waiting_kind.is_some() || swarm.is_some() {
                     statuses.push(moc_protocol::methods::SessionStatusSummary {
                         session_id: session.id.clone(),
                         version: 0,
@@ -1131,7 +1133,7 @@ impl AgentService for Core {
                         retry_attempt: None,
                         retry_max_attempts: None,
                         last_outcome,
-                        swarm: None,
+                        swarm,
                         title: Some(session.title.clone()),
                         updated_at_ms: Some(session.updated_at_ms),
                     });
