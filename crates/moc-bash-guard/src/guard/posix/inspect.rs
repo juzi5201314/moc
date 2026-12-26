@@ -1,5 +1,6 @@
 //! POSIX 包装器解包、高危命令审查（`rm`/`find`/`chmod`/`xargs`/嵌套执行器）与源码片段定位。
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
@@ -50,6 +51,13 @@ pub(super) struct WrapperUnwrap<'b> {
     pub(super) verb: Option<String>,
     pub(super) args: &'b [&'b ast::Word],
     pub(super) chdir: ChdirOverride,
+}
+
+/// 顶层子句保留两种坐标：正则匹配用字节，授权高亮用字符。
+pub(super) struct SimpleSnippet<'a> {
+    pub(super) text: Cow<'a, str>,
+    pub(super) char_span: Option<(usize, usize)>,
+    byte_span: Option<(usize, usize)>,
 }
 
 struct InlineScriptEnvOverride {
@@ -117,7 +125,7 @@ fn contains_windows_delete_verb(cmd: &str) -> bool {
         })
 }
 
-impl Walker<'_> {
+impl<'a> Walker<'a> {
     pub(super) fn collect_words<'b>(&self, simple: &'b ast::SimpleCommand) -> Vec<&'b ast::Word> {
         let mut out = Vec::new();
         if let Some(name) = &simple.word_or_name {
@@ -2268,12 +2276,7 @@ impl Walker<'_> {
         }
     }
 
-    pub(super) fn inspect_rm(
-        &mut self,
-        args: &[&ast::Word],
-        snippet: &str,
-        snippet_span: Option<(usize, usize)>,
-    ) {
+    pub(super) fn inspect_rm(&mut self, args: &[&ast::Word], snippet: &SimpleSnippet<'_>) {
         let (recursive, _, operands) = self.parse_recursive_cmd_args(args, true);
         if !recursive {
             return;
@@ -2281,8 +2284,8 @@ impl Walker<'_> {
 
         self.inspect_expanded_operands(
             &operands,
-            snippet,
-            snippet_span,
+            &snippet.text,
+            snippet.char_span,
             "safety_guard:posix_rm",
             true,
             false,
@@ -2290,13 +2293,10 @@ impl Walker<'_> {
 
         // 仅当顶层递归 `rm` 完整走完语义检查（含展开为空数组零操作数场景）时记录字节区间，
         // 供正则层精准跳过默认 `rm -rf` 规则，绝不压制用户自定义规则。
-        if self.depth == 0
-            && self.reject.is_none()
-            && let Some((char_start, char_end)) = snippet_span
-            && let (Some(byte_start), Some(byte_end)) =
-                (self.offsets.byte(char_start), self.offsets.byte(char_end))
+        if self.reject.is_none()
+            && let Some(span) = snippet.byte_span
         {
-            self.inspected_rm_spans.push((byte_start, byte_end));
+            self.inspected_rm_spans.push(span);
         }
     }
 
@@ -3121,17 +3121,15 @@ impl Walker<'_> {
         }
     }
 
-    fn word_char_span(&self, word: &ast::Word) -> Option<(usize, usize)> {
+    fn word_char_span(&mut self, word: &ast::Word) -> Option<(usize, usize)> {
         if self.depth != 0 {
             return None;
         }
-        word.loc
-            .as_ref()
-            .map(|loc| (loc.start.index, loc.end.index))
+        self.cursor.word_span(word)
     }
 
     fn inline_script_source_span(
-        &self,
+        &mut self,
         word: &ast::Word,
         resolved_code: &str,
     ) -> Option<ScriptSourceSpan> {
@@ -3154,31 +3152,30 @@ impl Walker<'_> {
         None
     }
 
-    pub(super) fn simple_snippet(&self, words: &[&ast::Word]) -> (String, Option<(usize, usize)>) {
-        let first_loc = words.first().and_then(|w| w.loc.as_ref());
-        let last_loc = words.last().and_then(|w| w.loc.as_ref());
-        let char_span = if self.depth == 0 {
-            first_loc
-                .zip(last_loc)
-                .map(|(f, l)| (f.start.index, l.end.index))
-        } else {
-            None
-        };
-        let first = first_loc.and_then(|l| self.offsets.byte(l.start.index));
-        let last = last_loc.and_then(|l| self.offsets.byte(l.end.index));
-        if let (Some(s), Some(e)) = (first, last)
-            && let Some(slice) = self.source.get(s..e)
+    pub(super) fn simple_snippet(&mut self, words: &[&ast::Word]) -> SimpleSnippet<'a> {
+        if let Some(first) = words.first().and_then(|w| w.loc.as_ref())
+            && let Some(last) = words.last().and_then(|w| w.loc.as_ref())
+            && let (start, end) = (first.start.byte_offset, last.end.byte_offset)
+            && let Some(text) = self.cursor.source().get(start..end)
         {
-            return (slice.to_owned(), char_span);
+            let byte_span = (self.depth == 0).then_some((start, end));
+            return SimpleSnippet {
+                text: Cow::Borrowed(text),
+                char_span: byte_span.and_then(|(s, e)| self.cursor.span(s, e)),
+                byte_span,
+            };
         }
-        (
-            words
-                .iter()
-                .map(|w| w.value.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-            None,
-        )
+        SimpleSnippet {
+            text: Cow::Owned(
+                words
+                    .iter()
+                    .map(|w| w.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            char_span: None,
+            byte_span: None,
+        }
     }
 }
 

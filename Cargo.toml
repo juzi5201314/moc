@@ -49,7 +49,7 @@ fs4 = { version = "1.1", features = ["sync"] }
 futures-util = "0.3"
 tempfile = "3"
 # shell 词法与语法树：bash/POSIX 解析，替代手写分词
-brush-parser = "0.4.0"
+brush-parser = "0.5.0"
 # Full 下的内联脚本分析。两组 AST 与遍历接口分别按同版使用。
 oxc_allocator = "=0.164.0"
 oxc_ast = "=0.164.0"

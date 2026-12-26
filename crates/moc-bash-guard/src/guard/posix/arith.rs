@@ -2027,6 +2027,9 @@ fn command_may_modify(
                     arith_str_writes_control(&c.expr.value, control_vars, options)
                         || arith_has_dynamic_expansion(&c.expr.value, options)
                 }
+                ast::CompoundCommand::ExtendedTest(c) => {
+                    extended_test_may_modify(&c.expr, control_vars, options)
+                }
                 ast::CompoundCommand::ArithmeticForClause(c) => {
                     c.initializer.as_ref().is_some_and(|e| {
                         arith_str_writes_control(&e.value, control_vars, options)
@@ -2042,17 +2045,6 @@ fn command_may_modify(
             }
         }
         ast::Command::Function(_) => true,
-        ast::Command::ExtendedTest(cmd, redirects) => {
-            if let Some(rs) = redirects
-                && rs
-                    .0
-                    .iter()
-                    .any(|r| redirect_may_modify(r, control_vars, options))
-            {
-                return true;
-            }
-            extended_test_may_modify(&cmd.expr, control_vars, options)
-        }
     }
 }
 
@@ -2656,9 +2648,10 @@ fn body_has_break_or_continue(list: &ast::CompoundList, inside_nested_loop: bool
                     }
                     ast::CompoundCommand::Subshell(_)
                     | ast::CompoundCommand::Coprocess(_)
+                    | ast::CompoundCommand::ExtendedTest(_)
                     | ast::CompoundCommand::Arithmetic(_) => false,
                 },
-                ast::Command::Function(_) | ast::Command::ExtendedTest(..) => false,
+                ast::Command::Function(_) => false,
             })
         };
         check_pipe(&ao.first)
