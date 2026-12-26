@@ -29,11 +29,13 @@ function DeferredDiffBody({
   file,
   records,
   maxHeight,
+  fillHeight = false,
 }: {
   sessionId: string;
   file: TranscriptFileDiff;
   records: SessionView["diffs"];
   maxHeight?: number;
+  fillHeight?: boolean;
 }) {
   const signal = viewReadSignal(sessionId);
   const [attempt, setAttempt] = useState(0);
@@ -74,9 +76,13 @@ function DeferredDiffBody({
   // 记录变化时先继续显示上一次的补丁，新结果到达后再替换，避免面板高度塌陷。
   const current = loaded?.path === file.path && loaded.signal === signal ? loaded : undefined;
   return current?.hunks ? (
-    <DiffBody file={{ path: file.path, hunks: current.hunks }} maxHeight={maxHeight} />
+    <DiffBody
+      file={{ path: file.path, hunks: current.hunks }}
+      maxHeight={maxHeight}
+      fillHeight={fillHeight}
+    />
   ) : (
-    <div className="px-3">
+    <div className={cn("px-3", fillHeight && "min-h-0 flex-1 overflow-auto bg-code")}>
       <HistoryReadStatus
         error={current?.error}
         retry={() => {
@@ -155,13 +161,11 @@ export function DiffTabView({ sessionId, path }: { sessionId: string; path: stri
           <FileCodeIcon />
         </IconButton>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto bg-code">
-        {file.historyStat && diffs ? (
-          <DeferredDiffBody sessionId={sessionId} file={file} records={diffs} />
-        ) : (
-          <DiffBody file={file} />
-        )}
-      </div>
+      {file.historyStat && diffs ? (
+        <DeferredDiffBody sessionId={sessionId} file={file} records={diffs} fillHeight />
+      ) : (
+        <DiffBody file={file} fillHeight />
+      )}
     </div>
   );
 }
