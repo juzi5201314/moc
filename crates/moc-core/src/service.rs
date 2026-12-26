@@ -135,6 +135,8 @@ pub(crate) struct CoreInner {
     pub skill_indexes: Arc<RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>>,
     /// 技能目录监听器及其已注册的根目录，由 Core 与阻塞任务共享。
     skill_watcher: Arc<parking_lot::Mutex<runtime::SkillWatcher>>,
+    /// 各活跃工作区的常驻增量文件索引与 OS 文件监听器，供 `@` 文件补全零遍历查询。
+    pub workspace_files: Arc<crate::resources::workspace_index::WorkspaceFileIndex>,
     /// 每个项目一个插件宿主，键与 `project_configs` 相同。
     pub plugin_hosts: Mutex<HashMap<PathBuf, Arc<moc_plugin::PluginHost>>>,
     pub ptc_host: Mutex<Option<Arc<crate::tools::ptc::PtcHost>>>,
@@ -255,6 +257,7 @@ mod config_api;
 mod debug_info;
 pub(crate) mod export;
 mod git;
+pub(crate) use git::git_ignore_paths;
 mod inspect;
 mod mcp_api;
 mod plugin_api;

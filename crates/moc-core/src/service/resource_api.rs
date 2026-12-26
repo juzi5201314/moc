@@ -32,11 +32,51 @@ pub(super) async fn resource_complete(
     ctx: RequestContext,
     params: ResourceCompleteParams,
 ) -> Result<ResourceCompleteResult, RpcError> {
-    let candidates = if let Some(session_id) = params.session_id {
+    let candidates = if let Some(query) = params.prefix.strip_prefix('@') {
+        // 文件补全只需要会话的工作目录，无需初始化技能和工具目录。
+        if query.starts_with('@') {
+            Vec::new()
+        } else {
+            let cwd = if let Some(session_id) = params.session_id.as_deref() {
+                let record = core
+                    .inner
+                    .sessions
+                    .get(session_id)
+                    .await
+                    .map_err(super::to_rpc)?;
+                let cwd = record.state.lock().await.session.cwd.clone();
+                std::path::PathBuf::from(cwd)
+            } else {
+                params
+                    .cwd
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| core.inner.boot.cwd.clone())
+            };
+            let canonical = moc_shared::task::spawn_blocking(move || {
+                std::fs::canonicalize(&cwd).unwrap_or(cwd)
+            })
+            .await
+            .map_err(|error| {
+                RpcError::new(RpcErrorCode::InternalError.code(), error.to_string())
+            })?;
+            core.inner.touch_cwd(&canonical);
+            let entries = core.inner.workspace_files.entries(&canonical).await;
+            let query = query.to_owned();
+            let kind = params.kind;
+            moc_shared::task::spawn_blocking(move || {
+                crate::resources::attach::file_candidates_from_entries(
+                    &entries,
+                    &query,
+                    kind.as_deref(),
+                )
+            })
+            .await
+            .map_err(|error| RpcError::new(RpcErrorCode::InternalError.code(), error.to_string()))?
+        }
+    } else if let Some(session_id) = params.session_id {
         let (record, cwd, skills) = core.resource_context(&ctx, &session_id).await?;
         let tools = core.resource_tools(&ctx, &record, &params.prefix).await?;
         let sessions = core.inner.sessions.clone();
-        // `@` 补全要遍历工作区，放到阻塞线程避免卡住执行器。
         moc_shared::task::spawn_blocking(move || {
             let context = crate::resources::ResourceContext {
                 session_id: &session_id,
@@ -63,13 +103,6 @@ pub(super) async fn resource_complete(
                 .cwd
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| core.inner.boot.cwd.clone());
-            if let Some(query) = params.prefix.strip_prefix('@') {
-                return Ok(crate::resources::attach::file_candidates(
-                    &cwd,
-                    query,
-                    params.kind.as_deref(),
-                ));
-            }
             if params.prefix == "//" || params.prefix == "model:/" {
                 let mut candidates = Vec::new();
                 if params.prefix == "//" && params.kind.as_deref() != Some("session") {

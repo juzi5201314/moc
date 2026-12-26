@@ -52,32 +52,28 @@ pub(super) fn try_open_model_uri_picker(app: &mut App, any_suffix: bool) -> bool
         return false;
     }
     app.completion = None;
-    app.completion_prefix = None;
     app.open_model_uri_picker(range, query.to_owned());
     true
 }
 
 pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedConnection) {
-    if let Some((prefix, _range)) = resource_prefix(&app.prompt)
-        && prefix.starts_with("model://")
-    {
+    app.cancel_resource_completion();
+    let Some((prefix, _)) = resource_prefix(&app.prompt) else {
+        return;
+    };
+    if app.modal.is_some() || prefix.starts_with("model://") {
         app.completion = None;
-        app.completion_prefix = None;
         return;
     }
     let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
-        app.completion_prefix = None;
-        return;
-    };
-    let Some((prefix, _range)) = resource_prefix(&app.prompt) else {
-        app.completion_prefix = None;
         return;
     };
     let revision = app.prompt_revision;
     app.completion_prefix = Some(prefix.clone());
     let client = connection.client.clone();
     let events = app.events.clone();
-    moc_shared::task::spawn(async move {
+    let is_file = prefix.starts_with('@');
+    let request = async move {
         let result = client
             .call::<ResourceComplete>(ResourceCompleteParams {
                 session_id: Some(session_id.clone()),
@@ -94,7 +90,27 @@ pub(super) fn request_resource_completion(app: &mut App, connection: &EmbeddedCo
             prefix,
             result,
         });
+    };
+    app.completion_task = Some(if is_file {
+        queue_file_completion(app.file_completion_gate.clone(), request)
+    } else {
+        moc_shared::task::spawn(request)
     });
+}
+
+fn queue_file_completion(
+    gate: std::sync::Arc<tokio::sync::Mutex<()>>,
+    request: impl Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    // 取消客户端等待不能撤回已发出的 RPC。只取消排队的任务，已发出的请求持锁直到响应，
+    // 旧响应由事件循环按会话、输入代次和前缀丢弃。
+    moc_shared::task::spawn(async move {
+        let guard = gate.lock_owned().await;
+        moc_shared::task::spawn(async move {
+            let _guard = guard;
+            request.await;
+        });
+    })
 }
 
 /// 斜杠与资源补全菜单的鼠标处理：命中条目即选中并确认，点到外部关闭菜单。
@@ -123,6 +139,7 @@ pub(super) fn handle_completion_mouse(
                 true
             } else {
                 app.completion = None;
+                app.cancel_resource_completion();
                 false
             }
         }
@@ -292,7 +309,6 @@ pub(super) fn accept_completion(
     }
     if chosen.source == CompletionSource::Slash && chosen.value == "model://" {
         app.completion = None;
-        app.completion_prefix = None;
         app.open_compact_model_picker(completion.replace_range, String::new());
         return true;
     }
@@ -302,8 +318,74 @@ pub(super) fn accept_completion(
     if chosen.value == "model://" {
         let end = completion.replace_range.start + chosen.value.len();
         app.completion = None;
-        app.completion_prefix = None;
         app.open_model_uri_picker(completion.replace_range.start..end, String::new());
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_latest_file_completion_waits_for_the_in_flight_request() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(crate::theme::Theme::global(), tx);
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let started = sent.clone();
+        app.completion_task = Some(queue_file_completion(
+            app.file_completion_gate.clone(),
+            async move {
+                started.send(1).unwrap();
+                wait.await.unwrap();
+            },
+        ));
+        assert_eq!(received.recv().await, Some(1));
+        for revision in [2, 3] {
+            app.cancel_resource_completion();
+            let sent = sent.clone();
+            app.completion_task = Some(queue_file_completion(
+                app.file_completion_gate.clone(),
+                async move {
+                    sent.send(revision).unwrap();
+                },
+            ));
+            tokio::task::yield_now().await;
+        }
+        assert!(received.try_recv().is_err());
+        release.send(()).unwrap();
+        assert_eq!(received.recv().await, Some(3));
+    }
+
+    #[tokio::test]
+    async fn cancel_resource_completion_aborts_in_flight_task() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(crate::theme::Theme::global(), tx);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+        struct DropGuard(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        app.completion_prefix = Some("@src".into());
+        app.completion_task = Some(tokio::spawn(async move {
+            let _guard = DropGuard(Some(dropped_tx));
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        }));
+        started_rx.await.expect("task started");
+
+        app.cancel_resource_completion();
+        assert!(app.completion_prefix.is_none());
+        assert!(app.completion_task.is_none());
+        tokio::time::timeout(std::time::Duration::from_secs(1), dropped_rx)
+            .await
+            .expect("cancelled task should drop promptly")
+            .expect("drop guard fired");
+    }
 }

@@ -2,13 +2,21 @@ use super::App;
 use crate::widgets::completion::CompletionState;
 
 impl App {
+    /// 取消进行中的资源补全异步任务并清空当前补全前缀。
+    pub fn cancel_resource_completion(&mut self) {
+        if let Some(task) = self.completion_task.take() {
+            task.abort();
+        }
+        self.completion_prefix = None;
+    }
+
     pub fn prompt_changed(&mut self) {
         self.selection = None;
         self.pending_click = None;
         self.selection_copied_at = None;
         self.prompt_revision = self.prompt_revision.wrapping_add(1);
         self.completion = CompletionState::derive(self);
-        self.completion_prefix = None;
+        self.cancel_resource_completion();
     }
 
     /// 插入一个字符。

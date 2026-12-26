@@ -105,12 +105,16 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
                 }
                 // 光标移动后同步刷新斜杠/参数补全状态，避免停留在旧光标对应的过期菜单。
                 app.completion = crate::widgets::completion::CompletionState::derive(app);
-                app.completion_prefix = None;
+                app.cancel_resource_completion();
             }
         }
         Event::Mouse(mouse) => {
             let previous_revision = app.prompt_revision;
+            let previous_cursor = app.prompt.cursor;
             handle_mouse_with_connection(app, connection, mouse);
+            if app.prompt.cursor != previous_cursor {
+                app.cancel_resource_completion();
+            }
             if app.focus == Focus::Prompt && app.prompt_revision != previous_revision {
                 crate::refs::request_inspection(app, connection);
             }
