@@ -1595,6 +1595,17 @@ async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_sta
         },
     );
 
+    // 代理先写入 Failed，after_child 再原子提交停工与协调者唤醒。
+    // 两者之间查看看板，不能提前报空闲，令调用方在唤醒入队前重启。
+    {
+        let mut finishing = Tx::open(inner, &root).await.unwrap();
+        assert!(finishing.store.running.contains(&child_id));
+        super::api::reconcile_members(inner, &mut finishing.state).await;
+        let deploy = finishing.state.member("deploy").unwrap();
+        assert_eq!(deploy.status, SwarmStatus::Working);
+        assert!(!deploy.suspended);
+    }
+
     after_child(inner, &root, &child_id, &child_record)
         .await
         .unwrap();
@@ -1785,6 +1796,126 @@ fn swarm_test_config(extra: &str) -> String {
     format!(
         "[models.roles]\ndefault='demo/main:off'\n[providers.demo]\napi='openai_chat'\nbase_url='http://127.0.0.1:1/v1'\n[providers.demo.models.main]\n{extra}"
     )
+}
+
+#[tokio::test]
+async fn usage_and_view_read_cold_members_without_loading_their_sessions() {
+    use crate::service::{CallOutcome, record_model_usage};
+    use moc_llm::{FinishReason, Message, Usage};
+    use moc_protocol::methods::{
+        ClientInfo, SessionUsage, SessionUsageParams, SwarmView, SwarmViewParams,
+    };
+
+    let (_tmp, core, cfg, root) = test_harness(&swarm_test_config(""), "webui").await;
+    let inner = &core.inner;
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "用量".into(), "demo/main:off".into(), 2)),
+    )
+    .await
+    .unwrap();
+    for name in ["busy", "failed"] {
+        tx.state
+            .add(COORDINATOR, assignment(name, None, "main"), &cfg)
+            .unwrap();
+    }
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.store.disarm();
+    tx.state.mail.clear();
+    // 名册尚未收到失败通知，看板需从磁盘终态补齐。
+    tx.state.member_mut("busy").unwrap().status = SwarmStatus::Working;
+    let [busy, failed] = ["busy", "failed"]
+        .map(|name| tx.state.member(name).unwrap().session_id.clone().unwrap());
+    tx.commit().await.unwrap();
+
+    for (id, input, outcome) in [
+        (
+            &busy,
+            10_000_000_000,
+            CallOutcome::Finished(FinishReason::Stop),
+        ),
+        (&failed, 250, CallOutcome::Failed),
+    ] {
+        record_model_usage(
+            inner,
+            id,
+            "demo/main:off",
+            Usage {
+                input_tokens: input,
+                output_tokens: 30,
+                cached_input_tokens: Some(100),
+                ..Default::default()
+            },
+            500,
+            Some(50),
+            outcome,
+        )
+        .await
+        .unwrap();
+        let reason = (id == &failed).then(|| FinishReason::Other("error".into()));
+        inner
+            .sessions
+            .append_message(id, Message::assistant_text("执行记录"), None, reason)
+            .await
+            .unwrap();
+        inner.sessions.unload(id).await.unwrap();
+    }
+
+    let (client_side, conn) = core.server(Default::default()).connect(65536);
+    let (client, _) = moc_protocol::ClientBuilder::new(ClientInfo {
+        name: "usage".into(),
+        version: "1".into(),
+        frontend: "webui".into(),
+    })
+    .connect(client_side)
+    .await
+    .unwrap();
+    let assert_root_only = || {
+        let loaded = inner.sessions.loaded_records();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].0, root);
+    };
+    assert_root_only();
+    let usage = client
+        .call::<SessionUsage>(SessionUsageParams {
+            session_id: root.clone(),
+        })
+        .await
+        .unwrap();
+    assert_root_only();
+    assert_eq!(usage.total.input_tokens, 10_000_000_250);
+    assert_eq!(usage.total.output_tokens, 60);
+    assert_eq!(usage.total.cached_input_tokens, Some(200));
+    assert_eq!((usage.total.calls, usage.total.failed_calls), (2, 1));
+    let swarm = usage.swarm.unwrap();
+    assert_eq!(swarm.total.input_tokens, usage.total.input_tokens);
+    let member = swarm.members.iter().find(|m| m.name == "busy").unwrap();
+    assert_eq!(member.models[0].input_tokens, 10_000_000_000);
+
+    let board = client
+        .call::<SwarmView>(SwarmViewParams {
+            session_id: root.clone(),
+        })
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    assert_root_only();
+    let busy = board.members.iter().find(|m| m.name == "busy").unwrap();
+    assert_eq!((busy.steps, busy.tokens), (1, 10_000_000_030));
+    let failed = board.members.iter().find(|m| m.name == "failed").unwrap();
+    assert_eq!(failed.status, SwarmStatus::Stopped);
+    assert!(failed.suspended);
+    drop(client);
+    conn.close();
+    conn.wait().await;
+    core.shutdown().await;
 }
 
 #[tokio::test]

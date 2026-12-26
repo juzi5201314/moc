@@ -501,13 +501,14 @@ async fn load_descendant_summary_map<'a>(
     cache.as_ref().expect("后代摘要映射已初始化")
 }
 
-/// 只读对账未完工活跃工蜂的真实运行态：若子代理已 `Failed` 而名册未反映（如历史快照被洗白），
-/// 补齐 `Stopped`、`suspended` 与脱敏原因并刷新脉搏计数。
+#[cfg(test)]
 pub(super) async fn reconcile_members(inner: &Arc<CoreInner>, state: &mut State) {
     let mut cache = None;
     reconcile_members_with_summaries(inner, state, &mut cache).await;
 }
 
+/// 只读对账未完工活跃工蜂的真实运行态：若子代理已 `Failed` 而名册未反映（如历史快照被洗白），
+/// 补齐 `Stopped`、`suspended` 与脱敏原因并刷新脉搏计数。
 async fn reconcile_members_with_summaries(
     inner: &Arc<CoreInner>,
     state: &mut State,
@@ -524,6 +525,11 @@ async fn reconcile_members_with_summaries(
             .filter_map(|m| {
                 let id = m.session_id.as_ref()?;
                 if !m.kind.is_some_and(|k| !k.auxiliary()) || !active(m) || m.done {
+                    return None;
+                }
+                // 运行中的成员由 after_child 将停工和协调者唤醒一起提交。
+                // 此时注册表可能已标记失败，抢先改写名册会短暂误报整群空闲。
+                if m.status == SwarmStatus::Working && !m.suspended {
                     return None;
                 }
                 let rt = agents.items.get(id)?;
