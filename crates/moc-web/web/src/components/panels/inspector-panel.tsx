@@ -17,6 +17,7 @@ import {
 } from "@dnd-kit/core";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
+import { ErrorBoundary } from "@/components/common/error-boundary";
 import {
   EASE_OUT_EXPO,
   EASE_STANDARD,
@@ -293,7 +294,14 @@ function GroupBody({ sessionId, groupId }: { sessionId: string; groupId: GroupId
             dismissible={group.launcher && (group.tabs.length > 0 || groupId === "secondary")}
           />
         ) : (
-          <TabContent sessionId={sessionId} tab={activeTab} />
+          <ErrorBoundary
+            variant="panel"
+            scope={`inspector-tab:${activeTab.ref.kind}`}
+            resetKeys={[sessionId, activeTab.key]}
+            onClose={() => usePanel.getState().closeTab(sessionId, activeTab.key)}
+          >
+            <TabContent sessionId={sessionId} tab={activeTab} />
+          </ErrorBoundary>
         )}
       </div>
     </div>

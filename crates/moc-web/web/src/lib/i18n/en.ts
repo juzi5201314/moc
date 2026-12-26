@@ -2649,4 +2649,19 @@ export const en: Record<MsgKey, string> = {
   "note.compacting": "Compacting context…",
   "note.compacted": "Context compacted",
   "note.trimmed": "Context trimmed",
+
+  // ---------- error boundaries & chunk recovery ----------
+  "eb.reload": "Reload",
+  "eb.reload_page": "Reload page",
+  "eb.root_title": "Something went wrong",
+  "eb.root_desc":
+    "The application encountered an unexpected error. Reload the page to restore your workspace.",
+  "eb.chunk_title": "App updated or failed to load",
+  "eb.chunk_desc":
+    "A required module could not be loaded. Retry or reload the page to get the latest version.",
+  "eb.panel_title": "This view couldn't be rendered",
+  "eb.panel_desc": "The error is isolated to this area. The rest of your workspace remains usable.",
+  "eb.modal_title": "Couldn't open dialog",
+  "eb.inline_failed": "Failed to render this block",
+  "eb.inline_chunk_failed": "Failed to load this block",
 };
