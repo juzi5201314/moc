@@ -257,6 +257,66 @@ async fn history_window_seeks_by_turn_and_keeps_tool_pairs_on_one_work_page() {
 }
 
 #[tokio::test]
+async fn cold_replay_counts_visible_tokens_exactly_after_multiple_compactions() {
+    let directory = tempfile::tempdir().unwrap();
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let id = create_plugin_state_session(&table).await.id;
+    for round in 1..=2 {
+        table
+            .append_message(&id, Message::user_text("此前的对话"), None, None)
+            .await
+            .unwrap();
+        let kept = table
+            .append_message(
+                &id,
+                Message::user_text("保留 🐝 与 mixed 文本。".repeat(32)),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        table
+            .append(
+                &id,
+                EntryPayload::Compaction {
+                    method: "soft".into(),
+                    summary: format!("第 {round} 轮摘要"),
+                    first_kept_id: Some(kept.id().to_owned()),
+                    tokens_before: 120_000,
+                    tokens_after: 24_000,
+                    duration_ms: None,
+                    instructions: None,
+                    model: None,
+                    reminder: None,
+                    pruned_tokens: None,
+                    full: true,
+                    stages: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    table
+        .append_message(&id, Message::assistant_text("压缩后继续"), None, None)
+        .await
+        .unwrap();
+    // 在线追加逐条精确分词，冷回放只要求当前可见区间与之完全一致。
+    let (start, expected) = {
+        let record = table.get(&id).await.unwrap();
+        let state = record.state.lock().await;
+        (state.context_start, state.transcript_token_counts.clone())
+    };
+    table.unload(&id).await.unwrap();
+    let record = table.get(&id).await.unwrap();
+    let state = record.state.lock().await;
+    assert_eq!(state.context_start, start);
+    assert_eq!(state.transcript_token_counts[start..], expected[start..]);
+    assert_eq!(state.transcript_token_counts[start + 1], 0);
+    assert!(state.transcript_token_counts[start] > 0);
+    assert!(state.transcript_token_counts[start + 2] > 0);
+}
+
+#[tokio::test]
 async fn compaction_display_survives_reload_and_pagination_without_entering_context() {
     let directory = tempfile::tempdir().expect("临时目录");
     let table = SessionTable::new(directory.path().join("sessions"), true);
