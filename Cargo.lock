@@ -2910,6 +2910,7 @@ dependencies = [
  "brush-parser",
  "grep-matcher",
  "grep-regex",
+ "moc-env-types",
  "moc-i18n",
  "moc-workspace-hack",
  "oxc_allocator",
@@ -3021,6 +3022,7 @@ dependencies = [
  "moc-ptc-protocol",
  "moc-shared",
  "moc-tok",
+ "moc-web-host",
  "moc-workspace-hack",
  "notify",
  "nucleo-matcher",
@@ -3047,6 +3049,10 @@ dependencies = [
  "xxhash-rust",
  "zstd",
 ]
+
+[[package]]
+name = "moc-env-types"
+version = "0.1.0"
 
 [[package]]
 name = "moc-i18n"
@@ -3167,10 +3173,9 @@ version = "0.1.0"
 dependencies = [
  "fs4",
  "libc",
- "moc-bash-guard",
- "moc-browser",
+ "moc-env-types",
  "moc-i18n",
- "moc-llm",
+ "moc-llm-types",
  "moc-protocol",
  "moc-workspace-hack",
  "parking_lot",
@@ -3251,6 +3256,7 @@ dependencies = [
  "moc-llm",
  "moc-protocol",
  "moc-shared",
+ "moc-web-host",
  "moc-workspace-hack",
  "png",
  "portable-pty",
@@ -3267,6 +3273,18 @@ dependencies = [
  "ttf-parser",
  "uuid",
  "webpx",
+]
+
+[[package]]
+name = "moc-web-host"
+version = "0.1.0"
+dependencies = [
+ "moc-browser",
+ "moc-llm",
+ "moc-protocol",
+ "moc-shared",
+ "moc-workspace-hack",
+ "serde_json",
 ]
 
 [[package]]

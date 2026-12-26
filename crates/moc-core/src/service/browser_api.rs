@@ -12,7 +12,7 @@ use moc_protocol::{RpcError, RpcErrorCode};
 
 use super::CoreInner;
 
-pub use moc_shared::browser_dto::{map_action_hint, map_state_snapshot, probe_report};
+pub use moc_web_host::browser_dto::{map_action_hint, map_state_snapshot, probe_report};
 
 pub(super) async fn probe(params: BrowserProbeParams) -> Result<BrowserProbeResult, RpcError> {
     super::executables::browsers(params.refresh)

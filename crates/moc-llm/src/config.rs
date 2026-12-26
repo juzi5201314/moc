@@ -13,36 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::retry::RetryPolicy;
 use crate::types::{Effort, ReasoningConfig};
-
-/// 线上协议。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum Protocol {
-    /// OpenAI Chat Completions（`/chat/completions`）。
-    #[default]
-    #[serde(rename = "openai_chat")]
-    OpenAiChat,
-    /// OpenAI Responses（`/responses`）。
-    #[serde(rename = "openai_responses")]
-    OpenAiResponses,
-    /// Anthropic Messages（`/messages`）。
-    #[serde(rename = "anthropic_messages")]
-    AnthropicMessages,
-    /// Google Gemini GenerateContent（`/models/{model}:generateContent` / `:streamGenerateContent`）。
-    #[serde(rename = "gemini_generate_content")]
-    GeminiGenerateContent,
-}
-
-impl Protocol {
-    /// 版本前缀之后的路径片段（Gemini 路径包含模型名与动作，由 [`LlmConfig::endpoint_url_for`] 构造）。
-    pub fn path(self) -> &'static str {
-        match self {
-            Protocol::OpenAiChat => "chat/completions",
-            Protocol::OpenAiResponses => "responses",
-            Protocol::AnthropicMessages => "messages",
-            Protocol::GeminiGenerateContent => "models",
-        }
-    }
-}
+pub use moc_llm_types::{Protocol, ThinkingWire};
 
 /// 端点风格。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -165,51 +136,6 @@ pub enum ToolSchemaDialect {
     /// 该模式对 nullable 与异构联合属于有损兼容降级（收窄为单一代表类型并写入 `description`），
     /// 仅在目标网关不兼容标准 JSON Schema 时按需启用。
     FlattenUnions,
-}
-
-/// Chat 协议下思考字段的线上形状。
-///
-/// `thinking` 对象与 `reasoning_effort` 顶层字段可以单独开关：部分厂商只认后者
-/// （Qwen），部分厂商在对象里附带自己的扩展键（Kimi 的 `keep`、GLM 的
-/// `clear_thinking`），都通过本结构表达。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ThinkingWire {
-    /// `thinking` 对象的开关字段名；`None` 表示不发送该对象。
-    pub toggle_field: Option<String>,
-    /// 开启时的类型值。
-    pub enabled_value: String,
-    /// 关闭时的类型值。
-    pub disabled_value: String,
-    /// 推理强度字段名；`None` 表示不发送。
-    pub effort_field: Option<String>,
-    /// 强度值改写表；为空时取 [`Effort`] 的小写原名。
-    pub effort_map: BTreeMap<Effort, String>,
-    /// 追加进 `thinking` 对象的厂商扩展键。
-    pub toggle_extra: serde_json::Map<String, serde_json::Value>,
-}
-
-impl Default for ThinkingWire {
-    fn default() -> Self {
-        Self {
-            toggle_field: None,
-            enabled_value: "enabled".into(),
-            disabled_value: "disabled".into(),
-            effort_field: Some("reasoning_effort".into()),
-            effort_map: BTreeMap::new(),
-            toggle_extra: serde_json::Map::new(),
-        }
-    }
-}
-
-impl ThinkingWire {
-    /// 按 [`Effort`] 取值，未配置改写时用强度原名。
-    pub(crate) fn effort_value(&self, effort: &Effort) -> String {
-        self.effort_map
-            .get(effort)
-            .cloned()
-            .unwrap_or_else(|| effort.as_str().to_owned())
-    }
 }
 
 /// 仅在显式选择 persistent 时生效。Codex 由客户端计时，Native 由 Responses 托管。
