@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useT } from "@/lib/i18n";
+import { useMobile } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { expandTo, setFileRoot } from "@/store/files";
 import { type GroupId, type PanelTab, selectSessionPanel, usePanel } from "@/store/panel";
@@ -592,6 +593,7 @@ export function TabStrip({
   onSelectTab?: () => void;
 }) {
   const t = useT();
+  const mobile = useMobile();
   const panel = usePanel((state) => selectSessionPanel(state, sessionId));
   const group = panel.groups[groupId];
   const isPrimary = groupId === "primary";
@@ -701,14 +703,16 @@ export function TabStrip({
       <div className="flex shrink-0 items-center gap-0.5">
         {isPrimary ? (
           <>
-            <IconButton
-              label={panel.maximized ? t("panel.restore") : t("panel.maximize")}
-              size="sm"
-              active={panel.maximized}
-              onClick={() => usePanel.getState().setMaximized(sessionId)}
-            >
-              {panel.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
-            </IconButton>
+            {!mobile && (
+              <IconButton
+                label={panel.maximized ? t("panel.restore") : t("panel.maximize")}
+                size="sm"
+                active={panel.maximized}
+                onClick={() => usePanel.getState().setMaximized(sessionId)}
+              >
+                {panel.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
+              </IconButton>
+            )}
             <PanelActionsMenu
               sessionId={sessionId}
               split={panel.split}
