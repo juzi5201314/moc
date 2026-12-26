@@ -662,6 +662,54 @@ async fn failed_execute_preserves_completed_reads_in_readable_artifact() {
     harness.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn execute_checks_visible_pages_after_multi_read_bash_forwarding() {
+    use moc_core::hashline::{content_hash, tag_of, tag_text};
+
+    assert!(support::require_moc_bin("PTC 嵌套转发读取"));
+    let upstream = MockServer::builder().start().await;
+    let read = support::tool_stream(vec![(
+        "batch",
+        "execute",
+        json!({
+            "description": "只返回第一份文件的首页和第二份文件的全文",
+            "code": r#"
+                const first = await tools.read({path:'a.txt', limit:1});
+                const both = await tools.bash({description:'Read both files', command:'cat a.txt b.txt'});
+                return first.content + '\n' + both.content.slice(both.content.indexOf('[b.txt#'));
+            "#
+        }),
+    )]);
+    let tag = tag_text(tag_of(content_hash(&["one".into(), "two".into()])));
+    let edit = |path| {
+        json!({
+            "path":path, "tag":tag,
+            "edits":{"replace":[{"from":2,"to":2,"text":"changed"}]}
+        })
+    };
+    let edits = support::tool_stream(vec![
+        ("hidden", "edit", edit("a.txt")),
+        ("visible", "edit", edit("b.txt")),
+    ]);
+    support::mount_tool_rounds(&upstream, [read, edits]).await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let work = h.root.path().join("work");
+    for path in ["a.txt", "b.txt"] {
+        std::fs::write(work.join(path), "one\ntwo\n").unwrap();
+    }
+    let id = h.session(moc_protocol::SessionEngine::Standard).await;
+    h.prompt(&id, "检查转发读取后两份文件的编辑权限").await;
+    let results = support::tool_result_texts(&h.load(&id).await);
+    assert!(results[0].contains("[b.txt#"), "{results:?}");
+    assert!(results[1].contains("E_UNSEEN"), "{results:?}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("b.txt")).unwrap(),
+        "one\nchanged\n"
+    );
+    h.close().await;
+}
+
 #[tokio::test]
 async fn truncated_execute_revokes_nested_read_anchors_and_persists() {
     if !support::require_moc_bin("PTC 截断锚点撤销") {
