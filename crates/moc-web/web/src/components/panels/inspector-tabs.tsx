@@ -40,6 +40,7 @@ import {
   formatAgentStatusLabel,
   isSubagentRetryable,
   isSubagentStoppable,
+  isSwarmSubagent,
   sortSubagents,
   subagentStatusDot,
 } from "@/lib/subagents";
@@ -283,8 +284,9 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
       ) : (
         <ul className="space-y-px px-2 pb-3">
           {agents.map((agent) => {
-            const canStop = isSubagentStoppable(agent.status);
-            const canRetry = isSubagentRetryable(agent.status);
+            const swarm = isSwarmSubagent(agent);
+            const canStop = !swarm && isSubagentStoppable(agent.status);
+            const canRetry = !swarm && isSubagentRetryable(agent.status);
             return (
               <li key={agent.id} className="group/agent relative">
                 <button

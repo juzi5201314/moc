@@ -370,6 +370,50 @@ impl State {
         }
     }
 
+    /// 新增工蜂前检查名册中尚未被 `kill` 的失败/可恢复工蜂（排除刚加入的草稿）：
+    /// 命中所有失败且可恢复成员（`Stopped + suspended + !done`），以及与新成员同组或写范围重叠的挂起成员，
+    /// 仅返回当前调用方有权 `kill` 的名单，用于在 `add` 返回值里提醒协调者/招募者及时清理旧成员。
+    pub(super) fn resumable_stopped_for_add(
+        &self,
+        actor: &str,
+        group: &str,
+        writes: &[String],
+    ) -> Vec<String> {
+        let group = group.trim();
+        let writes: Vec<&str> = writes
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect();
+        self.view
+            .members
+            .iter()
+            .filter(|m| {
+                active(m)
+                    && m.session_id.is_some()
+                    && m.kind.is_some_and(|k| !k.auxiliary())
+                    && !m.done
+                    && m.suspended
+                    && (actor == COORDINATOR || m.recruiter == actor)
+                    && (m.status == SwarmStatus::Stopped
+                        || (!group.is_empty() && m.group.trim().eq_ignore_ascii_case(group))
+                        || (!writes.is_empty()
+                            && !m.writes.is_empty()
+                            && writes.iter().any(|path| {
+                                let prefix =
+                                    Path::new(path.split(['*', '?', '[']).next().unwrap_or_default());
+                                m.writes.iter().any(|p| {
+                                    let p = Path::new(
+                                        p.split(['*', '?', '[']).next().unwrap_or_default(),
+                                    );
+                                    p.starts_with(prefix) || prefix.starts_with(p)
+                                })
+                            })))
+            })
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
     pub fn auxiliary(
         &mut self,
         kind: SwarmKind,

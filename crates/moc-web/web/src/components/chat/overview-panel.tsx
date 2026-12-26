@@ -54,6 +54,7 @@ import {
   isSubagentAutoRecovering,
   isSubagentRetryable,
   isSubagentStoppable,
+  isSwarmSubagent,
   sortSubagents,
   subagentDurationMs,
   subagentStatusDot,
@@ -514,8 +515,9 @@ export function OverviewPanel({ sessionId }: { sessionId: string }) {
           ) : (
             <ul className="space-y-px">
               {agents.map((agent) => {
-                const canStop = isSubagentStoppable(agent.status);
-                const canRetry = isSubagentRetryable(agent.status);
+                const swarm = isSwarmSubagent(agent);
+                const canStop = !swarm && isSubagentStoppable(agent.status);
+                const canRetry = !swarm && isSubagentRetryable(agent.status);
                 const selected = focusedAgentId === agent.id;
                 const durationMs = subagentDurationMs(agent, now);
                 return (

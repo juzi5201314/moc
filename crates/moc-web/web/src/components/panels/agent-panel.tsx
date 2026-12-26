@@ -26,6 +26,7 @@ import {
   isSubagentAutoRecovering,
   isSubagentRetryable,
   isSubagentStoppable,
+  isSwarmSubagent,
   sortSubagents,
   subagentStatusDot,
 } from "@/lib/subagents";
@@ -141,7 +142,7 @@ export function AgentTabView({ sessionId, agentId }: { sessionId: string; agentI
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const autoRecovering = isSubagentAutoRecovering(agentInfo);
   const nowMs = useWindowAwareNow(autoRecovering);
-  const swarm = Boolean(meta?.swarm || agentInfo?.preset?.startsWith("swarm-"));
+  const swarm = Boolean(meta?.swarm || isSwarmSubagent(agentInfo));
   const canStop = !swarm && isSubagentStoppable(agentInfo?.status, meta?.running);
   const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, meta?.running);
   const title = agentInfo?.title || meta?.info.title || agentId;

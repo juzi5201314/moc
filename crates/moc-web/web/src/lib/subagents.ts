@@ -37,6 +37,11 @@ export function isSubagentAutoRecovering(
   return agent?.status === "suspended" && Boolean(agent.auto_recovering);
 }
 
+/** 是否为蜂群成员子代理（由蜂群看板与协调者统一托管，不走普通 `agent/retry` / `agent/stop`）。 */
+export function isSwarmSubagent(agent?: Pick<AgentInfo, "preset"> | null): boolean {
+  return Boolean(agent?.preset?.startsWith("swarm-"));
+}
+
 /** 可手动发起 `agent/retry` 的状态：上游挂起、失败或已停止。 */
 export function isSubagentRetryable(status?: AgentStatus, running?: boolean): boolean {
   if (isSubagentActive(status, running)) return false;

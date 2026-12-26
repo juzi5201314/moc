@@ -229,6 +229,50 @@ impl Store {
         self.last_delta = None;
     }
 
+    /// 只读提取当前蜂群的存活与已淘汰成员集合（供 `agent/list` 与 `session/attach` 投影，不改写磁盘）。
+    pub(super) async fn project_agents(
+        inner: &CoreInner,
+        root: &str,
+    ) -> Option<super::api::SwarmAgentProjection> {
+        let record = inner.sessions.get(root).await.ok()?;
+        let marker = record.state.lock().await.swarm.as_deref().cloned()?;
+        let runtime = inner.runtime(root).await;
+        let mut store = runtime
+            .swarm
+            .get_or_init(Default::default)
+            .lock()
+            .await;
+        if store.commit.as_ref() != Some(&marker) {
+            let record_clone = Arc::clone(&record);
+            let loaded = moc_shared::task::spawn_blocking(move || Self::load(&record_clone, marker))
+                .await
+                .ok()?
+                .ok()?;
+            *store = loaded;
+        }
+        let state = store.data.as_ref()?;
+        let mut active_sessions = HashSet::new();
+        let mut killed_sessions = HashSet::new();
+        for member in &state.view.members {
+            let Some(id) = &member.session_id else {
+                continue;
+            };
+            if member.kind.is_none() {
+                continue;
+            }
+            if member.status == SwarmStatus::Killed {
+                killed_sessions.insert(id.clone());
+            } else {
+                active_sessions.insert(id.clone());
+            }
+        }
+        Some(super::api::SwarmAgentProjection {
+            phase: state.view.summary.phase,
+            active_sessions,
+            killed_sessions,
+        })
+    }
+
     fn load(record: &SessionRecord, commit: Commit) -> Result<Self, CoreError> {
         let pos = commit.position;
         if pos.end > pos.snapshot {

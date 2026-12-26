@@ -485,13 +485,27 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
             }
             "add" => {
                 let a = parse_assignment(&args)?;
+                let resumable_stopped = if phase == SwarmPhase::Planning {
+                    Vec::new()
+                } else {
+                    tx.state
+                        .resumable_stopped_for_add(&actor, &a.group, &a.writes)
+                };
                 tx.state.add(&actor, a, &ctx.config)?;
                 if phase == SwarmPhase::Planning {
                     tx.state.view.summary.version += 1;
                 } else {
                     tx.launch(None).await?;
                 }
-                tx.status(offset, limit)
+                let mut status = tx.status(offset, limit);
+                if !resumable_stopped.is_empty() {
+                    status["resumable_stopped"] = json!(resumable_stopped);
+                    status["hint"] = json!(format!(
+                        "Failed/suspended worker(s) ({}) remain active and resumable; call swarm(action=\"kill\", name=...) for any replaced worker to prevent accidental resume and workspace conflicts.",
+                        resumable_stopped.join(", ")
+                    ));
+                }
+                status
             }
             "submit" => {
                 if tx.state.view.members.len() < 2 {
@@ -558,6 +572,6 @@ async fn invoke(ctx: &ToolCtx, tool: &str, args: Value) -> Result<ToolOutcome, C
         },
     };
     tx.commit().await?;
-    super::scheduler::cancel_sessions(&ctx.core, &stop).await;
+    super::scheduler::retire_sessions(&ctx.core, &root, &stop).await;
     Ok(output(value, end))
 }

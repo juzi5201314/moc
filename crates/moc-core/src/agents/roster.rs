@@ -171,22 +171,46 @@ async fn list_with_peers(
     } else {
         &[]
     };
+    let swarm_root = peers.me.parent_session_id.as_deref().unwrap_or(session_id);
+    let has_swarm = siblings
+        .iter()
+        .chain(&peers.children)
+        .any(|entry| crate::swarm::is_member(&entry.session));
+    // 严格遵守锁序：先读取蜂群归档投影再锁 `inner.agents`，避免与蜂群侧 `store -> agents` 反向死锁。
+    let swarm_projection = if has_swarm {
+        crate::swarm::agent_projection(inner, swarm_root).await
+    } else {
+        None
+    };
     let mut agents = Vec::with_capacity(siblings.len() + peers.children.len());
     for entry in siblings.iter().chain(&peers.children) {
         let id = &entry.session.id;
-        if let Some(runtime) = inner.agents.lock().await.items.get(id) {
-            agents.push(runtime.info.clone());
-            continue;
-        }
-        let last_message = inner.sessions.last_agent_message(id).await;
-        // 读日志期间可能重新启动了代理，运行时投影仍优先于磁盘。
-        if let Some(runtime) = inner.agents.lock().await.items.get(id) {
-            agents.push(runtime.info.clone());
+        let mut info = if let Some(runtime) = inner.agents.lock().await.items.get(id) {
+            runtime.info.clone()
         } else {
-            let mut info = info_from_session(&entry.session, entry.status, entry.suspend_reason);
-            info.last_message = last_message;
-            agents.push(info);
+            let last_message = inner.sessions.last_agent_message(id).await;
+            // 读日志期间可能重新启动了代理，运行时投影仍优先于磁盘。
+            if let Some(runtime) = inner.agents.lock().await.items.get(id) {
+                runtime.info.clone()
+            } else {
+                let mut info =
+                    info_from_session(&entry.session, entry.status, entry.suspend_reason);
+                info.last_message = last_message;
+                info
+            }
+        };
+        if crate::swarm::is_member(&entry.session)
+            && entry.session.parent_session_id.as_deref() == Some(swarm_root)
+            && swarm_projection
+                .as_ref()
+                .is_some_and(|proj| proj.should_archive(&info.id, info.status))
+        {
+            info.status = AgentStatus::Archived;
+            info.suspend_reason = None;
+            info.auto_recovering = false;
+            info.retry_at_ms = None;
         }
+        agents.push(info);
     }
     agents.sort_unstable_by(|left, right| {
         right
