@@ -10,7 +10,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024，Rust 1.8
   - 文档测试：`cargo test --workspace --locked --doc`
   - Schema 新鲜度：`cargo test -p moc-protocol --features schema --locked --test protocol_schema`
   - 单 crate 迭代：`cargo test -p <crate>`
-  - CI 等价命令：`cargo nextest run --workspace --locked && cargo test --workspace --locked --doc && cargo test -p moc-protocol --features schema --locked --test protocol_schema`
+  - CI 等价命令（使用 `.github/workflows/ci.yml` 指定的 nightly，`.cargo/config.toml` 依赖 `profile-rustflags`）：`cargo nextest run --workspace --locked && cargo test --workspace --locked --doc && cargo test -p moc-protocol --features schema --locked --test protocol_schema`
 - **前端（`crates/moc-web/web/`）**：`pnpm lint`（biome）/ `pnpm build`（tsc + vite）/ `pnpm test`（vitest）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。
 - **上下文压缩测评**：`cargo test --locked -p moc-core --example compaction_lab` 离线验证。`cargo run --locked -p moc-core --example compaction_lab -- --help` 查看交付对照、只读探针、复评和缓存诊断。在线运行必须现场指定 `--model`，结果放在仓库外。`round-NN/adoption.json` 记录 `soft` 摘要的采纳过程（见 `docs/compaction-lab.md`）。
