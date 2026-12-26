@@ -159,6 +159,16 @@ pub(crate) async fn spawn(
     session_id: String,
     spec: SpawnSpec,
 ) -> Result<AgentSpawnResult, CoreError> {
+    spawn_with_awaited(inner, capabilities, session_id, spec, false).await
+}
+
+pub(super) async fn spawn_with_awaited(
+    inner: Arc<CoreInner>,
+    capabilities: ClientCapabilitySnapshot,
+    session_id: String,
+    spec: SpawnSpec,
+    awaited: bool,
+) -> Result<AgentSpawnResult, CoreError> {
     let task = validate_text(&spec.task, "task")?;
     let parent = parent_snapshot(&inner, &session_id).await?;
     if parent.swarm_role().is_some() {
@@ -262,7 +272,10 @@ pub(crate) async fn spawn(
         info.id.clone(),
         task,
         cancel,
-        Wakeup::default(),
+        Wakeup {
+            awaited,
+            ..Default::default()
+        },
     )
     .await?;
     let info = current_info(&inner, &info.id).await?;

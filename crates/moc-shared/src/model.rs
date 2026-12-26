@@ -58,7 +58,7 @@ pub fn model_cost(
 
 pub fn usage_cost(models: &[ModelInfo], row: &ModelUsageSummary) -> Option<f64> {
     if row.calls == 0 {
-        return Some(0.0);
+        return None;
     }
     let pricing = row
         .pricing
@@ -82,7 +82,7 @@ pub fn format_cost(value: Option<f64>) -> String {
     }
 }
 
-/// 计算整场会话（或按来源筛选）的估算总费用；任一模型缺少单价时返回 `None`，避免展示不完整总价。
+/// 计算整场会话（或按来源筛选）的估算总费用；无实际调用或有调用的模型缺少单价时返回 `None`。
 pub fn session_cost(
     models: &[ModelInfo],
     usage: &SessionUsageResult,
@@ -91,7 +91,7 @@ pub fn session_cost(
     let mut has_row = false;
     let mut total = 0.0;
     for row in &usage.models {
-        if source.is_some_and(|want| row.source != want) {
+        if source.is_some_and(|want| row.source != want) || row.calls == 0 {
             continue;
         }
         has_row = true;
@@ -106,7 +106,7 @@ pub fn fusion_cost_line(models: &[ModelInfo], usage: &SessionUsageResult) -> Opt
     if !usage
         .models
         .iter()
-        .any(|row| row.source == UsageSource::Sidekick)
+        .any(|row| row.source == UsageSource::Sidekick && row.calls > 0)
     {
         return None;
     }

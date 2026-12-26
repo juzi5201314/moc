@@ -217,6 +217,8 @@ pub enum SessionUpdate {
         prompt_id: String,
         agent_id: Option<String>,
     },
+    /// 当前会话是否存在尚未收回或未接管的 Fusion 搭档交接。
+    FusionPendingChanged { pending: bool },
     /// 运行中工具的进度快照（`wait_agent` 和阻塞 `sidekick`）。
     ToolProgress {
         /// 提示 ID。
@@ -642,6 +644,7 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "agent_message" => AgentMessage { meta: req, body: req },
         "agent_result" => AgentResult { entry_id: req, at_ms: req, meta: req, body: req },
         "fusion_wait" => FusionWait { prompt_id: req, agent_id: opt },
+        "fusion_pending_changed" => FusionPendingChanged { pending: req },
         "tool_progress" => ToolProgress { prompt_id: req, tool_call_id: req, rows: req },
         "tool_batch_started" => ToolBatchStarted { prompt_id: req, batch_id: req, calls: req },
         "prompt_started" => PromptStarted { prompt_id: req, model: req, at_ms: req, user_entry_id: opt },

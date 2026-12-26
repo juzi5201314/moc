@@ -12,12 +12,114 @@ use moc_protocol::methods::TranscriptEntry;
 use std::collections::BTreeSet;
 
 impl SessionTable {
-    /// 同一个搭档可执行多轮交接。主会话保留了搭档 ID 时，仍需按消息锚点同步
-    /// 搭档的上下文、工具结果和用量。整个搭档被撤回时沿用原有的孤儿标记。
-    pub(crate) async fn sync_fusion_history(
+    /// 预校验前滚链与目标条目，返回 `(post_redo_has_fusion, post_redo_referenced_agents)`。
+    pub(crate) async fn preview_redo_refs(
         &self,
+        session_id: &str,
+        entry_id: &TranscriptEntryId,
+    ) -> Result<(bool, BTreeSet<String>), CoreError> {
+        let record = self.get(session_id).await?;
+        let state = record.state.lock().await;
+        let tip = state.entries.last().map(StoredEntry::id);
+        let stash = record.rewind_stash.lock();
+        let chained = stash
+            .last()
+            .and_then(|tail| tail.first())
+            .is_some_and(|first| first.parent_id() == tip);
+        if !chained {
+            return Err(CoreError::Session(t!("core.err.redo_empty").into_owned()));
+        }
+        let tail = stash.last().expect("栈顶已校验非空");
+        let Some(pos) = tail.position(entry_id.as_str()) else {
+            return Err(CoreError::Session(
+                t!("core.err.redo_target_missing", id = entry_id.as_str()).into_owned(),
+            ));
+        };
+        let mut restored = state.log_entries();
+        restored.extend_from_slice(&tail[..=pos]);
+        let has_fusion = state.has_fusion
+            || tail[..=pos].iter().any(|entry| {
+                matches!(
+                    entry,
+                    entries::Entry::ModelChange { model, .. }
+                        if crate::config::model::is_fusion_selector(model)
+                )
+            });
+        Ok((has_fusion, entries::referenced_agent_ids(&restored)))
+    }
+
+    /// 在改写 Lead 日志之前，先停住仍在运行的关联搭档、取得提示锁并确认写租约。
+    pub(crate) async fn lock_fusion_sidekicks(
+        &self,
+        inner: &crate::service::CoreInner,
         lead: &super::SessionRecord,
         frontend: &str,
+    ) -> Result<Vec<(String, tokio::sync::OwnedMutexGuard<()>)>, CoreError> {
+        self.lock_fusion_sidekicks_for(inner, lead, frontend, None, false)
+            .await
+    }
+
+    /// `post_redo_refs` 非空时（`redo`）：即使当前尚未进入 Fusion 或搭档当前处于孤儿表，
+    /// 只要前滚后会被重新引用，也一并加锁以便回滚/前滚同步。
+    pub(crate) async fn lock_fusion_sidekicks_for(
+        &self,
+        inner: &crate::service::CoreInner,
+        lead: &super::SessionRecord,
+        frontend: &str,
+        post_redo_refs: Option<&BTreeSet<String>>,
+        force_fusion: bool,
+    ) -> Result<Vec<(String, tokio::sync::OwnedMutexGuard<()>)>, CoreError> {
+        let lead_id = {
+            let state = lead.state.lock().await;
+            if (!force_fusion && !state.has_fusion) || state.session.is_subagent() {
+                return Ok(Vec::new());
+            }
+            state.session.id.clone()
+        };
+        let orphans = self.orphan_marks(&lead_id).await;
+        let mut locks = Vec::new();
+        for child in self.peer_summaries(&lead_id).await? {
+            let id = child.info.id;
+            if child.info.parent_session_id.as_ref() != Some(&lead_id)
+                || !crate::agents::roles::is_sidekick(child.info.agent_preset.as_deref())
+            {
+                continue;
+            }
+            let retained_after_op = match post_redo_refs {
+                Some(refs) => refs.contains(&id),
+                None => !orphans.contains(&id),
+            };
+            if !retained_after_op {
+                continue;
+            }
+            let record = self.get(&id).await?;
+            let might_sync = !record.rewind_stash.lock().is_empty()
+                || !record.state.lock().await.fusion_anchors.is_empty();
+            if !might_sync {
+                continue;
+            }
+            let lock = match record.try_prompt_lock() {
+                Ok(lock) => lock,
+                Err(_) => {
+                    // 后台搭档可能因 Lead 早退（MaxTurns/compacted/LoopDetected）仍在运行；
+                    // 先停止并等其收尾，若仍拿不到锁则在修改 Lead 之前失败返回。
+                    let _ = crate::agents::stop(inner, lead_id.clone(), id.clone(), None).await;
+                    inner.runtime(&id).await.wait_agent_finish().await;
+                    record.try_prompt_lock()?
+                }
+            };
+            self.ensure_write_lease(&id, &record, frontend).await?;
+            locks.push((id, lock));
+        }
+        Ok(locks)
+    }
+
+    /// 同一个搭档可执行多轮交接。主会话保留了搭档 ID 时，仍需按消息锚点同步
+    /// 搭档的上下文、工具结果和用量。整个搭档被撤回时沿用原有的孤儿标记。
+    pub(crate) async fn sync_fusion_history_locked(
+        &self,
+        lead: &super::SessionRecord,
+        locks: Vec<(String, tokio::sync::OwnedMutexGuard<()>)>,
     ) -> Result<Vec<String>, CoreError> {
         let state = {
             let state = lead.state.lock().await;
@@ -26,14 +128,11 @@ impl SessionTable {
             }
             state.clone()
         };
-        let mut changed = Vec::new();
+        // Lead 改写后须重新读取孤儿标记，避免把刚被回退孤立的搭档误截成空会话头。
         let orphans = self.orphan_marks(&state.session.id).await;
-        for child in self.peer_summaries(&state.session.id).await? {
-            let id = child.info.id;
-            if child.info.parent_session_id.as_ref() != Some(&state.session.id)
-                || !crate::agents::roles::is_sidekick(child.info.agent_preset.as_deref())
-                || orphans.contains(&id)
-            {
+        let mut changed = Vec::new();
+        for (id, _lock) in locks {
+            if orphans.contains(&id) {
                 continue;
             }
             let record = self.get(&id).await?;
@@ -49,8 +148,6 @@ impl SessionTable {
             if !needs_sync {
                 continue;
             }
-            let _lock = record.try_prompt_lock()?;
-            self.ensure_write_lease(&id, &record, frontend).await?;
             let mut entries = record.state.lock().await.log_entries();
             let cut = |entry: &entries::Entry| {
                 matches!(entry,
@@ -297,6 +394,74 @@ impl SessionTable {
     /// assistant 消息里排在该调用之后、结果随尾部被砍的兄弟调用回到「未
     /// 回答」状态，由下一次提示的 pending 修补自动补齐标记。截断引用的子代理
     /// 按与 [`Self::rewind`] 相同的规则标孤儿。返回待重放的调用。
+    pub(crate) async fn validate_reask_target(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+    ) -> Result<(), CoreError> {
+        let record = self.get(session_id).await?;
+        let state = record.state.lock().await;
+        Self::find_reask_target(&state, tool_call_id).map(|_| ())
+    }
+
+    fn find_reask_target(
+        state: &super::state::SessionState,
+        tool_call_id: &str,
+    ) -> Result<(ToolCall, usize), CoreError> {
+        let pos_call = state
+            .entries
+            .iter()
+            .position(|entry| {
+                matches!(
+                    entry.message_entry(),
+                    Some(TranscriptEntry { message, .. })
+                        if message.role == Role::Assistant
+                            && message
+                                .content
+                                .tool_call_ids()
+                                .any(|id| id == tool_call_id)
+                )
+            })
+            .ok_or_else(|| {
+                CoreError::Session(t!("core.err.rewind_tool_call", id = tool_call_id).into_owned())
+            })?;
+        let Some(TranscriptEntry { message, .. }) = state.entries[pos_call].message_entry() else {
+            unreachable!("position 已锁定 assistant 消息");
+        };
+        let call = message
+            .content
+            .with_parts(|parts| {
+                parts.iter().find_map(|part| match part {
+                    moc_llm::ContentPart::ToolCall(call) if call.id == tool_call_id => {
+                        Some(call.clone())
+                    }
+                    _ => None,
+                })
+            })
+            .expect("position 已锁定调用");
+        if call.name != "ask" {
+            return Err(CoreError::Session(
+                t!("core.err.reask_not_ask", id = call.id, name = call.name).into_owned(),
+            ));
+        }
+        let Some(offset) = state.entries[pos_call + 1..].iter().position(|entry| {
+            matches!(
+                entry.message_entry(),
+                Some(TranscriptEntry { message, .. })
+                    if message.role == Role::Tool
+                        && message
+                            .content
+                            .tool_result_ids()
+                            .any(|id| id == tool_call_id)
+            )
+        }) else {
+            return Err(CoreError::Session(
+                t!("core.err.reask_no_result").into_owned(),
+            ));
+        };
+        Ok((call, pos_call + 1 + offset))
+    }
+
     pub async fn prepare_reask(
         &self,
         session_id: &str,
@@ -305,63 +470,7 @@ impl SessionTable {
         let record = self.get(session_id).await?;
         let (call, kept, tail) = {
             let state = record.state.lock().await;
-            let pos_call = state
-                .entries
-                .iter()
-                .position(|entry| {
-                    matches!(
-                        entry.message_entry(),
-                        Some(TranscriptEntry { message, .. })
-                            if message.role == Role::Assistant
-                                && message
-                                    .content
-                                    .tool_call_ids()
-                                    .any(|id| id == tool_call_id)
-                    )
-                })
-                .ok_or_else(|| {
-                    CoreError::Session(
-                        t!("core.err.rewind_tool_call", id = tool_call_id).into_owned(),
-                    )
-                })?;
-            let Some(TranscriptEntry { message, .. }) = state.entries[pos_call].message_entry()
-            else {
-                unreachable!("position 已锁定 assistant 消息");
-            };
-            let call = message
-                .content
-                .with_parts(|parts| {
-                    parts.iter().find_map(|part| match part {
-                        moc_llm::ContentPart::ToolCall(call) if call.id == tool_call_id => {
-                            Some(call.clone())
-                        }
-                        _ => None,
-                    })
-                })
-                .expect("position 已锁定调用");
-            if call.name != "ask" {
-                return Err(CoreError::Session(
-                    t!("core.err.reask_not_ask", id = call.id, name = call.name).into_owned(),
-                ));
-            }
-            // 结果条目：调用消息之后、装着该调用结果的第一条 Tool 消息。
-            // 找不到说明这次提问还没收场——卡片仍挂着，没有可「重新」的回答。
-            let Some(offset) = state.entries[pos_call + 1..].iter().position(|entry| {
-                matches!(
-                    entry.message_entry(),
-                    Some(TranscriptEntry { message, .. })
-                        if message.role == Role::Tool
-                            && message
-                                .content
-                                .tool_result_ids()
-                                .any(|id| id == tool_call_id)
-                )
-            }) else {
-                return Err(CoreError::Session(
-                    t!("core.err.reask_no_result").into_owned(),
-                ));
-            };
-            let end = pos_call + 1 + offset;
+            let (call, end) = Self::find_reask_target(&state, tool_call_id)?;
             (
                 call,
                 state.entries[..end]

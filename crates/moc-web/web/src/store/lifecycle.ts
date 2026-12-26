@@ -378,6 +378,7 @@ function applySnapshotToStores(
     view.grillDecisions = snapshot.grill_decisions ?? page?.grill_decisions ?? [];
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
+    view.fusionPending = Boolean(snapshot.fusion_pending);
     const nextAgents: typeof view.agents = {};
     for (const agent of snapshot.agents ?? []) {
       if (agent.parent_id !== sessionId) continue;

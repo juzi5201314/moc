@@ -55,6 +55,7 @@ impl App {
         }
         let clm_active = info.engine == SessionEngine::ClmExperimental;
         let session_id = info.id.clone();
+        let same_session = self.session.as_ref().is_some_and(|prev| prev.id == info.id);
         self.reset_prompt_state();
         // 默认按可写处理；只读加载由 `AppEvent::Loaded` 在处理完本函数后标回。
         self.read_only = false;
@@ -71,6 +72,9 @@ impl App {
         self.goal = None;
         self.grill_decisions.clear();
         self.grill_decisions_overlay = None;
+        if !same_session {
+            self.fusion_pending = false;
+        }
         self.session = Some(info);
         self.blocks = blocks;
         self.context_usage = None;
@@ -109,8 +113,9 @@ impl App {
     /// `prompt_running` 不在其中：提示收尾要清它，切会话则按会话级在飞记账重算。
     pub(super) fn reset_prompt_state(&mut self) {
         self.resolve_tool_previews(Vec::new());
-        // 提示收尾或切会话：在途的重试倒数先定稿，不留悬挂状态。
+        // 提示收尾或切会话：在途的重试倒数先定稿，瞬态告警一并清除。
         self.finish_retry_wait();
+        self.clear_transient_notice();
         self.provider_wait = None;
         self.mcp_connecting.clear();
         self.persistent_deadline = None;
@@ -147,6 +152,9 @@ impl App {
         }
         if let Some(wait) = &mut self.retry_wait {
             wait.note_index += blocks.len();
+        }
+        if let Some(notice) = &mut self.transient_notice {
+            notice.note_index += blocks.len();
         }
         blocks.append(&mut self.blocks);
         self.blocks = blocks;

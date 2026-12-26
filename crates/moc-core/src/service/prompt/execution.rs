@@ -71,6 +71,8 @@ pub(super) fn run_prompt_locked<'a>(
         source,
         images,
         first_prompt,
+        prepared_sidekick,
+        abandoned_ptc_journals,
     } = input::prepare(&inner, op, &mut params, &record, &run).await?;
     let project_config = Arc::clone(&project.config);
     let runtime = inner.runtime(&params.session_id).await;
@@ -312,22 +314,33 @@ pub(super) fn run_prompt_locked<'a>(
     if !crate::config::model::is_fusion_selector(&state_snapshot.model)
         && !subagent
         && state_snapshot.swarm.is_none()
+        && mode == crate::service::mode::Mode::Default
     {
         let pending = record.state.lock().await.pending_sidekick.clone();
         if let Some(id) = pending {
-            // 单模型真正收到新一轮输入后，任务所有权转给主会话。仅切换模型不会走到这里，
+            // 单模型真正收到新一轮默认输入后，任务所有权转给主会话。仅切换模型或只读查询不会走到这里，
             // 因此用户可以在没有新请求的情况下切回 Fusion 并继续原 Sidekick。
             collection::take_over(&inner, &params.session_id, &id)
                 .await
                 .map_err(PromptError::from)?;
         }
+        for dir in abandoned_ptc_journals {
+            crate::tools::ptc::clear_journal(&dir).await;
+        }
     }
     let mut join_sidekick = run == PromptRun::Retry;
-    if let Some(pair) = fusion {
+    if let Some(prepared) = prepared_sidekick {
+        crate::agents::sidekick::launch_resume(&inner, op, prepared).await?;
+        join_sidekick = true;
+    } else if let Some(pair) = fusion {
         let pending = record.state.lock().await.pending_sidekick.clone();
         if let Some(id) = pending {
             let desired = project_config.resolve_model(&pair.sidekick)?;
-            match crate::agents::sidekick::resume_pending(&inner, op, &id, &desired).await {
+            match Box::pin(crate::agents::sidekick::resume_pending(
+                &inner, op, &id, &desired,
+            ))
+            .await
+            {
                 Err(error @ crate::CoreError::Llm(_)) => {
                     guard.fail_partner_compaction(error, &desired.selector);
                 }
@@ -1617,7 +1630,7 @@ pub(super) fn run_prompt_locked<'a>(
             call_grants: crate::sandbox::SandboxGrants::default(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };
-        let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls)
+        let batch = Box::pin(execute_tool_batch(&inner, &tool_ctx, &record, &calls))
             .await
             .map_err(PromptError::tool)?;
         if batch.suspend_turn {

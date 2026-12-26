@@ -1095,6 +1095,9 @@ pub(crate) fn apply_plan_execution_loaded(
                     &loaded.child_calls,
                 ),
             );
+            if let Some(pending) = app.attached_fusion_pending.remove(&id) {
+                app.fusion_pending = pending;
+            }
             detach_unused_subscriptions(app, connection);
             app.todos = loaded.todos;
             app.goal = loaded.goal;

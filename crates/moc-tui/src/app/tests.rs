@@ -706,6 +706,27 @@ fn session_usage_snapshot_prices_rows_by_their_own_model() {
         moc_shared::model::fusion_cost_line(&app.models, &usage).as_deref(),
         Some("Lead ≈ $2.48 · Sidekick ≈ —")
     );
+    usage.models[1].calls = 0;
+    assert_eq!(moc_shared::model::usage_cost(&app.models, &usage.models[1]), None);
+    assert_eq!(moc_shared::model::fusion_cost_line(&app.models, &usage), None);
+    assert!(
+        (moc_shared::model::session_cost(&app.models, &usage, Some(UsageSource::Session)).unwrap()
+            - 2.48)
+            .abs()
+            < 1e-9
+    );
+    assert_eq!(
+        moc_shared::model::session_cost(&app.models, &usage, Some(UsageSource::Sidekick)),
+        None
+    );
+    // 移除缺价的 Subagent 行后，未调用的缺价 Sidekick 不得影响总价或状态栏完整度。
+    usage.models.truncate(2);
+    assert!((moc_shared::model::session_cost(&app.models, &usage, None).unwrap() - 2.48).abs() < 1e-9);
+    app.apply_session_usage(2, usage.clone());
+    assert!(!app.cost_incomplete, "未调用的缺价搭档不得将状态栏费用标为不完整");
+    let mut all_zero = usage;
+    all_zero.models[0].calls = 0;
+    assert_eq!(moc_shared::model::session_cost(&app.models, &all_zero, None), None);
 }
 
 /// 会话选择器应按 `app.model_levels` 恢复非当前模型上次选择的思考等级，而不是回落到最高等级；

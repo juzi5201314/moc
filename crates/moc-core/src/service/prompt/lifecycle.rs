@@ -196,17 +196,16 @@ pub(crate) fn run_prompt_with_lock(
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let is_swarm_start = run == PromptRun::Swarm;
     let sequence_before = record.state.lock().await.prompt_sequence;
-    let mut result = run_prompt_locked(
+    let mut result = Box::pin(run_prompt_locked(
         Arc::clone(&inner),
         &scoped_op,
         params,
         Arc::clone(&record),
         run,
-    )
+    ))
     .await;
     if !op_ctx.cancel.is_cancelled() {
         if partner
-            && let Some(parent) = parent_guard
             && let Err(error) = &result
             && error.model_failure
         {
@@ -219,11 +218,32 @@ pub(crate) fn run_prompt_with_lock(
                     state.prompt_sequence,
                 )
             };
-            parent.fail_fusion(error.clone(), &model_selector);
-            if let Some(parent_id) = parent_id {
-                let _ =
-                    crate::agents::sidekick::collection::suspend(&inner, &parent_id, &session_id)
-                        .await;
+            let live_parent = match parent_id.as_deref() {
+                Some(parent_id) => inner.runtime(parent_id).await.guard.lock().clone(),
+                None => None,
+            };
+            // 必须先持久化挂起状态再唤醒/取消父回合，避免父回合读不到挂起交接而跳过等待收尾。
+            if let Some(parent_id) = &parent_id
+                && let Err(suspend_err) =
+                    crate::agents::sidekick::collection::suspend(&inner, parent_id, &session_id)
+                        .await
+            {
+                tracing::warn!(%suspend_err, "持久化 Fusion 搭档挂起状态失败");
+            }
+            if let Some(parent) = live_parent {
+                parent.fail_fusion(error.clone(), &model_selector);
+            } else {
+                let _ = inner
+                    .sessions
+                    .append(
+                        &session_id,
+                        crate::session::entries::EntryPayload::SessionSuspend {
+                            reason: moc_protocol::methods::SuspendReasonKind::Escalated,
+                            detail: Some(error.rpc.message.clone()),
+                            terminated_jobs: Vec::new(),
+                        },
+                    )
+                    .await;
             }
             result = Ok(PromptResult {
                 session_id: session_id.clone(),
@@ -247,7 +267,7 @@ pub(crate) fn run_prompt_with_lock(
                 state.pending_sidekick.clone()
             };
             if let Some(id) = pending {
-                crate::agents::sidekick::settle_failure(&inner, &id).await;
+                crate::agents::sidekick::settle_failure(&inner, &session_id, &id).await;
             }
         }
     }
@@ -298,6 +318,21 @@ pub(crate) fn run_prompt_with_lock(
     } else {
         result
     };
+    // Lead 在非收回出口（compacted / LoopDetected / MaxTurns / Length / 自身挂起）结束时，
+    // 冻结仍在运行的后台搭档，避免其脱离主回合后丢失失败通知或悬挂。
+    if !partner
+        && !op_ctx.cancel.is_cancelled()
+        && matches!(
+            result.as_ref().map(|outcome| &outcome.finish_reason),
+            Ok(FinishReason::LoopDetected
+                | FinishReason::MaxTurns
+                | FinishReason::Length
+                | FinishReason::Other(_))
+        )
+        && let Some(id) = record.state.lock().await.pending_sidekick.clone()
+    {
+        crate::agents::sidekick::settle_failure(&inner, &session_id, &id).await;
+    }
     *runtime.guard.lock() = None;
     *runtime.goal_active_round.lock() = None;
     let finish_reason = match &result {

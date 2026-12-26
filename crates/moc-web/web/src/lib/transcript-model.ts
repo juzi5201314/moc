@@ -396,6 +396,8 @@ export type SessionView = {
   /** Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。 */
   grillDecisions: GrillDecision[];
   swarm: SwarmSummary | null;
+  /** 是否存在尚未收回或接管的 Fusion 搭档交接。 */
+  fusionPending: boolean;
   /** 附着或 /pause 时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
   recoverable: RecoverableWorkSummary | null;
   swarmRecoveryDismissed: boolean;
@@ -436,6 +438,7 @@ export function createView(info: SessionInfo): SessionView {
     goal: null,
     grillDecisions: [],
     swarm: null,
+    fusionPending: false,
     recoverable: null,
     swarmRecoveryDismissed: false,
     hasRetryNotice: false,
@@ -2545,9 +2548,10 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "tool_started": {
+      // 转发的 work/ 工具启动同样表明对端已恢复执行，需清掉瞬态重试/等待提示。
+      clearTransientNotice(view, update.prompt_id);
       // 并行操作与主响应独立提交；它不能截断思考、吞掉空白或让待重试的文字提前定稿。
       if (!update.tool_call_id.startsWith("work/")) {
-        clearTransientNotice(view, update.prompt_id);
         closeReasoning(view, now);
         if (view.live) {
           view.live.generationCommitted = true;
@@ -3076,6 +3080,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "goal_changed":
       view.goal = update.goal ?? null;
+      break;
+    case "fusion_pending_changed":
+      view.fusionPending = update.pending;
       break;
     case "swarm_changed": {
       const prev = view.swarm;

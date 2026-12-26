@@ -389,10 +389,6 @@ async fn event_loop(
                                 note.push_str("\n\n");
                                 note.push_str(&usage::swarm_lines(swarm, &app.models, width.saturating_sub(3)).join("\n"));
                             }
-                            if let Some(line) = moc_shared::model::fusion_cost_line(&app.models, &result) {
-                                note.push('\n');
-                                note.push_str(&line);
-                            }
                             note
                         });
                         app.apply_session_usage(request, result);
@@ -580,6 +576,7 @@ async fn event_loop(
                         swarm,
                         last_outcome,
                         grill_decisions,
+                        fusion_pending,
                     }) => {
                         if let Some(old_sub) = app
                             .attached_sessions
@@ -610,11 +607,16 @@ async fn event_loop(
                         }
                         if app.session.as_ref().is_some_and(|s| s.id == session_id) {
                             app.grill_decisions = grill_decisions;
-                        } else if !grill_decisions.is_empty() {
-                            app.attached_grill_decisions
-                                .insert(session_id.clone(), grill_decisions);
+                            app.fusion_pending = fusion_pending;
                         } else {
-                            app.attached_grill_decisions.remove(&session_id);
+                            if !grill_decisions.is_empty() {
+                                app.attached_grill_decisions
+                                    .insert(session_id.clone(), grill_decisions);
+                            } else {
+                                app.attached_grill_decisions.remove(&session_id);
+                            }
+                            app.attached_fusion_pending
+                                .insert(session_id.clone(), fusion_pending);
                         }
                         swarm::attached(app, connection, &session_id, swarm);
                         for interaction in pending_interactions {
@@ -697,6 +699,9 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
     }
     if let Some(decisions) = app.attached_grill_decisions.remove(&id) {
         app.grill_decisions = decisions;
+    }
+    if let Some(pending) = app.attached_fusion_pending.remove(&id) {
+        app.fusion_pending = pending;
     }
     bootstrap::detach_unused_subscriptions(app, connection);
     app.goal = goal;

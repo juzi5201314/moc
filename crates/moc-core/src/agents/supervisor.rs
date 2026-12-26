@@ -497,6 +497,7 @@ async fn wake_recovered_agent(inner: &Arc<CoreInner>, item: QueuedRecovery) {
         item.parent_id,
         &session,
         prompt_lock,
+        false,
     )
     .await
     {

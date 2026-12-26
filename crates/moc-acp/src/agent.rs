@@ -659,6 +659,7 @@ mod tests {
                     context_usage: None,
                     plugins: None,
                     mcp_status: None,
+                    fusion_pending: false,
                 }),
             },
         }

@@ -559,6 +559,158 @@ fn guard_notice_tone_follows_terminal() {
     assert_eq!(*tone, NoteTone::Error);
 }
 
+#[test]
+fn transient_guard_notice_replaces_in_place_and_clears_on_work_tool_start() {
+    use crate::transcript::{Block, NoteTone};
+
+    let mut app = app();
+    let baseline = app.blocks.len();
+    for msg in ["retry 1/3", "retry 2/3"] {
+        apply_update(
+            &mut app,
+            SessionUpdate::GuardNotice {
+                prompt_id: "prompt_1".into(),
+                message: msg.into(),
+                terminal: false,
+                transient: true,
+            },
+        );
+    }
+    assert_eq!(app.blocks.len(), baseline + 1);
+    assert!(matches!(
+        app.blocks.last().map(|entry| &entry.block),
+        Some(Block::Note { text, tone: NoteTone::Warn }) if text == "retry 2/3"
+    ));
+
+    apply_update(
+        &mut app,
+        SessionUpdate::ToolStarted {
+            prompt_id: "prompt_1".into(),
+            tool_call_id: "work/ses_1/call".into(),
+            name: "read".into(),
+            parent_tool_call_id: None,
+            arguments: "{}".into(),
+        },
+    );
+    assert!(app.transient_notice.is_none());
+    assert!(app.warning.is_none());
+    assert!(
+        !app.blocks
+            .iter()
+            .any(|entry| matches!(&entry.block, Block::Note { text, .. } if text == "retry 2/3"))
+    );
+
+    // 前置预览块被 resolve_tool_previews 移除后，仍须按 layout_epoch 原位替换并在 Error 时清除。
+    app.preview_tool(
+        "pv_1".into(),
+        Some("read".into()),
+        moc_protocol::ToolPreviewContent {
+            target: "a.rs".into(),
+            summary: String::new(),
+            body: String::new(),
+            language: None,
+            truncated: false,
+            calls: Vec::new(),
+            diff: None,
+            todos: Vec::new(),
+            entries: Vec::new(),
+        },
+    );
+    apply_update(
+        &mut app,
+        SessionUpdate::GuardNotice {
+            prompt_id: "prompt_1".into(),
+            message: "retry A".into(),
+            terminal: false,
+            transient: true,
+        },
+    );
+    apply_update(
+        &mut app,
+        SessionUpdate::ToolPreviewsResolved {
+            prompt_id: "prompt_1".into(),
+            calls: Vec::new(),
+        },
+    );
+    let after_resolve = app.blocks.len();
+    apply_update(
+        &mut app,
+        SessionUpdate::GuardNotice {
+            prompt_id: "prompt_1".into(),
+            message: "retry B".into(),
+            terminal: false,
+            transient: true,
+        },
+    );
+    assert_eq!(app.blocks.len(), after_resolve, "前置块移除后仍应原位替换而非追加");
+    apply_update(
+        &mut app,
+        SessionUpdate::Error {
+            prompt_id: "prompt_1".into(),
+            message: "boom".into(),
+            retryable: false,
+        },
+    );
+    assert!(app.transient_notice.is_none());
+    assert!(
+        !app.blocks
+            .iter()
+            .any(|entry| matches!(&entry.block, Block::Note { text, .. } if text == "retry B"))
+    );
+}
+
+#[test]
+fn fusion_pending_and_context_usage_reset_on_model_change_and_compaction() {
+    let mut app = app();
+    apply_update(
+        &mut app,
+        SessionUpdate::FusionPendingChanged { pending: true },
+    );
+    assert!(app.fusion_pending);
+    assert!(app.conflict_state().fusion_pending);
+    apply_update(
+        &mut app,
+        SessionUpdate::FusionPendingChanged { pending: false },
+    );
+    assert!(!app.fusion_pending);
+
+    app.usage.input_tokens = 12_000;
+    app.context_usage = Some(moc_protocol::ContextUsageResult {
+        context_window: 100_000,
+        total_tokens: 3_000,
+        sections: Vec::new(),
+        compaction: None,
+    });
+    assert_eq!(app.context_used(), 12_000);
+    // Fusion 切回单模型会注入交接块，必须清掉旧 input_tokens 以采用新估算值。
+    if let Some(session) = app.session.as_mut() {
+        session.model = "fusion:p/lead+p/sidekick".into();
+    }
+    apply_update(
+        &mut app,
+        SessionUpdate::ModelChanged {
+            model: "p/lead".into(),
+        },
+    );
+    assert_eq!(app.context_used(), 3_000);
+
+    app.usage.input_tokens = 9_000;
+    apply_update(
+        &mut app,
+        SessionUpdate::ContextCompacted {
+            entry_id: None,
+            duration_ms: None,
+            method: "soft".into(),
+            model: None,
+            tokens_before: 9_000,
+            tokens_after: 3_000,
+            full: true,
+            stages: Vec::new(),
+        },
+    );
+    assert_eq!(app.context_used(), 3_000);
+}
+
 /// 上游改写折叠成告警文案：模型与推理强度各成一段、` ｜ ` 连接；再次不一致只替换。
 #[test]
 fn upstream_mismatch_folds_into_warning_text() {

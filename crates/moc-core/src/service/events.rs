@@ -213,6 +213,8 @@ struct HubState {
     browser_waiting: bool,
     /// 磁盘回放得到的最近一次结束原因（内存尚未记录 `last_outcome` 时回退使用）。
     persisted_finish_reason: Option<FinishReason>,
+    /// 仅面向统一视图的搭档临时重试提示；非统一快照与原始订阅者不暴露。
+    relayed_guard_notice: Option<LiveGuardNotice>,
     /// 根会话关联蜂群的最近摘要（用于按 `(swarm_id, revision)` 去旧并投影给侧栏）。
     swarm: Option<SwarmSummary>,
     title: Option<String>,
@@ -255,6 +257,7 @@ impl SessionEventHub {
                 pending_plans: 0,
                 browser_waiting: false,
                 persisted_finish_reason: None,
+                relayed_guard_notice: None,
                 swarm: None,
                 title: None,
                 updated_at_ms: None,
@@ -311,6 +314,9 @@ impl SessionEventHub {
         let mut active_operation = guard.active_operation.clone();
         if let Some(op) = &mut active_operation {
             guard.display.snapshot(op, unified);
+            if unified && op.guard_notice.is_none() {
+                op.guard_notice = guard.relayed_guard_notice.clone();
+            }
         }
         guard.subscribers.insert(
             subscription_id.clone(),
@@ -441,7 +447,9 @@ impl SessionEventHub {
             update,
             SessionUpdate::ToolStarted { .. }
                 | SessionUpdate::ToolFinished { .. }
+                | SessionUpdate::GenerationStarted { .. }
                 | SessionUpdate::GenerationRetry { .. }
+                | SessionUpdate::PromptFinished { .. }
                 | SessionUpdate::PermissionRequested { .. }
                 | SessionUpdate::PermissionResolved { .. }
                 | SessionUpdate::JobStarted { .. }
@@ -476,9 +484,21 @@ impl SessionEventHub {
                 return guard.seq;
             }
             let visible = if let Some(source) = source {
+                // 搭档开始新生成或工具说明重试已恢复，仅静默清理中继重试横幅。
+                if matches!(
+                    update,
+                    SessionUpdate::GenerationStarted { .. } | SessionUpdate::PromptFinished { .. }
+                ) {
+                    guard.relayed_guard_notice = None;
+                    return guard.seq;
+                }
+                if matches!(update, SessionUpdate::ToolStarted { .. }) {
+                    guard.relayed_guard_notice = None;
+                }
                 let HubState {
                     active_operation,
                     display,
+                    relayed_guard_notice,
                     ..
                 } = &mut *guard;
                 let prompt = active_operation
@@ -487,10 +507,48 @@ impl SessionEventHub {
                 if !display.relay(source, prompt, &mut update) {
                     return guard.seq;
                 }
+                if let SessionUpdate::GuardNotice {
+                    message,
+                    terminal: false,
+                    transient: true,
+                    ..
+                } = &update
+                {
+                    // 不覆盖主回合的非瞬态守卫提示。
+                    if active_operation
+                        .as_ref()
+                        .and_then(|op| op.guard_notice.as_ref())
+                        .is_some_and(|notice| !notice.transient)
+                    {
+                        return guard.seq;
+                    }
+                    *relayed_guard_notice = Some(LiveGuardNotice {
+                        message: message.clone(),
+                        terminal: false,
+                        transient: true,
+                    });
+                }
                 operation_id = active_operation.as_ref().map(|op| op.operation_id.clone());
                 Some(std::borrow::Cow::Borrowed(&update))
             } else {
                 guard.raw_seq = guard.raw_seq.saturating_add(1);
+                if matches!(
+                    update,
+                    SessionUpdate::OperationStarted { .. }
+                        | SessionUpdate::PromptStarted { .. }
+                        | SessionUpdate::GenerationStarted { .. }
+                        | SessionUpdate::AssistantDelta { .. }
+                        | SessionUpdate::GuardNotice { .. }
+                ) || matches!(
+                    &update,
+                    SessionUpdate::OperationFinished { outcome }
+                        if guard
+                            .active_operation
+                            .as_ref()
+                            .is_some_and(|op| op.operation_id == outcome.operation_id)
+                ) {
+                    guard.relayed_guard_notice = None;
+                }
                 guard.display.update(&update)
             };
             if visible.is_some() {
@@ -499,12 +557,15 @@ impl SessionEventHub {
             guard.seq = guard.seq.saturating_add(1);
             let (seq, raw_seq, chat_seq, epoch) =
                 (guard.seq, guard.raw_seq, guard.chat_seq, guard.epoch);
-            apply_update_to_projection(
-                &self.session_id,
-                &mut guard,
-                operation_id.as_deref(),
-                &update,
-            );
+            // 中继的 GuardNotice 仅存在于 relayed_guard_notice，避免泄漏到非统一快照。
+            if !(source.is_some() && matches!(update, SessionUpdate::GuardNotice { .. })) {
+                apply_update_to_projection(
+                    &self.session_id,
+                    &mut guard,
+                    operation_id.as_deref(),
+                    &update,
+                );
+            }
 
             let mut lagged_ids = Vec::new();
             let mut lagged_notices = Vec::new();
@@ -2390,5 +2451,88 @@ mod tests {
             .await
             .expect("close 后应立即唤醒")
             .expect("waiter 不 panic");
+    }
+
+    #[test]
+    fn relayed_retry_notice_is_unified_only_and_clears_on_recovery() {
+        let hub = SessionEventHub::new(
+            "ses_lead".into(),
+            1,
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(|_| {}),
+        );
+        hub.register_partner("ses_sk");
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::OperationStarted {
+                operation_id: "op-1".into(),
+                kind: OperationKind::Prompt,
+                prompt_id: Some("p-1".into()),
+                started_at_ms: 1,
+            },
+        );
+        let retry = SessionUpdate::GenerationRetry {
+            prompt_id: "sk-p".into(),
+            message: "retrying partner".into(),
+            retry_in_ms: 100,
+            attempt: Some(1),
+            max_attempts: Some(3),
+            reason: Some("503".into()),
+        };
+        hub.relay_tool("ses_sk", &retry);
+        {
+            let state = hub.state.lock();
+            assert!(state.active_operation.as_ref().unwrap().guard_notice.is_none());
+            assert_eq!(
+                state.relayed_guard_notice.as_ref().unwrap().message,
+                "retrying partner"
+            );
+        }
+        // 搭档开始新生成后，中继重试提示应立即清理。
+        hub.relay_tool(
+            "ses_sk",
+            &SessionUpdate::GenerationStarted {
+                prompt_id: "sk-p".into(),
+            },
+        );
+        assert!(hub.state.lock().relayed_guard_notice.is_none());
+        // 搭档开始工具也会清理中继重试提示。
+        hub.relay_tool("ses_sk", &retry);
+        assert!(hub.state.lock().relayed_guard_notice.is_some());
+        hub.relay_tool(
+            "ses_sk",
+            &SessionUpdate::ToolStarted {
+                prompt_id: "sk-p".into(),
+                tool_call_id: "tc-2".into(),
+                parent_tool_call_id: None,
+                name: "bash".into(),
+                arguments: "{}".into(),
+            },
+        );
+        assert!(hub.state.lock().relayed_guard_notice.is_none());
+        // 主回合存在非瞬态提示时，中继重试不得覆盖它。
+        hub.publish(
+            Some("op-1".into()),
+            SessionUpdate::GuardNotice {
+                prompt_id: "p-1".into(),
+                message: "lead fatal".into(),
+                terminal: true,
+                transient: false,
+            },
+        );
+        hub.relay_tool("ses_sk", &retry);
+        let state = hub.state.lock();
+        assert!(state.relayed_guard_notice.is_none());
+        assert_eq!(
+            state
+                .active_operation
+                .as_ref()
+                .unwrap()
+                .guard_notice
+                .as_ref()
+                .unwrap()
+                .message,
+            "lead fatal"
+        );
     }
 }

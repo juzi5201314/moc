@@ -114,7 +114,7 @@ pub(crate) async fn compact(
     let summary_counter = super::TokenCounter::for_model(summary_model);
     let visible = || super::replay::context_entries(state, visible_start..state.transcript.len());
     for (index, entry) in visible() {
-        let message = entry.context_message().expect("已筛选模型可见的记录");
+        let message = state.context_message(index).expect("已筛选模型可见的记录");
         history.push(super::replay::repair_tool_history(
             message,
             Some(session_model),
@@ -314,6 +314,12 @@ pub(crate) async fn compact(
     snapshot.summary_end = snapshot.compact_end;
     snapshot.summary = Some(("soft".to_owned(), summary));
     snapshot.summary_reminder = super::checkpoint::snapshot(inner, state, "soft", archive).await?;
+    // 完整摘要落盘后会清理已接管的交接投影，估算 tokens_after 时必须保持一致。
+    if let Some(handoff) = &mut snapshot.fusion_handoff
+        && handoff.state == crate::session::entries::FusionHandoffState::TakenOver
+    {
+        handoff.context = None;
+    }
     let writes = super::tail::projected_writes(&snapshot, true);
     snapshot.set_projected_writes(writes);
     let replayed = super::replay::model_messages(&snapshot, None, Some(session_model));

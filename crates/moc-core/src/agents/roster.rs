@@ -30,7 +30,7 @@ pub(super) async fn current_info(
 
 /// 无运行条目时，从已持久化的终态、挂起原因与消息标记还原可恢复/手动停止状态；
 /// 已写入消息却无终态标记（强杀或断电）按 `Suspended(CrashInterrupted)` 还原。
-pub(super) fn persisted_status_with_reason(
+pub(crate) fn persisted_status_with_reason(
     reason: Option<&moc_llm::FinishReason>,
     suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
     has_message: bool,
