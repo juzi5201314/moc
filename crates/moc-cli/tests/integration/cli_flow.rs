@@ -168,7 +168,11 @@ async fn interactive_plan_approval_and_invalid_command_preserve_the_repl() {
             }
             1 => call("exit", "exit_plan", json!({})),
             _ => {
-                assert!(body.to_string().contains("active-plan"));
+                let messages = body["messages"].to_string();
+                assert!(messages.contains("Read the approved plan at local://plan_"));
+                assert!(messages.contains(".md in full, then implement it."));
+                assert!(!messages.contains("<active-plan"));
+                assert!(!messages.contains("保留公开接口。"));
                 text("执行完成")
             }
         };
