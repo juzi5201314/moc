@@ -2562,4 +2562,17 @@ export const zh = {
   "note.compacting": "正在压缩上下文…",
   "note.compacted": "上下文已压缩",
   "note.trimmed": "上下文已裁剪",
+
+  // ---------- 错误边界与模块恢复 ----------
+  "eb.reload": "Reload",
+  "eb.reload_page": "Reload page",
+  "eb.root_title": "页面遇到意外错误",
+  "eb.root_desc": "应用渲染中断，刷新页面即可恢复当前工作区。",
+  "eb.chunk_title": "应用已更新或模块加载失败",
+  "eb.chunk_desc": "当前页面资源可能已过期，可重试加载或刷新页面以获取最新版本。",
+  "eb.panel_title": "当前视图渲染失败",
+  "eb.panel_desc": "错误已隔离在当前区域，其余工作区不受影响。",
+  "eb.modal_title": "弹窗加载或渲染失败",
+  "eb.inline_failed": "此内容块渲染失败",
+  "eb.inline_chunk_failed": "此内容块模块加载失败",
 } as const;

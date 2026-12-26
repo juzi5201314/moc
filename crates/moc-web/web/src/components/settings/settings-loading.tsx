@@ -1,8 +1,8 @@
 import { Loader2Icon } from "lucide-react";
 import { type ComponentType, type ReactNode, useEffect, useRef } from "react";
 import { createStore, useStore } from "zustand";
+import { diagnosticSummary, ErrorFallbackPanel } from "@/components/common/error-boundary";
 import { useDelayedFlag } from "@/components/common/motion";
-import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -61,12 +61,12 @@ export function SettingsContent<P extends object>({
   }, [source]);
   if (Content) return children(Content);
   const status = error ? (
-    <div className="flex flex-col items-center gap-2 py-16 text-ui text-destructive">
-      {t("sd.load_failed", { error })}
-      <Button size="sm" variant="secondary" onClick={source.preload}>
-        {t("common.retry")}
-      </Button>
-    </div>
+    <ErrorFallbackPanel
+      chunk
+      summary={diagnosticSummary(error)}
+      onRetry={() => void source.preload()}
+      className="py-12"
+    />
   ) : (
     <SettingsLoading />
   );

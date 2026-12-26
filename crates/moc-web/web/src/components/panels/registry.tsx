@@ -14,7 +14,8 @@ import {
   PencilIcon,
   SquareTerminalIcon,
 } from "lucide-react";
-import { lazy, type ReactNode, Suspense } from "react";
+import { type ReactNode, Suspense } from "react";
+import { lazyRetry } from "@/components/common/error-boundary";
 import { useDelayedFlag } from "@/components/common/motion";
 import { relativeToCwd } from "@/components/panels/diff-file";
 import { BtwTab } from "@/components/panels/inspector-tabs";
@@ -34,39 +35,39 @@ import { useTranscript } from "@/store/transcript";
 import { useWidgetArtifacts, widgetArtifactKey } from "@/store/widget-artifacts";
 
 // 检查面板各类重型标签视图按需懒加载，避免随 InspectorPanel 或主包一并拉取。
-const FileTabView = lazy(() =>
+const FileTabView = lazyRetry(() =>
   import("@/components/files/editor-area").then((module) => ({
     default: module.FileTabView,
   })),
 );
-const DiffTabView = lazy(() =>
+const DiffTabView = lazyRetry(() =>
   import("@/components/panels/diff-panel").then((module) => ({
     default: module.DiffTabView,
   })),
 );
-const ChangesTabView = lazy(() =>
+const ChangesTabView = lazyRetry(() =>
   import("@/components/panels/diff-panel").then((module) => ({
     default: module.ChangesTabView,
   })),
 );
-const BrowserPanel = lazy(() =>
+const BrowserPanel = lazyRetry(() =>
   import("@/components/panels/browser-panel").then((module) => ({
     default: module.BrowserPanel,
   })),
 );
-const JobsPanel = lazy(() =>
+const JobsPanel = lazyRetry(() =>
   import("@/components/panels/jobs-panel").then((module) => ({
     default: module.JobsPanel,
   })),
 );
-const AgentTabView = lazy(() =>
+const AgentTabView = lazyRetry(() =>
   import("@/components/panels/agent-panel").then((module) => ({
     default: module.AgentTabView,
   })),
 );
-const SwarmPanel = lazy(() => import("@/components/swarm/swarm-panel"));
+const SwarmPanel = lazyRetry(() => import("@/components/swarm/swarm-panel"));
 // 终端整页懒加载：xterm 依赖大，不进主包。
-const TerminalTabView = lazy(() =>
+const TerminalTabView = lazyRetry(() =>
   import("@/components/terminal/terminal-tab").then((module) => ({
     default: module.TerminalTabView,
   })),
