@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use moc_shared::coalescing_writer::CoalescingWriter;
 use parking_lot::RwLock;
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -198,168 +199,57 @@ struct InFlightScan {
     rx: tokio::sync::watch::Receiver<Option<ScanOutcome>>,
 }
 
-struct PendingCacheWrite {
-    generation: u64,
-    snapshot: Listings,
-}
-
-struct CacheWriterState {
-    pending: Option<PendingCacheWrite>,
-    next_generation: u64,
-    completed_generation: u64,
-    running: bool,
-}
-
 /// 后台串行写回 `.session-list-v8.json`，避免调用方阻塞在磁盘落盘上，同时防止旧快照覆盖新快照。
-struct ListingCacheWriter {
+fn new_listing_cache_writer(
     path: PathBuf,
     listing_dirty: Arc<AtomicBool>,
-    state: parking_lot::Mutex<CacheWriterState>,
-    done_tx: tokio::sync::watch::Sender<u64>,
-    #[cfg(test)]
-    test_hooks: Arc<StoreTestHooks>,
-}
-
-impl ListingCacheWriter {
-    fn new(
-        path: PathBuf,
-        listing_dirty: Arc<AtomicBool>,
-        #[cfg(test)] test_hooks: Arc<StoreTestHooks>,
-    ) -> Self {
-        let (done_tx, _) = tokio::sync::watch::channel(0);
-        Self {
-            path,
-            listing_dirty,
-            state: parking_lot::Mutex::new(CacheWriterState {
-                pending: None,
-                next_generation: 0,
-                completed_generation: 0,
-                running: false,
-            }),
-            done_tx,
-            #[cfg(test)]
-            test_hooks,
-        }
-    }
-
-    fn schedule(self: &Arc<Self>, snapshot: Listings) {
-        let should_spawn = {
-            let mut state = self.state.lock();
-            state.next_generation += 1;
-            let generation = state.next_generation;
-            // 新快照直接覆盖尚未落盘的旧快照，确保落盘内容单调更新。
-            state.pending = Some(PendingCacheWrite {
-                generation,
-                snapshot,
-            });
-            if state.running {
-                false
-            } else {
-                state.running = true;
-                true
-            }
-        };
-        if should_spawn {
-            moc_shared::task::spawn(Arc::clone(self).run_loop());
-        }
-    }
-
-    async fn run_loop(self: Arc<Self>) {
-        struct ResetRunning<'a> {
-            writer: &'a ListingCacheWriter,
-            disarmed: bool,
-        }
-        impl Drop for ResetRunning<'_> {
-            fn drop(&mut self) {
-                if self.disarmed {
-                    return;
-                }
-                let mut state = self.writer.state.lock();
-                state.running = false;
-                let done = state.completed_generation;
-                let _ = self.writer.done_tx.send_replace(done);
-            }
-        }
-
-        let mut guard = ResetRunning {
-            writer: &self,
-            disarmed: false,
-        };
-        loop {
-            let next = { self.state.lock().pending.take() };
-            let Some(PendingCacheWrite {
-                generation,
-                snapshot,
-            }) = next
-            else {
-                let mut state = self.state.lock();
-                if state.pending.is_some() {
-                    continue;
-                }
-                state.running = false;
-                let done = state.completed_generation;
-                let _ = self.done_tx.send_replace(done);
-                guard.disarmed = true;
-                break;
-            };
-
+    #[cfg(test)] test_hooks: Arc<StoreTestHooks>,
+) -> CoalescingWriter<Listings> {
+    CoalescingWriter::new(move |snapshot: Listings| {
+        let path = path.clone();
+        let listing_dirty = Arc::clone(&listing_dirty);
+        #[cfg(test)]
+        let test_hooks = Arc::clone(&test_hooks);
+        async move {
             #[cfg(test)]
             {
-                let active = self
-                    .test_hooks
+                let active = test_hooks
                     .active_cache_writes
                     .fetch_add(1, Ordering::SeqCst)
                     + 1;
-                self.test_hooks
+                test_hooks
                     .max_concurrent_cache_writes
                     .fetch_max(active, Ordering::SeqCst);
-                self.test_hooks
-                    .cache_write_count
-                    .fetch_add(1, Ordering::SeqCst);
-                let gate = self.test_hooks.cache_write_gate.lock().take();
+                test_hooks.cache_write_count.fetch_add(1, Ordering::SeqCst);
+                let gate = test_hooks.cache_write_gate.lock().take();
                 if let Some((started, release)) = gate {
                     started.notify_one();
                     release.notified().await;
                 }
             }
 
-            let path = self.path.clone();
             let saved =
-                moc_shared::task::spawn_blocking(move || write_listing_cache(&path, &snapshot)).await;
+                moc_shared::task::spawn_blocking(move || write_listing_cache(&path, &snapshot))
+                    .await;
 
             #[cfg(test)]
-            self.test_hooks
+            test_hooks
                 .active_cache_writes
                 .fetch_sub(1, Ordering::SeqCst);
 
             match saved {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
-                    self.listing_dirty.store(true, Ordering::Relaxed);
+                    listing_dirty.store(true, Ordering::Relaxed);
                     tracing::debug!(%error, "会话列表缓存写回失败，下次仍可从日志重建");
                 }
                 Err(error) => {
-                    self.listing_dirty.store(true, Ordering::Relaxed);
+                    listing_dirty.store(true, Ordering::Relaxed);
                     tracing::debug!(%error, "会话列表缓存写回任务异常中止，下次仍可从日志重建");
                 }
             }
-
-            let mut state = self.state.lock();
-            state.completed_generation = generation;
-            let _ = self.done_tx.send_replace(generation);
         }
-    }
-
-    #[cfg(test)]
-    async fn flush(&self) {
-        let target = self.state.lock().next_generation;
-        let mut rx = self.done_tx.subscribe();
-        while *rx.borrow_and_update() < target {
-            if rx.changed().await.is_err() {
-                break;
-            }
-        }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -385,7 +275,7 @@ struct ScanContext {
     listing_load_lock: Arc<parking_lot::Mutex<()>>,
     listing_dirty: Arc<AtomicBool>,
     in_flight_scan: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
-    cache_writer: Arc<ListingCacheWriter>,
+    cache_writer: CoalescingWriter<Listings>,
     #[cfg(test)]
     test_hooks: Arc<StoreTestHooks>,
 }
@@ -467,7 +357,7 @@ pub struct SessionStore {
     next_scan_id: Arc<AtomicU64>,
     /// 仅由外部写入路径（`cache_listing` 实际变更与 `delete`）递增，避免写后读挂载到旧扫描。
     mutation_epoch: Arc<AtomicU64>,
-    cache_writer: Arc<ListingCacheWriter>,
+    cache_writer: CoalescingWriter<Listings>,
     /// 基于文件修订号的会话可搜索文本内存缓存（受字节预算与 LRU 约束）。
     search_cache: Arc<super::search::SearchCache>,
     #[cfg(test)]
@@ -480,12 +370,12 @@ impl SessionStore {
         let listing_dirty = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let test_hooks = Arc::new(StoreTestHooks::default());
-        let cache_writer = Arc::new(ListingCacheWriter::new(
+        let cache_writer = new_listing_cache_writer(
             root.join(LISTING_CACHE),
             Arc::clone(&listing_dirty),
             #[cfg(test)]
             Arc::clone(&test_hooks),
-        ));
+        );
         Self {
             root,
             index: Arc::new(RwLock::new(HashMap::new())),
@@ -530,7 +420,7 @@ impl SessionStore {
             listing_load_lock: Arc::clone(&self.listing_load_lock),
             listing_dirty: Arc::clone(&self.listing_dirty),
             in_flight_scan: Arc::clone(&self.in_flight_scan),
-            cache_writer: Arc::clone(&self.cache_writer),
+            cache_writer: self.cache_writer.clone(),
             #[cfg(test)]
             test_hooks: Arc::clone(&self.test_hooks),
         }
