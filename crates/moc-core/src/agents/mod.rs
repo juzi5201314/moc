@@ -38,6 +38,8 @@ pub(crate) struct AgentRuntime {
     pub cancel: CancellationToken,
     /// 由 `stop_agent`、孤儿清理或显式取消置位；优先于休眠逻辑，确保人工停止写入为 `Stopped`。
     pub user_cancelled: bool,
+    /// 已被蜂群淘汰（`kill`）或随蜂群退出归档；收尾时不得再以 `Failed`/`Stopped` 覆盖 `Archived`。
+    pub retired: bool,
     pub notify: Arc<Notify>,
     pub message: Option<Message>,
     pub finish_reason: Option<FinishReason>,
@@ -93,7 +95,11 @@ pub(crate) struct AgentRegistry {
 fn terminal(status: AgentStatus) -> bool {
     matches!(
         status,
-        AgentStatus::Completed | AgentStatus::Stopped | AgentStatus::Failed | AgentStatus::Idle
+        AgentStatus::Completed
+            | AgentStatus::Stopped
+            | AgentStatus::Failed
+            | AgentStatus::Idle
+            | AgentStatus::Archived
     )
 }
 
@@ -126,7 +132,7 @@ const ROSTER_LIMIT: usize = 32;
 const MAX_TERMINAL_AGENTS: usize = 64;
 
 /// 回收超出上限的终态条目；运行中的条目永远保留。
-fn prune_terminal_agents(registry: &mut AgentRegistry) {
+pub(crate) fn prune_terminal_agents(registry: &mut AgentRegistry) {
     let terminal_count = registry
         .items
         .values()

@@ -1587,6 +1587,7 @@ async fn after_child_failure_wakes_coordinator_and_reconcile_restores_washed_sta
             structured: None,
             awaited: false,
             user_cancelled: false,
+            retired: false,
             activity: None,
             active_tools: std::collections::BTreeMap::new(),
             last_progress: None,
@@ -2635,6 +2636,7 @@ async fn activity_changed_emits_lightweight_delta_and_deduplicates_unchanged_act
             structured: None,
             awaited: false,
             user_cancelled: false,
+            retired: false,
             activity: None,
             active_tools: std::collections::BTreeMap::new(),
             last_progress: Some(crate::agents::AgentProgressState {
@@ -2672,3 +2674,309 @@ async fn activity_changed_emits_lightweight_delta_and_deduplicates_unchanged_act
     connection.wait().await;
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_failed() {
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=false\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(&root, "Archive test".into(), "demo/main:off".into(), 4)),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("old-worker", None, "main"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("paused-other", None, "main"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("still-failed", None, "main"), &cfg)
+        .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("done-worker", None, "main"), &cfg)
+        .unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.mail.clear();
+
+    let swarm_id = tx.state.view.summary.swarm_id.clone();
+    let old_id = tx.state.member("old-worker").unwrap().session_id.clone().unwrap();
+    let other_id = tx.state.member("paused-other").unwrap().session_id.clone().unwrap();
+    let still_failed_id = tx
+        .state
+        .member("still-failed")
+        .unwrap()
+        .session_id
+        .clone()
+        .unwrap();
+    let done_id = tx.state.member("done-worker").unwrap().session_id.clone().unwrap();
+
+    // 模拟 old-worker 与 still-failed 失败（Stopped + suspended），paused-other 被用户手动暂停（Waiting + suspended），
+    // done-worker 正常完工（Waiting + done）。
+    {
+        let m = tx.state.member_mut("old-worker").unwrap();
+        m.group = "core".into();
+        m.status = SwarmStatus::Stopped;
+        m.suspended = true;
+        m.writes = vec!["src/parser.rs".into()];
+    }
+    {
+        let m = tx.state.member_mut("paused-other").unwrap();
+        m.group = "docs".into();
+        m.status = SwarmStatus::Waiting;
+        m.suspended = true;
+        m.writes = vec!["docs/".into()];
+    }
+    {
+        let m = tx.state.member_mut("still-failed").unwrap();
+        m.group = "api".into();
+        m.status = SwarmStatus::Stopped;
+        m.suspended = true;
+        m.writes.clear();
+    }
+    {
+        let m = tx.state.member_mut("done-worker").unwrap();
+        m.group = "tests".into();
+        m.status = SwarmStatus::Waiting;
+        m.done = true;
+        m.writes.clear();
+    }
+
+    // 未 kill 时，协调者新增无关组与写范围的工蜂会命中失败态成员，但不会误报无关组的手动暂停成员；
+    // 若写范围与 paused-other 重叠，则会一并提示；无权 kill 协调者招募成员的工蜂不会被误提示。
+    let warn_disjoint = tx.state.resumable_stopped_for_add(
+        COORDINATOR,
+        "core",
+        &["src/parser.rs".into()],
+    );
+    assert_eq!(warn_disjoint, vec!["old-worker", "still-failed"]);
+    let warn_overlap = tx
+        .state
+        .resumable_stopped_for_add(COORDINATOR, "misc", &["docs/readme.md".into()]);
+    assert!(warn_overlap.contains(&"paused-other".to_owned()));
+    assert!(
+        tx.state
+            .resumable_stopped_for_add("done-worker", "core", &["src/parser.rs".into()])
+            .is_empty()
+    );
+
+    tx.commit().await.unwrap();
+
+    // 持久化磁盘终态与内存运行态，复现失败后重启与在线两种场景。
+    for id in [&old_id, &still_failed_id] {
+        inner
+            .sessions
+            .append_message(
+                id,
+                moc_llm::Message::assistant_text("boom"),
+                None,
+                Some(moc_llm::FinishReason::Other("error".into())),
+            )
+            .await
+            .unwrap();
+    }
+    inner
+        .sessions
+        .append_message(
+            &done_id,
+            moc_llm::Message::assistant_text("all good"),
+            None,
+            Some(moc_llm::FinishReason::Stop),
+        )
+        .await
+        .unwrap();
+
+    let insert_rt = |id: &str, title: &str, status: moc_protocol::methods::AgentStatus| {
+        crate::agents::AgentRuntime {
+            info: moc_protocol::methods::AgentInfo {
+                id: id.into(),
+                parent_id: root.clone(),
+                title: title.into(),
+                model: "demo/main:off".into(),
+                cwd: "/tmp".into(),
+                preset: Some("swarm-execute".into()),
+                status,
+                created_at_ms: 1,
+                updated_at_ms: 2,
+                last_message: Some("err".into()),
+                suspend_reason: None,
+                auto_recovering: false,
+                retry_at_ms: None,
+            },
+            cancel: tokio_util::sync::CancellationToken::new(),
+            notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+            message: None,
+            finish_reason: None,
+            yielded: None,
+            structured: None,
+            awaited: false,
+            user_cancelled: false,
+            retired: false,
+            activity: None,
+            active_tools: std::collections::BTreeMap::new(),
+            last_progress: None,
+            last_swarm_activity: None,
+        }
+    };
+    {
+        let mut agents = inner.agents.lock().await;
+        agents.items.insert(
+            old_id.clone(),
+            insert_rt(&old_id, "old-worker", moc_protocol::methods::AgentStatus::Failed),
+        );
+        agents.items.insert(
+            still_failed_id.clone(),
+            insert_rt(
+                &still_failed_id,
+                "still-failed",
+                moc_protocol::methods::AgentStatus::Failed,
+            ),
+        );
+        agents.items.insert(
+            done_id.clone(),
+            insert_rt(&done_id, "done-worker", moc_protocol::methods::AgentStatus::Completed),
+        );
+    }
+
+    let server = moc_protocol::Server::new((*core).clone());
+    let (server_side, client_side) = moc_protocol::transport::duplex(65536);
+    let connection = server.spawn(server_side);
+    let received = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let sink_buf = std::sync::Arc::clone(&received);
+    let (client, _) = moc_protocol::ClientBuilder::new(moc_protocol::methods::ClientInfo {
+        name: "swarm-archive-test".into(),
+        version: "1".into(),
+        frontend: "webui".into(),
+    })
+    .on_notification::<moc_protocol::methods::SessionUpdateMethod, _, _>(move |params, _| {
+        sink_buf.lock().push(params.update);
+        std::future::ready(())
+    })
+    .connect(client_side)
+    .await
+    .unwrap();
+
+    client
+        .call::<moc_protocol::methods::SessionAttach>(moc_protocol::methods::SessionAttachParams {
+            session_id: root.clone(),
+            mode: moc_protocol::methods::SessionAttachMode::Control,
+            fallback_observe: false,
+            include_history: false,
+            max_entries: None,
+            max_message_bytes: None,
+            redo_page: None,
+            plan_page: None,
+            full_messages: false,
+            chat_preview: false,
+            include_side_data: false,
+        })
+        .await
+        .unwrap();
+
+    // kill 前 old-worker 在子代理列表中仍显示 Failed。
+    let before = crate::agents::list_agents_only(inner, &root).await.unwrap();
+    assert_eq!(
+        before.iter().find(|a| a.id == old_id).unwrap().status,
+        moc_protocol::methods::AgentStatus::Failed
+    );
+
+    // 通过 swarm/control 淘汰 old-worker：实时同步注册表为 Archived 并推送 AgentStatusChanged。
+    let view = client
+        .call::<moc_protocol::methods::SwarmView>(moc_protocol::methods::SwarmViewParams {
+            session_id: root.clone(),
+        })
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    let after_kill_view = client
+        .call::<moc_protocol::methods::SwarmControl>(moc_protocol::methods::SwarmControlParams {
+            session_id: root.clone(),
+            swarm_id: swarm_id.clone(),
+            version: view.summary.version,
+            action: moc_protocol::methods::SwarmAction::Kill {
+                name: "old-worker".into(),
+            },
+        })
+        .await
+        .unwrap()
+        .board
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+    assert!(received.lock().iter().any(|u| matches!(
+        u,
+        moc_protocol::methods::SessionUpdate::AgentStatusChanged {
+            agent_id,
+            status: moc_protocol::methods::AgentStatus::Archived,
+            ..
+        } if agent_id == &old_id
+    )));
+    assert_eq!(
+        inner.agents.lock().await.items.get(&old_id).unwrap().info.status,
+        moc_protocol::methods::AgentStatus::Archived
+    );
+
+    // 模拟冷重启清空内存注册表后，agent/list 依然按蜂群名册把已 kill 的 old-worker 投影为 Archived，
+    // 而尚未 kill 的 still-failed 仍为 Failed。
+    inner.agents.lock().await.items.clear();
+    let after_restart = crate::agents::list_agents_only(inner, &root).await.unwrap();
+    assert_eq!(
+        after_restart.iter().find(|a| a.id == old_id).unwrap().status,
+        moc_protocol::methods::AgentStatus::Archived
+    );
+    assert_eq!(
+        after_restart
+            .iter()
+            .find(|a| a.id == still_failed_id)
+            .unwrap()
+            .status,
+        moc_protocol::methods::AgentStatus::Failed
+    );
+    assert_eq!(
+        after_restart.iter().find(|a| a.id == other_id).unwrap().status,
+        moc_protocol::methods::AgentStatus::Idle
+    );
+
+    // 退出蜂群（Off）后，残留失败成员 still-failed 也投影为 Archived，已完工成员 done-worker 保持非 Archived。
+    client
+        .call::<moc_protocol::methods::SwarmControl>(moc_protocol::methods::SwarmControlParams {
+            session_id: root.clone(),
+            swarm_id,
+            version: after_kill_view.summary.version,
+            action: moc_protocol::methods::SwarmAction::Off,
+        })
+        .await
+        .unwrap();
+    let after_off = crate::agents::list_agents_only(inner, &root).await.unwrap();
+    assert_eq!(
+        after_off
+            .iter()
+            .find(|a| a.id == still_failed_id)
+            .unwrap()
+            .status,
+        moc_protocol::methods::AgentStatus::Archived
+    );
+    assert_eq!(
+        after_off.iter().find(|a| a.id == done_id).unwrap().status,
+        moc_protocol::methods::AgentStatus::Idle
+    );
+
+    drop(client);
+    connection.close();
+    connection.wait().await;
+    core.shutdown().await;
+}
+

@@ -217,3 +217,64 @@ it("Overview Panel 展示排序后的 Subagents 与自然语言 Artifacts，点�
 
   screen.unmount();
 });
+
+it("Overview Panel 隐藏蜂群成员的 Retry/Stop 按钮，且归档蜂群成员沉底不计入 failed", async () => {
+  const view = createView(sessionInfo);
+  const swarmFailed: AgentInfo = {
+    ...makeAgent("sw-fail", "swarm-worker-active", "failed", 4000),
+    preset: "swarm-execute",
+  };
+  const swarmArchived: AgentInfo = {
+    ...makeAgent("sw-dead", "swarm-worker-killed", "archived", 6000),
+    preset: "swarm-execute",
+  };
+  const swarmDone: AgentInfo = {
+    ...makeAgent("sw-done", "swarm-worker-new", "completed", 5000),
+    preset: "swarm-execute",
+  };
+  const plainFailed: AgentInfo = {
+    ...makeAgent("ag-plain-fail", "plain-subagent", "failed", 3000),
+    preset: null,
+  };
+  view.agents = {
+    [swarmFailed.id]: swarmFailed,
+    [swarmArchived.id]: swarmArchived,
+    [swarmDone.id]: swarmDone,
+    [plainFailed.id]: plainFailed,
+  };
+  useTranscript.setState({ bySession: { [sessionInfo.id]: view } });
+
+  vi.spyOn(rpc, "call").mockImplementation(((method: string) => {
+    if (method === "agent/list") {
+      return Promise.resolve({ agents: Object.values(view.agents), roles: [] });
+    }
+    if (method === "resource/list_batch") {
+      return Promise.resolve({ items: [] });
+    }
+    return Promise.resolve({});
+  }) as typeof rpc.call);
+
+  const screen = render(<OverviewPanel sessionId={sessionInfo.id} />, {
+    wrapper: TooltipProvider,
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Toggle Overview Panel/i }));
+
+  await waitFor(() => {
+    expect(screen.getByText("swarm-worker-killed")).toBeTruthy();
+  });
+
+  // 归档蜂群成员排在已完成替代者之后，且不计入 failed 计数（仅 2 个 failed：sw-fail 与 ag-plain-fail）。
+  expect(screen.getByText(/2 failed/)).toBeTruthy();
+  const doneEl = screen.getByText("swarm-worker-new");
+  const archivedEl = screen.getByText("swarm-worker-killed");
+  expect(
+    doneEl.compareDocumentPosition(archivedEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+
+  // 仅普通失败子代理展示 Retry 按钮；蜂群成员统一交由蜂群看板管理，不渲染普通 Retry 按钮。
+  const retryButtons = screen.getAllByRole("button", { name: /^Retry$|^重试$/i });
+  expect(retryButtons).toHaveLength(1);
+  expect(retryButtons[0].closest("li")?.textContent).toContain("plain-subagent");
+
+  screen.unmount();
+});

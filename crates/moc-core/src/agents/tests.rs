@@ -70,6 +70,7 @@ fn running_agent(notify: Arc<Notify>) -> AgentRuntime {
         structured: None,
         awaited: false,
         user_cancelled: false,
+        retired: false,
         activity: None,
         active_tools: BTreeMap::new(),
         last_progress: None,

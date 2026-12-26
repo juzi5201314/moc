@@ -611,7 +611,7 @@ fn notify_coordinator_worker_ended(
         None => format!("Worker @{actor} ended with {label}."),
     };
     let note = format!(
-        "{line} It will not post again unless resumed or replaced. Inspect swarm(action=\"status\") and read_board (if unread), then resume/switch model, kill & replace, or finish."
+        "{line} It will not post again unless resumed or replaced. Inspect swarm(action=\"status\") and read_board (if unread), then resume/switch model, kill before replacing (so it cannot be accidentally resumed), or finish."
     );
     match tx.state.mail.get_mut(COORDINATOR) {
         Some(Delivery::Task(existing)) => {
@@ -722,6 +722,47 @@ pub(super) async fn cancel_sessions(inner: &CoreInner, ids: &[String]) {
             rt.jobs.suppress_wake(true);
             rt.jobs.kill_all().await;
         }
+    }
+}
+
+/// 淘汰已移除（`Killed`）或随蜂群退出归档的失败/中断成员：先在注册表中置位归档态并取消在途运行，
+/// 再向根会话推送 `AgentStatusChanged(Archived)`，避免已死亡工蜂继续在子代理面板排在前列标红。
+pub(super) async fn retire_sessions(inner: &CoreInner, root: &str, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let now = crate::session::store::now_ms();
+    {
+        let mut registry = inner.agents.lock().await;
+        for id in ids {
+            if let Some(runtime) = registry.items.get_mut(id) {
+                runtime.retired = true;
+                runtime.user_cancelled = true;
+                runtime.info.status = AgentStatus::Archived;
+                runtime.info.suspend_reason = None;
+                runtime.info.auto_recovering = false;
+                runtime.info.retry_at_ms = None;
+                runtime.info.updated_at_ms = now;
+                runtime.active_tools.clear();
+                runtime.notify.notify_waiters();
+            }
+        }
+        crate::agents::prune_terminal_agents(&mut registry);
+    }
+    cancel_sessions(inner, ids).await;
+    for id in ids {
+        inner.publish_session_update(
+            root,
+            None,
+            moc_protocol::methods::SessionUpdate::AgentStatusChanged {
+                agent_id: id.clone(),
+                status: AgentStatus::Archived,
+                last_message: None,
+                suspend_reason: None,
+                auto_recovering: false,
+                retry_at_ms: None,
+            },
+        );
     }
 }
 

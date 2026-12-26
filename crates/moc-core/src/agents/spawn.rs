@@ -67,6 +67,7 @@ pub(super) async fn prepare_agent(inner: &CoreInner, info: &AgentInfo, cancel: C
             info: info.clone(),
             cancel,
             user_cancelled: false,
+            retired: false,
             notify,
             message: None,
             finish_reason: None,

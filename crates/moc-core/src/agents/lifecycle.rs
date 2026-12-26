@@ -616,10 +616,15 @@ async fn finish(
         tracing::error!(agent_id, %error, "子代理结果投递失败");
     }
     // 先提交报告与模型提醒，再公开终态；wait_agent 返回时结果已经可读取。
-    {
+    // 已被蜂群淘汰的成员在收尾窗口内保持 `Archived`，不再被覆盖为 `Stopped`/`Failed`。
+    let final_status = {
         let mut registry = inner.agents.lock().await;
+        let mut final_status = status;
         if let Some(runtime) = registry.items.get_mut(&agent_id) {
-            runtime.info.status = status;
+            if runtime.retired {
+                final_status = AgentStatus::Archived;
+            }
+            runtime.info.status = final_status;
             runtime.info.suspend_reason = None;
             runtime.info.auto_recovering = false;
             runtime.info.retry_at_ms = None;
@@ -627,14 +632,15 @@ async fn finish(
             runtime.active_tools.clear();
         }
         prune_terminal_agents(&mut registry);
-    }
+        final_status
+    };
     notify.notify_waiters();
     inner.publish_session_update(
         &parent_id,
         None,
         SessionUpdate::AgentStatusChanged {
             agent_id: agent_id.clone(),
-            status,
+            status: final_status,
             last_message,
             suspend_reason: None,
             auto_recovering: false,

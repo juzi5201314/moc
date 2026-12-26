@@ -128,6 +128,40 @@ pub(crate) async fn summary(inner: &CoreInner, sid: &str) -> Option<SwarmSummary
         .then(|| commit.summary.clone())
 }
 
+/// 蜂群根会话的只读子代理归档投影：把已淘汰（`Killed`）及已结束/过时蜂群中残留的失败/挂起成员映射为 `Archived`。
+pub(crate) struct SwarmAgentProjection {
+    pub(super) phase: SwarmPhase,
+    pub(super) active_sessions: std::collections::HashSet<String>,
+    pub(super) killed_sessions: std::collections::HashSet<String>,
+}
+
+impl SwarmAgentProjection {
+    pub(crate) fn should_archive(
+        &self,
+        session_id: &str,
+        status: moc_protocol::methods::AgentStatus,
+    ) -> bool {
+        if self.killed_sessions.contains(session_id) {
+            return true;
+        }
+        if self.phase != SwarmPhase::Off && self.active_sessions.contains(session_id) {
+            return false;
+        }
+        matches!(
+            status,
+            moc_protocol::methods::AgentStatus::Failed
+                | moc_protocol::methods::AgentStatus::Suspended
+        )
+    }
+}
+
+pub(crate) async fn agent_projection(
+    inner: &CoreInner,
+    root: &str,
+) -> Option<SwarmAgentProjection> {
+    super::journal::Store::project_agents(inner, root).await
+}
+
 /// 活动是瞬时投影：仅在实际展示短语发生变化时推送轻量增量，不再触发整板 `swarm/view` 重拉。
 pub(crate) async fn activity_changed(inner: &CoreInner, sid: &str) {
     let Ok(record) = inner.sessions.get(sid).await else {
@@ -709,6 +743,7 @@ pub(crate) async fn control(
     let config = || inner.project_config(Path::new(&cwd)).map_err(to_rpc);
     tx.arm(caps);
     let mut stop = Vec::new();
+    let mut retire = Vec::new();
     let mut pause_ids = Vec::new();
     let mut hibernate_guard = None;
     let cancel_root = exiting && tx.store.running.contains(&p.session_id);
@@ -765,10 +800,16 @@ pub(crate) async fn control(
             tx.state.delivering.clear();
             tx.store.submitted_by = None;
             for m in tx.state.view.members.iter_mut().filter(|m| active(m)) {
+                let archive_failure =
+                    m.kind.is_some() && (m.suspended || (m.status == SwarmStatus::Stopped && !m.done));
                 m.status = SwarmStatus::Stopped;
                 m.suspended = false;
                 if m.kind.is_some() {
-                    stop.extend(m.session_id.clone());
+                    if archive_failure {
+                        retire.extend(m.session_id.clone());
+                    } else {
+                        stop.extend(m.session_id.clone());
+                    }
                 }
             }
             tx.control_post(COORDINATOR, "off".into());
@@ -809,13 +850,13 @@ pub(crate) async fn control(
             }
         }
         SwarmAction::BatchKill { names } if !pending => {
-            stop = tx.batch_kill(&names).map_err(to_rpc)?;
+            retire = tx.batch_kill(&names).map_err(to_rpc)?;
             for name in &names {
                 tx.control_post(COORDINATOR, format!("kill {name}"));
             }
         }
         SwarmAction::Kill { name } if !pending => {
-            stop = tx.state.kill_exact(COORDINATOR, &name).map_err(to_rpc)?;
+            retire = tx.state.kill_exact(COORDINATOR, &name).map_err(to_rpc)?;
             tx.control_post(COORDINATOR, format!("kill {name}"));
         }
         _ => return Err(to_rpc(stale())),
@@ -827,6 +868,7 @@ pub(crate) async fn control(
         inner.interactions.cancel_all_for_session(&p.session_id);
     }
     scheduler::cancel_sessions(inner, &stop).await;
+    scheduler::retire_sessions(inner, &p.session_id, &retire).await;
     if !pause_ids.is_empty() {
         scheduler::pause_sessions(inner, &p.session_id, &pause_ids).await;
         drop(hibernate_guard);
