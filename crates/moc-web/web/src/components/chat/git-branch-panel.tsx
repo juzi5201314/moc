@@ -1,0 +1,260 @@
+// Git 分支选择弹层面板：独立拆包以便打开浮层时才按需加载 cmdk。
+
+import { AlertTriangleIcon, CheckIcon, Loader2Icon, PlusIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Command,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from "@/components/ui/command";
+import { type t as translateFn, useT } from "@/lib/i18n";
+import type {
+  GitOperation,
+  GitSwitchDirtyPolicy,
+  GitWorktreeStatus,
+  WorkspaceGitBranchesResult,
+} from "@/protocol/types";
+import { workspaceName } from "@/store/sessions";
+
+function formatDirtySummary(t: typeof translateFn, status: GitWorktreeStatus): string {
+  const parts: string[] = [];
+  if (status.staged > 0) parts.push(t("git.stat_staged", { n: status.staged }));
+  if (status.unstaged > 0) parts.push(t("git.stat_unstaged", { n: status.unstaged }));
+  if (status.untracked > 0) parts.push(t("git.stat_untracked", { n: status.untracked }));
+  return parts.join(" · ");
+}
+
+function operationName(op: GitOperation): string {
+  return op === "cherry_pick" ? "cherry-pick" : op;
+}
+
+export type GitBranchPanelProps = {
+  query: string;
+  onQueryChange: (value: string) => void;
+  data: WorkspaceGitBranchesResult | null;
+  loading: boolean;
+  loadError: string | null;
+  switching: boolean;
+  busySessions: string[];
+  hardBlocked: boolean;
+  dirtyNow: boolean;
+  canCreate: boolean;
+  trimmedQuery: string;
+  filteredLocal: NonNullable<WorkspaceGitBranchesResult["local"]>;
+  filteredRemote: NonNullable<WorkspaceGitBranchesResult["remote"]>;
+  onRetry: () => void;
+  onClose: () => void;
+  onExecuteSwitch: (options: {
+    branch: string;
+    create: boolean;
+    remote: boolean;
+    dirty: GitSwitchDirtyPolicy;
+  }) => Promise<void>;
+};
+
+export function GitBranchPanel({
+  query,
+  onQueryChange,
+  data,
+  loading,
+  loadError,
+  switching,
+  busySessions,
+  hardBlocked,
+  dirtyNow,
+  canCreate,
+  trimmedQuery,
+  filteredLocal,
+  filteredRemote,
+  onRetry,
+  onClose,
+  onExecuteSwitch,
+}: GitBranchPanelProps) {
+  const t = useT();
+
+  return (
+    <Command shouldFilter={false}>
+      <CommandInput
+        value={query}
+        onValueChange={onQueryChange}
+        placeholder={t("git.search_placeholder")}
+      />
+
+      {/* 硬阻断或游离头指针提示 */}
+      {data && busySessions.length > 0 && (
+        <div className="flex items-start gap-2 border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
+          <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+          <span>{t("git.blocked_busy", { sessions: busySessions.join(", ") })}</span>
+        </div>
+      )}
+      {data && busySessions.length === 0 && data.in_progress && (
+        <div className="flex items-start gap-2 border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
+          <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+          <span>{t("git.blocked_op", { op: operationName(data.in_progress) })}</span>
+        </div>
+      )}
+      {data && busySessions.length === 0 && !data.in_progress && data.status.conflicted > 0 && (
+        <div className="flex items-start gap-2 border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
+          <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+          <span>{t("git.blocked_conflicts", { n: data.status.conflicted })}</span>
+        </div>
+      )}
+      {data && !hardBlocked && data.detached && (
+        <div className="border-b border-border-subtle bg-code/70 px-3 py-2 text-xs text-warn">
+          {t("git.detached_hint")}
+        </div>
+      )}
+
+      <CommandList className="max-h-72">
+        {loading && !data ? (
+          <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+            <Loader2Icon className="size-3.5 animate-spin" />
+            <span>{t("git.loading")}</span>
+          </div>
+        ) : loadError ? (
+          <div className="flex flex-col items-center gap-2 px-3 py-5 text-center text-xs text-muted-foreground">
+            <span className="text-destructive">{t("git.load_failed", { error: loadError })}</span>
+            <Button
+              size="xs"
+              variant="secondary"
+              className="h-7 rounded-lg px-2.5 text-xs"
+              onClick={onRetry}
+            >
+              {t("git.retry")}
+            </Button>
+          </div>
+        ) : (
+          <>
+            {canCreate && (
+              <CommandGroup>
+                <CommandItem
+                  value={`create:${trimmedQuery}`}
+                  disabled={switching}
+                  onSelect={() =>
+                    void onExecuteSwitch({
+                      branch: trimmedQuery,
+                      create: true,
+                      remote: false,
+                      dirty: "check",
+                    })
+                  }
+                  className="items-start gap-2 py-1.5"
+                >
+                  <PlusIcon className="mt-0.5 size-3.5 shrink-0" />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-ui text-foreground">
+                      {t("git.create_switch", { name: trimmedQuery })}
+                    </span>
+                    {dirtyNow && (
+                      <span className="text-2xs text-text-tertiary">
+                        {t("git.create_carries_changes")}
+                      </span>
+                    )}
+                  </span>
+                </CommandItem>
+              </CommandGroup>
+            )}
+
+            {canCreate && (filteredLocal.length > 0 || filteredRemote.length > 0) && (
+              <CommandSeparator />
+            )}
+
+            {filteredLocal.length > 0 && (
+              <CommandGroup heading={t("git.local")}>
+                {filteredLocal.map((entry) => {
+                  const occupied = Boolean(entry.worktree_path);
+                  const itemDisabled = switching || occupied || (hardBlocked && !entry.current);
+                  return (
+                    <CommandItem
+                      key={`local:${entry.name}`}
+                      value={`local:${entry.name}`}
+                      disabled={itemDisabled}
+                      title={
+                        entry.worktree_path
+                          ? t("git.in_worktree", { path: entry.worktree_path })
+                          : entry.name
+                      }
+                      onSelect={() => {
+                        if (entry.current) {
+                          onClose();
+                          return;
+                        }
+                        void onExecuteSwitch({
+                          branch: entry.name,
+                          create: false,
+                          remote: false,
+                          dirty: "check",
+                        });
+                      }}
+                      className="gap-2 py-1.5"
+                    >
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                        {entry.name}
+                      </span>
+                      {entry.worktree_path && (
+                        <span className="max-w-[96px] shrink-0 truncate text-2xs text-text-tertiary">
+                          {workspaceName(entry.worktree_path)}
+                        </span>
+                      )}
+                      {entry.current && (
+                        <CheckIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                    </CommandItem>
+                  );
+                })}
+              </CommandGroup>
+            )}
+
+            {filteredLocal.length > 0 && filteredRemote.length > 0 && <CommandSeparator />}
+
+            {filteredRemote.length > 0 && (
+              <CommandGroup heading={t("git.remote")}>
+                {filteredRemote.map((entry) => (
+                  <CommandItem
+                    key={`remote:${entry.name}`}
+                    value={`remote:${entry.name}`}
+                    disabled={switching || hardBlocked || Boolean(data?.unborn)}
+                    title={entry.name}
+                    onSelect={() =>
+                      void onExecuteSwitch({
+                        branch: entry.name,
+                        create: false,
+                        remote: true,
+                        dirty: "check",
+                      })
+                    }
+                    className="gap-2 py-1.5"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                      {entry.name}
+                    </span>
+                    {entry.has_local && (
+                      <span className="shrink-0 text-2xs text-text-tertiary">
+                        {t("git.local_exists")}
+                      </span>
+                    )}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+
+            {!canCreate && filteredLocal.length === 0 && filteredRemote.length === 0 && (
+              <div className="px-3 py-6 text-center text-xs text-text-tertiary">
+                {data?.unborn ? t("git.unborn_empty") : t("git.empty")}
+              </div>
+            )}
+          </>
+        )}
+      </CommandList>
+
+      {data && !hardBlocked && dirtyNow && (
+        <div className="border-t border-border-subtle px-3 py-1.5 text-2xs text-text-tertiary">
+          {t("git.dirty_summary", { summary: formatDirtySummary(t, data.status) })}
+        </div>
+      )}
+    </Command>
+  );
+}

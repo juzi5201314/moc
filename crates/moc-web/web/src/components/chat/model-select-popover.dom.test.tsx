@@ -88,11 +88,12 @@ afterEach(() => {
   else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });
 
-it("最近使用置顶；详情卡是独立浮层，不在列表弹层里留下遮挡区", () => {
+it("最近使用置顶；详情卡是独立浮层，不在列表弹层里留下遮挡区", async () => {
   state.recent = ["provider/first:high"];
   const view = render(<ModelPicker sessionId="mobile-picker" />);
-  expect(view.getAllByRole("option")[0].textContent).toContain("high");
-  const [list, detail] = view.getAllByRole("dialog");
+  expect((await view.findAllByRole("option"))[0].textContent).toContain("high");
+  await waitFor(() => expect(view.getAllByRole("dialog", { hidden: true })).toHaveLength(2));
+  const [list, detail] = view.getAllByRole("dialog", { hidden: true });
   expect(list.className).toContain("max-w-[calc(100vw-2rem)]");
   expect(list.contains(detail)).toBe(false);
   expect(detail.textContent).toContain("first");

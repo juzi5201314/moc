@@ -79,6 +79,53 @@ export default defineConfig({
     emptyOutDir: true,
     // 产物会被压进二进制分发；sourcemap 占 dist 的三分之二且只对 `pnpm dev` 有用。
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        // 使用 Rolldown 原生 codeSplitting 替代已弃用的 manualChunks / advancedChunks：
+        // - react-vendor / ui-vendor 稳定框架与基础 UI 分包，业务改动不破坏浏览器长缓存
+        // - codemirror / streamdown 按需功能分包，排除 CSS、动态语言包与 math/katex，避免渗入首屏
+        // - 合并零散小分包（图标/共享模块），减少首屏 modulepreload 数量
+        codeSplitting: {
+          minSize: 20_000,
+          groups: [
+            {
+              name: "react-vendor",
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              priority: 50,
+            },
+            {
+              name: "radix-vendor",
+              test: /[\\/]node_modules[\\/](?:radix-ui|@radix-ui|@floating-ui)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: "lucide-icons",
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+              priority: 35,
+            },
+            {
+              name: "codemirror",
+              test: (id) =>
+                /[\\/]node_modules[\\/](?:@codemirror[\\/](?:commands|language|state|view)|@lezer[\\/](?:common|highlight|lr)|style-mod|w3c-keyname|crelt)[\\/]/.test(
+                  id,
+                ),
+              includeDependenciesRecursively: false,
+              priority: 30,
+            },
+            {
+              name: "streamdown",
+              test: (id) =>
+                !id.endsWith(".css") &&
+                /[\\/]node_modules[\\/](?:streamdown|@streamdown[\\/]cjk|parse5|marked|entities|remend|micromark|mdast|hast|unist|remark|rehype|unified|vfile|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities|bail|trough|zwitch|ccount|escape-string-regexp|markdown-table|longest-streak|trim-lines|is-plain-obj|devlop|web-namespaces)[\\/]/.test(
+                  id,
+                ),
+              includeDependenciesRecursively: false,
+              priority: 30,
+            },
+          ],
+        },
+      },
+    },
   },
   server: {
     proxy: {

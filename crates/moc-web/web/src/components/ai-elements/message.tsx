@@ -48,12 +48,14 @@ import { useIsDark } from "@/lib/use-dark";
 import { cn } from "@/lib/utils";
 import { MermaidBlock } from "./mermaid-block";
 import { SVG_ALLOWED_TAGS, liftSvgFences, readFigureTokens } from "./svg-figure";
-import { WidgetCard } from "./widget-card";
 import { splitMessageParts } from "./widget-fence";
 
-// 矢量画板按需懒加载，避免 roughjs / sketch 编译与渲染引擎进入首屏主包。
+// 矢量画板与交互组件均按需懒加载，避免 roughjs / sketch 与 widget 沙盒运行时进入首屏主包。
 const LazySketchCard = lazy(() =>
   import("./sketch-card").then((module) => ({ default: module.SketchCard })),
+);
+const LazyWidgetCard = lazy(() =>
+  import("./widget-card").then((module) => ({ default: module.WidgetCard })),
 );
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
@@ -605,18 +607,19 @@ export const MessageResponse = memo(
               />
             </Suspense>
           ) : (
-            <WidgetCard
-              key={`widget-${part.index}`}
-              code={part.code}
-              title={part.title}
-              height={part.height}
-              src={part.src}
-              srcError={part.srcError}
-              chrome={part.chrome}
-              tailwind={part.tailwind}
-              complete={part.complete}
-              sessionId={sessionId}
-            />
+            <Suspense key={`widget-${part.index}`} fallback={null}>
+              <LazyWidgetCard
+                code={part.code}
+                title={part.title}
+                height={part.height}
+                src={part.src}
+                srcError={part.srcError}
+                chrome={part.chrome}
+                tailwind={part.tailwind}
+                complete={part.complete}
+                sessionId={sessionId}
+              />
+            </Suspense>
           ),
         )}
       </div>
