@@ -194,7 +194,7 @@ pub(super) fn handle_terminal_event(app: &mut App, connection: &EmbeddedConnecti
 }
 
 /// 键盘处理：模态优先，其次全局开关，最后按焦点路由。
-pub(super) fn handle_key(
+pub(crate) fn handle_key(
     app: &mut App,
     connection: &EmbeddedConnection,
     modifiers: KeyModifiers,
@@ -578,7 +578,7 @@ pub(super) fn handle_key(
 }
 
 /// 提交输入：补全确认 > 斜杠命令 > Bash 命令或普通发送。
-pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
+pub(crate) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
     if app.skills_compacting {
         app.set_notice(t!("tui.event.skills_compacting").into_owned());
         return;

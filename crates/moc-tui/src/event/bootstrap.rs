@@ -22,11 +22,7 @@ use moc_protocol::SessionDetachParams;
 use moc_protocol::SessionInfo;
 use moc_protocol::SessionList;
 use moc_protocol::SessionListParams;
-#[cfg(test)]
-use moc_protocol::SessionLoad;
 use moc_protocol::SessionLoadPageParams;
-#[cfg(test)]
-use moc_protocol::SessionLoadParams;
 use moc_protocol::SessionLoadResult;
 use moc_protocol::SessionNewParams;
 use tokio::sync::mpsc::UnboundedSender;
@@ -63,7 +59,7 @@ pub(super) type BootstrapLoad = (
 );
 
 /// 拉取模型目录并建立/恢复初始会话；失败给出可见错误但继续运行（用户可退出）。
-pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOptions) {
+pub(crate) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOptions) {
     let outcome: anyhow::Result<Option<BootstrapLoad>> = async {
         let config = client.call::<ConfigGet>(ConfigGetParams {}).await?;
         // core 的 cwd 已规范化，会话 header 里存的也是同一形式；用它比较才不受
@@ -285,14 +281,13 @@ pub(crate) fn detach_unused_subscriptions(
 }
 
 /// 显示会话只取一页正文；租约请求不携带可能超帧的消息。
-#[cfg(test)]
-pub(super) async fn load_display_session(
+pub(crate) async fn load_display_session(
     client: &ClientHandle,
     session_id: String,
     read_only: bool,
 ) -> Result<SessionLoadResult, moc_protocol::RpcCallError> {
     client
-        .call::<SessionLoad>(SessionLoadParams {
+        .call::<moc_protocol::SessionLoad>(moc_protocol::SessionLoadParams {
             omit_auxiliary: true,
             session_id: session_id.clone(),
             max_entries: Some(0),

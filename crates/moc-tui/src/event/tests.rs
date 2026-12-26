@@ -24,10 +24,7 @@ use crossterm::event::KeyModifiers;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use moc_protocol::ConfigGet;
 use moc_protocol::ConfigGetParams;
-use moc_protocol::InputPart;
-use moc_protocol::SessionLoad;
 use moc_protocol::SessionLoadPageParams;
-use moc_protocol::SessionLoadParams;
 use moc_protocol::SessionNew;
 use moc_protocol::SessionNewParams;
 use moc_protocol::SessionUpdate;
@@ -53,261 +50,6 @@ mod model;
 mod queue;
 mod scrolling;
 mod updates;
-
-/// 搭一个连到真 core 的 app，并把事件接收端一并交出（用例要观察回执）。
-async fn app_with_core() -> (
-    std::sync::Arc<moc_core::Core>,
-    EmbeddedConnection,
-    App,
-    tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
-    tempfile::TempDir,
-) {
-    moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
-
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\ncontext_window=200000\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
-    )
-    .unwrap();
-    let core = Core::new(CoreConfig {
-        home: root.path().to_owned(),
-        cwd: root.path().to_owned(),
-        user_home: Some(root.path().join("userhome")),
-        overlays: Vec::new(),
-        session_dir: Some(root.path().join("sessions")),
-        client: Default::default(),
-        ptc_worker: None,
-    })
-    .unwrap();
-    let (events, receiver) = unbounded_channel();
-    let connection = crate::protocol::connect_embedded(core.clone(), events.clone())
-        .await
-        .unwrap();
-    let session = connection
-        .client
-        .call::<SessionNew>(SessionNewParams {
-            cwd: None,
-            model: None,
-            title: None,
-            engine: SessionEngine::Standard,
-            plan_active: false,
-            grill: Default::default(),
-            fast_mode: false,
-        })
-        .await
-        .unwrap();
-    let mut app = App::new(Theme::global(), events);
-    app.session = Some(session);
-    (core, connection, app, receiver, root)
-}
-
-/// 门控压缩摘要响应：掐住 wiremock 应答直到 [`Hold::open`]，让压缩的在飞
-/// 窗口由测试显式决定，替代固定毫秒延迟。
-#[derive(Clone, Default)]
-struct Hold {
-    state: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-}
-
-impl Hold {
-    fn open(&self) {
-        let (lock, condvar) = &*self.state;
-        *lock.lock().expect("门闩未中毒") = true;
-        condvar.notify_all();
-    }
-    /// wiremock 应答闭包内调用：阻塞至 open，60 秒超时防止忘记放行时死锁。
-    fn wait(&self) {
-        let (lock, condvar) = &*self.state;
-        let mut open = lock.lock().expect("门闩未中毒");
-        while !*open {
-            let (guard, timeout) = condvar
-                .wait_timeout(open, std::time::Duration::from_secs(60))
-                .expect("门闩未中毒");
-            open = guard;
-            if timeout.timed_out() {
-                break;
-            }
-        }
-    }
-}
-
-/// 「切换并压缩 / 手动压缩」流程的测试内核：摘要响应由 [`Hold`] 掐住，
-/// 让压缩在飞期间有可观测窗口。
-struct SlowCompactionHarness {
-    upstream: wiremock::MockServer,
-    gate: Hold,
-    _root: tempfile::TempDir,
-    core: std::sync::Arc<moc_core::Core>,
-    connection: EmbeddedConnection,
-    events: tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
-    app: App,
-    session: String,
-}
-
-impl SlowCompactionHarness {
-    async fn new() -> Self {
-        moc_i18n::set_locale("zh");
-        use moc_core::{Core, CoreConfig};
-        use wiremock::{
-            Mock, MockServer, ResponseTemplate,
-            matchers::{method, path},
-        };
-
-        let upstream = MockServer::builder().start().await;
-        let gate = Hold::default();
-        let held = gate.clone();
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .respond_with(move |request: &wiremock::Request| {
-                let body: serde_json::Value =
-                    serde_json::from_slice(&request.body).expect("请求 JSON");
-                if body["stream"] == true {
-                    ResponseTemplate::new(200).set_body_raw(
-                        "data: {\"id\":\"reply\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"答复\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
-                        "text/event-stream",
-                    )
-                } else {
-                    held.wait();
-                    ResponseTemplate::new(200)
-                        .set_body_json(serde_json::json!({
-                            "id": "summary",
-                            "choices": [{
-                                "index": 0,
-                                "message": {"role": "assistant", "content": "检查点"},
-                                "finish_reason": "stop"
-                            }]
-                        }))
-                }
-            })
-            .mount(&upstream)
-            .await;
-        let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("config.toml"), format!(
-            "language='zh'\n[models.roles]\ndefault='test/model:off'\n[providers.test]\napi='openai_chat'\nbase_url='{}'\n[providers.test.models.model]\ncontext_window=100000\n[providers.test.models.tiny]\ncontext_window=1000\nmax_output_tokens=4096\n[compaction]\nauto=false\nmethod='moc'\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
-            upstream.uri(),
-        )).unwrap();
-        let core = Core::new(CoreConfig {
-            home: root.path().to_owned(),
-            cwd: root.path().to_owned(),
-            user_home: Some(root.path().join("userhome")),
-            overlays: Vec::new(),
-            session_dir: Some(root.path().join("sessions")),
-            client: Default::default(),
-            ptc_worker: None,
-        })
-        .unwrap();
-        let (events, events_rx) = unbounded_channel();
-        let connection = connect_embedded(core.clone(), events.clone())
-            .await
-            .unwrap();
-        let mut app = App::new(Theme::global(), events);
-        let session = connection
-            .client
-            .call::<SessionNew>(SessionNewParams {
-                cwd: None,
-                model: None,
-                title: None,
-                engine: SessionEngine::Standard,
-                plan_active: false,
-                grill: Default::default(),
-                fast_mode: false,
-            })
-            .await
-            .unwrap();
-        let id = session.id.clone();
-        app.session = Some(session);
-        app.models = connection
-            .client
-            .call::<ConfigGet>(ConfigGetParams {})
-            .await
-            .unwrap()
-            .models;
-        // 压缩需要可摘要的历史。
-        connection
-            .client
-            .call::<moc_protocol::SessionPrompt>(moc_protocol::PromptParams {
-                session_id: id.clone(),
-                input: vec![InputPart::Text {
-                    text: "你好".into(),
-                }],
-                mode: None,
-                enter_plan: false,
-                grill: None,
-                agent_message: None,
-                goal_round: None,
-                max_turns: None,
-            })
-            .await
-            .unwrap();
-        Self {
-            upstream,
-            gate,
-            _root: root,
-            core,
-            connection,
-            events: events_rx,
-            app,
-            session: id,
-        }
-    }
-
-    /// 等到第一个满足条件的事件，丢弃无关事件。
-    async fn next_event(&mut self, matches: impl Fn(&AppEvent) -> bool) -> AppEvent {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let event = self.events.recv().await.expect("事件流未关闭");
-                if matches(&event) {
-                    break event;
-                }
-            }
-        })
-        .await
-        .expect("等待事件超时")
-    }
-
-    async fn settle(&mut self) -> AppEvent {
-        self.next_event(|event| matches!(event, AppEvent::SessionControlSettled { .. }))
-            .await
-    }
-
-    /// 提交一条普通消息；返回它是否停在队列里（而不是立刻发出）。
-    fn submit_message(&mut self, text: &str) -> bool {
-        self.app.prompt.insert_str_raw(text);
-        crate::queue::submit(&mut self.app, &self.connection, false);
-        !self.app.prompt_running
-            && !self.app.inflight_prompts.contains(&self.session)
-            && self
-                .app
-                .queues
-                .get(&self.session)
-                .is_some_and(|queue| !queue.is_empty())
-    }
-
-    async fn transcript_contains(&self, needle: &str) -> bool {
-        let loaded = self
-            .connection
-            .client
-            .call::<SessionLoad>(SessionLoadParams {
-                omit_auxiliary: false,
-                session_id: self.session.clone(),
-                max_entries: None,
-                read_only: false,
-            })
-            .await
-            .unwrap();
-        loaded.entries.iter().any(|entry| {
-            entry
-                .context_message()
-                .is_some_and(|message| message.text().contains(needle))
-        })
-    }
-
-    async fn shutdown(self) {
-        self.connection.shutdown().await;
-        self.core.shutdown().await;
-    }
-}
 
 fn app_with_completion() -> App {
     let mut app = app();
@@ -338,40 +80,25 @@ fn app_with_completion() -> App {
     app
 }
 
-async fn setup_test_app() -> (std::sync::Arc<moc_core::Core>, EmbeddedConnection, App) {
+async fn setup_test_app() -> (
+    std::sync::Arc<crate::mock_host::MockTuiHost>,
+    EmbeddedConnection,
+    App,
+) {
     let (core, connection, app, _root) = setup_test_app_keeping_root().await;
     (core, connection, app)
 }
 
-/// 同 [`setup_test_app`]，但把临时目录一并交出，供需要再建会话的用例使用。
-///
-/// 会话的 cwd 是那个临时目录：函数返回即删除，之后再 `session/new` 会因
-/// cwd 不存在而失败，所以这些用例必须自己握住目录。
+/// 同 [`setup_test_app`]，但把临时目录一并交出，供需要目录生命周期的用例使用。
 async fn setup_test_app_keeping_root() -> (
-    std::sync::Arc<moc_core::Core>,
+    std::sync::Arc<crate::mock_host::MockTuiHost>,
     EmbeddedConnection,
     App,
     tempfile::TempDir,
 ) {
     moc_i18n::set_locale("zh");
-    use moc_core::{Core, CoreConfig};
-
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
-    )
-    .unwrap();
-    let core = Core::new(CoreConfig {
-        home: root.path().to_owned(),
-        cwd: root.path().to_owned(),
-        user_home: Some(root.path().join("userhome")),
-        overlays: Vec::new(),
-        session_dir: Some(root.path().join("sessions")),
-        client: Default::default(),
-        ptc_worker: None,
-    })
-    .unwrap();
+    let core = crate::mock_host::MockTuiHost::new(root.path().to_owned());
     let (events, _receiver) = unbounded_channel();
     let connection = crate::protocol::connect_embedded(core.clone(), events.clone())
         .await

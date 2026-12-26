@@ -36,27 +36,12 @@ async fn clicking_an_added_model_keeps_the_selection_empty() {
     moc_i18n::set_locale("zh");
     use crate::settings::{Hit, View};
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-    use moc_core::{Core, CoreConfig};
     use moc_protocol::methods::CatalogModel;
     use ratatui::layout::Rect;
     use std::collections::BTreeSet;
 
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join("config.toml"),
-        "language='zh'\n[models.roles]\ndefault='test/model'\n[providers.test]\napi='openai_chat'\nbase_url='http://127.0.0.1:9/v1'\n[providers.test.models.model]\n[context_files]\nenabled=false\n[skills]\nenabled=false\n",
-    )
-    .unwrap();
-    let core = Core::new(CoreConfig {
-        home: root.path().to_owned(),
-        cwd: root.path().to_owned(),
-        user_home: Some(root.path().join("userhome")),
-        overlays: Vec::new(),
-        session_dir: Some(root.path().join("sessions")),
-        client: Default::default(),
-        ptc_worker: None,
-    })
-    .unwrap();
+    let core = crate::mock_host::MockTuiHost::new(root.path().to_owned());
     let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let connection = crate::protocol::connect_embedded(core.clone(), events.clone())
         .await

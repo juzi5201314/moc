@@ -3204,7 +3204,6 @@ dependencies = [
  "flate2",
  "image",
  "moc-chart",
- "moc-core",
  "moc-i18n",
  "moc-protocol",
  "moc-shared",
@@ -3227,7 +3226,6 @@ dependencies = [
  "two-face",
  "unicode-segmentation",
  "unicode-width",
- "wiremock",
  "xxhash-rust",
  "zstd",
 ]

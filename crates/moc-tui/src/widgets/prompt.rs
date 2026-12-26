@@ -308,7 +308,8 @@ impl PromptState {
         self.insert_str_raw(&placeholder);
     }
 
-    pub(crate) fn insert_str_raw(&mut self, content: &str) {
+    #[doc(hidden)]
+    pub fn insert_str_raw(&mut self, content: &str) {
         self.text.insert_str(self.cursor, content);
         self.cursor += content.len();
         self.break_history_browse();

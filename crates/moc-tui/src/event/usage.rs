@@ -11,7 +11,7 @@ use moc_protocol::SessionUsageParams;
 /// 刷新会话累计用量：状态栏与 `/usage` 读同一份 core replay 出的统计。
 ///
 /// `show` 为真时把明细写进转写（`/usage`），否则只后台更新状态栏数字。
-pub(super) fn refresh_usage(app: &mut App, connection: &EmbeddedConnection, show: bool) {
+pub(crate) fn refresh_usage(app: &mut App, connection: &EmbeddedConnection, show: bool) {
     let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
         return;
     };

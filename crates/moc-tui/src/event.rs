@@ -105,15 +105,15 @@ pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()>
 
 mod bootstrap;
 pub(crate) use bootstrap::attach_and_notify;
-use bootstrap::bootstrap;
+pub(crate) use bootstrap::attach_session;
+pub(crate) use bootstrap::bootstrap;
 use bootstrap::init_logging;
 use bootstrap::load_and_attach_session;
-#[cfg(test)]
-use bootstrap::load_display_session;
+pub(crate) use bootstrap::load_display_session;
 use bootstrap::load_mutation_page;
 use bootstrap::refresh_git_branch;
 mod context;
-use context::apply_context_content;
+pub(crate) use context::apply_context_content;
 use context::refresh_context;
 mod plugins;
 use plugins::refresh_plugins;
@@ -129,6 +129,7 @@ use rewind::apply_rewound;
 mod completion;
 use completion::current_token_range;
 mod mouse;
+pub(crate) use mouse::handle_mouse_with_connection;
 mod scrollback;
 use scrollback::apply_history_page;
 use scrollback::request_history_page;
@@ -136,6 +137,8 @@ use scrollback::scroll;
 mod keyboard;
 mod legend;
 pub(crate) use keyboard::cancel_prompt;
+pub(crate) use keyboard::commit_prompt;
+pub(crate) use keyboard::handle_key;
 use keyboard::handle_terminal_event;
 mod ask;
 use ask::advance_ask;
@@ -149,20 +152,23 @@ mod plan;
 pub(crate) use plan::apply_plan_approval;
 pub(crate) use plan::apply_plan_diff;
 pub(crate) use plan::apply_plan_execution_loaded;
-use plan::apply_plan_review;
+pub(crate) use plan::apply_plan_review;
 pub(crate) use plan::apply_plan_revised;
 pub(crate) use plan::restore_parked_plan;
 mod updates;
-use updates::apply_ui_update;
+pub(crate) use updates::apply_ui_update;
+pub(crate) use updates::apply_update;
 pub(crate) mod swarm;
 mod usage;
 #[cfg(test)]
 use usage::format_usage;
-use usage::refresh_usage;
+pub(crate) use usage::refresh_usage;
 mod clipboard;
 mod commands;
+pub(crate) use commands::execute_command;
 pub(crate) use clipboard::write_osc52;
 mod modal_key;
+pub(crate) use modal_key::handle_modal_key;
 
 /// 主循环。
 ///
@@ -795,13 +801,6 @@ const HELP_PAGE: usize = 8;
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod config_picker_tests;
-
-#[cfg(test)]
-#[path = "event_plan_tests.rs"]
-mod plan_tests;
 
 #[cfg(test)]
 mod goal_command_tests;

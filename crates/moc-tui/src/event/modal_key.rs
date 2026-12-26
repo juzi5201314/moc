@@ -32,7 +32,7 @@ struct Actions {
     cycle_grill: bool,
 }
 
-pub(super) fn handle_modal_key(
+pub(crate) fn handle_modal_key(
     app: &mut App,
     connection: &EmbeddedConnection,
     modifiers: KeyModifiers,
