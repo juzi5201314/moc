@@ -3,7 +3,7 @@
 // selector 形如 `provider/model[:level]`；规范 Fusion selector 经 Fusion 卡配置。
 
 import { CheckIcon, ChevronDownIcon, PinIcon, Settings2Icon } from "lucide-react";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -559,7 +559,44 @@ export function PickerPanel({
   }
   // 只有高亮项挂这个 ref；换高亮时换成新的锚对象，Popper 据此重新定位。
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [narrowDetailMaxHeight, setNarrowDetailMaxHeight] = useState<number>();
   const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!narrow) {
+      setNarrowDetailMaxHeight(undefined);
+      return;
+    }
+    const update = () => {
+      const box = list.current?.parentElement;
+      if (!box) return;
+      const rect = box.getBoundingClientRect();
+      const above = rect.top - 20;
+      const below = window.innerHeight - rect.bottom - 20;
+      setNarrowDetailMaxHeight(Math.max(140, Math.floor(Math.max(above, below))));
+    };
+    update();
+    const box = list.current?.parentElement;
+    if (!box || typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
+    }
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(box);
+    window.addEventListener("resize", schedule);
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+    };
+  }, [narrow]);
   const trackAnchor = useCallback((node: HTMLElement | null) => {
     // 焦点留在详情卡时，固定分组的重排也必须让新锚点保持可见。
     if (node && !list.current?.contains(document.activeElement)) {
@@ -814,7 +851,10 @@ export function PickerPanel({
           className="h-10 text-ui"
         />
         <CommandList
-          className="max-h-[min(20rem,45dvh)] min-h-0 p-1"
+          className={cn(
+            "min-h-0 p-1",
+            narrow ? "max-h-[min(14rem,36dvh)]" : "max-h-[min(20rem,45dvh)]",
+          )}
           onWheel={(event) => event.stopPropagation()}
         >
           <CommandEmpty className="py-8 text-center text-xs text-text-tertiary">
@@ -959,6 +999,7 @@ export function PickerPanel({
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
+        style={narrow && narrowDetailMaxHeight ? { maxHeight: narrowDetailMaxHeight } : undefined}
         className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(20rem,calc(100vw-1.5rem))] max-w-[calc(100vw-1.5rem)] overflow-y-auto p-0 pb-1"
       >
         {activeModel ? (
