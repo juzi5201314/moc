@@ -54,6 +54,7 @@ jobs:
               - '!crates/moc-web/web/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'rust-toolchain.toml'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
               - '.github/workflows/release.yml'
@@ -79,11 +80,9 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      # .cargo/config.toml 依赖 nightly 的 profile-rustflags；固定日期以复用编译缓存。
+      # .cargo/config.toml 依赖 nightly 的 profile-rustflags。
       - name: 安装 Rust nightly
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-10-18
+        uses: dtolnay/rust-toolchain@nightly
 
       - name: 启用 sccache（GitHub Actions 后端）
         uses: mozilla-actions/sccache-action@v0.0.11

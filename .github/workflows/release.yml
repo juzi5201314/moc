@@ -134,7 +134,7 @@ jobs:
         with:
           name: web-assets
           path: web-assets
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@nightly
         with:
           targets: ${{ matrix.target }}
       - name: 启用 sccache（GitHub Actions 后端）
