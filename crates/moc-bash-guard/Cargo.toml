@@ -10,6 +10,7 @@ doctest = false
 
 [dependencies]
 moc-workspace-hack.workspace = true
+moc-env.workspace = true
 moc-i18n.workspace = true
 brush-parser.workspace = true
 grep-matcher.workspace = true

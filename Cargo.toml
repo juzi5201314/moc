@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workspace-hack"]
+members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-env", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-workspace-hack"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -74,6 +74,8 @@ rustix = { version = "1", features = ["event"] }
 rquickjs = { version = "=0.14.0", features = ["loader"] }
 # 命令语法扫描、安全护栏与持久化放行规则（独立于协议/LLM，提前并行编译）
 moc-bash-guard = { path = "crates/moc-bash-guard" }
+# 零外部依赖的环境基础类型（ShellKind / home_dir），供 moc-shared 与 moc-bash-guard 共用
+moc-env = { path = "crates/moc-env" }
 # 用户面文案本地化：workspace 单份静态排序目录（build.rs 线性解析 locales/*.toml）
 moc-i18n = { path = "crates/moc-i18n" }
 moc-llm-types = { path = "crates/moc-llm-types" }
@@ -180,3 +182,9 @@ opt-level = 2
 [profile.release.build-override]
 opt-level = 2
 debug = false
+
+# 精简 brush-parser 0.4.0 生产依赖：移除仅单测使用的 insta 及非必需过程宏 bon / cached，
+# 消除 bon-macros、prettyplease、cached_proc_macro、darling 0.20.11 与 pest_derive 等传递编译开销。
+# 详见 patches/brush-parser/PATCH.md；待上游 reubeno/brush 发布修复版本后即可升级并移除此补丁。
+[patch.crates-io]
+brush-parser = { path = "patches/brush-parser" }

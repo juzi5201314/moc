@@ -1,63 +1,16 @@
 //! 方言感知的命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则。
 //!
-//! 从 `moc-core` 独立后仅依赖 `moc-i18n` 与解析/正则底层库，不依赖 `moc-protocol`、
+//! 从 `moc-core` 独立后仅依赖 `moc-env`、`moc-i18n` 与解析/正则底层库，不依赖 `moc-protocol`、
 //! `moc-llm`、`moc-shared` 或异步运行时，可在工作区构建最早期完全脱离关键路径并行编译。
 
-#[cfg(windows)]
-use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+
+pub use moc_env::{ShellKind, home_dir};
 
 pub mod guard;
 pub mod rules;
 pub mod sandbox_paths;
 pub mod syntax;
-
-/// 实际执行命令的 shell 类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ShellKind {
-    Bash,
-    Zsh,
-    Sh,
-    Fish,
-    Nushell,
-    GitBash,
-    PowerShell,
-    Cmd,
-}
-
-impl ShellKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Bash => "bash",
-            Self::Zsh => "zsh",
-            Self::Sh => "sh",
-            Self::Fish => "fish",
-            Self::Nushell => "nu",
-            Self::GitBash => "git-bash",
-            Self::PowerShell => "powershell",
-            Self::Cmd => "cmd",
-        }
-    }
-}
-
-/// 返回用户主目录，兼容 Unix、原生 Windows 和 Git Bash。
-pub fn home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        if let Some(path) = std::env::var_os("USERPROFILE") {
-            return Some(PathBuf::from(path));
-        }
-        if let (Some(drive), Some(path)) =
-            (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH"))
-        {
-            let mut home = OsString::from(drive);
-            home.push(path);
-            return Some(PathBuf::from(home));
-        }
-    }
-    std::env::var_os("HOME").map(PathBuf::from)
-}
 
 /// 护栏规则校验失败（如自定义 `deny_patterns` 含非法正则）。
 #[derive(Debug, Clone, PartialEq, Eq)]
