@@ -528,7 +528,7 @@ export function WorkspaceSidebar() {
                         <WorkspaceFoldedBadge sessions={group.sessions} active={active} />
                       )}
                       <div data-ws-actions className="flex shrink-0 items-center">
-                        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100">
+                        <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover/ws:opacity-100 group-focus-within/ws:opacity-100 has-[[data-state=open]]:opacity-100 pointer-coarse:opacity-100 max-md:opacity-100">
                           <IconButton
                             label={t("sb.new_here")}
                             size="xs"
@@ -1264,7 +1264,7 @@ function SessionRow({
           >
             <SessionStatusIndicator status={resolved} />
           </span>
-          <span className="pointer-events-none flex min-w-0 flex-1 flex-col group-hover/session:pr-7 group-focus-within/session:pr-7 group-has-[[data-state=open]]/session:pr-7 pointer-coarse:pr-7">
+          <span className="pointer-events-none flex min-w-0 flex-1 flex-col group-hover/session:pr-7 group-focus-within/session:pr-7 group-has-[[data-state=open]]/session:pr-7 pointer-coarse:pr-7 max-md:pr-7">
             <span className="truncate text-ui text-sidebar-foreground">{title}</span>
             <span
               className={cn(
@@ -1286,7 +1286,7 @@ function SessionRow({
           </span>
           <div
             data-session-menu
-            className="pointer-events-none absolute top-0.5 right-1.5 opacity-0 transition-opacity group-hover/session:pointer-events-auto group-hover/session:opacity-100 group-focus-within/session:pointer-events-auto group-focus-within/session:opacity-100 group-has-[[data-state=open]]/session:pointer-events-auto group-has-[[data-state=open]]/session:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100"
+            className="pointer-events-none absolute top-0.5 right-1.5 opacity-0 transition-opacity group-hover/session:pointer-events-auto group-hover/session:opacity-100 group-focus-within/session:pointer-events-auto group-focus-within/session:opacity-100 group-has-[[data-state=open]]/session:pointer-events-auto group-has-[[data-state=open]]/session:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
           >
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

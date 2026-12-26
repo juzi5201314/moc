@@ -311,6 +311,18 @@ export function PlaygroundFavoritesView() {
         </div>
       </header>
 
+      <div className="border-b border-border-subtle px-3 py-2 md:hidden">
+        <label className="flex h-8 items-center gap-1.5 rounded-lg bg-muted/70 px-2.5">
+          <SearchIcon className="size-3.5 shrink-0 text-text-tertiary" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("ip.search_favorites")}
+            className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-text-tertiary"
+          />
+        </label>
+      </div>
+
       {/* 文件夹分组条：支持点击筛选，也支持直接拖拽图片或组合卡片到任意文件夹 / 收藏根 */}
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border-subtle bg-muted/20 px-4 py-2">
         <button

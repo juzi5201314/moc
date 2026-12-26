@@ -44,7 +44,7 @@ export function SessionPagingRow({
         <button
           type="button"
           onClick={() => onMore(step)}
-          className="min-w-0 truncate transition-colors hover:text-foreground"
+          className="inline-flex h-9 min-w-0 items-center truncate transition-colors hover:text-foreground"
         >
           {step < hidden
             ? t("sb.more_step", { step, total: hidden })
@@ -56,7 +56,7 @@ export function SessionPagingRow({
           type="button"
           onClick={onCollapse}
           className={cn(
-            "shrink-0 transition-colors hover:text-foreground",
+            "inline-flex h-9 shrink-0 items-center transition-colors hover:text-foreground",
             hidden > 0 && "ml-auto",
           )}
         >
