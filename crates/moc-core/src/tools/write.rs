@@ -73,7 +73,8 @@ impl Tool for WriteTool {
                         ctx,
                         &args.path,
                         crate::sandbox::Access::Write,
-                    )?;
+                    )
+                    .await?;
                     let supplied = Path::new(&args.path);
                     let absolute = if supplied.is_absolute() {
                         supplied.to_owned()
@@ -85,13 +86,14 @@ impl Tool for WriteTool {
                         .ok_or_else(|| ToolError::new("E_ACCESS", "invalid file path"))?;
                     ensure_parent_for_write(parent, &args.content, max_file_bytes).await?;
                     let path = resolve_tool_path(&ctx.cwd, &args.path)?;
-                    // create_dir_all 可能会创建末尾缺失的目录：按当前解析结果再判断一次边界，
+                    // create_dir_all 可能会创建末尾缺失的目录：按当前解析结果强制再判断一次边界，
                     // 没获授权的越界写入在这里拦下，不会写到磁盘上。
-                    crate::tools::ensure_path_access(
+                    crate::tools::recheck_path_access(
                         ctx,
                         &path.to_string_lossy(),
                         crate::sandbox::Access::Write,
-                    )?;
+                    )
+                    .await?;
                     let display = path.display().to_string();
                     (path, display)
                 }

@@ -318,6 +318,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         sandbox_support: core.inner.sandbox_support.clone(),
         sandbox_grants: Arc::clone(&runtime.sandbox_grants),
         call_grants: crate::sandbox::SandboxGrants::default(),
+        authorized_paths: Vec::new(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     };
     let calls = vec![
@@ -382,4 +383,345 @@ async fn sanitize_tool_images_strips_corrupted_images_before_persisting() {
         "结果正文应向模型说明被跳过图片原因：{content}"
     );
     assert!(display.contains("Image #2 skipped"));
+}
+
+#[tokio::test]
+async fn direct_write_bypasses_authorize_still_blocks_outside_and_recheck_blocks_symlink_escape() {
+    use crate::service::{Core, CoreConfig};
+    use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
+    use crate::service::prompt::guard::PromptGuard;
+    use crate::session::entries::SessionOrigin;
+    use crate::tools::{Tool, ToolScope, catalog::ToolCatalog, write::WriteTool};
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let cwd = root.path().join("work");
+    let outside = root.path().join("outside");
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    let outside = outside.canonicalize().unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[session]\ndir = {:?}\n", sessions.to_string_lossy()),
+    )
+    .unwrap();
+
+    let core = Core::new(CoreConfig {
+        home,
+        cwd: cwd.clone(),
+        user_home: Some(root.path().join("userhome")),
+        overlays: Vec::new(),
+        session_dir: None,
+        client: moc_llm::Client::new(),
+        ptc_worker: None,
+    })
+    .unwrap();
+    let info = core
+        .inner
+        .sessions
+        .create(
+            &cwd,
+            "local",
+            moc_protocol::SessionEngine::Standard,
+            moc_protocol::SessionPermission::WorkspaceOnly,
+            None,
+            SessionOrigin::default(),
+            false,
+        )
+        .await
+        .unwrap();
+    let record = core.inner.sessions.get(&info.id).await.unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mcp = moc_mcp::McpManager::new(Vec::new(), cancel.child_token());
+    let catalog = Arc::new(
+        ToolCatalog::new(
+            &core.inner.tools,
+            &moc_mcp::McpSnapshot::default(),
+            Arc::clone(&mcp),
+            Vec::new(),
+            ToolScope::top(),
+        )
+        .unwrap(),
+    );
+    let runtime = core.inner.runtime(&info.id).await;
+    let guard = PromptGuard::new(cancel.child_token(), None);
+    let op = OperationContext::new(
+        "op_sec".into(),
+        info.id.clone(),
+        cancel.clone(),
+        ClientCapabilitySnapshot::default(),
+        core.inner.session_hub(&info.id),
+    );
+    let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let base_ctx = ToolCtx {
+        session_id: info.id.clone(),
+        prompt_id: "p_sec".into(),
+        cwd: cwd.clone(),
+        paths: record.paths.clone(),
+        config: core.config_snapshot(),
+        state: Arc::clone(&record.state),
+        anchors: Arc::clone(&runtime.anchors),
+        op,
+        cancel,
+        guard,
+        sessions: Arc::clone(&core.inner.sessions),
+        core: Arc::clone(&core.inner),
+        catalog,
+        engine: moc_protocol::SessionEngine::Standard,
+        mode: crate::service::mode::Mode::Default,
+        permission: moc_protocol::SessionPermission::WorkspaceOnly,
+        allow_agents: false,
+        subagent: false,
+        user_initiated: true,
+        goal_round: None,
+        nested: false,
+        jobs: Arc::clone(&runtime.jobs),
+        mcp,
+        skills: Arc::new(crate::skills::SkillIndex::default()),
+        plugins,
+        model: "local".into(),
+        accepts_image: false,
+        tool_call_id: String::new(),
+        loaded_skills: Arc::clone(&runtime.loaded_skills),
+        sandbox_support: core.inner.sandbox_support.clone(),
+        sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+        call_grants: crate::sandbox::SandboxGrants::default(),
+        authorized_paths: Vec::new(),
+        sandbox_scratch: runtime.sandbox_scratch.clone(),
+    };
+
+    // 1. 直接调用 Tool::run 绕过 authorize 时，越界写入必须被拦截。
+    let outside_file = outside.join("blocked.txt");
+    let err = WriteTool
+        .run(
+            &base_ctx,
+            serde_json::json!({ "path": outside_file.to_string_lossy(), "content": "nope" }),
+        )
+        .await
+        .expect_err("绕过 authorize 的越界写入必须失败");
+    assert_eq!(err.code, "E_SANDBOX_DENIED");
+    assert!(!outside_file.exists());
+
+    // 2. 正常 authorize 路径会填充单次调用的 authorized_paths，且不污染会话级 sandbox_grants。
+    let inside_args = serde_json::json!({ "path": "nested/ok.txt", "content": "hello" });
+    let auth = super::authorization::authorize(&base_ctx, "c_ok", "write", &inside_args)
+        .await
+        .unwrap();
+    let super::Authorization::Allowed(execution) = auth else {
+        panic!("工作区内写入应被授权");
+    };
+    assert_eq!(execution.authorized_paths.len(), 1);
+    assert!(base_ctx.sandbox_grants.read().write_paths.is_empty());
+
+    let mut exec_ctx = base_ctx.clone();
+    exec_ctx.authorized_paths = execution.authorized_paths;
+    WriteTool.run(&exec_ctx, inside_args).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("nested/ok.txt")).unwrap(),
+        "hello"
+    );
+
+    // 3. 即使 authorized_paths 包含某个请求路径，若磁盘上在写入前被替换成指向工作区外的符号链接，
+    // write 在 ensure_parent_for_write 之后的强制二次校验仍必须拦下逃逸写入。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let link_dir = cwd.join("escaped_dir");
+        let target_in_link = link_dir.join("pwn.txt");
+        let mut stale_ctx = base_ctx.clone();
+        stale_ctx.authorized_paths.push(crate::sandbox::AuthorizedPath {
+            requested: target_in_link.clone(),
+            resolved: target_in_link.clone(),
+            access: crate::sandbox::Access::Write,
+        });
+        symlink(&outside, &link_dir).unwrap();
+        let err = WriteTool
+            .run(
+                &stale_ctx,
+                serde_json::json!({ "path": "escaped_dir/pwn.txt", "content": "escape" }),
+            )
+            .await
+            .expect_err("create_dir_all 后的二次边界校验必须拦截符号链接逃逸");
+        assert_eq!(err.code, "E_SANDBOX_DENIED");
+        assert!(!outside.join("pwn.txt").exists());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn check_bash_guard_and_authorize_do_not_starve_current_thread_runtime() {
+    use crate::service::{Core, CoreConfig};
+    use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
+    use crate::service::prompt::guard::PromptGuard;
+    use crate::session::entries::SessionOrigin;
+    use crate::tools::{ToolScope, catalog::ToolCatalog};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let cwd = root.path().join("work");
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[session]\ndir = {:?}\n", sessions.to_string_lossy()),
+    )
+    .unwrap();
+    for i in 0..16 {
+        std::fs::write(cwd.join(format!("file_{i}.txt")), "hello").unwrap();
+    }
+
+    let core = Core::new(CoreConfig {
+        home,
+        cwd: cwd.clone(),
+        user_home: Some(root.path().join("userhome")),
+        overlays: Vec::new(),
+        session_dir: None,
+        client: moc_llm::Client::new(),
+        ptc_worker: None,
+    })
+    .unwrap();
+    let info = core
+        .inner
+        .sessions
+        .create(
+            &cwd,
+            "local",
+            moc_protocol::SessionEngine::Standard,
+            moc_protocol::SessionPermission::WorkspaceOnly,
+            None,
+            SessionOrigin::default(),
+            false,
+        )
+        .await
+        .unwrap();
+    let record = core.inner.sessions.get(&info.id).await.unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mcp = moc_mcp::McpManager::new(Vec::new(), cancel.child_token());
+    let catalog = Arc::new(
+        ToolCatalog::new(
+            &core.inner.tools,
+            &moc_mcp::McpSnapshot::default(),
+            Arc::clone(&mcp),
+            Vec::new(),
+            ToolScope::top(),
+        )
+        .unwrap(),
+    );
+    let runtime = core.inner.runtime(&info.id).await;
+    let guard = PromptGuard::new(cancel.child_token(), None);
+    let op = OperationContext::new(
+        "op_sched".into(),
+        info.id.clone(),
+        cancel.clone(),
+        ClientCapabilitySnapshot::default(),
+        core.inner.session_hub(&info.id),
+    );
+    let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let tool_ctx = Arc::new(ToolCtx {
+        session_id: info.id.clone(),
+        prompt_id: "p_sched".into(),
+        cwd: cwd.clone(),
+        paths: record.paths.clone(),
+        config: core.config_snapshot(),
+        state: Arc::clone(&record.state),
+        anchors: Arc::clone(&runtime.anchors),
+        op,
+        cancel,
+        guard,
+        sessions: Arc::clone(&core.inner.sessions),
+        core: Arc::clone(&core.inner),
+        catalog,
+        engine: moc_protocol::SessionEngine::Standard,
+        mode: crate::service::mode::Mode::Default,
+        permission: moc_protocol::SessionPermission::WorkspaceOnly,
+        allow_agents: false,
+        subagent: false,
+        user_initiated: true,
+        goal_round: None,
+        nested: false,
+        jobs: Arc::clone(&runtime.jobs),
+        mcp,
+        skills: Arc::new(crate::skills::SkillIndex::default()),
+        plugins,
+        model: "local".into(),
+        accepts_image: false,
+        tool_call_id: String::new(),
+        loaded_skills: Arc::clone(&runtime.loaded_skills),
+        sandbox_support: core.inner.sandbox_support.clone(),
+        sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+        call_grants: crate::sandbox::SandboxGrants::default(),
+        authorized_paths: Vec::new(),
+        sandbox_scratch: runtime.sandbox_scratch.clone(),
+    });
+
+    // 构造 weight > 64 的复杂内联 Python 脚本，触发 32 MiB 独立栈线程分析。
+    let mut py_lines = String::from("x = 0\n");
+    for i in 0..80 {
+        py_lines.push_str(&format!("if x >= {i}:\n    x += 1\n"));
+    }
+    let heavy_bash = format!("python3 -c '{}'", py_lines);
+
+    let done = Arc::new(AtomicBool::new(false));
+    let done_hb = Arc::clone(&done);
+    let hb = tokio::spawn(async move {
+        let mut ticks = 0usize;
+        while !done_hb.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            ticks += 1;
+        }
+        ticks
+    });
+
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..16 {
+        let ctx = Arc::clone(&tool_ctx);
+        let target = format!("file_{i}.txt");
+        set.spawn(async move {
+            let args = serde_json::json!({ "path": target, "content": "hi" });
+            for _ in 0..4 {
+                let auth = super::authorization::authorize(&ctx, "c", "write", &args)
+                    .await
+                    .unwrap();
+                assert!(matches!(auth, super::Authorization::Allowed(_)));
+            }
+        });
+    }
+    for _ in 0..4 {
+        let ctx = Arc::clone(&tool_ctx);
+        let cmd = heavy_bash.clone();
+        set.spawn(async move {
+            let outcome = super::authorization::check_bash_guard(
+                &ctx,
+                "c_bash",
+                &cmd,
+                Some(crate::shell::ShellKind::Bash),
+                &ctx.cwd,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(outcome.is_none());
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.unwrap();
+    }
+    done.store(true, Ordering::Relaxed);
+    let ticks = hb.await.unwrap();
+    assert!(
+        ticks >= 3,
+        "卸载至 blocking 池后，单线程 Tokio 心跳定时器在并发检查期间应持续推进（实际 ticks={ticks}）"
+    );
 }

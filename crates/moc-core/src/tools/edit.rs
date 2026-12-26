@@ -310,25 +310,25 @@ async fn apply_one(
                     ctx,
                     &path.to_string_lossy(),
                     crate::sandbox::Access::Write,
-                )?;
+                )
+                .await?;
                 (path, None)
             }
         };
     request.path = source_path.to_string_lossy().into_owned();
-    let target_path = request
-        .move_lines
-        .as_ref()
-        .map(|movement| {
-            reject_resource_path(&movement.target_path)?;
-            let path = resolve_tool_path(&ctx.cwd, &movement.target_path)?;
-            crate::tools::ensure_path_access(
-                ctx,
-                &path.to_string_lossy(),
-                crate::sandbox::Access::Write,
-            )?;
-            Ok(path)
-        })
-        .transpose()?;
+    let target_path = if let Some(movement) = request.move_lines.as_ref() {
+        reject_resource_path(&movement.target_path)?;
+        let path = resolve_tool_path(&ctx.cwd, &movement.target_path)?;
+        crate::tools::ensure_path_access(
+            ctx,
+            &path.to_string_lossy(),
+            crate::sandbox::Access::Write,
+        )
+        .await?;
+        Some(path)
+    } else {
+        None
+    };
     let source_served = ctx.anchors.served(&source_path).unwrap_or_default();
     let target_served = target_path
         .as_ref()

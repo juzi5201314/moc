@@ -1788,6 +1788,7 @@ async fn test_tool_ctx(
         sandbox_support: core.inner.sandbox_support.clone(),
         sandbox_grants: std::sync::Arc::clone(&runtime.sandbox_grants),
         call_grants: crate::sandbox::SandboxGrants::default(),
+        authorized_paths: Vec::new(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     }
 }
