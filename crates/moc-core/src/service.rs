@@ -133,6 +133,10 @@ pub(crate) struct CoreInner {
     /// 监听各项目 MCP 状态版本号并扇出给前端的后台任务。
     pub mcp_watchers: Mutex<tokio::task::JoinSet<()>>,
     pub skill_indexes: Arc<RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>>,
+    /// 会话级合并技能索引缓存（按规范化 cwd 与生效内置技能档位索引），与 `skill_indexes` 共享失效域。
+    pub(crate) session_skill_indexes: runtime::SessionSkillIndexCache,
+    /// 技能路由摘要的内存快照，按 `cache/skill-descriptions.json` 元数据校验复用。
+    pub(crate) skill_description_cache: Arc<crate::skills::cache::SkillDescriptionCache>,
     /// 技能目录监听器及其已注册的根目录，由 Core 与阻塞任务共享。
     skill_watcher: Arc<parking_lot::Mutex<runtime::SkillWatcher>>,
     /// 各活跃工作区的常驻增量文件索引与 OS 文件监听器，供 `@` 文件补全零遍历查询。

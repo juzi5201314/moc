@@ -164,9 +164,45 @@ impl ProjectPaths {
     pub fn git_root(&self) -> Option<&Path> {
         self.git_root.get_or_init(|| git_root(&self.cwd)).as_deref()
     }
+
+    #[cfg(test)]
+    pub(crate) fn git_root_probed(&self) -> bool {
+        self.git_root.get().is_some()
+    }
+}
+
+#[cfg(test)]
+static GIT_COMMAND_SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+const GIT_ENV_OVERRIDES: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_COMMON_DIR",
+];
+
+fn has_git_env_override_in(mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>) -> bool {
+    GIT_ENV_OVERRIDES.iter().any(|key| lookup(key).is_some())
+}
+
+fn has_git_env_override() -> bool {
+    has_git_env_override_in(|key| std::env::var_os(key))
 }
 
 pub(crate) fn git_root(cwd: &Path) -> Option<PathBuf> {
+    git_root_with_override(cwd, has_git_env_override())
+}
+
+fn git_root_with_override(cwd: &Path, has_override: bool) -> Option<PathBuf> {
+    if has_override {
+        return git_root_via_command(cwd);
+    }
+    enclosing_repository(cwd)
+}
+
+fn git_root_via_command(cwd: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    GIT_COMMAND_SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     match std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
@@ -181,12 +217,74 @@ pub(crate) fn git_root(cwd: &Path) -> Option<PathBuf> {
     }
 }
 
-/// 仅在 Git 无法启动时按本地标记查找；找不到时不能退到文件系统根。
+/// 纯文件系统仓库根探测：校验 `.git` 目录或 `gitdir:` 文件；遇到首个无效标记立即停止，绝不穿透到父仓库或文件系统根。
 fn enclosing_repository(cwd: &Path) -> Option<PathBuf> {
-    cwd.ancestors().find_map(|directory| {
+    let start: std::borrow::Cow<'_, Path> = if cwd.is_absolute() {
+        std::borrow::Cow::Borrowed(cwd)
+    } else if let Ok(current) = std::env::current_dir() {
+        std::borrow::Cow::Owned(current.join(cwd))
+    } else {
+        std::borrow::Cow::Borrowed(cwd)
+    };
+    // 位于 `.git` 目录内部（例如 `.git/objects`）不属于工作树。
+    if start
+        .components()
+        .any(|component| component == std::path::Component::Normal(std::ffi::OsStr::new(".git")))
+    {
+        return None;
+    }
+    for directory in start.ancestors() {
         let dot_git = directory.join(".git");
-        (dot_git.is_file() || dot_git.join("HEAD").is_file()).then(|| directory.to_owned())
-    })
+        match fs::symlink_metadata(&dot_git) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+        // `.git` 项存在时，无论合法与否都在此裁决，绝不继续向上穿透到外层仓库。
+        let Ok(metadata) = fs::metadata(&dot_git) else {
+            return None;
+        };
+        if metadata.is_dir() {
+            return dot_git.join("HEAD").is_file().then(|| directory.to_owned());
+        }
+        if metadata.is_file() {
+            return valid_gitfile(&dot_git, directory).then(|| directory.to_owned());
+        }
+        return None;
+    }
+    None
+}
+
+/// 校验 `.git` 文件首行的 `gitdir:` 指针并确认目标目录包含 `HEAD` 文件。
+fn valid_gitfile(dot_git: &Path, directory: &Path) -> bool {
+    const MAX_GITFILE_BYTES: u64 = 64 * 1024;
+    let Ok(file) = fs::File::open(dot_git) else {
+        return false;
+    };
+    let mut content = String::new();
+    if file
+        .take(MAX_GITFILE_BYTES)
+        .read_to_string(&mut content)
+        .is_err()
+    {
+        return false;
+    }
+    let Some(first_line) = content.lines().next() else {
+        return false;
+    };
+    let Some(raw_target) = first_line.strip_prefix("gitdir:").map(str::trim) else {
+        return false;
+    };
+    if raw_target.is_empty() {
+        return false;
+    }
+    let target_path = Path::new(raw_target);
+    let resolved = if target_path.is_absolute() {
+        target_path.to_path_buf()
+    } else {
+        directory.join(target_path)
+    };
+    resolved.is_dir() && resolved.join("HEAD").is_file()
 }
 
 fn push_file(
@@ -738,5 +836,42 @@ mod tests {
         let warning = report.warning.expect("超限或截断时应生成用户提示");
         assert!(warning.contains("40 token"), "应标出预算上限：{warning}");
         assert!(warning.contains("1 MiB"), "应标出单文件字节上限：{warning}");
+    }
+
+    #[test]
+    fn pure_fs_git_root_avoids_subprocess_and_env_override_falls_back_to_git() {
+        let directory = tempfile::tempdir().expect("临时目录");
+        let repo = directory.path().join("repo");
+        make_git_repo(&repo);
+        let nested = repo.join("a/b");
+        fs::create_dir_all(&nested).expect("嵌套目录");
+
+        // 构造合法 gitfile（类似 worktree）验证纯文件系统解析相对与绝对 gitdir。
+        let wt = directory.path().join("wt");
+        let wt_sub = wt.join("sub");
+        fs::create_dir_all(&wt_sub).expect("worktree 子目录");
+        fs::write(wt.join(".git"), "gitdir: ../repo/.git\n").expect("相对 gitdir");
+
+        let before = GIT_COMMAND_SPAWNS.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(git_root_with_override(&nested, false), Some(repo.clone()));
+        assert_eq!(git_root_with_override(&wt_sub, false), Some(wt.clone()));
+        assert_eq!(
+            GIT_COMMAND_SPAWNS.load(std::sync::atomic::Ordering::Relaxed),
+            before,
+            "默认纯文件系统路径不得派生 git 子进程"
+        );
+
+        // 检测到任意 Git 覆盖环境变量时，必须回退调用 git 命令。
+        for var in GIT_ENV_OVERRIDES {
+            assert!(has_git_env_override_in(|k| {
+                (k == var).then(|| std::ffi::OsString::from("/custom"))
+            }));
+        }
+        assert!(!has_git_env_override_in(|_| None));
+        assert_eq!(git_root_with_override(&nested, true), Some(repo.clone()));
+        assert!(
+            GIT_COMMAND_SPAWNS.load(std::sync::atomic::Ordering::Relaxed) > before,
+            "环境变量覆盖路径应回退调用 git 命令"
+        );
     }
 }

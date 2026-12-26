@@ -149,6 +149,60 @@ pub(crate) struct BuiltinSkillFlags {
     pub swarm: Option<crate::swarm::Role>,
 }
 
+/// 归并后实际影响会话技能索引的蜂群技能档位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SwarmSkillTier {
+    None,
+    CoordinatorActive,
+    CoordinatorOff,
+    Monitor,
+}
+
+/// 归一后的生效内置技能缓存键（仅区分实际会改变 `SkillIndex` 内容的开关与档位）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct EffectiveBuiltinKey {
+    widgets: bool,
+    sketches: bool,
+    image_gen: bool,
+    swarm: SwarmSkillTier,
+}
+
+impl EffectiveBuiltinKey {
+    pub(crate) fn from_flags(flags: BuiltinSkillFlags, config: &ResolvedConfig) -> Self {
+        let widgets = flags.web_widgets && config.skills.enabled;
+        let sketches = flags.web_sketches && config.skills.enabled;
+        let image_gen = flags.image_gen
+            && flags.swarm.is_none()
+            && config.skills.enabled
+            && config.image_gen_enabled();
+        let swarm = match flags.swarm {
+            None => SwarmSkillTier::None,
+            Some(crate::swarm::Role::Coordinator(moc_protocol::methods::SwarmPhase::Off)) => {
+                if widgets {
+                    SwarmSkillTier::CoordinatorOff
+                } else {
+                    SwarmSkillTier::None
+                }
+            }
+            Some(crate::swarm::Role::Coordinator(_)) => SwarmSkillTier::CoordinatorActive,
+            Some(crate::swarm::Role::Member(moc_protocol::methods::SwarmKind::Monitor)) => {
+                SwarmSkillTier::Monitor
+            }
+            Some(crate::swarm::Role::Member(_)) => SwarmSkillTier::None,
+        };
+        Self {
+            widgets,
+            sketches,
+            image_gen,
+            swarm,
+        }
+    }
+
+    pub(super) fn is_empty(self) -> bool {
+        !self.widgets && !self.sketches && !self.image_gen && self.swarm == SwarmSkillTier::None
+    }
+}
+
 impl CoreInner {
     /// 获取或创建会话的有序事件中心；卸载后重新创建时保证 `epoch` 严格递增。
     pub(crate) fn session_hub(&self, session_id: &str) -> Arc<SessionEventHub> {
@@ -1265,14 +1319,18 @@ impl CoreInner {
             {
                 let mut configs = self.project_configs.write();
                 let mut skills = self.skill_indexes.write();
+                let mut session_skills = self.session_skill_indexes.write();
+                let mut watcher = self.skill_watcher.lock();
                 let mut errors = self.mcp_config_errors.write();
                 let mut touched = self.cwd_last_used.lock();
                 for cwd in &stale_cwds {
                     configs.remove(cwd);
                     skills.remove(cwd);
+                    watcher.watched_projects.remove(cwd);
                     errors.remove(cwd);
                     touched.remove(cwd);
                 }
+                session_skills.retain(|(cwd, _), _| !stale_cwds.contains(cwd));
             }
             {
                 let mut plugins = self.plugin_hosts.lock().await;
@@ -1520,10 +1578,25 @@ impl CoreInner {
         }
     }
 
+    /// 统一清理技能索引、会话合并索引、监听项目门控与摘要内存快照（配置变更时调用）。
+    pub(super) fn invalidate_all_skills_caches(&self) {
+        {
+            let mut indexes = self.skill_indexes.write();
+            let mut session_indexes = self.session_skill_indexes.write();
+            let mut watcher = self.skill_watcher.lock();
+            indexes.clear();
+            session_indexes.clear();
+            watcher.watched_projects.clear();
+        }
+        self.skill_description_cache.invalidate();
+    }
+
     fn skill_discovery(&self) -> SkillDiscovery {
         SkillDiscovery {
             project_configs: Arc::clone(&self.project_configs),
             skill_indexes: Arc::clone(&self.skill_indexes),
+            session_skill_indexes: Arc::clone(&self.session_skill_indexes),
+            skill_description_cache: Arc::clone(&self.skill_description_cache),
             skill_watcher: Arc::clone(&self.skill_watcher),
             global_sinks: Arc::clone(&self.global_sinks),
         }
@@ -1569,12 +1642,18 @@ impl CoreInner {
 #[derive(Default)]
 pub(super) struct SkillWatcher {
     roots: HashSet<PathBuf>,
+    watched_projects: HashMap<PathBuf, crate::config::SkillsConfig>,
     watcher: Option<notify::RecommendedWatcher>,
 }
+
+pub(crate) type SessionSkillIndexCache =
+    Arc<RwLock<HashMap<(PathBuf, EffectiveBuiltinKey), Arc<crate::skills::SkillIndex>>>>;
 
 struct SkillDiscovery {
     project_configs: Arc<RwLock<HashMap<PathBuf, Arc<ResolvedConfig>>>>,
     skill_indexes: Arc<RwLock<HashMap<PathBuf, Arc<crate::skills::SkillIndex>>>>,
+    session_skill_indexes: SessionSkillIndexCache,
+    skill_description_cache: Arc<crate::skills::cache::SkillDescriptionCache>,
     skill_watcher: Arc<parking_lot::Mutex<SkillWatcher>>,
     global_sinks: Arc<parking_lot::Mutex<HashMap<u64, moc_protocol::UpdateSink>>>,
 }
@@ -1585,10 +1664,22 @@ impl SkillDiscovery {
         project: &ProjectPaths,
         config: &ResolvedConfig,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
-        // 技能压缩也会预填索引；首次读取即使命中，也要注册目录监听。
-        self.watch_skill_dirs(project, config);
-        if let Some(index) = self.skill_indexes.read().get(&config.cwd).cloned() {
+        let cached = self.skill_indexes.read().get(&config.cwd).cloned();
+        let already_watched = self
+            .skill_watcher
+            .lock()
+            .watched_projects
+            .get(&config.cwd)
+            .is_some_and(|watched| watched == &config.skills);
+        if let Some(index) = cached {
+            // 技能压缩也会预填索引；首次读取即使命中，仍须补注册目录监听。
+            if !already_watched {
+                self.watch_skill_dirs(project, config);
+            }
             return Ok(index);
+        }
+        if !already_watched {
+            self.watch_skill_dirs(project, config);
         }
         let mut discovered = crate::skills::discovery::discover_project_index(
             project,
@@ -1596,7 +1687,9 @@ impl SkillDiscovery {
             config.user_home.as_deref(),
             &config.skills,
         );
-        crate::skills::cache::Cache::load(&config.home)?.apply(&mut discovered);
+        self.skill_description_cache
+            .load(&config.home)?
+            .apply(&mut discovered);
         let index = Arc::new(discovered);
         // 与配置保存、空闲回收保持相同锁序；失效前启动的扫描不再写入新索引。
         let configs = self.project_configs.read();
@@ -1641,12 +1734,14 @@ impl SkillDiscovery {
         for root in roots.into_iter().filter(|root| root.is_dir()) {
             let key = std::fs::canonicalize(&root).unwrap_or(root);
             let mut state = self.skill_watcher.lock();
-            let SkillWatcher { roots, watcher } = &mut *state;
+            let SkillWatcher { roots, watcher, .. } = &mut *state;
             if roots.contains(&key) {
                 continue;
             }
             if watcher.is_none() {
                 let skill_indexes = Arc::clone(&self.skill_indexes);
+                let session_skill_indexes = Arc::clone(&self.session_skill_indexes);
+                let skill_description_cache = Arc::clone(&self.skill_description_cache);
                 let global_sinks = Arc::clone(&self.global_sinks);
                 let runtime_handle = tokio::runtime::Handle::try_current().ok();
                 let pending_notify = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1661,18 +1756,32 @@ impl SkillDiscovery {
                     if !is_skill_mutation_event(&event) {
                         return;
                     }
-                    skill_indexes.write().clear();
+                    {
+                        let mut indexes = skill_indexes.write();
+                        let mut session_indexes = session_skill_indexes.write();
+                        indexes.clear();
+                        session_indexes.clear();
+                    }
+                    skill_description_cache.invalidate();
                     if pending_notify.swap(true, std::sync::atomic::Ordering::AcqRel) {
                         return;
                     }
                     if let Some(handle) = &runtime_handle {
                         let skill_indexes = Arc::clone(&skill_indexes);
+                        let session_skill_indexes = Arc::clone(&session_skill_indexes);
+                        let skill_description_cache = Arc::clone(&skill_description_cache);
                         let global_sinks = Arc::clone(&global_sinks);
                         let pending_notify = Arc::clone(&pending_notify);
                         moc_shared::task::spawn_on(handle, async move {
                             tokio::time::sleep(SKILL_WATCH_DEBOUNCE).await;
                             pending_notify.store(false, std::sync::atomic::Ordering::Release);
-                            skill_indexes.write().clear();
+                            {
+                                let mut indexes = skill_indexes.write();
+                                let mut session_indexes = session_skill_indexes.write();
+                                indexes.clear();
+                                session_indexes.clear();
+                            }
+                            skill_description_cache.invalidate();
                             broadcast_skills_changed(&global_sinks);
                         });
                     } else {
@@ -1696,6 +1805,10 @@ impl SkillDiscovery {
                 }
             }
         }
+        self.skill_watcher
+            .lock()
+            .watched_projects
+            .insert(config.cwd.clone(), config.skills.clone());
     }
 }
 
@@ -1727,7 +1840,8 @@ impl CoreInner {
 }
 
 impl SkillDiscovery {
-    /// 会话级 skill 索引：按需注入内置 `generative-ui`、`vector-sketch` 与 `image-gen`。
+    /// 会话级 skill 索引：按需注入内置 `generative-ui`、`vector-sketch` 与 `image-gen`，
+    /// 命中合并缓存时直接返回 `Arc::clone`，避免重复克隆索引、读盘与全量指纹重算。
     fn session_skills(
         &self,
         project: &ProjectPaths,
@@ -1735,36 +1849,59 @@ impl SkillDiscovery {
         flags: BuiltinSkillFlags,
     ) -> Result<Arc<crate::skills::SkillIndex>, CoreError> {
         let index = self.project_skills(project, config)?;
-        if !flags.web_widgets && !flags.web_sketches && !flags.image_gen && flags.swarm.is_none() {
+        let builtin_key = EffectiveBuiltinKey::from_flags(flags, config);
+        if builtin_key.is_empty() {
             return Ok(index);
         }
-        let inject_widgets = flags.web_widgets && config.skills.enabled;
-        let inject_sketches = flags.web_sketches && config.skills.enabled;
-        let inject_image_gen = flags.image_gen
-            && flags.swarm.is_none()
-            && config.skills.enabled
-            && config.image_gen_enabled();
-        if !inject_widgets && !inject_sketches && !inject_image_gen && flags.swarm.is_none() {
-            return Ok(index);
+        let cache_key = (config.cwd.clone(), builtin_key);
+        if let Some(cached) = self.session_skill_indexes.read().get(&cache_key).cloned() {
+            return Ok(cached);
         }
         let mut cloned = (*index).clone();
-        if inject_widgets {
+        let mut injected_names: Vec<&'static str> = Vec::with_capacity(6);
+        if builtin_key.widgets {
             crate::skills::builtin::inject_generative_ui(&mut cloned, &config.home);
+            injected_names.push(crate::skills::builtin::GENERATIVE_UI_NAME);
         }
-        if inject_sketches {
+        if builtin_key.sketches {
             crate::skills::builtin::inject_vector_sketch(&mut cloned, &config.home);
+            injected_names.push(crate::skills::builtin::VECTOR_SKETCH_NAME);
         }
-        if inject_image_gen {
+        if builtin_key.image_gen {
             crate::skills::builtin::inject_image_gen(&mut cloned, &config.home);
+            injected_names.push(crate::skills::builtin::IMAGE_GEN_NAME);
         }
         if let Some(role) = flags.swarm {
             crate::skills::builtin::inject_swarm(&mut cloned, &config.home, role);
-            if inject_widgets && matches!(role, crate::swarm::Role::Coordinator(_)) {
+            injected_names.extend_from_slice(role.skills());
+            if builtin_key.widgets && matches!(role, crate::swarm::Role::Coordinator(_)) {
                 cloned.swarm_instructions.push_str("Only for a user-requested custom visualization, load generative-ui and write a session widget. Keep the native board as the source of truth.\n");
             }
         }
-        crate::skills::cache::Cache::load(&config.home)?.apply(&mut cloned);
-        Ok(Arc::new(cloned))
+        if !injected_names.is_empty() {
+            self.skill_description_cache
+                .load(&config.home)?
+                .apply_names(&mut cloned, injected_names);
+        }
+        let merged = Arc::new(cloned);
+        // 严格维持锁序（project_configs -> skill_indexes -> session_skill_indexes）；
+        // 仅当项目配置与基础索引仍未失效时才写入会话级合并缓存。
+        let configs = self.project_configs.read();
+        if configs
+            .get(&config.cwd)
+            .is_some_and(|current| std::ptr::eq(current.as_ref(), config))
+        {
+            let indexes = self.skill_indexes.read();
+            if indexes
+                .get(&config.cwd)
+                .is_some_and(|current| Arc::ptr_eq(current, &index))
+            {
+                self.session_skill_indexes
+                    .write()
+                    .insert(cache_key, Arc::clone(&merged));
+            }
+        }
+        Ok(merged)
     }
 }
 
@@ -2056,6 +2193,8 @@ mod tests {
         let discovery = SkillDiscovery {
             project_configs: Default::default(),
             skill_indexes: Default::default(),
+            session_skill_indexes: Default::default(),
+            skill_description_cache: Default::default(),
             skill_watcher: Default::default(),
             global_sinks: Default::default(),
         };
@@ -2116,5 +2255,110 @@ mod tests {
         assert!(is_skill_mutation_event(&make(EventKind::Remove(
             RemoveKind::File
         ))));
+    }
+
+    #[test]
+    fn session_skills_reuses_cached_arc_skips_watcher_and_invalidates_cleanly() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = crate::CoreConfig {
+            home: root.path().join("home"),
+            cwd: root.path().join("work"),
+            user_home: Some(root.path().join("user")),
+            ..Default::default()
+        };
+        let skill_dir = boot.home.join("skills/demo");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::create_dir(&boot.cwd).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo\ndescription: v1 description\n---\nbody v1\n",
+        )
+        .unwrap();
+
+        let config = Arc::new(ResolvedConfig::load(&boot).unwrap());
+        let discovery = SkillDiscovery {
+            project_configs: Default::default(),
+            skill_indexes: Default::default(),
+            session_skill_indexes: Default::default(),
+            skill_description_cache: Default::default(),
+            skill_watcher: Default::default(),
+            global_sinks: Default::default(),
+        };
+        discovery
+            .project_configs
+            .write()
+            .insert(config.cwd.clone(), Arc::clone(&config));
+
+        // 1. 无内置技能组合：两次调用返回同一 Arc，且第二次不触发 git_root 探测。
+        let cold_paths = ProjectPaths::new(&config.cwd);
+        let plain_a = discovery
+            .session_skills(&cold_paths, &config, BuiltinSkillFlags::default())
+            .unwrap();
+        assert_eq!(plain_a.get("demo").unwrap().description, "v1 description");
+
+        let hot_paths = ProjectPaths::new(&config.cwd);
+        let plain_b = discovery
+            .session_skills(&hot_paths, &config, BuiltinSkillFlags::default())
+            .unwrap();
+        assert!(Arc::ptr_eq(&plain_a, &plain_b));
+        assert!(
+            !hot_paths.git_root_probed(),
+            "命中已监听项目缓存时不得再次调用 git_root"
+        );
+
+        // 2. 开启内置技能与蜂群角色组合：两次调用返回同一合并 Arc，且不触发 git_root。
+        let web_flags = BuiltinSkillFlags {
+            web_widgets: true,
+            web_sketches: true,
+            image_gen: false,
+            swarm: Some(crate::swarm::Role::Coordinator(
+                moc_protocol::methods::SwarmPhase::Running,
+            )),
+        };
+        let merged_a = discovery
+            .session_skills(&ProjectPaths::new(&config.cwd), &config, web_flags)
+            .unwrap();
+        assert!(merged_a.get("generative-ui").is_some());
+        assert!(merged_a.get("vector-sketch").is_some());
+        assert!(merged_a.get("swarm").is_some());
+
+        let merged_hot_paths = ProjectPaths::new(&config.cwd);
+        let merged_b = discovery
+            .session_skills(&merged_hot_paths, &config, web_flags)
+            .unwrap();
+        assert!(Arc::ptr_eq(&merged_a, &merged_b));
+        assert!(!merged_hot_paths.git_root_probed());
+
+        // 同档位不同阶段（Planning vs Running）共享同一 EffectiveBuiltinKey 与缓存 Arc。
+        let planning_flags = BuiltinSkillFlags {
+            swarm: Some(crate::swarm::Role::Coordinator(
+                moc_protocol::methods::SwarmPhase::Planning,
+            )),
+            ..web_flags
+        };
+        let merged_c = discovery
+            .session_skills(&ProjectPaths::new(&config.cwd), &config, planning_flags)
+            .unwrap();
+        assert!(Arc::ptr_eq(&merged_a, &merged_c));
+
+        // 3. 模拟文件变更失效：清理 skill_indexes 与 session_skill_indexes 后返回刷新后的新 Arc。
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: demo\ndescription: v2 description\n---\nbody v2\n",
+        )
+        .unwrap();
+        {
+            let mut indexes = discovery.skill_indexes.write();
+            let mut session_indexes = discovery.session_skill_indexes.write();
+            indexes.clear();
+            session_indexes.clear();
+        }
+        discovery.skill_description_cache.invalidate();
+
+        let refreshed = discovery
+            .session_skills(&ProjectPaths::new(&config.cwd), &config, web_flags)
+            .unwrap();
+        assert!(!Arc::ptr_eq(&merged_a, &refreshed));
+        assert_eq!(refreshed.get("demo").unwrap().description, "v2 description");
     }
 }

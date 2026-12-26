@@ -486,6 +486,8 @@ impl Core {
             mcp_status_sinks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             mcp_watchers: Mutex::new(tokio::task::JoinSet::new()),
             skill_indexes: Arc::new(RwLock::new(HashMap::new())),
+            session_skill_indexes: Arc::new(RwLock::new(HashMap::new())),
+            skill_description_cache: Default::default(),
             skill_watcher: Default::default(),
             workspace_files,
             plugin_hosts: Mutex::new(HashMap::new()),

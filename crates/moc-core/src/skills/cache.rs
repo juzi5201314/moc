@@ -96,6 +96,19 @@ impl Cache {
             .collect();
     }
 
+    /// 仅刷新指定名称的摘要提示，保留其余技能已有提示，避免对全部项目技能重算指纹。
+    pub fn apply_names<'a>(&self, index: &mut SkillIndex, names: impl IntoIterator<Item = &'a str>) {
+        for name in names {
+            if let Some(skill) = index.get(name) {
+                if let Some(hint) = self.hint(skill) {
+                    index.hints.insert(skill.name.clone(), hint.to_owned());
+                } else {
+                    index.hints.remove(name);
+                }
+            }
+        }
+    }
+
     /// 仅删除明确不存在的来源；其它项目、禁用技能和无法确认的路径都保留。
     pub fn cleanup(&mut self) -> (usize, Vec<String>) {
         let before = self.entries.len();
@@ -117,6 +130,97 @@ impl Cache {
                 }
             });
         (before - self.entries.len(), warnings)
+    }
+}
+
+use std::sync::Arc;
+use std::time::SystemTime;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheStamp {
+    path: PathBuf,
+    exists: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl CacheStamp {
+    fn probe(home: &Path) -> Result<Self, CoreError> {
+        let file_path = path(home);
+        match std::fs::metadata(&file_path) {
+            Ok(meta) => {
+                #[cfg(unix)]
+                let (ino, ctime, ctime_nsec) = {
+                    use std::os::unix::fs::MetadataExt;
+                    (meta.ino(), meta.ctime(), meta.ctime_nsec())
+                };
+                Ok(Self {
+                    path: file_path,
+                    exists: true,
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    #[cfg(unix)]
+                    ino,
+                    #[cfg(unix)]
+                    ctime,
+                    #[cfg(unix)]
+                    ctime_nsec,
+                })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                path: file_path,
+                exists: false,
+                len: 0,
+                modified: None,
+                #[cfg(unix)]
+                ino: 0,
+                #[cfg(unix)]
+                ctime: 0,
+                #[cfg(unix)]
+                ctime_nsec: 0,
+            }),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+/// 按 `cache/skill-descriptions.json` 元数据校验复用的内存摘要快照；
+/// 磁盘文件未变时零读盘、零 JSON 反序列化。
+#[derive(Default)]
+pub(crate) struct SkillDescriptionCache {
+    snapshot: parking_lot::Mutex<Option<(CacheStamp, Arc<Cache>)>>,
+}
+
+impl SkillDescriptionCache {
+    pub fn load(&self, home: &Path) -> Result<Arc<Cache>, CoreError> {
+        let stamp = CacheStamp::probe(home)?;
+        if let Some((cached_stamp, cached)) = self.snapshot.lock().as_ref()
+            && *cached_stamp == stamp
+        {
+            return Ok(Arc::clone(cached));
+        }
+        // 在锁外执行磁盘读取与 JSON 解析。
+        let loaded = Arc::new(Cache::load(home)?);
+        *self.snapshot.lock() = Some((stamp, Arc::clone(&loaded)));
+        Ok(loaded)
+    }
+
+    pub fn update(&self, home: &Path, cache: Cache) {
+        if let Ok(stamp) = CacheStamp::probe(home) {
+            *self.snapshot.lock() = Some((stamp, Arc::new(cache)));
+        } else {
+            self.invalidate();
+        }
+    }
+
+    pub fn invalidate(&self) {
+        *self.snapshot.lock() = None;
     }
 }
 
@@ -259,5 +363,64 @@ mod tests {
         ));
         drop(next);
         drop(inherited);
+    }
+
+    #[test]
+    fn description_cache_reuses_snapshot_until_file_changes_and_apply_names_is_incremental() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SkillDescriptionCache::default();
+
+        // 缓存文件不存在时也复用空快照，避免重复读盘。
+        let empty_a = store.load(home.path()).unwrap();
+        let empty_b = store.load(home.path()).unwrap();
+        assert!(Arc::ptr_eq(&empty_a, &empty_b));
+
+        // 原子提交后，元数据变化触发重载，随后再次命中新快照。
+        let project_skill = skill(&home.path().join("proj-skill"), "Project skill");
+        let builtin_skill = SkillMeta {
+            name: "generative-ui".into(),
+            description: "Render widget".into(),
+            when_to_use: None,
+            globs: Vec::new(),
+            model_invocable: true,
+            base_dir: home.path().join("builtin-skills/generative-ui"),
+            source: "builtin".into(),
+        };
+        let mut cache = Cache::default();
+        cache.entries.insert(
+            builtin_skill.skill_file(),
+            Entry {
+                name: builtin_skill.name.clone(),
+                fingerprint: fingerprint(&builtin_skill),
+                hint: "Interactive WebUI widgets".into(),
+                model: "p/m".into(),
+                created_at_ms: 0,
+            },
+        );
+        let writer = Writer::acquire(home.path()).unwrap();
+        writer.commit(&cache).unwrap();
+        drop(writer);
+
+        let loaded_a = store.load(home.path()).unwrap();
+        let loaded_b = store.load(home.path()).unwrap();
+        assert!(!Arc::ptr_eq(&empty_a, &loaded_a));
+        assert!(Arc::ptr_eq(&loaded_a, &loaded_b));
+
+        // apply_names 仅更新指定技能的提示，保留已有项目技能提示不重算。
+        let mut index = SkillIndex::empty();
+        index.insert_builtin(project_skill.clone());
+        index.hints.insert(project_skill.name.clone(), "kept-hint".into());
+        index.insert_builtin(builtin_skill.clone());
+        loaded_a.apply_names(&mut index, ["generative-ui"]);
+        assert_eq!(index.hints.get(&project_skill.name).map(String::as_str), Some("kept-hint"));
+        assert_eq!(
+            index.hints.get("generative-ui").map(String::as_str),
+            Some("Interactive WebUI widgets")
+        );
+
+        // invalidate 后下一次读取重新加载。
+        store.invalidate();
+        let reloaded = store.load(home.path()).unwrap();
+        assert!(!Arc::ptr_eq(&loaded_a, &reloaded));
     }
 }
