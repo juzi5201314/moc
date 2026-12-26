@@ -488,7 +488,9 @@ impl Core {
             skill_indexes: Arc::new(RwLock::new(HashMap::new())),
             skill_watcher: Default::default(),
             workspace_files,
-            plugin_hosts: Mutex::new(HashMap::new()),
+            plugin_hosts: Mutex::new(super::PluginHostCache::default()),
+            #[cfg(test)]
+            plugin_scan_count: std::sync::atomic::AtomicUsize::new(0),
             ptc_host: Mutex::new(None),
             agents: Mutex::new(crate::agents::AgentRegistry::default()),
             supervisor: Arc::new(crate::agents::AgentSupervisor::new()),

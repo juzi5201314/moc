@@ -20,8 +20,8 @@ pub use descriptor::{
 pub use error::{PluginError, Result};
 pub use host::{
     AfterToolCall, BeforeToolCall, CallContext, HostBridge, InjectedMessage, MessageRewrite,
-    PersistenceBridge, PersistenceOp, PluginHost, PluginInfo, PluginNotice, Settings, ToolResult,
-    fingerprint,
+    PersistenceBridge, PersistenceOp, PluginHost, PluginInfo, PluginInventory, PluginNotice,
+    Settings, ToolResult, fingerprint, fingerprint_async, scan_inventory,
 };
 pub use manifest::Manifest;
 pub use runtime::API_VERSION;

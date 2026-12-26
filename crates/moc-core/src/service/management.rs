@@ -412,8 +412,9 @@ pub(super) async fn manage(
                 }
             }
 
-            let current_key =
-                std::fs::canonicalize(Path::new(&cwd)).unwrap_or_else(|_| Path::new(&cwd).into());
+            let current_key = tokio::fs::canonicalize(Path::new(&cwd))
+                .await
+                .unwrap_or_else(|_| Path::new(&cwd).into());
 
             if plugins_changed {
                 // 插件目录没变时指纹察觉不到配置改动（`disable`、超时、内存上限），必须显式丢弃宿主。
@@ -426,8 +427,8 @@ pub(super) async fn manage(
                         }
                     }
                 }
-                // 清缓存后插件会重新激活并可能写入配置；激活完成后再取最终 revision。
-                let _ = inner.project_plugins(Path::new(&cwd)).await;
+                // 清缓存后立即绕过新鲜度窗口重新激活，插件可能写入配置；激活完成后再取最终 revision。
+                let _ = inner.reload_plugins(Path::new(&cwd)).await;
             }
 
             if mcp_changed {

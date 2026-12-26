@@ -491,7 +491,7 @@ async fn prepare_context(
     let context_files = Arc::clone(&project.context_files().await.map_err(to_rpc)?.files);
     let mcp_summary = inner.mcp_summary(&project).await.map_err(to_rpc)?;
     let subagent = crate::agents::subagent_prompt(inner, session_id).await;
-    let plugins = inner.project_plugins(&cwd).await.map_err(to_rpc)?;
+    let plugins = inner.refresh_project_plugins(&cwd).await.map_err(to_rpc)?;
     let mut plugin_tools = crate::service::plugin_tools_of(&plugins);
     if let Some(turn) = super::prompt::persistent::CodexTurn::new(&model) {
         turn.register(&mut plugin_tools);

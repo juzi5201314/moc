@@ -90,6 +90,118 @@ pub(crate) use errors::invalid_params;
 pub(crate) use errors::protocol_to_rpc;
 pub(crate) use errors::to_rpc;
 
+struct CachedPluginHost {
+    host: Arc<moc_plugin::PluginHost>,
+    last_checked: tokio::time::Instant,
+}
+
+/// 项目级插件宿主缓存：记录单调检查时间与原始 cwd 到规范化键的映射，
+/// 使新鲜度窗口内的热查找以 O(1) 内存命中返回，零文件系统系统调用。
+#[derive(Default)]
+pub(crate) struct PluginHostCache {
+    entries: HashMap<PathBuf, CachedPluginHost>,
+    canonical_keys: HashMap<PathBuf, PathBuf>,
+    generation: u64,
+}
+
+impl PluginHostCache {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire_all_for_test(&mut self) {
+        let expired = tokio::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .unwrap_or_else(tokio::time::Instant::now);
+        for entry in self.entries.values_mut() {
+            entry.last_checked = expired;
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.canonical_keys.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(crate) fn remove(&mut self, canonical_key: &std::path::Path) {
+        self.entries.remove(canonical_key);
+        self.canonical_keys
+            .retain(|_, target| target.as_path() != canonical_key);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn get_fresh(
+        &self,
+        cwd: &std::path::Path,
+        now: tokio::time::Instant,
+        ttl: std::time::Duration,
+    ) -> Option<(PathBuf, Arc<moc_plugin::PluginHost>)> {
+        if let Some(entry) = self.entries.get(cwd) {
+            if now.saturating_duration_since(entry.last_checked) < ttl {
+                return Some((cwd.to_path_buf(), Arc::clone(&entry.host)));
+            }
+            return None;
+        }
+        let key = self.canonical_keys.get(cwd)?;
+        let entry = self.entries.get(key)?;
+        if now.saturating_duration_since(entry.last_checked) < ttl {
+            return Some((key.clone(), Arc::clone(&entry.host)));
+        }
+        None
+    }
+
+    pub(crate) fn refresh_if_matching(
+        &mut self,
+        raw_cwd: &std::path::Path,
+        canonical_key: &std::path::Path,
+        stamp: u64,
+        now: tokio::time::Instant,
+    ) -> Option<Arc<moc_plugin::PluginHost>> {
+        let entry = self.entries.get_mut(canonical_key)?;
+        if entry.host.stamp() != stamp {
+            return None;
+        }
+        entry.last_checked = now;
+        let host = Arc::clone(&entry.host);
+        if raw_cwd != canonical_key {
+            self.canonical_keys
+                .insert(raw_cwd.to_path_buf(), canonical_key.to_path_buf());
+        }
+        Some(host)
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        raw_cwd: &std::path::Path,
+        canonical_key: PathBuf,
+        host: Arc<moc_plugin::PluginHost>,
+        now: tokio::time::Instant,
+        expected_generation: u64,
+    ) {
+        if self.generation != expected_generation {
+            return;
+        }
+        if raw_cwd != canonical_key.as_path() {
+            self.canonical_keys
+                .insert(raw_cwd.to_path_buf(), canonical_key.clone());
+        }
+        self.entries.insert(
+            canonical_key,
+            CachedPluginHost {
+                host,
+                last_checked: now,
+            },
+        );
+    }
+}
+
 /// core 进程内共享状态。
 pub(crate) struct CoreInner {
     pub config: RwLock<Arc<ResolvedConfig>>,
@@ -137,8 +249,10 @@ pub(crate) struct CoreInner {
     skill_watcher: Arc<parking_lot::Mutex<runtime::SkillWatcher>>,
     /// 各活跃工作区的常驻增量文件索引与 OS 文件监听器，供 `@` 文件补全零遍历查询。
     pub workspace_files: Arc<crate::resources::workspace_index::WorkspaceFileIndex>,
-    /// 每个项目一个插件宿主，键与 `project_configs` 相同。
-    pub plugin_hosts: Mutex<HashMap<PathBuf, Arc<moc_plugin::PluginHost>>>,
+    /// 每个项目一个插件宿主，键与 `project_configs` 相同；内置短新鲜度 TTL 与规范化路径缓存。
+    pub plugin_hosts: Mutex<PluginHostCache>,
+    #[cfg(test)]
+    pub(crate) plugin_scan_count: std::sync::atomic::AtomicUsize,
     pub ptc_host: Mutex<Option<Arc<crate::tools::ptc::PtcHost>>>,
     /// 本进程内子代理的运行状态。历史以持久化的 transcript 为准。
     pub agents: Mutex<crate::agents::AgentRegistry>,
