@@ -1,8 +1,20 @@
-// 文件树：按需加载、键盘导航、右键菜单、inline 命名、拖拽移动与外部拖入上传。
+// 文件树：按需加载、虚拟滚动、键盘导航、树级共享右键菜单、inline 命名、拖拽移动与外部拖入上传。
 // 会话空间顶层展示面向用户的 Plans/Artifacts/Widgets/Sketches/Images/Skills，内部运行空间默认收于 Internal 分组。
 
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRightIcon, CodeXmlIcon, ListChecksIcon, PencilIcon } from "lucide-react";
-import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  memo,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -26,6 +38,7 @@ import { FileTypeIcon } from "@/lib/file-icon";
 import { type MsgKey, useT } from "@/lib/i18n";
 import { appendComposerReference } from "@/lib/session-artifacts";
 import { cn } from "@/lib/utils";
+import { rawFileUrl } from "@/lib/web-api";
 import {
   askDelete,
   cancelDelete,
@@ -49,6 +62,11 @@ import {
 import { useLayout } from "@/store/layout";
 import { openTerminal } from "@/store/terminal";
 import { useTranscript } from "@/store/transcript";
+
+const ROW_HEIGHT = 28;
+/** Internal 分组头高度：pt-2 (8px) + border-t (1px) + pt-1.5 (6px) + h-7 (28px)。 */
+const INTERNAL_HEADER_HEIGHT = 43;
+const VIRTUAL_OVERSCAN = 8;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -77,27 +95,52 @@ const INTERNAL_NS = new Set([
   "tool://",
 ]);
 
-/** 每级 12px 缩进 + 极淡引导线。 */
-function Row({
-  node,
-  depth,
-  changed,
-  sessionRoot,
-  selected,
-  children,
-}: {
+/** 面向虚拟滚动的扁平可见项判别联合。 */
+type VirtualRow =
+  | { kind: "naming"; key: string; parentKey: string; depth: number; root: boolean }
+  | { kind: "node"; key: string; node: TreeNode; depth: number }
+  | { kind: "dir-error"; key: string; message: string }
+  | { kind: "internal-header"; key: "__internal_header__" };
+
+type RowProps = {
+  sessionId: string;
+  fileRoot: FileRoot;
   node: TreeNode;
   depth: number;
   changed: boolean;
   selected: boolean;
   sessionRoot: boolean;
-  children?: React.ReactNode;
-}) {
+  open: boolean;
+  isRenaming: boolean;
+  draggable: boolean;
+  onRowClick: (node: TreeNode) => void;
+  onRowDoubleClick: (node: TreeNode) => void;
+  onRowContextMenu: (node: TreeNode) => void;
+  onRowDragStart: (event: DragEvent<HTMLDivElement>, node: TreeNode) => void;
+  onRowDragOver: (event: DragEvent<HTMLDivElement>, node: TreeNode) => void;
+  onRowDrop: (event: DragEvent<HTMLDivElement>, node: TreeNode) => void;
+};
+
+/** 每级 12px 缩进 + 极淡引导线；按显式 props 记忆化，切换选中仅重渲染受影响的两行。 */
+const Row = memo(function Row({
+  sessionId,
+  fileRoot,
+  node,
+  depth,
+  changed,
+  selected,
+  sessionRoot,
+  open,
+  isRenaming,
+  draggable,
+  onRowClick,
+  onRowDoubleClick,
+  onRowContextMenu,
+  onRowDragStart,
+  onRowDragOver,
+  onRowDrop,
+}: RowProps) {
   const t = useT();
-  const files = useFiles((state) => state.bySession[sessionKey]);
-  const open = Boolean(files?.expanded[node.key]);
-  const naming = files?.naming;
-  const isRenaming = naming?.kind === "rename" && naming.fromKey === node.key;
   const isDir = node.kind === "dir";
   const isNsRoot = sessionRoot && depth === 0;
   const isInternalNs = isNsRoot && INTERNAL_NS.has(node.key);
@@ -115,7 +158,7 @@ function Row({
       : node.name;
 
   return (
-    // biome-ignore lint/a11y/useFocusableInteractive: 键盘导航在树容器上集中处理，行不单独聚焦
+    // biome-ignore lint/a11y/useFocusableInteractive lint/a11y/useKeyWithClickEvents: 键盘导航在树容器上集中处理，行不单独聚焦
     <div
       role="treeitem"
       aria-expanded={isDir ? open : undefined}
@@ -125,6 +168,13 @@ function Row({
       )}
       style={{ paddingLeft: 6 + depth * 12 }}
       data-key={node.key}
+      onClick={() => onRowClick(node)}
+      onDoubleClick={() => onRowDoubleClick(node)}
+      onContextMenu={() => onRowContextMenu(node)}
+      draggable={draggable}
+      onDragStart={(event) => onRowDragStart(event, node)}
+      onDragOver={(event) => onRowDragOver(event, node)}
+      onDrop={(event) => onRowDrop(event, node)}
     >
       {isDir ? (
         <ChevronRightIcon
@@ -147,7 +197,12 @@ function Row({
           <FileTypeIcon name={node.name} />
         ))}
       {isRenaming ? (
-        <NamingInput initial={node.name} nodeKey={node.key} />
+        <NamingInput
+          sessionId={sessionId}
+          fileRoot={fileRoot}
+          initial={node.name}
+          nodeKey={node.key}
+        />
       ) : (
         <span
           className="min-w-0 flex-1 truncate"
@@ -165,17 +220,23 @@ function Row({
         </span>
       )}
       {changed && <span className="size-1.5 shrink-0 rounded-full bg-brand" />}
-      {children}
     </div>
   );
-}
-
-let sessionKey = "";
+});
 
 /** inline 命名输入：Enter 提交，Esc 取消。 */
-function NamingInput({ initial, nodeKey }: { initial: string; nodeKey: string }) {
+function NamingInput({
+  sessionId,
+  fileRoot,
+  initial,
+  nodeKey,
+}: {
+  sessionId: string;
+  fileRoot: FileRoot;
+  initial: string;
+  nodeKey: string;
+}) {
   const ref = useRef<HTMLInputElement>(null);
-  const naming = useFiles((state) => state.bySession[sessionKey]?.naming);
   useEffect(() => {
     ref.current?.focus();
     ref.current?.select();
@@ -186,12 +247,14 @@ function NamingInput({ initial, nodeKey }: { initial: string; nodeKey: string })
       defaultValue={initial}
       onKeyDown={(event) => {
         if (event.key === "Enter")
-          void commitNaming(sessionKey, rootFor(sessionKey), event.currentTarget.value);
-        if (event.key === "Escape") cancelNaming(sessionKey);
+          void commitNaming(sessionId, fileRoot, event.currentTarget.value);
+        if (event.key === "Escape") cancelNaming(sessionId);
         event.stopPropagation();
       }}
       onBlur={(event) => {
-        if (naming) void commitNaming(sessionKey, rootFor(sessionKey), event.currentTarget.value);
+        if (useFiles.getState().bySession[sessionId]?.naming) {
+          void commitNaming(sessionId, fileRoot, event.currentTarget.value);
+        }
       }}
       className="min-w-0 flex-1 bg-transparent text-ui text-foreground outline-none"
       data-parent={nodeKey}
@@ -199,32 +262,163 @@ function NamingInput({ initial, nodeKey }: { initial: string; nodeKey: string })
   );
 }
 
-const roots: Record<string, FileRoot> = {};
-function rootFor(sessionId: string): FileRoot {
-  return roots[sessionId] ?? { kind: "workspace", cwd: "" };
+function dirFor(node: TreeNode): string {
+  return node.kind === "dir" ? node.key : parentPath(node.key);
 }
+
+/** 树级单一共享右键菜单内容：仅在用户右键命中节点后按需渲染。 */
+const TreeContextMenu = memo(function TreeContextMenu({
+  node,
+  root,
+  sessionId,
+  workspaceCwd,
+  onSelectFileRef,
+}: {
+  node: TreeNode | null;
+  root: "workspace" | "session";
+  sessionId: string;
+  workspaceCwd: string;
+  onSelectFileRef: RefObject<(() => void) | undefined>;
+}) {
+  const t = useT();
+  if (!node) return null;
+
+  const quote = (targetNode: TreeNode) => {
+    const target = targetOf(targetNode);
+    const ref =
+      target.kind === "fs"
+        ? `@${workspaceCwd && target.path.startsWith(workspaceCwd) ? target.path.slice(workspaceCwd.length + 1) : target.path}`
+        : target.uri;
+    appendComposerReference(sessionId, ref);
+  };
+
+  const copy = (text: string) => void navigator.clipboard.writeText(text);
+
+  if (root === "session") {
+    return (
+      <ContextMenuContent>
+        {node.kind === "file" && (
+          <>
+            <ContextMenuItem
+              onSelect={() => {
+                openFile(sessionId, targetOf(node), { pin: true });
+                onSelectFileRef.current?.();
+              }}
+            >
+              {t("wsp.open")}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => quote(node)}>{t("ft.quote")}</ContextMenuItem>
+          </>
+        )}
+        <ContextMenuItem onSelect={() => copy(node.key)}>{t("ft.copy_uri")}</ContextMenuItem>
+      </ContextMenuContent>
+    );
+  }
+
+  return (
+    <ContextMenuContent>
+      <ContextMenuItem
+        onSelect={() => {
+          openFile(sessionId, targetOf(node), { pin: true });
+          onSelectFileRef.current?.();
+        }}
+      >
+        {t("wsp.open")}
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => void openTerminal(dirFor(node), sessionId)}>
+        {t("ft.open_terminal")}
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => quote(node)}>{t("ft.quote")}</ContextMenuItem>
+      <ContextMenuSeparator />
+      <ContextMenuItem onSelect={() => copy(node.key)}>{t("sb.copy_path")}</ContextMenuItem>
+      <ContextMenuItem
+        onSelect={() =>
+          copy(
+            workspaceCwd && node.key.startsWith(workspaceCwd)
+              ? node.key.slice(workspaceCwd.length + 1)
+              : node.key,
+          )
+        }
+      >
+        {t("ft.copy_rel")}
+      </ContextMenuItem>
+      {node.kind === "file" && (
+        <ContextMenuItem onSelect={() => window.open(downloadUrl(node.key), "_blank")}>
+          {t("fe.download")}
+        </ContextMenuItem>
+      )}
+      <ContextMenuSeparator />
+      <ContextMenuItem
+        onSelect={() =>
+          startNaming(sessionId, {
+            parentKey: dirFor(node),
+            name: node.name,
+            kind: "rename",
+            fromKey: node.key,
+          })
+        }
+      >
+        {t("ft.rename")}
+      </ContextMenuItem>
+      {node.kind === "dir" && (
+        <>
+          <ContextMenuItem
+            onSelect={() =>
+              startNaming(sessionId, { parentKey: node.key, name: "", kind: "new-file" })
+            }
+          >
+            {t("ft.new_file")}
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() =>
+              startNaming(sessionId, { parentKey: node.key, name: "", kind: "new-dir" })
+            }
+          >
+            {t("ft.new_dir")}
+          </ContextMenuItem>
+        </>
+      )}
+      <ContextMenuSeparator />
+      <ContextMenuItem
+        className="text-destructive"
+        onSelect={() => askDelete(sessionId, node.key, node.name)}
+      >
+        {t("common.delete")}
+      </ContextMenuItem>
+    </ContextMenuContent>
+  );
+});
 
 export function FileTree({
   sessionId,
   workspaceRoot,
   onSelectFile,
+  scrollRef,
 }: {
   sessionId: string;
   workspaceRoot: FileRoot | null;
   /** 选中打开文件后的回调（窄面板浮层 Explorer 自动收起）。 */
   onSelectFile?: () => void;
+  /** 外层滚动容器引用，供虚拟滚动器监听视口高度与滚动位置。 */
+  scrollRef?: RefObject<HTMLDivElement | null>;
 }) {
-  sessionKey = sessionId;
   const t = useT();
-  const files = useFiles((state) => state.bySession[sessionId]);
-  const root = files?.root ?? "workspace";
+  // 按字段拆分订阅，避免编辑器草稿/标签变更触发文件树重渲染。
+  const root = useFiles((state) => state.bySession[sessionId]?.root ?? "workspace");
+  const expanded = useFiles((state) => state.bySession[sessionId]?.expanded);
+  const nodes = useFiles((state) => state.bySession[sessionId]?.nodes);
+  const naming = useFiles((state) => state.bySession[sessionId]?.naming);
+  const workspaceCwd = workspaceRoot?.kind === "workspace" ? workspaceRoot.cwd : "";
+  const rootKey = root === "workspace" ? workspaceCwd : "";
+  const loadingRoot = useFiles((state) => Boolean(state.bySession[sessionId]?.loading[rootKey]));
+
   const diffs = useTranscript((state) => state.bySession[sessionId]?.diffs);
   const changed = useMemo(() => {
     const set = new Set<string>();
     for (const record of diffs ?? []) for (const file of record.diff.files) set.add(file.path);
     return set;
   }, [diffs]);
-  const workspaceCwd = workspaceRoot?.kind === "workspace" ? workspaceRoot.cwd : "";
+
   const fileRoot = useMemo<FileRoot>(
     () =>
       root === "workspace"
@@ -232,21 +426,23 @@ export function FileTree({
         : { kind: "session", sessionId },
     [root, workspaceCwd, sessionId],
   );
-  roots[sessionId] = fileRoot;
 
   const showHidden = useLayout((state) => root === "workspace" && state.filesShowHidden);
   // 切根或切换隐藏文件设置后重新加载可见目录。
-  const rootKey = root === "workspace" ? workspaceCwd : "";
   // biome-ignore lint/correctness/useExhaustiveDependencies: 监听隐藏文件设置，loadDir 从 store 读
   useEffect(() => {
     if (fileRoot.kind === "session" || fileRoot.cwd) refreshExpanded(sessionId, fileRoot);
   }, [sessionId, fileRoot, showHidden]);
 
-  const tree = files?.nodes[rootKey];
+  const tree = nodes?.[rootKey];
   const [selected, setSelected] = useState<string | null>(null);
   const [showInternal, setShowInternal] = useState(false);
+  const [menuNode, setMenuNode] = useState<TreeNode | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const dragOver = useRef<string | null>(null);
+  const contextRowHitRef = useRef(false);
+  const onSelectFileRef = useRef(onSelectFile);
+  onSelectFileRef.current = onSelectFile;
 
   const { primaryNodes, internalNodes } = useMemo(() => {
     const all = tree?.children ?? [];
@@ -260,71 +456,210 @@ export function FileTree({
     return { primaryNodes: primary, internalNodes: internal };
   }, [tree?.children, root]);
 
-  /** 子项一律从 nodes 缓存按 key 取（loadDir 换新节点对象，旧 children 数组里是过期引用）。 */
-  const kidsOf = (node: TreeNode) => files?.nodes[node.key]?.children;
+  /** 面向虚拟滚动与键盘导航的统一扁平可见行序列。 */
+  const { virtualRows, flatNodes } = useMemo(() => {
+    const rows: VirtualRow[] = [];
+    const navNodes: { node: TreeNode; depth: number; rowIndex: number }[] = [];
 
-  /** 可见行的扁平序列（展开的深度优先），供键盘导航。 */
-  const flat = useMemo(() => {
-    const rows: { node: TreeNode; depth: number }[] = [];
-    const walk = (nodes: TreeNode[] | undefined, depth: number) => {
-      for (const node of nodes ?? []) {
-        rows.push({ node, depth });
-        if (node.kind === "dir" && files?.expanded[node.key]) {
-          walk(files?.nodes[node.key]?.children, depth + 1);
+    // 根目录级新建：根本身不在 children 列表里，命名输入补在树顶。
+    if (naming && naming.kind !== "rename" && naming.parentKey === rootKey) {
+      rows.push({
+        kind: "naming",
+        key: "__naming_root__",
+        parentKey: rootKey,
+        depth: -1,
+        root: true,
+      });
+    }
+
+    const walk = (list: TreeNode[] | undefined, depth: number) => {
+      for (const node of list ?? []) {
+        const rowIndex = rows.length;
+        rows.push({ kind: "node", key: node.key, node, depth });
+        navNodes.push({ node, depth, rowIndex });
+
+        if (naming && naming.kind !== "rename" && naming.parentKey === node.key) {
+          rows.push({
+            kind: "naming",
+            key: `__naming__:${node.key}`,
+            parentKey: node.key,
+            depth,
+            root: false,
+          });
+        }
+
+        if (node.kind === "dir" && expanded?.[node.key]) {
+          const cached = nodes?.[node.key];
+          if (cached?.error) {
+            rows.push({
+              kind: "dir-error",
+              key: `__error__:${node.key}`,
+              message: cached.error,
+            });
+          }
+          walk(cached?.children, depth + 1);
         }
       }
     };
-    walk(primaryNodes, 0);
-    if (showInternal) walk(internalNodes, 0);
-    return rows;
-  }, [primaryNodes, internalNodes, showInternal, files?.expanded, files?.nodes]);
 
-  const dirFor = (node: TreeNode) => (node.kind === "dir" ? node.key : parentPath(node.key));
+    walk(primaryNodes, 0);
+    if (internalNodes.length > 0) {
+      rows.push({ kind: "internal-header", key: "__internal_header__" });
+      if (showInternal) walk(internalNodes, 0);
+    }
+
+    return { virtualRows: rows, flatNodes: navNodes };
+  }, [primaryNodes, internalNodes, showInternal, expanded, nodes, naming, rootKey]);
+
+  const virtualizer = useVirtualizer({
+    count: virtualRows.length,
+    getScrollElement: () =>
+      scrollRef?.current ?? containerRef.current?.parentElement ?? containerRef.current,
+    estimateSize: (index) =>
+      virtualRows[index]?.kind === "internal-header" ? INTERNAL_HEADER_HEIGHT : ROW_HEIGHT,
+    getItemKey: (index) => virtualRows[index]?.key ?? index,
+    overscan: VIRTUAL_OVERSCAN,
+  });
+
+  const commitMove = useCallback(
+    async (from: string, to: string) => {
+      try {
+        await renameFile(from, to);
+        void loadDir(sessionId, fileRoot, parentPath(from));
+        void loadDir(sessionId, fileRoot, parentPath(to));
+      } catch (error) {
+        toast.error(t("ft.move_failed", { error: errorText(error) }));
+      }
+    },
+    [sessionId, fileRoot, t],
+  );
+
+  const uploadDropped = useCallback(
+    (dir: string, list: FileList) => void uploadFiles(sessionId, fileRoot, dir, [...list]),
+    [sessionId, fileRoot],
+  );
+
+  const onRowClick = useCallback(
+    (node: TreeNode) => {
+      setSelected(node.key);
+      if (node.kind === "dir") toggleDir(sessionId, fileRoot, node);
+      else {
+        openFile(sessionId, targetOf(node));
+        onSelectFileRef.current?.();
+      }
+    },
+    [sessionId, fileRoot],
+  );
+
+  const onRowDoubleClick = useCallback(
+    (node: TreeNode) => {
+      if (node.kind === "file") {
+        openFile(sessionId, targetOf(node), { pin: true });
+        onSelectFileRef.current?.();
+      }
+    },
+    [sessionId],
+  );
+
+  const onRowContextMenu = useCallback((node: TreeNode) => {
+    contextRowHitRef.current = true;
+    setMenuNode(node);
+  }, []);
+
+  const onTreeContextMenu = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    if (contextRowHitRef.current) {
+      contextRowHitRef.current = false;
+      return;
+    }
+    // 非节点区域右键不打开空菜单或残留菜单。
+    event.preventDefault();
+    setMenuNode(null);
+  }, []);
+
+  const onRowDragStart = useCallback((event: DragEvent<HTMLDivElement>, node: TreeNode) => {
+    event.dataTransfer.setData("moc/tree-key", node.key);
+  }, []);
+
+  // 拖拽移动：树内行拖到目录 → fs/rename；外部文件拖入 → 上传。
+  const onRowDragOver = useCallback((event: DragEvent<HTMLDivElement>, node: TreeNode) => {
+    if (node.kind !== "dir") return;
+    if (
+      event.dataTransfer.types.includes("Files") ||
+      event.dataTransfer.types.includes("moc/tree-key")
+    ) {
+      event.preventDefault();
+      dragOver.current = node.key;
+    }
+  }, []);
+
+  const onRowDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>, node: TreeNode) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const key = event.dataTransfer.getData("moc/tree-key");
+      if (key && node.kind === "dir" && root === "workspace") {
+        const name = key.split("/").pop() ?? "";
+        void commitMove(key, `${node.key}/${name}`);
+        return;
+      }
+      if (root !== "workspace" || !workspaceRoot) return;
+      void uploadDropped(
+        node.kind === "dir" ? node.key : parentPath(node.key),
+        event.dataTransfer.files,
+      );
+    },
+    [root, workspaceRoot, commitMove, uploadDropped],
+  );
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const index = flat.findIndex((row) => row.node.key === selected);
+    const index = flatNodes.findIndex((row) => row.node.key === selected);
     const move = (next: number) => {
-      const row = flat[next];
-      if (row) setSelected(row.node.key);
+      const row = flatNodes[next];
+      if (!row) return;
+      setSelected(row.node.key);
+      virtualizer.scrollToIndex(row.rowIndex, { align: "auto" });
     };
     switch (event.key) {
       case "ArrowDown":
-        move(Math.min(flat.length - 1, index + 1));
+        move(Math.min(flatNodes.length - 1, index + 1));
         break;
       case "ArrowUp":
         move(Math.max(0, index - 1));
         break;
       case "ArrowRight": {
-        const row = flat[index];
+        const row = flatNodes[index];
         if (row?.node.kind === "dir") toggleDir(sessionId, fileRoot, row.node, true);
         break;
       }
       case "ArrowLeft": {
-        const row = flat[index];
+        const row = flatNodes[index];
         if (!row) break;
-        if (row.node.kind === "dir" && files?.expanded[row.node.key]) {
+        if (row.node.kind === "dir" && expanded?.[row.node.key]) {
           toggleDir(sessionId, fileRoot, row.node, false);
         } else if (row.depth > 0) {
-          const parent = flat
+          const parent = flatNodes
             .slice(0, index)
             .reverse()
             .find((item) => item.depth === row.depth - 1);
-          if (parent) setSelected(parent.node.key);
+          if (parent) {
+            setSelected(parent.node.key);
+            virtualizer.scrollToIndex(parent.rowIndex, { align: "auto" });
+          }
         }
         break;
       }
       case "Enter": {
-        const row = flat[index];
+        const row = flatNodes[index];
         if (!row) break;
         if (row.node.kind === "dir") toggleDir(sessionId, fileRoot, row.node);
         else {
           openFile(sessionId, targetOf(row.node), { pin: true });
-          onSelectFile?.();
+          onSelectFileRef.current?.();
         }
         break;
       }
       case "F2": {
-        const row = flat[index];
+        const row = flatNodes[index];
         if (row && root === "workspace") {
           startNaming(sessionId, {
             parentKey: dirFor(row.node),
@@ -336,7 +671,7 @@ export function FileTree({
         break;
       }
       case "Delete": {
-        const row = flat[index];
+        const row = flatNodes[index];
         if (row && root === "workspace") askDelete(sessionId, row.node.key, row.node.name);
         break;
       }
@@ -346,271 +681,127 @@ export function FileTree({
     event.preventDefault();
   };
 
-  // 拖拽移动：树内行拖到目录 → fs/rename；外部文件拖入 → 上传。
-  const onDragOver = (event: DragEvent, node: TreeNode) => {
-    if (node.kind !== "dir") return;
-    if (
-      event.dataTransfer.types.includes("Files") ||
-      event.dataTransfer.types.includes("moc/tree-key")
-    ) {
-      event.preventDefault();
-      dragOver.current = node.key;
-    }
-  };
-  const onDrop = (event: DragEvent, node: TreeNode) => {
-    event.preventDefault();
-    const key = event.dataTransfer.getData("moc/tree-key");
-    if (key && node.kind === "dir" && root === "workspace") {
-      const name = key.split("/").pop() ?? "";
-      void commitMove(key, `${node.key}/${name}`);
-      return;
-    }
-    if (root !== "workspace" || !workspaceRoot) return;
-    void uploadDropped(
-      node.kind === "dir" ? node.key : parentPath(node.key),
-      event.dataTransfer.files,
-    );
-  };
-
-  const commitMove = async (from: string, to: string) => {
-    try {
-      await renameFile(from, to);
-      void loadDir(sessionId, fileRoot, parentPath(from));
-      void loadDir(sessionId, fileRoot, parentPath(to));
-    } catch (error) {
-      toast.error(t("ft.move_failed", { error: errorText(error) }));
-    }
-  };
-
-  const uploadDropped = (dir: string, list: FileList) =>
-    void uploadFiles(sessionId, fileRoot, dir, [...list]);
-
-  const quote = (node: TreeNode) => {
-    const target = targetOf(node);
-    const ref =
-      target.kind === "fs"
-        ? `@${workspaceCwd && target.path.startsWith(workspaceCwd) ? target.path.slice(workspaceCwd.length + 1) : target.path}`
-        : target.uri;
-    appendComposerReference(sessionId, ref);
-  };
-
-  const copy = (text: string) => void navigator.clipboard.writeText(text);
-
-  const menuFor = (node: TreeNode) => {
-    const session = root === "session";
-    if (session) {
-      return (
-        <ContextMenuContent>
-          {node.kind === "file" && (
-            <>
-              <ContextMenuItem
-                onSelect={() => {
-                  openFile(sessionId, targetOf(node), { pin: true });
-                  onSelectFile?.();
-                }}
-              >
-                {t("wsp.open")}
-              </ContextMenuItem>
-              <ContextMenuItem onSelect={() => quote(node)}>{t("ft.quote")}</ContextMenuItem>
-            </>
-          )}
-          <ContextMenuItem onSelect={() => copy(node.key)}>{t("ft.copy_uri")}</ContextMenuItem>
-        </ContextMenuContent>
-      );
-    }
-    return (
-      <ContextMenuContent>
-        <ContextMenuItem
-          onSelect={() => {
-            openFile(sessionId, targetOf(node), { pin: true });
-            onSelectFile?.();
-          }}
-        >
-          {t("wsp.open")}
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={() => void openTerminal(dirFor(node), sessionId)}>
-          {t("ft.open_terminal")}
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={() => quote(node)}>{t("ft.quote")}</ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem onSelect={() => copy(node.key)}>{t("sb.copy_path")}</ContextMenuItem>
-        <ContextMenuItem
-          onSelect={() =>
-            copy(
-              workspaceCwd && node.key.startsWith(workspaceCwd)
-                ? node.key.slice(workspaceCwd.length + 1)
-                : node.key,
-            )
-          }
-        >
-          {t("ft.copy_rel")}
-        </ContextMenuItem>
-        {node.kind === "file" && (
-          <ContextMenuItem onSelect={() => window.open(downloadUrl(node.key), "_blank")}>
-            {t("fe.download")}
-          </ContextMenuItem>
-        )}
-        <ContextMenuSeparator />
-        <ContextMenuItem
-          onSelect={() =>
-            startNaming(sessionId, {
-              parentKey: dirFor(node),
-              name: node.name,
-              kind: "rename",
-              fromKey: node.key,
-            })
-          }
-        >
-          {t("ft.rename")}
-        </ContextMenuItem>
-        {node.kind === "dir" && (
-          <>
-            <ContextMenuItem
-              onSelect={() =>
-                startNaming(sessionId, { parentKey: node.key, name: "", kind: "new-file" })
-              }
-            >
-              {t("ft.new_file")}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() =>
-                startNaming(sessionId, { parentKey: node.key, name: "", kind: "new-dir" })
-              }
-            >
-              {t("ft.new_dir")}
-            </ContextMenuItem>
-          </>
-        )}
-        <ContextMenuSeparator />
-        <ContextMenuItem
-          className="text-destructive"
-          onSelect={() => askDelete(sessionId, node.key, node.name)}
-        >
-          {t("common.delete")}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    );
-  };
-
-  const renderRows = (nodes: TreeNode[] | undefined, depth: number) =>
-    (nodes ?? []).map((node) => {
-      const open = Boolean(files?.expanded[node.key]);
-      const namingHere =
-        files?.naming && files.naming.kind !== "rename" && files.naming.parentKey === node.key;
-      return (
-        <div key={node.key}>
-          <ContextMenu>
-            <ContextMenuTrigger asChild>
-              {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 行键盘导航在树容器集中处理 */}
-              <div
-                onClick={() => {
-                  setSelected(node.key);
-                  if (node.kind === "dir") toggleDir(sessionId, fileRoot, node);
-                  else {
-                    openFile(sessionId, targetOf(node));
-                    onSelectFile?.();
-                  }
-                }}
-                onDoubleClick={() => {
-                  if (node.kind === "file") {
-                    openFile(sessionId, targetOf(node), { pin: true });
-                    onSelectFile?.();
-                  }
-                }}
-                draggable={root === "workspace"}
-                onDragStart={(event) => event.dataTransfer.setData("moc/tree-key", node.key)}
-                onDragOver={(event) => onDragOver(event, node)}
-                onDrop={(event) => onDrop(event, node)}
-              >
-                <Row
-                  node={node}
-                  selected={selected === node.key}
-                  depth={depth}
-                  changed={changed.has(node.key)}
-                  sessionRoot={root === "session"}
-                />
-              </div>
-            </ContextMenuTrigger>
-            {menuFor(node)}
-          </ContextMenu>
-          {namingHere && (
-            <div
-              className="flex h-7 items-center pr-2"
-              style={{ paddingLeft: 8 + (depth + 1) * 12 }}
-            >
-              <span className="w-3.5 shrink-0" />
-              <NamingInput initial="" nodeKey={node.key} />
-            </div>
-          )}
-          {open && node.kind === "dir" && (
-            <div>
-              {files?.nodes[node.key]?.error && (
-                <p className="px-8 text-xs text-destructive">{files?.nodes[node.key]?.error}</p>
-              )}
-              {renderRows(kidsOf(node), depth + 1)}
-            </div>
-          )}
-        </div>
-      );
-    });
+  const sessionRoot = root === "session";
+  const draggable = root === "workspace";
+  const virtualItems = virtualizer.getVirtualItems();
 
   return (
-    <div
-      ref={containerRef}
-      role="tree"
-      tabIndex={0}
-      onKeyDown={onKeyDown}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-      }}
-      onDrop={(event) => {
-        if (root === "workspace" && workspaceRoot) {
-          event.preventDefault();
-          void uploadDropped(workspaceCwd, event.dataTransfer.files);
-        }
-      }}
-      className="min-h-full py-1 outline-none"
-    >
-      {files?.loading[rootKey] && !tree ? (
-        <p className="px-4 py-6 text-xs text-text-tertiary">{t("ft.reading")}</p>
-      ) : tree?.error ? (
-        <p className="px-4 py-6 text-xs text-destructive">{tree.error}</p>
-      ) : (
-        <>
-          {/* 根目录级新建/重命名：根本身不在 children 列表里，命名输入补在树顶 */}
-          {files?.naming &&
-            files.naming.kind !== "rename" &&
-            files.naming.parentKey === rootKey && (
-              <div className="flex h-7 items-center pr-2" style={{ paddingLeft: 8 }}>
-                <span className="w-3.5 shrink-0" />
-                <NamingInput initial="" nodeKey={rootKey} />
-              </div>
-            )}
-          {renderRows(primaryNodes, 0)}
-          {internalNodes.length > 0 && (
-            <div className="mt-2 border-t border-border-subtle pt-1.5">
-              <button
-                type="button"
-                onClick={() => setShowInternal((open) => !open)}
-                aria-expanded={showInternal}
-                className="mx-2 flex h-7 w-[calc(100%-1rem)] items-center gap-1.5 rounded-md px-1.5 text-2xs font-medium text-text-tertiary transition-colors hover:bg-surface-hover hover:text-muted-foreground"
-              >
-                <ChevronRightIcon
-                  className={cn(
-                    "size-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-expo)]",
-                    showInternal && "rotate-90",
-                  )}
-                />
-                <span>{t("ft.internal_group")}</span>
-              </button>
-              {showInternal && renderRows(internalNodes, 0)}
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div
+          ref={containerRef}
+          role="tree"
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+          onContextMenu={onTreeContextMenu}
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            if (root === "workspace" && workspaceRoot) {
+              event.preventDefault();
+              void uploadDropped(workspaceCwd, event.dataTransfer.files);
+            }
+          }}
+          className="min-h-full py-1 outline-none"
+        >
+          {loadingRoot && !tree ? (
+            <p className="px-4 py-6 text-xs text-text-tertiary">{t("ft.reading")}</p>
+          ) : tree?.error ? (
+            <p className="px-4 py-6 text-xs text-destructive">{tree.error}</p>
+          ) : (
+            <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+              {virtualItems.map((virtualItem) => {
+                const row = virtualRows[virtualItem.index];
+                if (!row) return null;
+                return (
+                  <div
+                    key={row.key}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      height: virtualItem.size,
+                      transform: `translateY(${virtualItem.start}px)`,
+                    }}
+                  >
+                    {row.kind === "node" ? (
+                      <Row
+                        sessionId={sessionId}
+                        fileRoot={fileRoot}
+                        node={row.node}
+                        depth={row.depth}
+                        changed={changed.has(row.node.key)}
+                        selected={selected === row.node.key}
+                        sessionRoot={sessionRoot}
+                        open={Boolean(expanded?.[row.node.key])}
+                        isRenaming={naming?.kind === "rename" && naming.fromKey === row.node.key}
+                        draggable={draggable}
+                        onRowClick={onRowClick}
+                        onRowDoubleClick={onRowDoubleClick}
+                        onRowContextMenu={onRowContextMenu}
+                        onRowDragStart={onRowDragStart}
+                        onRowDragOver={onRowDragOver}
+                        onRowDrop={onRowDrop}
+                      />
+                    ) : row.kind === "naming" ? (
+                      <div
+                        className="flex h-7 items-center pr-2"
+                        style={{ paddingLeft: row.root ? 8 : 8 + (row.depth + 1) * 12 }}
+                      >
+                        <span className="w-3.5 shrink-0" />
+                        <NamingInput
+                          sessionId={sessionId}
+                          fileRoot={fileRoot}
+                          initial=""
+                          nodeKey={row.parentKey}
+                        />
+                      </div>
+                    ) : row.kind === "dir-error" ? (
+                      <p
+                        className="flex h-7 items-center truncate px-8 text-xs text-destructive"
+                        title={row.message}
+                      >
+                        {row.message}
+                      </p>
+                    ) : (
+                      <div className="pt-2">
+                        <div className="border-t border-border-subtle pt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowInternal((open) => !open)}
+                            aria-expanded={showInternal}
+                            className="mx-2 flex h-7 w-[calc(100%-1rem)] items-center gap-1.5 rounded-md px-1.5 text-2xs font-medium text-text-tertiary transition-colors hover:bg-surface-hover hover:text-muted-foreground"
+                          >
+                            <ChevronRightIcon
+                              className={cn(
+                                "size-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-expo)]",
+                                showInternal && "rotate-90",
+                              )}
+                            />
+                            <span>{t("ft.internal_group")}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
-        </>
-      )}
-      <DeleteDialog sessionId={sessionId} fileRoot={fileRoot} />
-      <UploadDialog sessionId={sessionId} fileRoot={fileRoot} />
-    </div>
+          <DeleteDialog sessionId={sessionId} fileRoot={fileRoot} />
+          <UploadDialog sessionId={sessionId} fileRoot={fileRoot} />
+        </div>
+      </ContextMenuTrigger>
+      <TreeContextMenu
+        node={menuNode}
+        root={root}
+        sessionId={sessionId}
+        workspaceCwd={workspaceCwd}
+        onSelectFileRef={onSelectFileRef}
+      />
+    </ContextMenu>
   );
 }
 
@@ -619,8 +810,6 @@ function targetOf(node: TreeNode) {
     ? { kind: "resource" as const, uri: node.key }
     : { kind: "fs" as const, path: node.key };
 }
-
-import { rawFileUrl } from "@/lib/web-api";
 
 function downloadUrl(path: string): string {
   return rawFileUrl(path, true);
