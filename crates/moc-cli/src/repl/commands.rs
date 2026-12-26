@@ -40,6 +40,8 @@ use moc_protocol::methods::SessionEngine;
 use moc_protocol::methods::SessionGoal;
 use moc_protocol::methods::SessionGoalParams;
 use moc_protocol::methods::SessionInfo;
+use moc_protocol::methods::SessionFork;
+use moc_protocol::methods::SessionForkParams;
 use moc_protocol::methods::SessionList;
 use moc_protocol::methods::SessionListParams;
 use moc_protocol::methods::SessionModelOverflowAction;
@@ -73,6 +75,7 @@ const fn is_supported_in_repl(id: CommandId) -> bool {
         | CommandId::Mcp
         | CommandId::Plugins
         | CommandId::New
+        | CommandId::Fork
         | CommandId::Sessions
         | CommandId::Engine
         | CommandId::ClmExperimental
@@ -237,6 +240,21 @@ pub(super) async fn run_command(
                 })
                 .await?;
             println!("{}", t!("cli.cmd.new_session", id = session.id));
+        }
+        CommandId::Fork => {
+            let title = (!argument.is_empty()).then(|| argument.to_owned());
+            let forked = client
+                .call::<SessionFork>(SessionForkParams {
+                    session_id: session.id.clone(),
+                    entry_id: None,
+                    title,
+                })
+                .await?;
+            *session = forked.session;
+            println!(
+                "{}",
+                t!("cli.cmd.forked", id = session.id, title = session.title)
+            );
         }
         CommandId::Sessions => {
             let result = client.call::<SessionList>(SessionListParams {}).await?;

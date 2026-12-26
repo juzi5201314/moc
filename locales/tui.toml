@@ -401,6 +401,8 @@ no_session = { zh = "当前没有活动的会话。", en = "No active session." 
 
 [tui.cmd]
 exported = { zh = "会话已导出至 %{path}", en = "Session exported to %{path}" }
+forked = { zh = "已分叉为新会话：%{title}", en = "Forked into new session: %{title}" }
+fork_failed_fmt = { zh = "分叉会话失败：%{err}", en = "Fork failed: %{err}" }
 skills_busy = { zh = "正在维护 skills 摘要，请等待完成或按 Esc 取消。", en = "Skills summary maintenance is running; wait for it to finish or press Esc to cancel." }
 flag_disabled_fmt = { zh = "/%{cmd} 依赖的特性 %{flag} 已禁用（见 /features）。", en = "/%{cmd} requires feature %{flag}, which is disabled (see /features)." }
 focused_fmt = { zh = "聚焦子代理时无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while a subagent is focused." }
@@ -770,6 +772,7 @@ debuginfo.desc = { zh = "查看工具调用统计、成功率与上下文压缩�
 export.desc = { zh = "将会话历史脱敏导出为 Markdown", en = "Export redacted session history as Markdown" }
 session.desc = { zh = "查看当前会话身份、文件路径与分类存储占用", en = "Current session identity, file paths, and storage breakdown" }
 new.desc = { zh = "新建会话", en = "Start a new session" }
+fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into an independent branch" }
 resume.desc = { zh = "恢复历史会话", en = "Resume a past session" }
 pause.desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the session and release the edit lock" }
@@ -995,6 +998,9 @@ select_each = { zh = "↑↓/jk Select", en = "↑↓/jk Select" }
 jump_user = { zh = "←→/hl Prompts", en = "←→/hl Prompts" }
 search_key = { zh = "f / Search", en = "f / Search" }
 redo_answer = { zh = "R Re-answer", en = "R Re-answer" }
+fork_here = { zh = "b Fork", en = "b Fork" }
+fork_future = { zh = "无法在已回退的未来条目上分叉。", en = "Cannot fork from a rewound future entry." }
+fork_failed_fmt = { zh = "分叉失败：%{err}", en = "Fork failed: %{err}" }
 esc_cancel = { zh = "Esc Cancel", en = "Esc Cancel" }
 enter_redo = { zh = "Enter Redo", en = "Enter Redo" }
 enter_rewind = { zh = "Enter Rewind", en = "Enter Rewind" }

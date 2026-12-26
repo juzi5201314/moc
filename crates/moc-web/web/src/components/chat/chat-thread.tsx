@@ -9,6 +9,7 @@ import {
   ChevronRightIcon,
   CircleXIcon,
   CopyIcon,
+  GitForkIcon,
   ListChecksIcon,
   Loader2Icon,
   PencilIcon,
@@ -106,6 +107,7 @@ import {
   type SessionView,
 } from "@/lib/transcript-model";
 import {
+  assistantTurnForkEntryId,
   formatDuration,
   groupTurns,
   pinnedSegment,
@@ -125,7 +127,7 @@ import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
 import { watchHistory } from "@/store/history-view";
-import { redo, rewind } from "@/store/lifecycle";
+import { forkSession, redo, rewind } from "@/store/lifecycle";
 import { usePanel } from "@/store/panel";
 import { selectPlanDraftCount, usePlanReview } from "@/store/plan-review";
 import { usePrefs } from "@/store/prefs";
@@ -165,15 +167,22 @@ type RewindTarget = {
   confirm: boolean;
 };
 
+type ForkTarget = {
+  sessionId: string;
+  entryId: string;
+};
+
 type TurnContext = {
   sessionId: string;
   parentSessionId?: string | null;
   compact: boolean;
   readOnly: boolean;
   running: boolean;
+  forking: boolean;
   widgets: boolean;
   sketches: boolean;
   onRewind: (target: RewindTarget) => void;
+  onFork: (target: ForkTarget) => void;
 };
 
 function findRailAnchor(scroller: HTMLElement, key: string): HTMLElement | null {
@@ -349,6 +358,8 @@ export function ChatThread({
   const [confirmRewind, setConfirmRewind] = useState<Omit<RewindTarget, "confirm"> | null>(null);
   const [rewinding, setRewinding] = useState(false);
   const rewindingRef = useRef(false);
+  const [forking, setForking] = useState(false);
+  const forkingRef = useRef(false);
 
   const runRewind = useCallback((target: Omit<RewindTarget, "confirm">) => {
     if (rewindingRef.current) return Promise.resolve();
@@ -359,6 +370,26 @@ export function ChatThread({
       setRewinding(false);
     });
   }, []);
+
+  const requestFork = useCallback(
+    (target: ForkTarget) => {
+      if (forkingRef.current) return;
+      forkingRef.current = true;
+      setForking(true);
+      void forkSession(target.sessionId, { entryId: target.entryId })
+        .then(() => {
+          toast.success(t("th.forked"));
+        })
+        .catch((error) => {
+          toast.error(t("th.fork_failed", { error: errorText(error) }));
+        })
+        .finally(() => {
+          forkingRef.current = false;
+          setForking(false);
+        });
+    },
+    [t],
+  );
 
   const requestRewind = useCallback(
     (target: RewindTarget) => {
@@ -393,9 +424,11 @@ export function ChatThread({
       compact,
       readOnly: Boolean(view?.readOnly),
       running: Boolean(view?.running),
+      forking,
       widgets,
       sketches,
       onRewind: requestRewind,
+      onFork: requestFork,
     }),
     [
       sessionId,
@@ -403,9 +436,11 @@ export function ChatThread({
       compact,
       view?.readOnly,
       view?.running,
+      forking,
       widgets,
       sketches,
       requestRewind,
+      requestFork,
     ],
   );
   if (!view) return null;
@@ -1456,6 +1491,11 @@ function UserMessage({
     block.text.length > CLAMP_CHARS ||
     block.text.split("\n").length > CLAMP_LINES;
   const canEdit = Boolean(block.entryId) && !context.readOnly && !context.running;
+  const canFork =
+    Boolean(block.entryId) &&
+    !context.running &&
+    !context.parentSessionId &&
+    context.sessionId !== "draft-session";
 
   return (
     <div className="group/user flex flex-col items-end gap-1">
@@ -1576,6 +1616,21 @@ function UserMessage({
             }}
           >
             <PencilIcon />
+          </IconButton>
+        )}
+        {canFork && block.entryId && (
+          <IconButton
+            label={t("th.fork_edit")}
+            size="xs"
+            disabled={context.forking}
+            onClick={() =>
+              context.onFork({
+                sessionId: context.sessionId,
+                entryId: block.entryId as string,
+              })
+            }
+          >
+            <GitForkIcon />
           </IconButton>
         )}
       </div>
@@ -1884,6 +1939,13 @@ function AssistantTurn({
     turn.activity.length > 0 &&
     turn.activity.every((block) => block.kind === "bash");
   const canRetry = abnormal && !commandOnly && !context.readOnly && !context.running;
+  const forkEntryId = commandOnly ? undefined : assistantTurnForkEntryId(turn);
+  const canForkAssistant =
+    Boolean(forkEntryId) &&
+    !live &&
+    !context.running &&
+    !context.parentSessionId &&
+    context.sessionId !== "draft-session";
   // 非正常收尾时，在各工作段之后常显原因与 Retry。
   const incompleteNotice =
     !live &&
@@ -2147,7 +2209,7 @@ function AssistantTurn({
       {last && !context.parentSessionId && <ReviewConclusion sessionId={context.sessionId} />}
       {last && !context.parentSessionId && <SwarmChatEntry sessionId={context.sessionId} />}
 
-      {!live && (hasCopyText || turn.footer) && (
+      {!live && (hasCopyText || canForkAssistant || turn.footer) && (
         <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
           {hasCopyText && (
             <IconButton
@@ -2163,6 +2225,21 @@ function AssistantTurn({
               }
             >
               <CopyIcon />
+            </IconButton>
+          )}
+          {canForkAssistant && forkEntryId && (
+            <IconButton
+              label={t("th.fork_from_here")}
+              size="xs"
+              disabled={context.forking}
+              onClick={() =>
+                context.onFork({
+                  sessionId: context.sessionId,
+                  entryId: forkEntryId,
+                })
+              }
+            >
+              <GitForkIcon />
             </IconButton>
           )}
           <span className="ml-1.5 flex items-baseline gap-1.5 text-2xs text-text-tertiary">

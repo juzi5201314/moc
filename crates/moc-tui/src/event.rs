@@ -123,6 +123,7 @@ mod agents;
 use agents::apply_focus_loaded;
 use agents::load_subagents_for_parent;
 mod rewind;
+use rewind::apply_forked;
 use rewind::apply_reasked;
 use rewind::apply_rewind_loaded;
 use rewind::apply_rewound;
@@ -326,6 +327,12 @@ async fn event_loop(
                         result,
                     }) => {
                         apply_rewound(app, connection, selected, is_redo, *result);
+                    }
+                    Some(AppEvent::Forked {
+                        from_rewind_modal,
+                        result,
+                    }) => {
+                        apply_forked(app, connection, from_rewind_modal, *result);
                     }
                     Some(AppEvent::Reasked { result }) => {
                         apply_reasked(app, connection, *result);

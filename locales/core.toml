@@ -1425,6 +1425,10 @@ engine_locked_history = { zh = "INVALID_PARAMS: 会话已有对话历史，引�
 plan_cursor_invalid = { zh = "INVALID_PARAMS: 计划分页位置已失效", en = "INVALID_PARAMS: plan page position is invalid" }
 rewind_msg_missing = { zh = "INVALID_PARAMS: 会话消息不存在：%{id}", en = "INVALID_PARAMS: transcript message not found: %{id}" }
 rewind_not_message = { zh = "INVALID_PARAMS: 回退目标不是会话消息", en = "INVALID_PARAMS: rewind target is not a transcript message" }
+fork_subagent = { zh = "INVALID_PARAMS: 子代理会话不支持分叉", en = "INVALID_PARAMS: subagent sessions cannot be forked" }
+fork_msg_missing = { zh = "INVALID_PARAMS: 分叉目标消息不存在：%{id}", en = "INVALID_PARAMS: fork target message not found: %{id}" }
+fork_not_message = { zh = "INVALID_PARAMS: 分叉目标不是会话消息", en = "INVALID_PARAMS: fork target is not a transcript message" }
+fork_sidecar_failed = { zh = "复制会话工件失败：%{error}", en = "failed to copy session artifacts: %{error}" }
 redo_empty = { zh = "INVALID_PARAMS: 没有可前滚的回退历史", en = "INVALID_PARAMS: no rewound history available to redo" }
 redo_target_missing = { zh = "INVALID_PARAMS: 前滚目标不在已回退尾部：%{id}", en = "INVALID_PARAMS: redo target is not in the rewound tail: %{id}" }
 reask_not_ask = { zh = "INVALID_PARAMS: 只能重新作答 ask 调用，%{id} 是 %{name}", en = "INVALID_PARAMS: only ask calls can be re-answered; %{id} is %{name}" }

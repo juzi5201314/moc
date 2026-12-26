@@ -49,7 +49,8 @@ use crate::methods::{
     ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
     SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
     SessionCompactParams, SessionContextContentParams, SessionContextParams,
-    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
+    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams, SessionForkParams,
+    SessionForkResult, SessionGoalParams,
     SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
     SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
     SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApproveParams,
@@ -748,6 +749,15 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: SessionRewindParams,
     ) -> ServiceFuture<'_, Result<SessionLoadResult, RpcError>> {
+        not_supported()
+    }
+
+    /// 分叉已有顶层会话：复制整段历史或截至指定消息的快照到独立新会话。
+    fn session_fork(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionForkParams,
+    ) -> ServiceFuture<'_, Result<SessionForkResult, RpcError>> {
         not_supported()
     }
 

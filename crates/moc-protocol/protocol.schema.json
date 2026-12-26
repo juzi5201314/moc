@@ -9771,6 +9771,59 @@
       ],
       "type": "object"
     },
+    "SessionForkParams": {
+      "additionalProperties": false,
+      "description": "`session/fork` 的参数。",
+      "properties": {
+        "entry_id": {
+          "description": "可选分叉消息 ID；省略时分叉整段历史。\n指向普通用户消息时不包含该消息本身（通过 `restored_user` 返回给前端编辑重发）；\n指向助手消息时包含该消息及紧随其后的匹配工具结果。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "description": "源会话 ID（必须是顶层会话，不能是子代理）。",
+          "type": "string"
+        },
+        "title": {
+          "description": "可选自定义标题；省略或空白时沿用源会话标题并附加 `(fork)` 后缀。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionForkResult": {
+      "additionalProperties": false,
+      "description": "`session/fork` 的结果。",
+      "properties": {
+        "restored_user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当 `entry_id` 指向普通用户消息时返回该条完整消息（已重写上传附件路径），\n供前端直接回填到新会话输入框（Fork & edit）。"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "新创建的分叉会话元信息（`forked_from` 指向源会话）。"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
     "SessionGoalParams": {
       "additionalProperties": false,
       "description": "`session/goal` 的参数。",
@@ -17186,6 +17239,15 @@
           "$ref": "#/$defs/SessionExportResult"
         },
         "type": "SessionExport"
+      },
+      "session/fork": {
+        "params": {
+          "$ref": "#/$defs/SessionForkParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionForkResult"
+        },
+        "type": "SessionFork"
       },
       "session/goal": {
         "params": {

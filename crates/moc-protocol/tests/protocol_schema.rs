@@ -178,6 +178,7 @@ fn register_all(
     client::<SessionRename>(generator, client_map);
     client::<SessionRegenerateTitle>(generator, client_map);
     client::<SessionRewind>(generator, client_map);
+    client::<SessionFork>(generator, client_map);
     client::<SessionCompact>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
     client::<SwarmStart>(generator, client_map);

@@ -31,7 +31,8 @@ use moc_protocol::methods::{
     ServerCapabilities, ServerInfo, SessionAttachParams, SessionAttachResult, SessionBash,
     SessionBtw, SessionCancelParams, SessionCancelResult, SessionCompact, SessionCompactParams,
     SessionContextContentParams, SessionContextParams, SessionContinuationHoldParams,
-    SessionDeleteParams, SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
+    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionForkResult,
+    SessionGoalParams, SessionGoalResult, SessionInfo,
     SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
     SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
     SessionLoadResult, SessionNewParams, SessionPlanApprove, SessionPlanApproveParams,
@@ -1206,6 +1207,14 @@ impl AgentService for Core {
         .await?;
         session_api::session_rewind(self, ctx, params).await
         })
+    }
+
+    fn session_fork(
+        &self,
+        ctx: RequestContext,
+        params: SessionForkParams,
+    ) -> ServiceFuture<'_, Result<SessionForkResult, RpcError>> {
+        Box::pin(async move { session_api::session_fork(self, ctx, params).await })
     }
 
     fn session_reask(

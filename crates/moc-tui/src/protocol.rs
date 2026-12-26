@@ -214,6 +214,16 @@ pub enum AppEvent {
         // 装箱收窄枚举：SessionLoadResult 比其余变体大 200+ 字节。
         result: Box<anyhow::Result<moc_protocol::SessionLoadResult>>,
     },
+    /// 会话分叉完成：加载新分叉会话首页，并可选携带回填到输入框的用户消息。
+    Forked {
+        from_rewind_modal: bool,
+        result: Box<
+            anyhow::Result<(
+                moc_protocol::SessionLoadResult,
+                Option<moc_protocol::methods::TranscriptEntry>,
+            )>,
+        >,
+    },
     /// 重新作答完成：ask 已按新答案落库，视图切到截断后的历史，随后续跑。
     Reasked {
         result: Box<anyhow::Result<moc_protocol::SessionLoadResult>>,

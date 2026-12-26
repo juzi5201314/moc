@@ -173,7 +173,8 @@ pub use session::{
     PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SessionAutonomy, SessionCompact,
     SessionCompactParams, SessionContext, SessionContextClose, SessionContextCloseParams,
     SessionContextContent, SessionContextContentParams, SessionContextParams, SessionContextRead,
-    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionEngine, SessionGoal,
+    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionEngine, SessionFork,
+    SessionForkParams, SessionForkResult, SessionGoal,
     SessionGoalParams, SessionGoalResult, SessionInfo, SessionList, SessionListParams,
     SessionListResult, SessionLoad, SessionLoadPage, SessionLoadPageParams, SessionLoadPageResult,
     SessionLoadParams, SessionLoadResult, SessionLockInfo, SessionModelOverflowAction, SessionNew,
@@ -259,6 +260,7 @@ mod tests {
             ),
             (<SessionHistory as Method>::NAME, "session/history"),
             (<SessionRewind as Method>::NAME, "session/rewind"),
+            (<SessionFork as Method>::NAME, "session/fork"),
             (<SessionRedo as Method>::NAME, "session/redo"),
             (<SessionReask as Method>::NAME, "session/reask"),
             (<SessionUnload as Method>::NAME, "session/unload"),
@@ -392,6 +394,7 @@ mod tests {
         client::<SessionBtw>();
         client::<SessionBtwCancel>();
         client::<SessionRewind>();
+        client::<SessionFork>();
         client::<SessionRedo>();
         client::<SessionSetPermission>();
         client::<SessionSetEngine>();

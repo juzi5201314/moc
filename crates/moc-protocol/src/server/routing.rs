@@ -172,6 +172,7 @@ define_routes![
     (SessionHistory, SessionHistory, handle_session_history, session_history),
     (SessionLoadPage, SessionLoadPage, handle_session_load_page, session_load_page),
     (SessionRewind, SessionRewind, handle_session_rewind, session_rewind),
+    (SessionFork, SessionFork, handle_session_fork, session_fork),
     (SessionRedo, SessionRedo, handle_session_redo, session_redo),
     (SessionReask, SessionReask, handle_session_reask, session_reask),
     (SessionUnload, SessionUnload, handle_session_unload, session_unload),

@@ -293,6 +293,20 @@ pub(super) fn dispatch_command(
             });
         }
         CommandId::Agents => open_subagents(app, connection),
+        CommandId::Fork => {
+            let Some(session_id) = session_id else {
+                return;
+            };
+            let title = (!rest.trim().is_empty()).then(|| rest.trim().to_owned());
+            super::rewind::spawn_fork(
+                connection,
+                app.events.clone(),
+                session_id,
+                None,
+                title,
+                false,
+            );
+        }
         CommandId::Config => crate::settings::open(app, connection),
         CommandId::New => {
             let client = connection.client.clone();

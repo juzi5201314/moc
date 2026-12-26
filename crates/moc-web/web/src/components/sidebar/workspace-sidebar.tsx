@@ -7,6 +7,7 @@ import {
   CircleDotIcon,
   CopyIcon,
   FolderPlusIcon,
+  GitForkIcon,
   HexagonIcon,
   LockIcon,
   MoreHorizontalIcon,
@@ -64,6 +65,7 @@ import { useConnection } from "@/store/connection";
 import { useLayout } from "@/store/layout";
 import {
   createQuickSession,
+  forkSession,
   openSession,
   regenerateSessionTitle,
   renameSession,
@@ -1208,7 +1210,9 @@ function SessionRow({
 
   const [renaming, setRenaming] = useState<string | null>(null);
   const [regeneratingTitle, setRegeneratingTitle] = useState(false);
+  const [forking, setForking] = useState(false);
   const [markingDone, setMarkingDone] = useState(false);
+  const isRunning = runningInView || localCompacting || resolved.category === "running";
   const renamingFromMenu = useRef(false);
   const sessionButton = useRef<HTMLButtonElement>(null);
   const title = session.title || translate("hd.untitled");
@@ -1260,10 +1264,31 @@ function SessionRow({
       },
     },
     {
+      key: "fork",
+      icon: <GitForkIcon />,
+      label: translate("sb.fork"),
+      disabled: forking || isRunning,
+      separated: true,
+      onSelect: () => {
+        setForking(true);
+        forkSession(session.id)
+          .then(() => {
+            toast.success(translate("th.forked"));
+          })
+          .catch((error: unknown) =>
+            toast.error(
+              translate("th.fork_failed", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            ),
+          )
+          .finally(() => setForking(false));
+      },
+    },
+    {
       key: "rename",
       icon: <PencilIcon />,
       label: translate("hd.rename"),
-      separated: true,
       onSelect: () => {
         renamingFromMenu.current = true;
       },

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: f9039c60c4e2ea1e
+// schema sha256: 6a4454956cce1fef
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -6872,6 +6872,128 @@ export interface SessionExportResult {
   path: string;
 }
 /**
+ * `session/fork` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionForkParams".
+ */
+export interface SessionForkParams {
+  /**
+   * 可选分叉消息 ID；省略时分叉整段历史。
+   * 指向普通用户消息时不包含该消息本身（通过 `restored_user` 返回给前端编辑重发）；
+   * 指向助手消息时包含该消息及紧随其后的匹配工具结果。
+   */
+  entry_id?: string | null;
+  /**
+   * 源会话 ID（必须是顶层会话，不能是子代理）。
+   */
+  session_id: string;
+  /**
+   * 可选自定义标题；省略或空白时沿用源会话标题并附加 `(fork)` 后缀。
+   */
+  title?: string | null;
+}
+/**
+ * `session/fork` 的结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionForkResult".
+ */
+export interface SessionForkResult {
+  /**
+   * 当 `entry_id` 指向普通用户消息时返回该条完整消息（已重写上传附件路径），
+   * 供前端直接回填到新会话输入框（Fork & edit）。
+   */
+  restored_user?: TranscriptEntry | null;
+  session: SessionInfo1;
+}
+/**
+ * 一条会话的元信息。
+ */
+export interface SessionInfo1 {
+  /**
+   * spawn 时选定的 agent preset 名；普通子代理与普通会话为 `None`。
+   */
+  agent_preset?: string | null;
+  /**
+   * 当前自主程度。
+   */
+  autonomy?: "default" | "dont_ask" | "unattended";
+  /**
+   * 创建时间的 UNIX 毫秒时间戳。
+   */
+  created_at_ms: number;
+  /**
+   * 工作目录。
+   */
+  cwd: string;
+  /**
+   * 有效委托深度：顶层会话为 0，直接子代理为 1。旧 header 未记录深度的
+   * 子代理按 1 处理。
+   */
+  delegation_depth?: number;
+  /**
+   * 当前会话引擎。
+   */
+  engine?: "standard" | "ptc" | "clm_experimental";
+  /**
+   * 引擎是否已锁定：会话跑过第一条用户提示后为真，此后 `session/set_engine` 会被拒绝。
+   */
+  engine_locked?: boolean;
+  /**
+   * Fast Mode 开关；当前模型支持时请求带 `service_tier = "fast"`。
+   */
+  fast_mode?: boolean;
+  /**
+   * 消息回退分叉的来源会话 ID。**纯用户侧出身信息**：分叉在模型侧与普通会话
+   * 完全一致，模型永远不会看到它。
+   */
+  forked_from?: string | null;
+  /**
+   * Plan 模式下的 Grill 访谈强度。
+   *
+   * 仅在 `plan_active == true` 时允许非 `Off`；退出或批准 Plan 时自动归零。
+   * 切换回 `Off` 回归普通 Plan 默认要求（阻塞性歧义或重大影响决策仍应先用 `ask` 确认）。
+   */
+  grill?: "off" | "quick" | "balanced" | "deep";
+  /**
+   * 会话 ID，由 core 生成（如 `ses_7f3a`）。
+   */
+  id: string;
+  /**
+   * 锁投影；`None` 表示当前没有其它进程在该会话里跑提示。
+   */
+  lock?: SessionLockInfo | null;
+  /**
+   * 当前模型 ID。
+   */
+  model: string;
+  /**
+   * 父会话 ID：只有 `spawn_agent` 出来的子代理会话有，其余会话为 `None`。
+   */
+  parent_session_id?: string | null;
+  /**
+   * 待用户审阅的计划数（状态为 `PlanStatus::Submitted` 的计划）。
+   */
+  pending_plans?: number;
+  /**
+   * 当前命令执行权限。
+   */
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  /**
+   * plan 模式是否激活；激活时本次各次提示按计划模式运行。
+   */
+  plan_active?: boolean;
+  /**
+   * 标题。
+   */
+  title: string;
+  /**
+   * 最近一次更新的 UNIX 毫秒时间戳。
+   */
+  updated_at_ms: number;
+}
+/**
  * `session/goal` 的参数。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -7181,7 +7303,7 @@ export interface SessionLoadResult {
    * 当前会话计划；空值兼容旧 core。
    */
   plans?: PlanInfo[];
-  session: SessionInfo1;
+  session: SessionInfo2;
   /**
    * 当前 todo 阶段；空值兼容旧 core。
    */
@@ -7194,7 +7316,7 @@ export interface SessionLoadResult {
 /**
  * 一条会话的元信息。
  */
-export interface SessionInfo1 {
+export interface SessionInfo2 {
   /**
    * spawn 时选定的 agent preset 名；普通子代理与普通会话为 `None`。
    */
@@ -7663,7 +7785,7 @@ export interface SessionSearchHit {
    * 会话内命中，按条目时间从新到旧，最多 3 条。
    */
   matches: SessionSearchMatch[];
-  session: SessionInfo2;
+  session: SessionInfo3;
 }
 /**
  * 会话内的一条命中。
@@ -7692,7 +7814,7 @@ export interface SessionSearchMatch {
 /**
  * 一条会话的元信息。
  */
-export interface SessionInfo2 {
+export interface SessionInfo3 {
   /**
    * spawn 时选定的 agent preset 名；普通子代理与普通会话为 `None`。
    */
@@ -7891,12 +8013,12 @@ export interface SessionSetModelResult {
    * 本次检查出的容量缺口；`None` 表示目标模型装得下。
    */
   overflow?: ModelSwitchOverflow | null;
-  session: SessionInfo3;
+  session: SessionInfo4;
 }
 /**
  * 一条会话的元信息。
  */
-export interface SessionInfo3 {
+export interface SessionInfo4 {
   /**
    * spawn 时选定的 agent preset 名；普通子代理与普通会话为 `None`。
    */

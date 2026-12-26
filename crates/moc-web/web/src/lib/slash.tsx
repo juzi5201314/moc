@@ -49,6 +49,7 @@ import {
   closeSession,
   compactSkills,
   createQuickSession,
+  forkSession,
   refreshSideData,
   setSessionAutonomy,
   setSessionGrill,
@@ -531,6 +532,13 @@ export function runSlash(
       break;
     case "new":
       createQuickSession(view?.info.cwd);
+      break;
+    case "fork":
+      void forkSession(sessionId, { title: args || undefined })
+        .then(() => {
+          toast.success(t("th.forked"));
+        })
+        .catch((error) => toast.error(t("th.fork_failed", { error: errorText(error) })));
       break;
     case "resume":
       useUi.getState().set({ palette: true });

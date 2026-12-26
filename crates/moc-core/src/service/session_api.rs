@@ -23,7 +23,7 @@ use moc_protocol::features::flag_for_engine;
 use moc_protocol::methods::{
     Empty, OperationKind, OperationOutcomeSummary, OperationPhase, PromptParams, SessionAttachMode,
     SessionAttachParams, SessionAttachResult, SessionDeleteParams, SessionDetachParams,
-    SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
+    SessionForkParams, SessionForkResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
     SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
     SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult, SessionReaskParams,
     SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams, SessionRewindParams,
@@ -397,6 +397,50 @@ pub(super) async fn session_rewind(
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
     Ok(loaded)
+}
+
+pub(super) async fn session_fork(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionForkParams,
+) -> Result<SessionForkResult, RpcError> {
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    // 禁止分叉本端运行中的会话，但不获取源会话写租约，因此他端持锁的只读会话仍可分叉。
+    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let cwd = record.state.lock().await.session.cwd.clone();
+    let config = core
+        .inner
+        .project_config(Path::new(&cwd))
+        .map_err(to_rpc)?;
+    let (mut info, restored_user) = core
+        .inner
+        .sessions
+        .fork(
+            &params.session_id,
+            params.entry_id.as_deref(),
+            params.title.as_deref(),
+            config.session.compress,
+        )
+        .await
+        .map_err(to_rpc)?;
+    let fork_record = core.inner.sessions.get(&info.id).await.map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&info.id, &fork_record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, &info.id, &fork_record, error))?;
+    core.inner.warm_mcp(Path::new(&info.cwd)).await;
+    info.lock = None;
+    info.permission = core.inner.effective_permission(info.permission);
+    Ok(SessionForkResult {
+        session: info,
+        restored_user,
+    })
 }
 
 pub(super) async fn session_attach<T: Send + 'static>(
