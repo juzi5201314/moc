@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Json;
-use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use moc_protocol::features::{FEATURES, FeatureFlag, FlagToggle};
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
+use crate::media::{CachePolicy, MediaServeOptions, serve_file};
 
 #[derive(Deserialize)]
 pub(crate) struct SwarmScreenshotQuery {
@@ -25,6 +25,7 @@ pub(crate) struct SwarmScreenshotQuery {
 pub(crate) async fn swarm_screenshot(
     State(state): State<AppState>,
     Query(query): Query<SwarmScreenshotQuery>,
+    headers: HeaderMap,
 ) -> Response {
     let Ok(path) = state
         .core
@@ -33,33 +34,27 @@ pub(crate) async fn swarm_screenshot(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(file) = tokio::fs::File::open(&path).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Ok(metadata) = file.metadata().await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if !metadata.is_file() {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let content_type = match path.extension().and_then(|ext| ext.to_str()) {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
         _ => "image/png",
     };
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from_str(&metadata.len().to_string()).expect("长度是数字"),
-    );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=86400, immutable"),
-    );
-    let stream = tokio_util::io::ReaderStream::new(file);
-    (headers, Body::from_stream(stream)).into_response()
+    match serve_file(
+        &path,
+        &headers,
+        MediaServeOptions {
+            mime: content_type,
+            filename: None,
+            download: false,
+            cache: CachePolicy::Immutable,
+        },
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 #[derive(Deserialize)]

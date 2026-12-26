@@ -16,6 +16,7 @@ mod commands;
 mod fonts;
 mod fsraw;
 mod image_playground;
+mod media;
 mod terminal;
 mod uploads;
 mod widget_host;
@@ -357,17 +358,6 @@ fn cache_control(path: &str) -> &'static str {
     }
 }
 
-fn etag_matches(if_none_match: &str, etag: &str) -> bool {
-    if if_none_match.trim() == "*" {
-        return true;
-    }
-    if_none_match.split(',').any(|candidate| {
-        let trimmed = candidate.trim();
-        let normalized = trimmed.strip_prefix("W/").unwrap_or(trimmed);
-        normalized == etag
-    })
-}
-
 /// 压缩响应直接引用构建期的独立 Brotli 帧；普通响应只解压当前文件。
 /// `no-cache` 入口资源附带 `ETag`，命中 `If-None-Match` 直接回 304 避免重复解压传输。
 /// `Vary` 让中间缓存按编码分开存。
@@ -385,7 +375,7 @@ fn render(
         if let Ok(value) = HeaderValue::from_str(&etag) {
             headers.insert(header::ETAG, value);
         }
-        if if_none_match.is_some_and(|raw| etag_matches(raw, &etag)) {
+        if if_none_match.is_some_and(|raw| media::etag_matches(raw, &etag)) {
             return (StatusCode::NOT_MODIFIED, headers).into_response();
         }
     }

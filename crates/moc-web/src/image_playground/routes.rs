@@ -2,28 +2,26 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use axum::Json;
-use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use moc_i18n::t;
 use moc_llm::{ImageGenParams, ImageInputFile};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
-use tokio_util::sync::CancellationToken;
 
+use crate::media::{CachePolicy, MediaFileError, MediaServeOptions};
 use crate::{AppState, origin_allowed};
 
 use super::codec;
 use super::config::{
-    self, AnimatedOutputFormat, OutputCompressionConfig, OutputCompressionFormat, PlaygroundConfig,
+    AnimatedOutputFormat, OutputCompressionConfig, OutputCompressionFormat, PlaygroundConfig,
 };
 use super::reveal;
+use super::service::{GenerationStart, MutationOutcome, ServiceError};
 use super::store::{
     self, FavoriteFolder, FavoritePreset, ImageOrigin, PlaygroundSession, PlaygroundSessionSummary,
     PlaygroundTurn, StoredImage, TurnError, TurnInputRef,
@@ -52,6 +50,14 @@ fn err_response(status: StatusCode, message: impl Into<String>) -> Response {
         }),
     )
         .into_response()
+}
+
+fn service_err_response(error: ServiceError) -> Response {
+    match error {
+        ServiceError::BadRequest(msg) => err_response(StatusCode::BAD_REQUEST, msg),
+        ServiceError::NotFound(msg) => err_response(StatusCode::NOT_FOUND, msg),
+        ServiceError::Internal(msg) => err_response(StatusCode::INTERNAL_SERVER_ERROR, msg),
+    }
 }
 
 fn check_origin(headers: &HeaderMap) -> Result<(), Response> {
@@ -114,49 +120,32 @@ pub struct ConfigResponse {
 
 pub async fn get_config(State(state): State<AppState>) -> Response {
     let home = state.core.config_home();
-    match moc_shared::task::spawn_blocking(move || {
-        let cfg = config::load(&home)?;
-        let resolved = cfg.resolved_storage_dir(&home);
-        Ok::<_, anyhow::Error>((cfg, resolved))
-    })
-    .await
-    {
-        Ok(Ok((cfg, resolved))) => Json(ConfigResponse {
-            config: cfg,
-            resolved_storage_dir: resolved.to_string_lossy().into_owned(),
+    match state.image_playground.config_and_dir(&home).await {
+        Ok(pair) => Json(ConfigResponse {
+            config: pair.0.clone(),
+            resolved_storage_dir: pair.1.to_string_lossy().into_owned(),
         })
         .into_response(),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => service_err_response(error),
     }
 }
 
 pub async fn put_config(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(mut next): Json<PlaygroundConfig>,
+    Json(next): Json<PlaygroundConfig>,
 ) -> Response {
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
     let home = state.core.config_home();
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        next.validate()?;
-        let resolved = next.resolved_storage_dir(&home);
-        std::fs::create_dir_all(&resolved)?;
-        let saved = config::save(&home, next)?;
-        Ok::<_, anyhow::Error>((saved, resolved))
-    })
-    .await
-    {
-        Ok(Ok((cfg, resolved))) => Json(ConfigResponse {
-            config: cfg,
-            resolved_storage_dir: resolved.to_string_lossy().into_owned(),
+    match state.image_playground.update_config(&home, next).await {
+        Ok(pair) => Json(ConfigResponse {
+            config: pair.0.clone(),
+            resolved_storage_dir: pair.1.to_string_lossy().into_owned(),
         })
         .into_response(),
-        Ok(Err(error)) => err_response(StatusCode::BAD_REQUEST, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -164,9 +153,10 @@ pub async fn open_storage_dir(State(state): State<AppState>, headers: HeaderMap)
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let dir = match resolve_storage_dir(&state).await {
+    let home = state.core.config_home();
+    let dir = match state.image_playground.storage_dir(&home).await {
         Ok(dir) => dir,
-        Err(resp) => return resp,
+        Err(error) => return service_err_response(error),
     };
     let _ = tokio::fs::create_dir_all(&dir).await;
     match reveal::reveal_in_file_manager(&dir).await {
@@ -183,15 +173,13 @@ pub struct SessionsResponse {
 }
 
 pub async fn list_sessions(State(state): State<AppState>) -> Response {
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    match moc_shared::task::spawn_blocking(move || store::load_index(&dir).map(|i| i.summaries())).await
-    {
-        Ok(Ok(sessions)) => Json(SessionsResponse { sessions }).into_response(),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    let home = state.core.config_home();
+    match state.image_playground.index_snapshot(&home).await {
+        Ok(index) => Json(SessionsResponse {
+            sessions: index.summaries(),
+        })
+        .into_response(),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -217,94 +205,84 @@ pub async fn create_session(
         return resp;
     }
     let body = body.map(|b| b.0).unwrap_or_default();
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let now = store::now_ms();
-        let session = PlaygroundSession {
-            id: store::new_id(),
-            title: body
-                .title
-                .map(|t| t.trim().to_owned())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| t!("web.playground.default_session_title").into_owned()),
-            created_at_ms: now,
-            updated_at_ms: now,
-            model: body.model,
-            params: body.params.unwrap_or_default(),
-            turns: Vec::new(),
-        };
-        index.sessions.push(session.clone());
-        store::save_index(&dir, &index)?;
-        Ok::<_, anyhow::Error>(session)
-    })
-    .await
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            let now = store::now_ms();
+            let session = PlaygroundSession {
+                id: store::new_id(),
+                title: body
+                    .title
+                    .map(|t| t.trim().to_owned())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| t!("web.playground.default_session_title").into_owned()),
+                created_at_ms: now,
+                updated_at_ms: now,
+                model: body.model,
+                params: body.params.unwrap_or_default(),
+                turns: Vec::new(),
+            };
+            index.sessions.push(session.clone());
+            Ok(MutationOutcome::Commit {
+                result: session,
+                trash_paths: Vec::new(),
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(session)) => Json(SessionDetailResponse {
+        Ok(session) => Json(SessionDetailResponse {
             session,
             images: HashMap::new(),
         })
         .into_response(),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => service_err_response(error),
     }
 }
 
 pub async fn get_session(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
+    let home = state.core.config_home();
+    let index = match state.image_playground.index_snapshot(&home).await {
+        Ok(index) => index,
+        Err(error) => return service_err_response(error),
     };
-    match moc_shared::task::spawn_blocking(move || {
-        let index = store::load_index(&dir)?;
-        let Some(session) = index.sessions.iter().find(|s| s.id == id).cloned() else {
-            return Ok(None);
-        };
-        let mut images = HashMap::new();
-        for turn in &session.turns {
-            for out_id in turn.outputs.iter().chain(turn.thought_outputs.iter()) {
-                if let Some(img) = index.images.get(out_id) {
-                    images.insert(
-                        out_id.clone(),
-                        ImageDto::from_stored(
-                            img,
-                            index.is_favorite(out_id),
-                            index.favorite_folder_of(out_id),
-                        ),
-                    );
-                }
-            }
-            for input in &turn.inputs {
-                if let Some(img_id) = &input.image_id
-                    && let Some(img) = index.images.get(img_id)
-                {
-                    images.insert(
-                        img_id.clone(),
-                        ImageDto::from_stored(
-                            img,
-                            index.is_favorite(img_id),
-                            index.favorite_folder_of(img_id),
-                        ),
-                    );
-                }
-            }
-        }
-        Ok::<_, anyhow::Error>(Some(SessionDetailResponse { session, images }))
-    })
-    .await
-    {
-        Ok(Ok(Some(detail))) => Json(detail).into_response(),
-        Ok(Ok(None)) => err_response(
+    let Some(session) = index.sessions.iter().find(|s| s.id == id).cloned() else {
+        return err_response(
             StatusCode::NOT_FOUND,
             t!("web.playground.session_not_found"),
-        ),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        );
+    };
+    let mut images = HashMap::new();
+    for turn in &session.turns {
+        for out_id in turn.outputs.iter().chain(turn.thought_outputs.iter()) {
+            if let Some(img) = index.images.get(out_id) {
+                images.insert(
+                    out_id.clone(),
+                    ImageDto::from_stored(
+                        img,
+                        index.is_favorite(out_id),
+                        index.favorite_folder_of(out_id),
+                    ),
+                );
+            }
+        }
+        for input in &turn.inputs {
+            if let Some(img_id) = &input.image_id
+                && let Some(img) = index.images.get(img_id)
+            {
+                images.insert(
+                    img_id.clone(),
+                    ImageDto::from_stored(
+                        img,
+                        index.is_favorite(img_id),
+                        index.favorite_folder_of(img_id),
+                    ),
+                );
+            }
+        }
     }
+    Json(SessionDetailResponse { session, images }).into_response()
 }
 
 #[derive(Deserialize)]
@@ -323,45 +301,44 @@ pub async fn patch_session(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let Some(session) = index.sessions.iter_mut().find(|s| s.id == id) else {
-            return Ok(None);
-        };
-        if let Some(title) = body.title.map(|t| t.trim().to_owned())
-            && !title.is_empty()
-        {
-            session.title = title;
-        }
-        if let Some(model) = body.model {
-            session.model = if model.trim().is_empty() {
-                None
-            } else {
-                Some(model)
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            let Some(session) = index.sessions.iter_mut().find(|s| s.id == id) else {
+                return Ok(MutationOutcome::Unchanged(None));
             };
-        }
-        if let Some(params) = body.params {
-            session.params = params;
-        }
-        session.updated_at_ms = store::now_ms();
-        let updated = session.clone();
-        store::save_index(&dir, &index)?;
-        Ok::<_, anyhow::Error>(Some(updated))
-    })
-    .await
+            if let Some(title) = body.title.map(|t| t.trim().to_owned())
+                && !title.is_empty()
+            {
+                session.title = title;
+            }
+            if let Some(model) = body.model {
+                session.model = if model.trim().is_empty() {
+                    None
+                } else {
+                    Some(model)
+                };
+            }
+            if let Some(params) = body.params {
+                session.params = params;
+            }
+            session.updated_at_ms = store::now_ms();
+            let updated = session.clone();
+            Ok(MutationOutcome::Commit {
+                result: Some(updated),
+                trash_paths: Vec::new(),
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(Some(session))) => Json(serde_json::json!({ "session": session })).into_response(),
-        Ok(Ok(None)) => err_response(
+        Ok(Some(session)) => Json(serde_json::json!({ "session": session })).into_response(),
+        Ok(None) => err_response(
             StatusCode::NOT_FOUND,
             t!("web.playground.session_not_found"),
         ),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -379,35 +356,19 @@ pub async fn delete_session(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    state.image_playground.cancel_session(&id);
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
+    let home = state.core.config_home();
     let delete_unfavorited = query.delete_unfavorited.unwrap_or(true);
-    let _guard = state.image_playground.write_lock.lock().await;
-    // 持锁期间再次取消，确保命中在拿锁前瞬间完成校验并注册的生成请求。
-    state.image_playground.cancel_session(&id);
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let removed = index.remove_session(&id, delete_unfavorited);
-        store::save_index(&dir, &index)?;
-        let mut removed_ids = Vec::with_capacity(removed.len());
-        for (img_id, path) in removed {
-            removed_ids.push(img_id);
-            store::trash_or_remove(&path);
-        }
-        Ok::<_, anyhow::Error>(removed_ids)
-    })
-    .await
+    match state
+        .image_playground
+        .delete_session(&home, id, delete_unfavorited)
+        .await
     {
-        Ok(Ok(removed_image_ids)) => Json(serde_json::json!({
+        Ok(removed_image_ids) => Json(serde_json::json!({
             "ok": true,
             "removed_image_ids": removed_image_ids,
         }))
         .into_response(),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -621,66 +582,20 @@ pub async fn generate(
         params
     };
 
-    let (pg_cfg, storage_dir) = match load_cfg_and_dir(&state).await {
-        Ok(pair) => pair,
-        Err(resp) => return resp,
-    };
-
+    let home = state.core.config_home();
     // 持写锁原子校验会话存在、读取参考图记录并注册取消令牌，消除与删除会话间的竞态窗口。
-    let (ref_records, flight) = {
-        let _guard = state.image_playground.write_lock.lock().await;
-        let dir = storage_dir.clone();
-        let sid = session_id.clone();
-        let ids = source_image_ids.clone();
-        let refs = match moc_shared::task::spawn_blocking(move || {
-            let index = store::load_index(&dir)?;
-            if !index.sessions.iter().any(|s| s.id == sid) {
-                anyhow::bail!("NOT_FOUND");
-            }
-            let mut refs = Vec::new();
-            for id in ids {
-                if let Some(img) = index.images.get(&id) {
-                    if img.format.eq_ignore_ascii_case("avif") {
-                        anyhow::bail!("AVIF_UNSUPPORTED:{}", img.filename);
-                    }
-                    refs.push((
-                        id,
-                        img.filename.clone(),
-                        img.mime_type.clone(),
-                        PathBuf::from(&img.file_path),
-                    ));
-                }
-            }
-            Ok::<_, anyhow::Error>(refs)
-        })
+    let GenerationStart {
+        config: pg_cfg,
+        storage_dir,
+        ref_records,
+        flight,
+    } = match state
+        .image_playground
+        .begin_generation(&home, &session_id, &source_image_ids)
         .await
-        {
-            Ok(Ok(refs)) => refs,
-            Ok(Err(error)) if error.to_string() == "NOT_FOUND" => {
-                return err_response(
-                    StatusCode::NOT_FOUND,
-                    t!("web.playground.session_not_found"),
-                );
-            }
-            Ok(Err(error)) if error.to_string().starts_with("AVIF_UNSUPPORTED:") => {
-                let filename = error
-                    .to_string()
-                    .trim_start_matches("AVIF_UNSUPPORTED:")
-                    .to_owned();
-                return err_response(
-                    StatusCode::BAD_REQUEST,
-                    t!("web.playground.avif_ref_unsupported", filename = filename),
-                );
-            }
-            Ok(Err(error)) => {
-                return err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-            }
-            Err(error) => {
-                return err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-            }
-        };
-        let flight = state.image_playground.register_flight(&session_id);
-        (refs, flight)
+    {
+        Ok(start) => start,
+        Err(error) => return service_err_response(error),
     };
 
     let has_requested_inputs =
@@ -958,61 +873,38 @@ pub async fn generate(
                         error: None,
                     };
 
-                    let _guard = state.image_playground.write_lock.lock().await;
-                    let dir_for_save = storage_dir.clone();
-                    let turn_for_save = turn.clone();
-                    let sid_for_save = session_id.clone();
                     let mut all_encoded = outputs;
                     all_encoded.extend(thought_outputs);
                     let dtos: Vec<ImageDto> = all_encoded
                         .iter()
                         .map(|img| ImageDto::from_stored(img, false, None))
                         .collect();
+                    let derived_title = derive_title(&prompt_trimmed);
 
-                    return match moc_shared::task::spawn_blocking(move || {
-                        let mut index = store::load_index(&dir_for_save)?;
-                        let Some(session) =
-                            index.sessions.iter_mut().find(|s| s.id == sid_for_save)
-                        else {
-                            // 会话已被删除：清理刚写入磁盘的图片文件，不写入索引，避免留下孤立图片。
-                            for img in &all_encoded {
-                                let _ = std::fs::remove_file(&img.file_path);
-                            }
-                            return Ok::<_, anyhow::Error>(None);
-                        };
-                        if session.turns.is_empty()
-                            && matches!(session.title.as_str(), "New session" | "新生成会话")
-                        {
-                            session.title = derive_title(&prompt_trimmed);
-                        }
-                        session.model = Some(model_selector);
-                        session.updated_at_ms = now;
-                        session.turns.push(turn_for_save);
-                        let session_title = session.title.clone();
-                        for img in all_encoded {
-                            index.images.insert(img.id.clone(), img);
-                        }
-                        store::save_index(&dir_for_save, &index)?;
-                        Ok::<_, anyhow::Error>(Some(session_title))
-                    })
-                    .await
+                    return match state
+                        .image_playground
+                        .commit_generation_turn(
+                            storage_dir,
+                            session_id,
+                            model_selector,
+                            now,
+                            turn.clone(),
+                            all_encoded,
+                            derived_title,
+                        )
+                        .await
                     {
-                        Ok(Ok(Some(session_title))) => Json(GenerateResponse {
+                        Ok(Some(session_title)) => Json(GenerateResponse {
                             turn,
                             images: dtos,
                             session_title,
                         })
                         .into_response(),
-                        Ok(Ok(None)) => err_response(
+                        Ok(None) => err_response(
                             StatusCode::NOT_FOUND,
                             t!("web.playground.session_not_found"),
                         ),
-                        Ok(Err(error)) => {
-                            err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-                        }
-                        Err(error) => {
-                            err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-                        }
+                        Err(error) => service_err_response(error),
                     };
                 }
             }
@@ -1042,41 +934,31 @@ pub async fn generate(
         duration_ms,
         error: Some(turn_error),
     };
-    let _guard = state.image_playground.write_lock.lock().await;
-    let dir_for_save = storage_dir.clone();
-    let turn_for_save = turn.clone();
-    let sid_for_save = session_id.clone();
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir_for_save)?;
-        let Some(session) = index.sessions.iter_mut().find(|s| s.id == sid_for_save) else {
-            return Ok::<_, anyhow::Error>(None);
-        };
-        if session.turns.is_empty()
-            && matches!(session.title.as_str(), "New session" | "新生成会话")
-        {
-            session.title = derive_title(&prompt_trimmed);
-        }
-        session.model = Some(model_selector);
-        session.updated_at_ms = now;
-        session.turns.push(turn_for_save);
-        let title = session.title.clone();
-        store::save_index(&dir_for_save, &index)?;
-        Ok::<_, anyhow::Error>(Some(title))
-    })
-    .await
+    let derived_title = derive_title(&prompt_trimmed);
+    match state
+        .image_playground
+        .commit_generation_turn(
+            storage_dir,
+            session_id,
+            model_selector,
+            now,
+            turn.clone(),
+            Vec::new(),
+            derived_title,
+        )
+        .await
     {
-        Ok(Ok(Some(session_title))) => Json(GenerateResponse {
+        Ok(Some(session_title)) => Json(GenerateResponse {
             turn,
             images: Vec::new(),
             session_title,
         })
         .into_response(),
-        Ok(Ok(None)) => err_response(
+        Ok(None) => err_response(
             StatusCode::NOT_FOUND,
             t!("web.playground.session_not_found"),
         ),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1130,44 +1012,36 @@ pub async fn list_images(
     State(state): State<AppState>,
     Query(query): Query<ListImagesQuery>,
 ) -> Response {
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
+    let home = state.core.config_home();
+    let index = match state.image_playground.index_snapshot(&home).await {
+        Ok(index) => index,
+        Err(error) => return service_err_response(error),
     };
     let scope = query.scope.unwrap_or_else(|| "gallery".into());
-    match moc_shared::task::spawn_blocking(move || {
-        let index = store::load_index(&dir)?;
-        let list = if scope == "favorites" {
-            index
-                .favorites
-                .iter()
-                .filter_map(|id| index.images.get(id))
-                .map(|img| ImageDto::from_stored(img, true, index.favorite_folder_of(&img.id)))
-                .collect::<Vec<_>>()
-        } else {
-            let mut items: Vec<_> = index
-                .images
-                .values()
-                .filter(|img| img.origin == ImageOrigin::Generated)
-                .map(|img| {
-                    ImageDto::from_stored(
-                        img,
-                        index.is_favorite(&img.id),
-                        index.favorite_folder_of(&img.id),
-                    )
-                })
-                .collect();
-            items.sort_by_key(|item| std::cmp::Reverse(item.image.created_at_ms));
-            items
-        };
-        Ok::<_, anyhow::Error>(list)
-    })
-    .await
-    {
-        Ok(Ok(images)) => Json(ImagesResponse { images }).into_response(),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
+    let images = if scope == "favorites" {
+        index
+            .favorites
+            .iter()
+            .filter_map(|id| index.images.get(id))
+            .map(|img| ImageDto::from_stored(img, true, index.favorite_folder_of(&img.id)))
+            .collect::<Vec<_>>()
+    } else {
+        let mut items: Vec<_> = index
+            .images
+            .values()
+            .filter(|img| img.origin == ImageOrigin::Generated)
+            .map(|img| {
+                ImageDto::from_stored(
+                    img,
+                    index.is_favorite(&img.id),
+                    index.favorite_folder_of(&img.id),
+                )
+            })
+            .collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.image.created_at_ms));
+        items
+    };
+    Json(ImagesResponse { images }).into_response()
 }
 
 /// 直接上传本地参考图到收藏夹（支持可选 `folder_id` 字段归入指定收藏文件夹）。
@@ -1249,62 +1123,63 @@ pub async fn upload_favorites(
         );
     }
 
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let _upload_permit = upload_permit;
-        // 先校验全部上传文件，避免批量上传中途失败留下孤立磁盘文件。
-        let mut inspected = Vec::with_capacity(files.len());
-        for (filename, mime, bytes) in files {
-            let meta = codec::inspect_image(&bytes, Some(&mime))?;
-            inspected.push((filename, bytes, meta));
-        }
-
-        let mut index = store::load_index(&dir)?;
-        let valid_folder = folder_id.filter(|fid| index.has_favorite_folder(fid));
-        let mut added = Vec::new();
-        for (filename, bytes, meta) in inspected {
-            let id = store::new_id();
-            let file_path = store::write_favorite_upload(&dir, &id, &meta.extension, &bytes)?;
-            let img = StoredImage {
-                id: id.clone(),
-                origin: ImageOrigin::UploadedFavorite,
-                session_id: None,
-                turn_id: None,
-                created_at_ms: store::now_ms(),
-                model: None,
-                prompt: None,
-                revised_prompt: None,
-                width: meta.width,
-                height: meta.height,
-                format: meta.format.clone(),
-                extension: meta.extension,
-                mime_type: meta.mime_type,
-                is_animated: meta.is_animated,
-                size_bytes: bytes.len() as u64,
-                original_size_bytes: bytes.len() as u64,
-                original_format: meta.format,
-                file_path: file_path.to_string_lossy().into_owned(),
-                filename,
-            };
-            index.images.insert(id.clone(), img.clone());
-            index.set_favorite(&id, true);
-            if let Some(ref fid) = valid_folder {
-                let _ = index.set_favorite_image_folder(&id, Some(fid.clone()));
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, dir, index| {
+            let _upload_permit = upload_permit;
+            // 先校验全部上传文件，避免批量上传中途失败留下孤立磁盘文件。
+            let mut inspected = Vec::with_capacity(files.len());
+            for (filename, mime, bytes) in files {
+                let meta = codec::inspect_image(&bytes, Some(&mime))
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+                inspected.push((filename, bytes, meta));
             }
-            added.push(ImageDto::from_stored(&img, true, valid_folder.clone()));
-        }
-        store::save_index(&dir, &index)?;
-        Ok::<_, anyhow::Error>(added)
-    })
-    .await
+
+            let valid_folder = folder_id.filter(|fid| index.has_favorite_folder(fid));
+            let mut added = Vec::new();
+            for (filename, bytes, meta) in inspected {
+                let id = store::new_id();
+                let file_path = store::write_favorite_upload(dir, &id, &meta.extension, &bytes)
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+                let img = StoredImage {
+                    id: id.clone(),
+                    origin: ImageOrigin::UploadedFavorite,
+                    session_id: None,
+                    turn_id: None,
+                    created_at_ms: store::now_ms(),
+                    model: None,
+                    prompt: None,
+                    revised_prompt: None,
+                    width: meta.width,
+                    height: meta.height,
+                    format: meta.format.clone(),
+                    extension: meta.extension,
+                    mime_type: meta.mime_type,
+                    is_animated: meta.is_animated,
+                    size_bytes: bytes.len() as u64,
+                    original_size_bytes: bytes.len() as u64,
+                    original_format: meta.format,
+                    file_path: file_path.to_string_lossy().into_owned(),
+                    filename,
+                };
+                index.images.insert(id.clone(), img.clone());
+                index.set_favorite(&id, true);
+                if let Some(ref fid) = valid_folder {
+                    let _ = index.set_favorite_image_folder(&id, Some(fid.clone()));
+                }
+                added.push(ImageDto::from_stored(&img, true, valid_folder.clone()));
+            }
+            Ok(MutationOutcome::Commit {
+                result: added,
+                trash_paths: Vec::new(),
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(images)) => Json(ImagesResponse { images }).into_response(),
-        Ok(Err(error)) => err_response(StatusCode::BAD_REQUEST, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(images) => Json(ImagesResponse { images }).into_response(),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1333,56 +1208,55 @@ pub async fn toggle_favorite(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        if !index.images.contains_key(&id) {
-            return Ok(None);
-        }
-        if let Some(fav) = body.favorite {
-            index.set_favorite(&id, fav);
-        }
-        if let Some(folder_opt) = body.folder_id {
-            let normalized = folder_opt.and_then(|s| {
-                let trimmed = s.trim().to_owned();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                }
-            });
-            index.set_favorite_image_folder(&id, normalized)?;
-        }
-        let is_fav = index.is_favorite(&id);
-        let folder = index.favorite_folder_of(&id);
-        let to_trash = if is_fav {
-            Vec::new()
-        } else {
-            index.prune_orphan_preset_uploads(std::slice::from_ref(&id))
-        };
-        let removed = !to_trash.is_empty();
-        store::save_index(&dir, &index)?;
-        for (_, path) in to_trash {
-            store::trash_or_remove(&path);
-        }
-        Ok::<_, anyhow::Error>(Some((is_fav, folder, removed)))
-    })
-    .await
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            if !index.images.contains_key(&id) {
+                return Ok(MutationOutcome::Unchanged(None));
+            }
+            if let Some(fav) = body.favorite {
+                index.set_favorite(&id, fav);
+            }
+            if let Some(folder_opt) = body.folder_id {
+                let normalized = folder_opt.and_then(|s| {
+                    let trimmed = s.trim().to_owned();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    }
+                });
+                index
+                    .set_favorite_image_folder(&id, normalized)
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            }
+            let is_fav = index.is_favorite(&id);
+            let folder = index.favorite_folder_of(&id);
+            let to_trash = if is_fav {
+                Vec::new()
+            } else {
+                index.prune_orphan_preset_uploads(std::slice::from_ref(&id))
+            };
+            let removed = !to_trash.is_empty();
+            let trash_paths = to_trash.into_iter().map(|(_, path)| path).collect();
+            Ok(MutationOutcome::Commit {
+                result: Some((is_fav, folder, removed)),
+                trash_paths,
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(Some((favorite, favorite_folder_id, removed)))) => Json(serde_json::json!({
+        Ok(Some((favorite, favorite_folder_id, removed))) => Json(serde_json::json!({
             "ok": true,
             "favorite": favorite,
             "favorite_folder_id": favorite_folder_id,
             "removed": removed,
         }))
         .into_response(),
-        Ok(Ok(None)) => err_response(StatusCode::NOT_FOUND, t!("web.playground.image_not_found")),
-        Ok(Err(error)) => err_response(StatusCode::BAD_REQUEST, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, t!("web.playground.image_not_found")),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1397,39 +1271,32 @@ pub struct FavoritesMetaResponse {
 }
 
 pub async fn list_favorites_meta(State(state): State<AppState>) -> Response {
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
+    let home = state.core.config_home();
+    let index = match state.image_playground.index_snapshot(&home).await {
+        Ok(index) => index,
+        Err(error) => return service_err_response(error),
     };
-    match moc_shared::task::spawn_blocking(move || {
-        let index = store::load_index(&dir)?;
-        let mut seen = std::collections::HashSet::new();
-        let mut preset_images = Vec::new();
-        for preset in &index.favorite_presets {
-            for img_id in &preset.image_ids {
-                if seen.insert(img_id.clone())
-                    && let Some(img) = index.images.get(img_id)
-                {
-                    preset_images.push(ImageDto::from_stored(
-                        img,
-                        index.is_favorite(img_id),
-                        index.favorite_folder_of(img_id),
-                    ));
-                }
+    let mut seen = std::collections::HashSet::new();
+    let mut preset_images = Vec::new();
+    for preset in &index.favorite_presets {
+        for img_id in &preset.image_ids {
+            if seen.insert(img_id.clone())
+                && let Some(img) = index.images.get(img_id)
+            {
+                preset_images.push(ImageDto::from_stored(
+                    img,
+                    index.is_favorite(img_id),
+                    index.favorite_folder_of(img_id),
+                ));
             }
         }
-        Ok::<_, anyhow::Error>(FavoritesMetaResponse {
-            folders: index.favorite_folders,
-            presets: index.favorite_presets,
-            preset_images,
-        })
-    })
-    .await
-    {
-        Ok(Ok(resp)) => Json(resp).into_response(),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
+    Json(FavoritesMetaResponse {
+        folders: index.favorite_folders.clone(),
+        presets: index.favorite_presets.clone(),
+        preset_images,
+    })
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1452,29 +1319,28 @@ pub async fn create_favorite_folder(
             t!("web.playground.folder_name_empty"),
         );
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let now = store::now_ms();
-        let folder = FavoriteFolder {
-            id: store::new_id(),
-            name,
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
-        index.favorite_folders.push(folder.clone());
-        store::save_index(&dir, &index)?;
-        Ok::<_, anyhow::Error>(folder)
-    })
-    .await
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            let now = store::now_ms();
+            let folder = FavoriteFolder {
+                id: store::new_id(),
+                name,
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            index.favorite_folders.push(folder.clone());
+            Ok(MutationOutcome::Commit {
+                result: folder,
+                trash_paths: Vec::new(),
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(folder)) => Json(folder).into_response(),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(folder) => Json(folder).into_response(),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1494,28 +1360,27 @@ pub async fn rename_favorite_folder(
             t!("web.playground.folder_name_empty"),
         );
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let Some(folder) = index.favorite_folders.iter_mut().find(|f| f.id == id) else {
-            return Ok(None);
-        };
-        folder.name = name;
-        folder.updated_at_ms = store::now_ms();
-        let updated = folder.clone();
-        store::save_index(&dir, &index)?;
-        Ok::<_, anyhow::Error>(Some(updated))
-    })
-    .await
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            let Some(folder) = index.favorite_folders.iter_mut().find(|f| f.id == id) else {
+                return Ok(MutationOutcome::Unchanged(None));
+            };
+            folder.name = name;
+            folder.updated_at_ms = store::now_ms();
+            let updated = folder.clone();
+            Ok(MutationOutcome::Commit {
+                result: Some(updated),
+                trash_paths: Vec::new(),
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(Some(folder))) => Json(folder).into_response(),
-        Ok(Ok(None)) => err_response(StatusCode::NOT_FOUND, t!("web.playground.folder_not_found")),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(Some(folder)) => Json(folder).into_response(),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, t!("web.playground.folder_not_found")),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1527,25 +1392,24 @@ pub async fn delete_favorite_folder(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        if !index.remove_favorite_folder(&id) {
-            return Ok(false);
-        }
-        store::save_index(&dir, &index)?;
-        Ok::<_, anyhow::Error>(true)
-    })
-    .await
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            if !index.remove_favorite_folder(&id) {
+                return Ok(MutationOutcome::Unchanged(false));
+            }
+            Ok(MutationOutcome::Commit {
+                result: true,
+                trash_paths: Vec::new(),
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(true)) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Ok(Ok(false)) => err_response(StatusCode::NOT_FOUND, t!("web.playground.folder_not_found")),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => err_response(StatusCode::NOT_FOUND, t!("web.playground.folder_not_found")),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1575,118 +1439,125 @@ pub async fn create_favorite_preset(
     if prompt.is_empty() && body.image_ids.is_empty() && body.source_uploads.is_empty() {
         return err_response(StatusCode::BAD_REQUEST, t!("web.playground.preset_empty"));
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let folder_id = body.folder_id.and_then(|s| {
-            let t = s.trim().to_owned();
-            if t.is_empty() { None } else { Some(t) }
-        });
-        if let Some(ref fid) = folder_id
-            && !index.has_favorite_folder(fid)
-        {
-            anyhow::bail!("{}", t!("web.playground.target_folder_not_found"));
-        }
-        let mut deduped_ids = Vec::new();
-        for img_id in body.image_ids {
-            if index.images.contains_key(&img_id) && !deduped_ids.contains(&img_id) {
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, dir, index| {
+            let folder_id = body.folder_id.and_then(|s| {
+                let t = s.trim().to_owned();
+                if t.is_empty() { None } else { Some(t) }
+            });
+            if let Some(ref fid) = folder_id
+                && !index.has_favorite_folder(fid)
+            {
+                return Err(ServiceError::BadRequest(
+                    t!("web.playground.target_folder_not_found").into_owned(),
+                ));
+            }
+            let mut deduped_ids = Vec::new();
+            for img_id in body.image_ids {
+                if index.images.contains_key(&img_id) && !deduped_ids.contains(&img_id) {
+                    deduped_ids.push(img_id);
+                }
+            }
+            // 先校验全部待晋升的临时上传图，避免中途失败留下孤立收藏文件。
+            let mut prepared_uploads = Vec::with_capacity(body.source_uploads.len());
+            for up_ref in body.source_uploads {
+                if !is_safe_upload_id(&up_ref.upload_id) {
+                    return Err(ServiceError::BadRequest(
+                        t!("web.playground.invalid_upload_id").into_owned(),
+                    ));
+                }
+                let path = dir.join("uploads").join(&up_ref.upload_id);
+                let raw = std::fs::read(&path).map_err(|e| {
+                    ServiceError::BadRequest(
+                        t!(
+                            "web.playground.temp_ref_read_failed",
+                            id = up_ref.upload_id,
+                            error = e
+                        )
+                        .into_owned(),
+                    )
+                })?;
+                let meta = codec::inspect_image(&raw, None)
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+                let filename = up_ref
+                    .filename
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&up_ref.upload_id)
+                    .to_owned();
+                prepared_uploads.push((filename, raw, meta));
+            }
+
+            if prompt.is_empty() && deduped_ids.is_empty() && prepared_uploads.is_empty() {
+                return Err(ServiceError::BadRequest(
+                    t!("web.playground.preset_valid_empty").into_owned(),
+                ));
+            }
+
+            let now = store::now_ms();
+            for (filename, raw, meta) in prepared_uploads {
+                let img_id = store::new_id();
+                let file_path = store::write_favorite_upload(dir, &img_id, &meta.extension, &raw)
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+                let img = StoredImage {
+                    id: img_id.clone(),
+                    origin: ImageOrigin::UploadedFavorite,
+                    session_id: None,
+                    turn_id: None,
+                    created_at_ms: now,
+                    model: None,
+                    prompt: None,
+                    revised_prompt: None,
+                    width: meta.width,
+                    height: meta.height,
+                    format: meta.format.clone(),
+                    extension: meta.extension,
+                    mime_type: meta.mime_type,
+                    is_animated: meta.is_animated,
+                    size_bytes: raw.len() as u64,
+                    original_size_bytes: raw.len() as u64,
+                    original_format: meta.format,
+                    file_path: file_path.to_string_lossy().into_owned(),
+                    filename,
+                };
+                index.images.insert(img_id.clone(), img);
                 deduped_ids.push(img_id);
             }
-        }
-        // 先校验全部待晋升的临时上传图，避免中途失败留下孤立收藏文件。
-        let mut prepared_uploads = Vec::with_capacity(body.source_uploads.len());
-        for up_ref in body.source_uploads {
-            if !is_safe_upload_id(&up_ref.upload_id) {
-                anyhow::bail!("{}", t!("web.playground.invalid_upload_id"));
-            }
-            let path = dir.join("uploads").join(&up_ref.upload_id);
-            let raw = std::fs::read(&path).map_err(|e| {
-                anyhow::anyhow!(
-                    "{}",
-                    t!(
-                        "web.playground.temp_ref_read_failed",
-                        id = up_ref.upload_id,
-                        error = e
-                    )
+
+            let final_title = if !title.is_empty() {
+                title
+            } else if !prompt.is_empty() {
+                derive_title(&prompt)
+            } else {
+                t!(
+                    "web.playground.preset_refs_title",
+                    count = deduped_ids.len()
                 )
-            })?;
-            let meta = codec::inspect_image(&raw, None)?;
-            let filename = up_ref
-                .filename
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&up_ref.upload_id)
-                .to_owned();
-            prepared_uploads.push((filename, raw, meta));
-        }
-
-        if prompt.is_empty() && deduped_ids.is_empty() && prepared_uploads.is_empty() {
-            anyhow::bail!("{}", t!("web.playground.preset_valid_empty"));
-        }
-
-        let now = store::now_ms();
-        for (filename, raw, meta) in prepared_uploads {
-            let img_id = store::new_id();
-            let file_path = store::write_favorite_upload(&dir, &img_id, &meta.extension, &raw)?;
-            let img = StoredImage {
-                id: img_id.clone(),
-                origin: ImageOrigin::UploadedFavorite,
-                session_id: None,
-                turn_id: None,
-                created_at_ms: now,
-                model: None,
-                prompt: None,
-                revised_prompt: None,
-                width: meta.width,
-                height: meta.height,
-                format: meta.format.clone(),
-                extension: meta.extension,
-                mime_type: meta.mime_type,
-                is_animated: meta.is_animated,
-                size_bytes: raw.len() as u64,
-                original_size_bytes: raw.len() as u64,
-                original_format: meta.format,
-                file_path: file_path.to_string_lossy().into_owned(),
-                filename,
+                .into_owned()
             };
-            index.images.insert(img_id.clone(), img);
-            deduped_ids.push(img_id);
-        }
-
-        let final_title = if !title.is_empty() {
-            title
-        } else if !prompt.is_empty() {
-            derive_title(&prompt)
-        } else {
-            t!(
-                "web.playground.preset_refs_title",
-                count = deduped_ids.len()
-            )
-            .into_owned()
-        };
-        let preset = FavoritePreset {
-            id: store::new_id(),
-            title: final_title,
-            prompt,
-            image_ids: deduped_ids,
-            folder_id,
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
-        index.favorite_presets.insert(0, preset.clone());
-        store::save_index(&dir, &index)?;
-        Ok::<_, anyhow::Error>(preset)
-    })
-    .await
+            let preset = FavoritePreset {
+                id: store::new_id(),
+                title: final_title,
+                prompt,
+                image_ids: deduped_ids,
+                folder_id,
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            index.favorite_presets.insert(0, preset.clone());
+            Ok(MutationOutcome::Commit {
+                result: preset,
+                trash_paths: Vec::new(),
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(preset)) => Json(preset).into_response(),
-        Ok(Err(error)) => err_response(StatusCode::BAD_REQUEST, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(preset) => Json(preset).into_response(),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1715,84 +1586,88 @@ pub async fn patch_favorite_preset(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
-            return Ok(None);
-        };
-        if let Some(ref folder_opt) = body.folder_id
-            && let Some(fid) = folder_opt
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            && !index.has_favorite_folder(fid)
-        {
-            anyhow::bail!("{}", t!("web.playground.target_folder_not_found"));
-        }
-        let next_image_ids = body.image_ids.map(|ids| {
-            let mut out = Vec::new();
-            for img_id in ids {
-                if index.images.contains_key(&img_id) && !out.contains(&img_id) {
-                    out.push(img_id);
-                }
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
+                return Ok(MutationOutcome::Unchanged(None));
+            };
+            if let Some(ref folder_opt) = body.folder_id
+                && let Some(fid) = folder_opt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                && !index.has_favorite_folder(fid)
+            {
+                return Err(ServiceError::BadRequest(
+                    t!("web.playground.target_folder_not_found").into_owned(),
+                ));
             }
-            out
-        });
-        let mut removed_ids = Vec::new();
-        let updated = {
-            let preset = &mut index.favorite_presets[pos];
-            if let Some(title) = body.title {
-                let trimmed = title.trim().to_owned();
-                if !trimmed.is_empty() {
-                    preset.title = trimmed;
-                }
-            }
-            if let Some(prompt) = body.prompt {
-                preset.prompt = prompt.trim().to_owned();
-            }
-            if let Some(ids) = next_image_ids {
-                for old_id in &preset.image_ids {
-                    if !ids.contains(old_id) {
-                        removed_ids.push(old_id.clone());
+            let next_image_ids = body.image_ids.map(|ids| {
+                let mut out = Vec::new();
+                for img_id in ids {
+                    if index.images.contains_key(&img_id) && !out.contains(&img_id) {
+                        out.push(img_id);
                     }
                 }
-                preset.image_ids = ids;
+                out
+            });
+            let mut removed_ids = Vec::new();
+            let updated = {
+                let preset = &mut index.favorite_presets[pos];
+                if let Some(title) = body.title {
+                    let trimmed = title.trim().to_owned();
+                    if !trimmed.is_empty() {
+                        preset.title = trimmed;
+                    }
+                }
+                if let Some(prompt) = body.prompt {
+                    preset.prompt = prompt.trim().to_owned();
+                }
+                if let Some(ids) = next_image_ids {
+                    for old_id in &preset.image_ids {
+                        if !ids.contains(old_id) {
+                            removed_ids.push(old_id.clone());
+                        }
+                    }
+                    preset.image_ids = ids;
+                }
+                if let Some(folder_opt) = body.folder_id {
+                    preset.folder_id = folder_opt.and_then(|s| {
+                        let t = s.trim().to_owned();
+                        if t.is_empty() { None } else { Some(t) }
+                    });
+                }
+                if preset.prompt.is_empty() && preset.image_ids.is_empty() {
+                    return Err(ServiceError::BadRequest(
+                        t!("web.playground.preset_empty").into_owned(),
+                    ));
+                }
+                preset.updated_at_ms = store::now_ms();
+                preset.clone()
+            };
+            let to_trash = index.prune_orphan_preset_uploads(&removed_ids);
+            let mut removed_image_ids = Vec::with_capacity(to_trash.len());
+            let mut trash_paths = Vec::with_capacity(to_trash.len());
+            for (img_id, path) in to_trash {
+                removed_image_ids.push(img_id);
+                trash_paths.push(path);
             }
-            if let Some(folder_opt) = body.folder_id {
-                preset.folder_id = folder_opt.and_then(|s| {
-                    let t = s.trim().to_owned();
-                    if t.is_empty() { None } else { Some(t) }
-                });
-            }
-            if preset.prompt.is_empty() && preset.image_ids.is_empty() {
-                anyhow::bail!("{}", t!("web.playground.preset_empty"));
-            }
-            preset.updated_at_ms = store::now_ms();
-            preset.clone()
-        };
-        let to_trash = index.prune_orphan_preset_uploads(&removed_ids);
-        store::save_index(&dir, &index)?;
-        let mut removed_image_ids = Vec::with_capacity(to_trash.len());
-        for (img_id, path) in to_trash {
-            removed_image_ids.push(img_id);
-            store::trash_or_remove(&path);
-        }
-        Ok::<_, anyhow::Error>(Some(PatchPresetResponse {
-            preset: updated,
-            removed_image_ids,
-        }))
-    })
-    .await
+            Ok(MutationOutcome::Commit {
+                result: Some(PatchPresetResponse {
+                    preset: updated,
+                    removed_image_ids,
+                }),
+                trash_paths,
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(Some(resp))) => Json(resp).into_response(),
-        Ok(Ok(None)) => err_response(StatusCode::NOT_FOUND, t!("web.playground.preset_not_found")),
-        Ok(Err(error)) => err_response(StatusCode::BAD_REQUEST, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(Some(resp)) => Json(resp).into_response(),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, t!("web.playground.preset_not_found")),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1804,36 +1679,36 @@ pub async fn delete_favorite_preset(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
-            return Ok(None);
-        };
-        let removed_preset = index.favorite_presets.remove(pos);
-        let to_trash = index.prune_orphan_preset_uploads(&removed_preset.image_ids);
-        store::save_index(&dir, &index)?;
-        let mut removed_image_ids = Vec::with_capacity(to_trash.len());
-        for (img_id, path) in to_trash {
-            removed_image_ids.push(img_id);
-            store::trash_or_remove(&path);
-        }
-        Ok::<_, anyhow::Error>(Some(removed_image_ids))
-    })
-    .await
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
+                return Ok(MutationOutcome::Unchanged(None));
+            };
+            let removed_preset = index.favorite_presets.remove(pos);
+            let to_trash = index.prune_orphan_preset_uploads(&removed_preset.image_ids);
+            let mut removed_image_ids = Vec::with_capacity(to_trash.len());
+            let mut trash_paths = Vec::with_capacity(to_trash.len());
+            for (img_id, path) in to_trash {
+                removed_image_ids.push(img_id);
+                trash_paths.push(path);
+            }
+            Ok(MutationOutcome::Commit {
+                result: Some(removed_image_ids),
+                trash_paths,
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(Some(removed_image_ids))) => Json(serde_json::json!({
+        Ok(Some(removed_image_ids)) => Json(serde_json::json!({
             "ok": true,
             "removed_image_ids": removed_image_ids,
         }))
         .into_response(),
-        Ok(Ok(None)) => err_response(StatusCode::NOT_FOUND, t!("web.playground.preset_not_found")),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, t!("web.playground.preset_not_found")),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1845,26 +1720,24 @@ pub async fn delete_image(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let Some(path) = index.remove_image(&id) else {
-            return Ok(false);
-        };
-        store::save_index(&dir, &index)?;
-        store::trash_or_remove(&path);
-        Ok::<_, anyhow::Error>(true)
-    })
-    .await
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |_cfg, _dir, index| {
+            let Some(path) = index.remove_image(&id) else {
+                return Ok(MutationOutcome::Unchanged(false));
+            };
+            Ok(MutationOutcome::Commit {
+                result: true,
+                trash_paths: vec![path],
+                remove_paths: Vec::new(),
+            })
+        })
+        .await
     {
-        Ok(Ok(true)) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Ok(Ok(false)) => err_response(StatusCode::NOT_FOUND, t!("web.playground.image_not_found")),
-        Ok(Err(error)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => err_response(StatusCode::NOT_FOUND, t!("web.playground.image_not_found")),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -1903,108 +1776,124 @@ pub async fn convert_image(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let (cfg, dir) = match load_cfg_and_dir(&state).await {
-        Ok(pair) => pair,
-        Err(resp) => return resp,
-    };
-    let _guard = state.image_playground.write_lock.lock().await;
-    match moc_shared::task::spawn_blocking(move || {
-        let mut index = store::load_index(&dir)?;
-        let Some(existing) = index.images.get(&id).cloned() else {
-            return Ok(None);
-        };
-        if existing.format.eq_ignore_ascii_case("avif") {
-            anyhow::bail!("{}", t!("web.playground.avif_convert_unsupported"));
-        }
-        let old_path = PathBuf::from(&existing.file_path);
-        let raw_bytes = std::fs::read(&old_path).map_err(|error| {
-            anyhow::anyhow!("{}", t!("web.playground.source_read_failed", error = error))
-        })?;
+    let home = state.core.config_home();
+    match state
+        .image_playground
+        .mutate_index(&home, move |cfg, dir, index| {
+            let Some(existing) = index.images.get(&id).cloned() else {
+                return Ok(MutationOutcome::Unchanged(None));
+            };
+            if existing.format.eq_ignore_ascii_case("avif") {
+                return Err(ServiceError::BadRequest(
+                    t!("web.playground.avif_convert_unsupported").into_owned(),
+                ));
+            }
+            let old_path = PathBuf::from(&existing.file_path);
+            let raw_bytes = std::fs::read(&old_path).map_err(|error| {
+                ServiceError::BadRequest(
+                    t!("web.playground.source_read_failed", error = error).into_owned(),
+                )
+            })?;
 
-        let static_q = body
-            .quality
-            .unwrap_or(cfg.compression.quality)
-            .clamp(1, 100);
-        let anim_q = body
-            .quality
-            .unwrap_or(cfg.compression.animated_quality)
-            .clamp(1, 100);
+            let static_q = body
+                .quality
+                .unwrap_or(cfg.compression.quality)
+                .clamp(1, 100);
+            let anim_q = body
+                .quality
+                .unwrap_or(cfg.compression.animated_quality)
+                .clamp(1, 100);
 
-        let transcode_cfg = if existing.is_animated {
-            let anim_fmt = match body.format {
-                ConvertFormat::WebpAnimated | ConvertFormat::Webp => {
-                    AnimatedOutputFormat::WebpAnimated
+            let transcode_cfg = if existing.is_animated {
+                let anim_fmt = match body.format {
+                    ConvertFormat::WebpAnimated | ConvertFormat::Webp => {
+                        AnimatedOutputFormat::WebpAnimated
+                    }
+                    ConvertFormat::Apng | ConvertFormat::Png => AnimatedOutputFormat::Apng,
+                    _ => {
+                        return Err(ServiceError::BadRequest(
+                            t!("web.playground.animated_convert_only").into_owned(),
+                        ));
+                    }
+                };
+                OutputCompressionConfig {
+                    format: OutputCompressionFormat::Original,
+                    quality: static_q,
+                    animated_format: anim_fmt,
+                    animated_quality: anim_q,
                 }
-                ConvertFormat::Apng | ConvertFormat::Png => AnimatedOutputFormat::Apng,
-                _ => anyhow::bail!("{}", t!("web.playground.animated_convert_only")),
+            } else {
+                let static_fmt = match body.format {
+                    ConvertFormat::Webp | ConvertFormat::WebpAnimated => {
+                        OutputCompressionFormat::Webp
+                    }
+                    ConvertFormat::WebpLossless => OutputCompressionFormat::WebpLossless,
+                    ConvertFormat::Avif => OutputCompressionFormat::Avif,
+                    ConvertFormat::Jpeg => OutputCompressionFormat::Jpeg,
+                    ConvertFormat::Png | ConvertFormat::Apng => OutputCompressionFormat::Png,
+                };
+                OutputCompressionConfig {
+                    format: static_fmt,
+                    quality: static_q,
+                    animated_format: AnimatedOutputFormat::Original,
+                    animated_quality: anim_q,
+                }
             };
-            OutputCompressionConfig {
-                format: OutputCompressionFormat::Original,
-                quality: static_q,
-                animated_format: anim_fmt,
-                animated_quality: anim_q,
-            }
-        } else {
-            let static_fmt = match body.format {
-                ConvertFormat::Webp | ConvertFormat::WebpAnimated => OutputCompressionFormat::Webp,
-                ConvertFormat::WebpLossless => OutputCompressionFormat::WebpLossless,
-                ConvertFormat::Avif => OutputCompressionFormat::Avif,
-                ConvertFormat::Jpeg => OutputCompressionFormat::Jpeg,
-                ConvertFormat::Png | ConvertFormat::Apng => OutputCompressionFormat::Png,
+
+            let encoded =
+                codec::transcode_output(raw_bytes, Some(&existing.mime_type), &transcode_cfg)
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            let parent = old_path.parent().unwrap_or(dir);
+            std::fs::create_dir_all(parent)
+                .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            let new_path = parent.join(format!("{id}.{}", encoded.extension));
+            let tmp = tempfile::NamedTempFile::new_in(parent)
+                .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            std::fs::write(tmp.path(), &encoded.bytes)
+                .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            tmp.persist(&new_path)
+                .map_err(|error| ServiceError::BadRequest(error.error.to_string()))?;
+
+            let previous_size_bytes = existing.size_bytes;
+            let previous_format = existing.format.clone();
+            let is_fav = index.is_favorite(&id);
+            let folder_id = index.favorite_folder_of(&id);
+
+            let updated_stored = {
+                let entry = index.images.get_mut(&id).expect("已校验存在");
+                entry.width = encoded.width;
+                entry.height = encoded.height;
+                entry.format = encoded.format;
+                entry.extension = encoded.extension.clone();
+                entry.mime_type = encoded.mime_type;
+                entry.is_animated = encoded.is_animated;
+                entry.size_bytes = encoded.bytes.len() as u64;
+                entry.file_path = new_path.to_string_lossy().into_owned();
+                entry.filename = replace_ext(&entry.filename, &encoded.extension);
+                entry.clone()
             };
-            OutputCompressionConfig {
-                format: static_fmt,
-                quality: static_q,
-                animated_format: AnimatedOutputFormat::Original,
-                animated_quality: anim_q,
-            }
-        };
 
-        let encoded =
-            codec::transcode_output(raw_bytes, Some(&existing.mime_type), &transcode_cfg)?;
-        let parent = old_path.parent().unwrap_or(&dir);
-        std::fs::create_dir_all(parent)?;
-        let new_path = parent.join(format!("{id}.{}", encoded.extension));
-        let tmp = tempfile::NamedTempFile::new_in(parent)?;
-        std::fs::write(tmp.path(), &encoded.bytes)?;
-        tmp.persist(&new_path).map_err(|error| error.error)?;
+            let remove_paths = if new_path != old_path {
+                vec![old_path]
+            } else {
+                Vec::new()
+            };
 
-        let previous_size_bytes = existing.size_bytes;
-        let previous_format = existing.format.clone();
-        let is_fav = index.is_favorite(&id);
-        let folder_id = index.favorite_folder_of(&id);
-
-        let updated_stored = {
-            let entry = index.images.get_mut(&id).expect("已校验存在");
-            entry.width = encoded.width;
-            entry.height = encoded.height;
-            entry.format = encoded.format;
-            entry.extension = encoded.extension.clone();
-            entry.mime_type = encoded.mime_type;
-            entry.is_animated = encoded.is_animated;
-            entry.size_bytes = encoded.bytes.len() as u64;
-            entry.file_path = new_path.to_string_lossy().into_owned();
-            entry.filename = replace_ext(&entry.filename, &encoded.extension);
-            entry.clone()
-        };
-
-        store::save_index(&dir, &index)?;
-        if new_path != old_path {
-            let _ = std::fs::remove_file(&old_path);
-        }
-
-        Ok::<_, anyhow::Error>(Some(ConvertImageResponse {
-            image: ImageDto::from_stored(&updated_stored, is_fav, folder_id),
-            previous_size_bytes,
-            previous_format,
-        }))
-    })
-    .await
+            Ok(MutationOutcome::Commit {
+                result: Some(ConvertImageResponse {
+                    image: ImageDto::from_stored(&updated_stored, is_fav, folder_id),
+                    previous_size_bytes,
+                    previous_format,
+                }),
+                trash_paths: Vec::new(),
+                remove_paths,
+            })
+        })
+        .await
     {
-        Ok(Ok(Some(resp))) => Json(resp).into_response(),
-        Ok(Ok(None)) => err_response(StatusCode::NOT_FOUND, t!("web.playground.image_not_found")),
-        Ok(Err(error)) => err_response(StatusCode::BAD_REQUEST, error.to_string()),
-        Err(error) => err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(Some(resp)) => Json(resp).into_response(),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, t!("web.playground.image_not_found")),
+        Err(error) => service_err_response(error),
     }
 }
 
@@ -2016,24 +1905,13 @@ pub async fn reveal_image(
     if let Err(resp) = check_origin(&headers) {
         return resp;
     }
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let path = match moc_shared::task::spawn_blocking(move || {
-        let index = store::load_index(&dir)?;
-        Ok::<_, anyhow::Error>(index.images.get(&id).map(|i| PathBuf::from(&i.file_path)))
-    })
-    .await
-    {
-        Ok(Ok(Some(path))) => path,
-        Ok(Ok(None)) => {
+    let home = state.core.config_home();
+    let path = match state.image_playground.get_image(&home, &id).await {
+        Ok(Some(img)) => PathBuf::from(&img.file_path),
+        Ok(None) => {
             return err_response(StatusCode::NOT_FOUND, t!("web.playground.image_not_found"));
         }
-        Ok(Err(error)) => {
-            return err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-        }
-        Err(error) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => return service_err_response(error),
     };
     match reveal::reveal_in_file_manager(&path).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
@@ -2044,39 +1922,46 @@ pub async fn reveal_image(
 #[derive(Deserialize, Default)]
 pub struct FileQuery {
     pub download: Option<u8>,
+    pub v: Option<String>,
 }
 
 pub async fn get_image_file(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<FileQuery>,
+    headers: HeaderMap,
 ) -> Response {
-    let dir = match resolve_storage_dir(&state).await {
-        Ok(dir) => dir,
-        Err(resp) => return resp,
-    };
-    let record = match moc_shared::task::spawn_blocking(move || {
-        let index = store::load_index(&dir)?;
-        Ok::<_, anyhow::Error>(index.images.get(&id).cloned())
-    })
-    .await
-    {
-        Ok(Ok(Some(img))) => img,
-        Ok(Ok(None)) => {
+    let home = state.core.config_home();
+    let record = match state.image_playground.get_image(&home, &id).await {
+        Ok(Some(img)) => img,
+        Ok(None) => {
             return err_response(StatusCode::NOT_FOUND, t!("web.playground.image_not_found"));
         }
-        Ok(Err(error)) => {
-            return err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
-        }
-        Err(error) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => return service_err_response(error),
     };
 
-    stream_file(
-        PathBuf::from(&record.file_path),
-        &record.mime_type,
-        &record.filename,
-        query.download == Some(1),
-        false,
+    serve_image_record(&record, &query, &headers).await
+}
+
+async fn serve_image_record(
+    record: &StoredImage,
+    query: &FileQuery,
+    headers: &HeaderMap,
+) -> Response {
+    let cache = if query.v.as_deref().is_some_and(|v| !v.is_empty()) {
+        CachePolicy::Immutable
+    } else {
+        CachePolicy::Revalidate
+    };
+    serve_playground_file(
+        std::path::Path::new(&record.file_path),
+        headers,
+        MediaServeOptions {
+            mime: &record.mime_type,
+            filename: Some(&record.filename),
+            download: query.download == Some(1),
+            cache,
+        },
     )
     .await
 }
@@ -2084,6 +1969,7 @@ pub async fn get_image_file(
 pub async fn get_upload_file(
     State(state): State<AppState>,
     Path(upload_id): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     if !is_safe_upload_id(&upload_id) {
         return err_response(
@@ -2091,9 +1977,10 @@ pub async fn get_upload_file(
             t!("web.playground.invalid_filename"),
         );
     }
-    let dir = match resolve_storage_dir(&state).await {
+    let home = state.core.config_home();
+    let dir = match state.image_playground.storage_dir(&home).await {
         Ok(dir) => dir,
-        Err(resp) => return resp,
+        Err(error) => return service_err_response(error),
     };
     let path = dir.join("uploads").join(&upload_id);
     let mime = match path
@@ -2110,7 +1997,17 @@ pub async fn get_upload_file(
         Some("avif") => "image/avif",
         _ => "application/octet-stream",
     };
-    stream_file(path, mime, &upload_id, false, true).await
+    serve_playground_file(
+        &path,
+        &headers,
+        MediaServeOptions {
+            mime,
+            filename: Some(&upload_id),
+            download: false,
+            cache: CachePolicy::Immutable,
+        },
+    )
+    .await
 }
 
 /// 严格校验单段文件名，防止路径穿越。
@@ -2122,65 +2019,21 @@ fn is_safe_upload_id(upload_id: &str) -> bool {
         && !upload_id.contains("..")
 }
 
-async fn stream_file(
-    path: PathBuf,
-    mime: &str,
-    filename: &str,
-    download: bool,
-    immutable: bool,
+async fn serve_playground_file(
+    path: &std::path::Path,
+    headers: &HeaderMap,
+    options: MediaServeOptions<'_>,
 ) -> Response {
-    let file = match tokio::fs::File::open(&path).await {
-        Ok(file) => file,
-        Err(_) => {
-            return err_response(
-                StatusCode::NOT_FOUND,
-                t!("web.playground.local_file_not_found"),
-            );
-        }
-    };
-    let Ok(metadata) = file.metadata().await else {
-        return err_response(StatusCode::NOT_FOUND, t!("web.err.file_stat"));
-    };
-    let mut headers = HeaderMap::new();
-    if let Ok(ct) = HeaderValue::from_str(mime) {
-        headers.insert(header::CONTENT_TYPE, ct);
-    }
-    headers.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from_str(&metadata.len().to_string()).expect("长度是数字"),
-    );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(if immutable {
-            "private, max-age=31536000, immutable"
-        } else {
-            "private, no-cache"
-        }),
-    );
-    if download {
-        let safe_name = filename.replace(['"', '\\', '\r', '\n'], "_");
-        if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
-            headers.insert(header::CONTENT_DISPOSITION, disp);
+    match crate::media::serve_file(path, headers, options).await {
+        Ok(response) => response,
+        Err(MediaFileError::NotFound) => err_response(
+            StatusCode::NOT_FOUND,
+            t!("web.playground.local_file_not_found"),
+        ),
+        Err(MediaFileError::MetadataFailed) => {
+            err_response(StatusCode::NOT_FOUND, t!("web.err.file_stat"))
         }
     }
-    let stream = tokio_util::io::ReaderStream::new(file);
-    (headers, Body::from_stream(stream)).into_response()
-}
-
-async fn load_cfg_and_dir(state: &AppState) -> Result<(PlaygroundConfig, PathBuf), Response> {
-    let home = state.core.config_home();
-    moc_shared::task::spawn_blocking(move || {
-        let cfg = config::load(&home)?;
-        let dir = cfg.resolved_storage_dir(&home);
-        Ok::<_, anyhow::Error>((cfg, dir))
-    })
-    .await
-    .map_err(|error| err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-    .map_err(|error| err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
-}
-
-async fn resolve_storage_dir(state: &AppState) -> Result<PathBuf, Response> {
-    load_cfg_and_dir(state).await.map(|(_, dir)| dir)
 }
 
 fn replace_ext(filename: &str, ext: &str) -> String {
@@ -2203,62 +2056,75 @@ fn derive_title(prompt: &str) -> String {
     }
 }
 
-/// 进程内 Image Playground 并发与取消协调器。
-#[derive(Clone, Default)]
-pub struct ImagePlaygroundService {
-    pub(crate) write_lock: Arc<tokio::sync::Mutex<()>>,
-    flights: Arc<std::sync::Mutex<HashMap<String, (u64, CancellationToken)>>>,
-    next_flight_id: Arc<AtomicU64>,
-}
+#[cfg(test)]
+mod tests {
+    use axum::http::header;
 
-/// 单个生成请求的在途租约：Drop 时按精确 ID 自动释放槽位，防止提前返回或任务中止时泄漏。
-pub(crate) struct FlightGuard {
-    service: ImagePlaygroundService,
-    session_id: String,
-    flight_id: u64,
-    pub(crate) cancel: CancellationToken,
-}
+    use super::*;
 
-impl Drop for FlightGuard {
-    fn drop(&mut self) {
-        self.service.clear_flight(&self.session_id, self.flight_id);
-    }
-}
-
-impl ImagePlaygroundService {
-    pub(crate) fn register_flight(&self, session_id: &str) -> FlightGuard {
-        let flight_id = self.next_flight_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let cancel = CancellationToken::new();
-        let mut map = self.flights.lock().expect("flights lock");
-        if let Some((_, prev)) = map.insert(session_id.to_owned(), (flight_id, cancel.clone())) {
-            prev.cancel();
-        }
-        FlightGuard {
-            service: self.clone(),
-            session_id: session_id.to_owned(),
-            flight_id,
-            cancel,
+    fn test_record(path: &std::path::Path) -> StoredImage {
+        StoredImage {
+            id: "img-test".into(),
+            origin: ImageOrigin::Generated,
+            session_id: Some("s1".into()),
+            turn_id: Some("t1".into()),
+            created_at_ms: 1,
+            model: Some("openai/gpt-image-1".into()),
+            prompt: Some("cat".into()),
+            revised_prompt: None,
+            width: 32,
+            height: 32,
+            format: "png".into(),
+            extension: "png".into(),
+            mime_type: "image/png".into(),
+            is_animated: false,
+            size_bytes: 11,
+            original_size_bytes: 11,
+            original_format: "png".into(),
+            file_path: path.to_string_lossy().into_owned(),
+            filename: "cat.png".into(),
         }
     }
 
-    pub(crate) fn clear_flight(&self, session_id: &str, flight_id: u64) {
-        let mut map = self.flights.lock().expect("flights lock");
-        if map
-            .get(session_id)
-            .is_some_and(|(current_id, _)| *current_id == flight_id)
-        {
-            map.remove(session_id);
-        }
-    }
+    #[tokio::test]
+    async fn get_image_file_supports_versioned_immutable_and_etag_304() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("cat.png");
+        std::fs::write(&file_path, b"hello-image").unwrap();
+        let record = test_record(&file_path);
 
-    pub(crate) fn cancel_session(&self, session_id: &str) {
-        if let Some((_, token)) = self
-            .flights
-            .lock()
-            .expect("flights lock")
-            .remove(session_id)
-        {
-            token.cancel();
-        }
+        // 带 ?v= 参数时返回 immutable 强缓存头。
+        let versioned = serve_image_record(
+            &record,
+            &FileQuery {
+                download: None,
+                v: Some("png-11".into()),
+            },
+            &HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(versioned.status(), StatusCode::OK);
+        assert_eq!(
+            versioned.headers()[header::CACHE_CONTROL],
+            crate::media::IMMUTABLE_CACHE_CONTROL
+        );
+
+        // 不带版本参数时返回 ETag；携带匹配 If-None-Match 时返回 304 Not Modified。
+        let unversioned =
+            serve_image_record(&record, &FileQuery::default(), &HeaderMap::new()).await;
+        assert_eq!(unversioned.status(), StatusCode::OK);
+        assert_eq!(
+            unversioned.headers()[header::CACHE_CONTROL],
+            crate::media::REVALIDATE_CACHE_CONTROL
+        );
+        let etag = unversioned.headers()[header::ETAG]
+            .to_str()
+            .unwrap()
+            .to_owned();
+
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(header::IF_NONE_MATCH, etag.parse().unwrap());
+        let cached = serve_image_record(&record, &FileQuery::default(), &req_headers).await;
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
     }
 }

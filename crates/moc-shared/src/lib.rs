@@ -7,6 +7,7 @@
 pub mod attach;
 pub mod browser_dto;
 pub mod catalog;
+pub mod coalescing_writer;
 pub mod commit_lock;
 pub mod error;
 pub mod fs_path;
