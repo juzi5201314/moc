@@ -587,7 +587,7 @@ export function PlanReview({
                 </div>
                 {diffFilesWithHunks.map((file) => (
                   <div key={file.path} className="overflow-hidden rounded-xl bg-code">
-                    <DiffBody file={file} wrap />
+                    <DiffBody file={file} wrap scrollElementRef={scrollHostRef} />
                   </div>
                 ))}
               </div>
