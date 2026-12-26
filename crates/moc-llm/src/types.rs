@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::CacheConfig;
 pub use moc_llm_types::{
-    ContentPart, FinishReason, ImageDetail, ImageSource, Message, MessageContent, ReasoningBlock,
-    ReasoningItem, Role, ToolArgumentsError, ToolCall, ToolDef, ToolResult, Usage,
+    ContentPart, Effort, FinishReason, ImageDetail, ImageSource, Message, MessageContent,
+    ReasoningBlock, ReasoningEcho, ReasoningItem, ReasoningSummary, Role, ToolArgumentsError,
+    ToolCall, ToolDef, ToolResult, Usage,
 };
 
 /// 工具选择策略。
@@ -48,99 +49,6 @@ pub enum ResponseFormat {
     },
 }
 
-/// 推理强度。
-///
-/// 内置强度在线上默认取小写名（`xhigh` / `max`），厂商差异由
-/// [`crate::config::ThinkingWire::effort_map`] 改写；`Custom` 承载配置里的自定义
-/// 等级名并原样发送。序列化形式统一是字符串。
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(from = "String", into = "String")]
-pub enum Effort {
-    /// 关闭推理。
-    None,
-    /// 最低强度。
-    Minimal,
-    /// 低强度。
-    Low,
-    /// 中强度。
-    Medium,
-    /// 高强度。
-    High,
-    /// 极高强度。
-    XHigh,
-    /// 最高强度。
-    Max,
-    /// 按截止时间持续推理，仅用于 Responses，不作为固定强度发送。
-    Persistent,
-    /// 自定义强度名；经 [`Effort::from`] 构造时不会与内置名重复。
-    Custom(String),
-}
-
-impl Effort {
-    /// 线上默认字符串。
-    pub fn as_str(&self) -> &str {
-        match self {
-            Effort::None => "none",
-            Effort::Minimal => "minimal",
-            Effort::Low => "low",
-            Effort::Medium => "medium",
-            Effort::High => "high",
-            Effort::XHigh => "xhigh",
-            Effort::Max => "max",
-            Effort::Persistent => "persistent",
-            Effort::Custom(name) => name,
-        }
-    }
-}
-
-impl From<String> for Effort {
-    /// 内置名归一到对应变体，其余名字作为自定义强度。
-    fn from(name: String) -> Self {
-        match name.as_str() {
-            "none" => Effort::None,
-            "minimal" => Effort::Minimal,
-            "low" => Effort::Low,
-            "medium" => Effort::Medium,
-            "high" => Effort::High,
-            "xhigh" => Effort::XHigh,
-            "max" => Effort::Max,
-            "persistent" => Effort::Persistent,
-            _ => Effort::Custom(name),
-        }
-    }
-}
-
-impl From<Effort> for String {
-    fn from(effort: Effort) -> Self {
-        match effort {
-            Effort::Custom(name) => name,
-            builtin => builtin.as_str().to_owned(),
-        }
-    }
-}
-
-impl std::fmt::Display for Effort {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// 思维链摘要粒度。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReasoningSummary {
-    /// 由模型决定。
-    Auto,
-    /// 简洁。
-    Concise,
-    /// 详细。
-    Detailed,
-    /// 已摘要。
-    Summarized,
-    /// 不返回摘要。
-    Omitted,
-}
-
 /// 思维链请求配置。
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ReasoningConfig {
@@ -163,20 +71,6 @@ impl ReasoningConfig {
             ..Default::default()
         }
     }
-}
-
-/// 思维链回传策略。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReasoningEcho {
-    /// 按协议默认规则回传（见 [`crate::codec::echo`]）：Chat 仅在携带工具时回传，
-    /// Anthropic、Responses 与 Gemini 总是回传。
-    #[default]
-    Protocol,
-    /// 无论协议规则如何都回传。
-    Always,
-    /// 一律不回传。
-    Never,
 }
 
 /// 单次请求的可选行为。

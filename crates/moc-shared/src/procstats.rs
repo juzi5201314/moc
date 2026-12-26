@@ -2,7 +2,7 @@
 //!
 //! 采样在独立线程上以 1Hz 进行，缓冲生命周期等于进程：会话切换
 //! （`/new` `/resume` `/close`）不清空，进程退出即失，不写入任何会话储存。
-//! 网络字节是经 reqwest 收发的 HTTP(S) 流量（见 `moc_llm::HTTP_RX_BYTES`），
+//! 网络字节是经 reqwest 收发的 HTTP(S) 流量（见 `moc_llm_types::HTTP_RX_BYTES`），
 //! 不含 stdio 传输的 MCP 流量。
 
 use std::collections::VecDeque;
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
-use moc_llm::{HTTP_RX_BYTES, HTTP_TX_BYTES};
+use moc_llm_types::{HTTP_RX_BYTES, HTTP_TX_BYTES};
 
 /// 采样间隔。
 pub const INTERVAL: Duration = Duration::from_secs(1);

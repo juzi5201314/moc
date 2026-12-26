@@ -1,7 +1,7 @@
 //! 模型选择器与思考等级的轻量公共定义。
 
 use moc_i18n::t;
-use moc_llm::Effort;
+use moc_llm_types::Effort;
 use moc_protocol::methods::{
     ModelInfo, ModelPricing, ModelUsageSummary, SessionUsageResult, UsageSource,
 };
@@ -186,7 +186,7 @@ impl ThinkingLevel {
 }
 
 impl std::str::FromStr for ThinkingLevel {
-    type Err = crate::error::CoreError;
+    type Err = crate::error::SharedError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
@@ -207,7 +207,7 @@ impl std::str::FromStr for ThinkingLevel {
             {
                 Ok(Self::Custom(value.to_owned()))
             }
-            _ => Err(crate::error::CoreError::Config(
+            _ => Err(crate::error::SharedError::Config(
                 t!("core.err.thinking_level_invalid", value = value).into_owned(),
             )),
         }
@@ -215,7 +215,7 @@ impl std::str::FromStr for ThinkingLevel {
 }
 
 impl TryFrom<String> for ThinkingLevel {
-    type Error = crate::error::CoreError;
+    type Error = crate::error::SharedError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         value.parse()

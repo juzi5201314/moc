@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use moc_i18n::t;
-use moc_llm::Protocol;
+use moc_llm_types::Protocol;
 use moc_protocol::{ChoiceOption, ConfigField, FieldKind, SessionPermission};
 use serde_json::{Value, json};
 
@@ -678,7 +678,7 @@ mod tests {
     fn echo_reasoning_template_and_choices_stay_inside_the_schema() {
         let template = model_template();
         let value = template["compat"]["echo_reasoning"].clone();
-        serde_json::from_value::<moc_llm::ReasoningEcho>(value)
+        serde_json::from_value::<moc_llm_types::ReasoningEcho>(value)
             .expect("模型模板写出的 echo_reasoning 必须是合法枚举值");
         let options = choice_options(
             &json!({"providers": {"p": {"models": {"m": template}}}}),
@@ -686,7 +686,7 @@ mod tests {
         );
         assert!(!options.is_empty(), "候选列表不得为空");
         for option in &options {
-            serde_json::from_value::<moc_llm::ReasoningEcho>(json!(option))
+            serde_json::from_value::<moc_llm_types::ReasoningEcho>(json!(option))
                 .unwrap_or_else(|error| panic!("候选值 {option} 不在 schema 内：{error}"));
         }
     }

@@ -1,0 +1,17 @@
+[package]
+name = "moc-web-host"
+version = "0.1.0"
+edition = "2024"
+authors = ["soeur@soeur.dev@gmail.com"]
+
+# 无文档测试；避免 cargo test --workspace 对零用例库重复跑 rustdoc。
+[lib]
+doctest = false
+
+[dependencies]
+moc-workspace-hack.workspace = true
+moc-browser = { path = "../moc-browser" }
+moc-llm = { path = "../moc-llm" }
+moc-protocol = { path = "../moc-protocol" }
+moc-shared.workspace = true
+serde_json.workspace = true

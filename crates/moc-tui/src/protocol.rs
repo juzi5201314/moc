@@ -283,6 +283,8 @@ pub struct EmbeddedConnection {
     pub updates: Receiver<UiUpdate>,
     /// 当前平台可用的沙盒模式，由 core 探测后下发。
     pub sandbox_modes: Vec<moc_protocol::SessionPermission>,
+    /// 内嵌宿主句柄（供 `/doctor` 等本机探测调用，无需 TUI 直接依赖重型 crate）。
+    pub host: Arc<dyn TuiHost>,
     server_connection: ServerConnection,
 }
 
@@ -391,6 +393,7 @@ pub async fn connect_embedded(
         client,
         updates: update_rx,
         sandbox_modes,
+        host: core,
         server_connection,
     })
 }

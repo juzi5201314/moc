@@ -9,7 +9,7 @@ use crate::theme::ColorLevel;
 use moc_i18n::t;
 
 /// 汇总当前终端能力：每行一项，可行的修复建议随附在对应行内。
-pub fn report(app: &App) -> String {
+pub fn report(app: &App, browser: &moc_protocol::methods::BrowserProbeResult) -> String {
     let mut lines = vec![t!("tui.doctor.title").into_owned()];
 
     let under_tmux = std::env::var_os("TMUX").is_some();
@@ -105,8 +105,7 @@ pub fn report(app: &App) -> String {
         .into_owned(),
     );
 
-    let browser = moc_shared::browser_dto::probe_report();
-    match browser.resolved {
+    match &browser.resolved {
         Some(resolved) => {
             let ver = resolved
                 .version
@@ -124,7 +123,7 @@ pub fn report(app: &App) -> String {
         }
         None => {
             lines.push(t!("tui.doctor.browser_none").into_owned());
-            if let Some(guidance) = browser.guidance {
+            if let Some(guidance) = &browser.guidance {
                 lines.push(format!("  {guidance}"));
             }
         }
@@ -151,7 +150,14 @@ mod tests {
         moc_i18n::set_locale("zh");
         let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let app = App::new(crate::theme::Theme::global(), events);
-        let text = report(&app);
+        let browser = moc_protocol::methods::BrowserProbeResult {
+            platform: "linux/x86_64".into(),
+            wsl_mode: moc_protocol::methods::BrowserWslMode::NotWsl,
+            candidates: Vec::new(),
+            resolved: None,
+            guidance: None,
+        };
+        let text = report(&app, &browser);
         for section in [
             "Environment",
             "Color",
