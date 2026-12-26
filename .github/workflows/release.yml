@@ -146,6 +146,42 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: 安装 cargo-hakari
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hakari
+      - name: 禁用 workspace-hack 并校验发布依赖纯净度
+        shell: bash
+        run: |
+          cargo fetch --locked --target "$TARGET"
+          cargo hakari disable
+          python - <<'PY'
+          import os, re, subprocess, sys
+          target = os.environ["TARGET"]
+          out = subprocess.check_output(
+              [
+                  "cargo", "tree", "--offline", "-p", "moc-cli",
+                  "-e", "normal,build", "--target", target, "-f", "{p} [{f}]",
+              ],
+              text=True,
+          )
+          errors = []
+          for raw in out.splitlines():
+              line = raw.strip()
+              if re.search(r"\bwiremock v", line):
+                  errors.append(f"发布依赖树不应包含 wiremock: {line}")
+              if re.search(r"\btokio v\S+ \[.*\btest-util\b.*\]", line):
+                  errors.append(f"发布依赖树不应启用 tokio/test-util: {line}")
+              if re.search(r"\brmcp v\S+ \[.*\bserver\b.*\]", line):
+                  errors.append(f"发布依赖树不应启用 rmcp/server: {line}")
+              if re.search(r"\bhyper v\S+ \[.*\bfull\b.*\]", line):
+                  errors.append(f"发布依赖树不应启用 hyper/full: {line}")
+          if errors:
+              for err in errors:
+                  print(err, file=sys.stderr)
+              sys.exit(1)
+          print(f"已确认 {target} 发布依赖树不含 wiremock 及测试向特性")
+          PY
       - name: 安装 Linux musl 工具链与 mold 链接器
         if: runner.os == 'Linux'
         run: |
@@ -200,7 +236,7 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--no-dynamic-linker -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,--pack-dyn-relocs=relr"
         run: |
-          cargo build --release --locked --bin moc --target "$TARGET"
+          cargo build --release --offline --bin moc --target "$TARGET"
           file "target/$TARGET/release/moc" | grep -qE 'statically linked|static-pie linked'
           ! readelf -l "target/$TARGET/release/moc" | grep -q 'INTERP'
       - name: 构建 macOS 二进制（Apple Silicon 原生 / 交叉编译 x86_64）
@@ -209,7 +245,7 @@ jobs:
           CC_x86_64_apple_darwin: clang
         run: |
           export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-          cargo build --release --locked --bin moc --target "$TARGET"
+          cargo build --release --offline --bin moc --target "$TARGET"
           if [ "$TARGET" = "x86_64-apple-darwin" ]; then
             arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
           fi
@@ -217,7 +253,7 @@ jobs:
         if: runner.os == 'Windows'
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static -C link-arg=/OPT:ICF"
-        run: cargo build --release --locked --bin moc --target $env:TARGET
+        run: cargo build --release --offline --bin moc --target $env:TARGET
       - name: 输出 sccache 统计
         if: always()
         run: sccache --show-stats

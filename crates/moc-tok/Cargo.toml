@@ -14,3 +14,4 @@ zstd = { workspace = true }
 # 复用 Cargo.lock 已有版本与 compiled_data feature，避免引入新外部依赖。
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+moc-workspace-hack.workspace = true

@@ -1,0 +1,32 @@
+# cargo-hakari 配置：自动生成并校验工作区统一特征集合，消除跨目标构建与测试切换时的级联重编。
+# 变更依赖或特性后请运行：
+#   cargo hakari generate
+#   cargo hakari manage-deps
+
+hakari-package = "moc-workspace-hack"
+
+# 对齐根 Cargo.toml 的 resolver = "3"（Rust 2024 edition）。
+resolver = "3"
+
+# 使用最新依赖格式，减少跨版本/跨平台生成抖动。
+dep-format-version = "4"
+
+# 与工作区现有成员的 `moc-workspace-hack.workspace = true` 写法保持一致。
+workspace-hack-line-style = "workspace-dotted"
+
+# 覆盖 CI 与 release.yml 全平台构建矩阵。
+platforms = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+# 显式排除零外部依赖的轻量基础库，避免单独执行 `cargo test -p moc-chart` 或
+# `cargo test -p moc-i18n` 时因挂载 workspace-hack 拉长冷启动编译时间。
+[final-excludes]
+workspace-members = [
+    "moc-chart",
+    "moc-i18n",
+]
