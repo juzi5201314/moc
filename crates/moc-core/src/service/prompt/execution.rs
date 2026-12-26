@@ -1628,6 +1628,7 @@ pub(super) fn run_prompt_locked<'a>(
             sandbox_support: inner.sandbox_support.clone(),
             sandbox_grants: Arc::clone(&grants),
             call_grants: crate::sandbox::SandboxGrants::default(),
+            authorized_paths: Vec::new(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };
         let batch = Box::pin(execute_tool_batch(&inner, &tool_ctx, &record, &calls))

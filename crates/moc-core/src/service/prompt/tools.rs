@@ -460,6 +460,7 @@ async fn run_forwarded_suggestion(
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
+    execution_ctx.authorized_paths = execution.authorized_paths;
     execution_ctx.tool_call_id = call_id.to_owned();
     let execution = AssertUnwindSafe(tool.run(&execution_ctx, sub_args.clone())).catch_unwind();
     let result = tokio::select! {
@@ -897,6 +898,7 @@ async fn execute_tool(
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
+    execution_ctx.authorized_paths = execution.authorized_paths;
     execution_ctx.tool_call_id = call.id.clone();
     if history_view
         && let Err(error) = crate::tools::bash::urlfs::refresh_history(
@@ -957,6 +959,7 @@ pub(crate) async fn execute_nested_tool(
     let mut nested = ctx.clone();
     nested.nested = true;
     nested.call_grants = crate::sandbox::SandboxGrants::default();
+    nested.authorized_paths.clear();
     // 一次性的 bash 升级只属于那次调用，不能泄漏给 PTC 嵌套工具。
     nested.permission = ctx.state.lock().await.permission;
     execute_tool(inner, &nested, call, from_model).await
@@ -990,6 +993,7 @@ enum Authorization {
 struct AllowedExecution {
     permission: moc_protocol::SessionPermission,
     call_grants: crate::sandbox::SandboxGrants,
+    authorized_paths: Vec<crate::sandbox::AuthorizedPath>,
 }
 
 impl AllowedExecution {
@@ -997,6 +1001,7 @@ impl AllowedExecution {
         Self {
             permission: ctx.permission,
             call_grants: crate::sandbox::SandboxGrants::default(),
+            authorized_paths: Vec::new(),
         }
     }
 }

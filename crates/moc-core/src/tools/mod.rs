@@ -251,8 +251,45 @@ pub struct ToolCtx {
     pub(crate) sandbox_grants: Arc<parking_lot::RwLock<SandboxGrants>>,
     /// 本次工具调用新获得的授权；父代理与子代理默认不继承。
     pub(crate) call_grants: SandboxGrants,
+    /// 本次工具调用在 `authorize` 阶段已验证通过的路径记录；仅绑定当前 `execution_ctx`，不跨调用或向子代理继承。
+    pub(crate) authorized_paths: Vec<crate::sandbox::AuthorizedPath>,
     /// 会话级 scratch；创建失败时为 `None`，非 full 模式会报错。
     pub(crate) sandbox_scratch: Option<Arc<SandboxScratch>>,
+}
+
+/// 构造 `SandboxPolicy` 所需的自有快照；可在异步线程廉价收集后移入 blocking 池完成配置加载与根路径归一化。
+pub(crate) struct SandboxPolicyInputs {
+    permission: SessionPermission,
+    cwd: PathBuf,
+    core: Arc<crate::service::CoreInner>,
+    fallback_config: Arc<ResolvedConfig>,
+    session_grants: SandboxGrants,
+    call_grants: SandboxGrants,
+    scratch: Option<Arc<SandboxScratch>>,
+    home_overlay: bool,
+    transcript_denial_pair: Option<(PathBuf, PathBuf)>,
+}
+
+impl SandboxPolicyInputs {
+    pub(crate) fn build(self) -> SandboxPolicy {
+        let config = self
+            .core
+            .project_config(&self.cwd)
+            .unwrap_or(self.fallback_config);
+        let mut policy = SandboxPolicy::new(
+            self.permission,
+            self.cwd,
+            &config.sandbox,
+            &self.session_grants,
+            &self.call_grants,
+            self.scratch,
+        );
+        policy.overlay_home &= self.home_overlay;
+        if let Some((source, derived)) = self.transcript_denial_pair {
+            policy.inherit_read_denials(&source, &derived);
+        }
+        policy
+    }
 }
 impl ToolCtx {
     pub(crate) fn execution_engine(&self) -> SessionEngine {
@@ -270,26 +307,31 @@ impl ToolCtx {
             .unwrap_or_else(|_| Arc::clone(&self.config))
     }
 
+    /// 收集构造 `SandboxPolicy` 所需的自有快照（纯内存操作，不触发文件系统系统调用）。
+    pub(crate) fn sandbox_policy_inputs(&self) -> SandboxPolicyInputs {
+        let session_grants = self.sandbox_grants.read().clone();
+        let transcript_denial_pair = self.paths.compressed().then(|| {
+            (
+                self.paths.transcript.clone(),
+                crate::session::log::history_view_path(&self.paths),
+            )
+        });
+        SandboxPolicyInputs {
+            permission: self.permission,
+            cwd: self.cwd.clone(),
+            core: Arc::clone(&self.core),
+            fallback_config: Arc::clone(&self.config),
+            session_grants,
+            call_grants: self.call_grants.clone(),
+            scratch: self.sandbox_scratch.clone(),
+            home_overlay: self.sandbox_support.home_overlay,
+            transcript_denial_pair,
+        }
+    }
+
     /// 用当前会话模式、最新配置、会话授权与本次调用授权构造沙盒策略。
     pub(crate) fn sandbox_policy(&self) -> SandboxPolicy {
-        let session = self.sandbox_grants.read();
-        let config = self.live_config();
-        let mut policy = SandboxPolicy::new(
-            self.permission,
-            self.cwd.clone(),
-            &config.sandbox,
-            &session,
-            &self.call_grants,
-            self.sandbox_scratch.clone(),
-        );
-        policy.overlay_home &= self.sandbox_support.home_overlay;
-        if self.paths.compressed() {
-            policy.inherit_read_denials(
-                &self.paths.transcript,
-                &crate::session::log::history_view_path(&self.paths),
-            );
-        }
-        policy
+        self.sandbox_policy_inputs().build()
     }
     pub async fn resource_context(&self) -> crate::resources::ResourceContext<'_> {
         let caps = self
@@ -693,7 +735,10 @@ pub fn workspace_escape(
 }
 
 /// 执行阶段复校验：授权入口与工具执行共用同一份沙盒策略。
-pub(crate) fn ensure_path_access(
+///
+/// 当目标路径命中当前调用在 `authorize` 阶段已验证通过的记录时直接放行；
+/// 未命中（如绕过 `execute_tool` 的直接调用或派生新路径）则卸载到 blocking 池执行完整策略复检。
+pub(crate) async fn ensure_path_access(
     ctx: &ToolCtx,
     value: &str,
     access: crate::sandbox::Access,
@@ -707,7 +752,47 @@ pub(crate) fn ensure_path_access(
     } else {
         ctx.cwd.join(path)
     };
-    match ctx.sandbox_policy().check(&path, access) {
+    if ctx
+        .authorized_paths
+        .iter()
+        .any(|entry| entry.matches(&path, access))
+    {
+        return Ok(());
+    }
+    check_path_access_blocking(ctx, path, access).await
+}
+
+/// 强制绕过单次调用已授权缓存，在 blocking 池重新执行完整沙盒边界校验。
+///
+/// 用于 `create_dir_all` 之后或异步生成最终输出路径之后，防范目录创建与符号链接竞争逃逸。
+pub(crate) async fn recheck_path_access(
+    ctx: &ToolCtx,
+    value: &str,
+    access: crate::sandbox::Access,
+) -> Result<(), ToolError> {
+    if ctx.permission.is_unsandboxed() || crate::resources::is_resource_uri(value) {
+        return Ok(());
+    }
+    let path = std::path::Path::new(value);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        ctx.cwd.join(path)
+    };
+    check_path_access_blocking(ctx, path, access).await
+}
+
+async fn check_path_access_blocking(
+    ctx: &ToolCtx,
+    path: PathBuf,
+    access: crate::sandbox::Access,
+) -> Result<(), ToolError> {
+    let inputs = ctx.sandbox_policy_inputs();
+    let target = path.clone();
+    let decision = moc_shared::task::spawn_blocking(move || inputs.build().check(&target, access))
+        .await
+        .map_err(|error| ToolError::new("E_SANDBOX", error.to_string()))?;
+    match decision {
         crate::sandbox::Decision::Allow => Ok(()),
         crate::sandbox::Decision::Ask | crate::sandbox::Decision::Deny => Err(ToolError::new(
             "E_SANDBOX_DENIED",
@@ -718,6 +803,28 @@ pub(crate) fn ensure_path_access(
             ),
         )),
     }
+}
+
+/// 异步检查路径是否命中 `sandbox.deny_read_paths`（用于会话上传目录等免授权读取路径）。
+pub(crate) async fn ensure_read_not_denied(
+    ctx: &ToolCtx,
+    path: &std::path::Path,
+) -> Result<(), ToolError> {
+    if ctx.permission.is_unsandboxed() {
+        return Ok(());
+    }
+    let inputs = ctx.sandbox_policy_inputs();
+    let target = path.to_path_buf();
+    let denied = moc_shared::task::spawn_blocking(move || inputs.build().denies_read(&target))
+        .await
+        .map_err(|error| ToolError::new("E_SANDBOX", error.to_string()))?;
+    if denied {
+        return Err(ToolError::new(
+            "E_SANDBOX_DENIED",
+            format!("read access to {} is denied by sandbox policy", path.display()),
+        ));
+    }
+    Ok(())
 }
 
 /// 执行写入前再校验一次工作区边界，防止绕过授权入口的调用越界写入。

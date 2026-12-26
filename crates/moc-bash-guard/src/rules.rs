@@ -19,7 +19,7 @@ use moc_i18n::t;
 
 use crate::ShellKind;
 use crate::guard::{self, NormalizedPath, is_non_prefixable_danger_verb, normalize_absolute_path};
-use crate::sandbox_paths::within_root;
+use crate::sandbox_paths::{is_within, resolve_access_path};
 
 /// 剥离路径前缀获取命令名 basename（兼容 POSIX `/` 与 Windows `\`）。
 pub fn command_head_name(program: &str) -> Option<&str> {
@@ -112,7 +112,7 @@ impl AllowedDirRule {
     /// 内置文件工具与沙盒策略检查该路径是否命中本允许规则（调用方已先校验 `deny_*`）。
     pub fn matches_sandbox_path(&self, resolved: &Path) -> bool {
         match &self.0 {
-            AllowedDirRuleKind::Literal { path, .. } => within_root(resolved, path),
+            AllowedDirRuleKind::Literal { path, .. } => is_within(resolved, path),
             AllowedDirRuleKind::Regex { matcher, .. } => {
                 // 正则永不放行根/家目录/顶层系统目录等 Critical 路径。
                 let Some(norm) = normalize_absolute_path(resolved) else {
@@ -281,7 +281,7 @@ pub fn parse_allowed_dir_rule(raw: &str) -> Result<AllowedDirRule, String> {
         .into_owned());
     }
     let lexical_norm = normalize_absolute_path(&expanded);
-    let canonical = std::fs::canonicalize(&expanded).unwrap_or_else(|_| expanded.clone());
+    let canonical = resolve_access_path(&expanded).unwrap_or_else(|| expanded.clone());
     let Some(normalized) = normalize_absolute_path(&canonical) else {
         return Err(t!(
             "core.err.sandbox_path_abs",
@@ -507,6 +507,33 @@ mod tests {
                 "危险或非法目录 {bad:?} 应被拒绝"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn allowed_dir_literal_pre_resolves_symlinked_and_nonexistent_roots() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("临时目录");
+        let real_root = dir.path().join("real");
+        std::fs::create_dir_all(&real_root).unwrap();
+        let link_root = dir.path().join("link");
+        symlink(&real_root, &link_root).unwrap();
+
+        let existing_rule =
+            parse_allowed_dir_rule(&link_root.to_string_lossy()).expect("符号链接允许目录");
+        let canonical_file = real_root.canonicalize().unwrap().join("child.txt");
+        assert!(existing_rule.matches_sandbox_path(&canonical_file));
+
+        let nonexistent_under_link = link_root.join("future-sub");
+        let future_rule = parse_allowed_dir_rule(&nonexistent_under_link.to_string_lossy())
+            .expect("暂未创建的符号链接子目录");
+        let canonical_future_file = real_root
+            .canonicalize()
+            .unwrap()
+            .join("future-sub/out.txt");
+        assert!(future_rule.matches_sandbox_path(&canonical_future_file));
+        assert!(!future_rule.matches_sandbox_path(&canonical_file));
     }
 
     #[test]
