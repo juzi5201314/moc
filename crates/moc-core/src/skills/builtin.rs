@@ -3,7 +3,9 @@
 //! 仅在启用对应能力的顶层 WebUI 会话注入 `<skills>` 目录，随 `skill` 工具按需展开完整编写契约；
 //! TUI、子代理及在 `web.toml` 中关闭对应开关的会话保持零泄漏。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use super::{SkillIndex, SkillMeta};
 
@@ -127,38 +129,118 @@ pub const VECTOR_SKETCH_BODY: &str = concat!(
     "```\n",
 );
 
-/// 幂等物化内置 skill 到 `<home>/builtin-skills/<name>/SKILL.md`；内容未变时不重复写盘。
-fn materialize(
-    home: &Path,
-    name: &str,
-    description: &str,
-    when_to_use: &str,
-    body: &str,
-) -> PathBuf {
-    let skill_md = format!(
-        "---\nname: {name}\ndescription: |\n  {description}\nwhen-to-use: |\n  {when_to_use}\n---\n{body}"
-    );
-    materialize_markdown(home, name, &skill_md)
+struct ParsedBuiltin {
+    description: String,
+    when_to_use: Option<String>,
+    model_invocable: bool,
+    instruction_block: String,
 }
 
-fn materialize_markdown(home: &Path, name: &str, skill_md: &str) -> PathBuf {
+fn parse_static_builtin(name: &str, md: &str) -> ParsedBuiltin {
+    let parsed = super::frontmatter::parse(md).expect("内置技能格式有效");
+    ParsedBuiltin {
+        description: parsed.frontmatter.description.expect("内置技能有描述"),
+        when_to_use: parsed.frontmatter.when_to_use,
+        model_invocable: parsed.frontmatter.disable_model_invocation != Some(true),
+        instruction_block: format!(
+            "<skill_content name=\"{name}\">\n{}\n</skill_content>\n",
+            parsed.body.trim()
+        ),
+    }
+}
+
+fn image_gen_meta() -> &'static ParsedBuiltin {
+    static META: OnceLock<ParsedBuiltin> = OnceLock::new();
+    META.get_or_init(|| parse_static_builtin(IMAGE_GEN_NAME, IMAGE_GEN_SKILL_MD))
+}
+
+fn swarm_meta(name: &str) -> Option<&'static ParsedBuiltin> {
+    match name {
+        "swarm" => {
+            static META: OnceLock<ParsedBuiltin> = OnceLock::new();
+            Some(META.get_or_init(|| parse_static_builtin("swarm", swarm_source("swarm").unwrap())))
+        }
+        "swarm-pane" => {
+            static META: OnceLock<ParsedBuiltin> = OnceLock::new();
+            Some(META.get_or_init(|| {
+                parse_static_builtin("swarm-pane", swarm_source("swarm-pane").unwrap())
+            }))
+        }
+        "swarm-monitor" => {
+            static META: OnceLock<ParsedBuiltin> = OnceLock::new();
+            Some(META.get_or_init(|| {
+                parse_static_builtin("swarm-monitor", swarm_source("swarm-monitor").unwrap())
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn materialized_skills() -> &'static parking_lot::Mutex<HashSet<(PathBuf, &'static str)>> {
+    static MATERIALIZED: OnceLock<parking_lot::Mutex<HashSet<(PathBuf, &'static str)>>> =
+        OnceLock::new();
+    MATERIALIZED.get_or_init(|| parking_lot::Mutex::new(HashSet::new()))
+}
+
+fn is_materialized(home: &Path, name: &'static str) -> bool {
+    materialized_skills()
+        .lock()
+        .contains(&(home.to_path_buf(), name))
+}
+
+fn mark_materialized(home: &Path, name: &'static str) {
+    materialized_skills()
+        .lock()
+        .insert((home.to_path_buf(), name));
+}
+
+fn generative_ui_skill_md() -> &'static str {
+    static MD: OnceLock<String> = OnceLock::new();
+    MD.get_or_init(|| {
+        format!(
+            "---\nname: {GENERATIVE_UI_NAME}\ndescription: |\n  {GENERATIVE_UI_DESCRIPTION}\nwhen-to-use: |\n  {GENERATIVE_UI_WHEN_TO_USE}\n---\n{GENERATIVE_UI_BODY}"
+        )
+    })
+}
+
+fn vector_sketch_skill_md() -> &'static str {
+    static MD: OnceLock<String> = OnceLock::new();
+    MD.get_or_init(|| {
+        format!(
+            "---\nname: {VECTOR_SKETCH_NAME}\ndescription: |\n  {VECTOR_SKETCH_DESCRIPTION}\nwhen-to-use: |\n  {VECTOR_SKETCH_WHEN_TO_USE}\n---\n{VECTOR_SKETCH_BODY}"
+        )
+    })
+}
+
+fn materialize_markdown(home: &Path, name: &'static str, skill_md: &str) -> PathBuf {
     materialize_bundle(home, name, &[("SKILL.md", skill_md)])
 }
 
-/// 幂等物化含多文件（如 `SKILL.md` 与 `references/*.md`）的内置 skill 目录；单文件内容未变时不重复写盘。
-fn materialize_bundle(home: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
+/// 幂等物化含多文件（如 `SKILL.md` 与 `references/*.md`）的内置 skill 目录；
+/// 同一进程内对每个 `(home, skill_name)` 仅首次执行磁盘校验与按需写盘，后续直接返回路径。
+fn materialize_bundle(home: &Path, name: &'static str, files: &[(&str, &str)]) -> PathBuf {
     let dir = home.join("builtin-skills").join(name);
+    if is_materialized(home, name) {
+        return dir;
+    }
+    let mut all_ok = true;
     for (relative, content) in files {
         let path = dir.join(relative);
         let needs_write = std::fs::read_to_string(&path)
             .map(|existing| existing != *content)
             .unwrap_or(true);
-        if needs_write
-            && let Some(parent) = path.parent()
-            && std::fs::create_dir_all(parent).is_ok()
-        {
-            let _ = std::fs::write(&path, content);
+        if needs_write {
+            let wrote = path
+                .parent()
+                .is_some_and(|parent| std::fs::create_dir_all(parent).is_ok())
+                && std::fs::write(&path, content).is_ok();
+            if !wrote {
+                all_ok = false;
+            }
         }
+    }
+    if all_ok {
+        mark_materialized(home, name);
     }
     dir
 }
@@ -180,20 +262,17 @@ pub(crate) fn swarm_skill(skill: &SkillMeta) -> bool {
 pub(crate) fn inject_swarm(index: &mut SkillIndex, home: &Path, role: crate::swarm::Role) {
     for &name in role.skills() {
         let md = swarm_source(name).expect("内置蜂群技能已登记");
-        let parsed = super::frontmatter::parse(md).expect("内置技能格式有效");
+        let meta = swarm_meta(name).expect("内置蜂群技能已解析");
         index.insert_builtin(SkillMeta {
             name: name.into(),
-            description: parsed.frontmatter.description.expect("内置技能有描述"),
+            description: meta.description.clone(),
             when_to_use: None,
             globs: Vec::new(),
-            model_invocable: parsed.frontmatter.disable_model_invocation != Some(true),
+            model_invocable: meta.model_invocable,
             base_dir: materialize_markdown(home, name, md),
             source: "builtin".into(),
         });
-        index.swarm_instructions.push_str(&format!(
-            "<skill_content name=\"{name}\">\n{}\n</skill_content>\n",
-            parsed.body.trim()
-        ));
+        index.swarm_instructions.push_str(&meta.instruction_block);
     }
 }
 
@@ -205,13 +284,7 @@ pub fn inject_generative_ui(index: &mut SkillIndex, home: &Path) {
         when_to_use: Some(GENERATIVE_UI_WHEN_TO_USE.into()),
         globs: Vec::new(),
         model_invocable: true,
-        base_dir: materialize(
-            home,
-            GENERATIVE_UI_NAME,
-            GENERATIVE_UI_DESCRIPTION,
-            GENERATIVE_UI_WHEN_TO_USE,
-            GENERATIVE_UI_BODY,
-        ),
+        base_dir: materialize_markdown(home, GENERATIVE_UI_NAME, generative_ui_skill_md()),
         source: "builtin".into(),
     });
 }
@@ -224,13 +297,7 @@ pub fn inject_vector_sketch(index: &mut SkillIndex, home: &Path) {
         when_to_use: Some(VECTOR_SKETCH_WHEN_TO_USE.into()),
         globs: Vec::new(),
         model_invocable: true,
-        base_dir: materialize(
-            home,
-            VECTOR_SKETCH_NAME,
-            VECTOR_SKETCH_DESCRIPTION,
-            VECTOR_SKETCH_WHEN_TO_USE,
-            VECTOR_SKETCH_BODY,
-        ),
+        base_dir: materialize_markdown(home, VECTOR_SKETCH_NAME, vector_sketch_skill_md()),
         source: "builtin".into(),
     });
 }
@@ -238,17 +305,68 @@ pub fn inject_vector_sketch(index: &mut SkillIndex, home: &Path) {
 /// 注入 `image-gen` 内置 skill（仅在 `[models.roles].image_gen` 显式启用生图模型时调用），
 /// 同时物化 `references/prompting.md` 与 `references/sample-prompts.md` 供按需渐进式读取。
 pub fn inject_image_gen(index: &mut SkillIndex, home: &Path) {
-    let parsed = super::frontmatter::parse(IMAGE_GEN_SKILL_MD).expect("内置 image-gen 技能格式有效");
+    let meta = image_gen_meta();
     index.insert_builtin(SkillMeta {
         name: IMAGE_GEN_NAME.into(),
-        description: parsed
-            .frontmatter
-            .description
-            .expect("内置 image-gen 技能有描述"),
-        when_to_use: parsed.frontmatter.when_to_use,
+        description: meta.description.clone(),
+        when_to_use: meta.when_to_use.clone(),
         globs: Vec::new(),
-        model_invocable: parsed.frontmatter.disable_model_invocation != Some(true),
+        model_invocable: meta.model_invocable,
         base_dir: materialize_bundle(home, IMAGE_GEN_NAME, IMAGE_GEN_BUNDLE),
         source: "builtin".into(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moc_protocol::methods::SwarmPhase;
+
+    #[test]
+    fn builtin_materialization_is_memoized_per_home_and_skill() {
+        let home = tempfile::tempdir().unwrap();
+        let mut first = SkillIndex::empty();
+        inject_generative_ui(&mut first, home.path());
+        inject_vector_sketch(&mut first, home.path());
+        inject_image_gen(&mut first, home.path());
+        inject_swarm(
+            &mut first,
+            home.path(),
+            crate::swarm::Role::Coordinator(SwarmPhase::Running),
+        );
+
+        let gui_md = home
+            .path()
+            .join("builtin-skills")
+            .join(GENERATIVE_UI_NAME)
+            .join("SKILL.md");
+        let img_md = home
+            .path()
+            .join("builtin-skills")
+            .join(IMAGE_GEN_NAME)
+            .join("SKILL.md");
+        assert!(gui_md.is_file());
+        assert!(img_md.is_file());
+
+        // 首次物化后覆写磁盘副本为哨兵内容；同进程再次注入应命中内存集合，不再读盘或重写。
+        std::fs::write(&gui_md, "SENTINEL-GUI").unwrap();
+        std::fs::write(&img_md, "SENTINEL-IMG").unwrap();
+
+        let mut second = SkillIndex::empty();
+        inject_generative_ui(&mut second, home.path());
+        inject_image_gen(&mut second, home.path());
+        inject_swarm(
+            &mut second,
+            home.path(),
+            crate::swarm::Role::Coordinator(SwarmPhase::Running),
+        );
+
+        assert_eq!(std::fs::read_to_string(&gui_md).unwrap(), "SENTINEL-GUI");
+        assert_eq!(std::fs::read_to_string(&img_md).unwrap(), "SENTINEL-IMG");
+        assert_eq!(
+            first.get(IMAGE_GEN_NAME).unwrap().description,
+            second.get(IMAGE_GEN_NAME).unwrap().description
+        );
+        assert_eq!(first.swarm_instructions, second.swarm_instructions);
+    }
 }

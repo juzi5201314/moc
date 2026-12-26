@@ -107,7 +107,7 @@ impl Default for AgentsConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SkillsConfig {
     pub enabled: bool,

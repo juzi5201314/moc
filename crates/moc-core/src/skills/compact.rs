@@ -326,10 +326,13 @@ async fn run_inner(
     cache.apply(&mut index);
     result.tokens_after = tokens(&index, &config, context_window);
     cache.apply(&mut project_index);
+    inner.skill_description_cache.update(&config.home, cache);
     {
         let configs = inner.project_configs.read();
         let mut indexes = inner.skill_indexes.write();
+        let mut session_indexes = inner.session_skill_indexes.write();
         indexes.clear();
+        session_indexes.clear();
         if configs
             .get(&config.cwd)
             .is_some_and(|current| Arc::ptr_eq(current, &config))
