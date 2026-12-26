@@ -165,8 +165,8 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
         state,
         messages,
         instructions,
-        plan,
         budget,
+        ..
     } = input;
     let summary_model = sampler.model;
     let inner = sampler.inner;
@@ -213,12 +213,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     let mut view = SummaryView::new(messages);
     let mut repair = None;
     for _ in 0..MAX_ATTEMPTS {
-        let mut prompt = prompt(instructions, recap_budget, repair.as_ref());
-        if let Some(plan) = plan {
-            prompt.push_str(&format!(
-                "\nPlan selected for execution; use this instead of an older plan:\n{plan}\n"
-            ));
-        }
+        let prompt = prompt(instructions, recap_budget, repair.as_ref());
         let raw = view
             .sample(sampler, state, &op.cancel, &prompt, output_tokens)
             .await?;

@@ -543,6 +543,7 @@ export async function approvePlan(
   if (!result.started_operation_id && result.auto_prompt) {
     void sendPrompt(result.session_id, [{ type: "text", text: result.auto_prompt }], {
       automatic: true,
+      echo: false,
     });
   }
 }

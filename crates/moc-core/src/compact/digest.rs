@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 use moc_llm::{ContentPart, Message, Role};
-use moc_protocol::methods::{PlanStatus, TodoStatus};
+use moc_protocol::methods::TodoStatus;
 use serde_json::Value;
 
 use crate::session::state::SessionState;
@@ -440,17 +440,6 @@ fn ascii_tokens(text: &str) -> Vec<String> {
         }
     }
     tokens
-}
-
-/// 已批准计划的 markdown 原文；计划以 `<active-plan>` 注入每轮请求，但历史扫描
-/// 会跳过注入消息，步骤需要单独从计划文档推导。
-pub(crate) fn approved_plan(state: &SessionState) -> Option<&str> {
-    state
-        .plans
-        .iter()
-        .rev()
-        .find(|plan| plan.status == PlanStatus::Approved)
-        .map(|plan| plan.markdown.as_str())
 }
 
 /// 用户原文里的编号计划：`第 1 步 … 第 5 步` 视为一份计划。

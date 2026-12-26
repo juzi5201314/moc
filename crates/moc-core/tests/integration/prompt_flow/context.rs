@@ -516,10 +516,18 @@ async fn plan_approval_keeps_current_model_for_compaction_and_execution() {
             let body: serde_json::Value = serde_json::from_slice(&request.body).expect("请求 JSON");
             if body["stream"] != true {
                 assert_eq!(body["model"], "executor", "压缩必须使用执行模型");
+                let request = body.to_string();
+                assert!(request.contains("The selected plan is local://"));
+                assert!(!request.contains("Plan under review:"));
+                assert!(!request.contains("<pending-plan>"));
                 ResponseTemplate::new(200)
                     .set_body_json(complete(&support::soft_checkpoint("保留计划和接口决策")))
-            } else if body.to_string().contains("<active-plan") {
+            } else if body
+                .to_string()
+                .contains("Read the approved plan at local://")
+            {
                 assert_eq!(body["model"], "executor");
+                assert!(!body.to_string().contains("<active-plan"));
                 ResponseTemplate::new(200)
                     .set_body_raw(text_stream("执行完成"), "text/event-stream")
             } else {

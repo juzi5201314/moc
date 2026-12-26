@@ -431,8 +431,11 @@ async fn execute_compacted_and_reject_keep_plan_state_consistent() {
             assert_eq!(loaded.plans[0].status, PlanStatus::Approved);
             assert_eq!(loaded.session.engine, SessionEngine::Standard);
             assert_eq!(
-                result.auto_prompt.as_deref(),
-                Some("Execute the approved plan.")
+                result.auto_prompt,
+                Some(format!(
+                    "Read the approved plan at {} in full, then implement it.",
+                    plan.path
+                ))
             );
         }
     }

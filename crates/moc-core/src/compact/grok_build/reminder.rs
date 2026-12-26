@@ -133,18 +133,36 @@ async fn running_agents(inner: &CoreInner, state: &SessionState) -> Option<Strin
     ))
 }
 
-/// 已批准、已提交或已收到修订意见的最新计划；计划本身不进摘要，必须整段重新注入。
+/// 新会话执行时源会话也有批准记录，只引用本会话实际执行或仍在评审的计划。
 fn active_plan(state: &SessionState) -> Option<String> {
+    let executing = state.executing_plan().map(|(plan, _)| &plan.plan_id);
     let plan = state.plans.iter().rev().find(|plan| {
-        matches!(
-            plan.status,
-            PlanStatus::Approved | PlanStatus::Submitted | PlanStatus::Revised
-        )
+        matches!(plan.status, PlanStatus::Submitted | PlanStatus::Revised)
+            || Some(&plan.plan_id) == executing
     })?;
-    if plan.markdown.trim().is_empty() {
-        return None;
+    Some(format!(
+        "## Active Plan\nRead {} for the full plan.",
+        plan.path
+    ))
+}
+
+/// 旧版快照的最后一节是计划全文。只替换与当时计划完全一致的宿主后缀。
+pub(crate) fn restore_plan_reference(state: &SessionState, text: &mut String) {
+    const END: &str = "\n</system-reminder>";
+    let Some(body) = text.strip_suffix(END) else {
+        return;
+    };
+    let Some(prefix) = state.plans.iter().rev().find_map(|plan| {
+        body.strip_suffix(&plan.markdown)?
+            .strip_suffix("## Active Plan\n")
+    }) else {
+        return;
+    };
+    text.truncate(prefix.len());
+    if let Some(reference) = active_plan(state) {
+        text.push_str(&reference);
     }
-    Some(format!("## Active Plan\n{}", plan.markdown))
+    text.push_str(END);
 }
 
 #[cfg(test)]
@@ -273,6 +291,70 @@ mod tests {
     }
 
     #[test]
+    fn executed_plan_replays_by_uri_across_compaction_and_reload() {
+        use crate::compact::replay::model_messages;
+        use crate::session::entries::{UserInput, plan_execution_prompt};
+
+        let uri = "local://plan_b.md";
+        let mut initial = state();
+        initial.apply_entry(Entry::from_payload(
+            EntryPayload::Plan {
+                plan_id: "plan_b".into(),
+                title: "计划".into(),
+                path: uri.into(),
+                markdown: "计划全文".into(),
+                status: PlanStatus::Approved,
+                version: 1,
+                previous_plan_id: None,
+            },
+            initial.last_entry_id.clone(),
+            2,
+        ));
+        assert_eq!(active_plan(&initial), None, "源会话仅批准，不执行");
+        for (source, text) in [
+            (
+                UserInput::PlanExecution("plan_b".into()),
+                plan_execution_prompt(uri),
+            ),
+            (
+                UserInput::Generated,
+                "<active-plan id=\"plan_b\">\n计划全文\n</active-plan>".into(),
+            ),
+        ] {
+            let mut state = initial.clone();
+            state.apply_entry(Entry::from_payload(
+                EntryPayload::UserInput {
+                    message: Message::user_text(text),
+                    source,
+                },
+                state.last_entry_id.clone(),
+                3,
+            ));
+            let mut state = SessionState::from_entries(state.log_entries()).unwrap();
+            assert!(state.pending_execution_id(uri).is_none());
+            for start in [0, state.transcript.len()] {
+                state.context_start = start;
+                let replay = model_messages(&state, None, None)
+                    .iter()
+                    .map(Message::text)
+                    .collect::<String>();
+                assert_eq!(replay.matches(uri).count(), 1);
+                assert!(!replay.contains("计划全文"));
+                assert!(!replay.contains("<active-plan"));
+            }
+            let reminder = active_plan(&state).unwrap();
+            assert!(reminder.contains(uri));
+            assert!(!reminder.contains("计划全文"));
+            let mut old = "<system-reminder>\n## Active Plan\n计划全文\n</system-reminder>".into();
+            restore_plan_reference(&state, &mut old);
+            assert_eq!(
+                old,
+                format!("<system-reminder>\n{reminder}\n</system-reminder>")
+            );
+        }
+    }
+
+    #[test]
     fn active_plan_prefers_latest_approved_or_submitted() {
         let mut state = state();
         state.plans = vec![
@@ -289,7 +371,7 @@ mod tests {
             PlanInfo {
                 plan_id: "plan_b".into(),
                 title: "新".into(),
-                path: "/tmp/b.md".into(),
+                path: "local://plan_b.md".into(),
                 markdown: "# 新计划".into(),
                 status: PlanStatus::Submitted,
                 version: 2,
@@ -300,7 +382,7 @@ mod tests {
         .into();
         assert_eq!(
             active_plan(&state).as_deref(),
-            Some("## Active Plan\n# 新计划")
+            Some("## Active Plan\nRead local://plan_b.md for the full plan.")
         );
         std::sync::Arc::make_mut(&mut state.plans)[1].status = PlanStatus::Rejected;
         assert_eq!(active_plan(&state), None);

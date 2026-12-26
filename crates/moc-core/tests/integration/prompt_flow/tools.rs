@@ -50,11 +50,22 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
     let upstream = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(move |_request: &wiremock::Request| {
-            let body = if response_counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                plan_response.clone()
-            } else {
-                text_response.to_owned()
+        .respond_with(move |request: &wiremock::Request| {
+            let body = match response_counter.fetch_add(1, Ordering::SeqCst) {
+                0 => plan_response.clone(),
+                1 => {
+                    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                    let uri = body["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|message| message["content"].as_str())
+                        .find_map(|text| text.strip_prefix("Read the approved plan at "))
+                        .and_then(|text| text.split_whitespace().next())
+                        .expect("从新会话的执行指令取得计划 URI");
+                    support::tool_stream(vec![("read-plan", "read", json!({"path":uri}))])
+                }
+                _ => text_response.to_owned(),
             };
             ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
         })
@@ -213,14 +224,12 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
         .await
         .expect("approve into new session");
     assert_eq!(approved.engine, SessionEngine::Standard);
-    assert_eq!(
-        approved.auto_prompt.as_deref(),
-        Some("Execute the approved plan.")
+    let prompt = format!(
+        "Read the approved plan at {} in full, then implement it.",
+        plan.path
     );
-    assert_eq!(
-        approved.plan_markdown.as_deref(),
-        Some(plan.markdown.as_str())
-    );
+    assert_eq!(approved.auto_prompt.as_deref(), Some(prompt.as_str()));
+    assert!(approved.plan_markdown.is_none());
 
     let child = client
         .call::<SessionLoad>(SessionLoadParams {
@@ -232,8 +241,8 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
         .await
         .expect("load child session");
     assert_eq!(child.session.engine, SessionEngine::Standard);
-    assert_eq!(child.entries.len(), 1);
-    assert!(child.entries[0].message.text().contains("<active-plan"));
+    assert!(child.entries.is_empty());
+    assert_eq!(child.plans[0].markdown, plan.markdown);
     let implementation = client
         .call::<SessionPrompt>(PromptParams {
             session_id: approved.session_id,
@@ -255,7 +264,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
         .received_requests()
         .await
         .expect("capture upstream requests");
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     let plan_request: serde_json::Value =
         serde_json::from_slice(&requests[0].body).expect("plan request JSON");
     let plan_tools = plan_request["tools"].as_array().expect("plan tool list");
@@ -277,26 +286,18 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
     );
     let implementation_request: serde_json::Value =
         serde_json::from_slice(&requests[1].body).expect("implementation request JSON");
-    assert!(
-        implementation_request["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|message| message["content"]
-                .as_str()
-                .is_some_and(|text| text.contains("<active-plan")))
-    );
-    assert_eq!(
-        implementation_request["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|message| message["content"]
-                .as_str()
-                .is_some_and(|text| text.matches("<active-plan").count() > 0))
-            .count(),
-        1
-    );
+    let initial = implementation_request["messages"].to_string();
+    assert_eq!(initial.matches(&prompt).count(), 1);
+    assert!(!initial.contains("<active-plan"));
+    assert!(!initial.contains("Inspect the workspace."));
+    let after_read: serde_json::Value = serde_json::from_slice(&requests[2].body).unwrap();
+    let messages = after_read["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|message| {
+        message["role"] == "tool"
+            && message["content"]
+                .to_string()
+                .contains("Inspect the workspace.")
+    }));
 
     core.shutdown().await;
     drop(client);

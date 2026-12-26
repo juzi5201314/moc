@@ -1003,6 +1003,20 @@ async fn earlier_outline_indexes_user_turns_and_skips_bash_preserving_offsets() 
         .append_message(&info.id, Message::user_text("继续"), None, None)
         .await
         .unwrap();
+    // 已有会话只记录了 Generated。批准操作的两条消息不应挤占轮次或导航摘要。
+    for text in [
+        "<active-plan id=\"p\">正文</active-plan>",
+        "Execute the approved plan.",
+    ] {
+        table
+            .append_user_input(
+                &info.id,
+                Message::user_text(text),
+                entries::UserInput::Generated,
+            )
+            .await
+            .unwrap();
+    }
     table
         .append_message(
             &info.id,

@@ -1,7 +1,6 @@
 //! 由追加式日志和生效中的压缩边界重建模型看到的历史。
 
 use moc_llm::{Message, Role};
-use moc_protocol::methods::PlanStatus;
 
 #[cfg(test)]
 use crate::session::entries::Entry;
@@ -9,7 +8,7 @@ use crate::session::state::SessionState;
 
 /// 本地注入消息的固定前缀与对应的分块短名：压缩摘要、活动计划、todo 快照、
 /// 代理消息和 Grok Build 的续接前言。运行时提醒用自己的 [`moc_llm::Role::Custom`]。
-const INJECTED_PREFIXES: [(&str, &str); 9] = [
+const INJECTED_PREFIXES: [(&str, &str); 10] = [
     ("<agent-message ", "agent message"),
     ("<fusion-handoff ", "fusion handoff"),
     ("<source-turns>", "archived dialogue"),
@@ -17,6 +16,7 @@ const INJECTED_PREFIXES: [(&str, &str); 9] = [
     ("<compaction-summary", "compaction summary"),
     ("<compaction-task>", "compaction task"),
     ("<active-plan", "active plan"),
+    ("Read the approved plan at local://", "active plan"),
     ("<active-todos", "active todos"),
     ("This session is being continued", "grok build summary"),
 ];
@@ -111,25 +111,14 @@ pub(crate) fn synthetic_messages(state: &SessionState, system: Option<&[Message]
             return messages;
         }
     }
-    if let Some(plan) = state
-        .plans
-        .iter()
-        .rev()
-        .find(|plan| plan.status == PlanStatus::Approved)
+    // 执行指令仍在保留尾部时不重复提醒。压缩跨过该指令后只恢复引用，不重发执行命令。
+    if let Some((plan, index)) = state.executing_plan()
+        && index < start
     {
-        let marker = format!("<active-plan id=\"{}\">", plan.plan_id);
-        let already_in_transcript = state
-            .transcript
-            .iter()
-            .skip(start)
-            .filter(|entry| entry.in_context())
-            .any(|entry| entry.message.text().contains(&marker));
-        if !already_in_transcript {
-            messages.push(Message::user_text(format!(
-                "<active-plan id=\"{}\">\n{}\n</active-plan>",
-                plan.plan_id, plan.markdown
-            )));
-        }
+        messages.push(Message::custom(format!(
+            "Approved plan: {}. Read it for exact details and use the recorded progress to avoid repeating finished work.",
+            plan.path
+        )));
     }
     if !state.todos.is_empty()
         && state.has_reset
@@ -146,13 +135,9 @@ pub(crate) fn synthetic_messages(state: &SessionState, system: Option<&[Message]
 pub(super) fn user_request(state: &SessionState, index: usize) -> bool {
     use crate::session::entries::UserInput;
     let entry = &state.transcript[index];
-    entry.message.role == Role::User
-        && entry.bash.is_none()
-        && entry.agent.is_none()
-        && entry.reminder.is_none()
-        && entry.goal_round.is_none()
+    entry.is_plain_user()
         && match state.user_input_source(index) {
-            Some(UserInput::Generated) => false,
+            Some(UserInput::Generated | UserInput::PlanExecution(_)) => false,
             Some(UserInput::Manual | UserInput::BeforeSkill(_)) => true,
             None => !is_injected_context(&entry.message),
         }
@@ -465,6 +450,8 @@ pub(crate) fn model_messages_traced(
                 "目标续跑"
             } else if entry.swarm_wake.is_some() {
                 "蜂群唤醒"
+            } else if entry.plan_execution {
+                "计划执行"
             } else {
                 match message.role {
                     Role::Custom => "运行时注入",
@@ -476,10 +463,7 @@ pub(crate) fn model_messages_traced(
             };
             let origin = if entry.bash.is_some() || message.role == Role::Tool {
                 ContextOrigin::Tool
-            } else if entry.agent.is_none()
-                && entry.goal_round.is_none()
-                && message.role == Role::User
-            {
+            } else if entry.is_plain_user() {
                 ContextOrigin::User
             } else {
                 ContextOrigin::Other

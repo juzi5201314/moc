@@ -490,6 +490,33 @@ describe("entriesToBlocks", () => {
     expect(user.kind === "user" && user.text).toBe("你好");
   });
 
+  it("批准计划的内部消息不生成用户气泡或轮次，手动发送同文仍可见", () => {
+    const view = createView(INFO);
+    const entries: TranscriptEntry[] = [
+      {
+        id: "plan",
+        at_ms: 1,
+        plan_execution: true,
+        message: { role: "User", content: [{ Text: '<active-plan id="plan_7">…[truncated]…' }] },
+      },
+      {
+        id: "execute",
+        at_ms: 2,
+        plan_execution: true,
+        message: { role: "User", content: [{ Text: "Execute the approved plan." }] },
+      },
+      {
+        id: "manual",
+        at_ms: 3,
+        message: { role: "User", content: [{ Text: "Execute the approved plan." }] },
+      },
+    ];
+    for (const entry of entries) applyUpdate(view, { type: "user_message_committed", entry });
+    expect(view.blocks).toMatchObject([{ kind: "user", entryId: "manual" }]);
+    expect(entriesToBlocks(entries, [])).toMatchObject([{ kind: "user", entryId: "manual" }]);
+    expect(entries.filter(startsHistoryTurn).map((entry) => entry.id)).toEqual(["manual"]);
+  });
+
   it("历史里的 exit_plan 结果复原计划卡，失败的提交不复原", () => {
     const call = (id: string): TranscriptEntry => ({
       id: `a_${id}`,

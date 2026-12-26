@@ -119,6 +119,7 @@ async fn plan_approval_defaults_to_current_session_model() {
         .await
         .expect("create plan session");
     assert_eq!(session.model, "test/glm:off");
+    support::attach_control(&harness.client, &session.id).await;
     harness.prompt(&session.id, "Design the change").await;
 
     let loaded = harness.load(&session.id).await;
@@ -140,16 +141,36 @@ async fn plan_approval_defaults_to_current_session_model() {
         .await
         .expect("approve plan in place");
     assert_eq!(approved.engine, SessionEngine::Standard);
+    let prompt = approved.auto_prompt.as_deref().expect("计划执行指令");
     assert_eq!(
-        approved.auto_prompt.as_deref(),
-        Some("Execute the approved plan.")
+        prompt,
+        format!(
+            "Read the approved plan at {} in full, then implement it.",
+            plan.path
+        )
     );
     let reloaded = harness.load(&session.id).await;
     assert_eq!(reloaded.session.engine, SessionEngine::Standard);
     assert_eq!(reloaded.session.model, "test/glm:off");
-    harness
-        .prompt(&session.id, "Execute the approved plan.")
-        .await;
+    harness.prompt(&session.id, prompt).await;
+    let committed: Vec<_> = harness
+        .updates
+        .lock()
+        .iter()
+        .filter_map(|update| match update {
+            SessionUpdate::UserMessageCommitted { entry } => Some(entry.message.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(committed, ["Design the change"]);
+    let history = harness.load(&session.id).await;
+    let execution: Vec<_> = history
+        .entries
+        .iter()
+        .filter(|entry| entry.plan_execution)
+        .map(|entry| entry.context_message().expect("执行上下文"))
+        .collect();
+    assert_eq!(execution, [moc_llm::Message::user_text(prompt)]);
     let models: Vec<String> = upstream
         .received_requests()
         .await
@@ -175,7 +196,10 @@ async fn plan_new_session_inherits_current_model() {
         .respond_with(|request: &wiremock::Request| {
             let body: serde_json::Value = serde_json::from_slice(&request.body).expect("请求 JSON");
             assert_eq!(body["model"], "planner");
-            let response = if body.to_string().contains("<active-plan") {
+            let response = if body
+                .to_string()
+                .contains("Read the approved plan at local://")
+            {
                 text_stream("子会话执行")
             } else {
                 support::tool_stream(vec![
@@ -221,7 +245,7 @@ async fn plan_new_session_inherits_current_model() {
     assert_eq!(child.session.model, "test/planner:off");
     assert_eq!(child.plans[0].status, PlanStatus::Approved);
     assert_eq!(child.plans[0].path, format!("local://{}.md", plan.plan_id));
-    assert!(child.entries[0].message.text().contains("<active-plan"));
+    assert!(child.entries.is_empty(), "补发指令前不应写入计划正文");
     let parent = h.load(&id).await;
     assert!(parent.session.plan_active);
     assert_eq!(parent.session.model, "test/planner:off");
@@ -248,7 +272,10 @@ async fn plan_new_session_uses_selected_execution_model() {
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: serde_json::Value = serde_json::from_slice(&request.body).expect("请求 JSON");
-            if body.to_string().contains("<active-plan") {
+            if body
+                .to_string()
+                .contains("Read the approved plan at local://")
+            {
                 assert_eq!(body["model"], "executor");
                 ResponseTemplate::new(200)
                     .set_body_raw(text_stream("子会话执行"), "text/event-stream")
@@ -899,7 +926,14 @@ async fn auto_title_covers_swarm_goal_and_skips_generated_plan_prompt() {
         .await
         .unwrap();
     h.prompt(&plan_sid, "Execute the approved plan.").await;
-    assert_eq!(h.load(&plan_sid).await.session.title, "New session");
+    let loaded = h.load(&plan_sid).await;
+    assert_eq!(loaded.session.title, "New session");
+    assert!(
+        loaded.entries.iter().any(|entry| {
+            entry.is_plain_user() && entry.message.text() == "Execute the approved plan."
+        }),
+        "没有批准操作时，手动发送的同文应正常显示"
+    );
 
     // 2. `/swarm <task>` 起手应生成会话标题。
     let swarm_sid = h.session(SessionEngine::Standard).await;

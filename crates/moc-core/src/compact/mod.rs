@@ -1261,7 +1261,7 @@ pub(crate) struct SoftInput<'a> {
     /// 本次裁剪前交给摘要模型的有效上下文（指令消息已在 sampler 中）。
     pub messages: &'a [Message],
     pub instructions: Option<&'a str>,
-    /// 审批执行时传入的待执行计划 markdown；`None` 时使用已批准计划。
+    /// 仅供本地提取步骤编号，禁止拼入摘要请求。审批执行时该计划尚未标为已批准。
     pub plan: Option<&'a str>,
     pub budget: CompactionBudget,
 }
@@ -1931,14 +1931,14 @@ mod tests {
             assert_eq!(fast, full);
         }
 
-        // 2. 批准计划引入 <active-plan> 合成消息时回退全量扫描，local_total_tokens 仍精确一致。
+        // 2. 计划状态变化后，local_total_tokens 仍与全量扫描一致。
         let first_id = state.transcript[0].id.clone();
         let parent_for_plan = state.last_entry_id.clone();
         state.apply_entry(Entry::from_payload(
             EntryPayload::Plan {
                 plan_id: "plan_1".into(),
                 title: "Cache Fix".into(),
-                path: "plan.md".into(),
+                path: "local://plan_1.md".into(),
                 markdown: "# Plan\nTrack synthetic message revisions precisely.".repeat(20),
                 status: moc_protocol::methods::PlanStatus::Approved,
                 version: 1,
@@ -1948,6 +1948,10 @@ mod tests {
             5,
         ));
         let history_with_plan = replay::model_messages(&state, None, None);
+        assert_eq!(
+            history_with_plan, history2,
+            "仅批准、未在本会话执行，不注入计划"
+        );
         let plan_full_tokens = cached_messages_tokens_with(&state, &history_with_plan, counter);
         let plan_fast = context_measurement(&state, &history_with_plan, fixed, None);
         let plan_full =

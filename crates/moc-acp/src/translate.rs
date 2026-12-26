@@ -698,6 +698,9 @@ pub(crate) fn stop_reason(reason: &FinishReason) -> StopReason {
 /// ToolResult 条目」配对，所以这里先按 content 发 ToolCall、再按 `entry.tool`
 /// 或 ToolResult 部分发收尾更新。
 pub(crate) fn replay_entry(entry: &TranscriptEntry) -> Vec<SessionUpdate> {
+    if entry.plan_execution {
+        return Vec::new();
+    }
     let mut updates = Vec::new();
     let message = &entry.message;
     // 代理间消息 / goal 续跑：前缀来源标记，与实时推送的展示保持一致。

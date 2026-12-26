@@ -71,8 +71,33 @@ pub enum PtcStateChange {
 pub enum UserInput {
     Manual,
     Generated,
+    /// 实际启动执行的计划 ID；插件可以改写指令正文。
+    PlanExecution(String),
     /// `/skill:` 展开前的用户正文，已经过插件改写。
     BeforeSkill(String),
+}
+
+const PLAN_PREFIX: &str = "Read the approved plan at ";
+const PLAN_SUFFIX: &str = " in full, then implement it.";
+
+pub(crate) fn plan_execution_prompt(path: &str) -> String {
+    format!("{PLAN_PREFIX}{path}{PLAN_SUFFIX}")
+}
+
+pub(crate) fn execution_path(text: &str) -> Option<&str> {
+    text.strip_prefix(PLAN_PREFIX)?.strip_suffix(PLAN_SUFFIX)
+}
+
+pub(crate) fn legacy_plan_id(text: &str) -> Option<&str> {
+    let body = text
+        .strip_prefix("<active-plan id=\"")?
+        .strip_suffix("</active-plan>")?;
+    body.split_once("\">").map(|(id, _)| id)
+}
+
+/// 旧日志只标注 Generated，按当时的两种固定格式识别。
+pub(crate) fn is_plan_execution_text(text: &str) -> bool {
+    text == "Execute the approved plan." || legacy_plan_id(text).is_some()
 }
 
 /// 主对话响应时刻的上游上下文实测锚点，随 `Entry::Message` 持久化。

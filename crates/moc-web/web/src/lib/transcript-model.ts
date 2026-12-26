@@ -1188,8 +1188,8 @@ export function entriesToBlocks(
       });
       continue;
     }
-    // 运行时提醒是模型内部状态，不属于对话，不进对话流。
-    if (entry.reminder || message.role === "Custom") {
+    // 运行时提醒与计划执行上下文只交给模型。
+    if (entry.reminder || entry.plan_execution || message.role === "Custom") {
       continue;
     }
     switch (message.role) {
@@ -1508,6 +1508,7 @@ function isPlainUserEntry(entry: TranscriptEntry): boolean {
     !entry.job_notice &&
     !entry.goal_round &&
     !entry.swarm_wake &&
+    !entry.plan_execution &&
     !entry.reminder
   );
 }

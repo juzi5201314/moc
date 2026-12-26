@@ -176,7 +176,7 @@ fn render_history(
             out.push_str("</details>\n\n");
             continue;
         }
-        if !matches!(message.role, Role::User | Role::Assistant) {
+        if entry.plan_execution || !matches!(message.role, Role::User | Role::Assistant) {
             continue;
         }
         message.content.with_parts(|parts| {

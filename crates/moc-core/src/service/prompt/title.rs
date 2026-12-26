@@ -250,15 +250,17 @@ pub(crate) async fn apply_and_spawn(
 }
 
 /// 计划执行和修订在多个前端通过普通提示 RPC 补发，旧记录也没有额外来源字段。
-pub(super) fn is_generated_plan_prompt(text: &str) -> bool {
+fn is_generated_plan_prompt(text: &str) -> bool {
     let text = text.trim();
-    text == "Execute the approved plan."
-        || (text.starts_with("<active-plan id=\"") && text.ends_with("</active-plan>"))
-        || (text.starts_with("Review notes for plan ")
-            && text
-                .lines()
-                .next()
-                .is_some_and(|line| line.ends_with("then call exit_plan.")))
+    crate::session::entries::is_plan_execution_text(text) || is_plan_revision(text)
+}
+
+pub(super) fn is_plan_revision(text: &str) -> bool {
+    text.starts_with("Review notes for plan ")
+        && text
+            .lines()
+            .next()
+            .is_some_and(|line| line.ends_with("then call exit_plan."))
 }
 
 pub(in crate::service) async fn regenerate(
@@ -425,13 +427,7 @@ fn collect_history(entries: &[StoredEntry]) -> Result<(String, HistoryInput), Rp
             else {
                 return None;
             };
-            if entry.message.role != Role::User
-                || entry.agent.is_some()
-                || entry.goal_round.is_some()
-                || entry.bash.is_some()
-                || entry.reminder.is_some()
-                || entry.job_notice.is_some()
-                || entry.swarm_wake.is_some()
+            if !entry.is_plain_user()
                 || matches!(user_input, Some(UserInput::Generated))
                 || !has_manual_signal(&entry.message, user_input, has_plan)
             {
@@ -2354,6 +2350,7 @@ mod tests {
                     agent_result: None,
                     goal_round: None,
                     reminder: None,
+                    plan_execution: false,
                     job_notice: None,
                     swarm_wake: None,
                     response: None,

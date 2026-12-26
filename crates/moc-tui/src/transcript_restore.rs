@@ -86,8 +86,8 @@ pub fn blocks_from_entries(entries: &[TranscriptEntry]) -> Vec<Entry> {
             });
             continue;
         }
-        // 运行时提醒是模型内部状态，不属于对话，不进 scrollback。
-        if record.reminder.is_some() {
+        // 运行时提醒与计划执行上下文不进 scrollback。
+        if record.reminder.is_some() || record.plan_execution {
             continue;
         }
         match message.role {
@@ -416,6 +416,7 @@ mod tests {
             agent: None,
             goal_round: None,
             reminder: None,
+            plan_execution: false,
             agent_result: None,
             job_notice: None,
             swarm_wake: None,

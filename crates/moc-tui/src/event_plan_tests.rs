@@ -57,7 +57,7 @@ impl PlanHarness {
                     "choices":[{"index":0,"message":{"role":"assistant","content":checkpoint},"finish_reason":"stop"}]
                 }));
             }
-            let delta = if body.to_string().contains("<active-plan") {
+            let delta = if body.to_string().contains("Read the approved plan at local://") {
                 assert_eq!(body["model"], "planner");
                 serde_json::json!({"role":"assistant", "content":"执行完成"})
             } else {
@@ -827,12 +827,25 @@ async fn plan_review_approval_loads_new_session() {
     })
     .await
     .expect("新会话执行完成");
+    let execution: Vec<_> = loaded
+        .entries
+        .iter()
+        .filter(|entry| entry.plan_execution)
+        .map(|entry| entry.message.text())
+        .collect();
+    assert_eq!(
+        execution,
+        [format!(
+            "Read the approved plan at {} in full, then implement it.",
+            loaded.plans[0].path
+        )]
+    );
+    let restored = crate::transcript_restore::blocks_from_entries(&loaded.entries);
     assert!(
-        loaded
-            .entries
+        !restored
             .iter()
-            .any(|entry| entry.message.text().contains("<active-plan")),
-        "新会话历史应包含计划执行提示"
+            .any(|entry| matches!(entry.block, crate::transcript::Block::User { .. })),
+        "自动执行计划的子会话没有手动输入"
     );
     assert!(!h.app.inflight_prompts.contains(&parent));
     assert_eq!(
@@ -855,7 +868,7 @@ async fn plan_review_approval_loads_new_session() {
         !parent_loaded
             .entries
             .iter()
-            .any(|entry| entry.message.text() == "Execute the approved plan.")
+            .any(|entry| entry.plan_execution)
     );
     h.close().await;
 }

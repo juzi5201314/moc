@@ -15,6 +15,7 @@ use moc_protocol::methods::{SessionInfo, SessionSearchHit, SessionSearchMatch};
 
 use super::SessionTable;
 use super::cache_budget::{search_entry_overhead_bytes, search_text_item_bytes};
+use super::entries::{UserInput, is_plan_execution_text};
 use super::log::{self, LineVisitor, Policy};
 use crate::error::CoreError;
 use crate::hashline::SnapshotId;
@@ -39,8 +40,14 @@ enum SearchRole {
 }
 
 impl SearchRole {
-    fn from_llm(role: moc_llm::Role) -> Option<Self> {
-        match role {
+    fn from_message(message: &SearchMessage, source: Option<UserInput>) -> Option<Self> {
+        if matches!(source, Some(UserInput::PlanExecution(_)))
+            || (source == Some(UserInput::Generated)
+                && matches!(message.content.as_slice(), [TextPart(Some(text))] if is_plan_execution_text(text)))
+        {
+            return None;
+        }
+        match message.role {
             moc_llm::Role::User => Some(Self::User),
             moc_llm::Role::Assistant => Some(Self::Assistant),
             _ => None,
@@ -288,6 +295,8 @@ struct SearchEntry {
     at_ms: u64,
     #[serde(default)]
     message: Option<SearchMessage>,
+    #[serde(default)]
+    user_input: Option<UserInput>,
 }
 
 #[derive(serde::Deserialize)]
@@ -834,7 +843,7 @@ impl LineVisitor for ExtractOrScan<'_> {
                 let Some(message) = entry.message else {
                     return Ok(());
                 };
-                let Some(role) = SearchRole::from_llm(message.role) else {
+                let Some(role) = SearchRole::from_message(&message, entry.user_input) else {
                     return Ok(());
                 };
 
@@ -1098,7 +1107,7 @@ fn collect_with_finder(
     let Some(message) = entry.message else {
         return;
     };
-    let Some(role) = SearchRole::from_llm(message.role) else {
+    let Some(role) = SearchRole::from_message(&message, entry.user_input) else {
         return;
     };
     for TextPart(text) in message.content {
@@ -1256,6 +1265,7 @@ mod tests {
             dir.path(),
             &[
                 line("message", "User", "hello Foo world"),
+                r#"{"type":"message","user_input":{"plan_execution":"plan_1"},"message":{"role":"User","content":[{"Text":"Foo"}]}}"#.to_owned(),
                 line("message", "Tool", "Foo in tool"),
                 line("message", "Assistant", "answer foo"),
                 r#"{"type":"goal_change","id":"g1","at_ms":8}"#.to_owned(),

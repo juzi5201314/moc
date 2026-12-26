@@ -9,11 +9,11 @@ use super::skills::apply_skill_invocation;
 use crate::service::CoreInner;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
-use crate::session::entries::UserInput;
+use crate::session::entries::{UserInput, execution_path, is_plan_execution_text};
 use moc_llm::Message;
 use moc_protocol::RpcError;
 use moc_protocol::RpcErrorCode;
-use moc_protocol::methods::SessionUpdate;
+use moc_protocol::methods::{InputPart, SessionUpdate};
 use std::sync::Arc;
 
 pub(super) struct Prepared {
@@ -105,12 +105,20 @@ pub(super) async fn prepare(
                 .map_err(to_rpc)?;
         }
     }
-    let (mut state_snapshot, title_snapshot, has_plan) = {
+    let (mut state_snapshot, title_snapshot, has_plan, plan_execution) = {
         let state = record.state.lock().await;
+        // Core 自动执行和前端补发共用入口，在插件改写前核对本次批准的 URI。
+        let plan_execution = match (run, params.input.as_slice()) {
+            (PromptRun::Normal, [InputPart::Text { text }]) if !state.plan_active => {
+                execution_path(text).and_then(|path| state.pending_execution_id(path))
+            }
+            _ => None,
+        };
         (
             state.metadata(),
             crate::session::persistence::TitleSnapshot::new(record, &state, false),
             !state.plans.is_empty(),
+            plan_execution,
         )
     };
     if !crate::swarm::supported(&op.capabilities.frontend) {
@@ -383,7 +391,7 @@ pub(super) async fn prepare(
         Some(message) => {
             let original_text = message.text();
             let generated = run.is_swarm_wake()
-                || (has_plan && super::title::is_generated_plan_prompt(&original_text));
+                || (has_plan && super::title::is_plan_revision(original_text.trim()));
             let rewrite = crate::service::plugin_events::message_received(
                 &plugins,
                 &plugin_context,
@@ -405,6 +413,8 @@ pub(super) async fn prepare(
             // 在 `/skill:` 展开之前提取标题原料，避免展开后的 `<system-reminder>` 污染标题。
             if super::title::is_default_title(&state_snapshot.session.title)
                 && !generated
+                && plan_execution.is_none()
+                && !(has_plan && is_plan_execution_text(original_text.trim()))
                 && goal_meta.is_none()
                 && agent_meta.is_none()
                 && !state_snapshot.session.is_subagent()
@@ -434,7 +444,9 @@ pub(super) async fn prepare(
             } else {
                 message
             };
-            user_input = if generated {
+            user_input = if let Some(id) = plan_execution {
+                UserInput::PlanExecution(id)
+            } else if generated {
                 UserInput::Generated
             } else if before_skill.content.storage_id() != message.content.storage_id() {
                 UserInput::BeforeSkill(
@@ -494,20 +506,20 @@ pub(super) async fn prepare(
                 });
             }
             (None, None, None) => {
+                let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
                 let entry = inner
                     .sessions
                     .append_user_input(&params.session_id, user_message.clone(), user_input)
                     .await
                     .map_err(to_rpc)?;
-                let entry_id = entry.id().to_owned();
+                user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
                 if *run == PromptRun::AgentUserWake {
                     op.emit(SessionUpdate::SteeringApplied {
                         id: 0,
                         text: user_message.text(),
-                        entry_id: Some(entry_id.clone()),
+                        entry_id: user_entry_id.clone(),
                     });
                 }
-                user_entry_id = Some(entry_id);
             }
         }
         if *run == PromptRun::Swarm {

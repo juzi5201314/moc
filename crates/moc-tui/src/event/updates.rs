@@ -1156,7 +1156,6 @@ pub(super) fn start_auto_prompt(
     let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
         return;
     };
-    app.push_user(prompt.clone());
     app.inflight_prompts.insert(session_id.clone());
     app.prompt_running = true;
     crate::queue::send_prompt(

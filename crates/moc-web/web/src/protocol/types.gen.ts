@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 58b4004f415a4254
+// schema sha256: cc0190f009db24a6
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -4500,6 +4500,10 @@ export interface TranscriptEntry {
    */
   job_notice?: JobInfo | null;
   message: Message1;
+  /**
+   * 批准计划时注入的正文或执行指令。保留模型上下文，不显示为用户输入。
+   */
+  plan_execution?: boolean;
   /**
    * 运行时提醒的来源标记；`None` 表示普通对话消息。
    */

@@ -2,6 +2,7 @@ use super::Entry;
 use super::EntryPayload;
 use super::HeaderFields;
 use super::SessionOrigin;
+use super::UserInput;
 use crate::ids;
 use moc_llm::Message;
 use moc_protocol::methods::SessionAutonomy;
@@ -683,6 +684,7 @@ impl Entry {
                 job_notice,
                 swarm_wake,
                 response,
+                user_input,
                 ..
             } => Some(TranscriptEntry {
                 id: id.clone(),
@@ -694,6 +696,13 @@ impl Entry {
                 agent_result: agent_result.clone(),
                 goal_round: goal.clone(),
                 reminder: reminder.clone(),
+                plan_execution: match user_input {
+                    Some(UserInput::PlanExecution(_)) => true,
+                    Some(UserInput::Generated) => message.content.with_parts(|parts| {
+                        matches!(parts, [moc_llm::ContentPart::Text(text)] if super::is_plan_execution_text(text))
+                    }),
+                    _ => false,
+                },
                 job_notice: job_notice.clone(),
                 swarm_wake: swarm_wake.clone(),
                 response: response.clone(),
@@ -739,6 +748,7 @@ impl Entry {
                 agent_result: None,
                 goal_round: None,
                 reminder: None,
+                plan_execution: false,
                 job_notice: None,
                 swarm_wake: None,
                 response: None,

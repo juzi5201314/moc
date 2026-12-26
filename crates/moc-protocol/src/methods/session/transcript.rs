@@ -216,6 +216,9 @@ pub struct TranscriptEntry {
     /// 运行时提醒的来源标记；`None` 表示普通对话消息。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminder: Option<ReminderStamp>,
+    /// 批准计划时注入的正文或执行指令。保留模型上下文，不显示为用户输入。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_execution: bool,
     /// 已送达模型的任务通知的任务快照；`None` 表示非任务通知消息。
     ///
     /// 消息本身是 `Role::Custom` 的送达原文，参与模型上下文；这个字段只给
@@ -246,6 +249,20 @@ pub struct TranscriptEntry {
 }
 
 impl TranscriptEntry {
+    /// 用户气泡、实时输入通知和历史轮次共用的判定。
+    pub fn is_plain_user(&self) -> bool {
+        self.message.role == crate::Role::User
+            && self.bash.is_none()
+            && self.agent.is_none()
+            && self.agent_result.is_none()
+            && self.compaction.is_none()
+            && self.goal_round.is_none()
+            && self.job_notice.is_none()
+            && self.swarm_wake.is_none()
+            && self.reminder.is_none()
+            && !self.plan_execution
+    }
+
     pub fn in_context(&self) -> bool {
         self.compaction.is_none()
             && self.agent_result.is_none()

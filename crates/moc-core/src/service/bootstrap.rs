@@ -544,14 +544,7 @@ impl Core {
                             );
                         } else if let Some(te) = entry.transcript_entry() {
                             match te.message.role {
-                                moc_llm::Role::User
-                                    if te.bash.is_none()
-                                        && te.agent.is_none()
-                                        && te.goal_round.is_none()
-                                        && te.reminder.is_none()
-                                        && te.job_notice.is_none()
-                                        && te.swarm_wake.is_none() =>
-                                {
+                                moc_llm::Role::User if te.is_plain_user() => {
                                     hub.publish(
                                         active_op,
                                         SessionUpdate::UserMessageCommitted {

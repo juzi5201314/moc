@@ -12,6 +12,7 @@ use moc_i18n::t;
 
 use super::entries::Entry;
 use super::entries::PtcStateChange;
+use super::entries::UserInput;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -204,6 +205,9 @@ pub struct SessionState {
     /// 上次提醒使用的间隔；清单变更后归零，下一次从初始间隔开始。
     last_todo_reminder_interval: u32,
     pub plans: Arc<Vec<PlanInfo>>,
+    /// 本会话实际执行的计划下标及其指令在 transcript 中的位置。计划原位更新，
+    /// 用户消息不参与工具结果重排，回退或派生会话时随日志重建。
+    plan_execution: Option<(usize, usize)>,
     pub child_calls: Arc<Vec<moc_protocol::methods::session::TranscriptChildCall>>,
     pub(super) child_calls_by_parent: Arc<std::collections::HashMap<String, Vec<usize>>>,
     pub ptc_state: BTreeMap<String, Arc<serde_json::Value>>,
@@ -312,6 +316,74 @@ impl SessionState {
             .iter()
             .map(super::stored::StoredEntry::to_entry)
             .collect()
+    }
+
+    /// 只认批准后首条提示。新会话的 sessionStart 插件可在批准记录后写入消息。
+    pub(crate) fn pending_execution_id(&self, path: &str) -> Option<String> {
+        use super::stored::StoredEntry;
+        for entry in self.entries.iter().rev() {
+            match entry {
+                StoredEntry::Message {
+                    entry,
+                    user_input: Some(UserInput::Generated),
+                    ..
+                } if !entry.plan_execution => {}
+                StoredEntry::Message { .. } => return None,
+                StoredEntry::Other(entry) => match entry.as_ref() {
+                    Entry::Plan {
+                        plan_id,
+                        path: approved,
+                        status,
+                        ..
+                    } => {
+                        return (*status == PlanStatus::Approved && approved == path)
+                            .then(|| plan_id.clone());
+                    }
+                    Entry::ResetBoundary { .. } => return None,
+                    _ => {}
+                },
+            }
+        }
+        None
+    }
+
+    pub(crate) fn executing_plan(&self) -> Option<(&PlanInfo, usize)> {
+        let (plan, index) = self.plan_execution?;
+        debug_assert!(plan < self.plans.len() && self.transcript[index].plan_execution);
+        let plan = &self.plans[plan];
+        (plan.status == PlanStatus::Approved).then_some((plan, index))
+    }
+
+    /// 旧会话的计划正文只留在原始日志，回放时把它投影为只读引用。
+    fn record_plan_execution(&mut self, entry: &Entry) -> Option<moc_llm::Message> {
+        let Entry::Message {
+            message,
+            user_input,
+            ..
+        } = entry
+        else {
+            unreachable!("只有计划执行消息带执行标记")
+        };
+        let (index, reference) = match user_input {
+            Some(UserInput::PlanExecution(id)) => {
+                (self.plans.iter().position(|p| p.plan_id == *id)?, None)
+            }
+            _ => message.content.with_parts(|parts| {
+                let [moc_llm::ContentPart::Text(text)] = parts else {
+                    return None;
+                };
+                let id = super::entries::legacy_plan_id(text)?;
+                let index = self.plans.iter().position(|p| p.plan_id == id)?;
+                let reference = moc_llm::Message::user_text(format!(
+                    "Read the approved plan at {} in full.",
+                    self.plans[index].path
+                ));
+                Some((index, Some(reference)))
+            })?,
+        };
+        self.plan_execution = Some((index, self.transcript.len()));
+        self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
+        reference
     }
 
     /// 用户输入来源只记在日志中；按投影下标取回，旧记录没有此字段。
@@ -429,6 +501,7 @@ impl SessionState {
             tool_calls_since_todo: 0,
             last_todo_reminder_interval: 0,
             plans: Arc::new(Vec::new()),
+            plan_execution: None,
             child_calls: Arc::new(Vec::new()),
             child_calls_by_parent: Arc::new(std::collections::HashMap::new()),
             ptc_state: BTreeMap::new(),
@@ -678,8 +751,13 @@ impl SessionState {
                 } else {
                     self.first_kept_id.clone_from(first_kept_id);
                     self.summary_model.clone_from(model);
-                    let (body, snapshot) =
+                    let (body, mut snapshot) =
                         crate::compact::checkpoint::restore(summary, reminder.as_deref());
+                    if matches!(method.as_str(), "eocc" | "grok_build")
+                        && let Some(text) = &mut snapshot
+                    {
+                        crate::compact::grok_build::reminder::restore_plan_reference(self, text);
+                    }
                     self.summary_reminder = snapshot;
                     self.summary = Some((method.clone(), body.to_owned()));
                 }
@@ -706,6 +784,7 @@ impl SessionState {
             }
             Entry::ResetBoundary { .. } => {
                 self.has_reset = true;
+                self.plan_execution = None;
                 self.reset_start = self.transcript.len();
                 self.context_start = self.reset_start;
                 self.reasoning_start = self.reset_start;
@@ -1139,7 +1218,13 @@ impl SessionState {
                 encoding: self.transcript_token_encoding,
                 protocol: None,
             };
-            let context_msg = projected.context_message();
+            let reference = if projected.plan_execution {
+                self.record_plan_execution(&entry)
+            } else {
+                None
+            };
+            let has_reference = reference.is_some();
+            let context_msg = reference.or_else(|| projected.context_message());
             let tokens = context_msg.as_ref().map_or(0, |message| {
                 counter.entry_message_tokens(message, projected.response.as_ref())
             });
@@ -1147,6 +1232,7 @@ impl SessionState {
             if let Some(message) = context_msg
                 && (projected.bash.is_some()
                     || projected.agent.is_some()
+                    || has_reference
                     || projected.swarm_wake.is_some())
             {
                 Arc::make_mut(&mut self.wrapped_context_messages).insert(index, message);
@@ -1271,7 +1357,8 @@ impl SessionState {
         replacement.message.content = content;
         *projected = Arc::new(replacement);
         *entry = Arc::clone(projected);
-        if self.wrapped_context_messages.contains_key(&index) {
+        // 归档只替换存储介质，旧计划正文对应的简短引用仍须保留。
+        if !projected.plan_execution && self.wrapped_context_messages.contains_key(&index) {
             Arc::make_mut(&mut self.wrapped_context_messages).remove(&index);
         }
     }

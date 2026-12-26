@@ -15539,6 +15539,10 @@
           "$ref": "#/$defs/Message",
           "description": "内容；复用 `moc-llm` 的消息类型。"
         },
+        "plan_execution": {
+          "description": "批准计划时注入的正文或执行指令。保留模型上下文，不显示为用户输入。",
+          "type": "boolean"
+        },
         "reminder": {
           "anyOf": [
             {

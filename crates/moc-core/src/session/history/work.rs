@@ -45,20 +45,8 @@ struct TurnOutline {
     reply: String,
 }
 
-fn is_user_entry(entry: &TranscriptEntry) -> bool {
-    entry.bash.is_none()
-        && entry.message.role == Role::User
-        && entry.agent.is_none()
-        && entry.agent_result.is_none()
-        && entry.compaction.is_none()
-        && entry.goal_round.is_none()
-        && entry.job_notice.is_none()
-        && entry.swarm_wake.is_none()
-        && entry.reminder.is_none()
-}
-
 fn starts_turn(entry: &TranscriptEntry) -> bool {
-    entry.bash.is_some() || is_user_entry(entry)
+    entry.bash.is_some() || entry.is_plain_user()
 }
 
 fn visible_reasoning(reasoning: &ReasoningBlock) -> bool {
@@ -296,7 +284,7 @@ pub(super) fn earlier_outline(frozen: &FrozenPageRefs, count: usize) -> Vec<Hist
 
 fn summarize_outline(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<TurnOutline> {
     let head = &frozen.transcript[start];
-    if !is_user_entry(head) {
+    if !head.is_plain_user() {
         return None;
     }
     let prompt = extract_user_prompt(head);

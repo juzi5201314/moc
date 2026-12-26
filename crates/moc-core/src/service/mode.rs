@@ -15,7 +15,7 @@ use super::operation::{OperationContext, OperationGuard};
 use super::{CoreInner, to_rpc};
 use crate::compact;
 use crate::error::CoreError;
-use crate::session::entries::{EntryPayload, SessionOrigin};
+use crate::session::entries::{EntryPayload, SessionOrigin, plan_execution_prompt};
 use crate::session::store::now_ms;
 use moc_i18n::t;
 
@@ -428,12 +428,16 @@ async fn approve_plan_body(
         .map_err(to_rpc)?;
     let execution_model = config.resolve_model(&state.model).map_err(to_rpc)?;
 
+    let auto_prompt = Some(plan_execution_prompt(&plan.path));
     if params.action == PlanAction::ExecuteCompacted {
         compact::manual(
             inner,
             op,
             &params.session_id,
-            Some("Preserve the plan and key decisions"),
+            Some(&format!(
+                "The selected plan is {}. Preserve its URI, progress and key decisions. Do not copy the plan text.",
+                plan.path
+            )),
             None,
             Some(plan.markdown.as_str()),
         )
@@ -518,42 +522,18 @@ async fn approve_plan_body(
                     .map_err(to_rpc)?;
             }
         }
-        inner
-            .sessions
-            .append_user_input(
-                &fork.id,
-                moc_llm::Message::user_text(format!(
-                    "<active-plan id=\"{}\">\n{}\n</active-plan>",
-                    plan.plan_id, plan.markdown
-                )),
-                crate::session::entries::UserInput::Generated,
-            )
-            .await
-            .map_err(to_rpc)?;
         set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
         return Ok(SessionPlanApproveResult {
             session_id: fork.id,
             engine: fork_engine,
             plan_active: false,
-            auto_prompt: Some("Execute the approved plan.".into()),
-            plan_markdown: Some(plan.markdown),
+            auto_prompt,
+            plan_markdown: None,
             started_operation_id: None,
         });
     }
 
     set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
-    inner
-        .sessions
-        .append_user_input(
-            &params.session_id,
-            moc_llm::Message::user_text(format!(
-                "<active-plan id=\"{}\">\n{}\n</active-plan>",
-                plan.plan_id, plan.markdown
-            )),
-            crate::session::entries::UserInput::Generated,
-        )
-        .await
-        .map_err(to_rpc)?;
     // 批准 = 退出 plan 模式并在当前引擎上继续执行；引擎本身不变。
     let (old_grill, had_decisions) = {
         let state = record.state.lock().await;
@@ -575,7 +555,7 @@ async fn approve_plan_body(
         session_id: params.session_id,
         engine: state.engine,
         plan_active: false,
-        auto_prompt: Some("Execute the approved plan.".into()),
+        auto_prompt,
         plan_markdown: None,
         started_operation_id: None,
     })

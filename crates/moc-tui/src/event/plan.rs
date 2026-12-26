@@ -995,6 +995,7 @@ pub(crate) fn apply_plan_revised(
     match result {
         Ok(result) => {
             app.set_modal(None);
+            app.push_user(result.prompt.clone());
             start_auto_prompt(app, connection, Some(result.prompt));
         }
         Err(error) => {
