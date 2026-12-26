@@ -1,16 +1,17 @@
 //! 会话列表的轻量投影：每个 zstd 帧只暂存最终元数据，校验通过后提交。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use moc_llm::FinishReason;
 use moc_protocol::{
     GrillIntensity, PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission,
-    SuspendReasonKind,
+    SuspendReasonKind, SwarmPhase,
 };
 
 use super::super::entries::{Entry, PersistedEngine};
 use super::super::log::{self, LineVisitor, Policy};
+use super::super::state::{ModelUsage, SessionUsageSnapshot};
 use crate::error::CoreError;
 
 /// 冷扫描单条会话的可缓存元信息。
@@ -25,6 +26,8 @@ pub(in crate::session) struct CachedListing {
     pub has_message: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retired_actor: bool,
+    #[serde(default, skip_serializing_if = "SessionUsageSnapshot::is_empty")]
+    pub usage: SessionUsageSnapshot,
     /// 仅复用本进程严格校验过的行位置，不把正文或外部索引写入列表缓存。
     #[serde(skip)]
     pub agent_message: Option<Option<log::LinePosition>>,
@@ -42,6 +45,12 @@ pub(super) fn read_session_info_sync(
         retired_actor: false,
         last_finish_reason: None,
         suspend_reason: None,
+        usage: SessionUsageSnapshot::default(),
+        active_swarm: None,
+        strict_chain_ok: true,
+        last_entry_id: None,
+        last_assistant: None,
+        assistant_remaining: 0,
         pending: Pending::default(),
         submitted_plans: HashSet::new(),
     };
@@ -54,7 +63,8 @@ pub(super) fn read_session_info_sync(
                 suspend_reason: listing.suspend_reason,
                 has_message: listing.has_message,
                 retired_actor: listing.retired_actor,
-                agent_message: None,
+                usage: listing.usage,
+                agent_message: listing.strict_chain_ok.then_some(listing.last_assistant),
             },
             listing.has_message,
         )
@@ -64,6 +74,10 @@ pub(super) fn read_session_info_sync(
 /// 忽略大消息字段，不构造正文、工具参数或思维链的对象树。
 #[derive(serde::Deserialize)]
 struct Metadata {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     at_ms: u64,
@@ -84,6 +98,8 @@ struct Metadata {
     #[serde(default)]
     message: Option<MessageMeta>,
     #[serde(default)]
+    tool: Option<ToolMeta>,
+    #[serde(default)]
     bash: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     agent: Option<serde::de::IgnoredAny>,
@@ -97,6 +113,16 @@ struct Metadata {
     plan_id: Option<String>,
     #[serde(default)]
     status: Option<PlanStatus>,
+    #[serde(default)]
+    usage: Option<moc_llm::Usage>,
+    #[serde(default)]
+    active_ms: Option<u64>,
+    #[serde(default)]
+    ttft_ms: Option<u64>,
+    #[serde(default)]
+    outcome: Option<crate::service::CallOutcome>,
+    #[serde(default)]
+    commit: Option<SwarmCommitMeta>,
 }
 
 #[derive(serde::Deserialize)]
@@ -104,12 +130,32 @@ struct MessageMeta {
     role: moc_llm::Role,
 }
 
+#[derive(serde::Deserialize)]
+struct ToolMeta {
+    #[serde(default)]
+    duration_ms: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct SwarmCommitMeta {
+    summary: SwarmSummaryMeta,
+}
+
+#[derive(serde::Deserialize)]
+struct SwarmSummaryMeta {
+    swarm_id: String,
+    root_id: String,
+    phase: SwarmPhase,
+}
+
 /// 帧大小与消息数量无关：每个字段只保留本帧最后一次变化，不复制已提交的 SessionInfo。
 #[derive(Default)]
 struct Pending {
     header_seen: bool,
     header: Option<SessionInfo>,
+    header_id: Option<String>,
     retired_actor: bool,
+    swarm_member: Option<crate::swarm::MemberRef>,
     skip: bool,
     has_message: bool,
     updated_at_ms: Option<u64>,
@@ -126,6 +172,16 @@ struct Pending {
     last_finish_reason: Option<Option<FinishReason>>,
     /// 本帧内 `suspend_reason` 的最后一次变化：`Some(None)` 表示新轮开始或重置清空了旧挂起原因。
     suspend_reason: Option<Option<SuspendReasonKind>>,
+    tool_ms: u64,
+    model_usage: BTreeMap<String, ModelUsage>,
+    swarm_usage: BTreeMap<String, ModelUsage>,
+    /// 本帧内发生过重置或切到新蜂群 ID 时置位，提交时以 `swarm_usage` 覆盖而非合并旧值。
+    swarm_reset: bool,
+    /// 本帧内激活蜂群的最新投影：`None` 表示未变更，`Some(None)` 表示已重置。
+    swarm_state: Option<Option<(String, SwarmPhase)>>,
+    chain_broken: bool,
+    last_entry_id: Option<String>,
+    assistant_state: Option<(Option<log::LinePosition>, usize)>,
 }
 
 struct Listing<'path> {
@@ -137,20 +193,42 @@ struct Listing<'path> {
     retired_actor: bool,
     last_finish_reason: Option<FinishReason>,
     suspend_reason: Option<SuspendReasonKind>,
+    usage: SessionUsageSnapshot,
+    active_swarm: Option<(String, SwarmPhase)>,
+    strict_chain_ok: bool,
+    last_entry_id: Option<String>,
+    last_assistant: Option<log::LinePosition>,
+    assistant_remaining: usize,
     pending: Pending,
     submitted_plans: HashSet<String>,
 }
 
 impl LineVisitor for Listing<'_> {
-    fn line(&mut self, line: &[u8], _: log::LinePosition) -> Result<(), CoreError> {
+    fn line(&mut self, line: &[u8], position: log::LinePosition) -> Result<(), CoreError> {
         if !self.header_seen && !self.pending.header_seen {
             self.pending.header_seen = true;
             let header: Entry = serde_json::from_slice(line)
                 .map_err(|error| CoreError::Session(format!("{}：{error}", self.path.display())))?;
             self.pending.header = header.session_info(None);
-            self.pending.retired_actor =
-                matches!(header, Entry::Header { agent: Some(agent), .. } if agent.retired_actor());
+            self.pending.header_id = Some(header.id().to_owned());
+            match &header {
+                Entry::Header { version, agent, .. } => {
+                    if *version != 1 {
+                        self.pending.chain_broken = true;
+                    }
+                    if let Some(agent) = agent {
+                        self.pending.retired_actor = agent.retired_actor();
+                        self.pending.swarm_member = agent.swarm.clone();
+                    }
+                }
+                _ => {
+                    self.pending.chain_broken = true;
+                }
+            }
             self.pending.skip = self.pending.header.is_none();
+            if self.pending.skip {
+                self.pending.chain_broken = true;
+            }
             return Ok(());
         }
         if self.skip || self.pending.skip {
@@ -161,10 +239,61 @@ impl LineVisitor for Listing<'_> {
             Err(error) => {
                 // 明文的坏记录仍按有内容处理；压缩帧损坏则在 finish_frame 整体丢弃。
                 self.pending.has_message = true;
+                self.pending.chain_broken = true;
                 tracing::warn!(path = %self.path.display(), %error, "跳过损坏的 transcript 记录");
                 return Ok(());
             }
         };
+        if self.strict_chain_ok && !self.pending.chain_broken {
+            let expected_parent = self
+                .pending
+                .last_entry_id
+                .as_deref()
+                .or(self.pending.header_id.as_deref())
+                .or(self.last_entry_id.as_deref());
+            match (expected_parent, metadata.id, metadata.parent_id) {
+                (Some(prev), Some(id), Some(parent_id)) if !id.is_empty() && parent_id == prev => {
+                    self.pending.last_entry_id = Some(id);
+                    let state = self
+                        .pending
+                        .assistant_state
+                        .get_or_insert((self.last_assistant, self.assistant_remaining));
+                    match metadata.kind.as_str() {
+                        "message" => match &metadata.message {
+                            Some(message) if message.role == moc_llm::Role::Assistant => {
+                                *state = (Some(position), super::AGENT_MESSAGE_WINDOW);
+                            }
+                            Some(_) => {
+                                if state.1 > 0 {
+                                    state.1 -= 1;
+                                    if state.1 == 0 {
+                                        state.0 = None;
+                                    }
+                                }
+                            }
+                            None => {
+                                self.pending.chain_broken = true;
+                            }
+                        },
+                        "compaction" => {
+                            if state.1 > 0 {
+                                state.1 -= 1;
+                                if state.1 == 0 {
+                                    state.0 = None;
+                                }
+                            }
+                        }
+                        "header" => {
+                            self.pending.chain_broken = true;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {
+                    self.pending.chain_broken = true;
+                }
+            }
+        }
         self.pending.updated_at_ms = Some(metadata.at_ms);
         match metadata.kind.as_str() {
             "title_change" => {
@@ -227,6 +356,11 @@ impl LineVisitor for Listing<'_> {
             }
             "message" => {
                 self.pending.has_message = true;
+                if metadata.bash.is_none()
+                    && let Some(duration_ms) = metadata.tool.and_then(|tool| tool.duration_ms)
+                {
+                    self.pending.tool_ms = self.pending.tool_ms.saturating_add(duration_ms);
+                }
                 if let Some(message) = metadata.message {
                     if message.role == moc_llm::Role::User
                         && metadata.bash.is_none()
@@ -253,6 +387,56 @@ impl LineVisitor for Listing<'_> {
                     }
                 }
             }
+            "usage" => {
+                if let (Some(model), Some(usage), Some(active_ms)) =
+                    (metadata.model, metadata.usage, metadata.active_ms)
+                {
+                    let request = ModelUsage::from_entry(
+                        usage,
+                        active_ms,
+                        metadata.ttft_ms,
+                        metadata.outcome.as_ref(),
+                    );
+                    self.pending
+                        .model_usage
+                        .entry(model.clone())
+                        .or_default()
+                        .merge(&request);
+                    let active_swarm = match &self.pending.swarm_state {
+                        Some(state) => state.as_ref(),
+                        None => self.active_swarm.as_ref(),
+                    };
+                    if active_swarm.is_some_and(|(_, phase)| *phase != SwarmPhase::Off) {
+                        self.pending
+                            .swarm_usage
+                            .entry(model)
+                            .or_default()
+                            .merge(&request);
+                    }
+                }
+            }
+            "swarm_commit" => {
+                let session_id = self
+                    .pending
+                    .header
+                    .as_ref()
+                    .or(self.info.as_ref())
+                    .map(|info| info.id.as_str());
+                if let Some(commit) = metadata.commit
+                    && Some(commit.summary.root_id.as_str()) == session_id
+                {
+                    let current_id = match &self.pending.swarm_state {
+                        Some(state) => state.as_ref().map(|(id, _)| id.as_str()),
+                        None => self.active_swarm.as_ref().map(|(id, _)| id.as_str()),
+                    };
+                    if current_id != Some(commit.summary.swarm_id.as_str()) {
+                        self.pending.swarm_usage.clear();
+                        self.pending.swarm_reset = true;
+                    }
+                    self.pending.swarm_state =
+                        Some(Some((commit.summary.swarm_id, commit.summary.phase)));
+                }
+            }
             "session_suspend" => {
                 if let Some(reason) = metadata.reason {
                     self.pending.suspend_reason = Some(Some(reason));
@@ -261,6 +445,9 @@ impl LineVisitor for Listing<'_> {
             "reset_boundary" => {
                 self.pending.last_finish_reason = Some(None);
                 self.pending.suspend_reason = Some(None);
+                self.pending.swarm_usage.clear();
+                self.pending.swarm_reset = true;
+                self.pending.swarm_state = Some(None);
             }
             _ => {}
         }
@@ -270,13 +457,29 @@ impl LineVisitor for Listing<'_> {
     fn finish_frame(&mut self, valid: bool) {
         let pending = std::mem::take(&mut self.pending);
         if !valid {
+            self.strict_chain_ok = false;
             return;
         }
         if pending.header_seen {
             self.header_seen = true;
             self.info = pending.header;
             self.retired_actor = pending.retired_actor;
+            self.usage.swarm_member = pending.swarm_member;
             self.skip = pending.skip;
+            if let Some(id) = pending.header_id {
+                self.last_entry_id = Some(id);
+            }
+        }
+        if pending.chain_broken {
+            self.strict_chain_ok = false;
+        } else if self.strict_chain_ok {
+            if let Some(id) = pending.last_entry_id {
+                self.last_entry_id = Some(id);
+            }
+            if let Some((pos, rem)) = pending.assistant_state {
+                self.last_assistant = pos;
+                self.assistant_remaining = rem;
+            }
         }
         self.has_message |= pending.has_message;
         let Some(info) = self.info.as_mut() else {
@@ -326,6 +529,30 @@ impl LineVisitor for Listing<'_> {
         }
         if let Some(reason) = pending.suspend_reason {
             self.suspend_reason = reason;
+        }
+        if pending.tool_ms > 0 {
+            self.usage.tool_ms = self.usage.tool_ms.saturating_add(pending.tool_ms);
+        }
+        for (model, delta) in pending.model_usage {
+            self.usage
+                .model_usage
+                .entry(model)
+                .or_default()
+                .merge(&delta);
+        }
+        if pending.swarm_reset {
+            self.usage.swarm_usage = pending.swarm_usage;
+        } else {
+            for (model, delta) in pending.swarm_usage {
+                self.usage
+                    .swarm_usage
+                    .entry(model)
+                    .or_default()
+                    .merge(&delta);
+            }
+        }
+        if let Some(state) = pending.swarm_state {
+            self.active_swarm = state;
         }
     }
 }

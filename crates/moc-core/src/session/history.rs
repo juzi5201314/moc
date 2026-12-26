@@ -413,6 +413,45 @@ impl SessionTable {
         self.store.last_agent_message(session_id).await
     }
 
+    /// 批量读取多条子会话最近 128 条展示记录中的末条助手回复：已驻留内存的直接读取，未加载的并行批量扫描。
+    pub(crate) async fn last_agent_messages(
+        &self,
+        session_ids: &[String],
+    ) -> std::collections::HashMap<String, String> {
+        let mut results = std::collections::HashMap::with_capacity(session_ids.len());
+        let mut loaded_records = Vec::new();
+        let mut cold_ids = Vec::new();
+        {
+            let records = self.records.read();
+            for id in session_ids {
+                if let Some(record) = records.get(id) {
+                    loaded_records.push((id.clone(), Arc::clone(record)));
+                } else {
+                    cold_ids.push(id.clone());
+                }
+            }
+        }
+        for (id, record) in loaded_records {
+            let entry = record
+                .state
+                .lock()
+                .await
+                .transcript
+                .iter()
+                .rev()
+                .take(super::store::AGENT_MESSAGE_WINDOW)
+                .find(|entry| entry.message.role == moc_llm::Role::Assistant)
+                .cloned();
+            if let Some(entry) = entry {
+                results.insert(id, entry.message.text());
+            }
+        }
+        if !cold_ids.is_empty() {
+            results.extend(self.store.last_agent_messages(&cold_ids).await);
+        }
+        results
+    }
+
     /// 加载可展示的消息；不进入 transcript 的 entry 只更新会话状态，不出现在列表里。
     pub async fn load(
         &self,

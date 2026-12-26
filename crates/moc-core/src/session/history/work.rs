@@ -355,7 +355,7 @@ fn extract_user_prompt(entry: &TranscriptEntry) -> String {
 
 fn extract_reply_preview(entries: &[Arc<TranscriptEntry>]) -> String {
     for entry in entries.iter().rev() {
-        if entry.message.role != Role::Assistant {
+        if entry.message.role != Role::Assistant || !entry.message.content.has_text() {
             continue;
         }
         let found = entry.message.content.with_parts(|parts| {

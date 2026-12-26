@@ -176,17 +176,18 @@ pub use transcript::read_entries_sync;
 pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
 
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
-const LISTING_CACHE: &str = ".session-list-v7.json";
+const LISTING_CACHE: &str = ".session-list-v8.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 /// 限制单次冷扫描并行解压线程数，避免多核机器在 `spawn_blocking` 内创建过多 OS 线程。
 const MAX_DECODE_WORKERS: usize = 8;
-const OBSOLETE_LISTING_CACHES: [&str; 6] = [
+const OBSOLETE_LISTING_CACHES: [&str; 7] = [
     ".session-list-v1.json",
     ".session-list-v2.json",
     ".session-list-v3.json",
     ".session-list-v4.json",
     ".session-list-v5.json",
     ".session-list-v6.json",
+    ".session-list-v7.json",
 ];
 
 type ScanOutcome = Result<Arc<Vec<PersistedSessionSummary>>, String>;
@@ -209,7 +210,7 @@ struct CacheWriterState {
     running: bool,
 }
 
-/// 后台串行写回 `.session-list-v7.json`，避免调用方阻塞在磁盘落盘上，同时防止旧快照覆盖新快照。
+/// 后台串行写回 `.session-list-v8.json`，避免调用方阻塞在磁盘落盘上，同时防止旧快照覆盖新快照。
 struct ListingCacheWriter {
     path: PathBuf,
     listing_dirty: Arc<AtomicBool>,
@@ -381,6 +382,7 @@ struct ScanContext {
     index: Arc<RwLock<HashMap<String, SessionPaths>>>,
     listings: Arc<RwLock<Listings>>,
     listing_loaded: Arc<AtomicBool>,
+    listing_load_lock: Arc<parking_lot::Mutex<()>>,
     listing_dirty: Arc<AtomicBool>,
     in_flight_scan: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
     cache_writer: Arc<ListingCacheWriter>,
@@ -404,21 +406,11 @@ impl ScanContext {
         let index = Arc::clone(&self.index);
         let listings = Arc::clone(&self.listings);
         let listing_loaded = Arc::clone(&self.listing_loaded);
+        let listing_load_lock = Arc::clone(&self.listing_load_lock);
         let listing_dirty = Arc::clone(&self.listing_dirty);
 
         let (result, snapshot_to_persist) = moc_shared::task::spawn_blocking(move || {
-            if !listing_loaded.load(Ordering::Acquire) {
-                // v1 会列出只有簿记的幽灵会话，v2 可能采纳 checksum 未通过的帧，v3 未投影待审计划数，v4 未投影末次结束原因，v5 未投影挂起原因与消息存在标记，v6 未区分已退役的编排角色；旧投影作废。
-                for obsolete in OBSOLETE_LISTING_CACHES {
-                    let _ = std::fs::remove_file(root.join(obsolete));
-                }
-                let cached = read_listing_cache(&root.join(LISTING_CACHE));
-                let mut guard = listings.write();
-                for (path, info) in cached {
-                    guard.entry(path).or_insert(info);
-                }
-                listing_loaded.store(true, Ordering::Release);
-            }
+            ensure_listing_cache_loaded(&root, &listings, &listing_loaded, &listing_load_lock);
 
             let paths = journals_under_sync(&root, &root, false, true)?;
             let existing: HashSet<&PathBuf> = paths.iter().collect();
@@ -450,7 +442,7 @@ impl ScanContext {
     }
 }
 
-/// 持久化会话列表摘要：包含基本元信息、最近终态、挂起原因及是否已写入消息。
+/// 持久化会话列表摘要：包含基本元信息、最近终态、挂起原因、累计用量及是否已写入消息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedSessionSummary {
     pub info: moc_protocol::methods::SessionInfo,
@@ -458,6 +450,7 @@ pub struct PersistedSessionSummary {
     pub suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
     pub has_message: bool,
     pub retired_actor: bool,
+    pub usage: super::state::SessionUsageSnapshot,
 }
 
 /// 会话文件的发现、创建、读取和删除。
@@ -467,6 +460,7 @@ pub struct SessionStore {
     /// 元信息缓存只在日志版本完全相同时复用；跨进程修改仍以磁盘为准。
     listings: Arc<RwLock<Listings>>,
     listing_loaded: Arc<AtomicBool>,
+    listing_load_lock: Arc<parking_lot::Mutex<()>>,
     listing_dirty: Arc<AtomicBool>,
     /// 多个并发刷新共享同一次扫描结果，不再串行排队或阻塞在缓存落盘上。
     in_flight_scan: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
@@ -497,6 +491,7 @@ impl SessionStore {
             index: Arc::new(RwLock::new(HashMap::new())),
             listings: Arc::new(RwLock::new(HashMap::new())),
             listing_loaded: Arc::new(AtomicBool::new(false)),
+            listing_load_lock: Arc::new(parking_lot::Mutex::new(())),
             listing_dirty,
             in_flight_scan: Arc::new(parking_lot::Mutex::new(None)),
             next_scan_id: Arc::new(AtomicU64::new(1)),
@@ -532,6 +527,7 @@ impl SessionStore {
             index: Arc::clone(&self.index),
             listings: Arc::clone(&self.listings),
             listing_loaded: Arc::clone(&self.listing_loaded),
+            listing_load_lock: Arc::clone(&self.listing_load_lock),
             listing_dirty: Arc::clone(&self.listing_dirty),
             in_flight_scan: Arc::clone(&self.in_flight_scan),
             cache_writer: Arc::clone(&self.cache_writer),
@@ -1032,12 +1028,26 @@ impl SessionStore {
         let root = Arc::clone(&self.root);
         let index = Arc::clone(&self.index);
         let listings = Arc::clone(&self.listings);
+        let listing_loaded = Arc::clone(&self.listing_loaded);
+        let listing_load_lock = Arc::clone(&self.listing_load_lock);
         let listing_dirty = Arc::clone(&self.listing_dirty);
-        moc_shared::task::spawn_blocking(move || {
-            summaries_for_unlocked_sync(&root, &index, &listings, &listing_dirty, paths)
+        let (summaries, snapshot_to_persist) = moc_shared::task::spawn_blocking(move || {
+            ensure_listing_cache_loaded(&root, &listings, &listing_loaded, &listing_load_lock);
+            let summaries =
+                summaries_for_unlocked_sync(&root, &index, &listings, &listing_dirty, paths);
+            let snapshot = if listing_dirty.swap(false, Ordering::AcqRel) {
+                Some(listings.read().clone())
+            } else {
+                None
+            };
+            (summaries, snapshot)
         })
         .await
-        .map_err(|error| CoreError::Session(error.to_string()))
+        .map_err(|error| CoreError::Session(error.to_string()))?;
+        if let Some(snapshot) = snapshot_to_persist {
+            self.cache_writer.schedule(snapshot);
+        }
+        Ok(summaries)
     }
 
     /// 删除 transcript 和 sidecar；调用方须在删除期间持有写租约，结束后再释放。
@@ -1062,6 +1072,32 @@ impl SessionStore {
         }
         Ok(())
     }
+}
+
+/// 进程内仅加载一次磁盘列表缓存，并顺带清理旧版本缓存文件。
+fn ensure_listing_cache_loaded(
+    root: &Path,
+    listings: &RwLock<Listings>,
+    listing_loaded: &AtomicBool,
+    listing_load_lock: &parking_lot::Mutex<()>,
+) {
+    if listing_loaded.load(Ordering::Acquire) {
+        return;
+    }
+    let _guard = listing_load_lock.lock();
+    if listing_loaded.load(Ordering::Acquire) {
+        return;
+    }
+    // v1..v7 投影字段不完整（v7 缺少累计用量与蜂群成员身份）；旧缓存作废。
+    for obsolete in OBSOLETE_LISTING_CACHES {
+        let _ = std::fs::remove_file(root.join(obsolete));
+    }
+    let cached = read_listing_cache(&root.join(LISTING_CACHE));
+    let mut guard = listings.write();
+    for (path, info) in cached {
+        guard.entry(path).or_insert(info);
+    }
+    listing_loaded.store(true, Ordering::Release);
 }
 
 /// 这是派生缓存而非日志；不完整、旧版本或损坏的内容都不影响会话恢复。
@@ -1252,6 +1288,7 @@ fn summaries_for_unlocked_sync(
                 suspend_reason: item.suspend_reason,
                 has_message: item.has_message,
                 retired_actor: item.retired_actor,
+                usage: item.usage,
             });
         }
     }

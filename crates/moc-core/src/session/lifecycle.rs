@@ -177,40 +177,80 @@ impl SessionTable {
             rewind_stash: parking_lot::Mutex::new(Vec::new()),
             orphaned_agents: parking_lot::Mutex::new(orphaned_agents),
         });
-        let mut records = self.records.write();
-        let record = Arc::clone(records.entry(session_id.to_owned()).or_insert(record));
-        let mut idle: Vec<_> = records
-            .iter()
-            .filter(|(_, record)| !record.pinned.load(Ordering::Acquire))
-            .map(|(id, record)| {
-                (
-                    id.clone(),
-                    record.accessed.load(Ordering::Relaxed),
-                    record.cache_bytes,
-                )
-            })
-            .collect();
-        idle.sort_unstable_by_key(|(_, accessed, _)| *accessed);
-        let mut bytes = idle
-            .iter()
-            .fold(0usize, |sum, (_, _, size)| sum.saturating_add(*size));
-        let mut count = idle.len();
-        for (id, _, size) in idle {
-            if count <= 4 && bytes <= 64 * 1024 * 1024 {
-                break;
+        let mut evicted = Vec::new();
+        let record = {
+            let mut records = self.records.write();
+            let record = Arc::clone(records.entry(session_id.to_owned()).or_insert(record));
+            let mut idle: Vec<_> = records
+                .iter()
+                .filter(|(_, record)| !record.pinned.load(Ordering::Acquire))
+                .map(|(id, record)| {
+                    (
+                        id.clone(),
+                        record.accessed.load(Ordering::Relaxed),
+                        record.cache_bytes,
+                    )
+                })
+                .collect();
+            idle.sort_unstable_by_key(|(_, accessed, _)| *accessed);
+            let mut bytes = idle
+                .iter()
+                .fold(0usize, |sum, (_, _, size)| sum.saturating_add(*size));
+            let mut count = idle.len();
+            for (id, _, size) in idle {
+                if count <= 4 && bytes <= 64 * 1024 * 1024 {
+                    break;
+                }
+                // Arc 只由表持有才可移除：在途 RPC、提示锁或工具仍使用时不能产生第二份 record。
+                if records.get(&id).is_some_and(|record| {
+                    Arc::strong_count(record) == 1
+                        && Arc::strong_count(&record.state) == 1
+                        && Arc::strong_count(&record.prompt_lock) == 1
+                }) {
+                    if let Some(removed) = records.remove(&id) {
+                        evicted.push(removed);
+                    }
+                    bytes = bytes.saturating_sub(size);
+                    count -= 1;
+                }
             }
-            // Arc 只由表持有才可移除：在途 RPC、提示锁或工具仍使用时不能产生第二份 record。
-            if records.get(&id).is_some_and(|record| {
-                Arc::strong_count(record) == 1
-                    && Arc::strong_count(&record.state) == 1
-                    && Arc::strong_count(&record.prompt_lock) == 1
-            }) {
-                records.remove(&id);
-                bytes = bytes.saturating_sub(size);
-                count -= 1;
-            }
+            record
+        };
+        for removed in &evicted {
+            self.cache_record_listing(removed).await;
         }
         Ok(record)
+    }
+
+    /// 仅返回当前已驻留内存的会话句柄，绝不触发磁盘冷加载。
+    pub(crate) fn get_loaded(&self, session_id: &str) -> Option<Arc<SessionRecord>> {
+        self.records.read().get(session_id).cloned()
+    }
+
+    /// 把已加载会话的最新摘要与累计用量写回 `SessionStore` 列表缓存，淘汰/卸载后免重扫磁盘。
+    pub(crate) async fn cache_record_listing(&self, record: &SessionRecord) {
+        // 与 append/rewrite 同一锁顺序，版本和状态必须来自同一次提交。
+        let file = record.file.lock().await;
+        if let Some(file) = file.as_ref() {
+            let state = record.state.lock().await;
+            let has_message = state
+                .entries
+                .iter()
+                .any(|stored| stored.message_entry().is_some());
+            self.store.cache_listing(
+                &record.paths.transcript,
+                file.revision(),
+                has_message.then(|| super::store::CachedListing {
+                    info: state.session_info(),
+                    last_finish_reason: state.last_finish_reason.clone(),
+                    suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
+                    has_message,
+                    retired_actor: state.retired_actor(),
+                    usage: state.usage_snapshot(),
+                    agent_message: None,
+                }),
+            );
+        }
     }
 
     /// 该会话当前标记为孤儿的子代理 id。
@@ -267,27 +307,7 @@ impl SessionTable {
     ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
         let records: Vec<_> = self.records.read().values().cloned().collect();
         for record in records {
-            // 与 append/rewrite 同一锁顺序，版本和状态必须来自同一次提交。
-            let file = record.file.lock().await;
-            if let Some(file) = file.as_ref() {
-                let state = record.state.lock().await;
-                let has_message = state
-                    .entries
-                    .iter()
-                    .any(|stored| stored.message_entry().is_some());
-                self.store.cache_listing(
-                    &record.paths.transcript,
-                    file.revision(),
-                    has_message.then(|| super::store::CachedListing {
-                        info: state.session_info(),
-                        last_finish_reason: state.last_finish_reason.clone(),
-                        suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
-                        has_message,
-                        retired_actor: state.retired_actor(),
-                        agent_message: None,
-                    }),
-                );
-            }
+            self.cache_record_listing(&record).await;
         }
         let summaries = self.store.list_summaries_unlocked().await?;
         Ok(summaries
@@ -450,6 +470,7 @@ impl SessionTable {
                     suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
                     has_message,
                     retired_actor: state.retired_actor(),
+                    usage: state.usage_snapshot(),
                 },
             );
         }
@@ -478,6 +499,7 @@ impl SessionTable {
     pub async fn unload(&self, session_id: &str) -> Result<(), CoreError> {
         let record = self.get(session_id).await?;
         let _prompt = record.try_prompt_lock()?;
+        self.cache_record_listing(&record).await;
         self.unload_locked(session_id, &record);
         Ok(())
     }

@@ -388,35 +388,77 @@ pub(crate) async fn view(
     }
     let mut wake_by_member = wake_summaries(&tx.store.posts, &tx.state.view.members, &last_by_author);
     drop(tx.store);
-    reconcile_members(inner, &mut tx.state).await;
+    let mut cached_descendants = None;
+    reconcile_members_with_summaries(inner, &mut tx.state, &mut cached_descendants).await;
+
+    // 一次加锁取出所有活跃工蜂的实时活动摘要，避免在成员循环内反复加锁。
+    let live_activities: std::collections::HashMap<String, String> = {
+        let agents = inner.agents.lock().await;
+        tx.state
+            .view
+            .members
+            .iter()
+            .filter_map(|m| {
+                if m.status != SwarmStatus::Working || m.suspended || m.kind.is_none() {
+                    return None;
+                }
+                let id = m.session_id.as_ref()?;
+                let rt = agents
+                    .items
+                    .get(id)
+                    .filter(|rt| crate::agents::live(rt.info.status))?;
+                let activity = rt
+                    .active_tools
+                    .values()
+                    .max_by_key(|a| a.started_at)
+                    .and_then(|a| format_swarm_activity(&a.summary))
+                    .or_else(|| {
+                        rt.last_progress
+                            .as_ref()
+                            .and_then(|p| format_swarm_activity(&p.summary))
+                    })?;
+                Some((id.clone(), activity))
+            })
+            .collect()
+    };
+
+    let mut unloaded_stats_needed = false;
     for m in &mut tx.state.view.members {
         if (m.status == SwarmStatus::Working || m.kind.is_none())
             && let Some(id) = &m.session_id
         {
             if m.status == SwarmStatus::Working && !m.suspended && m.kind.is_some() {
-                let live = {
-                    let agents = inner.agents.lock().await;
-                    agents
-                        .items
-                        .get(id)
-                        .filter(|rt| crate::agents::live(rt.info.status))
-                        .and_then(|rt| {
-                            rt.active_tools
-                                .values()
-                                .max_by_key(|a| a.started_at)
-                                .and_then(|a| format_swarm_activity(&a.summary))
-                                .or_else(|| {
-                                    rt.last_progress
-                                        .as_ref()
-                                        .and_then(|p| format_swarm_activity(&p.summary))
-                                })
-                        })
-                };
-                m.activity = live.or_else(|| wake_by_member.remove(&m.name));
+                m.activity = live_activities
+                    .get(id)
+                    .cloned()
+                    .or_else(|| wake_by_member.remove(&m.name));
             }
-            if let Ok(record) = inner.sessions.get(id).await {
+            if m.kind.is_none() {
+                let state = tx.record.state.lock().await;
+                scheduler::stats(m, &state);
+            } else if let Some(record) = inner.sessions.get_loaded(id) {
                 let state = record.state.lock().await;
                 scheduler::stats(m, &state);
+            } else {
+                unloaded_stats_needed = true;
+            }
+        }
+    }
+    if unloaded_stats_needed {
+        let summaries = load_descendant_summary_map(
+            inner,
+            &tx.state.view.summary.root_id,
+            &mut cached_descendants,
+        )
+        .await;
+        for m in &mut tx.state.view.members {
+            if m.status == SwarmStatus::Working
+                && m.kind.is_some()
+                && let Some(id) = &m.session_id
+                && inner.sessions.get_loaded(id).is_none()
+                && let Some(summary) = summaries.get(id)
+            {
+                scheduler::stats_from_usage(m, &summary.usage.model_usage);
             }
         }
     }
@@ -438,24 +480,68 @@ pub(crate) async fn view(
     })
 }
 
+async fn load_descendant_summary_map<'a>(
+    inner: &Arc<CoreInner>,
+    root_id: &str,
+    cache: &'a mut Option<
+        std::collections::HashMap<String, crate::session::store::PersistedSessionSummary>,
+    >,
+) -> &'a std::collections::HashMap<String, crate::session::store::PersistedSessionSummary> {
+    if cache.is_none() {
+        let map = inner
+            .sessions
+            .descendant_summaries(root_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|summary| (summary.info.id.clone(), summary))
+            .collect();
+        *cache = Some(map);
+    }
+    cache.as_ref().expect("后代摘要映射已初始化")
+}
+
 /// 只读对账未完工活跃工蜂的真实运行态：若子代理已 `Failed` 而名册未反映（如历史快照被洗白），
 /// 补齐 `Stopped`、`suspended` 与脱敏原因并刷新脉搏计数。
 pub(super) async fn reconcile_members(inner: &Arc<CoreInner>, state: &mut State) {
+    let mut cache = None;
+    reconcile_members_with_summaries(inner, state, &mut cache).await;
+}
+
+async fn reconcile_members_with_summaries(
+    inner: &Arc<CoreInner>,
+    state: &mut State,
+    cached_descendants: &mut Option<
+        std::collections::HashMap<String, crate::session::store::PersistedSessionSummary>,
+    >,
+) {
+    let failed_agents: std::collections::HashMap<String, Option<String>> = {
+        let agents = inner.agents.lock().await;
+        state
+            .view
+            .members
+            .iter()
+            .filter_map(|m| {
+                let id = m.session_id.as_ref()?;
+                if !m.kind.is_some_and(|k| !k.auxiliary()) || !active(m) || m.done {
+                    return None;
+                }
+                let rt = agents.items.get(id)?;
+                (rt.info.status == moc_protocol::methods::AgentStatus::Failed)
+                    .then(|| (id.clone(), rt.info.last_message.clone()))
+            })
+            .collect()
+    };
+
     let mut pulse_dirty = false;
-    for m in &mut state.view.members {
+    let mut cold_candidates = Vec::new();
+    for (idx, m) in state.view.members.iter_mut().enumerate() {
         if let Some(id) = &m.session_id
             && m.kind.is_some_and(|k| !k.auxiliary())
             && active(m)
             && !m.done
         {
-            let agent_failed = {
-                let agents = inner.agents.lock().await;
-                agents.items.get(id).and_then(|rt| {
-                    (rt.info.status == moc_protocol::methods::AgentStatus::Failed)
-                        .then(|| rt.info.last_message.clone())
-                })
-            };
-            if let Some(last_message) = agent_failed {
+            if let Some(last_message) = failed_agents.get(id) {
                 if m.status != SwarmStatus::Stopped || !m.suspended || m.reason.is_none() {
                     m.status = SwarmStatus::Stopped;
                     m.suspended = true;
@@ -466,19 +552,38 @@ pub(super) async fn reconcile_members(inner: &Arc<CoreInner>, state: &mut State)
                     }
                     pulse_dirty = true;
                 }
-            } else if m.status != SwarmStatus::Working
-                && !m.suspended
-                && let Ok(record) = inner.sessions.get(id).await
-            {
-                let session_state = record.state.lock().await;
-                if matches!(
-                    session_state.last_finish_reason.as_ref(),
-                    Some(moc_llm::FinishReason::Other(kind)) if kind == "error"
-                ) {
-                    m.status = SwarmStatus::Stopped;
-                    m.suspended = true;
-                    pulse_dirty = true;
+            } else if m.status != SwarmStatus::Working && !m.suspended {
+                if let Some(record) = inner.sessions.get_loaded(id) {
+                    let session_state = record.state.lock().await;
+                    if matches!(
+                        session_state.last_finish_reason.as_ref(),
+                        Some(moc_llm::FinishReason::Other(kind)) if kind == "error"
+                    ) {
+                        m.status = SwarmStatus::Stopped;
+                        m.suspended = true;
+                        pulse_dirty = true;
+                    }
+                } else {
+                    cold_candidates.push((idx, id.clone()));
                 }
+            }
+        }
+    }
+    if !cold_candidates.is_empty() {
+        let summaries =
+            load_descendant_summary_map(inner, &state.view.summary.root_id, cached_descendants)
+                .await;
+        for (idx, id) in cold_candidates {
+            if let Some(summary) = summaries.get(&id)
+                && matches!(
+                    summary.last_finish_reason.as_ref(),
+                    Some(moc_llm::FinishReason::Other(kind)) if kind == "error"
+                )
+            {
+                let m = &mut state.view.members[idx];
+                m.status = SwarmStatus::Stopped;
+                m.suspended = true;
+                pulse_dirty = true;
             }
         }
     }

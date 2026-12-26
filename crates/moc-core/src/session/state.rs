@@ -79,25 +79,67 @@ impl SessionNotice {
     }
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 /// 当前会话里每个模型的调用累计；属于运行状态，随会话生命周期保留。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModelUsage {
     pub calls: u64,
     /// 已发出的取消请求计入用量，但不推进蜂群成员步数。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub cancelled_calls: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub failed_calls: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub unknown_calls: u64,
     pub usage: Usage,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub active_ms: u64,
     /// 首 token 等待总时长；只统计上报了首 token 的请求。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ttft_ms: u64,
     /// 上报了首 token 的请求数。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ttft_calls: u64,
     /// 首 token 之后的生成总时长。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub gen_ms: u64,
 }
 
 impl ModelUsage {
+    /// 由单条 `Entry::Usage` 构造本次请求对应的用量增量，确保状态回放与列表冷扫描同口径。
+    pub(crate) fn from_entry(
+        usage: Usage,
+        active_ms: u64,
+        ttft_ms: Option<u64>,
+        outcome: Option<&crate::service::CallOutcome>,
+    ) -> Self {
+        // 只有流式请求上报首 token。收到首包后中断的请求也有等待时间。
+        let first = ttft_ms.map(|ms| ms.min(active_ms));
+        Self {
+            calls: 1,
+            cancelled_calls: u64::from(matches!(
+                outcome,
+                Some(crate::service::CallOutcome::Cancelled)
+            )),
+            failed_calls: u64::from(matches!(
+                outcome,
+                Some(
+                    crate::service::CallOutcome::Failed
+                        | crate::service::CallOutcome::CapacityRejected
+                )
+            )),
+            unknown_calls: u64::from(outcome.is_none()),
+            usage,
+            active_ms,
+            ttft_ms: first.unwrap_or_default(),
+            ttft_calls: u64::from(first.is_some()),
+            gen_ms: first.map_or(0, |ms| active_ms - ms),
+        }
+    }
+
     /// 把另一份累计用量逐项加进来。
     pub fn merge(&mut self, other: &ModelUsage) {
         self.calls = self.calls.saturating_add(other.calls);
@@ -109,6 +151,28 @@ impl ModelUsage {
         self.ttft_ms = self.ttft_ms.saturating_add(other.ttft_ms);
         self.ttft_calls = self.ttft_calls.saturating_add(other.ttft_calls);
         self.gen_ms = self.gen_ms.saturating_add(other.gen_ms);
+    }
+}
+
+/// 单条会话的轻量累计用量投影，随列表缓存持久化，供 `session/usage` 与 `swarm/view` 免全量加载聚合。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionUsageSnapshot {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_usage: BTreeMap<String, ModelUsage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub swarm_usage: BTreeMap<String, ModelUsage>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tool_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm_member: Option<crate::swarm::MemberRef>,
+}
+
+impl SessionUsageSnapshot {
+    pub fn is_empty(&self) -> bool {
+        self.model_usage.is_empty()
+            && self.swarm_usage.is_empty()
+            && self.tool_ms == 0
+            && self.swarm_member.is_none()
     }
 }
 
@@ -270,6 +334,8 @@ pub struct SessionState {
     pub last_suspend: Option<PersistedSuspend>,
     /// 回放阶段收集的尚未送达父模型的 `AgentResult` 通知；仅在 `finalize_replay` 转入 `notices`。
     pub(super) pending_agent_result_notices: Vec<SessionNotice>,
+    /// 冷回放进行中：暂以字节长度估算历史 token，待 `finalize_replay` 仅对可见上下文执行一次精确分词。
+    replaying: bool,
     pub last_entry_id: String,
 }
 
@@ -443,18 +509,25 @@ impl SessionState {
         }
     }
 
-    /// 从刚写入的 header 建立会话状态。
-    pub fn new(header: Entry) -> Result<Self, CoreError> {
-        Self::from_entries(vec![header])
+    /// 导出可随列表缓存持久化的累计用量投影，供 `session/usage` 与 `swarm/view` 复用。
+    pub(crate) fn usage_snapshot(&self) -> SessionUsageSnapshot {
+        SessionUsageSnapshot {
+            model_usage: self.model_usage.clone(),
+            swarm_usage: self.swarm_usage.clone(),
+            tool_ms: self.tool_ms,
+            swarm_member: self.swarm_member().cloned(),
+        }
     }
 
-    /// 重放 JSONL，并校验 parent 链是否连续。
-    pub fn from_entries(entries: Vec<Entry>) -> Result<Self, CoreError> {
-        let Some(first) = entries.first() else {
-            return Err(CoreError::Session(
-                t!("core.err.transcript_no_header").into_owned(),
-            ));
-        };
+    /// 从刚写入的 header 建立会话状态。
+    pub fn new(header: Entry) -> Result<Self, CoreError> {
+        let mut state = Self::begin_replay(header)?;
+        state.finalize_replay();
+        Ok(state)
+    }
+
+    /// 以回放模式从 header 初始化会话状态；调用方在推送完所有日志后必须调用 `finalize_replay`。
+    pub(super) fn begin_replay(header: Entry) -> Result<Self, CoreError> {
         let Entry::Header {
             version,
             engine,
@@ -462,7 +535,7 @@ impl SessionState {
             model,
             agent,
             ..
-        } = first
+        } = &header
         else {
             return Err(CoreError::Session(
                 t!("core.err.transcript_first_not_header").into_owned(),
@@ -473,13 +546,14 @@ impl SessionState {
                 t!("core.err.transcript_version", version = version).into_owned(),
             ));
         }
-        let session = first
+        let session = header
             .session_info(None)
             .ok_or_else(|| CoreError::Session(t!("core.err.header_no_info").into_owned()))?;
+        let last_entry_id = header.id().to_owned();
         let mut state = Self {
             session,
             title_entry_id: None,
-            entries: Arc::new(Vec::with_capacity(entries.len())),
+            entries: Arc::new(Vec::new()),
             transcript: Arc::new(Vec::new()),
             has_fusion: crate::config::model::is_fusion_selector(model),
             fusion_anchors: Arc::default(),
@@ -539,22 +613,63 @@ impl SessionState {
             pending_agent_result_notices: Vec::new(),
             notices: Vec::new(),
             reminder_digests: BTreeMap::new(),
-            last_entry_id: first.id().to_owned(),
+            replaying: true,
+            last_entry_id,
         };
-        Arc::make_mut(&mut state.entries)
-            .push(super::stored::StoredEntry::new(first.clone(), None));
-        for entry in entries.into_iter().skip(1) {
+        Arc::make_mut(&mut state.entries).push(super::stored::StoredEntry::new(header, None));
+        Ok(state)
+    }
+
+    /// 重放 JSONL，并校验 parent 链是否连续。
+    pub fn from_entries(entries: Vec<Entry>) -> Result<Self, CoreError> {
+        let capacity = entries.len();
+        let mut iter = entries.into_iter();
+        let Some(first) = iter.next() else {
+            return Err(CoreError::Session(
+                t!("core.err.transcript_no_header").into_owned(),
+            ));
+        };
+        let mut state = Self::begin_replay(first)?;
+        if capacity > 1 {
+            Arc::make_mut(&mut state.entries).reserve(capacity - 1);
+        }
+        for entry in iter {
             state.replay_entry(entry)?;
         }
         state.finalize_replay();
         Ok(state)
     }
 
-    /// 冷回放收尾：把尚未被父模型消费的子代理终态通知恢复进 `notices`，供下一轮续跑送达。
+    /// 冷回放收尾：恢复未送达的子代理终态通知，并按最终词表家族对可见历史执行一次精确分词。
     pub(super) fn finalize_replay(&mut self) {
         if !self.pending_agent_result_notices.is_empty() {
             self.notices.append(&mut self.pending_agent_result_notices);
         }
+        if self.replaying {
+            self.replaying = false;
+            self.recompute_visible_token_counts();
+        }
+    }
+
+    fn recompute_visible_token_counts(&mut self) {
+        let counter = crate::compact::TokenCounter {
+            encoding: self.transcript_token_encoding,
+            protocol: None,
+        };
+        // 仅重算可见历史区间，不触碰已被压缩折叠或冻结归档的冷历史正文。
+        let start = self.context_start.min(self.transcript.len());
+        let counts = Arc::make_mut(&mut self.transcript_token_counts);
+        for (idx, entry) in self.transcript.iter().enumerate().skip(start) {
+            let msg = self
+                .wrapped_context_messages
+                .get(&idx)
+                .cloned()
+                .or_else(|| entry.context_message());
+            counts[idx] = msg.as_ref().map_or(0, |message| {
+                counter.entry_message_tokens(message, entry.response.as_ref())
+            });
+        }
+        self.recompute_projected_write_tokens(counter);
     }
 
     /// 用日志重建投影时保留运行状态。压缩和重试可能重写历史，但不代表清单有进展。
@@ -727,7 +842,13 @@ impl SessionState {
                 } else {
                     first_kept_id
                         .as_ref()
-                        .and_then(|id| self.transcript.iter().position(|entry| &entry.id == id))
+                        .and_then(|id| {
+                            if self.transcript_ids_unique {
+                                self.transcript_positions.get(id).copied()
+                            } else {
+                                self.transcript.iter().position(|entry| &entry.id == id)
+                            }
+                        })
                         .unwrap_or(self.transcript.len())
                 };
                 if let Some(pruned) = *pruned_tokens {
@@ -924,19 +1045,9 @@ impl SessionState {
                 let next_encoding = moc_tok::Encoding::for_model(model);
                 if next_encoding != self.transcript_token_encoding {
                     self.transcript_token_encoding = next_encoding;
-                    let counter = crate::compact::TokenCounter {
-                        encoding: next_encoding,
-                        protocol: None,
-                    };
-                    // 仅重算可见历史区间，不触碰已冻结归档的冷历史正文。
-                    let start = self.context_start.min(self.transcript.len());
-                    let counts = Arc::make_mut(&mut self.transcript_token_counts);
-                    for (idx, entry) in self.transcript.iter().enumerate().skip(start) {
-                        counts[idx] = entry.context_message().map_or(0, |message| {
-                            counter.entry_message_tokens(&message, entry.response.as_ref())
-                        });
+                    if !self.replaying {
+                        self.recompute_visible_token_counts();
                     }
-                    self.recompute_projected_write_tokens(counter);
                 }
             }
             Entry::TitleChange { id, title, .. } => {
@@ -1050,28 +1161,7 @@ impl SessionState {
                 outcome,
                 ..
             } => {
-                // 只有流式请求上报首 token。收到首包后中断的请求也有等待时间。
-                let first = ttft_ms.map(|ms| ms.min(*active_ms));
-                let request = ModelUsage {
-                    calls: 1,
-                    cancelled_calls: u64::from(matches!(
-                        outcome,
-                        Some(crate::service::CallOutcome::Cancelled)
-                    )),
-                    failed_calls: u64::from(matches!(
-                        outcome,
-                        Some(
-                            crate::service::CallOutcome::Failed
-                                | crate::service::CallOutcome::CapacityRejected
-                        )
-                    )),
-                    unknown_calls: u64::from(outcome.is_none()),
-                    usage: *usage,
-                    active_ms: *active_ms,
-                    ttft_ms: first.unwrap_or_default(),
-                    ttft_calls: u64::from(first.is_some()),
-                    gen_ms: first.map_or(0, |ms| active_ms - ms),
-                };
+                let request = ModelUsage::from_entry(*usage, *active_ms, *ttft_ms, outcome.as_ref());
                 self.model_usage
                     .entry(model.clone())
                     .or_default()
@@ -1211,32 +1301,47 @@ impl SessionState {
             _ => None,
         };
         if let Some(projected) = projected.as_ref() {
-            self.unfrozen_bytes = self
-                .unfrozen_bytes
-                .saturating_add(crate::session::message_storage_bytes(&projected.message));
-            let counter = crate::compact::TokenCounter {
-                encoding: self.transcript_token_encoding,
-                protocol: None,
-            };
+            let storage_bytes = crate::session::message_storage_bytes(&projected.message);
+            self.unfrozen_bytes = self.unfrozen_bytes.saturating_add(storage_bytes);
             let reference = if projected.plan_execution {
                 self.record_plan_execution(&entry)
             } else {
                 None
             };
             let has_reference = reference.is_some();
-            let context_msg = reference.or_else(|| projected.context_message());
-            let tokens = context_msg.as_ref().map_or(0, |message| {
-                counter.entry_message_tokens(message, projected.response.as_ref())
-            });
+            let needs_wrap = projected.bash.is_some()
+                || projected.agent.is_some()
+                || has_reference
+                || projected.swarm_wake.is_some();
             let index = self.transcript.len();
-            if let Some(message) = context_msg
-                && (projected.bash.is_some()
-                    || projected.agent.is_some()
-                    || has_reference
-                    || projected.swarm_wake.is_some())
-            {
-                Arc::make_mut(&mut self.wrapped_context_messages).insert(index, message);
-            }
+            let tokens = if self.replaying {
+                if needs_wrap
+                    && let Some(message) = reference.or_else(|| projected.context_message())
+                {
+                    Arc::make_mut(&mut self.wrapped_context_messages).insert(index, message);
+                }
+                // 被压缩折叠的旧历史保留字节级保守估算供证据/护栏快速筛选；可见区间将在 finalize_replay 精确分词。
+                if !projected.in_context() {
+                    0
+                } else {
+                    (storage_bytes as u64 / 4).max(1)
+                }
+            } else {
+                let counter = crate::compact::TokenCounter {
+                    encoding: self.transcript_token_encoding,
+                    protocol: None,
+                };
+                let context_msg = reference.or_else(|| projected.context_message());
+                let tokens = context_msg.as_ref().map_or(0, |message| {
+                    counter.entry_message_tokens(message, projected.response.as_ref())
+                });
+                if let Some(message) = context_msg
+                    && needs_wrap
+                {
+                    Arc::make_mut(&mut self.wrapped_context_messages).insert(index, message);
+                }
+                tokens
+            };
             Arc::make_mut(&mut self.transcript_token_counts).push(tokens);
             let is_tool = projected.message.role == Role::Tool;
             if Arc::make_mut(&mut self.transcript_positions)
@@ -1366,6 +1471,10 @@ impl SessionState {
     /// 更新 `projected_writes` 并同步按当前词表家族缓存每条投影消息的 token 数。
     pub(crate) fn set_projected_writes(&mut self, writes: Arc<[(usize, moc_llm::Message)]>) {
         self.projected_writes = writes;
+        if self.replaying {
+            self.projected_write_token_counts = Arc::default();
+            return;
+        }
         let counter = crate::compact::TokenCounter {
             encoding: self.transcript_token_encoding,
             protocol: None,

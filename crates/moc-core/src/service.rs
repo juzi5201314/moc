@@ -218,35 +218,55 @@ pub(crate) async fn record_model_usage(
         .map(|_| ())
 }
 
-/// `session_usage` 的聚合范围：从根会话按 `parent_session_id` 广度优先遍历全部
-/// 后代；被各层父会话标记为孤儿的子树整体排除（与回退后自身用量收缩同口径）。
-/// 返回 (来源, session_id)，不含根自身。
+/// `session_usage` 的聚合范围：仅扫描根会话子树并按 `parent_session_id` 广度优先遍历
+/// 全部后代；被各层父会话标记为孤儿的子树整体排除（与回退后自身用量收缩同口径）。
+/// 直接返回携带轻量用量投影的摘要，避免为统计把子会话逐个加载进内存。
 async fn usage_descendants(
     inner: &CoreInner,
     root: &str,
-) -> Result<Vec<(moc_protocol::methods::UsageSource, String)>, RpcError> {
+) -> Result<
+    Vec<(
+        moc_protocol::methods::UsageSource,
+        crate::session::store::PersistedSessionSummary,
+    )>,
+    RpcError,
+> {
     use moc_protocol::methods::UsageSource;
-    let known = inner.sessions.known().await.map_err(to_rpc)?;
+    let descendants = inner
+        .sessions
+        .descendant_summaries(root)
+        .await
+        .map_err(to_rpc)?;
+    let mut by_parent: std::collections::HashMap<
+        String,
+        Vec<crate::session::store::PersistedSessionSummary>,
+    > = std::collections::HashMap::new();
+    for summary in descendants {
+        if let Some(parent_id) = summary.info.parent_session_id.clone() {
+            by_parent.entry(parent_id).or_default().push(summary);
+        }
+    }
     let mut found = Vec::new();
     let mut queue: VecDeque<String> = VecDeque::from([root.to_owned()]);
     let mut seen: BTreeSet<String> = BTreeSet::from([root.to_owned()]);
     while let Some(parent) = queue.pop_front() {
+        let Some(children) = by_parent.remove(&parent) else {
+            continue;
+        };
         let orphans = inner.sessions.orphan_marks(&parent).await;
-        for info in &known {
-            if info.parent_session_id.as_deref() != Some(parent.as_str())
-                || orphans.contains(&info.id)
-                || !seen.insert(info.id.clone())
-            {
+        for child in children {
+            if orphans.contains(&child.info.id) || !seen.insert(child.info.id.clone()) {
                 continue;
             }
             let source =
-                if info.agent_preset.as_deref() == Some(crate::agents::preset::SIDEKICK_PRESET) {
+                if child.info.agent_preset.as_deref() == Some(crate::agents::preset::SIDEKICK_PRESET)
+                {
                     UsageSource::Sidekick
                 } else {
                     UsageSource::Subagent
                 };
-            found.push((source, info.id.clone()));
-            queue.push_back(info.id.clone());
+            queue.push_back(child.info.id.clone());
+            found.push((source, child));
         }
     }
     Ok(found)

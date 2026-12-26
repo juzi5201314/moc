@@ -362,6 +362,7 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
                 last_finish_reason: None,
                 has_message: true,
                 suspend_reason: None,
+                usage: Default::default(),
                 agent_message: None,
             }),
         ),

@@ -182,22 +182,56 @@ async fn list_with_peers(
     } else {
         None
     };
-    let mut agents = Vec::with_capacity(siblings.len() + peers.children.len());
-    for entry in siblings.iter().chain(&peers.children) {
-        let id = &entry.session.id;
-        let mut info = if let Some(runtime) = inner.agents.lock().await.items.get(id) {
-            runtime.info.clone()
-        } else {
-            let last_message = inner.sessions.last_agent_message(id).await;
-            // 读日志期间可能重新启动了代理，运行时投影仍优先于磁盘。
-            if let Some(runtime) = inner.agents.lock().await.items.get(id) {
-                runtime.info.clone()
+    let entries: Vec<&AgentEntry> = siblings.iter().chain(&peers.children).collect();
+    let mut resolved: Vec<Option<AgentInfo>> = Vec::with_capacity(entries.len());
+    let mut cold_ids = Vec::new();
+    {
+        let registry = inner.agents.lock().await;
+        for entry in &entries {
+            if let Some(runtime) = registry.items.get(&entry.session.id) {
+                resolved.push(Some(runtime.info.clone()));
             } else {
-                let mut info =
-                    info_from_session(&entry.session, entry.status, entry.suspend_reason);
-                info.last_message = last_message;
-                info
+                cold_ids.push(entry.session.id.clone());
+                resolved.push(None);
             }
+        }
+    }
+    let mut cold_messages = if cold_ids.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        inner.sessions.last_agent_messages(&cold_ids).await
+    };
+    let mut agents = Vec::with_capacity(entries.len());
+    let live_override = if !cold_ids.is_empty() {
+        // 读日志期间可能重新启动了代理，运行时投影仍优先于磁盘。
+        let registry = inner.agents.lock().await;
+        cold_ids
+            .iter()
+            .filter_map(|id| {
+                registry
+                    .items
+                    .get(id)
+                    .map(|runtime| (id.clone(), runtime.info.clone()))
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    } else {
+        std::collections::HashMap::new()
+    };
+    for (entry, cached) in entries.into_iter().zip(resolved) {
+        let mut info = if let Some(info) = cached {
+            info
+        } else if let Some(info) = live_override.get(&entry.session.id) {
+            info.clone()
+        } else {
+            let mut info = info_from_session(&entry.session, entry.status, entry.suspend_reason);
+            info.last_message = cold_messages.remove(&entry.session.id).map(|mut text| {
+                // 与运行时 prepare_result 保持同一 2000 字符上限，避免上百工蜂把 attach 快照撑大。
+                if let Some((end, _)) = text.char_indices().nth(2_000) {
+                    text.truncate(end);
+                }
+                text
+            });
+            info
         };
         if crate::swarm::is_member(&entry.session)
             && entry.session.parent_session_id.as_deref() == Some(swarm_root)

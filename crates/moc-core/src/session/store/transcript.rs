@@ -326,29 +326,176 @@ fn read_positioned_entries(
 impl super::SessionStore {
     /// 只把严格扫描所得的位置附在同版本摘要上；复访按行或帧提取，不保留回复正文。
     pub(in crate::session) async fn last_agent_message(&self, session_id: &str) -> Option<String> {
-        let path = self.find(session_id).await.ok()??.transcript;
-        let cached = self
-            .listings
-            .read()
-            .get(&path)
-            .and_then(|(revision, item)| {
-                let item = item.as_ref()?;
-                (item.info.id == session_id).then_some((*revision, item.agent_message?))
+        let mut results = self.last_agent_messages(&[session_id.to_owned()]).await;
+        results.remove(session_id)
+    }
+
+    /// 批量并行读取多个未加载子会话的末条助手回复，复用单趟列表扫描缓存的行位置，避免打开大蜂群时串行扫盘。
+    pub(in crate::session) async fn last_agent_messages(
+        &self,
+        session_ids: &[String],
+    ) -> std::collections::HashMap<String, String> {
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        if session_ids.is_empty() {
+            return HashMap::new();
+        }
+        let mut targets: Vec<(String, PathBuf)> = Vec::with_capacity(session_ids.len());
+        let mut missing_index = Vec::new();
+        {
+            let index = self.index.read();
+            for id in session_ids {
+                if let Some(paths) = index.get(id) {
+                    targets.push((id.clone(), paths.transcript.clone()));
+                } else {
+                    missing_index.push(id.clone());
+                }
+            }
+        }
+        for id in missing_index {
+            if let Ok(Some(paths)) = self.find(&id).await {
+                targets.push((id, paths.transcript));
+            }
+        }
+        if targets.is_empty() {
+            return HashMap::new();
+        }
+
+        let work: Vec<(
+            String,
+            PathBuf,
+            Option<(crate::hashline::SnapshotId, Option<log::LinePosition>)>,
+        )> = {
+            let listings = self.listings.read();
+            targets
+                .into_iter()
+                .map(|(id, path)| {
+                    let cached = listings.get(&path).and_then(|(revision, item)| {
+                        let item = item.as_ref()?;
+                        (item.info.id == id).then_some((*revision, item.agent_message?))
+                    });
+                    (id, path, cached)
+                })
+                .collect()
+        };
+
+        let outcomes = moc_shared::task::spawn_blocking(move || {
+            let process_one =
+                |(id, path, cached): &(
+                    String,
+                    PathBuf,
+                    Option<(crate::hashline::SnapshotId, Option<log::LinePosition>)>,
+                )| {
+                    read_agent_message_sync(id, path, *cached)
+                        .map(|(revision, position, text)| (id.clone(), path.clone(), *cached, revision, position, text))
+                };
+
+            if work.len() <= 1 {
+                return work.iter().filter_map(process_one).collect::<Vec<_>>();
+            }
+
+            let workers = std::thread::available_parallelism()
+                .map(|count| count.get())
+                .unwrap_or(4)
+                .min(super::MAX_DECODE_WORKERS)
+                .min(work.len())
+                .max(1);
+            let next = AtomicUsize::new(0);
+            let mut output = Vec::with_capacity(work.len());
+            let mut first_panic = None;
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers - 1);
+                for _ in 0..(workers - 1) {
+                    handles.push(scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, Ordering::Relaxed);
+                            if idx >= work.len() {
+                                break;
+                            }
+                            if let Some(item) = process_one(&work[idx]) {
+                                local.push(item);
+                            }
+                        }
+                        local
+                    }));
+                }
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= work.len() {
+                        break;
+                    }
+                    if let Some(item) = process_one(&work[idx]) {
+                        output.push(item);
+                    }
+                }
+                for handle in handles {
+                    match handle.join() {
+                        Ok(mut local) => output.append(&mut local),
+                        Err(payload) => {
+                            first_panic.get_or_insert(payload);
+                        }
+                    }
+                }
             });
-        let id = session_id.to_owned();
-        let (path, revision, position, text) = moc_shared::task::spawn_blocking(move || {
-            // 与 SessionStore::open 使用相同的打开条件；版本和内容取自同一个文件句柄。
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .append(true)
-                .open(&path)
-                .ok()?;
-            let revision = crate::hashline::SnapshotId::from_metadata(&file.metadata().ok()?);
-            let (position, text) = if let Some((version, position)) = cached
-                && version == revision
-            {
-                let position = position?;
-                let line = position.read(&path, file).ok()?;
+            if let Some(payload) = first_panic {
+                std::panic::resume_unwind(payload);
+            }
+            output
+        })
+        .await
+        .unwrap_or_default();
+
+        let mut messages = HashMap::with_capacity(outcomes.len());
+        let mut cache_updates = Vec::new();
+        for (id, path, cached, revision, position, text) in outcomes {
+            if cached.is_none_or(|(version, _)| version != revision) {
+                cache_updates.push((id.clone(), path, revision, position));
+            }
+            if let Some(text) = text {
+                messages.insert(id, text);
+            }
+        }
+        if !cache_updates.is_empty() {
+            let mut listings = self.listings.write();
+            for (id, path, revision, position) in cache_updates {
+                if let Some((version, Some(item))) = listings.get_mut(&path)
+                    && *version == revision
+                    && item.info.id == id
+                {
+                    item.agent_message = Some(position);
+                }
+            }
+        }
+        messages
+    }
+}
+
+fn read_agent_message_sync(
+    session_id: &str,
+    path: &Path,
+    cached: Option<(crate::hashline::SnapshotId, Option<log::LinePosition>)>,
+) -> Option<(
+    crate::hashline::SnapshotId,
+    Option<log::LinePosition>,
+    Option<String>,
+)> {
+    // 与 SessionStore::open 使用相同的打开条件；版本和内容取自同一个文件句柄。
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let revision = crate::hashline::SnapshotId::from_metadata(&file.metadata().ok()?);
+    let (position, text) = if let Some((version, position)) = cached
+        && version == revision
+    {
+        match position {
+            None => (None, None),
+            Some(position) => {
+                let line = position.read(path, file).ok()?;
                 let Entry::Message { message, .. } = serde_json::from_slice(&line).ok()? else {
                     return None;
                 };
@@ -356,35 +503,55 @@ impl super::SessionStore {
                     Some(position),
                     (message.role == moc_llm::Role::Assistant).then(|| message.text()),
                 )
-            } else {
-                scan_agent_message(&path, file, &id).ok()?
-            };
-            Some((path, revision, position, text))
-        })
-        .await
-        .ok()??;
-        if cached.is_none_or(|(version, _)| version != revision)
-            && let Some((version, Some(item))) = self.listings.write().get_mut(&path)
-            && *version == revision
-            && item.info.id == session_id
-        {
-            item.agent_message = Some(position);
+            }
         }
-        text
-    }
+    } else {
+        scan_agent_message(path, file, session_id).ok()?
+    };
+    Some((revision, position, text))
 }
 
-/// 只有消息与压缩记录占展示位置，工具组重排不移动助手消息。即使已找到回复也要校验余下的父链。
+#[derive(serde::Deserialize)]
+struct ScanLine {
+    #[serde(rename = "type")]
+    kind: String,
+    id: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    message: Option<ScanMessageMeta>,
+}
+
+#[derive(serde::Deserialize)]
+struct ScanMessageMeta {
+    role: moc_llm::Role,
+}
+
+/// 只有消息与压缩记录占展示位置，工具组重排不移动助手消息。即使已找到回复也要校验余下的父链；
+/// 扫描过程仅解析轻量行头与角色，跳过历史正文和工具结果，最后只反序列化命中的那一条助手回复。
 fn scan_agent_message(
     path: &Path,
     file: std::fs::File,
     session_id: &str,
 ) -> Result<(Option<log::LinePosition>, Option<String>), CoreError> {
     let mut previous: Option<String> = None;
-    let mut last = None;
-    let mut remaining = 0;
-    read_positioned_entries(path, file, &mut |entry, position| {
+    let mut last: Option<(log::LinePosition, Vec<u8>)> = None;
+    let mut remaining = 0usize;
+    let mut line_number = 0usize;
+    log::for_each_positioned_line(path, file, &mut |line, position| {
+        line_number += 1;
         let Some(previous_id) = &mut previous else {
+            let entry: Entry = serde_json::from_slice(line).map_err(|error| {
+                CoreError::Session(
+                    moc_i18n::t!(
+                        "core.err.transcript_parse_line",
+                        path = path.display().to_string(),
+                        line = line_number,
+                        error = error
+                    )
+                    .into_owned(),
+                )
+            })?;
             let state = super::super::state::SessionState::new(entry)?;
             if state.session.id != session_id {
                 return Err(CoreError::Session(
@@ -399,15 +566,54 @@ fn scan_agent_message(
             previous = Some(state.last_entry_id);
             return Ok(());
         };
-        entry.check_parent(previous_id)?;
+        let meta: ScanLine = serde_json::from_slice(line).map_err(|error| {
+            CoreError::Session(
+                moc_i18n::t!(
+                    "core.err.transcript_parse_line",
+                    path = path.display().to_string(),
+                    line = line_number,
+                    error = error
+                )
+                .into_owned(),
+            )
+        })?;
+        if meta.kind == "header" || meta.id.is_empty() || meta.parent_id.as_deref() != Some(previous_id.as_str()) {
+            return Err(CoreError::Session(
+                t!(
+                    "core.err.transcript_broken_chain",
+                    id = meta.id,
+                    parent = format!("{:?}", meta.parent_id),
+                    expected = previous_id.as_str()
+                )
+                .into_owned(),
+            ));
+        }
         previous_id.clear();
-        previous_id.push_str(entry.id());
-        match entry {
-            Entry::Message { message, .. } if message.role == moc_llm::Role::Assistant => {
-                last = Some((position, message));
-                remaining = super::AGENT_MESSAGE_WINDOW;
+        previous_id.push_str(&meta.id);
+        match meta.kind.as_str() {
+            "message" => {
+                let Some(message) = meta.message else {
+                    return Err(CoreError::Session(
+                        moc_i18n::t!(
+                            "core.err.transcript_parse_line",
+                            path = path.display().to_string(),
+                            line = line_number,
+                            error = "missing message"
+                        )
+                        .into_owned(),
+                    ));
+                };
+                if message.role == moc_llm::Role::Assistant {
+                    last = Some((position, line.to_vec()));
+                    remaining = super::AGENT_MESSAGE_WINDOW;
+                } else if remaining > 0 {
+                    remaining -= 1;
+                    if remaining == 0 {
+                        last = None;
+                    }
+                }
             }
-            Entry::Message { .. } | Entry::Compaction { .. } if remaining > 0 => {
+            "compaction" if remaining > 0 => {
                 remaining -= 1;
                 if remaining == 0 {
                     last = None;
@@ -422,7 +628,25 @@ fn scan_agent_message(
             t!("core.err.transcript_no_header").into_owned(),
         ));
     }
-    Ok(last
-        .map(|(position, message)| (position, message.text()))
-        .unzip())
+    let Some((position, raw)) = last else {
+        return Ok((None, None));
+    };
+    let Entry::Message { message, .. } = serde_json::from_slice(&raw).map_err(|error| {
+        CoreError::Session(
+            moc_i18n::t!(
+                "core.err.transcript_parse_line",
+                path = path.display().to_string(),
+                line = line_number,
+                error = error
+            )
+            .into_owned(),
+        )
+    })?
+    else {
+        return Ok((None, None));
+    };
+    Ok((
+        Some(position),
+        (message.role == moc_llm::Role::Assistant).then(|| message.text()),
+    ))
 }

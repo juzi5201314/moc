@@ -1052,6 +1052,7 @@ impl CoreInner {
         if !is_subagent {
             self.browser.close_session(session_id).await;
         }
+        self.sessions.cache_record_listing(record).await;
         let removed_runtime = {
             let mut runtimes = self.runtimes.lock().await;
             if runtimes.get(session_id).is_some_and(|rt| {

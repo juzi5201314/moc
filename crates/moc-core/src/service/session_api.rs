@@ -1036,6 +1036,7 @@ pub(super) async fn session_unload(
         core.inner.browser.close_session(&params.session_id).await;
     }
     core.inner.unload_session_hub(&params.session_id, false);
+    core.inner.sessions.cache_record_listing(&record).await;
     core.inner
         .sessions
         .unload_locked(&params.session_id, &record);

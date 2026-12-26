@@ -199,7 +199,7 @@ impl Replayer {
                 }
             }
         } else {
-            self.state = Some(SessionState::new(entry)?);
+            self.state = Some(SessionState::begin_replay(entry)?);
         }
         Ok(())
     }

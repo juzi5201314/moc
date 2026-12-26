@@ -51,19 +51,22 @@ pub(super) async fn session_usage(
     let mut groups: BTreeMap<(UsageSource, String), ModelUsage> = BTreeMap::new();
     let mut all = ModelUsage::default();
     let mut tool_ms = 0u64;
-    let mut members = vec![(UsageSource::Session, params.session_id.clone())];
-    members.extend(usage_descendants(&core.inner, &params.session_id).await?);
     let mut swarm_id = None;
     let mut roster = HashSet::new();
     let mut rows = Vec::new();
     let mut subtotal = ModelUsage::default();
     let mut effective_config = core.inner.config();
-    for (source, session_id) in members {
-        let record = core.inner.sessions.get(&session_id).await.map_err(to_rpc)?;
-        let state = record.state.lock().await;
-        if source == UsageSource::Session
-            && let Ok(project_cfg) = core.inner.project_config(Path::new(&state.session.cwd))
-        {
+
+    // 根会话先到：拿配置、Fusion 占位配对、提交名册与协调者用量，然后立即释放状态锁。
+    let root_record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    {
+        let state = root_record.state.lock().await;
+        if let Ok(project_cfg) = core.inner.project_config(Path::new(&state.session.cwd)) {
             effective_config = project_cfg;
             if crate::config::model::is_fusion_selector(&state.model)
                 && let Ok(model) = effective_config.resolve_model(&state.model)
@@ -79,29 +82,59 @@ pub(super) async fn session_usage(
         tool_ms = tool_ms.saturating_add(state.tool_ms);
         for (model, usage) in &state.model_usage {
             groups
+                .entry((UsageSource::Session, model.clone()))
+                .or_default()
+                .merge(usage);
+            all.merge(usage);
+        }
+        // 只认当前分支的提交名册，不按角色名猜测，不额外读一遍子会话。
+        if crate::swarm::supported(&ctx.client().frontend)
+            && let Some(commit) = &state.swarm
+        {
+            swarm_id = Some(commit.summary.swarm_id.clone());
+            roster.extend(commit.sessions.iter().cloned());
+            let mut member = ModelUsage::default();
+            let models = state
+                .swarm_usage
+                .iter()
+                .map(|(model, cost)| {
+                    member.merge(cost);
+                    let pricing = core
+                        .inner
+                        .pricing
+                        .resolve_usage_selector(&effective_config, model);
+                    summary(model.clone(), UsageSource::Session, cost, pricing)
+                })
+                .collect();
+            subtotal.merge(&member);
+            rows.push(SwarmMemberUsage {
+                name: crate::swarm::COORDINATOR.into(),
+                models,
+                total: total(&member),
+            });
+        }
+    }
+
+    // 后代直接消费列表缓存与已驻留内存的轻量用量快照，不触发冷会话加载和 LRU 驱逐。
+    for (source, descendant) in usage_descendants(&core.inner, &params.session_id).await? {
+        tool_ms = tool_ms.saturating_add(descendant.usage.tool_ms);
+        for (model, usage) in &descendant.usage.model_usage {
+            groups
                 .entry((source, model.clone()))
                 .or_default()
                 .merge(usage);
             all.merge(usage);
         }
-        // 根会话先到。只认当前分支的提交名册，不按角色名猜测，不额外读一遍子会话。
-        let (name, usage) = if source == UsageSource::Session
-            && crate::swarm::supported(&ctx.client().frontend)
-            && let Some(commit) = &state.swarm
-        {
-            swarm_id = Some(commit.summary.swarm_id.clone());
-            roster.extend(commit.sessions.iter().cloned());
-            (crate::swarm::COORDINATOR, &state.swarm_usage)
-        } else if let Some(identity) = state.swarm_member()
-            && swarm_id.as_ref() == Some(&identity.swarm_id)
-            && roster.contains(&session_id)
-        {
-            (identity.name.as_str(), &state.model_usage)
-        } else {
+        let Some(identity) = descendant.usage.swarm_member.as_ref() else {
             continue;
         };
+        if swarm_id.as_ref() != Some(&identity.swarm_id) || !roster.contains(&descendant.info.id) {
+            continue;
+        }
         let mut member = ModelUsage::default();
-        let models = usage
+        let models = descendant
+            .usage
+            .model_usage
             .iter()
             .map(|(model, cost)| {
                 member.merge(cost);
@@ -114,11 +147,12 @@ pub(super) async fn session_usage(
             .collect();
         subtotal.merge(&member);
         rows.push(SwarmMemberUsage {
-            name: name.into(),
+            name: identity.name.clone(),
             models,
             total: total(&member),
         });
     }
+
     Ok(SessionUsageResult {
         models: groups
             .into_iter()

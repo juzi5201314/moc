@@ -387,10 +387,20 @@ pub(super) fn stats(
     } else {
         &state.model_usage
     };
-    m.steps = usage.values().map(|u| u.calls - u.cancelled_calls).sum();
+    stats_from_usage(m, usage);
+}
+
+pub(super) fn stats_from_usage(
+    m: &mut moc_protocol::methods::SwarmMember,
+    usage: &std::collections::BTreeMap<String, crate::session::state::ModelUsage>,
+) {
+    m.steps = usage
+        .values()
+        .map(|u| u.calls.saturating_sub(u.cancelled_calls))
+        .sum();
     m.tokens = usage
         .values()
-        .map(|u| u.usage.input_tokens + u.usage.output_tokens)
+        .map(|u| u.usage.input_tokens.saturating_add(u.usage.output_tokens))
         .sum();
 }
 

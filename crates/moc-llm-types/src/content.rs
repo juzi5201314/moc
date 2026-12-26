@@ -26,6 +26,7 @@ struct Archive {
     calls_len: usize,
     has_media: bool,
     has_images: bool,
+    has_text: bool,
 }
 
 impl Clone for Archive {
@@ -37,6 +38,7 @@ impl Clone for Archive {
             calls_len: self.calls_len,
             has_media: self.has_media,
             has_images: self.has_images,
+            has_text: self.has_text,
         }
     }
 }
@@ -87,8 +89,14 @@ impl MessageContent {
         let mut result_ids = Vec::new();
         let mut has_media = false;
         let mut has_images = false;
+        let mut has_text = false;
         for part in &parts {
             match part {
+                ContentPart::Text(text) => {
+                    if !text.trim().is_empty() {
+                        has_text = true;
+                    }
+                }
                 ContentPart::ToolCall(call) => call_ids.push(call.id.clone()),
                 ContentPart::ToolResult(result) => {
                     if !result.images.is_empty() {
@@ -111,6 +119,7 @@ impl MessageContent {
             calls_len,
             has_media,
             has_images,
+            has_text,
         })))))
     }
 
@@ -144,6 +153,16 @@ impl MessageContent {
                 _ => false,
             }),
             Storage::Archived(archive) => archive.has_images,
+        }
+    }
+
+    /// 历史轮次大纲提取跳过不含非空白文本的冷助手消息（如纯工具调用轮），避免反序列化归档正文。
+    pub fn has_text(&self) -> bool {
+        match self.0.as_ref() {
+            Storage::Resident(parts) => parts
+                .iter()
+                .any(|part| matches!(part, ContentPart::Text(text) if !text.trim().is_empty())),
+            Storage::Archived(archive) => archive.has_text,
         }
     }
 
