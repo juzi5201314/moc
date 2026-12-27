@@ -1,6 +1,7 @@
 //! 真实协议连接与固定本地上游下的中断、压缩和计划状态转移。
 use crate::support;
 
+use crate::support::recovery::{self, Stage, assert_finished, single_turn};
 use crate::support::{Harness, complete, text_stream, tool_stream};
 use moc_protocol::{FinishReason, Role, methods::*};
 use serde_json::{Value, json};
@@ -168,6 +169,381 @@ async fn cancel_persists_partial_output_and_repairs_unexecuted_calls() {
     let _ = release.send(());
     upstream.await.unwrap();
     h.close().await;
+}
+
+#[tokio::test]
+async fn single_turn_overflow_is_independent_of_failure_stage() {
+    use moc_core::service::{CallOutcome, CallPhase};
+    for auto_continue in [true, false] {
+        for stage in Stage::ALL {
+            let upstream = MockServer::builder().start().await;
+            let config = format!(
+                "[compaction]\nmethod='moc'\nauto_continue={auto_continue}\nkeep_recent_tokens=100\nthreshold={{mode='tokens',value=900000}}"
+            );
+            let h = Harness::new(&upstream.uri(), "openai_responses", &config).await;
+            let id = recovery::seed(&h, &upstream).await;
+            let step = AtomicUsize::new(0);
+            Mock::given(method("POST"))
+                .respond_with(move |request: &wiremock::Request| {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    if body["stream"] != true {
+                        return recovery::summary("保留用户纠正。");
+                    }
+                    if step.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return stage.overflow();
+                    }
+                    ResponseTemplate::new(200)
+                        .set_body_raw(responses_stream("恢复成功"), "text/event-stream")
+                })
+                .mount(&upstream)
+                .await;
+            let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let observed = calls.clone();
+            assert!(h.core.observe_model_calls(move |_, call| {
+                observed.lock().push((call.phase, call.outcome));
+            }));
+            let result = h
+                .client
+                .call::<SessionPrompt>(single_turn(&id, "继续实现"))
+                .await
+                .unwrap();
+            recovery::assert_recovered(&h, stage, &result).await;
+            let requests = upstream.received_requests().await.unwrap();
+            let mut expected = vec![
+                (CallPhase::Prompt, CallOutcome::CapacityRejected),
+                (
+                    CallPhase::Summary,
+                    CallOutcome::Finished(FinishReason::Stop),
+                ),
+            ];
+            if auto_continue {
+                assert_eq!(result.finish_reason, FinishReason::Stop);
+                assert_eq!(result.message.text(), "恢复成功");
+                expected.push((CallPhase::Prompt, CallOutcome::Finished(FinishReason::Stop)));
+                let body = String::from_utf8_lossy(&requests[2].body);
+                assert!(body.contains("compaction-summary"));
+                assert!(!body.contains("失败草稿"));
+                assert_eq!(body.matches("继续实现").count(), 1);
+            } else {
+                assert_eq!(
+                    result.finish_reason,
+                    FinishReason::Other("compacted".into())
+                );
+                assert!(result.message.content.is_empty());
+            }
+            assert_eq!(requests.len(), expected.len());
+            assert_eq!(*calls.lock(), expected);
+            h.close().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn capacity_rejection_keeps_the_failure_phase_instead_of_returning_length() {
+    for stage in Stage::ALL {
+        for (config, reject_summary, diagnostic) in [
+            ("enabled=false", false, None),
+            (
+                "threshold={mode='tokens',value=1}",
+                false,
+                Some("did not create enough context space"),
+            ),
+            (
+                "threshold={mode='tokens',value=900000}",
+                true,
+                Some("摘要服务拒绝请求"),
+            ),
+        ] {
+            let upstream = MockServer::builder().start().await;
+            let config =
+                format!("[compaction]\nmethod='moc'\nauto=false\nkeep_recent_tokens=100\n{config}");
+            let h = Harness::new(&upstream.uri(), "openai_responses", &config).await;
+            let id = recovery::seed(&h, &upstream).await;
+            Mock::given(method("POST"))
+                .respond_with(move |request: &wiremock::Request| {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    if body["stream"] == true {
+                        stage.overflow()
+                    } else if reject_summary {
+                        ResponseTemplate::new(400)
+                            .set_body_json(json!({"error":{"message":"摘要服务拒绝请求"}}))
+                    } else {
+                        recovery::summary("保留用户纠正。")
+                    }
+                })
+                .mount(&upstream)
+                .await;
+            let error = h
+                .client
+                .call::<SessionPrompt>(single_turn(&id, "继续实现"))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("maximum context length exceeded"), "{error}");
+            let failure = recovery::failure(&h, &id).await;
+            if let Some(detail) = diagnostic {
+                assert!(error.contains(detail), "{error}");
+                assert_eq!(failure.phase, FailurePhase::Compaction);
+            } else {
+                assert!(!error.contains("overflow recovery"));
+                let phase = if stage == Stage::Http {
+                    FailurePhase::Request
+                } else {
+                    FailurePhase::Stream
+                };
+                assert_eq!(failure.phase, phase);
+            }
+            assert_eq!(
+                upstream.received_requests().await.unwrap().len(),
+                1 + usize::from(diagnostic.is_some())
+            );
+            h.close().await;
+        }
+    }
+}
+
+async fn limited_provider(upstream: &MockServer, backoff: f64) -> Harness {
+    let config = format!(
+        "[providers.limited]\napi='openai_responses'\nbase_url='{}/v1'\napi_key=''\nmax_concurrency=1\n\
+         retry={{max_attempts=2,initial_backoff_secs={backoff:?},max_backoff_secs={backoff:?},jitter=false}}\n\
+         [providers.limited.models.gpt-test]\ncontext_window=1000000\nmax_output_tokens=4096\n\
+         [compaction]\nmethod='moc'\nauto=false\nkeep_recent_tokens=100",
+        upstream.uri()
+    );
+    Harness::with_roles(
+        &upstream.uri(),
+        "openai_responses",
+        "limited/gpt-test:off",
+        "none",
+        &config,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn mixed_rejections_share_turn_limits_and_each_request_has_paired_hooks() {
+    use moc_core::service::CallOutcome::{CapacityRejected, Failed, Finished};
+    use moc_core::session::entries::Entry;
+    let upstream = MockServer::builder().start().await;
+    let h = limited_provider(&upstream, 0.001).await;
+    crate::plugin_flow::install_plugin(
+        &h,
+        "attempts",
+        r#"
+        export default {
+          hooks: {
+            beforePrompt(_, ctx) { ctx.state.calls = ''; },
+            beforeModelCall({attempt}, ctx) { ctx.state.calls += 'b' + attempt; },
+            afterModelCall({attempt, error}, ctx) { ctx.state.calls += (error ? 'e' : 's') + attempt; }
+          },
+          commands: { attempts: { description: '读取请求记录', run(_, ctx) { return ctx.state.calls; } } }
+        };
+    "#,
+    );
+    let id = recovery::seed(&h, &upstream).await;
+    let step = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(
+            move |_: &wiremock::Request| match step.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(503)
+                    .set_body_json(json!({"error":{"message":"暂时不可用"}})),
+                1 => Stage::Stream.invalid_signature(),
+                2 => Stage::Stream.reject("server_error", "暂时不可用"),
+                3 => Stage::Terminal.overflow(),
+                4 => recovery::summary("首次压缩"),
+                5 => Stage::Http.overflow(),
+                6 => recovery::summary("再次压缩"),
+                _ => Stage::Stream.overflow(),
+            },
+        )
+        .mount(&upstream)
+        .await;
+    let error = h
+        .client
+        .call::<SessionPrompt>(single_turn(&id, "继续实现"))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("maximum context length exceeded"),
+        "{error}"
+    );
+    let failure = recovery::failure(&h, &id).await;
+    assert_eq!(
+        (failure.phase, failure.attempts),
+        (FailurePhase::Stream, Some(1))
+    );
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 8, "六次主请求，两次摘要");
+    for (index, request) in requests.iter().enumerate() {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["stream"] == true, !matches!(index, 4 | 6));
+        let input = body["input"].to_string();
+        assert_eq!(input.contains("old-signature"), index < 2);
+        assert!(!input.contains("失败草稿"));
+    }
+    let retries: Vec<_> = h
+        .updates
+        .lock()
+        .iter()
+        .filter_map(|event| match event {
+            SessionUpdate::GenerationRetry { attempt, .. } => *attempt,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retries, [2, 2]);
+    let outcomes: Vec<_> = support::transcript_entries(&h, &id)
+        .await
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Usage { outcome, .. } => outcome,
+            _ => None,
+        })
+        .skip(1)
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            Failed,
+            Failed,
+            Failed,
+            CapacityRejected,
+            Finished(FinishReason::Stop),
+            CapacityRejected,
+            Finished(FinishReason::Stop),
+            CapacityRejected
+        ]
+    );
+    let hooks = h
+        .client
+        .call::<PluginRunCommand>(PluginRunCommandParams {
+            session_id: id,
+            name: "attempts".into(),
+            args: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(hooks.text, "b1e1b2e2b3e3b4e4b5e5b6e6");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn cancellation_during_backoff_or_compaction_frees_the_only_provider_slot() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    for compacting in [false, true] {
+        let upstream = MockServer::builder().start().await;
+        let h = limited_provider(&upstream, 30.0).await;
+        let id = recovery::seed(&h, &upstream).await;
+        let peer_id = h.session(SessionEngine::Standard).await;
+        let gate = support::Gate::new();
+        let blocked = gate.clone();
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let signal = arrived.clone();
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                if body["stream"] != true {
+                    signal.notify_one();
+                    blocked.wait();
+                    return recovery::summary("不应被采纳");
+                }
+                if body["input"].to_string().contains("并发探针") {
+                    if !compacting {
+                        signal.notify_one();
+                        blocked.wait();
+                    }
+                    return ResponseTemplate::new(200)
+                        .set_body_raw(responses_stream("探针完成"), "text/event-stream");
+                }
+                if compacting {
+                    Stage::Terminal.overflow()
+                } else {
+                    Stage::Stream.reject("server_error", "暂时不可用")
+                }
+            })
+            .mount(&upstream)
+            .await;
+        let mut events = h.events.subscribe();
+        let start = |params| {
+            let client = h.client.clone();
+            tokio::spawn(async move { client.call::<SessionPrompt>(params).await })
+        };
+        let prompt = start(single_turn(&id, "继续实现"));
+        let done = timeout(Duration::from_secs(5), async {
+            if compacting {
+                arrived.notified().await;
+            } else {
+                while !matches!(
+                    events.recv().await.unwrap(),
+                    SessionUpdate::GenerationRetry {
+                        retry_in_ms: 30000,
+                        ..
+                    }
+                ) {}
+            }
+            let peer = start(single_turn(&peer_id, "并发探针"));
+            if compacting {
+                // 摘要正在使用唯一名额，待它被取消后，排队中的请求必须获准发送。
+                while !matches!(
+                    events.recv().await.unwrap(),
+                    SessionUpdate::ProviderWaiting { wait: Some(_), .. }
+                ) {}
+            } else {
+                // 退避尚未取消时，另一个会话的请求就应抵达上游。
+                arrived.notified().await;
+            }
+            let cancelled = h
+                .client
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id: id.clone(),
+                    operation_id: None,
+                })
+                .await
+                .unwrap();
+            assert!(cancelled.cancelled);
+            let result = prompt.await.unwrap().unwrap();
+            if compacting {
+                while !matches!(
+                    events.recv().await.unwrap(),
+                    SessionUpdate::ProviderWaiting { wait: None, .. }
+                ) {}
+            }
+            (result, peer)
+        })
+        .await;
+        gate.open();
+        let (result, peer) = done.expect("取消不能等待门控的上游响应");
+        let peer = timeout(Duration::from_secs(3), peer)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer.message.text(), "探针完成");
+        assert_ne!(result.prompt_id, peer.prompt_id);
+        assert_eq!(result.finish_reason, FinishReason::Cancelled);
+        assert!(result.message.content.is_empty());
+        assert_finished(&h.updates.lock(), &result);
+        assert_finished(&h.updates.lock(), &peer);
+        let loaded = h.load(&id).await;
+        assert_eq!(
+            loaded.entries.last().unwrap().finish_reason,
+            Some(FinishReason::Cancelled)
+        );
+        assert!(
+            !loaded
+                .entries
+                .iter()
+                .any(|entry| entry.message.text().contains("失败草稿"))
+        );
+        assert_eq!(
+            upstream.received_requests().await.unwrap().len(),
+            2 + usize::from(compacting)
+        );
+        h.close().await;
+    }
 }
 
 #[tokio::test]

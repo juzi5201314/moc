@@ -1,34 +1,32 @@
 use super::FINISH_SUSPENDED;
-use super::MAX_THINKING_REDIRECTS;
 use super::PromptRun;
 use super::ReplayCall;
 use super::RequestWarning;
+use super::attempt::{AttemptError, Attempts, Generation, Transport};
 use super::failure::PromptError;
 use super::flush_reminders;
 use super::guard::CycleAction;
 use super::guard::ToolCycles;
 use super::input;
+use super::recovery::{Action, Recovery};
 use super::reminders;
 use super::request::CacheAnchors;
 use super::request::build_request;
 use super::request::upstream_mismatches;
 use super::retry::has_visible_output;
 use super::retry::has_visible_reasoning;
-use super::stream::DeltaBatcher;
 use super::tools::NOT_EXECUTED;
 use super::tools::execute_tool_batch;
 use super::tools::persist_tool_result;
 use super::turn_inputs;
-use super::warnings::emit_fatal;
-use super::warnings::emit_request_retry;
+use super::warnings::{discard_preview, emit_fatal, emit_request_retry};
 use crate::agents::sidekick::collection;
 use crate::compact;
 use crate::compact::replay::model_messages;
-use crate::service::CoreInner;
+use crate::service::{CallOutcome, CoreInner};
 use crate::service::flush_plugin_notices;
 use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
-use crate::service::{CallOutcome, CallPhase};
 use crate::session::entries::FailurePhase;
 use crate::session::store::now_ms;
 use crate::system_prompt::build;
@@ -43,7 +41,6 @@ use moc_protocol::methods::PromptResult;
 use moc_protocol::methods::SessionUpdate;
 use moc_protocol::methods::ToolStatus;
 use std::sync::Arc;
-use std::time::Instant;
 
 pub(super) fn run_prompt_locked<'a>(
     inner: Arc<CoreInner>,
@@ -247,13 +244,9 @@ pub(super) fn run_prompt_locked<'a>(
     let mut usage = Usage::default();
     let mut length_continues = 0usize;
     let mut yield_reminders = 0usize;
-    let mut stream_overflows = 0usize;
-    let mut stream_signature_recoveries = 0usize;
     let mut persistent_deadline = None;
-    let mut retry_budget = moc_llm::retry::RetryBudget::default();
     let mut cycle_redirect = None;
     // 思维链重复时先纠偏再重试；只有反复命中才按循环终止。
-    let mut thinking_redirect = None;
     let mut thinking_redirects = 0usize;
     let summary = catalog.summary();
     // 声明与工具表用同一份快照渲染，保证提示里的签名和实际可调用的集合一致。
@@ -311,7 +304,6 @@ pub(super) fn run_prompt_locked<'a>(
             .saturating_add(counter.tools_tokens(&tools_available))
     };
 
-    let mut is_first_turn = true;
     // 已发起过的模型请求轮数；`max_turns` 在发起下一轮前截断，默认 `None` 不限制。
     // 同一轮内的重试与溢出重发不算新一轮；重放 `/retry` 剪掉的批次不占轮次。
     let mut model_turns = 0u32;
@@ -406,8 +398,7 @@ pub(super) fn run_prompt_locked<'a>(
                     break 'turns;
                 }
                 model_turns += 1;
-                // 本地提醒只在首轮注入；同一提示内因 continue 进入的轮次不算首轮。
-                let first_turn = std::mem::take(&mut is_first_turn);
+                let first_turn = model_turns == 1;
                 for entry in
                     super::super::management::drain_steering(&inner, &params.session_id, false)
                         .await?
@@ -458,16 +449,15 @@ pub(super) fn run_prompt_locked<'a>(
                     mcp_index: &mcp_index,
                     mcp_state: &mcp_state,
                     cycle_redirect: cycle_redirect.take(),
-                    thinking_redirect: thinking_redirect.take(),
                     codex: codex.filter(|_| !clm_active),
                     first_turn,
                 })
                 .await?;
-                let mut inputs = {
+                let load_inputs = async || {
                     let state = record.state.lock().await;
                     turn_inputs(&state, &system.messages, &model, fixed_tokens)
                 };
-                let mut context_tokens = inputs.context_tokens;
+                let mut inputs = load_inputs().await;
                 let skeleton = compact::sample::PromptSkeleton {
                     system: &system.messages,
                     static_prefix: &system.static_prefix,
@@ -486,21 +476,21 @@ pub(super) fn run_prompt_locked<'a>(
                     &params.session_id,
                     &project_config,
                     &model,
-                    context_tokens,
+                    inputs.context_tokens,
                     skeleton,
                     &op.cancel,
                 )
                 .await;
                 if compact::auto_threshold_enabled(&project_config, engine)
                     && (first_turn || project_config.compaction.mid_prompt)
-                    && context_tokens > compact::threshold(&project_config, model.context_window)
+                    && inputs.context_tokens > compact::threshold(&project_config, model.context_window)
                 {
                     match compact::compact_turn(
                         &sampler,
                         op,
                         compact::CompactReason::Threshold,
                         Some(&inputs.messages),
-                        context_tokens,
+                        inputs.context_tokens,
                         inputs.fixed_tokens,
                     )
                     .await
@@ -531,11 +521,7 @@ pub(super) fn run_prompt_locked<'a>(
                                 false,
                             )
                             .await?;
-                            inputs = {
-                                let state = record.state.lock().await;
-                                turn_inputs(&state, &system.messages, &model, fixed_tokens)
-                            };
-                            context_tokens = inputs.context_tokens;
+                            inputs = load_inputs().await;
                         }
                         Err(error) => {
                             tracing::warn!(session_id = %params.session_id, %error, "自动上下文压缩失败，继续请求")
@@ -564,14 +550,6 @@ pub(super) fn run_prompt_locked<'a>(
                     )
                 };
                 let mut request = make_request(std::mem::take(&mut inputs.messages));
-                let mut overflow_attempts = 0;
-                let mut signature_recoveries = 0usize;
-                // 请求耗时过长只发一条警告，生成阶段不设硬性时限。
-                let request_warning =
-                    RequestWarning::spawn(op, &prompt_id, project_config.limits.request_warn_secs);
-                // 首 token 等待：从发出请求到收到第一个内容增量；每次重试都重新计时。
-                let mut first_token_ms: Option<u64>;
-                let mut attempt = 0u32;
                 let priority = if !subagent {
                     crate::concurrency::RequestPriority::Interactive
                 } else if model_turns >= 4 {
@@ -605,740 +583,193 @@ pub(super) fn run_prompt_locked<'a>(
                         auto_resume_window_secs: project_config.agents.auto_resume_window_secs,
                     }
                 };
-                let mut prepared = None;
-                let mut notified_before_call = false;
-                let (mut stream, mut request_permit, request_started, mut observation) = loop {
-                    let mut pending_overflow: Option<(moc_llm::LlmError, Option<u32>)> = None;
-                    if prepared.is_none() {
-                        match tokio::select! {
-                            _ = cancel.cancelled() => {
-                                final_reason = FinishReason::Cancelled;
-                                break 'turns;
-                            }
-                            result = inner.client.prepare_stream(&model.llm, &request) => result,
-                        } {
-                            Ok(ready) => prepared = Some(ready),
-                            Err(error) if overflow_attempts < 2 && error.is_capacity_error() => {
-                                pending_overflow = Some((error, None));
-                            }
-                            Err(error) => {
-                                return Err(PromptError::model(
-                                    error,
-                                    FailurePhase::Preparation,
-                                    None,
-                                ));
-                            }
+                let transport = Transport {
+                    inner: &inner,
+                    op,
+                    prompt_id: &prompt_id,
+                    model: &model,
+                    priority,
+                    guard: &guard,
+                    plugins: &plugins,
+                    plugin_context: &plugin_context,
+                    responses_turn: &responses_turn,
+                    codex,
+                    parallel,
+                };
+                let mut attempts = Attempts::default();
+                let mut recovery = Recovery::new(project_config.compaction.enabled);
+                // 进入此循环后不再领取轮次、消费追加输入或准备提醒。只有接受响应才能离开它去提交。
+                let (response, Generation {
+                    response_id, interrupted, mut previews, preview_identities,
+                    text_spans, reasoning_timing, first_token_ms, active_ms,
+                }) = loop {
+                    if cancel.is_cancelled() {
+                        final_reason = guard.reason();
+                        break 'turns;
+                    }
+                    let warning = RequestWarning::spawn(
+                        op, &prompt_id, project_config.limits.request_warn_secs,
+                    );
+                    let result = transport.send(
+                        &mut request,
+                        inputs.context_tokens,
+                        &mut attempts,
+                        &mut persistent_deadline,
+                        &mut usage,
+                    ).await;
+                    drop(warning);
+                    let (phase, error) = match result {
+                        Ok(received) => break received,
+                        Err(AttemptError::Cancelled) => {
+                            final_reason = guard.reason();
+                            break 'turns;
+                        }
+                        Err(AttemptError::Local(error)) => return Err(error.into()),
+                        Err(AttemptError::Rejected(phase, error)) => (phase, error),
+                    };
+                    let sent = (phase != FailurePhase::Preparation).then(|| attempts.retry.attempts());
+                    let action = recovery.decide(
+                        phase,
+                        error,
+                        &attempts.retry,
+                        &model.llm.retry,
+                        thinking_redirects,
+                        cancel.is_cancelled(),
+                    );
+                    let streaming = phase == FailurePhase::Stream;
+                    // 需要重写历史时先释放失效的编码结果。流内只在失败后才重建旧投影，供压缩和比对使用。
+                    if matches!(action, Action::Compact(_) | Action::StripReasoning(_) | Action::Redirect(_)) {
+                        attempts.prepared = None;
+                        if streaming {
+                            request = make_request(load_inputs().await.messages);
                         }
                     }
-                    if pending_overflow.is_none() {
-                        if !notified_before_call {
-                            attempt += 1;
-                            notified_before_call = true;
-                            crate::service::plugin_events::before_model_call(
-                                &plugins,
-                                &plugin_context,
-                                &prompt_id,
-                                attempt,
-                                &model.provider_id,
-                                &model.selector,
-                                Some(model.thinking_level.as_str()),
-                                request.messages.len(),
-                                request.tools.len(),
-                                context_tokens,
-                                model.max_output_tokens,
-                            )
-                            .await;
+                    let repair = match action {
+                        Action::Cancel => {
+                            final_reason = guard.reason();
+                            break 'turns;
                         }
-                        // 在申请供应商许可期间不消耗重试预算；退避等待前会释放许可，避免阻塞其它就绪请求。
-                        let mut notified_provider_wait = false;
-                        let permit_res = inner
-                            .provider_permit_with_notice(
-                                &model,
-                                priority,
-                                context_tokens,
-                                &cancel,
-                                |wait| {
-                                    let scope = if model.rate_scope == crate::concurrency::RateScope::Provider {
-                                        &model.provider_id
-                                    } else {
-                                        &model.id
-                                    };
-                                    let live_wait = match wait {
-                                        crate::concurrency::GateWait::Cooldown(remaining)
-                                            if remaining >= std::time::Duration::from_millis(200) =>
-                                        {
-                                            let wait_ms =
-                                                u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
-                                            Some(moc_protocol::methods::LiveProviderWait {
-                                                provider: model.provider_id.clone(),
-                                                kind: moc_protocol::methods::ProviderWaitKind::Cooldown,
-                                                wait_ms: Some(wait_ms),
-                                                in_flight: None,
-                                                limit: None,
-                                                message: t!(
-                                                    "core.err.provider_cooldown_wait",
-                                                    secs = format!("{:.1}", remaining.as_secs_f64()),
-                                                    provider = scope
-                                                )
-                                                .into_owned(),
-                                                at_ms: now_ms(),
-                                            })
-                                        }
-                                        crate::concurrency::GateWait::Cooldown(_) => None,
-                                        crate::concurrency::GateWait::Concurrency {
-                                            in_flight,
-                                            limit,
-                                            probing,
-                                            model_limited,
-                                        } => {
-                                            let in_flight_u32 =
-                                                u32::try_from(in_flight).unwrap_or(u32::MAX);
-                                            let limit_u32 = u32::try_from(limit).unwrap_or(u32::MAX);
-                                            let message = if probing {
-                                                t!(
-                                                    "core.err.provider_probing_wait",
-                                                    provider = scope
-                                                )
-                                                .into_owned()
-                                            } else {
-                                                t!(
-                                                    "core.err.provider_concurrency_wait",
-                                                    provider = if model_limited { &model.id } else { &model.provider_id },
-                                                    in_flight = in_flight_u32,
-                                                    limit = limit_u32
-                                                )
-                                                .into_owned()
-                                            };
-                                            Some(moc_protocol::methods::LiveProviderWait {
-                                                provider: model.provider_id.clone(),
-                                                kind: if probing {
-                                                    moc_protocol::methods::ProviderWaitKind::Probing
-                                                } else {
-                                                    moc_protocol::methods::ProviderWaitKind::Concurrency
-                                                },
-                                                wait_ms: None,
-                                                in_flight: Some(in_flight_u32),
-                                                limit: Some(limit_u32),
-                                                message,
-                                                at_ms: now_ms(),
-                                            })
-                                        }
-                                    };
-                                    if let Some(wait) = live_wait {
-                                        notified_provider_wait = true;
-                                        op.emit(SessionUpdate::ProviderWaiting {
-                                            prompt_id: prompt_id.clone(),
-                                            wait: Some(wait),
-                                        });
-                                    }
-                                },
-                            )
-                            .await;
-                        if notified_provider_wait {
-                            op.emit(SessionUpdate::ProviderWaiting {
-                                prompt_id: prompt_id.clone(),
-                                wait: None,
-                            });
+                        Action::Stop(violation) => {
+                            guard.stop(violation);
+                            final_reason = guard.reason();
+                            break 'turns;
                         }
-                        let mut permit = match permit_res {
-                            Ok(permit) => Some(permit),
-                            Err(crate::CoreError::Cancelled) => {
-                                final_reason = FinishReason::Cancelled;
-                                break 'turns;
-                            }
-                            Err(error) => return Err(error.into()),
-                        };
-                        if codex.is_some_and(|turn| turn.expired()) {
-                            let message = moc_i18n::t!("llm.err.persistent_expired").into_owned();
-                            return Err(PromptError::model(
-                                moc_llm::LlmError::Persistent(message),
-                                FailurePhase::Preparation,
-                                None,
-                            ));
-                        }
-                        let request_started = Instant::now();
-                        first_token_ms = None;
-                        retry_budget.begin_attempt();
-                        let mut observation = inner.observe_call(
-                            &params.session_id,
-                            CallPhase::Prompt,
-                            request.max_output_tokens,
-                            request_started,
-                        );
-                        let prepared_ref = prepared.as_ref().expect("请求体已准备");
-                        let streamed = tokio::select! {
-                            _ = cancel.cancelled() => {
-                                drop(permit);
-                                crate::service::record_model_usage(
-                                    &inner, &params.session_id, model.actual_selector(), Usage::default(),
-                                    request_started.elapsed().as_millis() as u64, None, CallOutcome::Cancelled,
-                                ).await?;
-                                final_reason = FinishReason::Cancelled;
-                                break 'turns;
-                            }
-                            result = inner.client.stream_once_in_turn(
-                                &model.llm, &request, prepared_ref, &responses_turn,
-                            ) => result,
-                        };
-                        if let Err(error) = &streamed {
-                            if let Some(observation) = &mut observation {
-                                observation.failed(error);
-                            }
-                            drop(observation.take());
-                            if let Some(p) = permit.as_mut() {
-                                p.report_llm_error(error, &model.llm.retry);
-                            }
-                            // 错误恢复或退避等待可能耗时较长或再次请求同一供应商，必须先归还名额。
-                            permit.take();
-                            crate::service::record_model_usage(
-                                &inner,
-                                &params.session_id,
-                                model.actual_selector(),
-                                Usage::default(),
-                                request_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-                                None,
-                                CallOutcome::Failed,
-                            )
-                            .await?;
-                        }
-                        match streamed {
-                            Ok(stream) => break (stream, permit, request_started, observation),
-                            Err(moc_llm::LlmError::Guard(violation)) => {
-                                guard.stop(violation);
-                                final_reason = guard.reason();
-                                crate::service::plugin_events::after_model_call(
-                                    &plugins,
-                                    &plugin_context,
-                                    &prompt_id,
-                                    attempt,
-                                    Some(&final_reason),
-                                    None,
-                                    None,
-                                    u64::try_from(request_started.elapsed().as_millis())
-                                        .unwrap_or(u64::MAX),
-                                    &[],
-                                    Some(&final_reason.to_string()),
-                                )
-                                .await;
-                                break 'turns;
-                            }
-                            Err(error) if overflow_attempts < 2 && error.is_capacity_error() => {
-                                pending_overflow = Some((error, Some(retry_budget.attempts())));
-                            }
-                            Err(error) => {
-                                if signature_recoveries < 1
-                                    && error.api_error().is_some_and(|api| {
-                                        api.kind == moc_llm::ApiErrorKind::ThinkingSignatureInvalid
-                                    })
-                                    && try_strip_old_reasoning(
-                                        &inner,
-                                        op,
-                                        &record,
-                                        &params.session_id,
-                                        &prompt_id,
-                                    )
-                                    .await?
-                                {
-                                    signature_recoveries += 1;
-                                    inputs = {
-                                        let state = record.state.lock().await;
-                                        turn_inputs(&state, &system.messages, &model, fixed_tokens)
-                                    };
-                                    context_tokens = inputs.context_tokens;
-                                    request = make_request(std::mem::take(&mut inputs.messages));
-                                    prepared = None;
-                                    retry_budget = moc_llm::retry::RetryBudget::default();
-                                    notified_before_call = false;
-                                    continue;
-                                }
-                                let summary = error.retry_summary();
-                                match retry_budget.next_delay(&model.llm.retry, error) {
-                                    Ok(delay) => {
-                                        let next_attempt = retry_budget.attempts() + 1;
-                                        let max = model.llm.retry.max_attempts;
-                                        tracing::warn!(
-                                            attempt = retry_budget.attempts(),
-                                            delay_ms = delay.as_millis() as u64,
-                                            summary = %summary,
-                                            "模型请求失败，释放并发名额后按退避策略重试"
-                                        );
-                                        emit_request_retry(
-                                            op,
-                                            &prompt_id,
-                                            next_attempt,
-                                            max,
-                                            delay,
-                                            &summary,
-                                        );
-                                        tokio::select! {
-                                            _ = cancel.cancelled() => {
-                                                final_reason = FinishReason::Cancelled;
-                                                break 'turns;
-                                            }
-                                            _ = tokio::time::sleep(delay) => {}
-                                        }
-                                        continue;
-                                    }
-                                    Err(error) => {
-                                        crate::service::plugin_events::after_model_call(
-                                            &plugins,
-                                            &plugin_context,
-                                            &prompt_id,
-                                            attempt,
-                                            None,
-                                            None,
-                                            first_token_ms,
-                                            u64::try_from(request_started.elapsed().as_millis())
-                                                .unwrap_or(u64::MAX),
-                                            &[],
-                                            Some(&error.to_string()),
-                                        )
-                                        .await;
-                                        if suspend_member(&error) {
-                                            emit_fatal(op, &prompt_id, &error.to_string());
-                                            last_message = Message::assistant_text(error.summary());
-                                            suspend_meta = Some(make_suspend_meta(&error));
-                                            final_reason =
-                                                FinishReason::Other(FINISH_SUSPENDED.into());
-                                            break 'turns;
-                                        }
-                                        if subagent && !partner && error.is_quota_or_auth() {
-                                            let mut meta = make_suspend_meta(&error);
-                                            meta.reason =
-                                                moc_protocol::methods::SuspendReasonKind::Escalated;
-                                            *inner
-                                                .runtime(&params.session_id)
-                                                .await
-                                                .pending_suspend
-                                                .lock() = Some(meta);
-                                        }
-                                        return Err(PromptError::model(
-                                            error,
-                                            FailurePhase::Request,
-                                            Some(retry_budget.attempts()),
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some((error, attempts)) = pending_overflow {
-                        overflow_attempts += 1;
-                        match compact::compact_turn(
-                            &sampler,
-                            op,
-                            compact::CompactReason::Overflow,
-                            Some(&request.messages),
-                            context_tokens,
-                            inputs.fixed_tokens,
-                        )
-                        .await
-                        {
-                            Ok(report) if report.created_headroom => {
-                                super::degradation::check_and_notify(&inner, &params.session_id)
-                                    .await;
-                            }
-                            Ok(_) => {
-                                let message = format!(
-                                    "{error}; overflow recovery did not create enough context space"
-                                );
-                                let mut failure =
-                                    PromptError::model(error, FailurePhase::Compaction, attempts);
-                                failure.rpc.message = message;
-                                return Err(failure);
-                            }
-                            Err(crate::CoreError::Llm(error))
-                                if suspend_member(&error) && !cancel.is_cancelled() =>
-                            {
+                        Action::Fail(error) => {
+                            if phase != FailurePhase::Preparation && suspend_member(&error) {
                                 emit_fatal(op, &prompt_id, &error.to_string());
                                 last_message = Message::assistant_text(error.summary());
                                 suspend_meta = Some(make_suspend_meta(&error));
                                 final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                 break 'turns;
                             }
-                            Err(compact_error) => {
-                                if cancel.is_cancelled() {
-                                    final_reason = FinishReason::Cancelled;
+                            if phase != FailurePhase::Preparation && subagent && !partner
+                                && error.is_quota_or_auth()
+                            {
+                                *runtime.pending_suspend.lock() = Some(make_suspend_meta(&error));
+                            }
+                            return Err(PromptError::model(error, phase, sent));
+                        }
+                        Action::Backoff { delay, reason } => {
+                            emit_request_retry(
+                                op, &prompt_id, attempts.retry.attempts() + 1,
+                                model.llm.retry.max_attempts, delay, reason, streaming,
+                            );
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => {
+                                    final_reason = guard.reason();
                                     break 'turns;
                                 }
-                                let message =
-                                    format!("{error}; overflow recovery failed: {compact_error}");
-                                let mut failure = PromptError::compaction(compact_error);
-                                failure.rpc = RpcError::new(
-                                    moc_protocol::RpcErrorCode::InternalError.code(),
-                                    message,
-                                );
-                                return Err(failure);
+                                _ = tokio::time::sleep(delay) => {}
                             }
-                        }
-                        if !project_config.compaction.auto_continue {
-                            final_reason = FinishReason::Other("compacted".into());
-                            break 'turns;
-                        }
-                        flush_reminders(
-                            &inner,
-                            &params.session_id,
-                            &record,
-                            engine,
-                            &candidates,
-                            false,
-                        )
-                        .await?;
-                        inputs = {
-                            let state = record.state.lock().await;
-                            turn_inputs(&state, &system.messages, &model, fixed_tokens)
-                        };
-                        context_tokens = inputs.context_tokens;
-                        request = make_request(std::mem::take(&mut inputs.messages));
-                        prepared = None;
-                        retry_budget = moc_llm::retry::RetryBudget::default();
-                        notified_before_call = false;
-                    }
-                };
-                let request_images = count_request_images(&request.messages);
-                // HTTP 流已建立并完成 prime，立即释放序列化请求体与完整消息列表，避免流式期间持有双份历史。
-                drop(prepared);
-                request.messages.clear();
-                request.messages.shrink_to_fit();
-                op.emit(SessionUpdate::GenerationStarted {
-                    prompt_id: prompt_id.clone(),
-                });
-                // 每次生成（含重试）都有独立身份，流式块与持久化内容使用同一组 ID。
-                let response_id = crate::ids::entry_id();
-                let mut interrupted = false;
-                let mut previews = super::preview::Previews::default();
-                let mut preview_identities = Vec::new();
-                let mut text_spans = super::stream::TextSpans::default();
-                let mut reasoning_timing = super::stream::ReasoningTiming::default();
-                let mut delta_batcher = DeltaBatcher::default();
-                let response: Result<_, (StreamRecovery, Usage)> = loop {
-                    let delta_sleep = async {
-                        match delta_batcher.deadline() {
-                            Some(deadline) => tokio::time::sleep_until(deadline).await,
-                            None => std::future::pending::<()>().await,
-                        }
-                    };
-                    let preview_sleep = async {
-                        match previews.deadline() {
-                            Some(deadline) => tokio::time::sleep_until(deadline).await,
-                            None => std::future::pending::<()>().await,
-                        }
-                    };
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => {
-                            delta_batcher.flush(op, &prompt_id, &response_id);
-                            interrupted = true;
-                            break Ok(if guard.violation().is_some() { stream.discard(guard.reason()) } else { stream.interrupt() });
-                        }
-                        _ = delta_sleep => {
-                            delta_batcher.flush(op, &prompt_id, &response_id);
-                        }
-                        _ = preview_sleep => {
-                            delta_batcher.flush(op, &prompt_id, &response_id);
-                            previews.flush_due(op, &prompt_id);
-                        }
-                        event = stream.next_event() => {
-                            if guard.violation().is_some() {
-                                delta_batcher.flush(op, &prompt_id, &response_id);
-                                interrupted = true;
-                                break Ok(stream.discard(guard.reason()));
+                            if !streaming {
+                                // 建流前的原样重试复用压图和编码结果。
+                                continue;
                             }
-                            match event {
-                                Some(Ok(event)) => {
-                                    if first_token_ms.is_none() && event.starts_output() {
-                                        first_token_ms = Some(
-                                            request_started.elapsed().as_millis().min(u64::MAX as u128)
-                                                as u64,
-                                        );
-                                        if let Some(observation) = &mut observation {
-                                            observation.call.ttft_ms = first_token_ms;
-                                        }
-                                        if let Some(p) = request_permit.as_mut() {
-                                            p.report_success();
-                                        }
-                                    }
-                                    let now = crate::session::store::now_ms();
-                                    text_spans.observe(&event, now);
-                                    reasoning_timing.observe(&event, now);
-                                    if previews.apply(&event) && previews.has_dirty() {
-                                        delta_batcher.flush(op, &prompt_id, &response_id);
-                                        previews.flush(op, &prompt_id);
-                                    }
-                                    if model.thinking_level == crate::ThinkingLevel::Persistent
-                                        && codex.is_none()
-                                        && let moc_llm::StreamEvent::ReasoningItem { item, .. } = &event
-                                        && let Some(deadline) = moc_llm::ReasoningItem::deadline(item)
-                                        && persistent_deadline.as_deref() != Some(deadline)
-                                    {
-                                        delta_batcher.flush(op, &prompt_id, &response_id);
-                                        persistent_deadline = Some(deadline.to_owned());
-                                        op.emit(SessionUpdate::PersistentDeadline {
-                                            prompt_id: prompt_id.clone(),
-                                            deadline: deadline.to_owned(),
-                                            local: false,
-                                        });
-                                    }
-                                    if matches!(event, moc_llm::StreamEvent::Usage(_))
-                                        && let Some(observation) = &mut observation
-                                    {
-                                        observation.call.usage = Some(stream.usage());
-                                    }
-                                    // 直到整轮结束才能区分并行工具调用与抢先给出的最终答复。
-                                    if !parallel || matches!(event, moc_llm::StreamEvent::Usage(_)) {
-                                        delta_batcher.push(op, &prompt_id, &response_id, event);
-                                    }
-                                }
-                                Some(Err(moc_llm::LlmError::Guard(violation)))
-                                    if violation.kind == moc_llm::LoopChannel::Reasoning
-                                        && thinking_redirects < MAX_THINKING_REDIRECTS =>
-                                {
-                                    // 重复的思维链不会自己停下来：丢弃这次流、写一条纠偏提醒，
-                                    // 然后重新请求。提醒落库后模型在新的请求里就能看到它。
-                                    delta_batcher.clear();
-                                    thinking_redirects += 1;
-                                    thinking_redirect = Some(violation.detail);
-                                    break Err((StreamRecovery::Redirect, stream.discard(FinishReason::Cancelled).usage));
-                                }
-                                Some(Err(moc_llm::LlmError::Guard(violation))) => {
-                                    delta_batcher.flush(op, &prompt_id, &response_id);
-                                    guard.stop(violation);
-                                    interrupted = true;
-                                    break Ok(stream.discard(guard.reason()));
-                                }
-                                Some(Err(error)) if error.is_capacity_error()
-                                    && project_config.compaction.enabled && stream_overflows < 2 => {
-                                    delta_batcher.clear();
-                                    break Err((StreamRecovery::Overflow, stream.discard(FinishReason::Cancelled).usage));
-                                }
-                                Some(Err(error))
-                                    if error.api_error().is_some_and(|api| {
-                                        api.kind == moc_llm::ApiErrorKind::ThinkingSignatureInvalid
-                                    }) && first_token_ms.is_none()
-                                        && stream_signature_recoveries < 1 =>
-                                {
-                                    delta_batcher.clear();
-                                    break Err((StreamRecovery::StripReasoning(error), stream.discard(FinishReason::Cancelled).usage));
-                                }
-                                Some(Err(error)) => {
-                                    delta_batcher.flush(op, &prompt_id, &response_id);
-                                    break Err((StreamRecovery::Retry(error), stream.discard(FinishReason::Cancelled).usage));
-                                }
-                                None => {
-                                    delta_batcher.flush(op, &prompt_id, &response_id);
-                                    let failed_usage = stream.usage();
-                                    preview_identities = stream.tool_call_identities();
-                                    match stream.finish().await {
-                                    Ok(response) => {
-                                        if let Some(error) = empty_response_error(
-                                            &response,
-                                            &model.selector,
-                                            request_images,
-                                        ) {
-                                            break Err((StreamRecovery::Retry(error), response.usage));
-                                        }
-                                        if let Some(p) = request_permit.as_mut() {
-                                            p.report_success();
-                                        }
-                                        break Ok(response);
-                                    }
-                                    Err(error) if error.is_capacity_error() && project_config.compaction.enabled && stream_overflows < 2 => break Err((StreamRecovery::Overflow, failed_usage)),
-                                    Err(error)
-                                        if error.api_error().is_some_and(|api| {
-                                            api.kind == moc_llm::ApiErrorKind::ThinkingSignatureInvalid
-                                        }) && first_token_ms.is_none()
-                                            && stream_signature_recoveries < 1 =>
-                                    {
-                                        break Err((StreamRecovery::StripReasoning(error), failed_usage));
-                                    }
-                                    Err(error) => break Err((StreamRecovery::Retry(error), failed_usage)),
-                                    }
-                                },
+                            None
                         }
-                        }
-                    }
-                };
-                if let Some(observation) = &mut observation {
-                    match &response {
-                        Ok(response) => observation.finished(response),
-                        Err((recovery, usage)) => {
-                            observation.call.usage = Some(*usage);
-                            observation.call.outcome = recovery.outcome();
-                        }
-                    }
-                }
-                drop(observation);
-                if response.is_err() || interrupted || guard.violation().is_some() {
-                    previews.resolve(op, &prompt_id, &[]);
-                }
-                if let Err((StreamRecovery::Retry(error), _)) = &response
-                    && let Some(p) = request_permit.as_mut()
-                {
-                    p.report_llm_error(error, &model.llm.retry);
-                }
-                drop(request_warning);
-                drop(request_permit);
-                let active_ms = request_started.elapsed().as_millis() as u64;
-                if let Err((recovery, failed_usage)) = &response {
-                    crate::session::state::add_usage(&mut usage, *failed_usage);
-                    crate::service::record_model_usage(
-                        &inner,
-                        &params.session_id,
-                        model.actual_selector(),
-                        *failed_usage,
-                        active_ms,
-                        first_token_ms,
-                        recovery.outcome(),
-                    )
-                    .await?;
-                }
-                let response = match response {
-                    Ok(response) => response,
-                    Err((StreamRecovery::Redirect, _)) => continue 'turns,
-                    Err((StreamRecovery::Retry(error), failed_usage)) => {
-                        crate::service::plugin_events::after_model_call(
-                            &plugins,
-                            &plugin_context,
-                            &prompt_id,
-                            attempt,
-                            None,
-                            Some(failed_usage),
-                            first_token_ms,
-                            active_ms,
-                            &[],
-                            Some(&error.to_string()),
-                        )
-                        .await;
-                        let reason = error.retry_summary();
-                        let delay = match retry_budget.next_delay(&model.llm.retry, error) {
-                            Ok(delay) => delay,
-                            Err(error) => {
-                                if suspend_member(&error) {
+                        Action::Compact(error) => {
+                            recovery.compactions_left -= 1;
+                            if streaming {
+                                discard_preview(op, &prompt_id, error.summary());
+                            }
+                            let report = compact::compact_turn(
+                                &sampler,
+                                op,
+                                compact::CompactReason::Overflow,
+                                Some(&request.messages),
+                                inputs.context_tokens,
+                                inputs.fixed_tokens,
+                            ).await;
+                            if cancel.is_cancelled() {
+                                final_reason = guard.reason();
+                                break 'turns;
+                            }
+                            match report {
+                                Ok(report) if report.created_headroom => {
+                                    super::degradation::check_and_notify(&inner, &params.session_id).await;
+                                }
+                                Ok(_) => return Err(PromptError::no_headroom(error, sent)),
+                                Err(crate::CoreError::Llm(error)) if suspend_member(&error) => {
                                     emit_fatal(op, &prompt_id, &error.to_string());
                                     last_message = Message::assistant_text(error.summary());
                                     suspend_meta = Some(make_suspend_meta(&error));
                                     final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
                                     break 'turns;
                                 }
-                                if subagent && !partner && error.is_quota_or_auth() {
-                                    let mut meta = make_suspend_meta(&error);
-                                    meta.reason =
-                                        moc_protocol::methods::SuspendReasonKind::Escalated;
-                                    *inner
-                                        .runtime(&params.session_id)
-                                        .await
-                                        .pending_suspend
-                                        .lock() = Some(meta);
+                                Err(compact_error) => {
+                                    return Err(PromptError::overflow(error, compact_error));
                                 }
-                                return Err(PromptError::model(
-                                    error,
-                                    FailurePhase::Stream,
-                                    Some(retry_budget.attempts()),
-                                ));
                             }
-                        };
-                        let next_attempt = retry_budget.attempts() + 1;
-                        let max_attempts = model.llm.retry.max_attempts;
-                        op.emit(SessionUpdate::GenerationRetry {
-                            prompt_id: prompt_id.clone(),
-                            // TUI 按本地化锚点定位秒数并替换成倒数；改措辞时同步 moc-tui 与 cli.render.retry。
-                            message: t!(
-                                "core.err.retry_notice",
-                                secs = format!("{:.1}", delay.as_secs_f64()),
-                                attempt = next_attempt,
-                                max = max_attempts,
-                                message = reason
-                            )
-                            .into_owned(),
-                            retry_in_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-                            attempt: Some(next_attempt),
-                            max_attempts: Some(max_attempts),
-                            reason: Some(reason),
-                        });
-                        last_message = Message::default();
-                        tokio::select! {
-                            _ = cancel.cancelled() => {
-                                final_reason = FinishReason::Cancelled;
+                            if !project_config.compaction.auto_continue {
+                                final_reason = FinishReason::Other("compacted".into());
                                 break 'turns;
                             }
-                            _ = tokio::time::sleep(delay) => {}
+                            flush_reminders(
+                                &inner, &params.session_id, &record, engine, &candidates, false,
+                            ).await?;
+                            Some(error)
                         }
-                        model_turns = model_turns.saturating_sub(1);
-                        continue 'turns;
-                    }
-                    Err((StreamRecovery::Overflow, _)) => {
-                        stream_overflows += 1;
-                        let compact_report = match compact::compact_turn(
-                            &sampler,
-                            op,
-                            compact::CompactReason::Overflow,
-                            None,
-                            context_tokens,
-                            inputs.fixed_tokens,
-                        )
-                        .await
-                        {
-                            Ok(report) => {
-                                super::degradation::check_and_notify(&inner, &params.session_id)
-                                    .await;
-                                report
+                        Action::StripReasoning(error) => {
+                            if !request.messages.iter().any(|message| {
+                                message.role == moc_llm::Role::Assistant
+                                    && replays_reasoning(&model, &request, message)
+                            }) || !try_strip_old_reasoning(
+                                &inner, op, &record, &params.session_id, &prompt_id,
+                            ).await? {
+                                return Err(PromptError::model(error, phase, sent));
                             }
-                            Err(crate::CoreError::Llm(error))
-                                if suspend_member(&error) && !cancel.is_cancelled() =>
-                            {
-                                emit_fatal(op, &prompt_id, &error.to_string());
-                                last_message = Message::assistant_text(error.summary());
-                                suspend_meta = Some(make_suspend_meta(&error));
-                                final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
-                                break 'turns;
+                            recovery.can_strip = false;
+                            if streaming {
+                                discard_preview(op, &prompt_id, error.summary());
                             }
-                            Err(error) => return Err(PromptError::compaction(error)),
-                        };
-                        if !compact_report.created_headroom {
-                            final_reason = FinishReason::Length;
-                            break 'turns;
+                            Some(error)
                         }
-                        if !project_config.compaction.auto_continue {
-                            final_reason = FinishReason::Length;
-                            break 'turns;
+                        Action::Redirect(violation) => {
+                            thinking_redirects += 1;
+                            discard_preview(op, &prompt_id, violation.to_string());
+                            flush_reminders(
+                                &inner, &params.session_id, &record, engine,
+                                &[reminders::thinking_redirect(&violation.detail)], true,
+                            ).await?;
+                            Some(moc_llm::LlmError::Guard(violation))
                         }
-                        continue 'turns;
+                    };
+                    inputs = load_inputs().await;
+                    let next = make_request(std::mem::take(&mut inputs.messages));
+                    if let Some(cause) = repair {
+                        // 压缩目标线可能本就高于实际请求大小；相同输入不能据此获得新预算。
+                        if next.messages != request.messages {
+                            attempts.retry = moc_llm::retry::RetryBudget::default();
+                        } else if cause.is_capacity_error() {
+                            return Err(PromptError::no_headroom(cause, sent));
+                        } else if !matches!(cause, moc_llm::LlmError::Guard(_)) {
+                            return Err(PromptError::model(cause, phase, sent));
+                        }
                     }
-                    Err((StreamRecovery::StripReasoning(error), _)) => {
-                        stream_signature_recoveries += 1;
-                        if try_strip_old_reasoning(
-                            &inner,
-                            op,
-                            &record,
-                            &params.session_id,
-                            &prompt_id,
-                        )
-                        .await?
-                        {
-                            continue 'turns;
-                        }
-                        crate::service::plugin_events::after_model_call(
-                            &plugins,
-                            &plugin_context,
-                            &prompt_id,
-                            attempt,
-                            None,
-                            None,
-                            first_token_ms,
-                            u64::try_from(request_started.elapsed().as_millis())
-                                .unwrap_or(u64::MAX),
-                            &[],
-                            Some(&error.to_string()),
-                        )
-                        .await;
-                        return Err(PromptError::model(
-                            error,
-                            FailurePhase::Stream,
-                            Some(retry_budget.attempts()),
-                        ));
-                    }
+                    request = next;
                 };
-                retry_budget = moc_llm::retry::RetryBudget::default();
+                let attempt = attempts.number;
                 final_reason = if interrupted {
                     FinishReason::Cancelled
                 } else {
@@ -1413,7 +844,7 @@ pub(super) fn run_prompt_locked<'a>(
                             if inputs.after_compaction {
                                 let actual = response.usage.input_tokens;
                                 tracing::info!(target: "moc_core::compact", session = %params.session_id,
-                                    model = %model.selector, estimated = context_tokens,
+                                    model = %model.selector, estimated = inputs.context_tokens,
                                     local = inputs.estimated_input_tokens, actual,
                                     cached = response.usage.cached_input_tokens,
                                     uncached = response.usage.cached_input_tokens.map(|n| actual.saturating_sub(n)),
@@ -1799,24 +1230,6 @@ pub(super) fn run_prompt_locked<'a>(
     })
 }
 
-enum StreamRecovery {
-    Redirect,
-    Overflow,
-    StripReasoning(moc_llm::LlmError),
-    Retry(moc_llm::LlmError),
-}
-
-impl StreamRecovery {
-    fn outcome(&self) -> CallOutcome {
-        match self {
-            Self::Redirect => CallOutcome::Cancelled,
-            Self::Overflow => CallOutcome::CapacityRejected,
-            Self::Retry(error) if error.is_capacity_error() => CallOutcome::CapacityRejected,
-            _ => CallOutcome::Failed,
-        }
-    }
-}
-
 /// 统计本次请求中携带的图片总数（含历史用户图片与工具结果图片），用于空响应诊断。
 pub(crate) fn count_request_images(messages: &[Message]) -> usize {
     messages
@@ -1983,6 +1396,18 @@ fn replayed_output_tokens_for(
     let Some(reasoning) = usage.reasoning_tokens.filter(|&n| n > 0) else {
         return usage.output_tokens;
     };
+    if replays_reasoning(model, request, message) {
+        usage.output_tokens
+    } else {
+        usage.output_tokens.saturating_sub(reasoning)
+    }
+}
+
+fn replays_reasoning(
+    model: &crate::ResolvedModel,
+    request: &moc_llm::ChatRequest,
+    message: &Message,
+) -> bool {
     let echoes_reasoning = match request.options.echo_reasoning {
         moc_llm::ReasoningEcho::Always => true,
         moc_llm::ReasoningEcho::Never => false,
@@ -1993,7 +1418,7 @@ fn replayed_output_tokens_for(
             | moc_llm::Protocol::GeminiGenerateContent => true,
         },
     };
-    let keeps_block = echoes_reasoning
+    echoes_reasoning
         && message.content.with_parts(|parts| {
             parts.iter().any(|part| {
                 matches!(
@@ -2019,10 +1444,5 @@ fn replayed_output_tokens_for(
                     )
                 )
             })
-        });
-    if keeps_block {
-        usage.output_tokens
-    } else {
-        usage.output_tokens.saturating_sub(reasoning)
-    }
+        })
 }
