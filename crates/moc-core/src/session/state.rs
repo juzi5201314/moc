@@ -331,6 +331,8 @@ pub struct SessionState {
     pub goal_rounds_started: u32,
     /// 最近一条已落库对话轮次的结束原因（用于冷重启后在侧栏还原异常终态）；新轮开始时清零。
     pub last_finish_reason: Option<FinishReason>,
+    /// 写入 `last_finish_reason` 对应日志条目的时间戳，避免后续元数据变更导致重启终态时间漂移。
+    pub last_finish_at_ms: Option<u64>,
     /// 最近一次已持久化的子代理 `yield` 交付物；新一轮用户/代理输入写入时清零。
     pub last_yield: Option<PersistedYield>,
     /// 顶层 Fusion 同时只允许一个执行搭档。异步交接直到报告送达 Lead 才收回。
@@ -629,6 +631,7 @@ impl SessionState {
             swarm: None,
             goal_rounds_started: 0,
             last_finish_reason: None,
+            last_finish_at_ms: None,
             last_yield: None,
             pending_sidekick: None,
             fusion_handoff: None,
@@ -752,7 +755,8 @@ impl SessionState {
 
     /// 把已写入的 entry 应用到会话状态，并可选地为内存中的 `TranscriptEntry` 附着有界报错正文。
     pub(super) fn apply_entry_with_error(&mut self, entry: Entry, runtime_error: Option<String>) {
-        self.session.updated_at_ms = self.session.updated_at_ms.max(entry.at_ms());
+        let entry_at_ms = entry.at_ms();
+        self.session.updated_at_ms = self.session.updated_at_ms.max(entry_at_ms);
         let mut projected = entry.transcript_entry().map(|mut projected| {
             if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
                 projected.error = Some(error);
@@ -799,23 +803,28 @@ impl SessionState {
                         self.session.engine_locked = true;
                     }
                     self.last_finish_reason = None;
+                    self.last_finish_at_ms = None;
                     self.last_suspend = None;
                     self.last_yield = None;
                 } else if job_notice.is_some() {
                     // 后台任务唤醒写入 JobNotice 后代表新一轮待处理上下文，需清空先前终态以便崩溃恢复判定。
                     self.last_finish_reason = None;
+                    self.last_finish_at_ms = None;
                     self.last_suspend = None;
                 } else if message.role == Role::Tool && *finish_reason != Some(FinishReason::Stop) {
                     // 工具执行进行中或刚结束但尚未形成本轮终态：清空先前遗留终态，便于崩溃恢复准确判定。
                     self.last_finish_reason = None;
+                    self.last_finish_at_ms = None;
                     self.last_suspend = None;
                 }
                 if let Some(reason) = finish_reason {
                     if *reason == FinishReason::ToolCalls {
                         self.last_finish_reason = None;
+                        self.last_finish_at_ms = None;
                         self.last_suspend = None;
                     } else {
                         self.last_finish_reason = Some(reason.clone());
+                        self.last_finish_at_ms = Some(entry_at_ms);
                     }
                 }
                 if let Some(meta) = agent_result {
@@ -965,6 +974,7 @@ impl SessionState {
                 // 历史被重置，旧提醒不再生效。
                 self.reminder_digests.clear();
                 self.last_finish_reason = None;
+                self.last_finish_at_ms = None;
                 self.last_suspend = None;
                 self.last_yield = None;
                 self.pending_sidekick = None;

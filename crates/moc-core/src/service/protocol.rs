@@ -1101,26 +1101,64 @@ impl AgentService for Core {
             .await
             .map_err(to_rpc)?;
         let mut sessions = Vec::with_capacity(listed.len());
-        let mut statuses = self.inner.all_session_statuses();
-        statuses.retain(|s| !s.session_id.starts_with(crate::ids::REVIEW_PREFIX));
-        let live_ids: std::collections::HashSet<String> = statuses
+        let mut live_entries = self.inner.all_session_statuses_with_hydration();
+        live_entries.retain(|entry| !entry.summary.session_id.starts_with(crate::ids::REVIEW_PREFIX));
+        let live_index: std::collections::HashMap<String, usize> = live_entries
             .iter()
-            .map(|summary| summary.session_id.clone())
+            .enumerate()
+            .map(|(idx, entry)| (entry.summary.session_id.clone(), idx))
             .collect();
+        let mut cold_statuses = Vec::new();
         for summary in listed {
             let session = summary.info;
             if session.agent_preset.as_deref() == Some(crate::agents::preset::PLAN_REVIEWER) {
                 continue;
             }
-            if !live_ids.contains(&session.id) {
-                let last_outcome = summary.last_finish_reason.as_ref().and_then(|reason| {
-                    super::events::persisted_outcome_status(reason, Some(session.updated_at_ms))
-                });
+            let persisted_outcome = || {
+                summary.last_finish_reason.as_ref().and_then(|reason| {
+                    super::events::persisted_outcome_status(
+                        reason,
+                        summary.last_finish_at_ms.or(Some(session.updated_at_ms)),
+                    )
+                })
+            };
+            let cold_swarm = || {
+                super::events::cold_swarm_status(summary.swarm.clone(), session.lock.is_some())
+            };
+            if let Some(&idx) = live_index.get(&session.id) {
+                let live = &mut live_entries[idx];
+                if !live.metadata_synced {
+                    if live.summary.title.is_none() {
+                        live.summary.title = Some(session.title.clone());
+                    }
+                    if live.summary.updated_at_ms.is_none() {
+                        live.summary.updated_at_ms = Some(session.updated_at_ms);
+                    }
+                    if live.summary.pending_plans == 0 && session.pending_plans > 0 {
+                        live.summary.pending_plans = session.pending_plans;
+                        if live.summary.waiting_kind.is_none() {
+                            live.summary.waiting_kind =
+                                Some(moc_protocol::methods::SessionWaitingKind::Plan);
+                        }
+                    }
+                }
+                if !live.outcome_synced
+                    && live.summary.state != moc_protocol::methods::SessionRunState::Running
+                    && live.summary.active_operation_id.is_none()
+                    && live.summary.last_outcome.is_none()
+                {
+                    live.summary.last_outcome = persisted_outcome();
+                }
+                if !live.swarm_synced && live.summary.swarm.is_none() {
+                    live.summary.swarm = cold_swarm();
+                }
+            } else {
+                let last_outcome = persisted_outcome();
                 let waiting_kind = (session.pending_plans > 0)
                     .then_some(moc_protocol::methods::SessionWaitingKind::Plan);
-                let swarm = super::events::cold_swarm_status(summary.swarm, session.lock.is_some());
+                let swarm = cold_swarm();
                 if last_outcome.is_some() || waiting_kind.is_some() || swarm.is_some() {
-                    statuses.push(moc_protocol::methods::SessionStatusSummary {
+                    cold_statuses.push(moc_protocol::methods::SessionStatusSummary {
                         session_id: session.id.clone(),
                         version: 0,
                         state: moc_protocol::methods::SessionRunState::Idle,
@@ -1142,6 +1180,8 @@ impl AgentService for Core {
             }
             sessions.push(session);
         }
+        let mut statuses: Vec<_> = live_entries.into_iter().map(|entry| entry.summary).collect();
+        statuses.extend(cold_statuses);
         Ok(SessionListResult { sessions, statuses })
         })
     }

@@ -981,7 +981,7 @@ it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色�
   ).toBeTruthy();
 
   // 蜂群中断已读后恢复普通空闲会话，不再显示提醒态
-  act(() => useSessionMeta.getState().markRead("s-swarm", { swarm: "swarm:interrupted:1:paused" }));
+  act(() => useSessionMeta.getState().markRead("s-swarm", { swarm: "swarm:interrupted:1" }));
   expect(sidebar.queryByText("Swarm · 1 interrupted")).toBeNull();
   expect(
     sidebar

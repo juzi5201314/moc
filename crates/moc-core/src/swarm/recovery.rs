@@ -19,9 +19,16 @@ impl State {
     pub fn refresh_pulse(&mut self) {
         let mut pulse = SwarmPulse::default();
         let phase = self.view.summary.phase;
+        let mut workers = 0usize;
         for m in &mut self.view.members {
             m.queued = false;
-            if !active(m) || m.session_id.is_none() || phase == SwarmPhase::Off {
+            if !active(m) || phase == SwarmPhase::Off {
+                continue;
+            }
+            if m.kind.is_some_and(|k| !k.auxiliary()) {
+                workers += 1;
+            }
+            if m.session_id.is_none() {
                 continue;
             }
             pulse.members += 1;
@@ -46,6 +53,7 @@ impl State {
                 pulse.queued += 1;
             }
         }
+        pulse.workers = (phase != SwarmPhase::Off).then_some(workers);
         self.view.summary.pulse = pulse;
     }
 }

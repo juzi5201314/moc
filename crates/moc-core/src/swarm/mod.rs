@@ -22,7 +22,7 @@ pub(crate) use api::{
     activity_changed, agent_projection, attach, check_start, control, controller, inspect_role,
     messages, screenshot_path, start, summary, view,
 };
-pub(crate) use journal::{Commit, Store};
+pub(crate) use journal::{Commit, Store, cold_active_workers};
 pub(crate) use recovery::resume;
 pub(crate) use scheduler::{after_child, after_root, begin, job_done, kick, pause, stop_runtime};
 pub(crate) use tools::{BoardTool, NAMES as TOOLS};

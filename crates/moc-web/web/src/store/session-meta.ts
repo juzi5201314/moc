@@ -127,6 +127,14 @@ function loadTodos(): TodoMap {
   return loadIdMap(SESSION_TODO_KEY);
 }
 
+function normalizeSwarmAlertKey(raw: string): string {
+  // 兼容旧版 localStorage 中带 `:paused` 后缀的中断指纹，升级后不重复弹出。
+  if (raw.startsWith("swarm:interrupted:") && raw.endsWith(":paused")) {
+    return raw.slice(0, -":paused".length);
+  }
+  return raw;
+}
+
 function normalizeDismissedAlerts(raw: unknown): DismissedSessionAlerts | null {
   if (typeof raw === "string") {
     return raw ? { outcome: raw } : null;
@@ -147,7 +155,9 @@ function normalizeDismissedAlerts(raw: unknown): DismissedSessionAlerts | null {
       out.outcomeAtMs = record.outcomeAtMs;
     }
   }
-  if (typeof record.swarm === "string" && record.swarm) out.swarm = record.swarm;
+  if (typeof record.swarm === "string" && record.swarm) {
+    out.swarm = normalizeSwarmAlertKey(record.swarm);
+  }
   if (typeof record.plan === "string" && record.plan) out.plan = record.plan;
   return out.outcome || out.swarm || out.plan ? out : null;
 }

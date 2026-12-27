@@ -15161,6 +15161,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "workers": {
+          "description": "未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "working": {
           "format": "uint",
           "minimum": 0,

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 00bab9f5d26594ef
+// schema sha256: 0625dc566486fb5a
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -6717,6 +6717,10 @@ export interface SwarmPulse {
   interrupted: number;
   members: number;
   queued: number;
+  /**
+   * 未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。
+   */
+  workers?: number | null;
   working: number;
 }
 /**
@@ -7327,6 +7331,10 @@ export interface SwarmPulse1 {
   interrupted: number;
   members: number;
   queued: number;
+  /**
+   * 未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。
+   */
+  workers?: number | null;
   working: number;
 }
 /**
@@ -9489,6 +9497,10 @@ export interface SwarmPulse2 {
   interrupted: number;
   members: number;
   queued: number;
+  /**
+   * 未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。
+   */
+  workers?: number | null;
   working: number;
 }
 /**

@@ -176,11 +176,11 @@ pub use transcript::read_entries_sync;
 pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
 
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
-const LISTING_CACHE: &str = ".session-list-v9.json";
+const LISTING_CACHE: &str = ".session-list-v10.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 /// 限制单次冷扫描并行解压线程数，避免多核机器在 `spawn_blocking` 内创建过多 OS 线程。
 const MAX_DECODE_WORKERS: usize = 8;
-const OBSOLETE_LISTING_CACHES: [&str; 8] = [
+const OBSOLETE_LISTING_CACHES: [&str; 9] = [
     ".session-list-v1.json",
     ".session-list-v2.json",
     ".session-list-v3.json",
@@ -189,6 +189,7 @@ const OBSOLETE_LISTING_CACHES: [&str; 8] = [
     ".session-list-v6.json",
     ".session-list-v7.json",
     ".session-list-v8.json",
+    ".session-list-v9.json",
 ];
 
 type ScanOutcome = Result<Arc<Vec<PersistedSessionSummary>>, String>;
@@ -448,6 +449,7 @@ impl ScanContext {
 pub struct PersistedSessionSummary {
     pub info: moc_protocol::methods::SessionInfo,
     pub last_finish_reason: Option<moc_llm::FinishReason>,
+    pub last_finish_at_ms: Option<u64>,
     pub suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
     pub has_message: bool,
     pub retired_actor: bool,
@@ -1090,7 +1092,7 @@ fn ensure_listing_cache_loaded(
     if listing_loaded.load(Ordering::Acquire) {
         return;
     }
-    // v1..v8 投影字段不完整（v8 缺少蜂群侧栏状态摘要）；旧缓存作废。
+    // v1..v9 投影字段不完整（v9 缺少终态时间戳与旧蜂群活跃工蜂数补齐）；旧缓存作废。
     for obsolete in OBSOLETE_LISTING_CACHES {
         let _ = std::fs::remove_file(root.join(obsolete));
     }
@@ -1287,6 +1289,7 @@ fn summaries_for_unlocked_sync(
             result.push(PersistedSessionSummary {
                 info: item.info,
                 last_finish_reason: item.last_finish_reason,
+                last_finish_at_ms: item.last_finish_at_ms,
                 suspend_reason: item.suspend_reason,
                 has_message: item.has_message,
                 retired_actor: item.retired_actor,

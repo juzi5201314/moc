@@ -1045,6 +1045,43 @@ impl Tx {
     }
 }
 
+/// 冷扫描兼容旧版日志（`SwarmPulse.workers` 缺失时）读取状态槽统计活跃非辅助工蜂数。
+pub(crate) fn cold_active_workers(sidecar: &Path, swarm_id: &str, revision: u64) -> Option<usize> {
+    if uuid::Uuid::parse_str(swarm_id).is_err() {
+        return None;
+    }
+    #[derive(Deserialize)]
+    struct MinimalCheckpoint {
+        state: MinimalState,
+    }
+    #[derive(Deserialize)]
+    struct MinimalState {
+        view: MinimalView,
+    }
+    #[derive(Deserialize)]
+    struct MinimalView {
+        members: Vec<MinimalMember>,
+    }
+    #[derive(Deserialize)]
+    struct MinimalMember {
+        #[serde(default)]
+        kind: Option<moc_protocol::methods::SwarmKind>,
+        status: SwarmStatus,
+    }
+    let state_file = sidecar
+        .join("swarm")
+        .join(format!("{swarm_id}.state.{}.zst", revision & 1));
+    let checkpoint: MinimalCheckpoint = read_zstd_json(&state_file).ok()?;
+    let workers = checkpoint
+        .state
+        .view
+        .members
+        .iter()
+        .filter(|m| m.status != SwarmStatus::Killed && m.kind.is_some_and(|k| !k.auxiliary()))
+        .count();
+    Some(workers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

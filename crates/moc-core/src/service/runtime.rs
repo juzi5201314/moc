@@ -261,11 +261,13 @@ impl CoreInner {
         broadcast_skills_progress_to_sinks(&self.global_sinks, snapshot);
     }
 
-    /// 返回当前内存中所有活跃会话的简要状态摘要（供 `session/list` 带回初始态）。
-    pub(crate) fn all_session_statuses(&self) -> Vec<SessionStatusSummary> {
+    /// 返回当前内存中所有活跃会话的状态摘要及字段预热标记（供 `session/list` 合并冷扫描兜底字段）。
+    pub(crate) fn all_session_statuses_with_hydration(
+        &self,
+    ) -> Vec<super::events::SessionStatusEntry> {
         let hubs: Vec<Arc<SessionEventHub>> = self.session_hubs.lock().values().cloned().collect();
         hubs.into_iter()
-            .filter_map(|hub| hub.status_summary())
+            .filter_map(|hub| hub.status_summary_entry())
             .collect()
     }
 

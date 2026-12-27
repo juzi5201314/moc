@@ -1776,6 +1776,7 @@ async fn test_tool_ctx(
         user_initiated: true,
         goal_round: None,
         nested,
+        delivery: None,
         cancel: cancel.clone(),
         guard: crate::service::prompt::guard::PromptGuard::new(cancel.child_token(), None),
         jobs: std::sync::Arc::clone(&runtime.jobs),
@@ -3168,10 +3169,18 @@ async fn empty_running_swarm_skips_pause_on_shutdown_and_restart() {
         assert!(reopened.store.live.is_none());
         assert!(!reopened.state.monitor_enabled());
 
-        // 模拟冷重启（live = None）执行 project_recovery() 同样不应置为 paused。
+        // 模拟冷重启（live = None）执行 project_recovery() 与冷列表投影均不应置为 paused。
         reopened.project_recovery();
         assert!(!reopened.state.view.summary.paused);
         assert_eq!(reopened.state.view.summary.pulse.interrupted, 0);
+        assert_eq!(reopened.state.view.summary.pulse.workers, Some(0));
+        let cold = crate::service::events::cold_swarm_status(
+            crate::service::events::swarm_status_of(Some(&reopened.state.view.summary)),
+            false,
+        )
+        .expect("空壳 Running 蜂群摘要应存在");
+        assert!(!cold.paused);
+        assert_eq!(cold.pulse.interrupted, 0);
     }
 
     core.shutdown().await;

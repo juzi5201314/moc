@@ -107,13 +107,19 @@ it("已读按维度独立消隐当次一次性提醒，手动标记 Todo 与 Don
   expect(useSessionMeta.getState().dismissedAlerts["s-1"]).toBeUndefined();
   expect(localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY)).toBeNull();
 
-  // 兼容旧版 localStorage 字符串值迁移
+  // 兼容旧版 localStorage 字符串值及带 `:paused` 后缀的蜂群中断指纹迁移
   localStorage.setItem(
     SESSION_DISMISSED_OUTCOME_KEY,
-    JSON.stringify({ "s-legacy": "outcome:failed:error:op-old" }),
+    JSON.stringify({
+      "s-legacy": "outcome:failed:error:op-old",
+      "s-swarm-legacy": { swarm: "swarm:interrupted:2:paused" },
+    }),
   );
   window.dispatchEvent(new StorageEvent("storage", { key: SESSION_DISMISSED_OUTCOME_KEY }));
   expect(useSessionMeta.getState().dismissedAlerts["s-legacy"]).toEqual({
     outcome: "outcome:failed:error:op-old",
+  });
+  expect(useSessionMeta.getState().dismissedAlerts["s-swarm-legacy"]).toEqual({
+    swarm: "swarm:interrupted:2",
   });
 });

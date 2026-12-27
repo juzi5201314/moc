@@ -552,11 +552,17 @@ impl Core {
                     .iter()
                     .filter(|plan| plan.status == moc_protocol::methods::PlanStatus::Submitted)
                     .count() as u32;
+                let cold_swarm = super::events::cold_swarm_status(
+                    crate::session::root_swarm_status(state),
+                    false,
+                );
                 hub.sync_metadata(
                     Some(state.session.title.clone()),
                     Some(state.session.updated_at_ms),
                     pending_plans,
                     state.last_finish_reason.clone(),
+                    state.last_finish_at_ms,
+                    cold_swarm,
                 );
                 let active_op = inner.active_main_operation_id(session_id);
                 match event {
@@ -1395,6 +1401,112 @@ mod tests {
         assert!(
             !core.inner.operations.is_session_busy("ses_shutdown"),
             "取消结束后应释放主操作槽"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_list_backfills_unhydrated_live_hub_from_persisted_summary() {
+        let (_dir, core) = test_core();
+        let info = core
+            .inner
+            .sessions
+            .create(
+                "/tmp/project",
+                "p/m",
+                moc_protocol::methods::SessionEngine::Standard,
+                moc_protocol::methods::SessionPermission::Full,
+                Some("并发附着竞态测试"),
+                crate::session::entries::SessionOrigin::root(),
+                false,
+            )
+            .await
+            .expect("创建会话");
+        core.inner
+            .sessions
+            .append(
+                &info.id,
+                crate::session::entries::EntryPayload::Message {
+                    message: moc_llm::Message::user_text("开始"),
+                    tool: None,
+                    finish_reason: None,
+                    agent: None,
+                    goal: None,
+                },
+            )
+            .await
+            .expect("追加用户消息");
+        core.inner
+            .sessions
+            .append(
+                &info.id,
+                crate::session::entries::EntryPayload::PromptEnd {
+                    finish_reason: moc_llm::FinishReason::Other("error".into()),
+                    failure: None,
+                    error: Some("boom".into()),
+                },
+            )
+            .await
+            .expect("追加失败终态");
+        let commit: crate::swarm::Commit = serde_json::from_value(serde_json::json!({
+            "summary": moc_protocol::methods::SwarmSummary {
+                root_id: info.id.clone(),
+                swarm_id: "00000000-0000-0000-0000-000000000001".into(),
+                phase: moc_protocol::methods::SwarmPhase::Running,
+                title: "暂停蜂群".into(),
+                revision: 1,
+                version: 1,
+                head: 0,
+                paused: true,
+                automatic: false,
+                pulse: moc_protocol::methods::SwarmPulse {
+                    members: 3,
+                    working: 0,
+                    queued: 0,
+                    interrupted: 0,
+                    workers: Some(2),
+                },
+            },
+            "position": { "start": 0, "snapshot": 0, "end": 0 },
+            "previous": null,
+            "sessions": [],
+        }))
+        .expect("构造蜂群提交");
+        core.inner
+            .sessions
+            .append(
+                &info.id,
+                crate::session::entries::EntryPayload::SwarmCommit {
+                    commit: Box::new(commit),
+                },
+            )
+            .await
+            .expect("追加蜂群提交");
+
+        // 模拟重启重连时 session/attach 刚建出空壳 SessionEventHub、尚未完成 sync_swarm 的窗口。
+        let _unhydrated = core.inner.session_hub(&info.id);
+        let ctx = make_request_context("webui", None).await;
+        let listed = moc_protocol::AgentService::session_list(
+            &core,
+            ctx,
+            moc_protocol::methods::SessionListParams::default(),
+        )
+        .await
+        .expect("列出会话");
+
+        let status = listed
+            .statuses
+            .iter()
+            .find(|s| s.session_id == info.id)
+            .expect("应返回该会话状态摘要");
+        let swarm = status.swarm.as_ref().expect("未预热 hub 不得丢失蜂群状态");
+        assert!(swarm.paused);
+        assert_eq!(swarm.pulse.workers, Some(2));
+        assert_eq!(
+            status
+                .last_outcome
+                .as_ref()
+                .and_then(|o| o.finish_reason.clone()),
+            Some(moc_llm::FinishReason::Other("error".into()))
         );
     }
 }
