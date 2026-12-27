@@ -122,10 +122,17 @@ impl ArtifactStore {
                 continue;
             };
             if let Ok(relative) = canonical.strip_prefix(&root)
-                && relative.components().count() == 1
-                && relative.file_name().is_some()
+                && let Some(name) = relative.file_name()
             {
-                return Ok(format!("artifact://{kind}/{}", relative.to_string_lossy()));
+                if relative.parent() == Some(Path::new("")) {
+                    return Ok(format!("artifact://{kind}/{}", name.to_string_lossy()));
+                }
+                if kind == "browser" && relative.parent() == Some(Path::new("downloads")) {
+                    return Ok(format!(
+                        "artifact://browser/downloads/{}",
+                        name.to_string_lossy()
+                    ));
+                }
             }
         }
         Err(ResourceError::new(
@@ -189,6 +196,18 @@ impl ArtifactStore {
                     entries: vec![(prefix, root)],
                 },
             }),
+            [dir, name] if kind == "browser" && dir == "downloads" && !name.starts_with('.') => {
+                let path = checked_child(
+                    &root,
+                    Path::new(dir).join(name),
+                    "E_ARTIFACT_PATH",
+                    "E_ARTIFACT_NOT_FOUND",
+                )?;
+                Ok(ResolvedResource {
+                    uri: input.into(),
+                    backing: ResourceBacking::File(path),
+                })
+            }
             [name] => {
                 if name.starts_with('.') {
                     return Err(ResourceError::new(

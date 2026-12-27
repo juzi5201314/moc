@@ -920,6 +920,7 @@ impl CoreInner {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // 跳过立即触发的首拍，等首个 60s 周期后再扫描。
                 tick.tick().await;
+                let mut next_sweep = tokio::time::Instant::now();
                 loop {
                     tokio::select! {
                         biased;
@@ -929,6 +930,13 @@ impl CoreInner {
                                 break;
                             };
                             inner.run_idle_maintenance().await;
+                            if tokio::time::Instant::now() >= next_sweep {
+                                let policy = inner.config().session.retention.clone();
+                                if let Err(error) = inner.sessions.reclaim_runtime_files(&policy).await {
+                                    tracing::warn!(%error, "回收会话运行缓存失败");
+                                }
+                                next_sweep = tokio::time::Instant::now() + std::time::Duration::from_secs(86_400);
+                            }
                         }
                     }
                 }

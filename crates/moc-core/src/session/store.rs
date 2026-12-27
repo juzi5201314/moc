@@ -42,7 +42,7 @@ impl SessionPaths {
         }
     }
 
-    fn history_cache(&self) -> &HistoryCache {
+    pub(super) fn history_cache(&self) -> &HistoryCache {
         // 初始化依赖本会话的 sidecar；克隆必须共享同一个尚未初始化的缓存。
         self.history_cache
             .get_or_init(|| HistoryCache::new(&self.sidecar))
@@ -53,7 +53,7 @@ impl SessionPaths {
     }
 
     pub(crate) fn ensure_history_cache(&self) -> std::io::Result<()> {
-        self.history_cache().ensure()
+        self.history_cache().ensure().map(drop)
     }
 
     pub(crate) fn clear_history_cache(&self) {
@@ -1129,16 +1129,28 @@ fn read_listing_cache(path: &Path) -> Listings {
 
 fn write_listing_cache(path: &Path, cached: &Listings) -> std::io::Result<()> {
     use std::io::Write;
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().expect("列表缓存位于会话根目录"))?;
+    let dir = path.parent().expect("列表缓存位于会话根目录");
+    let _lock = crate::cache::CacheDir::lock(dir)?;
+    let mut temp = crate::cache::pending_file(dir, ".session-list.tmp")?;
     {
-        let mut writer = std::io::BufWriter::new(temp.as_file_mut());
-        serde_json::to_writer(&mut writer, cached).map_err(std::io::Error::other)?;
-        writer.flush()?;
+        let limited = crate::cache::LimitedWriter::new(
+            temp.as_file_mut(),
+            LISTING_CACHE_BYTES,
+            "会话列表缓存超过上限",
+        );
+        let mut writer = std::io::BufWriter::new(limited);
+        let result = serde_json::to_writer(&mut writer, cached)
+            .map_err(std::io::Error::from)
+            .and_then(|()| writer.flush());
+        // 会话太多时只使用内存索引，不发布残缺缓存。
+        if let Err(error) = result {
+            return match error.kind() {
+                std::io::ErrorKind::FileTooLarge => Ok(()),
+                _ => Err(error),
+            };
+        }
     }
-    // 极端数量的会话仍可使用内存索引，不生成下次无法有界读取的缓存文件。
-    if temp.as_file().metadata()?.len() <= LISTING_CACHE_BYTES {
-        temp.persist(path).map_err(|error| error.error)?;
-    }
+    temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
