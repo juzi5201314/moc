@@ -285,6 +285,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         core.inner.session_hub(&info.id),
     );
     let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(&info.id).await.unwrap();
     let tool_ctx = ToolCtx {
         session_id: info.id.clone(),
         prompt_id: "p_1".into(),
@@ -316,7 +317,8 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         tool_call_id: String::new(),
         loaded_skills: Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     };

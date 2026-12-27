@@ -1755,6 +1755,7 @@ async fn test_tool_ctx(
         core.inner.session_hub(session_id),
     );
     let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(session_id).await.unwrap();
     crate::tools::ToolCtx {
         session_id: session_id.into(),
         prompt_id: "p_test".into(),
@@ -1786,7 +1787,8 @@ async fn test_tool_ctx(
         tool_call_id: call_id.into(),
         loaded_skills: std::sync::Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: std::sync::Arc::clone(&runtime.sandbox_grants),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     }

@@ -64,7 +64,7 @@ pub(super) fn run_prompt_locked<'a>(
         engine,
         mode,
         permission,
-        plugin_context,
+        mut plugin_context,
         agent_meta,
         goal_meta,
         swarm_wake,
@@ -196,10 +196,10 @@ pub(super) fn run_prompt_locked<'a>(
     }
     let subagent = state_snapshot.session.is_subagent();
     let partner = crate::agents::roles::is_sidekick(state_snapshot.session.agent_preset.as_deref());
-    let grants = if partner && let Some(parent) = &state_snapshot.session.parent_session_id {
-        Arc::clone(&inner.runtime(parent).await.sandbox_grants)
+    let grants_owner = if partner && let Some(parent) = &state_snapshot.session.parent_session_id {
+        inner.runtime(parent).await
     } else {
-        Arc::clone(&runtime.sandbox_grants)
+        Arc::clone(&runtime)
     };
     let effective_caps = inner
         .effective_session_capabilities(&params.session_id, &op.capabilities)
@@ -437,6 +437,8 @@ pub(super) fn run_prompt_locked<'a>(
                     );
                     mcp_state = crate::tools::declarations::render_mcp_state(&catalog);
                 }
+                let permission = inner.sessions.permission(&params.session_id).await?.mode;
+                plugin_context.permission = permission.as_str().to_owned();
                 let candidates = reminders::prepare(reminders::Scope {
                     inner: &inner,
                     record: &record,
@@ -1600,6 +1602,8 @@ pub(super) fn run_prompt_locked<'a>(
                     .collect()
             }
         };
+        // 上游生成期间也允许切换；同一批中尚未执行的调用还会在分派时检查代次。
+        let epoch = inner.sessions.permission(&params.session_id).await?;
         let tool_ctx = ToolCtx {
             session_id: params.session_id.clone(),
             prompt_id: prompt_id.clone(),
@@ -1616,7 +1620,8 @@ pub(super) fn run_prompt_locked<'a>(
             catalog: Arc::clone(&catalog),
             engine,
             mode,
-            permission,
+            permission: epoch.mode,
+            permission_epoch: Arc::clone(&epoch),
             allow_agents: crate::agents::roles::can_control_agents(
                 state_snapshot.session.delegation_depth,
                 state_snapshot.session.agent_preset.as_deref(),
@@ -1635,7 +1640,7 @@ pub(super) fn run_prompt_locked<'a>(
             tool_call_id: String::new(),
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: inner.sandbox_support.clone(),
-            sandbox_grants: Arc::clone(&grants),
+            sandbox_grants: grants_owner.sandbox_grants(&epoch),
             call_grants: crate::sandbox::SandboxGrants::default(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };

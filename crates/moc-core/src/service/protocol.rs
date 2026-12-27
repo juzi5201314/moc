@@ -1107,11 +1107,10 @@ impl AgentService for Core {
             .map(|summary| summary.session_id.clone())
             .collect();
         for summary in listed {
-            let mut session = summary.info;
+            let session = summary.info;
             if session.agent_preset.as_deref() == Some(crate::agents::preset::PLAN_REVIEWER) {
                 continue;
             }
-            session.permission = self.inner.effective_permission(session.permission);
             if !live_ids.contains(&session.id) {
                 let last_outcome = summary.last_finish_reason.as_ref().and_then(|reason| {
                     super::events::persisted_outcome_status(reason, Some(session.updated_at_ms))
@@ -1153,15 +1152,12 @@ impl AgentService for Core {
     ) -> ServiceFuture<'_, Result<SessionSearchResult, RpcError>> {
         Box::pin(async move {
         let limit = params.limit.unwrap_or(20).clamp(1, 100) as usize;
-        let (mut matches, truncated) = self
+        let (matches, truncated) = self
             .inner
             .sessions
             .search(&params.query, params.cwd.as_deref(), limit)
             .await
             .map_err(to_rpc)?;
-        for hit in &mut matches {
-            hit.session.permission = self.inner.effective_permission(hit.session.permission);
-        }
         Ok(SessionSearchResult { matches, truncated })
         })
     }

@@ -458,6 +458,8 @@ impl SessionTable {
 
         let info = state.session_info();
         let fork_record = Arc::new(SessionRecord {
+            permission: parking_lot::RwLock::new(super::PermissionEpoch::new(state.permission)),
+            permission_change: Mutex::new(()),
             state: Arc::new(Mutex::new(state)),
             prompt_lock: Arc::new(Mutex::new(())),
             skills_compacting: AtomicBool::new(false),

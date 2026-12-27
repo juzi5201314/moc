@@ -167,7 +167,12 @@ pub(super) async fn prepare(
             super::request::validate_message_images(&inner.client, &message)
                 .await
                 .map_err(to_rpc)?;
-            super::request::grant_referenced_files(&message, &runtime.sandbox_grants);
+            let epoch = inner
+                .sessions
+                .permission(&params.session_id)
+                .await
+                .map_err(to_rpc)?;
+            super::request::grant_referenced_files(&message, &runtime.sandbox_grants(&epoch));
             Some(message)
         }
         PromptRun::Retry | PromptRun::SwarmRetry => {
@@ -363,7 +368,12 @@ pub(super) async fn prepare(
     // 引擎是会话级不可变量；有效模式 = plan 模式 ∪ 当前提示的 `/ask` 声明。
     let engine = state_snapshot.engine;
     let mode = crate::service::mode::Mode::effective(state_snapshot.plan_active, params.mode);
-    let permission = inner.effective_permission(state_snapshot.permission);
+    let permission = inner
+        .sessions
+        .permission(&params.session_id)
+        .await
+        .map_err(to_rpc)?
+        .mode;
     let plugin_context = crate::service::plugin_events::context(
         &params.session_id,
         &state_snapshot.session.cwd,

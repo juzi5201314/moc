@@ -538,6 +538,12 @@ impl Core {
                 let Some(inner) = weak_inner.upgrade() else {
                     return;
                 };
+                if matches!(
+                    &event,
+                    crate::session::SessionCommitEvent::Appended(Entry::PermissionChange { .. })
+                ) {
+                    inner.publish_permission_change(session_id, state.permission);
+                }
                 let Some(hub) = inner.session_hub_if_present(session_id) else {
                     return;
                 };

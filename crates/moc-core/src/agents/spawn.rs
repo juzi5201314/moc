@@ -176,6 +176,7 @@ pub(super) async fn spawn_with_awaited(
 ) -> Result<AgentSpawnResult, CoreError> {
     let task = validate_text(&spec.task, "task")?;
     let parent = parent_snapshot(&inner, &session_id).await?;
+    let permission = inner.sessions.permission(&session_id).await?.mode;
     if parent.swarm_role().is_some() {
         return Err(invalid("Use the board to recruit swarm members."));
     }
@@ -200,7 +201,7 @@ pub(super) async fn spawn_with_awaited(
             &parent.session.cwd,
             &model,
             child_engine,
-            parent.permission,
+            permission,
             spec.title.as_deref(),
             SessionOrigin::spawned(session_id.clone(), depth, Some(agent_meta)),
             config.session.compress,
@@ -253,7 +254,7 @@ pub(super) async fn spawn_with_awaited(
             &parent.session.cwd,
             parent.engine,
             crate::service::mode::Mode::effective(parent.plan_active, None),
-            parent.permission,
+            permission,
             &parent.model,
             parent.session.is_subagent(),
         );

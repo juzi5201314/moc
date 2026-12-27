@@ -228,6 +228,8 @@ struct HubState {
 /// 单会话事件中心：统一分配 `seq`、维护运行态投影、向订阅者扇出并推送简要状态。
 pub(crate) struct SessionEventHub {
     session_id: String,
+    /// 附着子会话时登记根会话，即使只读记录被淘汰，订阅仍能收到权限更新。
+    pub(crate) permission_root: std::sync::OnceLock<String>,
     state: Mutex<HubState>,
     /// 进程内单调递增的状态版本号分配器，确保 hub 经 unload/空闲淘汰重建后版本号永不回退。
     next_status_version: Arc<AtomicU64>,
@@ -244,6 +246,7 @@ impl SessionEventHub {
         let initial_version = next_status_version.fetch_add(1, Ordering::Relaxed);
         Arc::new(Self {
             session_id,
+            permission_root: Default::default(),
             state: Mutex::new(HubState {
                 epoch,
                 seq: 0,

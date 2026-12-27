@@ -101,13 +101,6 @@ pub(crate) struct CommandGrant {
 }
 
 impl SandboxGrants {
-    pub fn clear(&mut self) {
-        self.read_paths.clear();
-        self.write_paths.clear();
-        self.commands.clear();
-        self.dangerous.clear();
-    }
-
     /// 记录一条路径授权；写入按真实落点保存。
     pub fn grant_path(&mut self, path: &Path, access: Access) {
         let Some(path) = resolve_access_path(path) else {
@@ -194,6 +187,8 @@ impl SandboxGrants {
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxPolicy {
     pub mode: SessionPermission,
+    /// 只绑定模型的 Bash；手动命令由用户直接授权，不参加会话权限切换。
+    pub launch_epoch: Option<Arc<crate::session::PermissionEpoch>>,
     pub workspace: PathBuf,
     pub network: bool,
     pub on_denied: OnDenied,
@@ -209,10 +204,24 @@ pub(crate) struct SandboxPolicy {
 }
 
 impl SandboxPolicy {
+    pub(crate) fn begin_launch(
+        &self,
+    ) -> Result<Option<parking_lot::RwLockReadGuard<'_, ()>>, ToolError> {
+        self.launch_epoch
+            .as_ref()
+            .map(|epoch| {
+                epoch
+                    .begin_launch()
+                    .ok_or_else(ToolError::permission_changed)
+            })
+            .transpose()
+    }
+
     /// 用户手动命令（`!`）的策略：输入本身即授权，固定按 full 执行。
     pub(crate) fn full(workspace: PathBuf) -> Self {
         Self {
             mode: SessionPermission::Full,
+            launch_epoch: None,
             workspace,
             network: true,
             on_denied: OnDenied::Ask,
@@ -238,6 +247,7 @@ impl SandboxPolicy {
     ) -> Self {
         Self {
             mode: mode.sandbox_mode(),
+            launch_epoch: None,
             workspace,
             network: config.network,
             on_denied: config.on_denied,

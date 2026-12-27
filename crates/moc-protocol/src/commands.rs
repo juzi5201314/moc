@@ -1296,7 +1296,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         group: CommandGroup::Mode,
         execution: CommandExecutionKind::ConfigMutation,
         needs_session: true,
-        available_during_task: false,
+        available_during_task: true,
         available_in_side: false,
         conflicts: &[SessionConflictTag::SwarmMember],
         requires: &[],
@@ -2823,6 +2823,11 @@ mod tests {
         );
         assert!(find(FrontendTarget::Cli, BuiltinCommandId::Goal).conflicts.is_empty());
 
+        for target in [FrontendTarget::Tui, FrontendTarget::Web] {
+            let permission = find(target, BuiltinCommandId::Permission);
+            assert!(permission.available_during_task);
+            assert!(!permission.available_in_side);
+        }
         // Web 草稿会话允许的命令 needs_session = false。
         for id in [
             BuiltinCommandId::Plan,

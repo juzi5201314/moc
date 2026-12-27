@@ -213,18 +213,9 @@ pub(super) fn activate(
         let tool_display = if partner {
             let hub = inner.session_hub(&parent_id);
             hub.register_partner(&agent_id);
-            // 先写回退锚点再改权限或起任务，保证回退 Lead 时能一并裁掉本轮搭档变更。
+            // 先写回退锚点再起任务，保证回退 Lead 时能一并裁掉本轮搭档变更。
             if !retry && !anchored {
                 record_fusion_anchor(&inner, &parent_id, &agent_id).await?;
-            }
-            let parent = inner.sessions.get(&parent_id).await?;
-            let permission = parent.state.lock().await.permission;
-            if record.state.lock().await.permission != permission {
-                inner
-                    .sessions
-                    .ensure_write_lease(&agent_id, &record, &capabilities.frontend)
-                    .await?;
-                inner.sessions.set_permission(&agent_id, permission).await?;
             }
             Some(hub)
         } else {

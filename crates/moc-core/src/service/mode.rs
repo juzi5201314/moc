@@ -109,7 +109,6 @@ pub async fn plan_mode(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = inner.effective_permission(info.permission);
     emit_plan_change(inner, &params.session_id, params.active);
     if !params.active {
         if old_grill.is_active() {

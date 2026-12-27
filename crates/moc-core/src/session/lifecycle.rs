@@ -96,6 +96,8 @@ impl SessionTable {
         self.records.write().insert(
             session_id,
             Arc::new(SessionRecord {
+                permission: parking_lot::RwLock::new(super::PermissionEpoch::new(state.permission)),
+                permission_change: Mutex::new(()),
                 state: Arc::new(Mutex::new(state)),
                 prompt_lock: Arc::new(Mutex::new(())),
                 skills_compacting: AtomicBool::new(false),
@@ -183,6 +185,8 @@ impl SessionTable {
         .await
         .map_err(|error| CoreError::Session(error.to_string()))?;
         let record = Arc::new(SessionRecord {
+            permission: parking_lot::RwLock::new(super::PermissionEpoch::new(state.permission)),
+            permission_change: Mutex::new(()),
             state: Arc::new(Mutex::new(state)),
             prompt_lock: Arc::new(Mutex::new(())),
             skills_compacting: AtomicBool::new(false),
@@ -231,6 +235,7 @@ impl SessionTable {
                         && Arc::strong_count(&record.prompt_lock) == 1
                 }) {
                     if let Some(removed) = records.remove(&id) {
+                        removed.revoke_permission();
                         evicted.push(removed);
                     }
                     bytes = bytes.saturating_sub(size);
@@ -543,6 +548,7 @@ impl SessionTable {
     /// 调用者必须持有该 record 的提示锁，防止已经拿到句柄的请求继续写入。
     pub(crate) fn unload_locked(&self, session_id: &str, record: &SessionRecord) {
         record.active.store(false, Ordering::Release);
+        record.revoke_permission();
         self.release_lease(record);
         self.records.write().remove(session_id);
     }

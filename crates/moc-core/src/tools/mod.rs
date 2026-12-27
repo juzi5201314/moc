@@ -181,6 +181,13 @@ impl ToolError {
         }
     }
 
+    pub(crate) fn permission_changed() -> Self {
+        Self::new(
+            "E_PERMISSION_CHANGED",
+            "Session permissions changed before execution. The operation did not run; reassess it under the current permissions.",
+        )
+    }
+
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = format!("\nHint: {}", hint.into());
         self
@@ -219,6 +226,8 @@ pub struct ToolCtx {
     /// 当前提示的执行模式（plan 模式 / ask 单次模式）：只收紧执行许可。
     pub mode: crate::service::mode::Mode,
     pub permission: SessionPermission,
+    /// 授权依据的根权限；`permission` 还可以包含本次调用获批的临时升级。
+    pub(crate) permission_epoch: Arc<crate::session::PermissionEpoch>,
     pub allow_agents: bool,
     /// 当前是否在子代理里；决定 `yield` 是否可用。
     pub subagent: bool,

@@ -42,11 +42,17 @@ pub(crate) async fn finish_reask(
         .map(|model| model.capabilities.image)
         .unwrap_or(false);
     let runtime = inner.runtime(session_id).await;
+    let epoch = inner
+        .sessions
+        .permission(session_id)
+        .await
+        .map_err(to_rpc)?;
+    let grants = runtime.sandbox_grants(&epoch);
     let run_ctx = crate::tools::ask::AskRunContext {
         cwd,
         anchors: &runtime.anchors,
         config: &project_config,
-        sandbox_grants: &runtime.sandbox_grants,
+        sandbox_grants: &grants,
         accepts_image,
     };
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
@@ -143,6 +149,7 @@ fn retry_bookkeeping(entry: &Entry) -> bool {
         entry,
         Entry::Usage { .. }
             | Entry::ModelChange { .. }
+            | Entry::PermissionChange { .. }
             | Entry::ChildTool { .. }
             | Entry::PtcState { .. }
             | Entry::SessionSuspend { .. }
@@ -169,12 +176,13 @@ fn trimmed_entries(
     kept
 }
 
-/// 普通重试保留已计费用量、后选模型、Fusion 交接状态和成员提交的新进展。
+/// 普通重试保留已计费用量、模型和权限选择、Fusion 交接状态和成员提交的新进展。
 fn preserve_board(stored: &StoredEntry) -> bool {
     matches!(stored, StoredEntry::Other(entry) if matches!(
         **entry,
         Entry::SwarmCommit { .. }
             | Entry::ModelChange { .. }
+            | Entry::PermissionChange { .. }
             | Entry::Usage { .. }
             | Entry::FusionHandoff { .. }
             | Entry::FusionPending { .. }
@@ -266,6 +274,7 @@ pub(super) async fn trim_failed_tail(
         Some(store) => Some(store.lock().await),
         None => None,
     };
+    let _permission = record.permission_change.lock().await;
     // 按原始日志顺序检查尾部，不能用已按调用顺序重排工具结果的展示投影。
     let (entries, model, plan_active, has_fusion, pending_sidekick, handoff_agent) = {
         let state = record.state.lock().await;
