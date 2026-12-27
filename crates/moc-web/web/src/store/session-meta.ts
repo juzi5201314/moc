@@ -16,7 +16,28 @@ export type DropEdge = "before" | "after";
 type OrderByCwd = Record<string, string[]>;
 type UnreadMap = Record<string, true>;
 type TodoMap = Record<string, true>;
-type DismissedOutcomeMap = Record<string, string>;
+
+/** 单会话已读或手动消隐的一次性提醒指纹（按维度独立存储，避免叠加提醒互相覆盖）。 */
+export type DismissedSessionAlerts = {
+  /** 主操作终态指纹（failed / suspended / stopped_* / cancelled）。 */
+  outcome?: string;
+  /** 终态归一化类别（配合 `outcomeAtMs` 兼容重启冷扫描缺失 `operation_id`）。 */
+  outcomeKind?: string;
+  /** 记录终态消隐时的会话时间戳上界。 */
+  outcomeAtMs?: number;
+  /** 蜂群一次性提醒指纹（pending / interrupted / paused）。 */
+  swarm?: string;
+  /** 待审阅计划提醒指纹（waiting_plan）。 */
+  plan?: string;
+};
+
+export type DismissedAlertClearMask = {
+  outcome?: boolean;
+  swarm?: boolean;
+  plan?: boolean;
+};
+
+type DismissedAlertMap = Record<string, DismissedSessionAlerts>;
 
 function sanitizeIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -106,15 +127,41 @@ function loadTodos(): TodoMap {
   return loadIdMap(SESSION_TODO_KEY);
 }
 
-function loadDismissedOutcomes(): DismissedOutcomeMap {
+function normalizeDismissedAlerts(raw: unknown): DismissedSessionAlerts | null {
+  if (typeof raw === "string") {
+    return raw ? { outcome: raw } : null;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const out: DismissedSessionAlerts = {};
+  if (typeof record.outcome === "string" && record.outcome) {
+    out.outcome = record.outcome;
+    if (typeof record.outcomeKind === "string" && record.outcomeKind) {
+      out.outcomeKind = record.outcomeKind;
+    }
+    if (
+      typeof record.outcomeAtMs === "number" &&
+      Number.isFinite(record.outcomeAtMs) &&
+      record.outcomeAtMs >= 0
+    ) {
+      out.outcomeAtMs = record.outcomeAtMs;
+    }
+  }
+  if (typeof record.swarm === "string" && record.swarm) out.swarm = record.swarm;
+  if (typeof record.plan === "string" && record.plan) out.plan = record.plan;
+  return out.outcome || out.swarm || out.plan ? out : null;
+}
+
+function loadDismissedAlerts(): DismissedAlertMap {
   try {
     const raw = localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: DismissedOutcomeMap = {};
+    const out: DismissedAlertMap = {};
     for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!id || id === "draft-session" || typeof value !== "string" || !value) continue;
-      out[id] = value;
+      if (!id || id === "draft-session") continue;
+      const normalized = normalizeDismissedAlerts(value);
+      if (normalized) out[id] = normalized;
     }
     return out;
   } catch {
@@ -155,7 +202,7 @@ function persistTodos(todos: TodoMap): void {
   persistIdMap(SESSION_TODO_KEY, todos);
 }
 
-function persistDismissedOutcomes(dismissed: DismissedOutcomeMap): void {
+function persistDismissedAlerts(dismissed: DismissedAlertMap): void {
   try {
     if (Object.keys(dismissed).length === 0) {
       localStorage.removeItem(SESSION_DISMISSED_OUTCOME_KEY);
@@ -165,6 +212,40 @@ function persistDismissedOutcomes(dismissed: DismissedOutcomeMap): void {
   } catch {
     // 隐私模式或配额受限时忽略持久化失败，仅影响刷新后的恢复
   }
+}
+
+function mergeDismissedAlerts(
+  current: DismissedSessionAlerts | undefined,
+  incoming: DismissedSessionAlerts | string | null | undefined,
+): DismissedSessionAlerts | undefined {
+  const normalized = normalizeDismissedAlerts(incoming);
+  if (!normalized) return current;
+  let changed = !current;
+  const next: DismissedSessionAlerts = current ? { ...current } : {};
+
+  if (normalized.outcome) {
+    if (
+      next.outcome !== normalized.outcome ||
+      next.outcomeKind !== normalized.outcomeKind ||
+      next.outcomeAtMs !== normalized.outcomeAtMs
+    ) {
+      next.outcome = normalized.outcome;
+      if (normalized.outcomeKind) next.outcomeKind = normalized.outcomeKind;
+      else delete next.outcomeKind;
+      if (normalized.outcomeAtMs !== undefined) next.outcomeAtMs = normalized.outcomeAtMs;
+      else delete next.outcomeAtMs;
+      changed = true;
+    }
+  }
+  if (normalized.swarm && next.swarm !== normalized.swarm) {
+    next.swarm = normalized.swarm;
+    changed = true;
+  }
+  if (normalized.plan && next.plan !== normalized.plan) {
+    next.plan = normalized.plan;
+    changed = true;
+  }
+  return changed ? next : current;
 }
 
 /** 按保存的 ID 顺序排列条目，未记录的条目保留传入时的相对顺序。 */
@@ -253,8 +334,8 @@ export type SessionMetaState = {
   unread: UnreadMap;
   /** 用户手动标记为蓝色 Todo（后续待跟进）的会话 ID 集合。 */
   todos: TodoMap;
-  /** 已读或通过「标为已完成 / Todo」消隐的终态指纹（sessionId -> outcomeKey）。 */
-  dismissedOutcomes: DismissedOutcomeMap;
+  /** 已读或通过「标为已完成 / Todo」消隐的一次性提醒指纹（按维度独立记录）。 */
+  dismissedAlerts: DismissedAlertMap;
   /** 用户手动排过序的工作区 cwd 顺序；未记录的工作区追加到末尾。 */
   workspaceOrder: string[];
   /** 工作区首次出现时的稳定顺序；保留原字段名与存储键以兼容已有数据。 */
@@ -275,14 +356,14 @@ export type SessionMetaState = {
   ) => void;
   resetWorkspaceOrder: () => void;
   markUnread: (sessionId: string) => void;
-  /** 清除未读，并消隐已查看的这一次异常终态，不改变手动 Todo。 */
-  markRead: (sessionId: string, outcomeKey?: string) => void;
-  /** 将会话手动设为蓝色 Todo 状态；若传入当前终态指纹则同时消隐旧异常提示。 */
-  markTodo: (sessionId: string, outcomeKey?: string | null) => void;
-  /** 将会话手动标为已完成：清除 Todo、未读，并消隐当前终态指纹（新一轮出错会重新显现）。 */
-  markDone: (sessionId: string, outcomeKey?: string | null) => void;
-  /** 新一轮运行已替换旧终态时，清理旧的已消隐指纹。 */
-  clearDismissedOutcome: (sessionId: string) => void;
+  /** 清除未读，并消隐已查看的当次一次性提醒，不改变手动 Todo 与实时等待。 */
+  markRead: (sessionId: string, dismiss?: DismissedSessionAlerts | string | null) => void;
+  /** 将会话手动设为蓝色 Todo 状态；若传入当前一次性提醒快照则一并消隐。 */
+  markTodo: (sessionId: string, dismiss?: DismissedSessionAlerts | string | null) => void;
+  /** 将会话手动标为已完成：清除 Todo、未读，并消隐当前一次性提醒（新事件会重新显现）。 */
+  markDone: (sessionId: string, dismiss?: DismissedSessionAlerts | string | null) => void;
+  /** 对应维度离开提醒态或开启新一轮运行时，清理陈旧消隐记录，允许后续新提醒再次显现。 */
+  clearDismissedAlerts: (sessionId: string, mask?: DismissedAlertClearMask) => void;
   removeSession: (sessionId: string) => void;
   /** 按传入顺序纳入新发现的顶层会话及其目录，保持已记录条目的相对顺序。 */
   trackSessions: (sessions: readonly SessionInfo[]) => void;
@@ -295,9 +376,9 @@ export type SessionMetaState = {
 };
 
 function persistReadPatch(
-  { unread, dismissedOutcomes }: SessionMetaState,
+  { unread, dismissedAlerts }: SessionMetaState,
   sessionId: string,
-  outcomeKey?: string | null,
+  dismiss?: DismissedSessionAlerts | string | null,
 ): Partial<SessionMetaState> {
   const patch: Partial<SessionMetaState> = {};
   if (unread[sessionId]) {
@@ -305,10 +386,12 @@ function persistReadPatch(
     persistUnread(nextUnread);
     patch.unread = nextUnread;
   }
-  if (outcomeKey && dismissedOutcomes[sessionId] !== outcomeKey) {
-    const nextDismissed = { ...dismissedOutcomes, [sessionId]: outcomeKey };
-    persistDismissedOutcomes(nextDismissed);
-    patch.dismissedOutcomes = nextDismissed;
+  const current = dismissedAlerts[sessionId];
+  const merged = mergeDismissedAlerts(current, dismiss);
+  if (merged && merged !== current) {
+    const nextDismissed = { ...dismissedAlerts, [sessionId]: merged };
+    persistDismissedAlerts(nextDismissed);
+    patch.dismissedAlerts = nextDismissed;
   }
   return patch;
 }
@@ -317,7 +400,7 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
   orderByCwd: loadOrder(),
   unread: loadUnread(),
   todos: loadTodos(),
-  dismissedOutcomes: loadDismissedOutcomes(),
+  dismissedAlerts: loadDismissedAlerts(),
   workspaceOrder: loadWorkspaceOrder(),
   recentWorkspaces: loadRecentWorkspaces(),
 
@@ -403,50 +486,80 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     set({ unread });
   },
 
-  markRead: (sessionId, outcomeKey) => {
+  markRead: (sessionId, dismiss) => {
     if (!sessionId || sessionId === "draft-session") return;
-    const patch = persistReadPatch(get(), sessionId, outcomeKey);
-    if (patch.unread || patch.dismissedOutcomes) set(patch);
+    const patch = persistReadPatch(get(), sessionId, dismiss);
+    if (patch.unread || patch.dismissedAlerts) set(patch);
   },
 
-  markTodo: (sessionId, outcomeKey) => {
+  markTodo: (sessionId, dismiss) => {
     if (!sessionId || sessionId === "draft-session") return;
     const state = get();
-    const patch = persistReadPatch(state, sessionId, outcomeKey);
+    const patch = persistReadPatch(state, sessionId, dismiss);
     const { todos } = state;
     if (!todos[sessionId]) {
       const nextTodos: TodoMap = { ...todos, [sessionId]: true };
       persistTodos(nextTodos);
       patch.todos = nextTodos;
     }
-    if (patch.todos || patch.unread || patch.dismissedOutcomes) set(patch);
+    if (patch.todos || patch.unread || patch.dismissedAlerts) set(patch);
   },
 
-  markDone: (sessionId, outcomeKey) => {
+  markDone: (sessionId, dismiss) => {
     if (!sessionId || sessionId === "draft-session") return;
     const state = get();
-    const patch = persistReadPatch(state, sessionId, outcomeKey);
+    const patch = persistReadPatch(state, sessionId, dismiss);
     const { todos } = state;
     if (todos[sessionId]) {
       const { [sessionId]: _removed, ...nextTodos } = todos;
       persistTodos(nextTodos);
       patch.todos = nextTodos;
     }
-    if (patch.todos || patch.unread || patch.dismissedOutcomes) set(patch);
+    if (patch.todos || patch.unread || patch.dismissedAlerts) set(patch);
   },
 
-  clearDismissedOutcome: (sessionId) => {
+  clearDismissedAlerts: (sessionId, mask) => {
     if (!sessionId) return;
-    const current = get().dismissedOutcomes;
-    if (!(sessionId in current)) return;
-    const { [sessionId]: _removed, ...next } = current;
-    persistDismissedOutcomes(next);
-    set({ dismissedOutcomes: next });
+    const current = get().dismissedAlerts;
+    const existing = current[sessionId];
+    if (!existing) return;
+    const clearOutcome = mask ? Boolean(mask.outcome) : true;
+    const clearSwarm = mask ? Boolean(mask.swarm) : true;
+    const clearPlan = mask ? Boolean(mask.plan) : true;
+    let changed = false;
+    const nextEntry: DismissedSessionAlerts = { ...existing };
+    if (
+      clearOutcome &&
+      (nextEntry.outcome || nextEntry.outcomeKind || nextEntry.outcomeAtMs !== undefined)
+    ) {
+      delete nextEntry.outcome;
+      delete nextEntry.outcomeKind;
+      delete nextEntry.outcomeAtMs;
+      changed = true;
+    }
+    if (clearSwarm && nextEntry.swarm) {
+      delete nextEntry.swarm;
+      changed = true;
+    }
+    if (clearPlan && nextEntry.plan) {
+      delete nextEntry.plan;
+      changed = true;
+    }
+    if (!changed) return;
+    let next: DismissedAlertMap;
+    if (!nextEntry.outcome && !nextEntry.swarm && !nextEntry.plan) {
+      const { [sessionId]: _removed, ...rest } = current;
+      next = rest;
+    } else {
+      next = { ...current, [sessionId]: nextEntry };
+    }
+    persistDismissedAlerts(next);
+    set({ dismissedAlerts: next });
   },
 
   removeSession: (sessionId) => {
     if (!sessionId) return;
-    const { orderByCwd, unread, todos, dismissedOutcomes } = get();
+    const { orderByCwd, unread, todos, dismissedAlerts } = get();
     let orderChanged = false;
     const nextOrder: OrderByCwd = {};
     for (const [cwd, ids] of Object.entries(orderByCwd)) {
@@ -473,10 +586,10 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
       nextTodos = rest;
     }
 
-    const dismissedChanged = sessionId in dismissedOutcomes;
-    let nextDismissed = dismissedOutcomes;
+    const dismissedChanged = sessionId in dismissedAlerts;
+    let nextDismissed = dismissedAlerts;
     if (dismissedChanged) {
-      const { [sessionId]: _removed, ...rest } = dismissedOutcomes;
+      const { [sessionId]: _removed, ...rest } = dismissedAlerts;
       nextDismissed = rest;
     }
 
@@ -484,17 +597,17 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     if (orderChanged) persistOrder(nextOrder);
     if (unreadChanged) persistUnread(nextUnread);
     if (todoChanged) persistTodos(nextTodos);
-    if (dismissedChanged) persistDismissedOutcomes(nextDismissed);
+    if (dismissedChanged) persistDismissedAlerts(nextDismissed);
     set({
       ...(orderChanged ? { orderByCwd: nextOrder } : {}),
       ...(unreadChanged ? { unread: nextUnread } : {}),
       ...(todoChanged ? { todos: nextTodos } : {}),
-      ...(dismissedChanged ? { dismissedOutcomes: nextDismissed } : {}),
+      ...(dismissedChanged ? { dismissedAlerts: nextDismissed } : {}),
     });
   },
 
   prune: (liveCwdById) => {
-    const { orderByCwd, unread, todos, dismissedOutcomes } = get();
+    const { orderByCwd, unread, todos, dismissedAlerts } = get();
 
     let orderChanged = false;
     const nextOrder: OrderByCwd = {};
@@ -523,9 +636,9 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     }
 
     let dismissedChanged = false;
-    const nextDismissed: DismissedOutcomeMap = {};
-    for (const [id, key] of Object.entries(dismissedOutcomes)) {
-      if (liveCwdById.has(id)) nextDismissed[id] = key;
+    const nextDismissed: DismissedAlertMap = {};
+    for (const [id, entry] of Object.entries(dismissedAlerts)) {
+      if (liveCwdById.has(id)) nextDismissed[id] = entry;
       else dismissedChanged = true;
     }
 
@@ -533,12 +646,12 @@ export const useSessionMeta = create<SessionMetaState>()((set, get) => ({
     if (orderChanged) persistOrder(nextOrder);
     if (unreadChanged) persistUnread(nextUnread);
     if (todoChanged) persistTodos(nextTodos);
-    if (dismissedChanged) persistDismissedOutcomes(nextDismissed);
+    if (dismissedChanged) persistDismissedAlerts(nextDismissed);
     set({
       ...(orderChanged ? { orderByCwd: nextOrder } : {}),
       ...(unreadChanged ? { unread: nextUnread } : {}),
       ...(todoChanged ? { todos: nextTodos } : {}),
-      ...(dismissedChanged ? { dismissedOutcomes: nextDismissed } : {}),
+      ...(dismissedChanged ? { dismissedAlerts: nextDismissed } : {}),
     });
   },
 }));
@@ -553,7 +666,7 @@ if (typeof window !== "undefined") {
     } else if (event.key === SESSION_TODO_KEY) {
       useSessionMeta.setState({ todos: loadTodos() });
     } else if (event.key === SESSION_DISMISSED_OUTCOME_KEY) {
-      useSessionMeta.setState({ dismissedOutcomes: loadDismissedOutcomes() });
+      useSessionMeta.setState({ dismissedAlerts: loadDismissedAlerts() });
     } else if (event.key === WORKSPACE_ORDER_KEY) {
       useSessionMeta.setState({ workspaceOrder: loadWorkspaceOrder() });
     } else if (event.key === RECENT_WORKSPACES_KEY) {

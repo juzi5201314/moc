@@ -114,6 +114,100 @@ pub(super) fn apply_rewound(
     );
 }
 
+/// 异步执行 `session/fork`、订阅新分叉会话并拉取首屏展示页；供 `/fork` 与 Rewind 模态 `b` 键共用。
+pub(super) fn spawn_fork(
+    connection: &EmbeddedConnection,
+    events: tokio::sync::mpsc::UnboundedSender<AppEvent>,
+    session_id: String,
+    entry_id: Option<String>,
+    title: Option<String>,
+    from_rewind_modal: bool,
+) {
+    let client = connection.client.clone();
+    moc_shared::task::spawn(async move {
+        let result = async {
+            let forked = client
+                .call::<moc_protocol::SessionFork>(moc_protocol::SessionForkParams {
+                    session_id,
+                    entry_id,
+                    title,
+                })
+                .await?;
+            let _ =
+                super::bootstrap::attach_and_notify(&client, &events, &forked.session.id, false)
+                    .await;
+            let loaded = super::bootstrap::load_display_page(&client, forked.session.id).await?;
+            Ok((loaded, forked.restored_user))
+        }
+        .await;
+        let _ = events.send(AppEvent::Forked {
+            from_rewind_modal,
+            result: Box::new(result),
+        });
+    });
+}
+
+/// 会话分叉收尾：切换至新分叉会话；若为消息级用户分叉则回填该条提问至输入框。
+pub(crate) fn apply_forked(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    from_rewind_modal: bool,
+    result: anyhow::Result<(
+        moc_protocol::SessionLoadResult,
+        Option<moc_protocol::methods::TranscriptEntry>,
+    )>,
+) {
+    let (loaded, restored_user) = match result {
+        Ok(pair) => pair,
+        Err(error) => {
+            if from_rewind_modal
+                && let Some(Modal::Rewind { state }) = app.modal.as_mut()
+            {
+                state.loading = false;
+                state.error =
+                    Some(t!("tui.rewind.fork_failed_fmt", err = error.to_string()).into_owned());
+            } else {
+                app.set_notice(t!("tui.cmd.fork_failed_fmt", err = error.to_string()).into_owned());
+            }
+            return;
+        }
+    };
+    let title = loaded.session.title.clone();
+    if from_rewind_modal {
+        app.set_modal(None);
+    }
+    app.switch_session(
+        loaded.session,
+        crate::transcript_restore::blocks_from_entries_with_children(
+            &loaded.entries,
+            &loaded.child_calls,
+        ),
+    );
+    app.set_history_cursor(
+        loaded.truncated,
+        loaded.entries.first().map(|entry| entry.id.clone()),
+    );
+    app.todos = loaded.todos;
+    app.goal = loaded.goal;
+    app.grill_decisions = loaded.grill_decisions;
+    app.prompt.clear();
+    if let Some(entry) = restored_user {
+        restore_user_message(&mut app.prompt, &entry.message);
+    }
+    app.prompt_changed();
+    app.focus = Focus::Prompt;
+    app.usage = Default::default();
+    app.set_notice(t!("tui.cmd.forked", title = title).into_owned());
+    refresh_context(app, connection);
+    crate::refs::request_inspection(app, connection);
+    refresh_usage(app, connection, false);
+    load_subagents_for_parent(
+        app,
+        &connection.client,
+        app.session.as_ref().map(|session| session.id.clone()),
+    );
+}
+
 /// 重新作答收尾：视图切到截断后的历史（含新答案的工具结果），随即
 /// `session/retry` 让模型带着新答案续跑。
 pub(super) fn apply_reasked(

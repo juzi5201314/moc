@@ -43,6 +43,7 @@ pub enum AppEvent {
         swarm: Option<moc_protocol::methods::SwarmSummary>,
         last_outcome: Option<moc_protocol::methods::OperationOutcomeSummary>,
         grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
+        last_review: Option<Box<moc_protocol::PlanReviewSummary>>,
         fusion_pending: bool,
     },
     BtwReturned {
@@ -92,6 +93,11 @@ pub enum AppEvent {
     PlanRevised(anyhow::Result<moc_protocol::methods::SessionPlanReviseResult>),
     /// 计划版本 diff 回执。
     PlanDiff(anyhow::Result<moc_protocol::methods::SessionPlanDiffResult>),
+    PlanAudits(
+        String,
+        u64,
+        anyhow::Result<moc_protocol::SessionPlanReviewsResult>,
+    ),
     /// 从权威会话状态重新载入待审计划。
     PlanReview(anyhow::Result<moc_protocol::methods::PlanInfo>),
     /// 新执行会话加载完成后，前端才能发起执行提示。
@@ -208,6 +214,16 @@ pub enum AppEvent {
         // 装箱收窄枚举：SessionLoadResult 比其余变体大 200+ 字节。
         result: Box<anyhow::Result<moc_protocol::SessionLoadResult>>,
     },
+    /// 会话分叉完成：加载新分叉会话首页，并可选携带回填到输入框的用户消息。
+    Forked {
+        from_rewind_modal: bool,
+        result: Box<
+            anyhow::Result<(
+                moc_protocol::SessionLoadResult,
+                Option<moc_protocol::methods::TranscriptEntry>,
+            )>,
+        >,
+    },
     /// 重新作答完成：ask 已按新答案落库，视图切到截断后的历史，随后续跑。
     Reasked {
         result: Box<anyhow::Result<moc_protocol::SessionLoadResult>>,
@@ -283,6 +299,8 @@ pub struct EmbeddedConnection {
     pub updates: Receiver<UiUpdate>,
     /// 当前平台可用的沙盒模式，由 core 探测后下发。
     pub sandbox_modes: Vec<moc_protocol::SessionPermission>,
+    /// 内嵌宿主句柄（供 `/doctor` 等本机探测调用，无需 TUI 直接依赖重型 crate）。
+    pub host: Arc<dyn TuiHost>,
     server_connection: ServerConnection,
 }
 
@@ -391,6 +409,7 @@ pub async fn connect_embedded(
         client,
         updates: update_rx,
         sandbox_modes,
+        host: core,
         server_connection,
     })
 }

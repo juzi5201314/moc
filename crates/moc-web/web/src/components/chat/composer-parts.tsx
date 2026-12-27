@@ -270,14 +270,14 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
   // 托盘顶部有 6px 内边距，而状态条下方紧贴白卡；行内容用 6px 底部 padding 上移 3px，
   // 在 42px 可视灰条中垂直居中，同时保持 36px 行高、卡片位置与托盘总高度不变。
   return (
-    <div className="text-ui">
-      <div className="flex h-9 items-center gap-2 px-2.5 pb-1.5 text-muted-foreground">
-        <div className="flex min-w-0 flex-1 items-center">
+    <div className="@container/status text-ui">
+      <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-0.5 px-2.5 pb-1.5 text-muted-foreground sm:h-9 sm:flex-nowrap">
+        <div className="flex min-w-0 flex-1 items-center overflow-hidden">
           {todos.length > 0 ? (
             <button
               type="button"
               onClick={() => setOpen((value) => !value)}
-              className="flex h-6 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-muted-foreground transition-colors hover:text-foreground"
+              className="flex h-6 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-md px-1.5 text-muted-foreground transition-colors hover:text-foreground"
               aria-expanded={open}
             >
               {inProgress ? (
@@ -296,7 +296,10 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
               {!open && current && (
                 <ScrollLine
                   title={current.task}
-                  className={inProgress ? "text-foreground" : undefined}
+                  className={cn(
+                    "hidden @min-[28rem]/status:block",
+                    inProgress && "text-foreground",
+                  )}
                 >
                   {current.task}
                 </ScrollLine>
@@ -345,17 +348,24 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
             )
           )}
         </div>
-        {todos.length > 0 && changes.files > 0 && (
-          <button type="button" onClick={() => inspect()} className={STAT} title={t("cp.changes")}>
-            <span>{t("cp.files_n", { n: changes.files })}</span>
-            <DiffStat
-              added={changes.added}
-              removed={changes.removed}
-              className="font-sans text-ui"
-            />
-          </button>
-        )}
-        <SessionStatusPopover sessionId={sessionId} />
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {todos.length > 0 && changes.files > 0 && (
+            <button
+              type="button"
+              onClick={() => inspect()}
+              className={STAT}
+              title={t("cp.changes")}
+            >
+              <span>{t("cp.files_n", { n: changes.files })}</span>
+              <DiffStat
+                added={changes.added}
+                removed={changes.removed}
+                className="font-sans text-ui"
+              />
+            </button>
+          )}
+          <SessionStatusPopover sessionId={sessionId} />
+        </div>
       </div>
       <FoldPanel open={open && todos.length > 0}>
         <ul className="max-h-48 space-y-0.5 overflow-y-auto px-5 pt-0.5 pb-2 text-ui">

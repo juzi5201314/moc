@@ -2596,6 +2596,10 @@ fn monitor_launch_error_disables_watch_and_escalation_replaces_brief() {
 
     let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
     state.view.summary.phase = SwarmPhase::Running;
+    let mut worker = state.view.members[0].clone();
+    worker.name = "worker-1".into();
+    worker.kind = Some(SwarmKind::Execute);
+    state.view.members.push(worker);
     assert!(state.monitor_enabled());
     super::monitor::disable_on_launch_error(&mut state, &invalid("monitor config missing"));
     assert!(
@@ -3108,6 +3112,62 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
     drop(client);
     connection.close();
     connection.wait().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn empty_running_swarm_skips_pause_on_shutdown_and_restart() {
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=false\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(
+            &root,
+            "Empty running test".into(),
+            "demo/main:off".into(),
+            4,
+        )),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("worker", None, "main"), &cfg)
+        .unwrap();
+    let monitor_name = tx.state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.mail.clear();
+
+    // 移除全部非辅助工蜂，仅保留协调者与监控员；主会话与监控员均处于空闲等待态。
+    tx.state.kill_exact(COORDINATOR, "worker").unwrap();
+    tx.state.member_mut(COORDINATOR).unwrap().status = SwarmStatus::Waiting;
+    tx.state.member_mut(&monitor_name).unwrap().status = SwarmStatus::Waiting;
+    tx.commit().await.unwrap();
+
+    // 停机 pause() 不应将空壳 Running 群置为 paused，而应直接解除布防。
+    super::scheduler::pause(inner, &root).await.unwrap();
+    {
+        let mut reopened = Tx::open(inner, &root).await.unwrap();
+        assert!(!reopened.state.view.summary.paused);
+        assert!(reopened.store.live.is_none());
+        assert!(!reopened.state.monitor_enabled());
+
+        // 模拟冷重启（live = None）执行 project_recovery() 同样不应置为 paused。
+        reopened.project_recovery();
+        assert!(!reopened.state.view.summary.paused);
+        assert_eq!(reopened.state.view.summary.pulse.interrupted, 0);
+    }
+
     core.shutdown().await;
 }
 

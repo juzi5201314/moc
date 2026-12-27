@@ -85,6 +85,18 @@ pub fn apply_update(app: &mut App, update: SessionUpdate) {
     crate::event::apply_update(app, update);
 }
 
+pub fn apply_forked(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    from_rewind_modal: bool,
+    result: anyhow::Result<(
+        SessionLoadResult,
+        Option<moc_protocol::methods::TranscriptEntry>,
+    )>,
+) {
+    crate::event::apply_forked(app, connection, from_rewind_modal, result);
+}
+
 pub fn apply_plan_review(
     app: &mut App,
     connection: &EmbeddedConnection,

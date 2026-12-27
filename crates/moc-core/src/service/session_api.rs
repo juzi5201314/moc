@@ -23,7 +23,7 @@ use moc_protocol::features::flag_for_engine;
 use moc_protocol::methods::{
     Empty, OperationKind, OperationOutcomeSummary, OperationPhase, PromptParams, SessionAttachMode,
     SessionAttachParams, SessionAttachResult, SessionDeleteParams, SessionDetachParams,
-    SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
+    SessionForkParams, SessionForkResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
     SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams, SessionLoadResult,
     SessionNewParams, SessionPlanApproveParams, SessionPlanApproveResult, SessionReaskParams,
     SessionRedoParams, SessionRegenerateTitleParams, SessionRenameParams, SessionRewindParams,
@@ -399,6 +399,50 @@ pub(super) async fn session_rewind(
     Ok(loaded)
 }
 
+pub(super) async fn session_fork(
+    core: &Core,
+    ctx: RequestContext,
+    params: SessionForkParams,
+) -> Result<SessionForkResult, RpcError> {
+    let record = core
+        .inner
+        .sessions
+        .get(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    // 禁止分叉本端运行中的会话，但不获取源会话写租约，因此他端持锁的只读会话仍可分叉。
+    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let cwd = record.state.lock().await.session.cwd.clone();
+    let config = core
+        .inner
+        .project_config(Path::new(&cwd))
+        .map_err(to_rpc)?;
+    let (mut info, restored_user) = core
+        .inner
+        .sessions
+        .fork(
+            &params.session_id,
+            params.entry_id.as_deref(),
+            params.title.as_deref(),
+            config.session.compress,
+        )
+        .await
+        .map_err(to_rpc)?;
+    let fork_record = core.inner.sessions.get(&info.id).await.map_err(to_rpc)?;
+    core.inner
+        .sessions
+        .ensure_write_lease(&info.id, &fork_record, &ctx.client().frontend)
+        .await
+        .map_err(|error| write_lease_error(core, &info.id, &fork_record, error))?;
+    core.inner.warm_mcp(Path::new(&info.cwd)).await;
+    info.lock = None;
+    info.permission = core.inner.effective_permission(info.permission);
+    Ok(SessionForkResult {
+        session: info,
+        restored_user,
+    })
+}
+
 pub(super) async fn session_attach<T: Send + 'static>(
     core: &Core,
     ctx: RequestContext,
@@ -497,6 +541,7 @@ async fn attach_snapshot(
         frozen_page_refs,
         frozen_hub,
         prompt_state_for_recovery,
+        plan_reviews,
         grill_decisions,
         fusion_pending,
     ) = {
@@ -523,7 +568,10 @@ async fn attach_snapshot(
             state.last_finish_reason.clone(),
         );
         let has_prompt = state.prompt_sequence > 0;
-        let prompt_suspended = has_prompt
+        let prompt_suspended = state.review.as_ref().is_some_and(|cp| {
+            cp.summary.phase.running()
+                || cp.summary.phase == moc_protocol::PlanReviewPhase::Suspended
+        }) || has_prompt
             && (crate::service::prompt::is_suspended_reason(state.last_finish_reason.as_ref())
                 || state.last_finish_reason.is_none());
         let goal_paused = state
@@ -546,6 +594,7 @@ async fn attach_snapshot(
                 last_suspend_reason,
                 crash_prompt,
             ),
+            std::sync::Arc::clone(&state.reviews),
             grill_decisions,
             fusion_pending,
         )
@@ -673,6 +722,16 @@ async fn attach_snapshot(
         (None, None, None)
     };
     let snapshot = SessionSnapshot {
+        plan_reviews: plan_reviews
+            .iter()
+            .cloned()
+            .map(|mut r| {
+                if frozen_hub.active_operation.is_none() && r.phase.running() {
+                    r.phase = moc_protocol::PlanReviewPhase::Suspended;
+                }
+                r
+            })
+            .collect(),
         session: session_info,
         read_only,
         history: page_result,

@@ -17,6 +17,7 @@ import {
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { ImagePreviewDialog } from "@/components/chat/image-preview-dialog";
 import { PlainLines } from "@/components/common/plain-lines";
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
@@ -60,11 +61,12 @@ export function PlaygroundChatView() {
     return (
       <div className="flex h-full flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
+          <MobileNavButton />
           <span className="truncate text-sm font-medium text-foreground">
             {session?.title ?? "Image Playground"}
           </span>
         </header>
-        <div className="flex flex-1 flex-col items-center justify-center px-6 pb-12">
+        <div className="flex flex-1 flex-col items-center justify-center px-4 pb-12 sm:px-6">
           <div className="w-full max-w-[688px] space-y-5">
             <div className="space-y-1">
               <h1 className="text-heading font-semibold text-foreground">Image Playground</h1>
@@ -82,6 +84,7 @@ export function PlaygroundChatView() {
     return (
       <div className="flex h-full flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
+          <MobileNavButton />
           <span className="truncate text-sm font-medium text-foreground">
             {sessionSummary?.title ?? "Image Playground"}
           </span>
@@ -93,8 +96,9 @@ export function PlaygroundChatView() {
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle px-3">
+        <MobileNavButton />
         <span className="truncate text-sm font-medium text-foreground">{session.title}</span>
-        <span className="ml-auto text-xs text-text-tertiary tabular-nums">
+        <span className="ml-auto shrink-0 text-xs text-text-tertiary tabular-nums">
           {t("ip.turns_count", { n: session.turns.length })}
         </span>
       </header>

@@ -510,6 +510,7 @@ pub struct App {
     pub attached_last_outcome: HashMap<String, moc_protocol::methods::OperationOutcomeSummary>,
     /// `session/attach` 附带的访谈决策快照，供紧随其后的 `Loaded` 恢复。
     pub attached_grill_decisions: HashMap<String, Vec<moc_protocol::methods::GrillDecision>>,
+    pub attached_reviews: HashMap<String, Box<moc_protocol::PlanReviewSummary>>,
     /// `session/attach` 附带的 `fusion_pending` 快照，供紧随其后的 `Loaded` 恢复。
     pub attached_fusion_pending: HashMap<String, bool>,
     /// 当前会话已展示的用户消息 entry ID，用于 `UserMessageCommitted` 与 `SteeringApplied` 去重。
@@ -795,6 +796,7 @@ impl App {
             attached_sessions: HashMap::new(),
             attached_last_outcome: HashMap::new(),
             attached_grill_decisions: HashMap::new(),
+            attached_reviews: HashMap::new(),
             attached_fusion_pending: HashMap::new(),
             seen_user_entries: std::collections::HashSet::new(),
             active_interactions: HashMap::new(),

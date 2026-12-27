@@ -134,7 +134,7 @@ pub(crate) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
     match outcome {
         Ok(Some((info, blocks, _has_more, _before_entry_id))) => {
             if let Ok(attached) = attach_session(client, &info.id, false).await {
-                let (pending, recoverable, swarm, last_outcome, grill_decisions, fusion_pending) =
+                let (pending, recoverable, swarm, last_outcome, grill_decisions, last_review, fusion_pending) =
                     match attached.snapshot {
                         SessionAttachSnapshotPayload::Inline { snapshot } => (
                             snapshot.pending_interactions,
@@ -142,10 +142,11 @@ pub(crate) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                             snapshot.swarm,
                             snapshot.last_outcome,
                             snapshot.grill_decisions,
+                            snapshot.plan_reviews.into_iter().last().map(Box::new),
                             snapshot.fusion_pending,
                         ),
                         SessionAttachSnapshotPayload::Chunk { .. } => {
-                            (Vec::new(), None, None, None, Vec::new(), false)
+                            (Vec::new(), None, None, None, Vec::new(), None, false)
                         }
                     };
                 let _ = app.events.send(AppEvent::SessionAttached {
@@ -156,6 +157,7 @@ pub(crate) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                     swarm,
                     last_outcome,
                     grill_decisions,
+                    last_review,
                     fusion_pending,
                 });
                 app.attached_sessions
@@ -212,7 +214,7 @@ pub(crate) async fn attach_and_notify(
     read_only: bool,
 ) -> Result<(), moc_protocol::RpcCallError> {
     let attached = attach_session(client, session_id, read_only).await?;
-    let (pending_interactions, recoverable, swarm, last_outcome, grill_decisions, fusion_pending) =
+    let (pending_interactions, recoverable, swarm, last_outcome, grill_decisions, last_review, fusion_pending) =
         match attached.snapshot {
             SessionAttachSnapshotPayload::Inline { snapshot } => (
                 snapshot.pending_interactions,
@@ -220,10 +222,11 @@ pub(crate) async fn attach_and_notify(
                 snapshot.swarm,
                 snapshot.last_outcome,
                 snapshot.grill_decisions,
+                snapshot.plan_reviews.into_iter().last().map(Box::new),
                 snapshot.fusion_pending,
             ),
             SessionAttachSnapshotPayload::Chunk { .. } => {
-                (Vec::new(), None, None, None, Vec::new(), false)
+                (Vec::new(), None, None, None, Vec::new(), None, false)
             }
         };
     let _ = events.send(AppEvent::SessionAttached {
@@ -234,6 +237,7 @@ pub(crate) async fn attach_and_notify(
         swarm,
         last_outcome,
         grill_decisions,
+        last_review,
         fusion_pending,
     });
     Ok(())

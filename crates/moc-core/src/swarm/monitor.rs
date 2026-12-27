@@ -67,6 +67,7 @@ impl State {
         self.view.summary.phase == SwarmPhase::Running
             && !self.view.summary.paused
             && !self.watch.dormant()
+            && self.has_active_workers()
             && !self.view.members.iter().any(|m| {
                 active(m)
                     && matches!(m.kind, None | Some(SwarmKind::Monitor))
@@ -304,6 +305,11 @@ mod tests {
         assert!(!state.monitor_enabled());
         state.view.members[2].status = SwarmStatus::Killed;
         assert!(state.monitor_enabled());
+
+        // 全部非辅助工蜂已移除后，监控器不再空转。
+        state.view.members[1].suspended = false;
+        state.view.members[1].status = SwarmStatus::Killed;
+        assert!(!state.monitor_enabled());
     }
 
     #[test]

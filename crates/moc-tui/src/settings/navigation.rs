@@ -341,6 +341,12 @@ impl SettingsPanel {
                     ));
                 }
             }
+            Some("plan") => chain.push((
+                "plan".into(),
+                t!("tui.plan.tab_review").into_owned(),
+                vec!["plan".into()],
+                None,
+            )),
             Some("session") => {
                 chain.push((
                     "session".into(),

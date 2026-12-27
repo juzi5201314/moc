@@ -85,12 +85,16 @@ impl moc_shared::host::TuiHost for Core {
         Core::sandbox_support(self)
     }
 
+    fn probe_browser(&self) -> moc_protocol::methods::BrowserProbeResult {
+        moc_web_host::browser_dto::probe_report()
+    }
+
     fn server(&self, options: moc_protocol::ServerOptions) -> moc_shared::host::CoreServerHandle {
         Core::server(self, options).into_handle()
     }
 }
 
-impl moc_shared::host::WebHost for Core {
+impl moc_web_host::WebHost for Core {
     fn config_home(&self) -> PathBuf {
         Core::config_home(self)
     }
@@ -114,22 +118,34 @@ impl moc_shared::host::WebHost for Core {
     fn session_uploads_dir<'a>(
         &'a self,
         session_id: &'a str,
-    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
-        Box::pin(Core::session_uploads_dir(self, session_id))
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, String>> {
+        Box::pin(async move {
+            Core::session_uploads_dir(self, session_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn session_browser_dir<'a>(
         &'a self,
         session_id: &'a str,
-    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
-        Box::pin(Core::session_browser_dir(self, session_id))
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, String>> {
+        Box::pin(async move {
+            Core::session_browser_dir(self, session_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn stop_browser_agent<'a>(
         &'a self,
         session_id: &'a str,
-    ) -> moc_shared::host::BoxFuture<'a, Result<usize, crate::CoreError>> {
-        Box::pin(Core::stop_browser_agent(self, session_id))
+    ) -> moc_shared::host::BoxFuture<'a, Result<usize, String>> {
+        Box::pin(async move {
+            Core::stop_browser_agent(self, session_id)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn root_session_id<'a>(
@@ -146,11 +162,11 @@ impl moc_shared::host::WebHost for Core {
         Box::pin(Core::session_browser_config(self, session_id))
     }
 
-    fn available_image_models(&self) -> Vec<moc_shared::host::WebImageModel> {
+    fn available_image_models(&self) -> Vec<moc_web_host::WebImageModel> {
         self.config_snapshot()
             .available_image_models()
             .into_iter()
-            .map(|m| moc_shared::host::WebImageModel {
+            .map(|m| moc_web_host::WebImageModel {
                 id: m.id,
                 provider_id: m.provider_id,
                 model_id: m.model_id,
@@ -162,7 +178,7 @@ impl moc_shared::host::WebHost for Core {
     fn prepare_image_request(
         &self,
         selector: &str,
-    ) -> Result<(moc_llm::Protocol, moc_shared::host::WebImageRequest), String> {
+    ) -> Result<(moc_llm::Protocol, moc_web_host::WebImageRequest), String> {
         let model = self
             .config_snapshot()
             .resolve_image_model(selector)
@@ -197,8 +213,12 @@ impl moc_shared::host::WebHost for Core {
         session_id: &'a str,
         swarm_id: &'a str,
         seq: u64,
-    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, crate::CoreError>> {
-        Box::pin(Core::swarm_screenshot_path(self, session_id, swarm_id, seq))
+    ) -> moc_shared::host::BoxFuture<'a, Result<PathBuf, String>> {
+        Box::pin(async move {
+            Core::swarm_screenshot_path(self, session_id, swarm_id, seq)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 }
 

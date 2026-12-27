@@ -401,6 +401,8 @@ no_session = { zh = "当前没有活动的会话。", en = "No active session." 
 
 [tui.cmd]
 exported = { zh = "会话已导出至 %{path}", en = "Session exported to %{path}" }
+forked = { zh = "已分叉为新会话：%{title}", en = "Forked into new session: %{title}" }
+fork_failed_fmt = { zh = "分叉会话失败：%{err}", en = "Fork failed: %{err}" }
 skills_busy = { zh = "正在维护 skills 摘要，请等待完成或按 Esc 取消。", en = "Skills summary maintenance is running; wait for it to finish or press Esc to cancel." }
 flag_disabled_fmt = { zh = "/%{cmd} 依赖的特性 %{flag} 已禁用（见 /features）。", en = "/%{cmd} requires feature %{flag}, which is disabled (see /features)." }
 focused_fmt = { zh = "聚焦子代理时无法执行 /%{cmd}。", en = "Cannot run /%{cmd} while a subagent is focused." }
@@ -770,6 +772,7 @@ debuginfo.desc = { zh = "查看工具调用统计、成功率与上下文压缩�
 export.desc = { zh = "将会话历史脱敏导出为 Markdown", en = "Export redacted session history as Markdown" }
 session.desc = { zh = "查看当前会话身份、文件路径与分类存储占用", en = "Current session identity, file paths, and storage breakdown" }
 new.desc = { zh = "新建会话", en = "Start a new session" }
+fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into an independent branch" }
 resume.desc = { zh = "恢复历史会话", en = "Resume a past session" }
 pause.desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the session and release the edit lock" }
@@ -995,6 +998,9 @@ select_each = { zh = "↑↓/jk Select", en = "↑↓/jk Select" }
 jump_user = { zh = "←→/hl Prompts", en = "←→/hl Prompts" }
 search_key = { zh = "f / Search", en = "f / Search" }
 redo_answer = { zh = "R Re-answer", en = "R Re-answer" }
+fork_here = { zh = "b Fork", en = "b Fork" }
+fork_future = { zh = "无法在已回退的未来条目上分叉。", en = "Cannot fork from a rewound future entry." }
+fork_failed_fmt = { zh = "分叉失败：%{err}", en = "Fork failed: %{err}" }
 esc_cancel = { zh = "Esc Cancel", en = "Esc Cancel" }
 enter_redo = { zh = "Enter Redo", en = "Enter Redo" }
 enter_rewind = { zh = "Enter Rewind", en = "Enter Rewind" }
@@ -1019,6 +1025,30 @@ not_annotatable = { zh = "当前版本不可添加批注。", en = "This version
 annotation_empty = { zh = "批注正文不能为空。", en = "Annotation body cannot be empty." }
 tab_diff = { zh = "Changes", en = "Changes" }
 tab_plan = { zh = "Plan", en = "Plan" }
+tab_review = { zh = "审查", en = "Review" }
+review_hint = { zh = "Enter 开始或停止 · f 指定重点 · h 展开历史 · [ ] 切换轮次 · g 定位 · d 差异", en = "Enter start/stop · f focus · h history · [ ] round · g jump · d diff" }
+review_focus = { zh = "审查重点", en = "Focus" }
+review_empty = { zh = "独立审查会核对用户需求和代码，自动修订并复核计划。按 Enter 开始，或按 f 输入审查重点。", en = "Check the plan against requirements and code, revise, and verify. Press Enter to start or f to set a focus." }
+review_start = { zh = "开始审查", en = "Start review" }
+review_cancel = { zh = "停止审查", en = "Stop review" }
+review_open = { zh = "待解决", en = "Open" }
+review_dismissed = { zh = "已排除", en = "Dismissed" }
+review_reviewing = { zh = "审查中", en = "Reviewing" }
+review_revising = { zh = "修订中", en = "Revising" }
+review_verifying = { zh = "复核中", en = "Verifying" }
+review_checkingimpossibility = { zh = "核验可行性", en = "Checking feasibility" }
+review_passed = { zh = "审查通过", en = "Passed" }
+review_cancelled = { zh = "已取消", en = "Cancelled" }
+review_failed = { zh = "审查失败", en = "Review failed" }
+review_suspended = { zh = "已挂起", en = "Suspended" }
+review_resolved = { zh = "已处理", en = "Settled" }
+review_optional = { zh = "建议", en = "Suggestions" }
+arbitration = { zh = "独立仲裁", en = "Arbitration" }
+response = { zh = "主代理答复", en = "Planner response" }
+history = { zh = "历史", en = "History" }
+round = { zh = "轮次", en = "Round" }
+impossible = { zh = "目标无法实现", en = "Impossible goal" }
+review_drafts = { zh = "请先提交或清除批注草稿，以免修订后丢失。", en = "Submit or remove draft annotations before reviewing." }
 tab_source = { zh = "Source", en = "Source" }
 chip_model = { zh = "Model", en = "Model" }
 chip_new_model = { zh = "New-session model", en = "New-session model" }

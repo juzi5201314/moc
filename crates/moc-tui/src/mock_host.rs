@@ -258,6 +258,7 @@ impl AgentService for MockAgentService {
                 context_usage: None,
                 plugins: None,
                 mcp_status: None,
+                plan_reviews: Vec::new(),
             };
             SessionAttachResult {
                 subscription_id: format!("sub_{}", params.session_id),
@@ -478,6 +479,16 @@ impl TuiHost for MockTuiHost {
 
     fn sandbox_support(&self) -> SandboxSupport {
         SandboxSupport::full_only()
+    }
+
+    fn probe_browser(&self) -> moc_protocol::methods::BrowserProbeResult {
+        moc_protocol::methods::BrowserProbeResult {
+            platform: std::env::consts::OS.into(),
+            wsl_mode: moc_protocol::methods::BrowserWslMode::NotWsl,
+            candidates: Vec::new(),
+            resolved: None,
+            guidance: None,
+        }
     }
 
     fn server(&self, options: ServerOptions) -> CoreServerHandle {

@@ -18,7 +18,7 @@
 - **浏览器协作**：内置 Chromium 浏览器子代理与 WebUI 实时画面，支持人工接管与自动化联调（[docs/browser.md](docs/browser.md)）。
 - **权限沙盒与资源上限**：提供 `full`、`workspace`、`workspace-only` 三档路径与网络隔离（[docs/sandbox.md](docs/sandbox.md)），并可独立限制命令执行的 CPU 与内存上限（[docs/limits.md](docs/limits.md)）。
 - **多媒体预处理**：统一压缩当前与历史图片并按请求体预算分配空间，支持原生音视频输入（[docs/images.md](docs/images.md)）。
-- **计划与目标模式**：`/plan` 先起草并逐段批注审阅计划再执行；`/goal` 设定持久目标，自动多轮推进直到完成或遇阻。
+- **计划与目标模式**支持用 `/plan` 起草、批注并执行计划，也可启动[独立计划审查](docs/plan-review.md)，自动修订和复核。用 `/goal` 设定持久目标，自动多轮推进直到完成或遇阻。
 - **子代理、Fusion 与蜂群**：支持独立子代理并行处理子任务、[Fusion 双模型协作](docs/fusion.md)与共享工作区多成员分工（[docs/swarm.md](docs/swarm.md)）。
 - **上下文管理与原地回退**：查看发给模型的真实上下文构成，支持多种压缩策略（[docs/compaction.md](docs/compaction.md)）及原地回退/恢复消息。
 - **旁路问答**：主任务运行时用 `/btw 问题` 随时追问，独立于主对话上下文。

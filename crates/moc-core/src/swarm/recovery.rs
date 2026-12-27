@@ -53,6 +53,7 @@ impl State {
 impl Tx {
     /// 进程重启后，原来在途或排队的工作也须等待明确授权。只改事务副本，查看不写磁盘。
     pub fn project_recovery(&mut self) {
+        let has_active_workers = self.state.has_active_workers();
         let view = &mut self.state.view;
         let complete = view.summary.phase == SwarmPhase::Complete;
         if !matches!(view.summary.phase, SwarmPhase::Off | SwarmPhase::Pending)
@@ -71,8 +72,11 @@ impl Tx {
                     view.summary.paused = true;
                 }
             }
-            // Running 态重启后即使无在途工蜂，内存中的调度与监控也已失效，须提示显式重新布防。
-            if view.summary.phase == SwarmPhase::Running && self.store.live.is_none() {
+            // Running 态且仍有活跃非辅助工蜂时，重启后内存中的调度与监控已失效，须提示显式重新布防。
+            if view.summary.phase == SwarmPhase::Running
+                && self.store.live.is_none()
+                && has_active_workers
+            {
                 view.summary.paused = true;
             }
         }

@@ -712,6 +712,14 @@ async fn execute_tool(
             format!("Tool `{name}` is not available in the current session scope"),
         ));
     }
+    if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX)
+        && !crate::agents::plan_review::permitted_path(ctx, name, arguments).await
+    {
+        return Ok(ToolOutcome::failure(
+            "E_ACCESS",
+            "Only workspace files and the supplied review resources are available.",
+        ));
+    }
     if !tool.permitted_in(ctx.execution_engine(), ctx.mode) {
         let allow_user_artifact = matches!(
             ctx.mode,

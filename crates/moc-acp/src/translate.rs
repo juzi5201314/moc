@@ -535,6 +535,14 @@ pub(crate) fn session_update(
             vec![]
         }
         MocUpdate::PlanSubmitted { plan } => vec![plan_submitted_update(plan)],
+        MocUpdate::PlanImpossible { conclusion } => vec![agent_chunk(format!(
+            "## {}\n\n{}\n\n{}\n\n{}\n\n{}",
+            conclusion.planner.goal,
+            conclusion.planner.proof,
+            conclusion.reviewer.proof,
+            conclusion.planner.alternatives,
+            conclusion.reviewer.alternatives
+        ))],
         MocUpdate::PlanUpdated { plan } => plan_status_update(plan).into_iter().collect(),
         MocUpdate::GenerationRetry { message, .. } => vec![notice(
             caps,
