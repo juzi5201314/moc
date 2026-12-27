@@ -360,13 +360,12 @@ pub(super) fn run_prompt_locked<'a>(
     }
     let mut waiting_on_children = false;
     'turns: loop {
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() && replay_calls.is_none() {
             final_reason = FinishReason::Cancelled;
             break 'turns;
         }
         let calls: Vec<ReplayCall> = match replay_calls.take() {
-            // `/retry` 剪掉的批次整批都没跑（或等待挂起暂停）：直接重放这批调用，不花模型请求，
-            // 也不注入新的尾部提醒；`is_first_turn` 留给紧接着那次真实请求。
+            // 只接续未派发的调用和可核验的等待；`is_first_turn` 留给下一次真实请求。
             Some(calls) => calls,
             None => {
                 let mut parallel = false;
@@ -1371,7 +1370,7 @@ pub(super) fn run_prompt_locked<'a>(
                 let empty_interrupted = interrupted && response.message.content.is_empty();
                 // 未复核的候选答复以及尚未产生任何内容即被取消的响应不写入历史、CLM 或缓存锚点，
                 // 避免在相邻用户消息间夹入空 assistant 记录，但仍正常计费并由外层记录终态。
-                if !discard_answer && !empty_interrupted {
+                let owner = if !discard_answer && !empty_interrupted {
                     if parallel {
                         super::stream::forward_deferred(op, &prompt_id, &response_id, &response);
                     }
@@ -1423,7 +1422,7 @@ pub(super) fn run_prompt_locked<'a>(
                                 estimated_input_tokens: inputs.estimated_input_tokens,
                             }
                         });
-                    inner
+                    let entry = inner
                         .sessions
                         .append_response(
                             &params.session_id,
@@ -1456,7 +1455,10 @@ pub(super) fn run_prompt_locked<'a>(
                             context_anchor,
                         )
                         .await?;
-                }
+                    Some(Arc::<str>::from(entry.id()))
+                } else {
+                    None
+                };
                 let mismatches = upstream_mismatches(&model, &request, &response);
                 if !mismatches.is_empty() {
                     op.emit(SessionUpdate::UpstreamMismatch {
@@ -1525,6 +1527,7 @@ pub(super) fn run_prompt_locked<'a>(
                                 true,
                                 ToolStatus::Cancelled,
                                 0,
+                                Some(crate::session::entries::ToolRecovery::NotDispatched),
                             )
                             .await?;
                         }
@@ -1593,11 +1596,13 @@ pub(super) fn run_prompt_locked<'a>(
                     }
                     break 'turns;
                 }
+                let owner = owner.expect("可派发的工具调用已有 assistant 条目");
                 calls
                     .into_iter()
                     .map(|call| ReplayCall {
+                        owner: Arc::clone(&owner),
+                        wait: None,
                         call,
-                        resume_sidekick: None,
                     })
                     .collect()
             }
@@ -1632,12 +1637,16 @@ pub(super) fn run_prompt_locked<'a>(
             goal_round: goal_meta.clone(),
             nested: false,
             jobs: Arc::clone(&runtime.jobs),
+            execution_started: Arc::default(),
+            replay_dispatch: None,
             mcp: Arc::clone(&mcp),
             skills: Arc::clone(&skills),
             plugins: Arc::clone(&plugins),
             model: model.selector.clone(),
             accepts_image: model.capabilities.image,
             tool_call_id: String::new(),
+            tool_owner: None,
+            resume_wait: None,
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: inner.sandbox_support.clone(),
             sandbox_grants: grants_owner.sandbox_grants(&epoch),
@@ -1647,7 +1656,7 @@ pub(super) fn run_prompt_locked<'a>(
         let batch = Box::pin(execute_tool_batch(&inner, &tool_ctx, &record, &calls))
             .await
             .map_err(PromptError::tool)?;
-        if batch.suspend_turn {
+        if batch.suspend_turn && !cancel.is_cancelled() {
             waiting_on_children = true;
             final_reason = FinishReason::Other(FINISH_SUSPENDED.into());
             break 'turns;
@@ -1721,7 +1730,7 @@ pub(super) fn run_prompt_locked<'a>(
         });
     }
 
-    // 休眠（进程级关闭或 `/pause`）触发的取消按可恢复挂起保存，不覆盖为人工终止。
+    // 停机或会话树休眠触发的取消按可恢复挂起保存，用户手动终止仍记为 Cancelled。
     if final_reason == FinishReason::Cancelled
         && guard.violation().is_none()
         && let Some(hibernate_reason) = inner.hibernate_reason(&params.session_id)

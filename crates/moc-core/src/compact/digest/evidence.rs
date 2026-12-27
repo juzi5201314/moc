@@ -200,7 +200,7 @@ impl Evidence {
                     let ContentPart::ToolCall(call) = part else {
                         continue;
                     };
-                    for child in state.children_of(&call.id).rev() {
+                    for child in state.children_of(batch, &call.id).rev() {
                         evidence.record(
                             Action {
                                 batch,
@@ -227,6 +227,7 @@ impl Evidence {
                     );
                 }
             });
+            outcomes.clear();
         }
         evidence.commands.reverse();
         evidence

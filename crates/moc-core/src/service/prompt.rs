@@ -362,11 +362,12 @@ pub(super) mod execution;
 mod skills;
 
 /// `/retry` 原地重放的一条工具调用。
+#[derive(Clone)]
 pub(super) struct ReplayCall {
+    pub owner: Arc<str>,
     pub call: moc_llm::ToolCall,
-    /// 阻塞 `sidekick` 已投递任务后因上游挂起暂停：重放时直接接续等待该 agent_id，
-    /// 不再重复投递消息。
-    pub resume_sidekick: Option<String>,
+    /// 首次调用及经证实未派发的调用没有等待对象。
+    pub wait: Option<crate::session::entries::ToolWait>,
 }
 
 /// `/retry` 对 transcript 尾部的处理结果。

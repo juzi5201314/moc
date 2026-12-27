@@ -137,7 +137,7 @@ pub(super) async fn prepare(
         .resolve_model(&state_snapshot.model)
         .map_err(to_rpc)?
         .with_fast_mode(state_snapshot.session.fast_mode);
-    // `/retry` 剪掉的失败回合如果整批工具都没跑，就直接重放这批调用，省掉一次模型请求。
+    // `/retry` 只接续明确未派发的工具和已核实身份的等待，其余结果保留在历史中。
     let mut replay_calls: Option<Vec<ReplayCall>> = None;
     let mut prepared_sidekick: Option<crate::agents::sidekick::PreparedResume> = None;
     let mut abandoned_ptc_journals = Vec::new();

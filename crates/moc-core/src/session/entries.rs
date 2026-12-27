@@ -7,6 +7,10 @@ use moc_protocol::methods::{
 };
 use serde::{Deserialize, Serialize};
 
+mod recovery;
+pub use recovery::{FusionWait, ToolRecovery, ToolWait};
+pub(crate) use recovery::{NOT_EXECUTED, SUSPENDED_SIDEKICK_PREFIX, SUSPENDED_WAIT};
+
 /// transcript 里持久化的引擎值。
 ///
 /// 与 [`SessionEngine`] 不完全同构：旧版本曾把 `ask` / `plan` 当成会话模式
@@ -191,6 +195,8 @@ pub enum Entry {
         message: Message,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool: Option<ToolExecution>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery: Option<ToolRecovery>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         finish_reason: Option<FinishReason>,
         /// 仅供历史诊断，不投影进模型消息；旧会话没有该字段。
@@ -510,6 +516,12 @@ pub enum EntryPayload {
         agent: Option<moc_protocol::methods::AgentMessageMeta>,
         /// goal 续跑轮的来源信息；普通输入为 `None`。
         goal: Option<moc_protocol::methods::GoalRoundMeta>,
+    },
+    ToolMessage {
+        message: Message,
+        tool: ToolExecution,
+        finish_reason: Option<FinishReason>,
+        recovery: Option<ToolRecovery>,
     },
     UserInput {
         message: Message,

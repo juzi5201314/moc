@@ -27,6 +27,11 @@ use std::time::Instant;
 use tokio::sync::oneshot;
 
 impl JobManager {
+    fn closing(&self, ctx: &ToolCtx) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+            || ctx.core.hibernating_sessions.read().contains(&ctx.session_id)
+    }
+
     /// 显式 `async=true` 预留名额：按 `overflow` 报错或等待。
     pub(crate) async fn reserve(
         &self,
@@ -107,17 +112,19 @@ impl JobManager {
             started_at,
             completion,
         } = process;
-        if self.shutting_down.load(Ordering::Acquire) {
+        let log_uri = ctx
+            .artifact_store()
+            .uri_for_path(spec.log.path())
+            .unwrap_or_else(|error| format!("[{}] {}", error.code, error.message));
+        // 登记任务与回收句柄同在 jobs 锁内，休眠清场不能漏掉刚启动的进程。
+        let mut jobs = self.jobs.lock();
+        if self.closing(ctx) {
             group.kill_force()?;
             return Err(ToolError::new(
                 "E_CANCELLED",
                 "the session is closing; cannot start a command",
             ));
         }
-        let log_uri = ctx
-            .artifact_store()
-            .uri_for_path(spec.log.path())
-            .unwrap_or_else(|error| format!("[{}] {}", error.code, error.message));
         let job = Job {
             id: spec.id.clone(),
             command: spec.command,
@@ -149,7 +156,7 @@ impl JobManager {
         };
         let started = SessionUpdate::JobStarted { job: job.info() };
         let announce = job.announce.clone();
-        self.jobs.lock().insert(spec.id.clone(), job);
+        jobs.insert(spec.id.clone(), job);
         let manager = Arc::clone(self);
         let ctx = ctx.clone();
         let id = spec.id;
@@ -283,7 +290,7 @@ impl JobManager {
             },
         }
 
-        let closing = self.shutting_down.load(Ordering::Acquire);
+        let closing = self.closing(ctx);
         let plan = {
             let mut jobs = self.jobs.lock();
             let job = jobs.get_mut(id).expect("worker 对应的任务一定已登记");
@@ -385,7 +392,7 @@ impl JobManager {
                 announce,
                 log,
             } => {
-                let shutting_down = self.shutting_down.load(Ordering::Acquire);
+                let shutting_down = self.closing(ctx);
                 let should_wake = if shutting_down {
                     false
                 } else {
@@ -527,6 +534,11 @@ impl JobManager {
 
     pub async fn kill_all(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        self.drain().await;
+    }
+
+    /// 休眠由会话树守卫临时阻止登记；只有永久关闭才会设置 shutting_down。
+    pub(crate) async fn drain(&self) {
         for job in self.jobs.lock().values_mut() {
             if !job.status.is_terminal() {
                 job.stop_origin.get_or_insert(StopOrigin::Shutdown);

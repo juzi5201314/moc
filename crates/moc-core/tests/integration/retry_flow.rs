@@ -13,6 +13,8 @@ use wiremock::{
     matchers::{method, path},
 };
 
+#[cfg(unix)]
+mod recovery;
 async fn terminal_record(h: &Harness, id: &str) -> Value {
     crate::support::transcript_entries(h, id)
         .await

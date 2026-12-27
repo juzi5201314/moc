@@ -302,6 +302,26 @@ impl SessionTable {
         .await
     }
 
+    pub(crate) async fn append_tool_result(
+        &self,
+        session_id: &str,
+        message: Message,
+        tool: ToolExecution,
+        finish_reason: Option<FinishReason>,
+        recovery: Option<entries::ToolRecovery>,
+    ) -> Result<Entry, CoreError> {
+        self.append(
+            session_id,
+            EntryPayload::ToolMessage {
+                message,
+                tool,
+                finish_reason,
+                recovery,
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn append_user_input(
         &self,
         session_id: &str,

@@ -1,12 +1,13 @@
 //! 调度脚本发起的宿主调用：按提交顺序进入有上限的队列；不能并行的操作充当屏障；取消后让进行中的事务完整结束。
 use super::{
     process::Guest,
+    replay::{Dispatch, Journal, Replay},
     result::{script_result, status},
     state::error,
 };
 use crate::{
     service::prompt::guard::{ToolCycles, observe_tool},
-    session::entries::EntryPayload,
+    session::entries::{EntryPayload, ToolWait},
     tools::{ToolControl, ToolCtx, ToolOutcome},
 };
 use moc_protocol::{SessionUpdate, ToolStatus, methods::session::TranscriptChildCall};
@@ -98,46 +99,139 @@ fn parallel(ctx: &ToolCtx, operation: &Operation) -> bool {
     }
 }
 
-/// 挂起重试保持原调用 ID；已完成的工具、状态读取和发现结果直接交还脚本。
+/// 挂起重试保持原调用 ID；已完成调用交还结果，未知调用不再派发。
 async fn perform_recorded(
     ctx: &ToolCtx,
-    journal: &super::replay::Journal,
+    journal: Arc<Journal>,
     request: HostRequest,
+    rejected: bool,
 ) -> Completion {
     let id = request.id;
-    let resume_sidekick = match journal.load(&request).await {
-        Ok(super::replay::Replay::Completed(result, images)) => {
-            let mut outcome = ToolOutcome::success("");
-            outcome.images = images;
-            return (id, result, Some(outcome), None);
+    let label = operation_label(&request.operation).to_owned();
+    let wait = match journal.load(&request).await {
+        Err(err) => return replay_fault(id, err),
+        Ok(Replay::Completed(result, images, access)) => {
+            if !super::access::permits(ctx, &request.operation, &access, &result, images.is_empty())
+                .await
+            {
+                return replay_fault(
+                    id,
+                    error(
+                        "E_REPLAY_ACCESS",
+                        format!(
+                            "Current permissions do not allow reuse of host call {id} ({label}). The call was not repeated."
+                        ),
+                    ),
+                );
+            }
+            let tool = matches!(request.operation, Operation::Tool { .. }).then(|| {
+                let mut tool = ToolOutcome::success("");
+                tool.images = images;
+                tool
+            });
+            return (id, result, tool, None);
         }
-        Ok(super::replay::Replay::Sidekick(agent_id)) => Some(agent_id),
-        Ok(super::replay::Replay::New) => None,
-        Err(err) => {
-            let outcome = ToolOutcome::failure(&err.code, &err.message);
-            return (id, Err(err), Some(outcome), None);
+        Ok(Replay::Wait { .. }) if rejected => {
+            return replay_fault(
+                id,
+                error(
+                    "E_REPLAY_LIMIT",
+                    "The pending wait exceeds the current queue limit.",
+                ),
+            );
         }
+        Ok(Replay::Wait { mut wait, legacy }) => {
+            if legacy && !journal.bind_legacy_wait(ctx, &request, &mut wait).await {
+                return unknown_host_outcome(id, &label, None);
+            }
+            Some(wait)
+        }
+        Ok(Replay::New | Replay::NotDispatched) => None,
+        Ok(Replay::Unknown) => return unknown_host_outcome(id, &label, None),
     };
-    let operation = serde_json::to_value(&request.operation).expect("操作可序列化");
-    let (id, result, tool, observation) =
-        perform(ctx, request, None, resume_sidekick.as_deref()).await;
-    let hibernating =
-        ctx.core.is_hibernating(&ctx.session_id) || ctx.guard.fusion_interrupted();
-    if let Err(err) = journal
-        .save(id, operation, &result, tool.as_ref(), hibernating)
+    let dispatch = Arc::new(Dispatch::new(journal, &request));
+    let mut ctx = ctx.clone();
+    ctx.execution_started = Arc::default();
+    ctx.replay_dispatch = Some(Arc::clone(&dispatch));
+    ctx.resume_wait = wait;
+    let (_, result, tool, observation) = if rejected {
+        (
+            id,
+            Err(error(
+                "E_QUEUE_LIMIT",
+                "pending requests exceed the count or byte limit",
+            )),
+            None,
+            None,
+        )
+    } else {
+        perform(&ctx, request, None).await
+    };
+    if let Err(err) = &result
+        && is_replay_fault(&err.code)
+    {
+        return replay_fault(id, err.clone());
+    }
+    if ctx.resume_wait.is_some() && result.as_ref().is_err_and(|err| err.code == "E_AGENT") {
+        return unknown_host_outcome(id, &label, None);
+    }
+    match dispatch
+        .save(
+            ctx.started(),
+            ctx.resume_wait.as_ref(),
+            &result,
+            tool.as_ref(),
+        )
         .await
     {
-        let outcome = ToolOutcome::failure(&err.code, &err.message);
-        return (id, Err(err), Some(outcome), None);
+        Ok(false) => (id, result, tool, observation),
+        Ok(true) => unknown_host_outcome(id, &label, None),
+        Err(err) if ctx.started() || ctx.resume_wait.is_some() => {
+            unknown_host_outcome(id, &label, Some(&err))
+        }
+        Err(err) => replay_fault(id, err),
     }
-    (id, result, tool, observation)
 }
-async fn perform(
-    ctx: &ToolCtx,
-    request: HostRequest,
-    cancelled: Option<&str>,
-    resume_sidekick: Option<&str>,
-) -> Completion {
+
+fn is_replay_fault(code: &str) -> bool {
+    code == "E_OUTCOME_UNKNOWN" || code.starts_with("E_REPLAY_")
+}
+
+fn replay_fault(id: u32, err: ScriptError) -> Completion {
+    let outcome = ToolOutcome::failure(&err.code, &err.message);
+    (id, Err(err), Some(outcome), None)
+}
+
+fn operation_label(operation: &Operation) -> &str {
+    match operation {
+        Operation::Tool { name, .. } => name,
+        Operation::Store { .. } => "state.store",
+        Operation::Remove { .. } => "state.remove",
+        _ => "host operation",
+    }
+}
+
+fn unknown_host_outcome(id: u32, operation: &str, write_error: Option<&ScriptError>) -> Completion {
+    let mut message = format!(
+        "Host call {id} ({operation}) may have run. Verify its external state before retrying it."
+    );
+    if let Some(err) = write_error {
+        message.push_str(&format!(
+            " Its recovery record could not be committed: {}",
+            err.message
+        ));
+    }
+    let mut outcome = ToolOutcome::failure("E_OUTCOME_UNKNOWN", &message);
+    outcome.status = Some(ToolStatus::Cancelled);
+    (
+        id,
+        Err(error("E_OUTCOME_UNKNOWN", message)),
+        Some(outcome),
+        None,
+    )
+}
+
+async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -> Completion {
     let id = request.id;
     if let Operation::Tool { name, arguments } = request.operation {
         let call_id = format!("{}:{id}", ctx.tool_call_id);
@@ -162,12 +256,10 @@ async fn perform(
                 ToolOutcome::failure(code, "code execution terminated; this call was cancelled");
             outcome.status = Some(ToolStatus::Cancelled);
             outcome
-        } else if let Some(agent_id) = resume_sidekick {
-            crate::service::prompt::tools::resume_suspended_sidekick(ctx, &call_id, agent_id).await
         } else {
             crate::service::prompt::tools::execute_nested_tool(&ctx.core, ctx, &call, true)
                 .await
-                .unwrap_or_else(|err| ToolOutcome::failure("E_TOOL", err.to_string()))
+                .unwrap_or_else(|err| ToolOutcome::failure("E_STATE_WRITE", err.to_string()))
         };
         let observation = if ctx.config.limits.loop_detection && cancelled.is_none() {
             observe_tool(ctx, &call, &outcome).await.ok()
@@ -297,12 +389,35 @@ async fn perform(
     }
 }
 
+/// 收尾时发现的未知结果不能被稍后的普通取消、休眠或日志错误覆盖。
+fn retain_interruption(current: &mut ToolOutcome, candidate: ToolOutcome) {
+    fn priority(outcome: &ToolOutcome) -> u8 {
+        match outcome.error_code.as_deref() {
+            Some("E_OUTCOME_UNKNOWN") => 3,
+            Some(code) if is_replay_fault(code) => 2,
+            _ if matches!(outcome.control, ToolControl::SuspendTurn { .. }) => 1,
+            _ => 0,
+        }
+    }
+    if priority(&candidate) > priority(current) {
+        *current = candidate;
+    }
+}
+
 pub(super) async fn run(
     ctx: &ToolCtx,
     mut guest: Guest,
     deadline: tokio::time::Instant,
 ) -> ToolOutcome {
-    let journal = Arc::new(super::replay::Journal::new(ctx).await);
+    let journal = match Journal::open(ctx).await {
+        Ok(journal) => Arc::new(journal),
+        Err(err) => {
+            guest.cancel("E_CANCELLED");
+            guest.shutdown().await;
+            return ToolOutcome::failure(&err.code, err.message);
+        }
+    };
+    let first_child = ctx.state.lock().await.child_calls.len();
     let mut child = ctx.clone();
     child.cancel = ctx.cancel.child_token();
     let (interactions, events) = tokio::sync::mpsc::unbounded_channel();
@@ -362,16 +477,10 @@ pub(super) async fn run(
             if pending.len() >= config.max_pending_calls
                 || size > config.max_output_bytes.saturating_sub(pending_bytes)
             {
+                let task_ctx = child.clone();
+                let task_journal = Arc::clone(&journal);
                 active.spawn(async move {
-                    (
-                        request.id,
-                        Err(error(
-                            "E_QUEUE_LIMIT",
-                            "pending requests exceed the count or byte limit",
-                        )),
-                        None,
-                        None,
-                    )
+                    perform_recorded(&task_ctx, task_journal, request, true).await
                 });
             } else {
                 pending.insert(request.id, size);
@@ -412,7 +521,9 @@ pub(super) async fn run(
             let request = queue.pop_front().expect("队列非空");
             let task_ctx = child.clone();
             let task_journal = Arc::clone(&journal);
-            active.spawn(async move { perform_recorded(&task_ctx, &task_journal, request).await });
+            active.spawn(
+                async move { perform_recorded(&task_ctx, task_journal, request, false).await },
+            );
             if !safe {
                 break;
             }
@@ -432,8 +543,8 @@ pub(super) async fn run(
                 completed = active.join_next() => match completed.expect("活动队列非空") {
                     Ok(completion) => Ok(completion),
                     Err(error) => Err(ToolOutcome::failure(
-                        "E_TOOL_PANIC",
-                        format!("nested host call task failed: {error}"),
+                        "E_OUTCOME_UNKNOWN",
+                        format!("A nested host call stopped unexpectedly: {error}. Verify its external state before retrying."),
                     )),
                 },
             }
@@ -460,7 +571,7 @@ pub(super) async fn run(
                 || tool
                     .error_code
                     .as_deref()
-                    .is_some_and(|code| code == "E_READ_BUDGET" || code.starts_with("E_REPLAY_"))
+                    .is_some_and(|code| code == "E_READ_BUDGET" || is_replay_fault(code))
             {
                 outcome = tool;
                 break;
@@ -490,7 +601,25 @@ pub(super) async fn run(
     };
     guest.cancel(code);
     while let Some(request) = queue.pop_front() {
-        let (_, _, tool, _) = perform(&child, request, Some(code), None).await;
+        let fault = match journal.load(&request).await {
+            Ok(Replay::New) => journal.not_dispatched(&request).await.err(),
+            Ok(Replay::NotDispatched) => None,
+            Ok(Replay::Unknown) => Some(error(
+                "E_OUTCOME_UNKNOWN",
+                format!(
+                    "Host call {} ({}) may have run. Verify its effects before retrying.",
+                    request.id,
+                    operation_label(&request.operation)
+                ),
+            )),
+            Ok(Replay::Completed(..) | Replay::Wait { .. }) => continue,
+            Err(err) => Some(err),
+        };
+        if let Some(err) = fault {
+            retain_interruption(&mut outcome, ToolOutcome::failure(&err.code, err.message));
+            continue;
+        }
+        let (_, _, tool, _) = perform(&child, request, Some(code)).await;
         if let Some(mut tool) = tool {
             recorded_tools = true;
             images.append(&mut tool.images);
@@ -501,36 +630,46 @@ pub(super) async fn run(
             Ok((_, _, Some(mut tool), _)) => {
                 recorded_tools = true;
                 images.append(&mut tool.images);
+                retain_interruption(&mut outcome, tool);
             }
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%error, "等待 PTC 活动子调用收尾失败");
+                if outcome.error_code.as_deref() != Some("E_OUTCOME_UNKNOWN") {
+                    outcome = crate::service::prompt::tools::unknown_outcome(&ctx.tool_call_id);
+                }
             }
         }
     }
     guest.shutdown().await;
-    let hibernating = ctx.cancel.is_cancelled()
-        && (ctx.core.is_hibernating(&ctx.session_id) || ctx.guard.fusion_interrupted());
-    if matches!(outcome.control, ToolControl::SuspendTurn { .. }) || hibernating {
-        // 外层重放 execute；内部 sidekick 目标与已完成子调用已写入恢复记录，不可让提示层跳过脚本后半段。
-        outcome = ToolOutcome::suspend_wait(crate::service::prompt::tools::SUSPENDED_WAIT);
-    } else {
-        journal.clear().await;
-        if !recorded_tools && !ctx.cancel.is_cancelled() {
-            // 纯脚本执行（未调用任何子工具）按一次工具调用计入 todo 停滞计数。
-            ctx.state.lock().await.count_tool_call_for_todo();
-        }
+    let cancelled =
+        ctx.cancel.is_cancelled() && outcome.error_code.as_deref() == Some("E_CANCELLED");
+    let replay_fault = outcome.error_code.as_deref().is_some_and(is_replay_fault);
+    if !replay_fault && (matches!(outcome.control, ToolControl::SuspendTurn { .. }) || cancelled) {
+        // 只有排空所有宿主调用且未发现未知结果，才能保存脚本边界。人工终止仍由外层记作 Cancelled。
+        outcome = ToolOutcome::suspend_wait(
+            Some(ToolWait::Execute {
+                next_id: Some(journal.boundary(next_id)),
+            }),
+            "Script interrupted. Retry will check each recorded host call before continuing.",
+        );
+    } else if !recorded_tools && !ctx.cancel.is_cancelled() && !replay_fault {
+        // 纯脚本执行（未调用任何子工具）按一次工具调用计入 todo 停滞计数。
+        ctx.state.lock().await.count_tool_call_for_todo();
     }
     if recorded_tools
+        && !replay_fault
         && outcome.is_error
         && !matches!(
             outcome.error_code.as_deref(),
             Some("E_CANCELLED" | "E_TURN_ENDED" | "E_SUSPENDED")
         )
     {
-        super::result::recover_children(ctx, &mut outcome).await;
+        super::result::recover_children(ctx, first_child, &mut outcome).await;
     }
-    outcome.images.extend(images);
+    if !replay_fault && !matches!(outcome.control, ToolControl::SuspendTurn { .. }) {
+        outcome.images.extend(images);
+    }
     outcome
 }
 

@@ -13,6 +13,7 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 parent_id,
                 user_input,
                 context_anchor,
+                recovery,
             } => {
                 let mut size = message_storage_bytes(&entry.message)
                     .saturating_add(entry.id.len())
@@ -44,6 +45,25 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 }
                 if let Some(wake) = &entry.swarm_wake {
                     size = size.saturating_add(wake.swarm_id.len());
+                }
+                if let Some(recovery) = recovery.as_deref() {
+                    size = size.saturating_add(std::mem::size_of_val(recovery));
+                }
+                if let Some(super::entries::ToolRecovery::Suspended { wait }) = recovery.as_deref()
+                {
+                    use super::entries::{FusionWait, ToolWait};
+                    let handoff = |wait: &FusionWait| {
+                        wait.agent_id.len() + wait.handoff_id.as_ref().map_or(0, String::len)
+                    };
+                    size = size.saturating_add(match wait {
+                        ToolWait::Execute { .. } => 0,
+                        ToolWait::Agents { agent_ids, fusion } => {
+                            std::mem::size_of_val(agent_ids.as_slice())
+                                + agent_ids.iter().map(String::len).sum::<usize>()
+                                + fusion.as_ref().map_or(0, handoff)
+                        }
+                        ToolWait::Sidekick(wait) => handoff(wait),
+                    });
                 }
                 if let Some(input) = user_input {
                     match input {

@@ -1619,6 +1619,7 @@ mod tests {
                 ],
             },
             tool: None,
+            recovery: None,
             finish_reason: Some(moc_llm::FinishReason::ToolCalls),
             failure: None,
             bash: None,
@@ -1717,6 +1718,7 @@ mod tests {
             at_ms: 3,
             message: Message::user_text("cargo test ok\n12 passed"),
             tool: None,
+            recovery: None,
             finish_reason: None,
             failure: None,
             bash: Some(BashCommand {
@@ -1873,6 +1875,7 @@ mod tests {
             at_ms: 3,
             message: Message::assistant_text("Investigating the token cache path now."),
             tool: None,
+            recovery: None,
             finish_reason: Some(moc_llm::FinishReason::Stop),
             failure: None,
             bash: None,

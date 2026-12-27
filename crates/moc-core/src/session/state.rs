@@ -277,6 +277,8 @@ pub struct SessionState {
     plan_execution: Option<(usize, usize)>,
     pub child_calls: Arc<Vec<moc_protocol::methods::session::TranscriptChildCall>>,
     pub(super) child_calls_by_parent: Arc<std::collections::HashMap<String, Vec<usize>>>,
+    /// 与 child_calls 同下标；assistant 不参与结果重排，回退、分叉时随日志重建。
+    child_owners: Arc<Vec<Option<usize>>>,
     pub ptc_state: BTreeMap<String, Arc<serde_json::Value>>,
     pub ptc_state_bytes: usize,
     pub summary: Option<(String, String)>,
@@ -591,6 +593,7 @@ impl SessionState {
             plan_execution: None,
             child_calls: Arc::new(Vec::new()),
             child_calls_by_parent: Arc::new(std::collections::HashMap::new()),
+            child_owners: Arc::default(),
             ptc_state: BTreeMap::new(),
             ptc_state_bytes: 0,
             prompt_sequence: 0,
@@ -1180,6 +1183,17 @@ impl SessionState {
                     .count() as u32;
             }
             Entry::ChildTool { call, .. } => {
+                let owner = self
+                    .transcript
+                    .iter()
+                    .rposition(|entry| {
+                        matches!(entry.message.role, Role::Assistant | Role::User)
+                            && entry.agent.is_none()
+                            && entry.agent_result.is_none()
+                    })
+                    .filter(|&index| self.transcript[index].message.role == Role::Assistant);
+                debug_assert_eq!(self.child_owners.len(), self.child_calls.len());
+                Arc::make_mut(&mut self.child_owners).push(owner);
                 Arc::make_mut(&mut self.child_calls_by_parent)
                     .entry(call.parent_tool_call_id.clone())
                     .or_default()
@@ -1550,7 +1564,47 @@ impl SessionState {
         sanitize_context_message(
             entry,
             self.wrapped_context_messages.get(&index),
-            self.has_fusion,
+            self.suspended_wait_at(index),
+        )
+    }
+
+    pub(crate) fn suspended_wait_at(&self, index: usize) -> bool {
+        use super::entries::ToolRecovery;
+        if !self.has_fusion {
+            return false;
+        }
+        let entry = &self.transcript[index];
+        let Some(tool) = entry
+            .tool
+            .as_ref()
+            .filter(|tool| tool.status == moc_protocol::ToolStatus::Cancelled)
+        else {
+            return false;
+        };
+        let log_index = self.transcript_log_indices[index];
+        let recovery = self.entries[log_index].recovery();
+        if matches!(
+            recovery,
+            Some(ToolRecovery::OutcomeUnknown | ToolRecovery::NotDispatched)
+        ) {
+            return false;
+        }
+        let Some(owner) = super::stored::StoredEntry::tool_owner(&self.entries[..log_index]) else {
+            return false;
+        };
+        let mut calls = owner
+            .message
+            .tool_calls()
+            .filter(|call| call.id == tool.tool_call_id);
+        let mut results = entry.message.tool_results();
+        let (Some(call), None, Some(result), None) =
+            (calls.next(), calls.next(), results.next(), results.next())
+        else {
+            return false;
+        };
+        matches!(
+            ToolRecovery::for_result(call, result, tool, recovery),
+            Some(ToolRecovery::Suspended { .. })
         )
     }
 
@@ -1569,12 +1623,14 @@ impl SessionState {
     /// 按父调用定位 execute 内的实际操作，保留日志中的先后顺序。
     pub(crate) fn children_of(
         &self,
+        owner: usize,
         parent: &str,
     ) -> impl DoubleEndedIterator<Item = &moc_protocol::TranscriptChildCall> {
         self.child_calls_by_parent
             .get(parent)
             .into_iter()
             .flatten()
+            .filter(move |&&index| self.child_owners[index] == Some(owner))
             .map(|&index| {
                 debug_assert!(index < self.child_calls.len());
                 &self.child_calls[index]
@@ -1617,17 +1673,12 @@ impl SessionState {
 pub(crate) fn sanitize_context_message(
     entry: &TranscriptEntry,
     wrapped: Option<&moc_llm::Message>,
-    has_fusion: bool,
+    suspended: bool,
 ) -> Option<moc_llm::Message> {
-    if has_fusion
-        && entry
-            .tool
-            .as_ref()
-            .is_some_and(|tool| tool.status == moc_protocol::methods::ToolStatus::Cancelled)
-        && let Some(result) = entry.message.tool_results().next()
-        && (crate::service::prompt::tools::suspended_sidekick_id(&result.content).is_some()
-            || result.content == crate::service::prompt::tools::SUSPENDED_WAIT)
-    {
+    if suspended {
+        let Some(result) = entry.message.tool_results().next() else {
+            return entry.context_message();
+        };
         return Some(moc_llm::Message::tool_result(
             &result.tool_call_id,
             "Work paused before completion.",
