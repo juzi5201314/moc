@@ -4,6 +4,14 @@
 /crates/moc-web/web/node_modules/
 /crates/moc-web/web/dist/
 
+# 官网与文档站（Astro + Starlight）依赖、构建产物与自动同步内容
+/site/node_modules/
+/site/dist/
+/site/.astro/
+/site/src/content/docs/docs/
+/site/public/assets/
+/site/public/favicon.ico
+
 # Python 缓存（scripts/ 下的辅助脚本）
 __pycache__/
 

@@ -1,6 +1,6 @@
 # 发布、安装与自更新
 
-发布流程由 GitHub Actions 并行构建四个平台的分发产物（二进制、压缩包与 SHA-256 校验文件）并上传至 GitHub Releases，安装脚本由 Cloudflare Workers Static Assets 托管。
+发布流程由 GitHub Actions 并行构建四个平台的分发产物（二进制、压缩包与 SHA-256 校验文件）并上传至 GitHub Releases，官网（`/`）、文档站（`/docs/`）与安装脚本（`/install`、`/install.ps1`）由 Cloudflare Workers Static Assets 统一托管。
 
 ## 首次接入安装入口
 
@@ -9,8 +9,8 @@
 3. 在 GitHub 仓库 **Settings → Secrets and variables → Actions** 配置：
    - `CLOUDFLARE_ACCOUNT_ID`：Cloudflare 账号 ID。
    - `CLOUDFLARE_API_TOKEN`：上一步生成的 Token。
-4. 在 **Actions → 部署安装入口 → Run workflow** 执行首次部署。Wrangler 会上传 `distribution/` 并关联自定义域名（由 Cloudflare 自动提供 HTTPS）；若该主机名已有其他 DNS 记录，请先确认用途再处理冲突。
-5. 工作流随后会拉取线上两个安装脚本并与仓库内容比对；首次证书激活可能需要片刻，生效后可重跑校验。
+4. 在 **Actions → 部署官网、文档与安装入口 → Run workflow** 执行首次部署。工作流会构建 `site/` 并将 `distribution/` 的安装脚本原样打入 `site/dist/`，再由 Wrangler 上传静态产物并关联自定义域名（由 Cloudflare 自动提供 HTTPS）；若该主机名已有其他 DNS 记录，请先确认用途再处理冲突。
+5. 工作流随后会校验 `/`、`/docs/` 可达，并拉取线上两个安装脚本与仓库内容逐字节比对；首次证书激活可能需要片刻，生效后可重跑校验。
 
 部署凭据仅存放于 GitHub Secrets，客户端匿名下载公开仓库的 Release 无需任何 Token。部署步骤固定 Wrangler 版本，与 moc 运行时无关。
 

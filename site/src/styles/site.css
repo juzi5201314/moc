@@ -1,0 +1,103 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+@layer base {
+  html {
+    background-color: var(--moc-bg);
+    color: var(--moc-fg);
+    font-family: var(--moc-font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--moc-bg);
+    color: var(--moc-fg);
+    line-height: 1.6;
+  }
+
+  ::selection {
+    background-color: var(--moc-selection);
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--moc-font-mono);
+  }
+}
+
+/* 遵循 DESIGN.md：静态几何、发丝轮廓、悬停仅微调底色或文字色 */
+.moc-hairline {
+  box-shadow: inset 0 0 0 1px var(--moc-border);
+}
+
+.moc-hairline-subtle {
+  box-shadow: inset 0 0 0 1px var(--moc-border-subtle);
+}
+
+.moc-btn-primary {
+  background-color: var(--moc-primary);
+  color: var(--moc-primary-fg);
+  transition: opacity var(--moc-motion-fast) var(--moc-ease-standard);
+}
+
+.moc-btn-primary:hover {
+  opacity: 0.88;
+}
+
+.moc-btn-secondary {
+  background-color: var(--moc-accent);
+  color: var(--moc-fg);
+  transition: background-color var(--moc-motion-fast) var(--moc-ease-standard);
+}
+
+.moc-btn-secondary:hover {
+  background-color: var(--moc-border-strong);
+}
+
+.moc-btn-ghost {
+  color: var(--moc-muted-fg);
+  transition:
+    color var(--moc-motion-fast) var(--moc-ease-standard),
+    background-color var(--moc-motion-fast) var(--moc-ease-standard);
+}
+
+.moc-btn-ghost:hover {
+  color: var(--moc-fg);
+  background-color: var(--moc-surface-hover);
+}
+
+/* 深浅色原生 Banner 切换 */
+.moc-banner-dark {
+  display: none;
+}
+
+:root[data-theme='dark'] .moc-banner-light {
+  display: none;
+}
+
+:root[data-theme='dark'] .moc-banner-dark {
+  display: block;
+}
+
+/* 主题切换图标同步 */
+.moc-icon-sun {
+  display: none;
+}
+
+:root[data-theme='dark'] .moc-icon-moon {
+  display: none;
+}
+
+:root[data-theme='dark'] .moc-icon-sun {
+  display: block;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

@@ -1,6 +1,8 @@
-# 编辑器接入（ACP）使用说明
+# ACP 协议接入说明
 
-`moc acp` 通过标准输入输出（stdio / NDJSON）提供 ACP（Agent Client Protocol）代理服务，可直接接入 Zed、Neovim 等支持 ACP 的编辑器代理面板。
+> **支持范围说明**：`moc acp` 是面向外部编辑器的协议适配服务，**不是 moc 的前端**。moc 以 **TUI** 和 **WebUI** 为主要支持目标；ACP 仅尽量维持基础协议可用，不作为重点维护方向，也不保证跟进全部高级特性。
+
+`moc acp` 通过标准输入输出（stdio / NDJSON）提供 ACP（Agent Client Protocol）代理服务，可供 Zed、Neovim 等支持 ACP 的编辑器代理面板调用。
 
 ## 启动参数
 

@@ -12,6 +12,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
   - 单 crate 迭代：`cargo test -p <crate>`
   - CI 等价命令（`.cargo/config.toml` 依赖 nightly 的 `profile-rustflags`）：`cargo nextest run --workspace --locked && cargo test --workspace --locked --doc && cargo test -p moc-protocol --features schema --locked --test protocol_schema`
 - **前端（`crates/moc-web/web/`）**：`pnpm lint`（biome）/ `pnpm build`（tsc + vite）/ `pnpm test`（vitest）。
+- **官网与文档站（`site/`）**：`pnpm --dir site dev` / `pnpm --dir site build` / `pnpm --dir site check`（Astro + Starlight，独立于 WebUI 构建，构建自动同步 `docs/*.md` 与 `distribution/`）。
 - **发布验证**：`cargo test -p moc-cli --lib update:: --locked`、`bash -n distribution/install`、`python3 -m unittest discover -s scripts -p test_release.py`。
 - **上下文压缩测评**：`cargo test --locked -p moc-core --example compaction_lab` 离线验证。`cargo run --locked -p moc-core --example compaction_lab -- --help` 查看交付对照、只读探针、复评和缓存诊断。在线运行必须现场指定 `--model`，结果放在仓库外。`round-NN/adoption.json` 记录 `soft` 摘要的采纳过程（见 `docs/compaction-lab.md`）。
 
@@ -56,7 +57,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - `docs/` — 专题文档与品牌展示配图（`docs/assets/`）
 - `crates/moc-core/examples/compaction_lab/` — 压缩测评套件、场景和离线测试
 - `scripts/` — 发布脚本（`release.py`）与 WebUI 静态资源预打包（`pack_web_assets.py`，Brotli）
-- `distribution/` / `deploy/` — 安装脚本与 Cloudflare 静态资源部署配置
+- `distribution/` / `deploy/` / `site/` — 安装脚本、Cloudflare Workers Static Assets 部署配置与基于 Astro + Starlight 的官网和 `/docs` 文档站（统一发布到 `moc.harnes.si`）
 - `.agents/skills/` — 项目内 Agent Skill（`release/` 发版与补发、`de-slop/` 自然语言与文案净化、`pr-review-merge/` PR 审查修复与合并清理）
 
 ## 工作规则
@@ -74,6 +75,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
   2. 运行 `cd crates/moc-web/web && pnpm gen:protocol`（`schema.test.ts` 校验新鲜度）
   - 注意：`protocol.schema.json` 按键字典序排列；若单独跑 `-p moc-protocol` 导致键序整体变动，先按键排序（`indent=2`、不转义非 ASCII）再执行 `pnpm gen:protocol`。
 - `crates/moc-web/web/dist/` — 前端构建产物（已 gitignore）。
+- `site/dist/`、`site/src/content/docs/docs/`、`site/public/assets/` — 官网构建产物与从 `docs/`、`assets/` 自动同步的内容（均已 gitignore）。
 
 ## 边界
 
