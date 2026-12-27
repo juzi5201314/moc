@@ -1151,7 +1151,7 @@ export function commandDisabledReason(command: SlashCommand, ctx: CommandContext
     }
   }
 
-  // 输入框含正文时（方案 A）：允许包裹正文的命令、以及只读/弹窗/就地配置类命令（执行并保留草稿）；
+  // 输入框含正文时：允许包裹正文的命令、以及只读/弹窗/就地配置类命令（执行并保留草稿）；
   // 会破坏草稿或仅面向空框的生命周期/主操作命令（如 `/new`、`/close`、`/retry`、`/compact-skills`）置灰提示。
   if (ctx.hasDraftBody) {
     const hasBodySub = hasBodyCompatibleBranch(command, ctx);
@@ -1738,7 +1738,7 @@ export function resolveStage2(
       };
     }
 
-    // `model` 动态参数由独立只读模型选择器浮层直接承接，不在阶段二叠放文本引导或平铺列表。
+    // `model` 动态参数由独立只读模型选择器浮层直接处理，不在阶段二叠放文本引导或平铺列表。
     if (currentParam.kind === "dynamic" && currentParam.dynamic === "model") {
       return null;
     }

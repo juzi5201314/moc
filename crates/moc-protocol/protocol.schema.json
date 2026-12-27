@@ -9787,7 +9787,7 @@
           "type": "string"
         },
         "title": {
-          "description": "可选自定义标题；省略或空白时沿用源会话标题并附加 `(fork)` 后缀。",
+          "description": "可选自定义标题；省略或空白时在源会话标题后附加 `(fork)` 后缀。",
           "type": [
             "string",
             "null"

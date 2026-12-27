@@ -938,7 +938,7 @@ export const en: Record<MsgKey, string> = {
   "sw.monitor": "Monitor",
   "sw.title": "Swarm",
   "sw.settings_desc":
-    "Configure models, effort levels, and worker limit for the eight member types.",
+    "Configure models, effort levels, and worker limit for the seven member types.",
   "sw.no_off_files": "Remove attachments to exit the swarm.",
   "sw.via_coordinator": "Manage members via the coordinator or swarm board.",
   "sw.see_all": "View all",

@@ -121,7 +121,7 @@ fn resolve_fork_cut(
             }
             end += 1;
         }
-        // 紧随该轮工具结果或回复落盘的轮内状态条目一并纳入，遇下一条消息或配置变更即停。
+        // 紧随该轮工具结果或回复写入的轮内状态条目一并纳入，遇下一条消息或配置变更即停。
         while end < entries.len()
             && matches!(
                 &entries[end],
@@ -272,7 +272,7 @@ impl SessionTable {
         }
         let source_paths = source_record.paths.clone();
 
-        // 他端持锁（本进程无写租约）且磁盘已更新时直接读盘，确保分叉基于最新落盘状态。
+        // 他端持锁（本进程无写租约）且磁盘已更新时直接读盘，确保分叉基于最新持久化状态。
         let read_from_disk = if source_record.lease.lock().is_none() {
             let file_slot = source_record.file.lock().await;
             match file_slot.as_ref() {

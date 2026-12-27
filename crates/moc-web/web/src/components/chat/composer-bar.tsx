@@ -1193,7 +1193,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       }
     }
 
-    // 输入框已有正文时的方案 A 分流：
+    // 输入框已有正文时的命令分流：
     // 1. 只读/弹窗/无参配置类（如 `/model`、`/context`、`/tools`）：剥离 `/xxx` 并直接执行，原草稿不动；
     // 2. 可包裹正文的命令（如 `/swarm`、`/plan`、`/goal`、`/grill`、`/ask`）：剥离当前位置的 `/xxx`
     //    并把命令前置到草稿开头，完整保留已有正文与附件；

@@ -322,14 +322,14 @@ pub(crate) async fn compact(
     let record = inner.sessions.get(&state.session.id).await?;
     let archive = super::archive::write(&record.paths, state).await?;
     // 在同一回放路径计入摘要外壳、用户摘录、活动计划、运行时提醒和工具投影。
-    // 完整摘要会作废上游锚点，因此这里直接取本地计数，不沿用压缩前的校准值。
+    // 完整摘要会作废上游锚点，因此这里直接取本地计数，不再使用压缩前的校准值。
     let mut snapshot = state.clone();
     snapshot.context_start = context_start;
     snapshot.compact_end = state.transcript.len();
     snapshot.summary_end = snapshot.compact_end;
     snapshot.summary = Some(("soft".to_owned(), summary));
     snapshot.summary_reminder = super::checkpoint::snapshot(inner, state, "soft", archive).await?;
-    // 完整摘要落盘后会清理已接管的交接投影，估算 tokens_after 时必须保持一致。
+    // 完整摘要写入后会清理已接管的交接投影，估算 tokens_after 时必须保持一致。
     if let Some(handoff) = &mut snapshot.fusion_handoff
         && handoff.state == crate::session::entries::FusionHandoffState::TakenOver
     {

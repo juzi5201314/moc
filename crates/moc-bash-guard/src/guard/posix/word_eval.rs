@@ -1488,7 +1488,7 @@ impl Walker<'_> {
     ) -> TrapParamState {
         match parameter {
             word::Parameter::Named(name) => {
-                // 先查 `self.vars` 再走 `HOME` 兜底，确保 `HOME=""` 触发 R2
+                // 先查 `self.vars` 再回退到 `HOME`，确保 `HOME=""` 触发 R2
                 if let Some(val) = self.vars.get(name) {
                     return match val {
                         VarValue::Scalar(abs) => {

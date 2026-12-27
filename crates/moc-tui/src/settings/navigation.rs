@@ -57,7 +57,7 @@ impl SettingsPanel {
                 self.fields.push(field);
             }
         }
-        // 保存回执和本地目录都只有 Auto；沿用当前面板已探测的选项，不重新扫描。
+        // 保存回执和本地目录都只有 Auto；保留当前面板已探测的选项，不重新扫描。
         for old in previous {
             if (super::editing::is_bash_shell(&old.path)
                 || super::editing::is_browser_executable(&old.path))

@@ -409,7 +409,7 @@ export type SessionView = {
   /** 附着或 /pause 时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
   recoverable: RecoverableWorkSummary | null;
   swarmRecoveryDismissed: boolean;
-  /** 最近一次主操作是否在提示启动/落盘前即被服务端拒绝（`operation_finished` 无 `prompt_id`）。 */
+  /** 最近一次主操作是否在提示启动/持久化前即被服务端拒绝（`operation_finished` 无 `prompt_id`）。 */
   preStartRejected?: boolean;
   /** 当前 `blocks` 中是否存在对应类型的瞬态/等待通知，避免流式增量全表扫描 `blocks`。 */
   hasRetryNotice: boolean;
@@ -1796,7 +1796,7 @@ function hasTrailingTurnError(blocks: readonly Block[]): boolean {
   return false;
 }
 
-/** 将兜底错误通知插在末尾错误尾注之前（无错误尾注则追加至末尾），保证轮次分组与重试按钮锚定一致。 */
+/** 将补录错误通知插在末尾错误尾注之前（无错误尾注则追加至末尾），保证轮次分组与重试按钮锚定一致。 */
 function insertTrailingTurnError(view: SessionView, text: string): void {
   const id = nextId(view);
   const block: Extract<Block, { kind: "status" }> = {
@@ -3548,7 +3548,7 @@ export function appendLocalUser(
   return id;
 }
 
-/** 仅当本端乐观插入的用户气泡尚未落盘且未启动回复时撤回，避免留下幽灵气泡。 */
+/** 仅当本端乐观插入的用户气泡尚未持久化且未启动回复时撤回，避免留下幽灵气泡。 */
 export function rollbackLocalUser(view: SessionView, blockId: string): boolean {
   if (view.live) return false;
   const index = view.blocks.findIndex(

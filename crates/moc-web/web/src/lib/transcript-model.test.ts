@@ -2170,7 +2170,7 @@ it("终态错误详情经回放/快照/operation_finished 多路径恢复且不�
   hydrateLastOutcome(completedView, failedOutcome);
   expect(completedView.blocks.filter((b) => b.kind === "status")).toHaveLength(0);
 
-  // 3. operation_finished 兜底：若中间路径未发 SessionUpdate::Error，结束时仍补错误块
+  // 3. operation_finished 补录：若中间路径未发 SessionUpdate::Error，结束时仍补错误块
   const live = createView(INFO);
   live.blocks = [{ kind: "user", id: "u3", text: "执行", images: [], atMs: 1 }];
   applyUpdate(live, { type: "prompt_started", prompt_id: "p3", model: "m1", at_ms: 2 });

@@ -59,7 +59,7 @@ pub struct SessionForkParams {
     /// 指向助手消息时包含该消息及紧随其后的匹配工具结果。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<String>,
-    /// 可选自定义标题；省略或空白时沿用源会话标题并附加 `(fork)` 后缀。
+    /// 可选自定义标题；省略或空白时在源会话标题后附加 `(fork)` 后缀。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }

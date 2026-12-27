@@ -20,7 +20,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **WebUI**：`moc web` 默认绑定 `127.0.0.1` 免登录；`--token` 随机生成令牌，`--token <值>` 使用指定令牌（见 `docs/web.md`）。
 - **执行权限**：`/permission yolo` 开启 Full access 下的 YOLO 开关，跳过 Bash 护栏与执行权限确认；`/permission full` 关闭。TUI 与 WebUI 各自记忆选择（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
-- **计划审查（TUI / WebUI）**在计划审阅面板启动。专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
+- **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
 - **休眠与恢复**：`/pause` 与 `Core::shutdown` 默认挂起保存当前工作树；重新打开会话后经 `SessionSnapshot.recoverable` 展示摘要，由用户通过 `/retry` 或 Web `Resume` 错峰恢复。
 - **只读信息与导出**：`/debuginfo`、`/session`、`/mcp [reconnect [server]]`、`/export [path]` 均由前后端共用协议完成（Web 导出正文 JSON 编码 ≤ 8 MiB 时同步下载）。Web 工具报告位于 `/reports`（读取历史独立于 `tools.report.enabled`）。
 - **发布**：推送合法 `v<SemVer>` tag 后，Actions 先单次打包 WebUI 静态资源，再并行构建四平台（Linux/Windows x86_64、macOS ARM64/x86_64）；单平台校验通过即公开，四平台齐全后更新 Latest。版本号由 `moc_cli::VERSION` 通过 `MOC_RELEASE_VERSION` 在入口注入 `moc_shared::version()`。详情见 `docs/release.md`，一键发版与补发 Skill 位于 `.agents/skills/release/`。

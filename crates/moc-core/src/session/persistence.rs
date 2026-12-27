@@ -508,7 +508,7 @@ impl SessionTable {
         .map_err(|error| CoreError::Session(error.to_string()))?
     }
 
-    /// 已落盘时读回磁盘上的全部原始条目，包括其它进程的追加；未落盘时读取内存日志。
+    /// 已持久化时读回磁盘上的全部原始条目，包括其它进程的追加；未持久化时读取内存日志。
     pub async fn read_entries(&self, session_id: &str) -> Result<Vec<Entry>, CoreError> {
         let record = self.get(session_id).await?;
         if record.file.lock().await.is_none() {

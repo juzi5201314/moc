@@ -104,7 +104,7 @@ pub struct RetryWait {
 pub struct TransientNotice {
     /// 产生提示的会话；未打开会话（单元测试）时为 `None`。
     pub session_id: Option<String>,
-    /// 便签在 `blocks` 里的下标提示（前置块增删时通过 `layout_epoch` 兜底定位）。
+    /// 便签在 `blocks` 里的下标提示（前置块增删时通过 `layout_epoch` 回退定位）。
     pub note_index: usize,
     /// 目标 `Entry` 的唯一单调代次，避免与同文案的永久告警便签混淆。
     pub layout_epoch: u64,

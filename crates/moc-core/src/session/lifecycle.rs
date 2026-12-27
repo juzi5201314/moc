@@ -453,7 +453,7 @@ impl SessionTable {
         .await
     }
 
-    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未落盘的子会话。
+    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未写入磁盘的子会话。
     pub(crate) async fn descendant_summaries(
         &self,
         root_id: &str,
