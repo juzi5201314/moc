@@ -356,11 +356,11 @@ pub(super) fn run_prompt_locked<'a>(
             final_reason = FinishReason::Cancelled;
             break 'turns;
         }
-        let (calls, epoch) = match replay_calls.take() {
+        let (calls, epoch, budget) = match replay_calls.take() {
             // MCP、插件和代理恢复都准备好后再移除占位，启动中断仍可按原证据重试。
             Some(tail) => {
                 let epoch = inner.sessions.permission(&params.session_id).await?;
-                (tail.commit(&inner, &params.session_id).await?, epoch)
+                (tail.commit(&inner, &params.session_id).await?, epoch, None)
             }
             None => {
                 let mut parallel = false;
@@ -1042,7 +1042,7 @@ pub(super) fn run_prompt_locked<'a>(
                     break 'turns;
                 }
                 let owner = owner.expect("可派发的工具调用已有 assistant 条目");
-                let calls = calls
+                let calls: Vec<_> = calls
                     .into_iter()
                     .map(|call| ReplayCall {
                         owner: Arc::clone(&owner),
@@ -1051,7 +1051,15 @@ pub(super) fn run_prompt_locked<'a>(
                     })
                     .collect();
                 // 上游生成期间也允许切换；同一批中尚未执行的调用还会在分派时检查代次。
-                (calls, inner.sessions.permission(&params.session_id).await?)
+                let epoch = inner.sessions.permission(&params.session_id).await?;
+                let budget = {
+                    let state = record.state.lock().await;
+                    let measured = super::batch_measurement(&state, &model, fixed_tokens);
+                    super::tools::BatchBudget::new(
+                        &project_config, engine, &model, measured, calls.len(),
+                    )
+                };
+                (calls, epoch, Some(budget))
             }
         };
         let tool_ctx = ToolCtx {
@@ -1081,6 +1089,7 @@ pub(super) fn run_prompt_locked<'a>(
             user_initiated: agent_meta.is_none() && goal_meta.is_none(),
             goal_round: goal_meta.clone(),
             nested: false,
+            delivery: None,
             jobs: Arc::clone(&runtime.jobs),
             execution_started: Arc::default(),
             replay_dispatch: None,
@@ -1098,7 +1107,7 @@ pub(super) fn run_prompt_locked<'a>(
             call_grants: crate::sandbox::SandboxGrants::default(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };
-        let batch = Box::pin(execute_tool_batch(&inner, &tool_ctx, &record, &calls))
+        let batch = Box::pin(execute_tool_batch(&inner, &tool_ctx, &record, &calls, budget))
             .await
             .map_err(PromptError::tool)?;
         if batch.suspend_turn && !cancel.is_cancelled() {

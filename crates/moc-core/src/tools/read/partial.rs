@@ -1,9 +1,32 @@
 //! 超长行按 UTF-8 字节边界续读；片段不登记为可编辑行。
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::ReadArgs;
 use crate::tools::{ToolCtx, ToolError, ToolOutcome, output::ToolOutput};
+
+pub(super) fn header(
+    path: &str,
+    line: usize,
+    start: usize,
+    total: usize,
+    next_line: bool,
+) -> String {
+    let resume = if next_line {
+        format!("; after this line use offset={}", line + 1)
+    } else {
+        String::new()
+    };
+    format!("[{path}]\n[Read-only line {line}; byte_offset={start}; total_bytes={total}{resume}]\n")
+}
+
+pub(super) fn locator(path: &str, line: usize, total: usize, version: &str) -> Value {
+    json!({"path":path,"offset":line,"limit":1,"byte_offset":total,"line_ref":version})
+}
+
+pub(super) fn footer(next: &Value) -> String {
+    format!("\n[Continue with read {next}]")
+}
 
 pub(super) fn page(
     ctx: &ToolCtx,
@@ -29,6 +52,7 @@ pub(super) fn page(
         &version,
         cap,
         ctx.config.tools.read.chunk_bytes,
+        ctx.delivery.as_deref(),
     )
 }
 
@@ -49,16 +73,15 @@ pub(super) fn render(
     version: &str,
     cap: usize,
     chunk_bytes: usize,
+    delivery: Option<&crate::tools::output::Delivery>,
 ) -> Result<ToolOutcome, ToolError> {
     let start = args.byte_offset.unwrap_or_default();
-    let header =
-        format!("[{path}]\n[Read-only line {line_no}; byte_offset={start}; total_bytes={total}]\n");
-    let mut next =
-        json!({"path":path,"offset":line_no,"limit":1,"byte_offset":total,"line_ref":version});
+    let header = header(path, line_no, start, total, false);
+    let mut next = locator(path, line_no, total, version);
     if let Some(limit) = args.byte_limit {
         next["byte_limit"] = limit.into();
     }
-    let footer_budget = format!("\n[Continue with read {next}]").len();
+    let footer_budget = footer(&next).len();
     let budget = chunk_bytes
         .min(args.byte_limit.unwrap_or(usize::MAX))
         .min(cap.saturating_sub(header.len() + footer_budget));
@@ -74,15 +97,32 @@ pub(super) fn render(
     }
     let end = start + len;
     let text = &slice[..len];
+    let header_len = header.len();
     let mut content = header;
     content.push_str(text);
-    let next = if end < total {
+    if end < total {
         next["byte_offset"] = end.into();
-        content.push_str(&format!("\n[Continue with read {next}]"));
-        Some(next)
-    } else {
-        None
-    };
+        content.push_str(&footer(&next));
+    }
+    if let Some(delivery) = delivery
+        && !delivery.budget.fits(&content)
+        && let Some(visible) = super::projection::chunk(
+            delivery.budget,
+            &content[..header_len],
+            text,
+            start,
+            total,
+            next.clone(),
+        )
+        && visible.len() <= cap
+        && visible != content
+    {
+        delivery.stage(crate::tools::output::Page {
+            visible: Some(visible),
+            ..Default::default()
+        });
+    }
+    let next = (end < total).then_some(next);
     let mut outcome = ToolOutcome::success(ToolOutput::Verbatim(content));
     outcome.structured_content = Some(
         json!({"text":text,"line":line_no,"byte_offset":start,"total_bytes":total,"next":next}),
@@ -111,6 +151,7 @@ mod tests {
                 "v",
                 cap,
                 chunk,
+                None,
             )
         };
         let mut offset = 0;

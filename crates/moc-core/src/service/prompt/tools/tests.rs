@@ -308,6 +308,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         user_initiated: true,
         goal_round: None,
         nested: false,
+        delivery: None,
         jobs: Arc::clone(&runtime.jobs),
         execution_started: Arc::default(),
         replay_dispatch: None,
@@ -349,7 +350,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
 
     let batch = tokio::time::timeout(
         Duration::from_secs(2),
-        execute_tool_batch(&core.inner, &tool_ctx, &record, &calls),
+        execute_tool_batch(&core.inner, &tool_ctx, &record, &calls, None),
     )
     .await
     .expect("并行工具批次不得在 tokio FIFO Mutex 上自锁")

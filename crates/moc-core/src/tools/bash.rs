@@ -351,9 +351,38 @@ fn backgrounded_outcome(ctx: &ToolCtx, job_id: &str, log: &JobLog, after: u64) -
     } else {
         tail
     };
-    ToolOutcome::success(format!(
-        "{lead}. Completion is reported automatically; continue other work instead of polling.\nOutput so far:\n{tail}\nLog: {uri}\nFor routinely slow commands, narrow scope, use non-interactive flags, or start with async=true."
-    ))
+    let header = format!(
+        "{lead}. Completion is reported automatically; continue other work instead of polling.\nOutput so far:\n"
+    );
+    let suffix = format!(
+        "\nLog: {uri}\nFor routinely slow commands, narrow scope, use non-interactive flags, or start with async=true."
+    );
+    let content = format!("{header}{tail}{suffix}");
+    if let Some(delivery) = &ctx.delivery
+        && !delivery.budget.fits(&content)
+    {
+        let budget = delivery.budget;
+        let marker = "[… earlier output omitted; read the log]\n";
+        let reserve = budget.counter.count(&header)
+            + budget.counter.count(&suffix)
+            + budget.counter.count(marker);
+        let shown = budget
+            .counter
+            .suffix_within_tokens(&tail, budget.tokens.saturating_sub(reserve));
+        let hard = &ctx.config.tools.output;
+        let shown = if content.len() > super::output::budget(hard) {
+            // 不能从软预览找回硬预览已经省略的日志。
+            let max = hard.tail_bytes.saturating_sub(suffix.len());
+            &shown[shown.ceil_char_boundary(shown.len().saturating_sub(max))..]
+        } else {
+            shown
+        };
+        delivery.stage(super::output::Page {
+            visible: Some(format!("{header}{marker}{shown}{suffix}")),
+            ..Default::default()
+        });
+    }
+    ToolOutcome::success(content)
 }
 
 /// 用户手动执行命令：用户输入本身就是授权，不受模型工具开关、模式限制和自动转后台影响。

@@ -266,6 +266,8 @@ pub struct ToolCtx {
     /// 本轮提示的 goal 续跑来源标记；非续跑轮为 `None`。
     pub goal_round: Option<moc_protocol::methods::GoalRoundMeta>,
     pub nested: bool,
+    /// 仅外层调用持有：原始结果用于钩子、循环和展示，投影单独交给模型。
+    pub(crate) delivery: Option<Arc<output::Delivery>>,
     pub cancel: CancellationToken,
     pub(crate) guard: Arc<crate::service::prompt::guard::PromptGuard>,
     pub jobs: Arc<job::JobManager>,

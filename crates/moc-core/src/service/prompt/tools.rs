@@ -32,6 +32,7 @@ struct CommittedTool {
     /// 上游协议错误：本步骤仍以失败结果入库，但必须终止本批次。
     protocol_fault: Option<String>,
     result: moc_llm::ToolResult,
+    reduced: bool,
 }
 
 fn note_protocol_fault(stop_reason: &mut Option<RpcError>, committed: &CommittedTool) {
@@ -46,6 +47,7 @@ async fn run_step(
     ctx: &ToolCtx,
     item: &super::ReplayCall,
     start: Instant,
+    budget: Option<crate::tools::output::CallBudget>,
 ) -> Result<CommittedTool, CoreError> {
     let call = &item.call;
     let anchor_scope = if call.name == "execute" {
@@ -56,6 +58,9 @@ async fn run_step(
                 CoreError::Tool(format!("Could not restore editable snapshots: {error}"))
             })?;
         Some(ctx.anchors.begin_rollback_scope())
+    } else if call.name == "edit" && budget.is_some() {
+        // edit 在授权后恢复快照；作用域只在第一次改动时捕获旧权限。
+        Some(ctx.anchors.begin_rollback_scope())
     } else {
         None
     };
@@ -63,6 +68,15 @@ async fn run_step(
     call_ctx.tool_call_id.clone_from(&call.id);
     call_ctx.tool_owner = Some(std::sync::Arc::clone(&item.owner));
     call_ctx.execution_started = std::sync::Arc::default();
+    // write 已只返回完整回执；控制协议及其他结构化工具没有可独立裁剪的正文。
+    call_ctx.delivery = budget
+        .filter(|_| {
+            matches!(
+                call.name.as_str(),
+                "read" | "grep" | "find" | "edit" | "bash" | "execute"
+            )
+        })
+        .map(|share| std::sync::Arc::new(crate::tools::output::Delivery::new(share)));
     call_ctx.resume_wait.clone_from(&item.wait);
     let (outcome, protocol_fault) =
         match execute_tool(inner, &call_ctx, call, item.wait.is_none()).await {
@@ -210,6 +224,8 @@ async fn commit_outcome_with_scope(
         None
     };
     let mut revoked = crate::hashline::store::Revoked::default();
+    let mut reduced = false;
+    let mut grants = Vec::new();
     let (mut content, mut display, truncated) =
         match crate::tools::output::prepare_outcome_with_meta(
             &outcome,
@@ -218,21 +234,26 @@ async fn commit_outcome_with_scope(
         )
         .await
         {
-            Ok(prepared) => {
-                if let Some(scope) = anchor_scope {
-                    revoked = if !prepared.truncated {
-                        scope.retain_visible(&[&prepared.content])
-                    } else if let ToolOutput::Text(text) = &outcome.content
-                        && outcome.structured_content.is_none()
-                    {
-                        let (head, tail) =
-                            crate::tools::output::preview_parts(text, &ctx.config.tools.output);
-                        scope.retain_visible(&[head, tail])
-                    } else {
-                        scope.retain_visible(&[])
-                    };
+            Ok(mut prepared) => {
+                if let Some(delivery) = &ctx.delivery {
+                    (reduced, grants) = prepared
+                        .project(delivery, &call.name, &outcome, &ctx.artifact_store())
+                        .await;
                 }
-                (prepared.content, prepared.display, prepared.truncated)
+                let truncated = prepared.truncated();
+                if let Some(scope) = anchor_scope {
+                    if call.name == "edit" {
+                        // 只交付变更回执时撤销新增权限；已有行仍沿位移表映射至新版本。
+                        if reduced {
+                            revoked = scope.retain_visible(&[]);
+                        }
+                    } else if truncated && outcome.structured_content.is_some() {
+                        revoked = scope.retain_visible(&[]);
+                    } else {
+                        revoked = scope.retain_visible(&prepared.visible_parts());
+                    }
+                }
+                (prepared.content, prepared.display, truncated)
             }
             Err(error) => {
                 if let Some(scope) = anchor_scope {
@@ -263,20 +284,23 @@ async fn commit_outcome_with_scope(
             display.insert_str(0, &note);
         }
     }
-    if revoked.files > 0 {
+    if revoked.files > 0 || !grants.is_empty() {
+        for grant in grants {
+            grant.commit(&ctx.anchors);
+        }
         ctx.anchors.flush().await.map_err(|error| {
-            CoreError::Tool(format!("Could not save revoked edit anchors: {error}"))
+            CoreError::Tool(format!("Could not save delivered edit anchors: {error}"))
         })?;
-        // 脚本可以只返回计算结果；未截断时不能把 JSON 等结果改成带提示的文本。
-        if truncated {
-            let note =
-                "\n[Output truncated; edit anchors for omitted or partial results were revoked.]";
-            content.push_str(note);
-            content.push_str(&revoked.missing);
-            if let Some(display) = &mut display {
-                display.push_str(note);
-                display.push_str(&revoked.missing);
-            }
+    }
+    // 脚本只返回计算结果时也会撤销未交付锚点，不能因此给未截断的 JSON 添加文字。
+    if revoked.files > 0 && call.name == "execute" && truncated {
+        let note =
+            "\n[Output truncated; edit anchors for omitted or partial results were revoked.]";
+        content.push_str(note);
+        content.push_str(&revoked.missing);
+        if !reduced && let Some(display) = &mut display {
+            display.push_str(note);
+            display.push_str(&revoked.missing);
         }
     }
     let status = outcome.status.unwrap_or(if outcome.is_error {
@@ -333,6 +357,7 @@ async fn commit_outcome_with_scope(
         observation,
         protocol_fault: None,
         result,
+        reduced,
     })
 }
 
@@ -349,6 +374,8 @@ use authorization::check_bash_guard;
 use authorization::denied_outcome;
 mod batch;
 pub(super) use batch::execute_tool_batch;
+mod budget;
+pub(super) use budget::BatchBudget;
 
 /// prefer_builtin 建议对应的内置工具在当前上下文是否可用：已注册、配置启用、
 /// 引擎/模式允许、且通过当前会话 scope 与 preset 策略。
@@ -450,6 +477,12 @@ async fn apply_after_tool_hooks(
         .after_tool_call(name, args, &result, &ctx.plugin_call_context())
         .await;
     if let Some(content) = rewrite.content {
+        if content != result.content
+            && let Some(delivery) = &ctx.delivery
+        {
+            // 改写后的正文不能继承旧页的范围，也不能被旧投影覆盖。
+            delivery.take();
+        }
         outcome.content = if let crate::tools::ToolOutput::Verbatim(_) = outcome.content {
             crate::tools::ToolOutput::Verbatim(content)
         } else {
@@ -575,17 +608,30 @@ async fn forward_to_builtins(
             content.push('\n');
         }
         content.push_str(&notice);
+        if let Some(delivery) = &ctx.delivery
+            && let Some(mut page) = delivery.take()
+        {
+            if let Some(visible) = &mut page.visible {
+                visible.push('\n');
+                visible.push_str(&notice);
+            }
+            delivery.stage(page);
+        }
         outcome.content = ToolOutput::Verbatim(content);
         return Ok(outcome);
     }
 
     let anchor_scope = ctx.anchors.begin_forwarded_reads();
+    const REVOKED: &str = "\n[Output truncated; edit anchors from reads/greps in this call were revoked. Re-read files directly before editing.]";
+    // 多段转发共享一个最终预览；各段沿用转发作用域，不占用外层的单页交付槽。
+    let mut forwarded = ctx.clone();
+    forwarded.delivery = None;
     let mut sections = Vec::with_capacity(verdict.suggestions.len());
     let mut images = Vec::new();
     let mut any_error = false;
     let mut error_code = None;
     for suggestion in &verdict.suggestions {
-        let sub_outcome = run_forwarded_suggestion(ctx, call_id, suggestion, hooks).await?;
+        let sub_outcome = run_forwarded_suggestion(&forwarded, call_id, suggestion, hooks).await?;
         if matches!(
             sub_outcome.status,
             Some(ToolStatus::Denied | ToolStatus::Cancelled)
@@ -635,13 +681,37 @@ async fn forward_to_builtins(
     )
     .await
     {
-        Ok(prepared) => {
-            let revoked = if prepared.truncated {
-                anchor_scope.rollback()
+        Ok(mut prepared) => {
+            let hard = prepared.truncated();
+            if !any_error
+                && let Some(delivery) = &ctx.delivery
+                && prepared
+                    .shorten_combined(delivery.budget, &ctx.artifact_store())
+                    .await
+            {
+                let revoked = if hard {
+                    anchor_scope.rollback()
+                } else {
+                    anchor_scope.retain_visible(&prepared.visible_parts()).files
+                };
+                let mut visible = prepared.content;
+                if revoked > 0 {
+                    visible.push_str(REVOKED);
+                }
+                visible.push('\n');
+                visible.push_str(&notice);
+                delivery.stage(crate::tools::output::Page {
+                    visible: Some(visible),
+                    ..Default::default()
+                });
+                (
+                    prepared.display.expect("缩减前的原始分组"),
+                    if hard { revoked } else { 0 },
+                )
             } else {
-                0
-            };
-            (prepared.content, revoked)
+                let revoked = if hard { anchor_scope.rollback() } else { 0 };
+                (prepared.content, revoked)
+            }
         }
         Err(error) => {
             let revoked = anchor_scope.rollback();
@@ -659,7 +729,7 @@ async fn forward_to_builtins(
         ))
     })?;
     if revoked_anchors > 0 && error_code.as_deref() != Some("E_ARTIFACT") {
-        content.push_str("\n[Output truncated; edit anchors from reads/greps in this call were revoked. Re-read files directly before editing.]");
+        content.push_str(REVOKED);
     }
     if !content.is_empty() {
         content.push('\n');
@@ -1163,6 +1233,7 @@ pub(crate) async fn execute_nested_tool(
     }
     let mut nested = ctx.clone();
     nested.nested = true;
+    nested.delivery = None;
     nested.call_grants = crate::sandbox::SandboxGrants::default();
     // 一次性的 bash 升级只属于那次调用，不能泄漏给 PTC 嵌套工具。
     nested.permission = ctx.permission_epoch.mode;

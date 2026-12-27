@@ -1352,6 +1352,7 @@ image_gen = true
             user_initiated: true,
             goal_round: None,
             nested: false,
+            delivery: None,
             cancel: cancel.clone(),
             guard: crate::service::prompt::guard::PromptGuard::new(cancel.child_token(), None),
             jobs: Arc::clone(&runtime.jobs),

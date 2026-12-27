@@ -1,5 +1,6 @@
 use super::CommittedTool;
 use super::ToolBatchResult;
+use super::budget::{BatchBudget, BatchUsage};
 use super::commit_outcome;
 use super::note_protocol_fault;
 use super::run_step;
@@ -91,6 +92,7 @@ pub(in super::super) fn execute_tool_batch<'a>(
     tool_ctx: &'a ToolCtx,
     record: &'a Arc<crate::session::SessionRecord>,
     calls: &'a [super::super::ReplayCall],
+    budget: Option<BatchBudget>,
 ) -> futures_util::future::BoxFuture<'a, Result<ToolBatchResult, RpcError>> {
     Box::pin(async move {
         let config = &tool_ctx.config;
@@ -100,6 +102,8 @@ pub(in super::super) fn execute_tool_batch<'a>(
         let session_id = tool_ctx.session_id.as_str();
         let prompt_id = tool_ctx.prompt_id.as_str();
         let mut observations = Vec::with_capacity(calls.len());
+        let mut usage = BatchUsage::default();
+        let observed = budget.filter(|_| tracing::enabled!(tracing::Level::DEBUG));
         let progress_before = tool_ctx.guard.progress();
         if calls.len() > 1 {
             tool_ctx.op.emit(SessionUpdate::ToolBatchStarted {
@@ -137,6 +141,9 @@ pub(in super::super) fn execute_tool_batch<'a>(
         macro_rules! finish {
             ($index:expr, $committed:expr) => {{
                 let committed = $committed;
+                if let Some(batch) = observed {
+                    usage.record(batch, $index, &calls[$index].call.name, &committed);
+                }
                 note_protocol_fault(&mut stop_reason, &committed);
                 suspend_prompt |= committed.suspend_turn;
                 steps[$index] = Step::Committed;
@@ -195,15 +202,16 @@ pub(in super::super) fn execute_tool_batch<'a>(
                 arguments: call.arguments.clone(),
             });
             let start = Instant::now();
+            let share = budget.map(|batch| batch.share(index));
             if parallel {
                 let ctx = parallel_ctx.clone();
                 let item = item.clone();
                 pending.spawn(async move {
-                    let committed = run_step(&ctx.core, &ctx, &item, start).await;
+                    let committed = run_step(&ctx.core, &ctx, &item, start, share).await;
                     (index, committed)
                 });
             } else {
-                match run_step(inner, tool_ctx, item, start).await {
+                match run_step(inner, tool_ctx, item, start, share).await {
                     Ok(committed) => {
                         if let Err(error) = finish!(index, committed) {
                             stop_reason.get_or_insert(error);
@@ -285,6 +293,9 @@ pub(in super::super) fn execute_tool_batch<'a>(
                         continue;
                     }
                 };
+            if let Some(batch) = observed {
+                usage.record(batch, index, &call.name, &committed);
+            }
             if let Err(error) = finish_committed_tool(
                 inner,
                 tool_ctx,
@@ -301,6 +312,9 @@ pub(in super::super) fn execute_tool_batch<'a>(
             }
         }
 
+        if let Some(batch) = observed {
+            usage.report(batch, session_id);
+        }
         // 批次里刚被停用的插件要立刻让模型与前端看到，不能等到下一次提示。
         flush_plugin_notices(&tool_ctx.plugins, &record.state, inner, session_id).await;
         if let Some(error) = stop_reason {

@@ -33,4 +33,5 @@ mod retry_flow;
 mod sandbox_flow;
 mod skills_compact_flow;
 mod soft_checkpoint_guard;
+mod tool_output_budget;
 mod web_state_flow;
