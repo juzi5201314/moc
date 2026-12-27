@@ -51,7 +51,7 @@ function countLines(code: string): number {
 
 /**
  * 复用上一次高亮结果中未变化的完整前缀行，仅将末尾新增/变动行组装为纯文本 token，
- * 保证两次 Shiki 节流间隔之间逐字丝滑显示且不闪烁。
+ * 保证两次 Shiki 节流间隔之间逐字流畅显示且不闪烁。
  */
 export function mergeStreamingTokens(previous: StreamSnapshot, nextCode: string): TokensResult {
   const stableLines = Math.max(0, previous.lineCount - 1);

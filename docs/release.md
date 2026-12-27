@@ -78,7 +78,8 @@ Linux / macOS：
 ```bash
 curl -fsSL https://moc.harnes.si/install | bash
 
-# 无稳定版时默认自动安装最新 beta；需要 rc 时可显式选择
+# 显式选择预发布通道（无稳定版时默认安装最新 beta）
+curl -fsSL https://moc.harnes.si/install | bash -s -- --beta
 curl -fsSL https://moc.harnes.si/install | bash -s -- --rc
 
 # 安装指定版本
@@ -98,13 +99,14 @@ irm https://moc.harnes.si/install.ps1 | iex
 # 带参数调用安装脚本
 & ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Version v0.1.0-beta.2
 
-# 无稳定版时默认自动安装 beta；需要 rc 时可显式选择
+# 显式选择预发布通道（beta / rc）
+& ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel beta
 & ([scriptblock]::Create((irm https://moc.harnes.si/install.ps1))) -Channel rc
 ```
 
-Windows 默认安装到 `%LOCALAPPDATA%\moc\bin` 并加入用户 `PATH`（支持 `-InstallDir` 或 `MOC_INSTALL_DIR`）。下载文件先暂存于安装目录内，通过哈希与版本校验后再原子替换现有程序。
+Windows 默认安装到 `%LOCALAPPDATA%\moc\bin` 并加入用户 `PATH`（支持 `-InstallDir` 或 `MOC_INSTALL_DIR`）。下载文件先暂存于安装目录内，通过哈希与版本校验后备份原文件并替换为新文件（替换失败时自动回滚）。
 
-安装器选版规则：首次安装默认选取当前平台附件齐全的最高稳定版；尚无稳定版时自动选取最高 beta（一旦已有可用稳定版，稳定通道会继续留在稳定版，不会回退到 beta）。如需安装 rc 可传入 `--rc` / `-Channel rc`，指定 `--version` / `-Version` 则安装精确版本。目标目录已有程序时，重复执行安装脚本会直接调用现有程序的 `update` 按当前通道升级。
+安装器选版规则：首次安装默认选取当前平台附件齐全的最高稳定版；尚无稳定版时自动选取最高 beta（存在可用稳定版后，稳定通道始终留在稳定版）。传入 `--beta` / `--rc`（或 `-Channel beta|rc`）可显式选择对应预发布通道，传入 `--version` / `-Version` 则安装精确版本。目标目录已有程序且未显式指定版本或非稳定通道时，重复执行安装脚本会直接调用现有程序的 `update` 按当前通道升级。
 
 安装完成后可通过内置命令升级：
 

@@ -63,7 +63,9 @@ impl SessionTable {
             if file.changed_on_disk().await? {
                 let fresh = self.store.read_state(&record.paths).await?;
                 file.reopen().await?;
-                record.state.lock().await.replace_from_replay(fresh);
+                let mut state = record.state.lock().await;
+                state.replace_from_replay(fresh);
+                record.sync_permission(state.permission, false);
             }
             // 崩溃可能留下半条记录：拿到写租约后先截掉残尾，否则下一次追加会把它粘成坏行。
             // 只读打开绝不修改文件，所以修复只发生在这里。

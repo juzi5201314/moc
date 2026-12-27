@@ -107,10 +107,22 @@ function HistoryPage({
     const update = () => {
       if (node.offsetHeight > 0) measure(page, node.offsetHeight + gap);
     };
-    const observer = new ResizeObserver(update);
+    let frame: number | null = null;
+    // ResizeObserver 回调内同步 setState 会触发 loop error 并迫使浏览器延后外层虚拟行测量。
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(node);
     update();
-    return () => observer.disconnect();
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [turns, page, measure, gap]);
   if (!turns) {
     return (
@@ -197,13 +209,22 @@ export function HistoryWindow({ sessionId, history, gap, origin, initialTop, ren
       );
     };
     const update = () => sample(root.scrollTop);
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        update();
+      });
+    };
     refresh.current = update;
-    const observer = new ResizeObserver(update);
+    const observer = new ResizeObserver(schedule);
     observer.observe(root);
     root.addEventListener("scroll", update, { passive: true });
     sample(mountTop);
     return () => {
       refresh.current = undefined;
+      if (frame !== null) cancelAnimationFrame(frame);
       observer.disconnect();
       root.removeEventListener("scroll", update);
     };

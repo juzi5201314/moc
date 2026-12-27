@@ -119,6 +119,28 @@ fn finding_keeps_original_whitespace_and_long_snippets_for_highlighting() {
 }
 
 #[test]
+fn posix_rm_uses_byte_spans_for_rules_and_char_spans_for_permissions() {
+    let prefix = "echo 前🦀; ";
+    let target = "/outside/旧目录";
+    let command = format!("{prefix}rm -rf {target}");
+    let root = Path::new("/work/proj");
+    let result = posix::inspect_posix_detailed(&command, root, root, None, 0);
+    assert_eq!(result.inspected_rm_spans, [(prefix.len(), command.len())]);
+    let GuardOutcome::Confirm(findings) = result.outcome else {
+        panic!("工作区外删除应触发确认");
+    };
+    let end = command.chars().count();
+    assert_eq!(
+        findings[0].snippet_span,
+        Some((prefix.chars().count(), end))
+    );
+    let DangerKind::DeletePath { path_span, .. } = &findings[0].kind else {
+        panic!("应识别静态删除目标");
+    };
+    assert_eq!(*path_span, Some((end - target.chars().count(), end)));
+}
+
+#[test]
 fn powershell_backslash_quote_truncation_is_hard_rejected() {
     let patterns = defaults();
     // 复现事故原命令：PowerShell 双引号内 `\"` 提前闭合字符串，传给 cmd /c 变成 `rd /s /q \`
@@ -408,6 +430,7 @@ fn quoted_literals_remain_data_while_eval_contexts_trigger() {
         "git commit -m \"remove rm -rf / usage\"",
         "grep 'rm -rf /' README.md | sed 's/^/  /'",
         "echo x # rm -rf /",
+        "echo 中文🦀 'rm -rf /' | [[ -n yes ]] # rm -rf /",
         "echo '$(rm -rf /)'",
         "clang-format -i main.c",
         "cat > /tmp/cdp.mjs <<'EOF'\nconst res = await call(\"Page.captureScreenshot\", { format: \"png\", captureBeyondViewport: false });\nrm -rf /\n$(rm -rf /)\nEOF",
@@ -1925,6 +1948,8 @@ fn posix_hardening_functions_dirstack_trap_and_nested() {
         r#"p=/; p+=etc; rm -rf "$p""#,
         r#"d=/etc; echo hi | d=./dist; rm -rf "$d""#,
         r#"[[ $(rm -r /) ]]"#,
+        r#"[[ -n yes ]] >"$(rm -r /)""#,
+        r#"check() [[ -n $(rm -r /) ]]; check"#,
         r#"(( $(rm -r /) ))"#,
         r#"echo > $(rm -r /)"#,
         r#"d=./safe; case "$X" in a) d=/etc ;& b) rm -rf "$d" ;; esac"#,
@@ -2514,7 +2539,7 @@ rm -rf "$target""#;
         "函数内 local target=dist 返回后外层 target=/etc 仍须按 Critical 拦截"
     );
 
-    // 5. 安全不变量：空实参/缺省实参拼根触发 R2 硬拒；未调用函数兜底不漏报；递归调用不死循环不漏报
+    // 5. 安全不变量：空实参/缺省实参拼根触发 R2 硬拒；未调用函数扫描不漏报；递归调用不死循环不漏报
     for trap_fn in [
         r#"clean() { rm -rf "$1/"; }; clean """#,
         r#"clean() { rm -rf "$1/"; }; clean"#,

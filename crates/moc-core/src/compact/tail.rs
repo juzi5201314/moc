@@ -69,7 +69,7 @@ pub(crate) fn projected_writes(state: &SessionState, full: bool) -> Arc<[(usize,
     collect_writes(state, !full)
 }
 
-/// 在归档与提交之前试算，不改写原消息。已有投影继续保留，不能把上一轮省略的正文又带回来。
+/// 在归档与提交之前试算，不改写原消息；已有投影保持原样，避免恢复已省略的正文。
 pub(super) fn local_writes(state: &SessionState) -> Option<Arc<[(usize, Message)]>> {
     let writes = collect_writes(state, true);
     (writes.len() > state.projected_writes.len()).then_some(writes)

@@ -94,6 +94,168 @@ async fn scans_distinguish_missing_roots_from_denied_paths_and_empty_results() {
     h.close().await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn switching_during_a_prompt_keeps_running_bash_and_sandboxes_the_next_call() {
+    use crate::support::{mount_tool_rounds, tool_stream};
+    use moc_protocol::{BashCommand, BashParams, SessionBash, SessionUpdate};
+    use serde_json::json;
+    use std::io::Write;
+
+    if !moc_core::sandbox::detect().supports(SessionPermission::Workspace) {
+        return;
+    }
+    let upstream = wiremock::MockServer::builder().start().await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "[tools.bash]\nshell='sh'").await;
+    let gate = h.root.path().join("work/gate");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut signal = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(gate)
+        .unwrap();
+    // Workspace 的 /tmp 与宿主隔离。旧进程在切换完成后才检查该目录。
+    let marker = tempfile::tempdir_in("/tmp").unwrap();
+    let probe = format!(
+        "if [ -d '{}' ]; then echo host; else echo isolated; fi",
+        marker.path().display()
+    );
+    mount_tool_rounds(&upstream, [tool_stream(vec![
+        ("old", "bash", json!({"command":format!("read line < gate; {probe}"), "description":"等待切换", "async":true})),
+        ("wait", "job", json!({"op":"wait", "job_id":"job_1", "terminal_only":true})),
+        ("new", "bash", json!({"command":probe, "description":"检查普通进程隔离"})),
+        ("pty", "bash", json!({"command":probe, "description":"检查伪终端隔离", "pty":true})),
+    ])]).await;
+    let id = h.session(SessionEngine::Standard).await;
+    let mut events = h.events.subscribe();
+    let switch = async {
+        loop {
+            if let SessionUpdate::ToolStarted { tool_call_id, .. } = events.recv().await.unwrap()
+                && tool_call_id == "wait"
+            {
+                h.client
+                    .call::<SessionSetPermission>(SessionSetPermissionParams {
+                        session_id: id.clone(),
+                        permission: SessionPermission::Workspace,
+                        clear_grants: false,
+                    })
+                    .await
+                    .unwrap();
+                signal.write_all(b"go\n").unwrap();
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(h.prompt(&id, "切换沙盒"), switch);
+    })
+    .await
+    .unwrap();
+    let loaded = h.load(&id).await;
+    let results: Vec<_> = loaded
+        .entries
+        .iter()
+        .flat_map(|e| e.message.tool_results())
+        .collect();
+    assert_eq!(results.len(), 4);
+    for (result, expected) in results[1..].iter().zip(["host", "isolated", "isolated"]) {
+        assert!(
+            !result.is_error && result.content.lines().any(|line| line == expected),
+            "{}: {}",
+            result.tool_call_id,
+            result.content
+        );
+    }
+    let requests = upstream.received_requests().await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&requests.last().unwrap().body)
+            .contains("Sandbox mode: workspace.")
+    );
+    for prefix in ["!", "!!"] {
+        let result = h
+            .client
+            .call::<SessionBash>(BashParams {
+                session_id: id.clone(),
+                command: BashCommand::parse(&format!("{prefix}{probe}")).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.result.content.trim(), "host");
+    }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn switching_to_yolo_cancels_pending_approval_without_running_the_command() {
+    use crate::support::{mount_tool_rounds, tool_stream};
+    use moc_protocol::{InteractionResolution, SessionUpdate};
+    use serde_json::json;
+
+    let upstream = wiremock::MockServer::builder().start().await;
+    let h = Harness::with_ask_support(
+        &upstream.uri(),
+        "openai_chat",
+        "[tools.bash]\ndeny_patterns=['guard_probe']",
+    )
+    .await;
+    mount_tool_rounds(
+        &upstream,
+        [tool_stream(vec![(
+            "ask",
+            "bash",
+            json!({"command":"echo guard_probe", "description":"输出标记"}),
+        )])],
+    )
+    .await;
+    let id = h.session(SessionEngine::Standard).await;
+    let mut events = h.events.subscribe();
+    let switch = async {
+        loop {
+            match events.recv().await.unwrap() {
+                SessionUpdate::InteractionRequested { .. } => {
+                    h.client
+                        .call::<SessionSetPermission>(SessionSetPermissionParams {
+                            session_id: id.clone(),
+                            permission: SessionPermission::Yolo,
+                            clear_grants: false,
+                        })
+                        .await
+                        .unwrap();
+                }
+                SessionUpdate::InteractionResolved { resolution, .. } => {
+                    assert_eq!(resolution, InteractionResolution::Cancelled);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(h.prompt(&id, "等待授权"), switch);
+    })
+    .await
+    .unwrap();
+    let loaded = h.load(&id).await;
+    let result = loaded
+        .entries
+        .iter()
+        .flat_map(|e| e.message.tool_results())
+        .next()
+        .unwrap();
+    assert!(
+        result.is_error && result.content.contains("E_PERMISSION_CHANGED"),
+        "{}",
+        result.content
+    );
+    h.close().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn yolo_skips_bash_guard_and_full_restores_it() {

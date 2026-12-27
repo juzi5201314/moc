@@ -20,6 +20,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - **WebUI**：`moc web` 默认绑定 `127.0.0.1` 免登录；`--token` 随机生成令牌，`--token <值>` 使用指定令牌（见 `docs/web.md`）。
 - **执行权限**：`/permission yolo` 开启 Full access 下的 YOLO 开关，跳过 Bash 护栏与执行权限确认；`/permission full` 关闭。TUI 与 WebUI 各自记忆选择（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
+- **计划审查（TUI / WebUI）**：在计划审阅面板启动，专用角色 `plan-reviewer` 由 Core 调度，配置与恢复流程见 `docs/plan-review.md`。
 - **休眠与恢复**：`/pause` 与 `Core::shutdown` 默认挂起保存当前工作树；重新打开会话后经 `SessionSnapshot.recoverable` 展示摘要，由用户通过 `/retry` 或 Web `Resume` 错峰恢复。
 - **只读信息与导出**：`/debuginfo`、`/session`、`/mcp [reconnect [server]]`、`/export [path]` 均由前后端共用协议完成（Web 导出正文 JSON 编码 ≤ 8 MiB 时同步下载）。Web 工具报告位于 `/reports`（读取历史独立于 `tools.report.enabled`）。
 - **发布**：推送合法 `v<SemVer>` tag 后，Actions 先单次打包 WebUI 静态资源，再并行构建四平台（Linux/Windows x86_64、macOS ARM64/x86_64）；单平台校验通过即公开，四平台齐全后更新 Latest。版本号由 `moc_cli::VERSION` 通过 `MOC_RELEASE_VERSION` 在入口注入 `moc_shared::version()`。详情见 `docs/release.md`，一键发版与补发 Skill 位于 `.agents/skills/release/`。
@@ -34,19 +35,21 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 ## Workspace 结构
 
 - `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、循环保护
+- `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind` 与主目录探测），供 `moc-bash-guard` 与 `moc-shared` 共用
 - `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）
-- `crates/moc-shared` — 前后端与内核共用基础库与类型擦除宿主契约（版本、配置目录、预设、共享 DTO、`TuiHost`/`WebHost`/`AcpHost`）
+- `crates/moc-shared` — 前后端与内核共用轻量基础库与类型擦除宿主契约（版本、配置目录、预设、路径/Shell/附件/进程监控、`SharedError`、`TuiHost`/`AcpHost`），不依赖 `moc-bash-guard`、`moc-browser` 或 `moc-llm`
+- `crates/moc-web-host` — Web 前端专属宿主契约（`WebHost`/`WebImageModel`/`WebImageRequest`）与浏览器 DTO 映射，隔离 `moc-browser` 与生图重型依赖以免波及 TUI / ACP
 - `crates/moc-chart` — 表格转图表规划层（零外部依赖）
 - `crates/moc-workspace-hack` — 内部特性统一占位库，避免切换 `-p` / `build` / `test` 触发重复编译
 - `crates/moc-browser` — Chromium 探测、CDP 1.3 双模传输、跨帧 ARIA 快照、QuickJS Playwright Facade 与 Screencast 推流（见 `docs/browser.md`）
 - `crates/moc-i18n` — 全工作区本地化目录（构建期解析 `locales/*.toml`，零运行时依赖）
 - `crates/moc-tok` — 多家族离线分词计数（OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
-- `crates/moc-llm-types` — 协议层与供应商共用的消息、归档正文、媒体描述、工具和用量类型，不依赖网络或异步运行时
+- `crates/moc-llm-types` — 消息、归档正文、媒体、工具、用量与模型协议配置类型，以及进程级 HTTP 流量计数器，不依赖 HTTP 客户端或异步运行时
 - `crates/moc-llm` — 上游模型传输与编解码（OpenAI / Anthropic / Gemini / 兼容网关）
 - `crates/moc-protocol` — JSON-RPC 协议层与按需 `schema` 特性
 - `crates/moc-mcp` — MCP 客户端（rmcp）
 - `crates/moc-plugin` / `moc-ptc-protocol` / `moc-ptc-worker` — 本地 JS 插件系统与 PTC（内嵌 QuickJS worker）
-- `crates/moc-tui` / `moc-web` / `moc-acp` — 三套前端（编译期仅依赖 `moc-shared` / `moc-protocol`，与 `moc-core` 并行构建）
+- `crates/moc-tui` / `moc-web` / `moc-acp` — 三套前端通过 `moc-shared` 和 `moc-protocol` 接入内核，Web 另用 `moc-web-host`；生产构建时可与 `moc-core` 并行编译
 - `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）与内嵌 PTC worker 入口
 - `webui` — `crates/moc-web/web` 的 symlink
 - `assets/icons/` — 品牌图标母版（深/浅 1024px PNG）与 Windows 多尺寸 `.ico`

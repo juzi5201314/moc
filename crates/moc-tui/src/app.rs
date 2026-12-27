@@ -104,7 +104,7 @@ pub struct RetryWait {
 pub struct TransientNotice {
     /// 产生提示的会话；未打开会话（单元测试）时为 `None`。
     pub session_id: Option<String>,
-    /// 便签在 `blocks` 里的下标提示（前置块增删时通过 `layout_epoch` 兜底定位）。
+    /// 便签在 `blocks` 里的下标提示（前置块增删时通过 `layout_epoch` 回退定位）。
     pub note_index: usize,
     /// 目标 `Entry` 的唯一单调代次，避免与同文案的永久告警便签混淆。
     pub layout_epoch: u64,
@@ -510,6 +510,7 @@ pub struct App {
     pub attached_last_outcome: HashMap<String, moc_protocol::methods::OperationOutcomeSummary>,
     /// `session/attach` 附带的访谈决策快照，供紧随其后的 `Loaded` 恢复。
     pub attached_grill_decisions: HashMap<String, Vec<moc_protocol::methods::GrillDecision>>,
+    pub attached_reviews: HashMap<String, Box<moc_protocol::PlanReviewSummary>>,
     /// `session/attach` 附带的 `fusion_pending` 快照，供紧随其后的 `Loaded` 恢复。
     pub attached_fusion_pending: HashMap<String, bool>,
     /// 当前会话已展示的用户消息 entry ID，用于 `UserMessageCommitted` 与 `SteeringApplied` 去重。
@@ -795,6 +796,7 @@ impl App {
             attached_sessions: HashMap::new(),
             attached_last_outcome: HashMap::new(),
             attached_grill_decisions: HashMap::new(),
+            attached_reviews: HashMap::new(),
             attached_fusion_pending: HashMap::new(),
             seen_user_entries: std::collections::HashSet::new(),
             active_interactions: HashMap::new(),

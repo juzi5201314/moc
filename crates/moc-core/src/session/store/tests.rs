@@ -363,6 +363,7 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
                 has_message: true,
                 suspend_reason: None,
                 usage: Default::default(),
+                swarm: None,
                 agent_message: None,
             }),
         ),
@@ -770,4 +771,103 @@ async fn list_with_finish_reasons_tracks_abnormal_finish_and_resets_on_user_mess
     let replayed2 = store.read_state(&paths).await.expect("再次回放");
     assert_eq!(listed2[0].1, None);
     assert_eq!(listed2[0].1, replayed2.last_finish_reason);
+}
+
+/// 列表冷扫描应保留根会话最新 `swarm_commit` 的侧栏状态摘要，并在静默完成或重置边界后清零。
+#[tokio::test]
+async fn list_summaries_projects_root_swarm_status_and_clears_when_quiet_or_reset() {
+    use super::super::entries::EntryPayload;
+    use moc_protocol::methods::{SessionSwarmStatus, SwarmPhase, SwarmPulse, SwarmSummary};
+
+    let directory = tempfile::tempdir().expect("临时目录");
+    let store = SessionStore::new(directory.path());
+    let paths = store.paths_for(Path::new("/tmp/project"), "ses_swarmcold01", 100);
+    let header = Entry::header(
+        "ses_swarmcold01".into(),
+        "/tmp/project".into(),
+        "p/m".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "蜂群冷启动测试".into(),
+        100,
+    );
+    let file = SessionFile::create_with_header(&paths.transcript, &header)
+        .await
+        .expect("创建会话文件");
+    let user = Entry::from_payload(
+        EntryPayload::Message {
+            message: moc_llm::Message::user_text("启动蜂群"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        header.id().into(),
+        101,
+    );
+    file.append(&user, None).await.expect("追加用户消息");
+
+    let make_commit = |phase: SwarmPhase, paused: bool, pulse: SwarmPulse, rev: u64| {
+        let commit: crate::swarm::Commit = serde_json::from_value(serde_json::json!({
+            "summary": SwarmSummary {
+                root_id: "ses_swarmcold01".into(),
+                swarm_id: "sw_1".into(),
+                phase,
+                title: "测试蜂群".into(),
+                revision: rev,
+                version: 1,
+                head: 0,
+                paused,
+                automatic: false,
+                pulse,
+            },
+            "position": { "start": 0, "snapshot": 0, "end": 0 },
+            "previous": null,
+            "sessions": [],
+        }))
+        .expect("构造测试 Commit");
+        EntryPayload::SwarmCommit {
+            commit: Box::new(commit),
+        }
+    };
+
+    let pulse = SwarmPulse {
+        members: 5,
+        working: 2,
+        queued: 1,
+        interrupted: 1,
+    };
+    let commit1 = Entry::from_payload(
+        make_commit(SwarmPhase::Running, false, pulse.clone(), 1),
+        user.id().into(),
+        102,
+    );
+    file.append(&commit1, None).await.expect("追加运行态提交");
+
+    let listed = SessionStore::new(directory.path())
+        .list_summaries()
+        .await
+        .expect("冷扫描列表");
+    assert_eq!(
+        listed[0].swarm,
+        Some(SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: false,
+            pulse,
+        })
+    );
+
+    // 静默 Complete（无在途/排队/中断）应清除列表蜂群投影。
+    let commit2 = Entry::from_payload(
+        make_commit(SwarmPhase::Complete, false, SwarmPulse::default(), 2),
+        commit1.id().into(),
+        103,
+    );
+    file.append(&commit2, None).await.expect("追加完工提交");
+    let listed2 = SessionStore::new(directory.path())
+        .list_summaries()
+        .await
+        .expect("再次冷扫描列表");
+    assert_eq!(listed2[0].swarm, None);
 }

@@ -17,7 +17,7 @@
 
 ## 模型运行参数
 
-在 TUI 和 WebUI 打开 **Providers → 供应商 → Connection**，设置供应商总并发上限和 **Rate Limit Scope**。打开 **Models → 具体模型 → Runtime**，可以查看供应商总上限、限制当前模型，或覆盖请求超时、重试和提示缓存。模型没有单独填写的字段会沿用默认值。协议、地址、密钥和建连超时统一在供应商层配置。
+在 TUI 和 WebUI 打开 **Providers → 供应商 → Connection**，设置供应商总并发上限和 **Rate Limit Scope**。打开 **Models → 具体模型 → Runtime**，可以查看供应商总上限、限制当前模型，或覆盖请求超时、重试和提示缓存。模型未单独填写的字段使用默认值。协议、地址、密钥和建连超时统一在供应商层配置。
 
 例如，某个聚合网关整个账号最多同时处理 6 个请求，其中 `slow-chat` 最多处理 3 个，且不同模型独立限流。可以使用下面的配置。
 
@@ -47,7 +47,7 @@ cache = "off"
 | 配置项 | 行为 |
 |---|---|
 | `max_concurrency` | 供应商总上限与模型独立上限同时生效。各层默认值均为 `0`，表示该层不设上限。不同思考等级共用同一模型额度。 |
-| `rate_limit_scope` | 仅在供应商层设置。默认 `"provider"` 沿用共享限流。选 `"model"` 后，429 冷却、并发自适应、探测、软 TPM 节流和子代理自动恢复按模型隔离。共享账号配额的网关仍应设置供应商总上限。 |
+| `rate_limit_scope` | 仅在供应商层设置。默认 `"provider"` 按供应商共享限流；选 `"model"` 后，429 冷却、并发自适应、探测、软 TPM 节流和子代理自动恢复按模型隔离。共享账号配额的网关仍应设置供应商总上限。 |
 | `timeout_secs` | 模型留空继承，模型填 `0` 取消此请求超时。`connect_timeout_secs` 单独限制建连时间。 |
 | `retry` | `max_attempts`（含首次，最少 1 次）、`initial_backoff_secs`、`max_backoff_secs` 和 `jitter` 分别继承。生图只在上游明确返回限流或过载时重试，避免重放可能已计费的请求。 |
 | `cache` | 提示缓存策略支持 `auto`、`short`、`long`、`off`，实际行为取决于协议和模型兼容选项。生图请求不会自动添加提示缓存字段。 |
@@ -60,12 +60,16 @@ cache = "off"
 - **模型级覆盖**：保存在 `providers.<供应商>.models.<模型>.compat.extra_body` 与 `compat.headers`。
 - **合并规则**：对象字段逐层合并，数组字段整体替换（例如模型只覆盖 `reasoning.mode` 时，供应商设置的 `reasoning.summary` 与 `reasoning.context` 依然保留）。清空或恢复「默认/继承」仅移除当前层级的覆盖。
 - **JSON 编辑器**：页面同时提供「扩展请求体（JSON）」与完整请求头编辑器，用于填写供应商私有字段或复合配置；它与独立表单字段操作同一份数据。
-- **思考强度优先级**：会话中手动选定的思考等级优先于 API 默认强度（`reasoning_effort` / `reasoning.effort` / `output_config.effort` / `generationConfig.thinkingConfig.thinkingLevel`）。选择 `off` 时自动移除强度、预算与显示字段；若 Gemini 显式配置了 `thinkingBudget`，则写入 `thinkingBudget = 0`。
+- **思考强度优先级**：会话中手动选定的思考等级优先于 API 默认强度（`reasoning_effort` / `reasoning.effort` / `output_config.effort` / `generationConfig.thinkingConfig.thinkingLevel`）。选择 `off` 时按协议关闭思考：
+  - `openai_responses`：移除摘要字段并发送 `reasoning.effort = "none"`；
+  - `openai_chat`：发送 `reasoning_effort = "none"`（若配置了 `toggle_field` 则写入对应禁用字段）；
+  - `anthropic_messages`：清除预算与显示字段并写入 `thinking.type = "disabled"`；
+  - `gemini_generate_content`：默认移除 `thinkingConfig`，若显式配置了 `thinkingBudget` 则写入 `0`。
 - **内置默认参数**（未显式覆盖时自动启用）：
   - Responses：`reasoning.summary = "auto"`；Anthropic：`thinking.display = "summarized"`；
   - Gemini（开启思考时）：`generationConfig.thinkingConfig.includeThoughts = true`；
   - OpenAI Chat 流式：`stream_options.include_usage = true`（关闭会导致 token 与费用统计缺失）；
-  - 会话中开启 Fast Mode 时，优先写入 OpenAI `service_tier = "fast"` 或 Gemini `serviceTier = "priority"`。
+  - 配置了 `fast_mode = true` 的模型在会话中开启 Fast Mode 时，Gemini 优先写入 `serviceTier = "priority"`，其余协议优先写入 `service_tier = "fast"`。
 - **Gemini 2.5 与 Gemini 3+ 思考模式**：`thinkingLevel` 与 `thinkingBudget` 互斥。默认发送 `thinkingLevel`（适配 Gemini 3+）；显式配置 `thinkingBudget`（如 `-1` 动态预算）时改走预算模式。通过预设或模型发现添加 `gemini-2.5*` 模型时会自动预填 `thinkingBudget = -1`。
 
 ## 配置示例

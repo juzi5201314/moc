@@ -49,6 +49,7 @@ import {
   closeSession,
   compactSkills,
   createQuickSession,
+  forkSession,
   refreshSideData,
   setSessionAutonomy,
   setSessionGrill,
@@ -292,7 +293,7 @@ export function runSlash(
 
   const { command, rawArgs: args } = invocation;
 
-  // 兜底校验无 `params` 元数据时的内置子命令参数（确保在清空草稿之前拦截错误输入）。
+  // 无 `params` 元数据时对内置子命令参数做回退校验（确保在清空草稿之前拦截错误输入）。
   let skillsAction: SkillsCompactAction | undefined;
   let autonomyNext: (typeof AUTONOMY)[number] | undefined;
   let permissionAction:
@@ -531,6 +532,13 @@ export function runSlash(
       break;
     case "new":
       createQuickSession(view?.info.cwd);
+      break;
+    case "fork":
+      void forkSession(sessionId, { title: args || undefined })
+        .then(() => {
+          toast.success(t("th.forked"));
+        })
+        .catch((error) => toast.error(t("th.fork_failed", { error: errorText(error) })));
       break;
     case "resume":
       useUi.getState().set({ palette: true });

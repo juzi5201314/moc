@@ -231,6 +231,9 @@ impl SessionTable {
             let freeze_old = {
                 let mut state = record.state.lock().await;
                 state.apply_entry_with_error(entry.clone(), runtime_error);
+                if let Entry::PermissionChange { permission, .. } = &entry {
+                    record.sync_permission(*permission, true);
+                }
                 // 在持有 `record.state` 锁期间同步触发提交钩子，保证历史与运行投影切换无空窗。
                 if let Some(hook) = &commit_hook {
                     hook(
@@ -491,6 +494,7 @@ impl SessionTable {
                 .await?;
             let mut current = record.state.lock().await;
             current.replace_from_replay(state);
+            record.sync_permission(current.permission, false);
             if let Some(hook) = &commit_hook {
                 hook(
                     &session_id,
@@ -504,7 +508,7 @@ impl SessionTable {
         .map_err(|error| CoreError::Session(error.to_string()))?
     }
 
-    /// 已落盘时读回磁盘上的全部原始条目，包括其它进程的追加；未落盘时读取内存日志。
+    /// 已持久化时读回磁盘上的全部原始条目，包括其它进程的追加；未持久化时读取内存日志。
     pub async fn read_entries(&self, session_id: &str) -> Result<Vec<Entry>, CoreError> {
         let record = self.get(session_id).await?;
         if record.file.lock().await.is_none() {

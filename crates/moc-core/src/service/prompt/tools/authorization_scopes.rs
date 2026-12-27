@@ -1097,6 +1097,26 @@ mod tests {
     }
 
     #[test]
+    fn multibyte_command_prefix_preserves_quoted_source_and_highlights() {
+        let command = "git -C '项目 🦀' status";
+        let scopes = plan_bash_escalation_scopes(command);
+        let prefix = scopes
+            .iter()
+            .find(|p| p.scope.id == "allow_session_prefix:3")
+            .expect("带引号的目录参数应可作为前缀");
+        assert_eq!(slice_span(command, prefix.scope.trigger), Some("'项目 🦀'"));
+        assert_eq!(
+            slice_span(command, prefix.scope.highlight),
+            Some("git -C '项目 🦀'")
+        );
+        assert!(
+            scopes
+                .iter()
+                .any(|p| p.scope.persist_rule.as_deref() == Some("git -C '项目 🦀'"))
+        );
+    }
+
+    #[test]
     fn path_scopes_stop_before_home_and_system_roots() {
         let planned = plan_path_scopes(&[PathBuf::from("/home/alice/notes/sub/todo.md")]);
         let summaries: Vec<_> = planned

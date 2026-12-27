@@ -18,7 +18,7 @@ afterEach(() => {
     orderByCwd: {},
     unread: {},
     todos: {},
-    dismissedOutcomes: {},
+    dismissedAlerts: {},
     workspaceOrder: [],
     recentWorkspaces: [],
   });
@@ -51,32 +51,69 @@ it("活动仅上提工作区内会话，保持工作区位置并持久化会话�
   expect(useSessionMeta.getState()).toBe(before);
 });
 
-it("已读仅消隐当次异常，手动标记 Todo 与 Done 各自持久化", () => {
+it("已读按维度独立消隐当次一次性提醒，手动标记 Todo 与 Done 各自持久化", () => {
   useSessionMeta.getState().markUnread("s-1");
-  useSessionMeta.getState().markTodo("s-1", "outcome:failed:error:op-1");
-
-  expect(useSessionMeta.getState().todos["s-1"]).toBe(true);
-  expect(useSessionMeta.getState().dismissedOutcomes["s-1"]).toBe("outcome:failed:error:op-1");
-  expect(JSON.parse(localStorage.getItem(SESSION_TODO_KEY) ?? "[]")).toEqual(["s-1"]);
-
-  useSessionMeta.getState().markUnread("s-1");
-  useSessionMeta.getState().markRead("s-1", "outcome:failed:error:op-2");
-  expect(useSessionMeta.getState().todos["s-1"]).toBe(true);
-  expect(useSessionMeta.getState().unread["s-1"]).toBeUndefined();
-  expect(JSON.parse(localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY) ?? "{}")).toEqual({
-    "s-1": "outcome:failed:error:op-2",
+  useSessionMeta.getState().markTodo("s-1", {
+    outcome: "outcome:failed:error:op-1",
+    outcomeKind: "failed",
+    outcomeAtMs: 100,
+    swarm: "swarm:paused",
   });
 
-  // 手动标记为 Done 同时清除 Todo 与未读，并记住已确认的异常结束键
+  expect(useSessionMeta.getState().todos["s-1"]).toBe(true);
+  expect(useSessionMeta.getState().dismissedAlerts["s-1"]).toEqual({
+    outcome: "outcome:failed:error:op-1",
+    outcomeKind: "failed",
+    outcomeAtMs: 100,
+    swarm: "swarm:paused",
+  });
+  expect(JSON.parse(localStorage.getItem(SESSION_TODO_KEY) ?? "[]")).toEqual(["s-1"]);
+
+  // 合并新维度时不覆盖已有维度的已读记录
+  useSessionMeta.getState().markUnread("s-1");
+  useSessionMeta.getState().markRead("s-1", { plan: "plan:1" });
+  expect(useSessionMeta.getState().todos["s-1"]).toBe(true);
+  expect(useSessionMeta.getState().unread["s-1"]).toBeUndefined();
+  expect(useSessionMeta.getState().dismissedAlerts["s-1"]).toEqual({
+    outcome: "outcome:failed:error:op-1",
+    outcomeKind: "failed",
+    outcomeAtMs: 100,
+    swarm: "swarm:paused",
+    plan: "plan:1",
+  });
+
+  // 按维度精准清理仅移除指定维度，不影响其余已读维度
+  useSessionMeta.getState().clearDismissedAlerts("s-1", { swarm: true });
+  expect(useSessionMeta.getState().dismissedAlerts["s-1"]).toEqual({
+    outcome: "outcome:failed:error:op-1",
+    outcomeKind: "failed",
+    outcomeAtMs: 100,
+    plan: "plan:1",
+  });
+
+  // 手动标记为 Done 同时清除 Todo 与未读，并记住已确认的提醒指纹
   useSessionMeta.getState().markUnread("s-1");
   useSessionMeta.getState().markDone("s-1", "outcome:failed:error:op-3");
   expect(useSessionMeta.getState().todos["s-1"]).toBeUndefined();
   expect(useSessionMeta.getState().unread["s-1"]).toBeUndefined();
-  expect(useSessionMeta.getState().dismissedOutcomes["s-1"]).toBe("outcome:failed:error:op-3");
+  expect(useSessionMeta.getState().dismissedAlerts["s-1"]).toEqual({
+    outcome: "outcome:failed:error:op-3",
+    plan: "plan:1",
+  });
   expect(localStorage.getItem(SESSION_TODO_KEY)).toBeNull();
 
-  // 会话开启新一轮运行时清除 dismissedOutcome，允许下次异常正常显现
-  useSessionMeta.getState().clearDismissedOutcome("s-1");
-  expect(useSessionMeta.getState().dismissedOutcomes["s-1"]).toBeUndefined();
+  // 清空剩余维度后移除整条记录与 localStorage 键
+  useSessionMeta.getState().clearDismissedAlerts("s-1");
+  expect(useSessionMeta.getState().dismissedAlerts["s-1"]).toBeUndefined();
   expect(localStorage.getItem(SESSION_DISMISSED_OUTCOME_KEY)).toBeNull();
+
+  // 兼容旧版 localStorage 字符串值迁移
+  localStorage.setItem(
+    SESSION_DISMISSED_OUTCOME_KEY,
+    JSON.stringify({ "s-legacy": "outcome:failed:error:op-old" }),
+  );
+  window.dispatchEvent(new StorageEvent("storage", { key: SESSION_DISMISSED_OUTCOME_KEY }));
+  expect(useSessionMeta.getState().dismissedAlerts["s-legacy"]).toEqual({
+    outcome: "outcome:failed:error:op-old",
+  });
 });

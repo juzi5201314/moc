@@ -1,5 +1,6 @@
 import { RefreshCwIcon } from "lucide-react";
 import { useEffect, useState } from "react";
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useI18n, useT } from "@/lib/i18n";
@@ -59,9 +60,12 @@ export default function ReportsPage() {
       <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 @min-[640px]:px-8 @min-[640px]:py-8">
         <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
           <div className="min-w-0">
-            <p className="mb-2 text-xs text-text-tertiary">
-              {t("sb.settings")} / {t("sd.tools")} / {t("sg.tools_report")}
-            </p>
+            <div className="mb-2 flex items-center gap-1.5">
+              <MobileNavButton className="-ml-1.5" />
+              <p className="text-xs text-text-tertiary">
+                {t("sb.settings")} / {t("sd.tools")} / {t("sg.tools_report")}
+              </p>
+            </div>
             <h1 className="font-semibold text-heading">{t("reports.title")}</h1>
             <p className="mt-1 text-ui text-muted-foreground">{t("reports.description")}</p>
           </div>

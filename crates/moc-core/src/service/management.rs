@@ -69,7 +69,8 @@ pub(super) async fn steer(
         return Err(CoreError::Config(t!("core.err.message_empty").into_owned()));
     }
     super::prompt::request::validate_message_images(&inner.client, &message).await?;
-    super::prompt::request::grant_referenced_files(&message, &runtime.sandbox_grants);
+    let epoch = inner.sessions.permission(&params.session_id).await?;
+    super::prompt::request::grant_referenced_files(&message, &runtime.sandbox_grants(&epoch));
     if !runtime.steering.lock().await.accepting {
         return Ok(SteerResult {
             accepted: false,
@@ -86,7 +87,7 @@ pub(super) async fn steer(
             &snapshot.session.cwd,
             snapshot.engine,
             crate::service::mode::Mode::effective(snapshot.plan_active, None),
-            snapshot.permission,
+            epoch.mode,
             &snapshot.model,
             snapshot.session.is_subagent(),
         );

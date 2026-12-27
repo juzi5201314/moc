@@ -139,7 +139,7 @@ fn eval_tree(tree: &Tree, scope: &mut Scope, suggestions: &mut Vec<Suggestion>) 
     true
 }
 
-/// 仅匹配纯吞掉退出码的无害兜底：`true` 或 `:`（无取反、无重定向、无环境变量前缀、无参数）。
+/// 仅匹配纯吞掉退出码的无害回退：`true` 或 `:`（无取反、无重定向、无环境变量前缀、无参数）。
 fn is_noop_true(pipe: &Pipe) -> bool {
     if pipe.bang || pipe.timed {
         return false;

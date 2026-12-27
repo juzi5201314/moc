@@ -31,7 +31,8 @@ use moc_protocol::methods::{
     ServerCapabilities, ServerInfo, SessionAttachParams, SessionAttachResult, SessionBash,
     SessionBtw, SessionCancelParams, SessionCancelResult, SessionCompact, SessionCompactParams,
     SessionContextContentParams, SessionContextParams, SessionContinuationHoldParams,
-    SessionDeleteParams, SessionDetachParams, SessionGoalParams, SessionGoalResult, SessionInfo,
+    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionForkResult,
+    SessionGoalParams, SessionGoalResult, SessionInfo,
     SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
     SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
     SessionLoadResult, SessionNewParams, SessionPlanApprove, SessionPlanApproveParams,
@@ -91,6 +92,11 @@ impl AgentService for Core {
         method: &str,
         params: Option<&Value>,
     ) -> Admission {
+        if str_field(params, "session_id")
+            .is_some_and(|id| id.starts_with(crate::ids::REVIEW_PREFIX))
+        {
+            return Admission::Busy;
+        }
         if self.inner.shutdown.is_cancelled() {
             return Admission::NotOperation;
         }
@@ -1090,24 +1096,29 @@ impl AgentService for Core {
         let listed = self
             .inner
             .sessions
-            .list_with_finish_reasons()
+            .list_root_summaries()
             .await
             .map_err(to_rpc)?;
         let mut sessions = Vec::with_capacity(listed.len());
         let mut statuses = self.inner.all_session_statuses();
+        statuses.retain(|s| !s.session_id.starts_with(crate::ids::REVIEW_PREFIX));
         let live_ids: std::collections::HashSet<String> = statuses
             .iter()
             .map(|summary| summary.session_id.clone())
             .collect();
-        for (mut session, last_finish_reason) in listed {
-            session.permission = self.inner.effective_permission(session.permission);
+        for summary in listed {
+            let session = summary.info;
+            if session.agent_preset.as_deref() == Some(crate::agents::preset::PLAN_REVIEWER) {
+                continue;
+            }
             if !live_ids.contains(&session.id) {
-                let last_outcome = last_finish_reason.as_ref().and_then(|reason| {
+                let last_outcome = summary.last_finish_reason.as_ref().and_then(|reason| {
                     super::events::persisted_outcome_status(reason, Some(session.updated_at_ms))
                 });
                 let waiting_kind = (session.pending_plans > 0)
                     .then_some(moc_protocol::methods::SessionWaitingKind::Plan);
-                if last_outcome.is_some() || waiting_kind.is_some() {
+                let swarm = super::events::cold_swarm_status(summary.swarm, session.lock.is_some());
+                if last_outcome.is_some() || waiting_kind.is_some() || swarm.is_some() {
                     statuses.push(moc_protocol::methods::SessionStatusSummary {
                         session_id: session.id.clone(),
                         version: 0,
@@ -1122,7 +1133,7 @@ impl AgentService for Core {
                         retry_attempt: None,
                         retry_max_attempts: None,
                         last_outcome,
-                        swarm: None,
+                        swarm,
                         title: Some(session.title.clone()),
                         updated_at_ms: Some(session.updated_at_ms),
                     });
@@ -1141,15 +1152,12 @@ impl AgentService for Core {
     ) -> ServiceFuture<'_, Result<SessionSearchResult, RpcError>> {
         Box::pin(async move {
         let limit = params.limit.unwrap_or(20).clamp(1, 100) as usize;
-        let (mut matches, truncated) = self
+        let (matches, truncated) = self
             .inner
             .sessions
             .search(&params.query, params.cwd.as_deref(), limit)
             .await
             .map_err(to_rpc)?;
-        for hit in &mut matches {
-            hit.session.permission = self.inner.effective_permission(hit.session.permission);
-        }
         Ok(SessionSearchResult { matches, truncated })
         })
     }
@@ -1195,6 +1203,14 @@ impl AgentService for Core {
         .await?;
         session_api::session_rewind(self, ctx, params).await
         })
+    }
+
+    fn session_fork(
+        &self,
+        ctx: RequestContext,
+        params: SessionForkParams,
+    ) -> ServiceFuture<'_, Result<SessionForkResult, RpcError>> {
+        Box::pin(async move { session_api::session_fork(self, ctx, params).await })
     }
 
     fn session_reask(
@@ -1447,6 +1463,57 @@ impl AgentService for Core {
         control::check_session_action(&self.inner, &params.session_id, SessionAction::PlanRevise)
             .await?;
         mode::revise_plan(&self.inner, ctx, params).await
+        })
+    }
+
+    fn session_plan_review(
+        &self,
+        ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::PlanReviewSummary, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &p.session_id)?;
+            control::check_session_action(&self.inner, &p.session_id, SessionAction::PlanRevise)
+                .await?;
+            super::prompt::review::start(&self.inner, ctx, p).await
+        })
+    }
+
+    fn session_plan_review_cancel(
+        &self,
+        ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewCancelParams,
+    ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        Box::pin(async move {
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &p.session_id)?;
+            super::prompt::review::cancel(&self.inner, p).await
+        })
+    }
+
+    fn session_plan_reviews(
+        &self,
+        _ctx: RequestContext,
+        p: moc_protocol::SessionPlanReviewsParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionPlanReviewsResult, RpcError>> {
+        Box::pin(async move {
+            let record = self
+                .inner
+                .sessions
+                .get(&p.session_id)
+                .await
+                .map_err(to_rpc)?;
+            let entries = record.state.lock().await.entries.clone();
+            let mut reviews = super::prompt::review::history(&entries, p.plan_id.as_deref());
+            if !self.inner.operations.is_session_busy(&p.session_id) {
+                for review in &mut reviews {
+                    if review.summary.phase.running() {
+                        review.summary.phase = moc_protocol::PlanReviewPhase::Suspended;
+                    }
+                }
+            }
+            Ok(moc_protocol::SessionPlanReviewsResult { reviews })
         })
     }
 

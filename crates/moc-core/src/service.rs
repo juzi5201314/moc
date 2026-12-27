@@ -61,8 +61,8 @@ pub(crate) struct SessionRuntime {
     pub goal_op: tokio::sync::Mutex<()>,
     /// Grok Build 两遍压缩中提前摘要（prefire）的状态；用同步原语实现，不跨任务持有异步锁。
     pub grok_prefire: crate::compact::grok_build::prefire::PrefireState,
-    /// 本会话累积的沙盒授权；模式切换或 `clear_grants` 时清空。
-    pub sandbox_grants: Arc<RwLock<crate::sandbox::SandboxGrants>>,
+    /// 临时授权按根权限代次隔离，迟到的审批只能写进已失效的旧集合。
+    sandbox_grants: parking_lot::Mutex<runtime::SessionGrants>,
     /// 会话级临时目录与 HOME overlay；runner 不可用时为空。
     pub sandbox_scratch: Option<Arc<crate::sandbox::SandboxScratch>>,
     /// 最近一次在线 `control` 连接的能力快照，供离线后台续跑参考。

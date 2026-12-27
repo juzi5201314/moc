@@ -468,6 +468,12 @@ pub enum SessionUpdate {
     ///
     /// 前端按 `plan.plan_id` 覆盖本地投影，不要自己推断状态迁移。
     PlanUpdated { plan: super::plan::PlanInfo },
+    PlanReviewUpdated {
+        review: Box<super::PlanReviewSummary>,
+    },
+    PlanImpossible {
+        conclusion: Box<super::PlanImpossible>,
+    },
     /// 上下文压缩开始：前端应开始计时，并在完成或失败时原位替换这条提示。
     ///
     /// 只有需要等待上游模型的压缩（`soft` / `grok_build` / `eocc`）才发这条；纯本地裁剪
@@ -703,6 +709,8 @@ crate::methods::tagged_de::impl_tagged_deserialize!(
         "todo_reminder" => TodoReminder { prompt_id: req, open_items: req },
         "plan_submitted" => PlanSubmitted { plan: req },
         "plan_updated" => PlanUpdated { plan: req },
+        "plan_review_updated" => PlanReviewUpdated { review: req },
+        "plan_impossible" => PlanImpossible { conclusion: req },
         "context_compaction_started" => ContextCompactionStarted,
         "context_compacted" => ContextCompacted {
             entry_id: opt,

@@ -1755,6 +1755,7 @@ async fn test_tool_ctx(
         core.inner.session_hub(session_id),
     );
     let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(session_id).await.unwrap();
     crate::tools::ToolCtx {
         session_id: session_id.into(),
         prompt_id: "p_test".into(),
@@ -1786,7 +1787,8 @@ async fn test_tool_ctx(
         tool_call_id: call_id.into(),
         loaded_skills: std::sync::Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: std::sync::Arc::clone(&runtime.sandbox_grants),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),
     }
@@ -2208,7 +2210,7 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
     tx.store.disarm();
     tx.state.mail.clear();
 
-    // launch 自动简报帖置 brief=true；无 Write scope 兜底特征也能被 is_brief_post 识别。
+    // launch 自动简报帖置 brief=true；无 Write scope 回退特征也能被 is_brief_post 识别。
     let brief_msg = &tx.posts.iter().find(|p| p.message.brief).unwrap().message;
     assert!(super::board::is_brief_post(brief_msg));
     let mut legacy = brief_msg.clone();
@@ -2596,6 +2598,10 @@ fn monitor_launch_error_disables_watch_and_escalation_replaces_brief() {
 
     let mut state = State::new("root", "goal".into(), "demo/main:off".into(), 4);
     state.view.summary.phase = SwarmPhase::Running;
+    let mut worker = state.view.members[0].clone();
+    worker.name = "worker-1".into();
+    worker.kind = Some(SwarmKind::Execute);
+    state.view.members.push(worker);
     assert!(state.monitor_enabled());
     super::monitor::disable_on_launch_error(&mut state, &invalid("monitor config missing"));
     assert!(
@@ -3108,6 +3114,62 @@ async fn killed_failed_worker_archives_in_agent_list_and_add_warns_unretired_fai
     drop(client);
     connection.close();
     connection.wait().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn empty_running_swarm_skips_pause_on_shutdown_and_restart() {
+    let (_tmp, core, cfg, root) = test_harness(
+        &swarm_test_config("[swarm]\nmax_members=4\nrequire_approval=false\n"),
+        "webui",
+    )
+    .await;
+    let inner = &core.inner;
+
+    let mut tx = Tx::lock(
+        inner,
+        &root,
+        Some(State::new(
+            &root,
+            "Empty running test".into(),
+            "demo/main:off".into(),
+            4,
+        )),
+    )
+    .await
+    .unwrap();
+    tx.state
+        .add(COORDINATOR, assignment("worker", None, "main"), &cfg)
+        .unwrap();
+    let monitor_name = tx.state.auxiliary(SwarmKind::Monitor, &cfg).unwrap();
+    tx.state.view.summary.phase = SwarmPhase::Pending;
+    tx.arm(ClientCapabilitySnapshot {
+        frontend: "webui".into(),
+        ..Default::default()
+    });
+    tx.launch(Some(false)).await.unwrap();
+    tx.state.mail.clear();
+
+    // 移除全部非辅助工蜂，仅保留协调者与监控员；主会话与监控员均处于空闲等待态。
+    tx.state.kill_exact(COORDINATOR, "worker").unwrap();
+    tx.state.member_mut(COORDINATOR).unwrap().status = SwarmStatus::Waiting;
+    tx.state.member_mut(&monitor_name).unwrap().status = SwarmStatus::Waiting;
+    tx.commit().await.unwrap();
+
+    // 停机 pause() 不应将空壳 Running 群置为 paused，而应直接解除布防。
+    super::scheduler::pause(inner, &root).await.unwrap();
+    {
+        let mut reopened = Tx::open(inner, &root).await.unwrap();
+        assert!(!reopened.state.view.summary.paused);
+        assert!(reopened.store.live.is_none());
+        assert!(!reopened.state.monitor_enabled());
+
+        // 模拟冷重启（live = None）执行 project_recovery() 同样不应置为 paused。
+        reopened.project_recovery();
+        assert!(!reopened.state.view.summary.paused);
+        assert_eq!(reopened.state.view.summary.pulse.interrupted, 0);
+    }
+
     core.shutdown().await;
 }
 

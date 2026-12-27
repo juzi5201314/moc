@@ -6,7 +6,7 @@ use std::path::Path;
 use moc_llm::FinishReason;
 use moc_protocol::{
     GrillIntensity, PlanStatus, SessionAutonomy, SessionEngine, SessionInfo, SessionPermission,
-    SuspendReasonKind, SwarmPhase,
+    SessionSwarmStatus, SuspendReasonKind, SwarmPhase, SwarmPulse,
 };
 
 use super::super::entries::{Entry, PersistedEngine};
@@ -28,6 +28,8 @@ pub(in crate::session) struct CachedListing {
     pub retired_actor: bool,
     #[serde(default, skip_serializing_if = "SessionUsageSnapshot::is_empty")]
     pub usage: SessionUsageSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<SessionSwarmStatus>,
     /// 仅复用本进程严格校验过的行位置，不把正文或外部索引写入列表缓存。
     #[serde(skip)]
     pub agent_message: Option<Option<log::LinePosition>>,
@@ -64,6 +66,9 @@ pub(super) fn read_session_info_sync(
                 has_message: listing.has_message,
                 retired_actor: listing.retired_actor,
                 usage: listing.usage,
+                swarm: listing
+                    .active_swarm
+                    .and_then(|(_, status)| crate::service::events::normalize_swarm_status(status)),
                 agent_message: listing.strict_chain_ok.then_some(listing.last_assistant),
             },
             listing.has_message,
@@ -146,6 +151,10 @@ struct SwarmSummaryMeta {
     swarm_id: String,
     root_id: String,
     phase: SwarmPhase,
+    #[serde(default)]
+    paused: bool,
+    #[serde(default)]
+    pulse: SwarmPulse,
 }
 
 /// 帧大小与消息数量无关：每个字段只保留本帧最后一次变化，不复制已提交的 SessionInfo。
@@ -178,7 +187,7 @@ struct Pending {
     /// 本帧内发生过重置或切到新蜂群 ID 时置位，提交时以 `swarm_usage` 覆盖而非合并旧值。
     swarm_reset: bool,
     /// 本帧内激活蜂群的最新投影：`None` 表示未变更，`Some(None)` 表示已重置。
-    swarm_state: Option<Option<(String, SwarmPhase)>>,
+    swarm_state: Option<Option<(String, SessionSwarmStatus)>>,
     chain_broken: bool,
     last_entry_id: Option<String>,
     assistant_state: Option<(Option<log::LinePosition>, usize)>,
@@ -194,7 +203,7 @@ struct Listing<'path> {
     last_finish_reason: Option<FinishReason>,
     suspend_reason: Option<SuspendReasonKind>,
     usage: SessionUsageSnapshot,
-    active_swarm: Option<(String, SwarmPhase)>,
+    active_swarm: Option<(String, SessionSwarmStatus)>,
     strict_chain_ok: bool,
     last_entry_id: Option<String>,
     last_assistant: Option<log::LinePosition>,
@@ -406,7 +415,7 @@ impl LineVisitor for Listing<'_> {
                         Some(state) => state.as_ref(),
                         None => self.active_swarm.as_ref(),
                     };
-                    if active_swarm.is_some_and(|(_, phase)| *phase != SwarmPhase::Off) {
+                    if active_swarm.is_some_and(|(_, status)| status.phase != SwarmPhase::Off) {
                         self.pending
                             .swarm_usage
                             .entry(model)
@@ -433,8 +442,14 @@ impl LineVisitor for Listing<'_> {
                         self.pending.swarm_usage.clear();
                         self.pending.swarm_reset = true;
                     }
-                    self.pending.swarm_state =
-                        Some(Some((commit.summary.swarm_id, commit.summary.phase)));
+                    self.pending.swarm_state = Some(Some((
+                        commit.summary.swarm_id,
+                        SessionSwarmStatus {
+                            phase: commit.summary.phase,
+                            paused: commit.summary.paused,
+                            pulse: commit.summary.pulse,
+                        },
+                    )));
                 }
             }
             "session_suspend" => {

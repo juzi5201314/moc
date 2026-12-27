@@ -549,6 +549,7 @@ pub enum BuiltinCommandId {
     Engine,
     Export,
     Features,
+    Fork,
     Goal,
     Grill,
     Help,
@@ -593,6 +594,7 @@ impl BuiltinCommandId {
         Self::Engine,
         Self::Export,
         Self::Features,
+        Self::Fork,
         Self::Goal,
         Self::Grill,
         Self::Help,
@@ -637,6 +639,7 @@ impl BuiltinCommandId {
             Self::Engine => "engine",
             Self::Export => "export",
             Self::Features => "features",
+            Self::Fork => "fork",
             Self::Goal => "goal",
             Self::Grill => "grill",
             Self::Help => "help",
@@ -781,8 +784,30 @@ impl BuiltinCommandEntry {
     }
 }
 
-/// 单一规范内置斜杠命令目录：全部 39 条内置命令在此声明一次，各前端经 [`builtin_commands`] 投影。
+/// 单一规范内置斜杠命令目录：全部内置命令在此声明一次，各前端经 [`builtin_commands`] 投影。
 pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Fork,
+        name: "fork",
+        aliases: &[],
+        usage: "[title]",
+        group: CommandGroup::Session,
+        execution: CommandExecutionKind::RuntimeControl,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: false,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::None,
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 35, "tui.commands.fork.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 34, "web.commands.fork.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 26, "cli.commands.fork.desc"),
+        ],
+    },
     BuiltinCommandEntry {
         id: BuiltinCommandId::Export,
         name: "export",
@@ -1271,7 +1296,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
         group: CommandGroup::Mode,
         execution: CommandExecutionKind::ConfigMutation,
         needs_session: true,
-        available_during_task: false,
+        available_during_task: true,
         available_in_side: false,
         conflicts: &[SessionConflictTag::SwarmMember],
         requires: &[],
@@ -2683,7 +2708,7 @@ mod tests {
 
     #[test]
     fn builtin_catalog_covers_all_variants_and_unique_frontend_orders() {
-        assert_eq!(BuiltinCommandId::ALL.len(), 39);
+        assert_eq!(BuiltinCommandId::ALL.len(), 40);
         assert_eq!(BUILTIN_COMMANDS.len(), BuiltinCommandId::ALL.len());
 
         let mut seen_ids = std::collections::HashSet::new();
@@ -2717,9 +2742,9 @@ mod tests {
         }
 
         for (target, expected_len) in [
-            (FrontendTarget::Tui, 35),
-            (FrontendTarget::Web, 34),
-            (FrontendTarget::Cli, 26),
+            (FrontendTarget::Tui, 36),
+            (FrontendTarget::Web, 35),
+            (FrontendTarget::Cli, 27),
         ] {
             let mut orders: Vec<u16> = BUILTIN_COMMANDS
                 .iter()
@@ -2798,6 +2823,11 @@ mod tests {
         );
         assert!(find(FrontendTarget::Cli, BuiltinCommandId::Goal).conflicts.is_empty());
 
+        for target in [FrontendTarget::Tui, FrontendTarget::Web] {
+            let permission = find(target, BuiltinCommandId::Permission);
+            assert!(permission.available_during_task);
+            assert!(!permission.available_in_side);
+        }
         // Web 草稿会话允许的命令 needs_session = false。
         for id in [
             BuiltinCommandId::Plan,

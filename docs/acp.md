@@ -10,6 +10,7 @@ moc acp --model <selector>    # 指定新会话的默认模型
 moc acp --engine ptc          # 指定新会话的默认引擎
 moc acp --plan                # 新会话默认进入计划模式
 moc acp --cwd ~/project       # 指定默认工作目录（编辑器通常会在每次请求中附带目录）
+moc acp --session-dir <目录>  # 指定会话存储目录
 moc acp --config extra.toml   # 追加配置文件覆盖层
 ```
 

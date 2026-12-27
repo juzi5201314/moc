@@ -115,7 +115,7 @@ impl SessionTable {
     }
 
     /// 同一个搭档可执行多轮交接。主会话保留了搭档 ID 时，仍需按消息锚点同步
-    /// 搭档的上下文、工具结果和用量。整个搭档被撤回时沿用原有的孤儿标记。
+    /// 搭档的上下文、工具结果和用量。整个搭档被撤回时保留原有的孤儿标记。
     pub(crate) async fn sync_fusion_history_locked(
         &self,
         lead: &super::SessionRecord,

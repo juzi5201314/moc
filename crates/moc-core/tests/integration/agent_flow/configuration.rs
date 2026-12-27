@@ -1,21 +1,46 @@
 use super::*;
 
 #[tokio::test]
-async fn yolo_is_inherited_at_spawn_and_restored_per_session() {
+async fn working_and_restored_agents_follow_the_root_permission() {
     use moc_protocol::{
-        SessionEngine, SessionPermission, SessionSetPermission, SessionSetPermissionParams,
+        SessionAttachSnapshotPayload, SessionEngine, SessionPermission, SessionSetPermission,
+        SessionSetPermissionParams,
     };
 
     let upstream = MockServer::builder().start().await;
-    mount_router(&upstream, |body| {
-        if is_subagent_request(body) {
-            yield_call("done", "完成")
-        } else {
-            text_response("完成")
+    let gate = support::Gate::new();
+    let held = gate.clone();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let ready = started.clone();
+    let calls = AtomicUsize::new(0);
+    mount_router(&upstream, move |body| {
+        if !is_subagent_request(body) {
+            return text_response("完成");
         }
+        let probe = match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                ready.notify_one();
+                held.wait();
+                ("working", "bash", json!({"command":"echo guard_probe", "description":"输出标记"}))
+            }
+            2 => ("woken", "execute", json!({
+                "description":"从嵌套调用核对护栏",
+                "code":"try { await tools.bash({command:'echo guard_probe', description:'输出标记'}); } catch (error) { return error.code; }"
+            })),
+            _ => return yield_call("done", "完成"),
+        };
+        ResponseTemplate::new(200).set_body_raw(
+            support::tool_stream(vec![probe]),
+            "text/event-stream",
+        )
     })
     .await;
-    let h = harness(&upstream).await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[sandbox]\non_denied='deny'\n[tools.bash]\ndeny_patterns=['guard_probe']",
+    )
+    .await;
     let parent = h.session(SessionEngine::Standard).await;
     let set_permission = |permission| SessionSetPermissionParams {
         session_id: parent.clone(),
@@ -27,20 +52,71 @@ async fn yolo_is_inherited_at_spawn_and_restored_per_session() {
         .await
         .unwrap();
     let child = spawn_child(&h, &parent, "核对权限").await;
-    wait_children(&h, &parent, None, Some(5)).await;
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    let attached = support::attach_control(&h.client, &child).await;
+    let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!("小型测试快照应内联返回");
+    };
+    assert_eq!(snapshot.session.permission, SessionPermission::Yolo);
+    let mut updates = h.events.subscribe();
     h.client
         .call::<SessionSetPermission>(set_permission(SessionPermission::Full))
         .await
         .unwrap();
+    gate.open();
+    wait_children(&h, &parent, None, Some(5)).await;
+    assert_eq!(
+        h.load(&child).await.session.permission,
+        SessionPermission::Full
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        // 同时订阅了父子会话，两个界面都应收到变更。
+        for _ in 0..2 {
+            while !matches!(
+                updates.recv().await.unwrap(),
+                moc_protocol::SessionUpdate::PermissionChanged {
+                    permission: SessionPermission::Full
+                }
+            ) {}
+        }
+    })
+    .await
+    .unwrap();
+    let err = h
+        .client
+        .call::<SessionSetPermission>(SessionSetPermissionParams {
+            session_id: child.clone(),
+            ..set_permission(SessionPermission::Yolo)
+        })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("根会话"), "{err}");
     let h = h.restart().await;
+    // 先打开子代理，不能依赖根会话已在内存中。
+    assert_eq!(
+        h.load(&child).await.session.permission,
+        SessionPermission::Full
+    );
     assert_eq!(
         h.load(&parent).await.session.permission,
         SessionPermission::Full
     );
-    assert_eq!(
-        h.load(&child).await.session.permission,
-        SessionPermission::Yolo
-    );
+    support::attach_control(&h.client, &parent).await;
+    message_agent(&h, &parent, &child, "重新核对权限")
+        .await
+        .unwrap();
+    wait_children(&h, &parent, None, Some(5)).await;
+    let loaded = h.load(&child).await;
+    let denied: Vec<_> = loaded
+        .entries
+        .iter()
+        .flat_map(|entry| entry.message.tool_results())
+        .filter(|result| result.content.contains("E_SANDBOX_DENIED"))
+        .map(|result| result.tool_call_id.as_str())
+        .collect();
+    assert_eq!(denied, ["working", "woken"]);
     h.close().await;
 }
 

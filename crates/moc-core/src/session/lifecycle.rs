@@ -24,6 +24,16 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
 
+fn root_swarm_status(
+    state: &SessionState,
+) -> Option<moc_protocol::methods::SessionSwarmStatus> {
+    state
+        .swarm
+        .as_ref()
+        .filter(|commit| commit.summary.root_id == state.session.id)
+        .and_then(|commit| crate::service::events::swarm_status_of(Some(&commit.summary)))
+}
+
 impl SessionTable {
     /// 只登记内存状态；transcript 在第一次 append 时才写盘，空会话不会留下文件。
     /// `compress` 由调用者传入本工作区的有效配置，格式在创建时固定。
@@ -39,7 +49,20 @@ impl SessionTable {
         compress: bool,
     ) -> Result<SessionInfo, CoreError> {
         let cwd = cwd.as_ref();
-        let session_id = ids::session_id();
+        let session_id = if origin
+            .agent
+            .as_ref()
+            .and_then(|meta| meta.preset.as_deref())
+            == Some(crate::agents::preset::PLAN_REVIEWER)
+        {
+            format!(
+                "{}{}",
+                ids::REVIEW_PREFIX,
+                ids::session_id().trim_start_matches(ids::SESSION_PREFIX)
+            )
+        } else {
+            ids::session_id()
+        };
         let created_at_ms = now_ms();
         let title = title
             .map(sanitize_title)
@@ -73,6 +96,8 @@ impl SessionTable {
         self.records.write().insert(
             session_id,
             Arc::new(SessionRecord {
+                permission: parking_lot::RwLock::new(super::PermissionEpoch::new(state.permission)),
+                permission_change: Mutex::new(()),
                 state: Arc::new(Mutex::new(state)),
                 prompt_lock: Arc::new(Mutex::new(())),
                 skills_compacting: AtomicBool::new(false),
@@ -160,6 +185,8 @@ impl SessionTable {
         .await
         .map_err(|error| CoreError::Session(error.to_string()))?;
         let record = Arc::new(SessionRecord {
+            permission: parking_lot::RwLock::new(super::PermissionEpoch::new(state.permission)),
+            permission_change: Mutex::new(()),
             state: Arc::new(Mutex::new(state)),
             prompt_lock: Arc::new(Mutex::new(())),
             skills_compacting: AtomicBool::new(false),
@@ -208,6 +235,7 @@ impl SessionTable {
                         && Arc::strong_count(&record.prompt_lock) == 1
                 }) {
                     if let Some(removed) = records.remove(&id) {
+                        removed.revoke_permission();
                         evicted.push(removed);
                     }
                     bytes = bytes.saturating_sub(size);
@@ -247,6 +275,7 @@ impl SessionTable {
                     has_message,
                     retired_actor: state.retired_actor(),
                     usage: state.usage_snapshot(),
+                    swarm: root_swarm_status(&state),
                     agent_message: None,
                 }),
             );
@@ -280,31 +309,43 @@ impl SessionTable {
             .collect())
     }
 
-    /// 列出顶层会话，同时返回每条会话最近一次写入的结束原因（供 `session/list` 冷恢复状态摘要）。
+    /// 列出顶层会话及冷恢复摘要（结束原因、蜂群状态与外部锁），供 `session/list` 初始化侧栏。
     ///
     /// 本实例持有的写租约直接在内存中短路，其余会话在单次 `spawn_blocking` 批量探测 `.lock`。
+    pub async fn list_root_summaries(
+        &self,
+    ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
+        let mut sessions = self.list_unlocked_root_summaries().await?;
+        self.populate_external_locks(&mut sessions, |summary| &mut summary.info)
+            .await?;
+        Ok(sessions)
+    }
+
+    /// 列出顶层会话，同时返回每条会话最近一次写入的结束原因。
     pub async fn list_with_finish_reasons(
         &self,
     ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
-        let mut sessions = self.list_unlocked_with_finish_reasons().await?;
-        self.populate_external_locks(&mut sessions, |(info, _)| info)
-            .await?;
-        Ok(sessions)
+        Ok(self
+            .list_root_summaries()
+            .await?
+            .into_iter()
+            .map(|summary| (summary.info, summary.last_finish_reason))
+            .collect())
     }
 
     /// 无锁列出顶层会话（供 `session/search` 预筛候选，零 `.lock` 探测）。
     pub(super) async fn list_unlocked(&self) -> Result<Vec<SessionInfo>, CoreError> {
         Ok(self
-            .list_unlocked_with_finish_reasons()
+            .list_unlocked_root_summaries()
             .await?
             .into_iter()
-            .map(|(info, _)| info)
+            .map(|summary| summary.info)
             .collect())
     }
 
-    async fn list_unlocked_with_finish_reasons(
+    async fn list_unlocked_root_summaries(
         &self,
-    ) -> Result<Vec<(SessionInfo, Option<moc_llm::FinishReason>)>, CoreError> {
+    ) -> Result<Vec<super::store::PersistedSessionSummary>, CoreError> {
         let records: Vec<_> = self.records.read().values().cloned().collect();
         for record in records {
             self.cache_record_listing(&record).await;
@@ -313,7 +354,6 @@ impl SessionTable {
         Ok(summaries
             .into_iter()
             .filter(|summary| !summary.info.is_subagent())
-            .map(|summary| (summary.info, summary.last_finish_reason))
             .collect())
     }
 
@@ -413,7 +453,7 @@ impl SessionTable {
         .await
     }
 
-    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未落盘的子会话。
+    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未写入磁盘的子会话。
     pub(crate) async fn descendant_summaries(
         &self,
         root_id: &str,
@@ -471,6 +511,7 @@ impl SessionTable {
                     has_message,
                     retired_actor: state.retired_actor(),
                     usage: state.usage_snapshot(),
+                    swarm: root_swarm_status(&state),
                 },
             );
         }
@@ -507,6 +548,7 @@ impl SessionTable {
     /// 调用者必须持有该 record 的提示锁，防止已经拿到句柄的请求继续写入。
     pub(crate) fn unload_locked(&self, session_id: &str, record: &SessionRecord) {
         record.active.store(false, Ordering::Release);
+        record.revoke_permission();
         self.release_lease(record);
         self.records.write().remove(session_id);
     }

@@ -2,7 +2,7 @@
 //!
 //! - 优先级：手动模型配置（`providers.<p>.models.<m>.pricing` 或 `[defaults.models]`）永远高于在线自动匹配；
 //! - 内置支持 `models.dev`、`litellm`、`openrouter` 三个免鉴权公开源，并支持任意自定义 HTTP(S) JSON 镜像；
-//! - 本地精简缓存落盘于 `$MOC_HOME/pricing-cache.json`，支持 ETag / If-Modified-Since（HTTP 304）；
+//! - 本地精简缓存保存在 `$MOC_HOME/pricing-cache.json`，支持 ETag / If-Modified-Since（HTTP 304）；
 //! - 单个源拉取失败时保留该源上次成功缓存并上报错误，不影响其余源正常工作。
 
 pub mod matcher;
@@ -81,7 +81,6 @@ impl Default for PricingConfig {
     }
 }
 
-/// 解析后的价格源定义。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PricingSourceSpec {
     pub id: String,

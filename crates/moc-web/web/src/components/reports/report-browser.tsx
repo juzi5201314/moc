@@ -172,12 +172,15 @@ export function ReportBrowser({ data }: { data: ReportMonth }) {
 
   function showGroup(group: ReportGroup, row: HTMLButtonElement): void {
     setSelection(group.id);
-    // 窄布局把详情放在列表下方，选中时把焦点带过去。
+    // 窄布局把详情放在列表下方，选中时平滑滚动到详情卡并聚焦。
     if (
       detail.current &&
       detail.current.getBoundingClientRect().top > row.getBoundingClientRect().bottom
     ) {
-      requestAnimationFrame(() => detail.current?.focus());
+      requestAnimationFrame(() => {
+        detail.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        detail.current?.focus({ preventScroll: true });
+      });
     }
   }
 
@@ -218,7 +221,7 @@ export function ReportBrowser({ data }: { data: ReportMonth }) {
             />
           </div>
           <div className="mt-2 mb-3 flex flex-wrap items-center gap-2">
-            <div className="relative min-w-36 flex-1">
+            <div className="relative min-w-full flex-1 sm:min-w-36">
               <SearchIcon
                 aria-hidden="true"
                 className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-tertiary"
@@ -261,8 +264,12 @@ export function ReportBrowser({ data }: { data: ReportMonth }) {
           group={selected}
           detailRef={detail}
           onClose={() => {
+            const activeRow = list.current?.querySelector<HTMLButtonElement>(
+              'button[aria-pressed="true"]',
+            );
             setSelection(null);
-            list.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus();
+            activeRow?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+            activeRow?.focus({ preventScroll: true });
           }}
         />
       </div>

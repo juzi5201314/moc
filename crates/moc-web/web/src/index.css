@@ -295,6 +295,7 @@
     height: 100%;
     margin: 0;
     overflow: hidden;
+    overscroll-behavior: none;
   }
   body {
     @apply bg-background text-foreground font-sans antialiased;
@@ -383,6 +384,13 @@
 .moc-chat-column {
   width: min(var(--moc-chat-max-width, 768px), calc(100cqi - 48px));
   margin-inline: auto;
+}
+
+/* 窄对话舞台（如手机全宽主舞台）收紧左右留白至 16px，避免正文与输入区过窄。 */
+@container (max-width: 520px) {
+  .moc-chat-column {
+    width: min(var(--moc-chat-max-width, 768px), calc(100cqi - 32px));
+  }
 }
 
 /* 侧面板等较窄承载区收紧左右留白，减少窄栏正文折行挤压。 */

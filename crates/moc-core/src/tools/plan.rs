@@ -150,6 +150,30 @@ fn normalized_title(title: Option<String>) -> Option<String> {
         .filter(|title| !title.is_empty())
 }
 
+async fn save_draft(ctx: &ToolCtx, plan: &PlanInfo) -> Result<(), ToolError> {
+    // 自动修订在 exit_plan 前只写独立工作文件，取消时不污染用户的计划列表。
+    if let Some(turn) = ctx.state.lock().await.review_turn.as_mut() {
+        turn.draft = Some(plan.clone());
+        return Ok(());
+    }
+    ctx.sessions
+        .append(&ctx.session_id, EntryPayload::plan(plan, PlanStatus::Draft))
+        .await
+        .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+    Ok(())
+}
+
+fn working_draft(state: &crate::session::state::SessionState) -> Option<&PlanInfo> {
+    match &state.review_turn {
+        Some(turn) => turn.draft.as_ref(),
+        None => state
+            .plans
+            .iter()
+            .rev()
+            .find(|plan| plan.status == PlanStatus::Draft),
+    }
+}
+
 async fn write_draft(
     ctx: &ToolCtx,
     title: Option<String>,
@@ -166,12 +190,7 @@ async fn write_draft(
     }
     let draft = {
         let state = ctx.state.lock().await;
-        state
-            .plans
-            .iter()
-            .rev()
-            .find(|plan| plan.status == PlanStatus::Draft)
-            .cloned()
+        working_draft(&state).cloned()
     };
     let title = title
         .or_else(|| draft.as_ref().map(|plan| plan.title.clone()))
@@ -205,13 +224,7 @@ async fn write_draft(
         previous_plan_id: draft.and_then(|plan| plan.previous_plan_id),
         annotations: Vec::new(),
     };
-    ctx.sessions
-        .append(
-            &ctx.session_id,
-            EntryPayload::plan(&plan, PlanStatus::Draft),
-        )
-        .await
-        .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+    save_draft(ctx, &plan).await?;
     Ok(ToolOutcome::success(format!(
         "Plan {plan_id} saved at {path_text}. Read it to refine with edits, or call exit_plan to submit it for review."
     )))
@@ -241,11 +254,7 @@ async fn apply_edits(
     let target = {
         let state = ctx.state.lock().await;
         let plans = &state.plans;
-        if let Some(draft) = plans
-            .iter()
-            .rev()
-            .find(|plan| plan.status == PlanStatus::Draft)
-        {
+        if let Some(draft) = working_draft(&state) {
             EditTarget::Patch(draft.clone())
         } else {
             match plans
@@ -253,7 +262,9 @@ async fn apply_edits(
                 .rev()
                 .find(|plan| plan.status != PlanStatus::Draft)
             {
-                Some(plan) if plan.status == PlanStatus::Submitted => {
+                Some(plan)
+                    if plan.status == PlanStatus::Submitted && state.review_turn.is_none() =>
+                {
                     return Err(ToolError::new(
                         "E_PLAN_UNDER_REVIEW",
                         format!(
@@ -326,13 +337,7 @@ async fn apply_edits(
             if let Some(title) = title {
                 plan.title = title;
             }
-            ctx.sessions
-                .append(
-                    &ctx.session_id,
-                    EntryPayload::plan(&plan, PlanStatus::Draft),
-                )
-                .await
-                .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+            save_draft(ctx, &plan).await?;
             Ok(saved_draft(ctx, output, &base_path, &base_path, &plan))
         }
         EditTarget::Seed(base) => {
@@ -388,13 +393,7 @@ async fn apply_edits(
                 previous_plan_id: Some(base.plan_id),
                 annotations: Vec::new(),
             };
-            ctx.sessions
-                .append(
-                    &ctx.session_id,
-                    EntryPayload::plan(&plan, PlanStatus::Draft),
-                )
-                .await
-                .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+            save_draft(ctx, &plan).await?;
             Ok(saved_draft(
                 ctx,
                 EditOutput {
@@ -440,13 +439,21 @@ fn saved_draft(
 
 pub struct ExitPlanTool;
 
+// Web 的历史回放以 exit_plan 成功结果重建计划卡片。
+fn submitted_message(plan: &PlanInfo) -> String {
+    format!(
+        "Plan {} (v{}) is ready for review at {}.",
+        plan.plan_id, plan.version, plan.path
+    )
+}
+
 impl Tool for ExitPlanTool {
     fn name(&self) -> &'static str {
         "exit_plan"
     }
 
     fn description(&self) -> &'static str {
-        "Submit the last saved plan for user review and end this prompt. No tool call runs after this one."
+        "Submit the saved plan and end this prompt. Only for a provably impossible goal itself, supply impossible instead of a plan. Difficulty, missing access and conflicting constraints do not qualify. Use response only during an automated revision."
     }
 
     fn tier(&self) -> Tier {
@@ -458,7 +465,16 @@ impl Tool for ExitPlanTool {
     }
 
     fn def(&self) -> ToolDef {
-        ToolDef::new("exit_plan", schema(serde_json::json!({}), &[]))
+        ToolDef::new(
+            "exit_plan",
+            schema(
+                serde_json::json!({
+                    "response": {"type":"string","description":"Address each finding by ID with changes or counterevidence."},
+                    "impossible": crate::agents::plan_review::impossible_schema()
+                }),
+                &[],
+            ),
+        )
     }
 
     fn run<'a>(
@@ -469,9 +485,98 @@ impl Tool for ExitPlanTool {
         Box::pin(async move {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
-            struct ExitPlanArgs {}
-            let _: ExitPlanArgs = serde_json::from_value(args)
+            struct ExitPlanArgs {
+                response: Option<String>,
+                impossible: Option<moc_protocol::PlanImpossibility>,
+            }
+            let args: ExitPlanArgs = serde_json::from_value(args)
                 .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
+            if ctx.mode != crate::service::mode::Mode::Plan || ctx.subagent {
+                return Err(ToolError::new(
+                    "E_MODE",
+                    "Only the planner can submit a plan.",
+                ));
+            }
+            if args
+                .impossible
+                .as_ref()
+                .is_some_and(|claim| !crate::agents::plan_review::valid_claim(claim))
+            {
+                return Err(ToolError::new(
+                    "E_BAD_PAYLOAD",
+                    "Provide a goal, proof and alternatives.",
+                ));
+            }
+            let mut state = ctx.state.lock().await;
+            let crate::session::state::SessionState {
+                review_turn, plans, ..
+            } = &mut *state;
+            if let Some(turn) = review_turn.as_mut() {
+                if args.impossible.is_none()
+                    && args.response.as_deref().is_none_or(|s| s.trim().is_empty())
+                {
+                    return Err(ToolError::new(
+                        "E_BAD_PAYLOAD",
+                        "Supply a response with the revision.",
+                    ));
+                }
+                turn.response = args.response;
+                turn.impossible = args.impossible;
+                if turn.impossible.is_none()
+                    && let Some(draft) = turn.draft.as_mut()
+                {
+                    let current = plans
+                        .iter()
+                        .rev()
+                        .find(|p| p.status == PlanStatus::Submitted);
+                    if current
+                        .is_none_or(|p| p.markdown != draft.markdown || p.title != draft.title)
+                    {
+                        draft.version = plans
+                            .iter()
+                            .map(|p| p.version)
+                            .max()
+                            .unwrap_or_default()
+                            .saturating_add(1);
+                        draft.previous_plan_id = current.map(|p| p.plan_id.clone());
+                        draft.status = PlanStatus::Submitted;
+                        return Ok(ToolOutcome::end_prompt(submitted_message(draft)));
+                    }
+                }
+                return Ok(ToolOutcome::end_prompt(
+                    "Revision submitted for verification.",
+                ));
+            }
+            drop(state);
+            if args.response.is_some() {
+                return Err(ToolError::new(
+                    "E_BAD_PAYLOAD",
+                    "No revision is in progress.",
+                ));
+            }
+            if let Some(claim) = args.impossible {
+                let id = ctx
+                    .state
+                    .lock()
+                    .await
+                    .plans
+                    .iter()
+                    .rev()
+                    .find(|p| p.status == PlanStatus::Submitted)
+                    .map(|p| p.plan_id.clone());
+                crate::service::prompt::review::begin(
+                    &ctx.sessions,
+                    &ctx.op,
+                    id,
+                    None,
+                    Some(claim),
+                )
+                .await
+                .map_err(|e| ToolError::new("E_PLAN_WRITE", e.to_string()))?;
+                return Ok(ToolOutcome::end_prompt(
+                    "Impossibility claim submitted for independent verification.",
+                ));
+            }
             let (plan, previous, version) = {
                 let state = ctx.state.lock().await;
                 let plans = &state.plans;
@@ -516,6 +621,7 @@ impl Tool for ExitPlanTool {
                 };
                 (plan, previous, version)
             };
+            let review = plan.status == PlanStatus::Draft && ctx.config.auto_plan_review;
             let mut submitted = plan;
             submitted.status = PlanStatus::Submitted;
             submitted.version = version;
@@ -541,13 +647,21 @@ impl Tool for ExitPlanTool {
                     .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
                 ctx.op.emit(SessionUpdate::PlanUpdated { plan: previous });
             }
-            let summary = format!(
-                "Plan {} (v{}) is ready for review at {}.",
-                submitted.plan_id, submitted.version, submitted.path
-            );
+            let summary = submitted_message(&submitted);
             ctx.op.emit(SessionUpdate::PlanSubmitted {
                 plan: submitted.clone(),
             });
+            if review {
+                crate::service::prompt::review::begin(
+                    &ctx.sessions,
+                    &ctx.op,
+                    Some(submitted.plan_id),
+                    None,
+                    None,
+                )
+                .await
+                .map_err(|e| ToolError::new("E_PLAN_WRITE", e.to_string()))?;
+            }
             Ok(ToolOutcome::end_prompt(summary))
         })
     }
