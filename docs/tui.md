@@ -171,3 +171,4 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
 
 - `Ctrl+V` 在 Linux 上依赖 `wl-paste`（Wayland）或 `xclip`（X11）；WSL 自动读取 Windows 剪贴板；macOS 优先使用 `pngpaste`，未安装时自动调用系统内置能力，无需额外配置。
 - 提交过的普通消息、斜杠命令（不含 `/btw`）和 `!` 命令会保存在 `~/.moc/tui-history.jsonl`（默认全局共享，可在 `Settings → UI` 中将 `History Scope` 切换为 `project` 仅限当前项目，最多召回最近 200 条）。
+- 输入历史文件最多 2 MiB。启动时若发现超大的旧文件，或追加后将超限，会保留尾部 1 MiB 内的完整记录。单条序列化后超过 1 MiB 的输入只能在本次运行中召回。这不影响[会话原文](limits.md#会话存储与缓存)。
