@@ -492,9 +492,10 @@ impl SessionTable {
             let snapshot = record.state.lock().await.clone();
             let (entries, output) = prepare(snapshot).await?;
             let replay_entries = entries.clone();
-            let state = moc_shared::task::spawn_blocking(move || archive::replay(replay_entries))
-                .await
-                .map_err(|error| CoreError::Session(error.to_string()))??;
+            let mut state =
+                moc_shared::task::spawn_blocking(move || archive::replay(replay_entries))
+                    .await
+                    .map_err(|error| CoreError::Session(error.to_string()))??;
             if state.session.id != session_id {
                 return Err(CoreError::Session(
                     "重写 transcript 的会话 ID 不匹配".into(),
@@ -513,6 +514,10 @@ impl SessionTable {
                 .rewrite(&entries)
                 .await?;
             let mut current = record.state.lock().await;
+            // 重试、压缩不重置会话。未写入用户消息的提示序号无法从日志推回。
+            if reason.is_none() {
+                state.prompt_sequence = state.prompt_sequence.max(current.prompt_sequence);
+            }
             current.replace_from_replay(state);
             record.sync_permission(current.permission, false);
             if let Some(hook) = &commit_hook {

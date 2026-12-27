@@ -56,7 +56,9 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                         wait.agent_id.len() + wait.handoff_id.as_ref().map_or(0, String::len)
                     };
                     size = size.saturating_add(match wait {
-                        ToolWait::Execute { .. } => 0,
+                        ToolWait::Execute { arguments, .. } => {
+                            arguments.as_ref().map_or(0, String::len)
+                        }
                         ToolWait::Agents { agent_ids, fusion } => {
                             std::mem::size_of_val(agent_ids.as_slice())
                                 + agent_ids.iter().map(String::len).sum::<usize>()

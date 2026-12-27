@@ -376,8 +376,8 @@ enum RetryTrim {
     Nothing,
     /// 已剪掉被打断的半截回复（含它后面的记账条目）。
     Dropped,
-    /// 失败或挂起暂停的工具调用：占位结果已删，直接重放这批调用。
-    Replay(Vec<ReplayCall>),
+    /// 直到新批次即将派发，日志仍保留原调用的恢复证据。
+    Replay(retry::RetryTail),
 }
 
 /// 请求耗时警告：到时间只推一条通知，请求结束时取消计时器。

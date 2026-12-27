@@ -55,7 +55,7 @@ enum Interruption {
     MissingResult,
 }
 
-async fn interrupt_after_write(nested: bool, interruption: Interruption) {
+async fn interrupt_after_write(nested: bool, interruption: Interruption, engine: SessionEngine) {
     let pause = matches!(interruption, Interruption::Hibernate);
     let missing = matches!(interruption, Interruption::MissingResult);
     let upstream = MockServer::builder().start().await;
@@ -78,7 +78,7 @@ async fn interrupt_after_write(nested: bool, interruption: Interruption) {
     )
     .await;
     let h = Harness::new(&upstream.uri(), "openai_chat", CONFIG).await;
-    let id = h.session(SessionEngine::Standard).await;
+    let id = h.session(engine).await;
     let work = h.root.path().join("work");
     let gate = work.join("gate");
     let receipt = work.join("receipt");
@@ -131,7 +131,7 @@ async fn interrupt_after_write(nested: bool, interruption: Interruption) {
     let count = fs::read(&receipt).unwrap().len();
     let dependent = work.join("dependent").exists();
     eprintln!(
-        "{name} 结果返回前中断：休眠={pause}，日志缺失结果={missing}，总派发={count}，后续写入={dependent}"
+        "{name} 结果返回前中断：引擎={engine:?}，休眠={pause}，日志缺失结果={missing}，总派发={count}，后续写入={dependent}"
     );
     assert_eq!(count, 1, "不能重复写入");
     assert!(!dependent, "脚本不能捕获未知结果后继续写入");
@@ -155,8 +155,14 @@ async fn native_interruption_after_effect_is_unknown() {
         Interruption::Stop,
         Interruption::MissingResult,
     ] {
-        interrupt_after_write(false, interruption).await;
+        interrupt_after_write(false, interruption, SessionEngine::Standard).await;
     }
+    interrupt_after_write(
+        false,
+        Interruption::MissingResult,
+        SessionEngine::ClmExperimental,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -167,7 +173,7 @@ async fn execute_interruption_after_effect_is_unknown() {
         Interruption::Stop,
         Interruption::MissingResult,
     ] {
-        interrupt_after_write(true, interruption).await;
+        interrupt_after_write(true, interruption, SessionEngine::Standard).await;
     }
 }
 
@@ -373,6 +379,7 @@ async fn retry_preserves_a_committed_tool_result() {
 async fn interrupt_before_dispatch(
     nested: bool,
     pause: bool,
+    engine: SessionEngine,
 ) -> (MockServer, Harness, String, String) {
     let upstream = MockServer::builder().start().await;
     let first = command("printf x >> committed; printf 'ORIGINAL_%s' VALUE");
@@ -394,7 +401,7 @@ async fn interrupt_before_dispatch(
         "[tools.bash]\ndeny_patterns=['guard_probe']",
     );
     let h = Harness::with_ask_support(&upstream.uri(), "openai_chat", &config).await;
-    let id = h.session(SessionEngine::Standard).await;
+    let id = h.session(engine).await;
     let mut events = h.events.subscribe();
     let stop = async {
         while !matches!(
@@ -440,22 +447,151 @@ async fn allow(h: &Harness, id: &str) {
 #[tokio::test]
 async fn manual_stop_before_dispatch_resumes_in_the_same_session() {
     assert!(support::require_moc_bin("手动停止后恢复"));
-    for nested in [false, true] {
-        let (upstream, h, id, _) = interrupt_before_dispatch(nested, false).await;
+    for (nested, engine) in [
+        (false, SessionEngine::Standard),
+        (true, SessionEngine::Standard),
+        (false, SessionEngine::ClmExperimental),
+    ] {
+        let (upstream, h, id, _) = interrupt_before_dispatch(nested, false, engine).await;
         allow(&h, &id).await;
         retry(&h, &id).await;
         let work = h.root.path().join("work");
         assert_eq!(fs::read(work.join("pending")).unwrap(), b"x");
         let requests = upstream.received_requests().await.unwrap();
         assert_eq!(requests.len(), 2);
+        let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        let messages = body["messages"].to_string();
+        assert!(!messages.contains("this call was not executed or was terminated"));
         if nested {
             assert_eq!(fs::read(work.join("committed")).unwrap(), b"x");
-            let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
-            assert!(body["messages"].to_string().contains("ORIGINAL_VALUE"));
+            assert!(messages.contains("ORIGINAL_VALUE"));
+            let children = h.load(&id).await.child_calls;
+            assert_eq!(children.len(), 2, "恢复后的历史不能同时显示占位和终态");
+            assert!(
+                children
+                    .iter()
+                    .all(|call| call.status == ToolStatus::Completed)
+            );
         }
-        eprintln!("派发前手动终止：嵌套={nested}，同进程待执行项 0→1，已提交项不重跑");
+        eprintln!(
+            "派发前手动终止：引擎={engine:?}，嵌套={nested}，同进程待执行项 0→1，已提交项不重跑"
+        );
         h.close().await;
     }
+}
+
+#[tokio::test]
+async fn cancelling_retry_during_mcp_setup_preserves_dispatch_evidence() {
+    assert!(support::require_moc_bin("重试准备阶段再次中断"));
+    let (_upstream, h, id, _) =
+        interrupt_before_dispatch(true, false, SessionEngine::Standard).await;
+    let slow = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_secs(1)))
+        .mount(&slow)
+        .await;
+    fs::write(
+        h.root.path().join("home/mcp.json"),
+        json!({"mcpServers":{"slow":{"url":format!("{}/mcp", slow.uri())}}}).to_string(),
+    )
+    .unwrap();
+    let h = h.restart().await;
+    support::attach_control(&h.client, &id).await;
+    allow(&h, &id).await;
+    let mut events = h.events.subscribe();
+    let stop = async {
+        while !matches!(events.recv().await.unwrap(), SessionUpdate::McpConnecting { servers, .. } if !servers.is_empty())
+        {
+        }
+        interrupt(&h, &id, false).await;
+    };
+    let interrupted = h.client.call::<SessionRetry>(SessionRetryParams {
+        session_id: id.clone(),
+    });
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(interrupted, stop)
+    })
+    .await
+    .expect("重试启动时应等待 MCP");
+    assert!(result.is_err() || result.unwrap().finish_reason == FinishReason::Cancelled);
+    let work = h.root.path().join("work");
+    assert!(!work.join("pending").exists());
+    let entries = support::transcript_entries(&h, &id).await;
+    assert!(
+        entries.iter().any(|entry| matches!(
+            entry,
+            moc_core::session::entries::Entry::Message {
+                recovery: Some(moc_core::session::entries::ToolRecovery::Suspended { .. }),
+                ..
+            }
+        )),
+        "尚未进入批次，不能把已知等待改成未知结果"
+    );
+    retry(&h, &id).await;
+    assert_eq!(fs::read(work.join("committed")).unwrap(), b"x");
+    assert_eq!(fs::read(work.join("pending")).unwrap(), b"x");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn mcp_timeout_after_dispatch_cannot_be_caught_to_continue_writing() {
+    assert!(support::require_moc_bin("MCP 派发后超时"));
+    let upstream = MockServer::builder().start().await;
+    let mcp = MockServer::builder().start().await;
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::clone(&count);
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let id = &body["id"];
+            let result = match body["method"].as_str().unwrap() {
+                "initialize" => json!({"protocolVersion":"2025-11-25", "capabilities":{"tools":{}},
+                    "serverInfo":{"name":"probe", "version":"1"}}),
+                "tools/list" => {
+                    json!({"tools":[{"name":"record", "inputSchema":{"type":"object"}}]})
+                }
+                "tools/call" => {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    return ResponseTemplate::new(200).set_delay(Duration::from_secs(2));
+                }
+                _ if id.is_null() => return ResponseTemplate::new(202),
+                _ => return ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc":"2.0", "id":id, "error":{"code":-32601,"message":"Method not found"}
+                })),
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0", "id":id, "result":result}))
+        })
+        .mount(&mcp)
+        .await;
+    let code = "try { await tools.mcp__probe__record({}); } catch (_) {} await state.store('dependent', true);";
+    support::mount_tool_rounds(
+        &upstream,
+        [support::tool_stream(vec![(
+            "script",
+            "execute",
+            json!({"description":"核对超时回执", "code":code}),
+        )])],
+    )
+    .await;
+    let config = format!(
+        "[mcp]\ncall_timeout_secs=1\n[mcp.servers.probe]\nurl='{}/mcp'",
+        mcp.uri()
+    );
+    let h = Harness::new(&upstream.uri(), "openai_chat", &config).await;
+    let id = h.session(SessionEngine::Standard).await;
+    h.prompt(&id, "远端写入").await;
+    let entries = support::transcript_entries(&h, &id).await;
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert!(
+        !entries
+            .iter()
+            .any(|e| matches!(e, moc_core::session::entries::Entry::PtcState { .. }))
+    );
+    let requests = upstream.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+    assert!(body["messages"].to_string().contains("E_OUTCOME_UNKNOWN"));
+    h.close().await;
 }
 
 #[tokio::test]
@@ -466,7 +602,8 @@ async fn restart_replays_only_the_unstarted_call_independently_of_display_text()
     };
     assert!(support::require_moc_bin("派发前恢复"));
     for (nested, legacy) in [(false, false), (false, true), (true, false)] {
-        let (upstream, h, id, _) = interrupt_before_dispatch(nested, true).await;
+        let (upstream, h, id, _) =
+            interrupt_before_dispatch(nested, true, SessionEngine::Standard).await;
         let h = h.restart().await;
         let store = SessionStore::new(h.root.path().join("sessions"));
         let paths = store.find(&id).await.unwrap().unwrap();
@@ -485,7 +622,10 @@ async fn restart_replays_only_the_unstarted_call_independently_of_display_text()
                     assert!(matches!(
                         recovery,
                         Some(ToolRecovery::Suspended {
-                            wait: ToolWait::Execute { next_id: Some(2) }
+                            wait: ToolWait::Execute {
+                                next_id: Some(2),
+                                arguments: None
+                            }
                         })
                     ));
                 } else {
@@ -543,7 +683,8 @@ async fn damaged_journal_or_failed_marker_stops_the_script_before_the_next_write
         "E_REPLAY_MISMATCH",
         "E_REPLAY_WRITE",
     ] {
-        let (upstream, h, id, _) = interrupt_before_dispatch(true, false).await;
+        let (upstream, h, id, _) =
+            interrupt_before_dispatch(true, false, SessionEngine::Standard).await;
         let h = h.restart().await;
         let store = SessionStore::new(h.root.path().join("sessions"));
         let paths = store.find(&id).await.unwrap().unwrap();
@@ -586,7 +727,8 @@ async fn damaged_journal_or_failed_marker_stops_the_script_before_the_next_write
 #[tokio::test]
 async fn fork_and_rewind_cannot_borrow_a_suspended_script_by_call_id() {
     assert!(support::require_moc_bin("回退和分叉后的脚本归属"));
-    let (upstream, h, id, round) = interrupt_before_dispatch(true, true).await;
+    let (upstream, h, id, round) =
+        interrupt_before_dispatch(true, true, SessionEngine::Standard).await;
     let initial = h.load(&id).await;
     let user = initial
         .entries

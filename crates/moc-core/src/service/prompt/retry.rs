@@ -88,6 +88,7 @@ pub(crate) async fn finish_reask(
         None,
     )
     .await
+    .map(|_| ())
     .map_err(to_rpc)
 }
 
@@ -225,20 +226,115 @@ fn replay_calls(
         .collect()
 }
 
-/// 仅在需要重写时还原日志，只重连裁剪点之后的父链。
-fn trimmed_entries(
-    entries: &[StoredEntry],
-    start: usize,
-    keep: impl Fn(&StoredEntry) -> bool,
-) -> Vec<Entry> {
-    let mut kept = Vec::with_capacity(entries.len());
-    kept.extend(entries[..start].iter().map(StoredEntry::to_entry));
-    for stored in entries[start..].iter().filter(|entry| keep(entry)) {
-        let mut entry = stored.to_entry();
-        entry.set_parent_id(kept.last().expect("保留会话头").id().to_owned());
-        kept.push(entry);
+/// 判定后仍可能追加权限变更或代理回执。持追加锁核对原末条，只裁剪已检查的区间。
+pub(super) struct RetryTail {
+    range: std::ops::Range<usize>,
+    tip: String,
+    calls: Vec<ReplayCall>,
+}
+
+impl RetryTail {
+    fn new(entries: &[StoredEntry], start: usize, calls: Vec<ReplayCall>) -> Self {
+        Self {
+            range: start..entries.len(),
+            tip: entries.last().expect("保留会话头").id().to_owned(),
+            calls,
+        }
     }
-    kept
+
+    pub(super) async fn commit(
+        self,
+        inner: &CoreInner,
+        session_id: &str,
+    ) -> Result<Vec<ReplayCall>, crate::CoreError> {
+        inner
+            .sessions
+            .rewrite_current(session_id, move |state| async move {
+                if state.entries.get(self.range.end - 1).map(StoredEntry::id)
+                    != Some(self.tip.as_str())
+                {
+                    return Err(crate::CoreError::Session("重试期间原会话历史已改变".into()));
+                }
+                let kept = self.trimmed_entries(&state.entries);
+                Ok((kept, self.calls))
+            })
+            .await
+    }
+
+    fn trimmed_entries(&self, entries: &[StoredEntry]) -> Vec<Entry> {
+        let ids: std::collections::HashSet<_> = self
+            .calls
+            .iter()
+            .map(|item| item.call.id.as_str())
+            .collect();
+        let replayed = |message: &moc_llm::Message| {
+            message.role == Role::Tool
+                && message.content.tool_result_ids().any(|id| ids.contains(id))
+        };
+        let keep = |stored: &StoredEntry| {
+            if ids.is_empty() {
+                return preserve_board(stored);
+            }
+            stored.message_entry().is_none_or(|entry| {
+                !(entry.message.role == Role::Custom && entry.finish_reason.is_some())
+                    && !replayed(&entry.message)
+            })
+        };
+        let mut kept = Vec::with_capacity(entries.len());
+        kept.extend(
+            entries[..self.range.start]
+                .iter()
+                .map(StoredEntry::to_entry),
+        );
+        let mut context = entries[..self.range.start]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, stored)| Some((clm_snapshot(stored)?, i)));
+        for (index, stored) in entries.iter().enumerate().skip(self.range.start) {
+            if index < self.range.end && !keep(stored) {
+                continue;
+            }
+            let mut entry = stored.to_entry();
+            // CLM 快照逐条累加。只认本批追加的整条工具消息，不按文案删行，也不覆盖显式替换。
+            if let Some(raw) = clm_snapshot(stored) {
+                if let Some((previous, clean)) = context
+                    && let Some(delta) = raw.strip_prefix(previous)
+                {
+                    if index < self.range.end
+                        && let Some(line) = delta.strip_prefix('\n')
+                        && let Ok(message) = serde_json::from_str(line)
+                        && replayed(&message)
+                    {
+                        context = Some((raw, clean));
+                        continue;
+                    }
+                    if let Entry::ClmContext {
+                        content: prefix, ..
+                    } = &kept[clean]
+                        && prefix != previous
+                        && let Entry::ClmContext { content, .. } = &mut entry
+                    {
+                        content.replace_range(..previous.len(), prefix);
+                    }
+                }
+                context = Some((raw, kept.len()));
+            }
+            entry.set_parent_id(kept.last().expect("保留会话头").id().to_owned());
+            kept.push(entry);
+        }
+        kept
+    }
+}
+
+fn clm_snapshot(stored: &StoredEntry) -> Option<&str> {
+    if let StoredEntry::Other(entry) = stored
+        && let Entry::ClmContext { content, .. } = entry.as_ref()
+    {
+        Some(content)
+    } else {
+        None
+    }
 }
 
 /// 普通重试保留已计费用量、模型和权限选择、Fusion 交接状态和成员提交的新进展。
@@ -470,26 +566,9 @@ pub(super) async fn trim_failed_tail(
         if replay.is_empty() {
             return Ok(RetryTrim::Nothing);
         }
-        let replay_ids: std::collections::HashSet<&str> =
-            replay.iter().map(|item| item.call.id.as_str()).collect();
-        let kept = trimmed_entries(&entries, tail_start, |stored| {
-            let Some(entry) = stored.message_entry() else {
-                return true;
-            };
-            if entry.message.role == Role::Custom && entry.finish_reason.is_some() {
-                return false;
-            }
-            entry
-                .message
-                .tool_results()
-                .all(|result| !replay_ids.contains(result.tool_call_id.as_str()))
-        });
-        inner
-            .sessions
-            .rewrite(session_id, kept)
-            .await
-            .map_err(to_rpc)?;
-        return Ok(RetryTrim::Replay(replay));
+        return Ok(RetryTrim::Replay(RetryTail::new(
+            &entries, tail_start, replay,
+        )));
     }
     if has_tools || preserve_tail {
         return Ok(RetryTrim::Nothing);
@@ -509,10 +588,8 @@ pub(super) async fn trim_failed_tail(
     if message.tool_calls().next().is_some() {
         return Ok(RetryTrim::Nothing);
     }
-    let entries = trimmed_entries(&entries, tail_start - 1, preserve_board);
-    inner
-        .sessions
-        .rewrite(session_id, entries)
+    RetryTail::new(&entries, tail_start - 1, Vec::new())
+        .commit(inner, session_id)
         .await
         .map_err(to_rpc)?;
     Ok(RetryTrim::Dropped)

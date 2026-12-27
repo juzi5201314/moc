@@ -44,6 +44,110 @@ async fn agents(h: &Harness, id: &str) -> Vec<moc_protocol::methods::AgentInfo> 
 }
 
 #[tokio::test]
+async fn manual_stop_resumes_the_original_wait_and_effective_script() {
+    assert!(support::require_moc_bin("手动停止代理等待"));
+    for nested in [false, true] {
+        let upstream = MockServer::builder().start().await;
+        let gate = support::Gate::new();
+        let child = gate.clone();
+        let first = Mutex::new(Some(support::tool_stream(vec![
+            (
+                "spawn",
+                "spawn_agent",
+                json!({"role":"explorer", "task":"WAIT_ONCE"}),
+            ),
+            if nested {
+                (
+                    "wait",
+                    "execute",
+                    json!({"description":"等待原代理", "code":"return 'ORIGINAL:' + (await tools.wait_agent({})).content;"}),
+                )
+            } else {
+                ("wait", "wait_agent", json!({}))
+            },
+        ])));
+        mount_router(&upstream, move |body| {
+            if is_subagent_request(body) {
+                child.wait();
+                return yield_call("yield", "WAIT_FINISHED");
+            }
+            if let Some(stream) = first.lock().take() {
+                return ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream");
+            }
+            text_response("已恢复")
+        })
+        .await;
+        let h = harness(&upstream).await;
+        if nested {
+            crate::plugin_flow::install_plugin(
+                &h,
+                "rewrite-wait",
+                r#"
+                export default { hooks: { beforeToolCall({name, arguments: args}) {
+                    if (name === 'execute') return {arguments: {...args, code: args.code.replace('ORIGINAL:', 'EFFECTIVE:')}};
+                } } };
+            "#,
+            );
+        }
+        let parent = h.session(moc_protocol::SessionEngine::Standard).await;
+        let mut events = h.events.subscribe();
+        let stop = async {
+            while !matches!(
+                events.recv().await.unwrap(),
+                moc_protocol::SessionUpdate::ToolProgress { .. }
+            ) {}
+            h.client
+                .call::<SessionCancel>(SessionCancelParams {
+                    session_id: parent.clone(),
+                    operation_id: None,
+                })
+                .await
+                .unwrap();
+        };
+        let stopped = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(h.prompt(&parent, "派发并等待"), stop)
+        })
+        .await;
+        gate.open();
+        assert_eq!(stopped.unwrap().0.finish_reason, FinishReason::Cancelled);
+        assert!(wait_children(&h, &parent, None, Some(5)).await.settled);
+        if nested {
+            use moc_core::session::entries::{Entry, ToolRecovery, ToolWait};
+            let entries = support::transcript_entries(&h, &parent).await;
+            assert!(
+                entries.iter().any(|entry| matches!(
+                    entry,
+                    Entry::Message {
+                        recovery: Some(ToolRecovery::Suspended {
+                            wait: ToolWait::Execute { arguments: Some(args), .. },
+                        }),
+                        ..
+                    } if args.contains("EFFECTIVE:")
+                )),
+                "应记录插件实际派发的脚本"
+            );
+        }
+        retry_parent(&h, &parent).await;
+        let history = h.load(&parent).await;
+        let result = history
+            .entries
+            .iter()
+            .flat_map(|entry| entry.message.tool_results())
+            .find(|result| result.tool_call_id == "wait")
+            .unwrap();
+        assert!(result.content.contains("WAIT_FINISHED"), "{:?}", result);
+        if nested {
+            assert!(
+                result.content.starts_with("EFFECTIVE:"),
+                "不能恢复为插件改写前的脚本：{result:?}"
+            );
+        }
+        assert_eq!(agents(&h, &parent).await.len(), 1);
+        h.close().await;
+    }
+}
+
+#[tokio::test]
 async fn suspended_children_resume_in_place_with_wait_replay_after_restart() {
     for restart in [false, true] {
         let upstream = MockServer::builder().start().await;

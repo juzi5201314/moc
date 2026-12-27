@@ -30,6 +30,9 @@ pub enum ToolWait {
     /// 下一个尚未收到的宿主序号。旧脚本没有边界，必须从旧日志核实。
     Execute {
         next_id: Option<u64>,
+        /// 仅在插件改写参数时保存。接续时不再运行钩子，也不能退回模型原稿。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arguments: Option<String>,
     },
     Agents {
         agent_ids: Vec<String>,
@@ -95,7 +98,10 @@ impl ToolWait {
 
     pub(crate) fn legacy(name: &str, args: &Value, content: &str) -> Option<Self> {
         let wait = match (name, content) {
-            ("execute", SUSPENDED_WAIT) => Self::Execute { next_id: None },
+            ("execute", SUSPENDED_WAIT) => Self::Execute {
+                next_id: None,
+                arguments: None,
+            },
             ("wait_agent", SUSPENDED_WAIT) => Self::Agents {
                 // 旧版未保存省略参数时解析出的目标，不能改等今天的全部子代理。
                 agent_ids: serde_json::from_value(args.get("agent_ids")?.clone()).ok()?,

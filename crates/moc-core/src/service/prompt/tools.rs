@@ -878,7 +878,13 @@ async fn execute_tool(
         Err(outcome) => return Ok(outcome),
     };
     let name = call.name.as_str();
-    let arguments = call.arguments.as_str();
+    let arguments = match &ctx.resume_wait {
+        Some(ToolWait::Execute {
+            arguments: Some(effective),
+            ..
+        }) => effective.as_str(),
+        _ => call.arguments.as_str(),
+    };
     let mut args: Value = match serde_json::from_str(arguments) {
         Ok(args) => args,
         Err(_) => {
@@ -904,7 +910,17 @@ async fn execute_tool(
         return Ok(outcome);
     }
     loop {
-        if let Some(outcome) = run_authorized(&active, call, &args, tool.as_ref(), hooks).await? {
+        if let Some(mut outcome) =
+            run_authorized(&active, call, &args, tool.as_ref(), hooks).await?
+        {
+            if let ToolControl::SuspendTurn {
+                wait: Some(ToolWait::Execute { arguments, .. }),
+            } = &mut outcome.control
+                && serde_json::from_str::<Value>(&call.arguments)
+                    .is_ok_and(|original| original != args)
+            {
+                *arguments = Some(args.to_string());
+            }
             return Ok(outcome);
         }
         // 仅在尚未启动时复检，绝不重放已产生副作用的工具或插件钩子。
@@ -1258,7 +1274,7 @@ pub(super) async fn persist_tool_result(
     status: ToolStatus,
     duration_ms: u64,
     recovery: Option<crate::session::entries::ToolRecovery>,
-) -> Result<(), CoreError> {
+) -> Result<crate::session::entries::Entry, CoreError> {
     persist_tool_result_with_images(
         inner,
         session_id,
@@ -1333,7 +1349,7 @@ pub(super) async fn persist_tool_result_with_images(
     status: ToolStatus,
     duration_ms: u64,
     recovery: Option<crate::session::entries::ToolRecovery>,
-) -> Result<(), CoreError> {
+) -> Result<crate::session::entries::Entry, CoreError> {
     sanitize_tool_images(&inner.client, &mut content, None, &mut images).await;
     inner
         .sessions
@@ -1359,8 +1375,7 @@ pub(super) async fn persist_tool_result_with_images(
             None,
             recovery,
         )
-        .await?;
-    Ok(())
+        .await
 }
 
 pub(crate) fn unknown_outcome(call_id: &str) -> ToolOutcome {
@@ -1413,7 +1428,7 @@ pub(super) async fn repair_pending_calls(
         let ToolOutput::Text(content) = unknown_outcome(&id).content else {
             unreachable!("未知结果必须是文本");
         };
-        persist_tool_result(
+        let repaired = persist_tool_result(
             inner,
             session_id,
             id,
@@ -1424,6 +1439,10 @@ pub(super) async fn repair_pending_calls(
             Some(crate::session::entries::ToolRecovery::OutcomeUnknown),
         )
         .await?;
+        if let crate::session::entries::Entry::Message { message, .. } = repaired {
+            crate::tools::clm::append_message(&inner.sessions, &record.state, session_id, &message)
+                .await?;
+        }
     }
     Ok(())
 }

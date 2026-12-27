@@ -101,14 +101,14 @@ pub(super) async fn script_result(
 }
 
 /// 仅在脚本失败后回访已提交的子调用；成功路径不复制或重复归档工具正文。
-pub(super) async fn recover_children(ctx: &ToolCtx, first_child: usize, outcome: &mut ToolOutcome) {
+pub(super) async fn recover_children(ctx: &ToolCtx, first_entry: usize, outcome: &mut ToolOutcome) {
     let path = ctx
         .paths
         .outputs()
         .join(format!("{}-execute-results.txt", crate::ids::entry_id()));
     let target = path.clone();
     // 只归档这次调度实际追加的子结果，既不混入跨轮同名调用，也不重新曝光旧权限下的正文。
-    let children = std::sync::Arc::clone(&ctx.state.lock().await.child_calls);
+    let entries = std::sync::Arc::clone(&ctx.state.lock().await.entries);
     let parent = ctx.tool_call_id.clone();
     let recovered =
         moc_shared::task::spawn_blocking(move || -> Result<usize, crate::error::CoreError> {
@@ -120,8 +120,11 @@ pub(super) async fn recover_children(ctx: &ToolCtx, first_child: usize, outcome:
                 .open(&target)?;
             let mut output = std::io::BufWriter::new(file);
             let mut count = 0;
-            for call in &children[first_child..] {
-                if call.parent_tool_call_id == parent {
+            for stored in &entries[first_entry..] {
+                if let crate::session::stored::StoredEntry::Other(entry) = stored
+                    && let crate::session::entries::Entry::ChildTool { call, .. } = entry.as_ref()
+                    && call.parent_tool_call_id == parent
+                {
                     writeln!(
                         output,
                         "## {} — {} ({:?})\n\n{}\n",

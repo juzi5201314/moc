@@ -581,8 +581,9 @@ async fn await_handoff(
     {
         runtime.awaited = false;
     }
-    let super::WaitOutcome::Ready(result) = result? else {
-        return Ok(Handoff::Suspended { agent_id });
+    let result = match result? {
+        super::WaitOutcome::AllSuspended(_) => return Ok(Handoff::Suspended { agent_id }),
+        super::WaitOutcome::Ready(result) | super::WaitOutcome::Cancelled(result) => result,
     };
     if result.settled {
         collection::acknowledge(inner, session_id, &result).await?;

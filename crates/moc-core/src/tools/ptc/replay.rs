@@ -41,6 +41,9 @@ enum Phase {
         result: HostResult,
         images: Vec<ImageSource>,
         access: Vec<ReplayAccess>,
+        // 首版 completed 也用 E_MCP 表示派发后超时。只为已确认的普通失败补证，不改 JS 错误码。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mcp_failure_confirmed: bool,
     },
     Suspended {
         wait: ToolWait,
@@ -88,9 +91,15 @@ impl Record {
                     Phase::NotDispatched => Replay::NotDispatched,
                     Phase::Dispatched => Replay::Unknown,
                     Phase::Completed {
+                        result: Err(ref err),
+                        mcp_failure_confirmed: false,
+                        ..
+                    } if err.code == "E_MCP" => Replay::Unknown,
+                    Phase::Completed {
                         result,
                         images,
                         access,
+                        ..
                     } => Replay::Completed(result, images, access),
                     Phase::Suspended { wait } => match &request.operation {
                         Operation::Tool { name, arguments } if wait.matches(name, arguments) => {
@@ -103,10 +112,19 @@ impl Record {
                     },
                 }
             }
+            // 旧 E_MCP 合并了断连、超时和普通错误，不能把它当作确定失败交回脚本。
             Self::Legacy {
                 result: Err(ref err),
+                suspended: false,
                 ..
-            } if err.code == "E_CANCELLED" || err.code == "E_OUTCOME_UNKNOWN" => Replay::Unknown,
+            } if ToolOutcome::uncertain_after_dispatch(&err.code)
+                || matches!(
+                    err.code.as_str(),
+                    "E_CANCELLED" | "E_OUTCOME_UNKNOWN" | "E_SUSPENDED" | "E_MCP"
+                ) =>
+            {
+                Replay::Unknown
+            }
             Self::Legacy {
                 result,
                 images,
@@ -208,13 +226,7 @@ impl Dispatch {
         outcome: Option<&ToolOutcome>,
     ) -> Result<bool, ScriptError> {
         let recovery = match result {
-            Err(err)
-                if started
-                    && matches!(
-                        err.code.as_str(),
-                        "E_STATE_WRITE" | "E_RESULT_READ" | "E_SERIALIZE"
-                    ) =>
-            {
+            Err(err) if started && ToolOutcome::uncertain_after_dispatch(&err.code) => {
                 Some(ToolRecovery::OutcomeUnknown)
             }
             Err(err) if outcome.is_none() && err.code == "E_CANCELLED" && !started => {
@@ -231,6 +243,7 @@ impl Dispatch {
                 result: result.clone(),
                 images: outcome.map_or_else(Vec::new, |outcome| outcome.images.clone()),
                 access: std::mem::take(&mut *self.access.lock()),
+                mcp_failure_confirmed: result.as_ref().is_err_and(|err| err.code == "E_MCP"),
             },
         };
         let unknown = matches!(phase, Phase::Dispatched);
@@ -327,8 +340,10 @@ impl Journal {
             covered: 0,
         };
         journal.covered = match ctx.resume_wait {
-            Some(ToolWait::Execute { next_id: Some(id) }) => id,
-            Some(ToolWait::Execute { next_id: None }) => journal.legacy_coverage().await?,
+            Some(ToolWait::Execute {
+                next_id: Some(id), ..
+            }) => id,
+            Some(ToolWait::Execute { next_id: None, .. }) => journal.legacy_coverage().await?,
             _ => 0,
         };
         Ok(journal)
@@ -567,11 +582,12 @@ mod tests {
     async fn journal_reuses_a_committed_tool_failure() {
         let root = tempfile::tempdir().unwrap();
         let journal = journal(root.path());
-        for (id, code, started) in [
-            (0, "E_STATE_LIMIT", true),
-            (1, "E_PERMISSION_DENIED", false),
+        for (id, name, code, started) in [
+            (0, "bash", "E_STATE_LIMIT", true),
+            (1, "bash", "E_PERMISSION_DENIED", false),
+            (2, "mcp__probe__record", "E_MCP", true),
         ] {
-            let request = request(id, "bash");
+            let request = request(id, name);
             let dispatch = Dispatch::new(Arc::clone(&journal), &request);
             if started {
                 dispatch.prepare().await.unwrap();
@@ -590,6 +606,23 @@ mod tests {
                 matches!(journal.load(&request).await.unwrap(), Replay::Completed(Err(err), _, _) if err.code == code)
             );
         }
+        // 首版结构化日志也可能把 MCP 派发后超时写为 completed + E_MCP。
+        let request = request(3, "mcp__probe__record");
+        let old = json!({
+            "owner":"assistant", "call_id":"outer", "id":3, "operation":request.operation,
+            "phase":{"state":"completed", "images":[], "access":[],
+                "result":{"Err":{"code":"E_MCP", "message":"旧错误"}}}
+        });
+        tokio::fs::write(
+            journal.dir.join("3.json"),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            journal.load(&request).await.unwrap(),
+            Replay::Unknown
+        ));
     }
 
     #[tokio::test]
@@ -741,6 +774,31 @@ mod tests {
                     journal.legacy_coverage().await.unwrap_err().code,
                     "E_OUTCOME_UNKNOWN"
                 );
+            }
+        }
+        let request = request(5, "bash");
+        for code in [
+            "E_TIMEOUT",
+            "E_KILLED",
+            "E_STATE_WRITE",
+            "E_SUSPENDED",
+            "E_MCP",
+            "E_BASH_EXIT",
+            "E_MCP_TOOL",
+        ] {
+            let legacy = json!({"operation":request.operation, "images":[], "suspended":false,
+                "sidekick":null, "result":{"Err":{"code":code, "message":"旧失败"}}});
+            tokio::fs::write(
+                journal.dir.join("5.json"),
+                serde_json::to_vec(&legacy).unwrap(),
+            )
+            .await
+            .unwrap();
+            let replay = journal.load(&request).await.unwrap();
+            if matches!(code, "E_BASH_EXIT" | "E_MCP_TOOL") {
+                assert!(matches!(replay, Replay::Completed(Err(_), _, _)));
+            } else {
+                assert!(matches!(replay, Replay::Unknown), "{code}");
             }
         }
     }

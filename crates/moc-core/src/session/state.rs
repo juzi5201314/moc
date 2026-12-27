@@ -279,6 +279,8 @@ pub struct SessionState {
     pub(super) child_calls_by_parent: Arc<std::collections::HashMap<String, Vec<usize>>>,
     /// 与 child_calls 同下标；assistant 不参与结果重排，回退、分叉时随日志重建。
     child_owners: Arc<Vec<Option<usize>>>,
+    /// 仅索引当前 assistant 的取消回执。恢复时更新展示位置，原始审计日志仍逐条保留。
+    cancelled_children: HashMap<String, usize>,
     pub ptc_state: BTreeMap<String, Arc<serde_json::Value>>,
     pub ptc_state_bytes: usize,
     pub summary: Option<(String, String)>,
@@ -594,6 +596,7 @@ impl SessionState {
             child_calls: Arc::new(Vec::new()),
             child_calls_by_parent: Arc::new(std::collections::HashMap::new()),
             child_owners: Arc::default(),
+            cancelled_children: HashMap::new(),
             ptc_state: BTreeMap::new(),
             ptc_state_bytes: 0,
             prompt_sequence: 0,
@@ -766,6 +769,9 @@ impl SessionState {
                 user_input,
                 ..
             } => {
+                if message.role == Role::Assistant {
+                    self.cancelled_children.clear();
+                }
                 if matches!(
                     user_input,
                     Some(
@@ -1193,12 +1199,28 @@ impl SessionState {
                     })
                     .filter(|&index| self.transcript[index].message.role == Role::Assistant);
                 debug_assert_eq!(self.child_owners.len(), self.child_calls.len());
-                Arc::make_mut(&mut self.child_owners).push(owner);
-                Arc::make_mut(&mut self.child_calls_by_parent)
-                    .entry(call.parent_tool_call_id.clone())
-                    .or_default()
-                    .push(self.child_calls.len());
-                Arc::make_mut(&mut self.child_calls).push(call.clone());
+                let replaced = self.cancelled_children.remove(&call.id).filter(|&index| {
+                    let old = &self.child_calls[index];
+                    owner.is_some()
+                        && self.child_owners[index] == owner
+                        && old.parent_tool_call_id == call.parent_tool_call_id
+                        && old.name == call.name
+                        && old.arguments == call.arguments
+                });
+                let index = replaced.unwrap_or(self.child_calls.len());
+                if call.status == moc_protocol::ToolStatus::Cancelled {
+                    self.cancelled_children.insert(call.id.clone(), index);
+                }
+                if let Some(index) = replaced {
+                    Arc::make_mut(&mut self.child_calls)[index] = call.clone();
+                } else {
+                    Arc::make_mut(&mut self.child_owners).push(owner);
+                    Arc::make_mut(&mut self.child_calls_by_parent)
+                        .entry(call.parent_tool_call_id.clone())
+                        .or_default()
+                        .push(index);
+                    Arc::make_mut(&mut self.child_calls).push(call.clone());
+                }
             }
             Entry::PtcState { change, .. } => match change {
                 PtcStateChange::Put { key, value } => {

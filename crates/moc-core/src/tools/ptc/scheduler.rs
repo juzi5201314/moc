@@ -417,7 +417,7 @@ pub(super) async fn run(
             return ToolOutcome::failure(&err.code, err.message);
         }
     };
-    let first_child = ctx.state.lock().await.child_calls.len();
+    let first_entry = ctx.state.lock().await.entries.len();
     let mut child = ctx.clone();
     child.cancel = ctx.cancel.child_token();
     let (interactions, events) = tokio::sync::mpsc::unbounded_channel();
@@ -650,6 +650,7 @@ pub(super) async fn run(
         outcome = ToolOutcome::suspend_wait(
             Some(ToolWait::Execute {
                 next_id: Some(journal.boundary(next_id)),
+                arguments: None,
             }),
             "Script interrupted. Retry will check each recorded host call before continuing.",
         );
@@ -665,7 +666,7 @@ pub(super) async fn run(
             Some("E_CANCELLED" | "E_TURN_ENDED" | "E_SUSPENDED")
         )
     {
-        super::result::recover_children(ctx, first_child, &mut outcome).await;
+        super::result::recover_children(ctx, first_entry, &mut outcome).await;
     }
     if !replay_fault && !matches!(outcome.control, ToolControl::SuspendTurn { .. }) {
         outcome.images.extend(images);

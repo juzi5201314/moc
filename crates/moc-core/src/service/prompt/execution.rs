@@ -360,13 +360,16 @@ pub(super) fn run_prompt_locked<'a>(
     }
     let mut waiting_on_children = false;
     'turns: loop {
-        if cancel.is_cancelled() && replay_calls.is_none() {
+        if cancel.is_cancelled() {
             final_reason = FinishReason::Cancelled;
             break 'turns;
         }
-        let calls: Vec<ReplayCall> = match replay_calls.take() {
-            // 只接续未派发的调用和可核验的等待；`is_first_turn` 留给下一次真实请求。
-            Some(calls) => calls,
+        let (calls, epoch) = match replay_calls.take() {
+            // MCP、插件和代理恢复都准备好后再移除占位，启动中断仍可按原证据重试。
+            Some(tail) => {
+                let epoch = inner.sessions.permission(&params.session_id).await?;
+                (tail.commit(&inner, &params.session_id).await?, epoch)
+            }
             None => {
                 let mut parallel = false;
                 if fusion.is_some() {
@@ -1597,18 +1600,18 @@ pub(super) fn run_prompt_locked<'a>(
                     break 'turns;
                 }
                 let owner = owner.expect("可派发的工具调用已有 assistant 条目");
-                calls
+                let calls = calls
                     .into_iter()
                     .map(|call| ReplayCall {
                         owner: Arc::clone(&owner),
                         wait: None,
                         call,
                     })
-                    .collect()
+                    .collect();
+                // 上游生成期间也允许切换；同一批中尚未执行的调用还会在分派时检查代次。
+                (calls, inner.sessions.permission(&params.session_id).await?)
             }
         };
-        // 上游生成期间也允许切换；同一批中尚未执行的调用还会在分派时检查代次。
-        let epoch = inner.sessions.permission(&params.session_id).await?;
         let tool_ctx = ToolCtx {
             session_id: params.session_id.clone(),
             prompt_id: prompt_id.clone(),

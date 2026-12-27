@@ -173,20 +173,22 @@ impl ToolOutcome {
                 ToolRecovery::NotDispatched
             });
         }
-        (started
-            && matches!(
-                code,
-                Some(
-                    "E_TIMEOUT"
-                        | "E_KILLED"
-                        | "E_TOOL_PANIC"
-                        | "E_ARTIFACT"
-                        | "E_STATE_WRITE"
-                        | "E_RESULT_READ"
-                        | "E_SERIALIZE"
-                )
-            ))
-        .then_some(ToolRecovery::OutcomeUnknown)
+        (started && code.is_some_and(Self::uncertain_after_dispatch))
+            .then_some(ToolRecovery::OutcomeUnknown)
+    }
+
+    /// 新结果和没有结构化执行事实的旧宿主日志共用同一组中断、交付失败码。
+    fn uncertain_after_dispatch(code: &str) -> bool {
+        matches!(
+            code,
+            "E_TIMEOUT"
+                | "E_KILLED"
+                | "E_TOOL_PANIC"
+                | "E_ARTIFACT"
+                | "E_STATE_WRITE"
+                | "E_RESULT_READ"
+                | "E_SERIALIZE"
+        )
     }
 }
 

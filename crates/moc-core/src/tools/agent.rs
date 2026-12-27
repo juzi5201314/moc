@@ -491,7 +491,8 @@ impl Tool for WaitAgentTool {
             .await
             .map_err(|error| ToolError::new("E_AGENT", error.to_string()))?
             {
-                crate::agents::WaitOutcome::AllSuspended(result) => {
+                crate::agents::WaitOutcome::Cancelled(result)
+                | crate::agents::WaitOutcome::AllSuspended(result) => {
                     use crate::session::entries::{FusionWait, ToolWait};
                     let agent_ids: Vec<_> =
                         result.agents.into_iter().map(|agent| agent.id).collect();

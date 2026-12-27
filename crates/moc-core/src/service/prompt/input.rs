@@ -1,9 +1,9 @@
 //! 提示输入准备：重试尾部、插件改写与用户消息持久化，顺序与原执行入口一致。
 
 use super::PromptRun;
-use super::ReplayCall;
 use super::RetryTrim;
 use super::request::project_input;
+use super::retry::RetryTail;
 use super::retry::trim_failed_tail;
 use super::skills::apply_skill_invocation;
 use crate::service::CoreInner;
@@ -20,7 +20,7 @@ pub(super) struct Prepared {
     pub(super) state_snapshot: crate::session::state::SessionMetadata,
     pub(super) project: crate::service::runtime::PromptProject,
     pub(super) model: crate::ResolvedModel,
-    pub(super) replay_calls: Option<Vec<ReplayCall>>,
+    pub(super) replay_calls: Option<RetryTail>,
     pub(super) user_message: Option<Message>,
     pub(super) user_entry_id: Option<String>,
     pub(super) plugins: Arc<moc_plugin::PluginHost>,
@@ -138,7 +138,7 @@ pub(super) async fn prepare(
         .map_err(to_rpc)?
         .with_fast_mode(state_snapshot.session.fast_mode);
     // `/retry` 只接续明确未派发的工具和已核实身份的等待，其余结果保留在历史中。
-    let mut replay_calls: Option<Vec<ReplayCall>> = None;
+    let mut replay_calls = None;
     let mut prepared_sidekick: Option<crate::agents::sidekick::PreparedResume> = None;
     let mut abandoned_ptc_journals = Vec::new();
     let mut input_image_names = Vec::new();
