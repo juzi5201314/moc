@@ -104,6 +104,8 @@ irm https://moc.harnes.si/install.ps1 | iex
 
 Windows 默认安装到 `%LOCALAPPDATA%\moc\bin` 并加入用户 `PATH`（支持 `-InstallDir` 或 `MOC_INSTALL_DIR`）。下载文件先暂存于安装目录内，通过哈希与版本校验后再原子替换现有程序。
 
+异常退出后，再次运行安装脚本或 `moc update` 时会检查各自遗留超过一天的临时文件，跳过仍在使用的文件或目录。Windows 上只有在目标程序存在时才清理旧的回滚副本。
+
 安装器选版规则：首次安装默认选取当前平台附件齐全的最高稳定版；尚无稳定版时自动选取最高 beta（一旦已有可用稳定版，稳定通道会继续留在稳定版，不会回退到 beta）。如需安装 rc 可传入 `--rc` / `-Channel rc`，指定 `--version` / `-Version` 则安装精确版本。目标目录已有程序时，重复执行安装脚本会直接调用现有程序的 `update` 按当前通道升级。
 
 安装完成后可通过内置命令升级：
