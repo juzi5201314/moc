@@ -152,7 +152,7 @@ pub(crate) struct CoreInner {
     pub shutdown: tokio_util::sync::CancellationToken,
     /// 进程级优雅停机休眠标志：置位后取消信号按休眠保存（`Suspended`）而非人工终止（`Stopped`）。
     pub hibernating: AtomicBool,
-    /// 正在执行 `/pause` 休眠的会话树 ID 集合。
+    /// 正在休眠的会话树 ID 集合。
     pub hibernating_sessions: RwLock<std::collections::HashSet<String>>,
     /// 用户显式发起 `session/cancel` 正在收尾中的会话 ID 集合（优先于休眠，确保 Esc 必为 Cancelled）。
     pub user_cancelled_sessions: RwLock<std::collections::HashSet<String>>,

@@ -43,11 +43,11 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
 | `Ctrl+V` | 粘贴剪贴板图片或文本（优先图片） |
 | `Alt+↑` | 将最近一条待发送消息撤回输入框重新编辑 |
 | `Ctrl+H` | 查看快捷键帮助（随设置里的改键同步更新） |
-| `Ctrl+C` | 有选区时复制；运行中停止当前任务（连按两次退出）；空闲时清空或退出 |
+| `Ctrl+C` | 有选区时复制；空闲且有输入时连按两次清空，否则连按两次退出 |
 | `Esc` | 取消选区 → 停止生成 → 清空输入 → 空输入框双击打开消息回退；聚焦子代理时返回主会话 |
 | `←` `←` | 聚焦子代理时连按两次返回主会话 |
 
-运行中输入框有内容时，输入框下边框左侧的提示从 `Esc Stop` 换成排队键位（如 `Ctrl+Enter Queue`；开启 `queue_on_enter` 时显示为 `Ctrl+Enter Steer` / `Interrupt`），点击它与按键同义。
+停止生成后，输入 `/retry` 继续。运行中有草稿时，输入框下边框左侧的 `Esc Stop` 提示会换成可点击的排队键位（如 `Ctrl+Enter Queue`；开启 `queue_on_enter` 时显示为 `Ctrl+Enter Steer` / `Interrupt`），此时仍可按 `Esc` 停止。
 
 > 部分终端无法区分 `Ctrl+Enter` 或 `Ctrl+M`（会视为普通 `Enter`），可在 Settings 的 `UI` 页签中重新绑定快捷键。WSL 经 ConPTY（Windows Terminal 等）运行且终端不支持 kitty 键盘协议时，moc 会开启 win32-input-mode，使 `Shift+Enter` / `Ctrl+Enter` 可区分；`/doctor` 的 Keyboard 一行显示当前协议，`MOC_WIN32_INPUT=0|1` 可强制关闭或开启。`tui.toml` 只保存改动过的键位，其余跟随内置默认。
 

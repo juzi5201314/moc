@@ -139,7 +139,7 @@ settings_title = { zh = "Swarm", en = "Swarm" }
 send = { zh = "Send message", en = "Send message" }
 queue = { zh = "Queue message", en = "Queue message" }
 newline = { zh = "Insert newline", en = "Insert newline" }
-cancel = { zh = "Stop / Quit", en = "Stop / Quit" }
+cancel = { zh = "Clear / Quit", en = "Clear / Quit" }
 help = { zh = "Shortcuts", en = "Shortcuts" }
 thinking = { zh = "Cycle Thinking Detail", en = "Cycle Thinking Detail" }
 tools = { zh = "Cycle Tool Detail", en = "Cycle Tool Detail" }
@@ -464,9 +464,6 @@ perm_cleared = { zh = "已清空当前会话的沙盒授权。", en = "Cleared s
 perm_failed_fmt = { zh = "切换权限失败：%{err}", en = "Failed to switch permission: %{err}" }
 yolo_save_failed = { zh = "当前权限已切换，无法保存 YOLO 偏好：%{err}", en = "Permission changed, but the YOLO preference could not be saved: %{err}" }
 sessions_failed_fmt = { zh = "加载会话列表失败：%{err}", en = "Failed to load session list: %{err}" }
-paused_fmt = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
-nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
-pause_failed_fmt = { zh = "暂停会话失败：%{err}", en = "Failed to pause session: %{err}" }
 
 [tui.hint]
 apply = { zh = "Apply", en = "Apply" }
@@ -774,7 +771,6 @@ session.desc = { zh = "查看当前会话身份、文件路径与分类存储占
 new.desc = { zh = "新建会话", en = "Start a new session" }
 fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into an independent branch" }
 resume.desc = { zh = "恢复历史会话", en = "Resume a past session" }
-pause.desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the session and release the edit lock" }
 quit.desc = { zh = "退出 moc", en = "Quit moc" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
@@ -1109,7 +1105,7 @@ queue = { zh = "Queue message", en = "Queue message" }
 send_queue = { zh = "Send message · queue while running", en = "Send message · queue while running" }
 send_active = { zh = "Steer / interrupt while running", en = "Steer / interrupt while running" }
 newline = { zh = "Insert newline", en = "Insert newline" }
-cancel = { zh = "Stop / Quit", en = "Stop / Quit" }
+cancel = { zh = "Clear / Quit", en = "Clear / Quit" }
 focus = { zh = "Switch focus", en = "Switch focus" }
 clear = { zh = "Clear input", en = "Clear input" }
 line_start = { zh = "Line start", en = "Line start" }
@@ -1359,7 +1355,6 @@ subagent_op_failed_fmt = { zh = "子代理操作失败：%{err}", en = "Subagent
 other_process = { zh = "另一个 moc 进程", en = "another moc process" }
 locked_readonly_fmt = { zh = "该会话正被 %{holder} 占用，已按只读模式打开。", en = "Session is held by %{holder}; opened read-only." }
 no_subagents = { zh = "当前没有子代理。", en = "No subagents." }
-stopping_quit = { zh = "正在停止… 再次按 Ctrl+C 退出", en = "Stopping… press Ctrl+C again to quit" }
 ctrl_c_clear = { zh = "再次按 Ctrl+C 清空输入", en = "Press Ctrl+C again to clear input" }
 ctrl_c_quit = { zh = "再次按 Ctrl+C 退出", en = "Press Ctrl+C again to quit" }
 esc_clear = { zh = "再次按 Esc 清空输入", en = "Press Esc again to clear input" }

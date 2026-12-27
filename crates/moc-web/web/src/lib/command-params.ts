@@ -469,7 +469,6 @@ const DRAFT_PRESERVING_INSTANT_BUILTINS = new Set([
   "debuginfo",
   "session",
   "export",
-  "pause",
 ]);
 
 /** 已有正文时，该命令是否属于「无参就地执行且保留草稿」类别（例如 `/model`、`/context`、`/tools`）。 */

@@ -532,46 +532,6 @@ pub(super) fn dispatch_command(
         CommandId::Goal => goal_command(app, connection, rest),
         CommandId::Swarm => super::swarm::command(app, connection, rest),
         CommandId::Ask => ask_once(app, connection, rest),
-        CommandId::Pause => {
-            if app.read_only {
-                app.set_notice(t!("tui.queue.read_only"));
-                return;
-            }
-            let Some(session_id) = session_id else {
-                app.set_notice(t!("tui.common.no_session"));
-                return;
-            };
-            let client = connection.client.clone();
-            let events = app.events.clone();
-            moc_shared::task::spawn(async move {
-                match client
-                    .call::<moc_protocol::SessionPause>(moc_protocol::SessionPauseParams {
-                        session_id,
-                    })
-                    .await
-                {
-                    Ok(result) => {
-                        let any = result.paused_prompt
-                            || result.paused_agents > 0;
-                        let notice = if any {
-                            t!(
-                                "tui.cmd.paused_fmt",
-                                agents = result.paused_agents
-                            )
-                            .into_owned()
-                        } else {
-                            t!("tui.cmd.nothing_to_pause").into_owned()
-                        };
-                        let _ = events.send(AppEvent::Notice(notice));
-                    }
-                    Err(error) => {
-                        let _ = events.send(AppEvent::Notice(
-                            t!("tui.cmd.pause_failed_fmt", err = error.to_string()).into_owned(),
-                        ));
-                    }
-                }
-            });
-        }
         CommandId::Retry => retry(app, connection),
         CommandId::Model => app.open_model_picker(),
         CommandId::Jobs => {

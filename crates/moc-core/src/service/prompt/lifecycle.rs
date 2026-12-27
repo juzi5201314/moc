@@ -266,7 +266,7 @@ pub(crate) fn run_prompt_with_lock(
         }
     }
     // 用户取消 lead 的提示时，后台（block=false）仍在跑的 sidekick 一并停掉；
-    // 休眠（停机或 `/pause`）期间不主动停杀，让 sidekick 按 `Suspended` 保留进度。
+    // 休眠期间不主动停杀，让 sidekick 按 `Suspended` 保留进度。
     if op_ctx.cancel.is_cancelled() && !inner.is_hibernating(&session_id) {
         let pending = record.state.lock().await.pending_sidekick.clone();
         if let Some(id) = pending

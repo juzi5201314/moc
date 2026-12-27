@@ -153,7 +153,6 @@ pub fn is_draft_preserving_instant_command(id: CommandId) -> bool {
             | CommandId::DebugInfo
             | CommandId::Session
             | CommandId::Export
-            | CommandId::Pause
             | CommandId::Autonomy
             | CommandId::Permission
     )

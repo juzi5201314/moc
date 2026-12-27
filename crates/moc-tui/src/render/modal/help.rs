@@ -60,6 +60,7 @@ pub(super) fn help_lines(app: &App, max_width: usize) -> (Vec<Line<'static>>, us
             (get_key("send"), t!(send_help).into_owned()),
             (get_key("queue"), t!(queue_help).into_owned()),
             (get_key("newline"), t!("tui.help.newline").into_owned()),
+            (fixed_keys(&["esc"]), t!("tui.prompt.stop").into_owned()),
             (get_key("cancel"), t!("tui.help.cancel").into_owned()),
             (get_key("focus"), t!("tui.help.focus").into_owned()),
             (get_key("clear"), t!("tui.help.clear").into_owned()),

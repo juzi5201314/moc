@@ -408,7 +408,6 @@ describe("slash 注册表语义", () => {
     };
     const commands = [
       fromMeta(meta({ name: "debuginfo", needsSession: true })),
-      fromMeta(meta({ name: "pause", needsSession: true })),
       fromMeta(
         meta({
           name: "swarm",
@@ -474,17 +473,17 @@ describe("slash 注册表语义", () => {
         files: [{ id: "f1", name: "a.txt", size: 10, path: "/tmp/a.txt" }],
         keepDraft: { text: "", images: [], files: [], pastes: [] },
         sentDraft: {
-          text: "/pause",
+          text: "/debuginfo",
           images: [],
           files: [{ id: "f1", name: "a.txt", size: 10, path: "/tmp/a.txt" }],
           pastes: [],
         },
       };
-      useComposer.getState().setText(sid, "/pause");
+      useComposer.getState().setText(sid, "/debuginfo");
       call.mockClear();
-      expect(runSlash(sid, "/pause", commands, undefined, fakeAttachments)).toBe(true);
+      expect(runSlash(sid, "/debuginfo", commands, undefined, fakeAttachments)).toBe(true);
       expect(call).not.toHaveBeenCalled();
-      expect(useComposer.getState().drafts[sid]?.text).toBe("/pause");
+      expect(useComposer.getState().drafts[sid]?.text).toBe("/debuginfo");
 
       // 3. `/grill deep` 在非 Plan 模式下通过单次 `session/set_grill`（enter_plan: true）原子切换，不再先调 `session/plan_mode`。
       call.mockClear();

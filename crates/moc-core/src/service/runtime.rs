@@ -536,7 +536,7 @@ impl CoreInner {
         }
     }
 
-    /// 该会话当前是否处于休眠流程（进程级优雅停机或 `/pause`），且未被用户显式取消。
+    /// 该会话是否正在随进程或会话树休眠，且未被用户显式取消。
     pub(crate) fn is_hibernating(&self, session_id: &str) -> bool {
         if self.user_cancelled_sessions.read().contains(session_id) {
             return false;

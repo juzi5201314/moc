@@ -436,15 +436,6 @@ export async function retrySession(sessionId: string): Promise<void> {
   });
 }
 
-/** 休眠暂停整个会话工作树（主提示、全部子代理），保留进度等待后续 `/retry` 恢复。 */
-export async function pauseSession(
-  sessionId: string,
-): Promise<import("@/protocol/types").SessionPauseResult> {
-  return rpc.call<import("@/protocol/types").SessionPauseResult>("session/pause", {
-    session_id: sessionId,
-  });
-}
-
 /**
  * 重新作答：core 截回未回答状态、弹出提问并在作答落库后原子接力 `retry`（`auto_retry: true`），
  * 前端不再单独补发 `session/retry`，避免发起端离线后无人续跑。

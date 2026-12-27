@@ -2091,7 +2091,7 @@
         },
         {
           "const": "runtime_control",
-          "description": "会话/进程生命周期控制或运行期干预阀门（如 `/pause`、`/cancel`、`/quit`、`/swarm off`、`/goal pause`）。",
+          "description": "会话/进程生命周期控制或运行期干预阀门（如 `/cancel`、`/quit`、`/swarm off`、`/goal pause`）。",
           "type": "string"
         },
         {
@@ -14237,7 +14237,7 @@
         },
         {
           "const": "user_paused",
-          "description": "用户主动执行 `/pause` 休眠工作树。",
+          "description": "客户端请求休眠工作树。",
           "type": "string"
         },
         {

@@ -13,6 +13,7 @@ import {
   ListChecksIcon,
   Loader2Icon,
   PencilIcon,
+  PlayIcon,
   RotateCcwIcon,
 } from "lucide-react";
 import { useReducedMotion } from "motion/react";
@@ -1938,7 +1939,13 @@ function AssistantTurn({
     turn.texts.length === 0 &&
     turn.activity.length > 0 &&
     turn.activity.every((block) => block.kind === "bash");
-  const canRetry = abnormal && !commandOnly && !context.readOnly && !context.running;
+  const retry =
+    abnormal && !commandOnly && !context.readOnly && !context.running
+      ? {
+          resume: finish === "Cancelled" && !hasErrorNotice,
+          run: () => void retrySession(context.sessionId),
+        }
+      : undefined;
   const forkEntryId = commandOnly ? undefined : assistantTurnForkEntryId(turn);
   const canForkAssistant =
     Boolean(forkEntryId) &&
@@ -1946,7 +1953,7 @@ function AssistantTurn({
     !context.running &&
     !context.parentSessionId &&
     context.sessionId !== "draft-session";
-  // 非正常收尾时，在各工作段之后常显原因与 Retry。
+  // 非正常收尾时，在各工作段之后常显原因与恢复入口。
   const incompleteNotice =
     !live &&
     !commandOnly &&
@@ -2070,11 +2077,7 @@ function AssistantTurn({
           <NoticeRow
             key={segment.id}
             block={segment.block}
-            onRetry={
-              canRetry && segment === errorNotice
-                ? () => void retrySession(context.sessionId)
-                : undefined
-            }
+            retry={segment === errorNotice ? retry : undefined}
           />
         );
     }
@@ -2190,7 +2193,7 @@ function AssistantTurn({
               ? t("th.empty_reply_reason", { reason: finishText })
               : t("th.empty_reply"),
           }}
-          onRetry={canRetry ? () => void retrySession(context.sessionId) : undefined}
+          retry={retry}
         />
       )}
 
@@ -2202,7 +2205,7 @@ function AssistantTurn({
             tone: incompleteInfo.tone,
             text: incompleteInfo.text,
           }}
-          onRetry={canRetry ? () => void retrySession(context.sessionId) : undefined}
+          retry={retry}
         />
       )}
 
@@ -2367,10 +2370,10 @@ function splitNoticeText(text: string): { summary: string; detail?: string } {
 
 function NoticeRow({
   block,
-  onRetry,
+  retry,
 }: {
   block: Extract<Block, { kind: "status" }>;
-  onRetry?: () => void;
+  retry?: { resume: boolean; run: () => void };
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -2439,7 +2442,7 @@ function NoticeRow({
             </span>
           )}
         </div>
-        {(detail || onRetry) && (
+        {(detail || retry) && (
           <div className="flex shrink-0 items-center gap-2">
             {detail && (
               <button
@@ -2457,15 +2460,15 @@ function NoticeRow({
                 />
               </button>
             )}
-            {onRetry && (
+            {retry && (
               <Button
                 size="xs"
-                variant="secondary"
+                variant={retry.resume ? "success" : "secondary"}
                 className="-my-1 h-7 shrink-0 rounded-lg px-2.5 text-xs [&_svg:not([class*='size-'])]:size-3.5"
-                onClick={onRetry}
+                onClick={retry.run}
               >
-                <RotateCcwIcon className="size-3.5" />
-                {t("th.retry_short")}
+                {retry.resume ? <PlayIcon /> : <RotateCcwIcon />}
+                {t(retry.resume ? "cb.resume_work" : "th.retry_short")}
               </Button>
             )}
           </div>

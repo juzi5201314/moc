@@ -197,7 +197,7 @@ impl AgentSupervisor {
         removed
     }
 
-    /// 批量移除指定会话树中的全部待恢复子代理（`/pause` 或会话删除时调用）。
+    /// 休眠或删除会话树时，批量移除其中的待恢复子代理。
     pub(crate) fn remove_sessions(&self, session_ids: &[String]) {
         if session_ids.is_empty() {
             return;

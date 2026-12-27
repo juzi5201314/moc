@@ -49,7 +49,7 @@ const WARNING_TTL: std::time::Duration = std::time::Duration::from_secs(8);
 pub enum CtrlCPending {
     /// 输入框非空时首次按 Ctrl+C，再次按下清空输入框。
     ClearPrompt,
-    /// 输入框为空（或中止 Prompt 后）首次按 Ctrl+C，再次按下退出应用。
+    /// 运行中或输入框为空时首次按 Ctrl+C，再次按下退出应用。
     Quit,
 }
 
@@ -267,7 +267,7 @@ pub struct App {
     /// 本帧画出的可点击键位（提示条、回退 dock 等）：点中等价于按下该键。
     /// 模态绘制时整表重建，底层界面的键位不会漏到模态上。
     pub key_hits: Vec<crate::render::labels::KeyHit>,
-    /// 输入框下边框左端提示（空闲「快捷键」、运行中「停止」）的命中区。
+    /// 输入框下边框左端「快捷键」或「排队」的命中区。
     pub legend_tip_area: Rect,
     /// 聚焦子代理时头部「Esc 返回」的命中区。
     pub header_back_area: Rect,

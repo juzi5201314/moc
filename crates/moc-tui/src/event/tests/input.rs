@@ -285,6 +285,24 @@ async fn terminal_event_arrows_preserve_completion_selection() {
 }
 
 #[tokio::test]
+async fn running_prompt_stops_only_on_escape() {
+    let (core, connection, mut app) = setup_test_app().await;
+    app.prompt_running = true;
+    handle_key(
+        &mut app,
+        &connection,
+        KeyModifiers::CONTROL,
+        KeyCode::Char('c'),
+    );
+    assert!(!app.cancel_requested && !app.should_quit);
+    assert!(app.has_ctrl_c_pending(CtrlCPending::Quit));
+    handle_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Esc);
+    assert!(app.cancel_requested && !app.should_quit);
+    connection.shutdown().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn ctrl_c_clears_input_when_nonempty_within_three_seconds() {
     let (core, connection, mut app) = setup_test_app().await;
     app.prompt.insert_text("hello moc");

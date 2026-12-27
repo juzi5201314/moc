@@ -14,7 +14,6 @@ import {
 import { type MsgKey, t } from "@/lib/i18n";
 import { pickConfirmPlan } from "@/lib/plan-annotation";
 import { applySessionEngine, cycleSessionEngine } from "@/lib/shortcuts";
-import { setRecoverableWork } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type {
   CommandExecutionKind,
@@ -33,7 +32,7 @@ import type {
   SkillsCompactAction,
   SwarmViewResult,
 } from "@/protocol/types";
-import { pauseSession, retrySession, sendPrompt } from "@/store/actions";
+import { retrySession, sendPrompt } from "@/store/actions";
 import { useBtw } from "@/store/btw";
 import {
   type Attachment,
@@ -657,30 +656,6 @@ export function runSlash(
           ...uploadOpts,
         });
       }
-      break;
-    case "pause":
-      void pauseSession(sessionId)
-        .then((result) => {
-          const any = result.paused_prompt || result.paused_agents > 0;
-          if (!any) {
-            toast(t("slash.nothing_to_pause"));
-            return;
-          }
-          useTranscript.getState().mutate(sessionId, (current) => {
-            setRecoverableWork(current, {
-              prompt_suspended: result.paused_prompt,
-              suspended_agents: result.paused_agents,
-              active_goal: false,
-              reason: "user_paused",
-            });
-          });
-          toast.success(
-            t("slash.paused", {
-              agents: result.paused_agents,
-            }),
-          );
-        })
-        .catch((error) => toast.error(t("slash.pause_failed", { error: errorText(error) })));
       break;
     case "retry":
       void retrySession(sessionId);

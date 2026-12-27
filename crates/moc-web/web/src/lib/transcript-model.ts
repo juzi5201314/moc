@@ -406,7 +406,7 @@ export type SessionView = {
   swarm: SwarmSummary | null;
   /** 是否存在尚未收回或接管的 Fusion 搭档交接。 */
   fusionPending: boolean;
-  /** 附着或 /pause 时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
+  /** 附着会话时的恢复摘要；蜂群中断与调度暂停以实时名册为准。 */
   recoverable: RecoverableWorkSummary | null;
   swarmRecoveryDismissed: boolean;
   /** 最近一次主操作是否在提示启动/落盘前即被服务端拒绝（`operation_finished` 无 `prompt_id`）。 */
