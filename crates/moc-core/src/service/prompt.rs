@@ -12,6 +12,7 @@ use moc_llm::Message;
 use moc_protocol::{RpcError, methods::PromptResult};
 use std::sync::Arc;
 
+pub(crate) mod degradation;
 mod failure;
 pub(crate) mod guard;
 mod input;

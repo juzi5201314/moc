@@ -21,10 +21,11 @@ impl RewindState {
             if moc_shared::model::is_projected_id(&entry.id) {
                 continue;
             }
-            // 手动命令、代理消息、运行时提醒与计划执行上下文不作为回退边界。
+            // 手动命令、代理消息、运行时提醒、疑似降智提醒与计划执行上下文不作为回退边界。
             if entry.bash.is_some()
                 || entry.agent.is_some()
                 || entry.reminder.is_some()
+                || entry.degradation.is_some()
                 || entry.plan_execution
             {
                 continue;

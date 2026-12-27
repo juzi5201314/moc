@@ -227,6 +227,18 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
             .saturating_add(terminated_jobs.iter().fold(0usize, |acc, job| {
                 acc.saturating_add(job.len()).saturating_add(24)
             })),
+        Entry::DegradationNotice { notice, .. } => notice
+            .wave_id
+            .len()
+            .saturating_add(notice.model.len())
+            .saturating_add(notice.summary.len())
+            .saturating_add(
+                notice
+                    .evidence
+                    .iter()
+                    .fold(64usize, |acc, line| acc.saturating_add(line.len())),
+            ),
+        Entry::DegradationDismiss { wave_id, .. } => wave_id.len().saturating_add(64),
         Entry::Usage { model, .. } | Entry::ModelChange { model, .. } => {
             model.len().saturating_add(96)
         }

@@ -11,6 +11,7 @@ mod bash_flow;
 mod config_management;
 mod context_content_flow;
 mod control_flow;
+mod degradation_flow;
 mod edit_flow;
 mod eocc_compaction;
 mod fast_mode_flow;

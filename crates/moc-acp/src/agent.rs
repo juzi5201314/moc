@@ -630,6 +630,7 @@ mod tests {
             job_notice: None,
             swarm_wake: None,
             response: None,
+            degradation: None,
             finish_reason: None,
             failure: None,
             error: None,

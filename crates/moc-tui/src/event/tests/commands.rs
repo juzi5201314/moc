@@ -970,6 +970,7 @@ async fn fork_command_and_rewind_modal_b_key_create_branched_sessions() {
         swarm_wake: None,
         response: None,
         compaction: None,
+        degradation: None,
         finish_reason: None,
         failure: None,
         error: None,

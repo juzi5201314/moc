@@ -59,6 +59,7 @@ use crate::methods::{
     SessionRegenerateTitleParams, SessionRenameParams, SessionRetryParams, SessionRewindParams,
     SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
     SessionSetFastModeParams, SessionSetGrillParams, SessionSetModelParams, SessionSetModelResult,
+    SessionDismissDegradationParams, SessionDismissDegradationResult,
     SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
     SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
     WebStateDocument, WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
@@ -864,6 +865,13 @@ pub trait AgentService: Send + Sync + 'static {
         ctx: RequestContext,
         params: SessionSetFastModeParams,
     ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
+
+    /// 忽略并持久化静音某一波疑似降智提醒。
+    fn session_dismiss_degradation(
+        &self,
+        ctx: RequestContext,
+        params: SessionDismissDegradationParams,
+    ) -> ServiceFuture<'_, Result<SessionDismissDegradationResult, RpcError>>;
 
     /// 查看或变更会话目标；目标活跃时每轮提示结束自动续跑，直到达成或被叫停。
     ///

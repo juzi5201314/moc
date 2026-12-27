@@ -401,6 +401,11 @@ pub(super) async fn manage(
                 tracing::warn!(%error, "清理已删除的模型记忆失败");
             }
 
+            if models_changed {
+                // 模型级实验开关变更即时生效：立刻按新配置复检当前已加载会话。
+                super::prompt::degradation::check_loaded_sessions(inner).await;
+            }
+
             if skills_changed {
                 inner.skill_indexes.write().clear();
             }

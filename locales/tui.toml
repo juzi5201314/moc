@@ -1315,6 +1315,8 @@ job_no_exit_code = { zh = "（无退出码）", en = " (no exit code)" }
 error_fmt = { zh = "错误：%{message}%{retryable}", en = "Error: %{message}%{retryable}" }
 retryable = { zh = "（可重试）", en = " (retryable)" }
 incomplete_error = { zh = "任务因错误中断", en = "Task stopped due to an error" }
+degradation_note = { zh = "疑似上游路由异常或模型降智（实验性）：%{summary}", en = "Suspected upstream routing anomaly or model degradation (experimental): %{summary}" }
+degradation_warn = { zh = "疑似降智：%{summary}", en = "Suspected degradation: %{summary}" }
 failure_cat_transport = { zh = "网络传输错误", en = "Transport error" }
 failure_cat_api = { zh = "上游 API 错误", en = "Upstream API error" }
 failure_cat_stream = { zh = "响应流中断或异常", en = "Stream interrupted or invalid" }

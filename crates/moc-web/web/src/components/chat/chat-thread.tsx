@@ -123,7 +123,7 @@ import { mergeTurnRailItems, type TurnRailItem, turnRailAnchorKey } from "@/lib/
 import { cn } from "@/lib/utils";
 import { useWindowAwareNow } from "@/lib/window-activity";
 import type { HistoryWork, ImageSource, PermissionRequestParams } from "@/protocol/types";
-import { approvePlan, retrySession } from "@/store/actions";
+import { approvePlan, dismissDegradationNotice, retrySession } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import { openFile, revealDir } from "@/store/files";
@@ -2076,6 +2076,7 @@ function AssistantTurn({
         return (
           <NoticeRow
             key={segment.id}
+            sessionId={context.sessionId}
             block={segment.block}
             retry={segment === errorNotice ? retry : undefined}
           />
@@ -2369,14 +2370,20 @@ function splitNoticeText(text: string): { summary: string; detail?: string } {
 }
 
 function NoticeRow({
+  sessionId,
   block,
   retry,
 }: {
+  sessionId?: string;
   block: Extract<Block, { kind: "status" }>;
   retry?: { resume: boolean; run: () => void };
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [dismissing, setDismissing] = useState(false);
+  const readOnly = useTranscript((state) =>
+    sessionId ? Boolean(state.bySession[sessionId]?.readOnly) : false,
+  );
   const now = useNow(Boolean(block.retryWait || block.providerWait?.deadline !== undefined));
 
   const error = block.tone === "error";
@@ -2385,7 +2392,13 @@ function NoticeRow({
   let secondary: string | undefined;
   let detail = parsed.detail;
 
-  if (block.retryWait) {
+  if (block.degradation) {
+    lead = t("th.degradation_title");
+    secondary = block.degradation.summary || undefined;
+    const hint = t("th.degradation_hint", { model: block.degradation.model });
+    const lines = (block.degradation.evidence ?? []).map((item) => `• ${item}`);
+    detail = [hint, ...lines].join("\n");
+  } else if (block.retryWait) {
     const { deadline, startedAt, attempt, maxAttempts, reason } = block.retryWait;
     const seconds = (Math.max(0, deadline - Math.max(now, startedAt)) / 1000).toFixed(1);
     if (attempt !== undefined && maxAttempts !== undefined) {
@@ -2415,6 +2428,17 @@ function NoticeRow({
     }
   }
 
+  const canDismiss = Boolean(block.degradation && sessionId && !readOnly);
+  const handleDismiss = async () => {
+    if (!block.degradation || !sessionId || dismissing) return;
+    setDismissing(true);
+    try {
+      await dismissDegradationNotice(sessionId, block.degradation.wave_id);
+    } finally {
+      setDismissing(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-start gap-2 text-ui leading-5">
@@ -2442,7 +2466,7 @@ function NoticeRow({
             </span>
           )}
         </div>
-        {(detail || retry) && (
+        {(detail || retry || canDismiss) && (
           <div className="flex shrink-0 items-center gap-2">
             {detail && (
               <button
@@ -2458,6 +2482,16 @@ function NoticeRow({
                     open && "rotate-90",
                   )}
                 />
+              </button>
+            )}
+            {canDismiss && (
+              <button
+                type="button"
+                disabled={dismissing}
+                onClick={() => void handleDismiss()}
+                className="inline-flex h-5 items-center text-xs text-text-tertiary transition-colors hover:text-foreground disabled:opacity-40"
+              >
+                {t("th.dismiss")}
               </button>
             )}
             {retry && (

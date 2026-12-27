@@ -1041,6 +1041,15 @@ mod tests {
             unreachable!()
         }
 
+        fn session_dismiss_degradation(
+            &self,
+            _: RequestContext,
+            _: moc_protocol::methods::SessionDismissDegradationParams,
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionDismissDegradationResult, RpcError>>
+        {
+            unreachable!()
+        }
+
         fn session_goal(
             &self,
             _: RequestContext,

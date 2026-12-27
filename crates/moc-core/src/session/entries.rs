@@ -496,6 +496,20 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         terminated_jobs: Vec<String>,
     },
+    /// 疑似上游路由异常或模型降智的实验性检测提醒（同 `wave_id` 的后续条目原地更新证据，不重复展示）。
+    DegradationNotice {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        notice: Box<moc_protocol::DegradationNoticeInfo>,
+    },
+    /// 用户手动静音某一波疑似降智提醒的持久化记录。
+    DegradationDismiss {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+        wave_id: String,
+    },
 }
 
 /// 非 header entry 的载荷；公共 ID 和 parent 链由 store 分配。
@@ -693,6 +707,14 @@ pub enum EntryPayload {
         reason: SuspendReasonKind,
         detail: Option<String>,
         terminated_jobs: Vec<String>,
+    },
+    /// 疑似降智/上游路由异常提醒（首次命中或同波升级证据）。
+    DegradationNotice {
+        notice: Box<moc_protocol::DegradationNoticeInfo>,
+    },
+    /// 静音某一波疑似降智提醒。
+    DegradationDismiss {
+        wave_id: String,
     },
 }
 

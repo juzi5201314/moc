@@ -154,6 +154,8 @@ const ENTRY_VARIANTS: &[&str] = &[
     "fusion_pending",
     "fusion_handoff",
     "session_suspend",
+    "degradation_notice",
+    "degradation_dismiss",
 ];
 
 #[inline(never)]
@@ -693,6 +695,26 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 reason,
                 detail,
                 terminated_jobs,
+            })
+        }
+        "degradation_notice" => {
+            let notice = take_required(&mut map, "notice")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "notice"])?;
+            Ok(Entry::DegradationNotice {
+                id,
+                parent_id,
+                at_ms,
+                notice,
+            })
+        }
+        "degradation_dismiss" => {
+            let wave_id = take_required(&mut map, "wave_id")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "wave_id"])?;
+            Ok(Entry::DegradationDismiss {
+                id,
+                parent_id,
+                at_ms,
+                wave_id,
             })
         }
         _ => unreachable!("tag 已在入口校验"),

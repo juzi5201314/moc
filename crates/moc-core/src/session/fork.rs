@@ -158,6 +158,8 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::FusionPending { .. }
             | Entry::FusionHandoff { .. }
             | Entry::SessionSuspend { .. }
+            | Entry::DegradationNotice { .. }
+            | Entry::DegradationDismiss { .. }
             | Entry::WorkflowActivated { .. }
     )
 }

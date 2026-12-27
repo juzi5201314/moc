@@ -266,6 +266,7 @@ field_model = { zh = "model", en = "model" }
 field_effort = { zh = "thinking effort", en = "thinking effort" }
 mismatch_field = { zh = "%{label} %{requested} → %{reported}", en = "%{label} %{requested} → %{reported}" }
 upstream_mismatch = { zh = "\n[警告：上游生效配置与请求不一致：%{detail}]", en = "\n[Warning: upstream effective config differs from request: %{detail}]" }
+degradation_notice = { zh = "\n[警告（实验性）：疑似上游路由异常或模型降智：%{summary}]", en = "\n[Warning (experimental): suspected upstream routing anomaly or model degradation: %{summary}]" }
 error = { zh = "\n[错误：%{message}]", en = "\n[Error: %{message}]" }
 engine = { zh = "\n[Engine: %{engine}]", en = "\n[Engine: %{engine}]" }
 autonomy = { zh = "\n[Autonomy: %{autonomy}]", en = "\n[Autonomy: %{autonomy}]" }

@@ -2758,4 +2758,63 @@ describe("瞬态通知标记与活动工具路径索引", () => {
         .map((b) => b.text),
     ).toEqual(["上下文压缩失败: timeout", "HTTP 502 Bad Gateway"]);
   });
+
+  it("疑似降智提醒支持历史水合、同波原地升级与静音移除", () => {
+    const active = {
+      id: "d1",
+      at_ms: 10,
+      message: { role: "Custom" as const, content: [] },
+      degradation: {
+        wave_id: "wave_1",
+        model: "p/m",
+        signals: ["upstream_tokens"],
+        summary: "token 2.15×",
+        evidence: ["ev1"],
+        dismissed: false,
+      },
+    };
+    const dismissed = {
+      id: "d2",
+      at_ms: 20,
+      message: { role: "Custom" as const, content: [] },
+      degradation: {
+        wave_id: "wave_old",
+        model: "p/m",
+        signals: ["upstream_tokens"],
+        summary: "token 2.00×",
+        evidence: ["old"],
+        dismissed: true,
+      },
+    };
+    const view = createView(INFO);
+    view.blocks = entriesToBlocks([dismissed, active]);
+    const degBlocks = () =>
+      view.blocks.filter(
+        (b): b is Extract<Block, { kind: "status" }> =>
+          b.kind === "status" && Boolean(b.degradation),
+      );
+    expect(degBlocks()).toHaveLength(1);
+    expect(degBlocks()[0]?.degradation?.wave_id).toBe("wave_1");
+
+    // 同波升级原地替换，不堆叠第二条。
+    applyUpdate(view, {
+      type: "degradation_notice",
+      entry_id: "d3",
+      at_ms: 30,
+      notice: {
+        wave_id: "wave_1",
+        model: "p/m",
+        signals: ["upstream_tokens", "behavior_loop"],
+        summary: "token 2.15× · loop",
+        evidence: ["ev1", "ev2"],
+        dismissed: false,
+      },
+    });
+    expect(degBlocks()).toHaveLength(1);
+    expect(degBlocks()[0]?.degradation?.evidence).toEqual(["ev1", "ev2"]);
+
+    // 静音事件移除该波提醒。
+    applyUpdate(view, { type: "degradation_dismissed", wave_id: "wave_1" });
+    expect(degBlocks()).toHaveLength(0);
+  });
 });

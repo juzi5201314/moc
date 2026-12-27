@@ -551,6 +551,51 @@ impl App {
         self.blocks.push(Entry::new(Block::Note { text, tone }));
     }
 
+    /// 原地插入或升级同一波疑似降智便签，避免重复刷屏。
+    pub fn upsert_degradation_note(&mut self, wave_id: &str, text: String) {
+        if let Some(previous) = self.degradation_notes.get(wave_id)
+            && let Some(entry) = self.blocks.iter_mut().rev().find(|entry| {
+                matches!(
+                    &entry.block,
+                    Block::Note {
+                        text: existing,
+                        tone: crate::transcript::NoteTone::Warn,
+                    } if existing == previous
+                )
+            })
+        {
+            if let Block::Note { text: slot, .. } = &mut entry.block {
+                *slot = text.clone();
+            }
+            entry.touch();
+            self.degradation_notes.insert(wave_id.to_owned(), text);
+            self.view_gen += 1;
+            return;
+        }
+        self.push_note(text.clone(), crate::transcript::NoteTone::Warn);
+        self.degradation_notes.insert(wave_id.to_owned(), text);
+    }
+
+    /// 同步隐藏已被静音的疑似降智便签。
+    pub fn dismiss_degradation_note(&mut self, wave_id: &str) {
+        let Some(previous) = self.degradation_notes.remove(wave_id) else {
+            return;
+        };
+        if let Some(pos) = self.blocks.iter().rposition(|entry| {
+            matches!(
+                &entry.block,
+                Block::Note {
+                    text: existing,
+                    tone: crate::transcript::NoteTone::Warn,
+                } if existing == &previous
+            )
+        }) {
+            self.blocks.remove(pos);
+            self.rebuild_tool_indices();
+            self.view_gen += 1;
+        }
+    }
+
     /// 隐式 todo 提醒：按工具样式插入一条占位块，让用户知道刚刚注入了一次提醒。
     pub fn push_todo_reminder(&mut self) {
         self.push_block(Block::Tool(Box::new(ToolCallBlock {

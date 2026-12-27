@@ -31,7 +31,8 @@ use moc_protocol::methods::{
     ServerCapabilities, ServerInfo, SessionAttachParams, SessionAttachResult, SessionBash,
     SessionBtw, SessionCancelParams, SessionCancelResult, SessionCompact, SessionCompactParams,
     SessionContextContentParams, SessionContextParams, SessionContinuationHoldParams,
-    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionForkResult,
+    SessionDeleteParams, SessionDetachParams, SessionDismissDegradationParams,
+    SessionDismissDegradationResult, SessionForkParams, SessionForkResult,
     SessionGoalParams, SessionGoalResult, SessionInfo,
     SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
     SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
@@ -1350,6 +1351,18 @@ impl AgentService for Core {
         control::check_session_action(&self.inner, &params.session_id, SessionAction::ConfigChange)
             .await?;
         session_config::session_set_fast_mode(self, ctx, params).await
+        })
+    }
+
+    fn session_dismiss_degradation(
+        &self,
+        ctx: RequestContext,
+        params: SessionDismissDegradationParams,
+    ) -> ServiceFuture<'_, Result<SessionDismissDegradationResult, RpcError>> {
+        Box::pin(async move {
+        self.inner
+            .ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
+        session_config::session_dismiss_degradation(self, ctx, params).await
         })
     }
 

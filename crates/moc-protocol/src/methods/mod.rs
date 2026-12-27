@@ -168,12 +168,13 @@ pub use resources::{
 pub use session::ContextCompaction;
 pub use session::{
     CompactResult, CompactStage, ContextContentResult, ContextContentSection, ContextReadResult,
-    ContextUsageResult, ContextUsageSection, FailureCategory, FailurePhase, GoalAction,
+    ContextUsageResult, ContextUsageSection, DegradationNoticeInfo, FailureCategory, FailurePhase, GoalAction,
     GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, ModelSwitchOverflow, ModelUsageSummary,
     PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SessionAutonomy, SessionCompact,
     SessionCompactParams, SessionContext, SessionContextClose, SessionContextCloseParams,
     SessionContextContent, SessionContextContentParams, SessionContextParams, SessionContextRead,
-    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionEngine, SessionFork,
+    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionDismissDegradation,
+    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionEngine, SessionFork,
     SessionForkParams, SessionForkResult, SessionGoal,
     SessionGoalParams, SessionGoalResult, SessionInfo, SessionList, SessionListParams,
     SessionListResult, SessionLoad, SessionLoadPage, SessionLoadPageParams, SessionLoadPageResult,
@@ -277,6 +278,10 @@ mod tests {
             (
                 <SessionSetFastMode as Method>::NAME,
                 "session/set_fast_mode",
+            ),
+            (
+                <SessionDismissDegradation as Method>::NAME,
+                "session/dismiss_degradation",
             ),
             (<SessionGoal as Method>::NAME, "session/goal"),
             (<SessionPlanMode as Method>::NAME, "session/plan_mode"),
@@ -401,6 +406,7 @@ mod tests {
         client::<SessionSetAutonomy>();
         client::<SessionSetModel>();
         client::<SessionSetFastMode>();
+        client::<SessionDismissDegradation>();
         client::<SessionGoal>();
         client::<SessionPlanMode>();
         client::<SessionSetGrill>();

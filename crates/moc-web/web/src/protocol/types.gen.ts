@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: c416186ab187c332
+// schema sha256: 00bab9f5d26594ef
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1767,6 +1767,22 @@ export type SessionUpdate =
        */
       prompt_id: string;
       type: "upstream_mismatch";
+    }
+  | {
+      /**
+       * 写入时间的 UNIX 毫秒时间戳。
+       */
+      at_ms: number;
+      /**
+       * 对应的会话日志条目 ID。
+       */
+      entry_id: string;
+      notice: DegradationNoticeInfo1;
+      type: "degradation_notice";
+    }
+  | {
+      type: "degradation_dismissed";
+      wave_id: string;
     }
   | {
       /**
@@ -3812,6 +3828,38 @@ export interface ContextUsageSection {
   tokens: number;
 }
 /**
+ * 疑似上游路由异常或模型降智的实验性检测提醒（仅供前端展示与静音，不进入模型上下文）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DegradationNoticeInfo".
+ */
+export interface DegradationNoticeInfo {
+  /**
+   * 用户是否已手动忽略当前这一波提醒。
+   */
+  dismissed?: boolean;
+  /**
+   * 展开 `Details` 展示的详细数值证据。
+   */
+  evidence?: string[];
+  /**
+   * 触发该提醒时的模型选择器。
+   */
+  model: string;
+  /**
+   * 命中的检测通道（如 `"upstream_tokens"`、`"behavior_loop"`）。
+   */
+  signals?: string[];
+  /**
+   * 折叠态单行展示的核心指标简写。
+   */
+  summary: string;
+  /**
+   * 同一波异常的稳定标识；后续升级证据与点击 Dismiss 均按此 ID 原地关联。
+   */
+  wave_id: string;
+}
+/**
  * 一段连续变更：变更行 + 两侧上下文行。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -4504,6 +4552,10 @@ export interface TranscriptEntry {
    * 压缩 checkpoint 的展示投影，message 为空 Custom 消息。
    */
   compaction?: CompactionInfo | null;
+  /**
+   * 疑似降智/上游路由异常提醒的展示投影，message 为空 Custom 消息，不进入模型上下文。
+   */
+  degradation?: DegradationNoticeInfo | null;
   /**
    * 进程内保留的提示失败报错正文；不写入 JSONL 日志，也不进入模型上下文，供同进程回放与切换会话展示。
    */
@@ -6856,6 +6908,28 @@ export interface SessionDetachParams {
   subscription_id: string;
 }
 /**
+ * `session/dismiss_degradation` 的参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDismissDegradationParams".
+ */
+export interface SessionDismissDegradationParams {
+  session_id: string;
+  wave_id: string;
+}
+/**
+ * `session/dismiss_degradation` 的返回结果。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionDismissDegradationResult".
+ */
+export interface SessionDismissDegradationResult {
+  /**
+   * 本次是否实际写入了新的静音记录（已静音时幂等返回 `false`）。
+   */
+  dismissed: boolean;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "SessionExportParams".
  */
@@ -8365,6 +8439,35 @@ export interface UpstreamFieldMismatch {
   requested: string;
 }
 /**
+ * 疑似上游路由异常或模型降智的实验性检测提醒（仅供前端展示与静音，不进入模型上下文）。
+ */
+export interface DegradationNoticeInfo1 {
+  /**
+   * 用户是否已手动忽略当前这一波提醒。
+   */
+  dismissed?: boolean;
+  /**
+   * 展开 `Details` 展示的详细数值证据。
+   */
+  evidence?: string[];
+  /**
+   * 触发该提醒时的模型选择器。
+   */
+  model: string;
+  /**
+   * 命中的检测通道（如 `"upstream_tokens"`、`"behavior_loop"`）。
+   */
+  signals?: string[];
+  /**
+   * 折叠态单行展示的核心指标简写。
+   */
+  summary: string;
+  /**
+   * 同一波异常的稳定标识；后续升级证据与点击 Dismiss 均按此 ID 原地关联。
+   */
+  wave_id: string;
+}
+/**
  * `session/update` 的参数（协议 2.0 封装：带订阅身份、epoch、单调 seq 与可选操作 ID）。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -8911,6 +9014,22 @@ export interface SessionUpdateParams {
          */
         prompt_id: string;
         type: "upstream_mismatch";
+      }
+    | {
+        /**
+         * 写入时间的 UNIX 毫秒时间戳。
+         */
+        at_ms: number;
+        /**
+         * 对应的会话日志条目 ID。
+         */
+        entry_id: string;
+        notice: DegradationNoticeInfo1;
+        type: "degradation_notice";
+      }
+    | {
+        type: "degradation_dismissed";
+        wave_id: string;
       }
     | {
         /**

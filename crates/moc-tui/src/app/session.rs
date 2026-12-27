@@ -89,6 +89,7 @@ impl App {
         }
         self.tool_indices.clear();
         self.seen_user_entries.clear();
+        self.degradation_notes.clear();
         for (index, entry) in self.blocks.iter().enumerate() {
             if let Block::Tool(tool) = &entry.block {
                 self.tool_indices.insert(tool.id.clone(), index);

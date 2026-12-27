@@ -506,6 +506,7 @@ pub(super) fn run_prompt_locked<'a>(
                     .await
                     {
                         Ok(report) => {
+                            super::degradation::check_and_notify(&inner, &params.session_id).await;
                             if !report.created_headroom {
                                 tracing::warn!(
                                     session_id = %params.session_id,
@@ -933,7 +934,10 @@ pub(super) fn run_prompt_locked<'a>(
                         )
                         .await
                         {
-                            Ok(report) if report.created_headroom => {}
+                            Ok(report) if report.created_headroom => {
+                                super::degradation::check_and_notify(&inner, &params.session_id)
+                                    .await;
+                            }
                             Ok(_) => {
                                 let message = format!(
                                     "{error}; overflow recovery did not create enough context space"
@@ -1274,7 +1278,11 @@ pub(super) fn run_prompt_locked<'a>(
                         )
                         .await
                         {
-                            Ok(report) => report,
+                            Ok(report) => {
+                                super::degradation::check_and_notify(&inner, &params.session_id)
+                                    .await;
+                                report
+                            }
                             Err(crate::CoreError::Llm(error))
                                 if suspend_member(&error) && !cancel.is_cancelled() =>
                             {
@@ -1468,6 +1476,9 @@ pub(super) fn run_prompt_locked<'a>(
                         prompt_id: prompt_id.clone(),
                         fields: mismatches.clone(),
                     });
+                }
+                if !interrupted {
+                    super::degradation::check_and_notify(&inner, &params.session_id).await;
                 }
                 crate::service::record_model_usage(
                     &inner,

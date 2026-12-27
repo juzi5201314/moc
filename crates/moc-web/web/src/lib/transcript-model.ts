@@ -13,6 +13,7 @@ import type {
   CompactStage,
   ContentPart,
   ContextUsageResult,
+  DegradationNoticeInfo,
   FinishReason,
   GoalView,
   GrillDecision,
@@ -284,6 +285,8 @@ export type Block =
       transient?: { promptId: string };
       /** 上下文压缩状态标记：渲染为对话流中的居中发丝分隔条而非普通活动行。 */
       compaction?: CompactionStatus;
+      /** 疑似降智/上游路由异常提醒（独立于工作流折叠，支持展开证据与静音当前波次）。 */
+      degradation?: DegradationNoticeInfo;
     }
   | {
       kind: "plan";
@@ -1065,6 +1068,21 @@ function completedCompaction(
   };
 }
 
+function degradationStatusBlock(
+  id: string,
+  entryId: string | undefined,
+  info: DegradationNoticeInfo,
+): Extract<Block, { kind: "status" }> {
+  return {
+    kind: "status",
+    id,
+    entryId,
+    tone: "warn",
+    text: info.summary,
+    degradation: info,
+  };
+}
+
 /**
  * 把 transcript 条目转成块序列。`idPrefix` 让同一会话多次分页的 id 不冲突。
  * 同批旧页按时间顺序共享工具索引，后一页的结果可直接回填前一页尚未提交的调用。
@@ -1101,6 +1119,12 @@ export function entriesToBlocks(
     const history = deferred?.length ? { id: entry.id } : undefined;
     if (entry.compaction) {
       blocks.push(completedCompaction(nextId(), entry.id, entry.compaction));
+      continue;
+    }
+    if (entry.degradation) {
+      if (!entry.degradation.dismissed) {
+        blocks.push(degradationStatusBlock(nextId(), entry.id, entry.degradation));
+      }
       continue;
     }
     if (entry.bash) {
@@ -2915,6 +2939,29 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           code: update.code,
           message: update.message,
         }),
+      );
+      break;
+    case "degradation_notice": {
+      const existing = view.blocks.find(
+        (block) => block.kind === "status" && block.degradation?.wave_id === update.notice.wave_id,
+      );
+      if (update.notice.dismissed) {
+        if (existing) {
+          view.blocks = view.blocks.filter((block) => block !== existing);
+        }
+        break;
+      }
+      if (existing?.kind === "status") {
+        existing.degradation = update.notice;
+        existing.text = update.notice.summary;
+      } else {
+        view.blocks.push(degradationStatusBlock(nextId(view), update.entry_id, update.notice));
+      }
+      break;
+    }
+    case "degradation_dismissed":
+      view.blocks = view.blocks.filter(
+        (block) => !(block.kind === "status" && block.degradation?.wave_id === update.wave_id),
       );
       break;
     case "title_changed":

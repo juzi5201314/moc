@@ -185,6 +185,7 @@ define_routes![
     (SessionSetPermission, SessionSetPermission, handle_session_set_permission, session_set_permission),
     (SessionSetModel, SessionSetModel, handle_session_set_model, session_set_model),
     (SessionSetFastMode, SessionSetFastMode, handle_session_set_fast_mode, session_set_fast_mode),
+    (SessionDismissDegradation, SessionDismissDegradation, handle_session_dismiss_degradation, session_dismiss_degradation),
     (SessionGoal, SessionGoal, handle_session_goal, session_goal),
     (SwarmStart, SwarmStart, handle_swarm_start, swarm_start),
     (SwarmControl, SwarmControl, handle_swarm_control, swarm_control),

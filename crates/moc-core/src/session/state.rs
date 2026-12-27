@@ -14,7 +14,7 @@ use super::entries::Entry;
 use super::entries::PtcStateChange;
 use super::entries::UserInput;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -339,6 +339,10 @@ pub struct SessionState {
     pub(crate) fusion_handoff: Option<super::entries::FusionHandoffRecord>,
     /// 最近一次已持久化的挂起/休眠记录；新一轮输入或重置时清零。
     pub last_suspend: Option<PersistedSuspend>,
+    /// 已投影进 transcript 的疑似降智提醒波次（`wave_id` → transcript 下标），供同波原地更新与 Dismiss。
+    pub(crate) degradation_waves: HashMap<String, usize>,
+    /// 用户已点击 Dismiss 静音的降智波次集合（随会话持久化）。
+    pub(crate) dismissed_degradation_waves: HashSet<String>,
     /// 回放阶段收集的尚未送达父模型的 `AgentResult` 通知；仅在 `finalize_replay` 转入 `notices`。
     pub(super) pending_agent_result_notices: Vec<SessionNotice>,
     /// 冷回放进行中：暂以字节长度估算历史 token，待 `finalize_replay` 仅对可见上下文执行一次精确分词。
@@ -629,6 +633,8 @@ impl SessionState {
             pending_sidekick: None,
             fusion_handoff: None,
             last_suspend: None,
+            degradation_waves: HashMap::new(),
+            dismissed_degradation_waves: HashSet::new(),
             pending_agent_result_notices: Vec::new(),
             notices: Vec::new(),
             reminder_digests: BTreeMap::new(),
@@ -747,7 +753,7 @@ impl SessionState {
     /// 把已写入的 entry 应用到会话状态，并可选地为内存中的 `TranscriptEntry` 附着有界报错正文。
     pub(super) fn apply_entry_with_error(&mut self, entry: Entry, runtime_error: Option<String>) {
         self.session.updated_at_ms = self.session.updated_at_ms.max(entry.at_ms());
-        let projected = entry.transcript_entry().map(|mut projected| {
+        let mut projected = entry.transcript_entry().map(|mut projected| {
             if let Some(error) = runtime_error.and_then(|raw| bound_runtime_error(&raw)) {
                 projected.error = Some(error);
             }
@@ -1374,6 +1380,53 @@ impl SessionState {
                     at_ms: *at_ms,
                 });
             }
+            Entry::DegradationNotice { notice, .. } => {
+                let dismissed =
+                    notice.dismissed || self.dismissed_degradation_waves.contains(&notice.wave_id);
+                if dismissed {
+                    self.dismissed_degradation_waves
+                        .insert(notice.wave_id.clone());
+                }
+                if let Some(&pos) = self.degradation_waves.get(&notice.wave_id) {
+                    // 同波升级证据时原地更新既有条目，避免在对话流里堆叠多行。
+                    if let Some(slot) = Arc::make_mut(&mut self.transcript).get_mut(pos) {
+                        let mut updated = (**slot).clone();
+                        let mut next = (**notice).clone();
+                        next.dismissed = dismissed
+                            || updated
+                                .degradation
+                                .as_ref()
+                                .is_some_and(|old| old.dismissed);
+                        updated.degradation = Some(next);
+                        *slot = Arc::new(updated);
+                    }
+                    projected = None;
+                } else {
+                    if dismissed
+                        && let Some(item) = projected.as_mut()
+                    {
+                        let mut updated = (**item).clone();
+                        if let Some(deg) = updated.degradation.as_mut() {
+                            deg.dismissed = true;
+                        }
+                        *item = Arc::new(updated);
+                    }
+                    self.degradation_waves
+                        .insert(notice.wave_id.clone(), self.transcript.len());
+                }
+            }
+            Entry::DegradationDismiss { wave_id, .. } => {
+                self.dismissed_degradation_waves.insert(wave_id.clone());
+                if let Some(&pos) = self.degradation_waves.get(wave_id)
+                    && let Some(slot) = Arc::make_mut(&mut self.transcript).get_mut(pos)
+                {
+                    let mut updated = (**slot).clone();
+                    if let Some(deg) = updated.degradation.as_mut() {
+                        deg.dismissed = true;
+                    }
+                    *slot = Arc::new(updated);
+                }
+            }
         }
         let persisted_anchor = match &entry {
             Entry::Message {
@@ -1464,10 +1517,11 @@ impl SessionState {
     fn order_tool_group(&mut self) {
         let end = self.transcript.len();
         let mut start = end - 1;
-        // 压缩展示条目不进入模型上下文，也不切断并行工具结果的配对组。
+        // 压缩与疑似降智展示条目不进入模型上下文，也不切断并行工具结果的配对组。
         while start > 0
             && (self.transcript[start - 1].message.role == Role::Tool
-                || self.transcript[start - 1].compaction.is_some())
+                || self.transcript[start - 1].compaction.is_some()
+                || self.transcript[start - 1].degradation.is_some())
         {
             start -= 1;
         }
@@ -1484,7 +1538,7 @@ impl SessionState {
         }
         let mut ranks = Vec::with_capacity(end - start);
         for entry in &self.transcript[start..end] {
-            if entry.compaction.is_some() {
+            if entry.compaction.is_some() || entry.degradation.is_some() {
                 ranks.push(None);
                 continue;
             }

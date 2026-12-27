@@ -308,6 +308,8 @@ pub(super) struct ModelDocument {
     pub pricing: Option<ModelPricingOverride>,
     /// 是否支持 Fast Mode；开启后前端显示开关，会话打开开关时请求带 `service_tier = "fast"`。
     pub fast_mode: bool,
+    /// 高度实验性：是否启用疑似上游路由异常或模型降智检测（默认关闭，修改后即时生效）。
+    pub detect_degradation: bool,
     /// 图片生成模型：仅在 Image Playground 可见，Agent 主界面隐藏。
     pub image_gen: bool,
 }
@@ -328,6 +330,7 @@ impl Default for ModelDocument {
             compat: ModelCompat::default(),
             pricing: None,
             fast_mode: false,
+            detect_degradation: false,
             image_gen: false,
         }
     }
@@ -430,6 +433,8 @@ pub struct ResolvedModel {
     pub pricing: Option<ModelPricingOverride>,
     /// 模型配置了 `fast_mode = true`，即上游接受 `service_tier = "fast"`。
     pub fast_mode: bool,
+    /// 高度实验性：启用该模型的疑似降智 / 上游路由异常启发式检测。
+    pub detect_degradation: bool,
     /// 是否为图片生成模型（仅 Image Playground 可见）。
     pub image_gen: bool,
     /// 供应商协议配置。
@@ -833,6 +838,7 @@ impl ResolvedProvider {
             thinking_levels,
             pricing: model.pricing,
             fast_mode: model.fast_mode,
+            detect_degradation: model.detect_degradation,
             image_gen: model.image_gen,
             llm,
             max_concurrency: self.max_concurrency,

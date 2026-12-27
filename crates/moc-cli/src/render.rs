@@ -346,6 +346,17 @@ impl Renderer {
                     t!("cli.render.upstream_mismatch", detail = detail)
                 );
             }
+            SessionUpdate::DegradationNotice { notice, .. } if !notice.dismissed => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    t!(
+                        "cli.render.degradation_notice",
+                        summary = notice.summary.as_str()
+                    )
+                );
+            }
+            SessionUpdate::DegradationNotice { .. } | SessionUpdate::DegradationDismissed { .. } => {}
             SessionUpdate::Error { message, .. } => {
                 let _ = writeln!(out, "{}", t!("cli.render.error", message = message));
             }

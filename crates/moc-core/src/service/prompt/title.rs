@@ -2355,6 +2355,7 @@ mod tests {
                     swarm_wake: None,
                     response: None,
                     compaction: None,
+                    degradation: None,
                     finish_reason: None,
                     failure: None,
                     error: None,

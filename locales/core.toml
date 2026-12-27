@@ -707,6 +707,10 @@ desc = { zh = "开启音视频输入会将对应附件内容发送给供应商�
 label = { zh = "Fast Mode", en = "Fast Mode" }
 desc = { zh = "在模型选择器中启用快速模式开关。", en = "Show Fast Mode toggle in the model picker." }
 
+[core.config.keys.detect_degradation]
+label = { zh = "Degradation Detection (Experimental)", en = "Degradation Detection (Experimental)" }
+desc = { zh = "高度实验性：启发式检测疑似上游路由异常或模型降智，可能存在误报；开关后即时生效。", en = "Highly experimental: heuristically detects suspected upstream routing anomalies or model degradation (may false-positive). Takes effect immediately." }
+
 [core.config.keys.image_gen]
 label = { zh = "Image Gen", en = "Image Gen" }
 desc = { zh = "作为生图模型，仅在 Image Playground 显示。", en = "Image generation model, shown only in Image Playground." }
@@ -1911,3 +1915,10 @@ http_status = { zh = "HTTP %{status}", en = "HTTP %{status}" }
 response_too_large = { zh = "响应体积超过 %{max_mb} MiB 上限", en = "Response exceeds the %{max_mb} MiB limit" }
 parse_failed = { zh = "解析价格数据失败：%{error}", en = "Failed to parse pricing payload: %{error}" }
 empty_catalog = { zh = "返回内容未包含有效模型定价", en = "Response did not contain any valid model pricing entries" }
+
+[core.degradation]
+summary_tokens = { zh = "token %{ratio}×", en = "token %{ratio}×" }
+summary_loop = { zh = "连续 %{cycles} 轮短周期空转（重读 %{overlap}%）", en = "%{cycles} short idle compactions (%{overlap}% reread)" }
+evidence_tokens_baseline = { zh = "上游统计：连续 %{streak} 轮回报输入 token 为本地估算 %{ratio}×（%{upstream} / %{local}，会话基线 %{baseline}×）", en = "Upstream telemetry: %{streak} consecutive turns reported %{ratio}× local input tokens (%{upstream} vs %{local}; session baseline %{baseline}×)" }
+evidence_tokens_abs = { zh = "上游统计：连续 %{streak} 轮回报输入 token 为本地估算 %{ratio}×（%{upstream} / %{local}）", en = "Upstream telemetry: %{streak} consecutive turns reported %{ratio}× local input tokens (%{upstream} vs %{local})" }
+evidence_loop = { zh = "行为空转：连续 %{cycles} 个自动压缩周期仅 %{turns} 轮触发压缩、%{edits} 次代码修改，重读 %{overlap_files}/%{total_files} 个（%{overlap_pct}%）上周期未改动文件", en = "Behavior loop: %{cycles} consecutive auto-compactions in %{turns} turns with %{edits} edits, rereading %{overlap_files}/%{total_files} (%{overlap_pct}%) unmodified files from the previous cycle" }

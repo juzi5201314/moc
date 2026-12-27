@@ -21,7 +21,7 @@ pub fn model_template() -> Value {
     json!({"enabled":true,"image_gen":false,"context_window":200000,"max_output_tokens":32000,"max_request_bytes":null,"reasoning":true,
         "max_concurrency":0,"timeout_secs":null,"cache":null,
         "retry":{"max_attempts":null,"initial_backoff_secs":null,"max_backoff_secs":null,"jitter":null},
-        "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,
+        "thinking_levels":null,"input":["text"],"pricing":null,"fast_mode":false,"detect_degradation":false,
         "compat":{"max_output_tokens_field":"max_tokens","supports_stop":true,
             "supports_prompt_cache_key":true,"reasoning_field":"reasoning_content",
             "persistent_protocol":"codex",
@@ -140,6 +140,9 @@ fn rank(key: &str) -> usize {
         "reasoning" => 4,
         "thinking_levels" => 5,
         "input" => 6,
+        "fast_mode" => 7,
+        "pricing" => 8,
+        "detect_degradation" => 9,
         // 会话、工作区与实验特性
         "clm" => 0,
         "ptc" => 1,

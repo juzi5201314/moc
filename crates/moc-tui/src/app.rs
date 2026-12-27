@@ -517,6 +517,8 @@ pub struct App {
     pub attached_fusion_pending: HashMap<String, bool>,
     /// 当前会话已展示的用户消息 entry ID，用于 `UserMessageCommitted` 与 `SteeringApplied` 去重。
     pub seen_user_entries: std::collections::HashSet<String>,
+    /// 当前会话已展示的疑似降智提醒（`wave_id -> 便签原文`），用于同波原地升级与静音同步。
+    pub degradation_notes: HashMap<String, String>,
     /// Core 托管中的活跃交互：`interaction_id -> (request_id, resolved_cancel)`。
     pub active_interactions: HashMap<String, (String, tokio_util::sync::CancellationToken)>,
 }
@@ -802,6 +804,7 @@ impl App {
             attached_reviews: HashMap::new(),
             attached_fusion_pending: HashMap::new(),
             seen_user_entries: std::collections::HashSet::new(),
+            degradation_notes: HashMap::new(),
             active_interactions: HashMap::new(),
         }
     }

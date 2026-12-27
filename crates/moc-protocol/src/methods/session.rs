@@ -293,6 +293,10 @@ pub struct SessionSetModel;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionSetFastMode;
 
+/// `session/dismiss_degradation`：忽略当前这一波疑似降智提醒并持久化静音状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionDismissDegradation;
+
 /// `session/compact`：手动压缩会话上下文。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionCompact;
@@ -335,6 +339,7 @@ pub use usage::UsageSource;
 mod transcript;
 pub use transcript::CompactStage;
 pub use transcript::CompactionInfo;
+pub use transcript::DegradationNoticeInfo;
 pub use transcript::FailureCategory;
 pub use transcript::FailurePhase;
 pub use transcript::PromptFailure;
@@ -814,6 +819,24 @@ pub struct SessionSetFastModeParams {
     pub enabled: bool,
 }
 
+/// `session/dismiss_degradation` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionDismissDegradationParams {
+    pub session_id: String,
+    pub wave_id: String,
+}
+
+/// `session/dismiss_degradation` 的返回结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionDismissDegradationResult {
+    /// 本次是否实际写入了新的静音记录（已静音时幂等返回 `false`）。
+    pub dismissed: bool,
+}
+
 /// `session/set_model` 的参数：按选择器切换会话模型。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1075,6 +1098,15 @@ impl Method for SessionSetFastMode {
 }
 
 impl ClientRequest for SessionSetFastMode {}
+
+impl Method for SessionDismissDegradation {
+    const NAME: &'static str = "session/dismiss_degradation";
+    type Params = SessionDismissDegradationParams;
+    type Result = SessionDismissDegradationResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionDismissDegradation {}
 
 impl Method for SessionSetModel {
     const NAME: &'static str = "session/set_model";

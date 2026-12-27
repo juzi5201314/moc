@@ -153,6 +153,8 @@ fn retry_bookkeeping(entry: &Entry) -> bool {
             | Entry::ChildTool { .. }
             | Entry::PtcState { .. }
             | Entry::SessionSuspend { .. }
+            | Entry::DegradationNotice { .. }
+            | Entry::DegradationDismiss { .. }
             | Entry::FusionPending { .. }
             | Entry::FusionHandoff { .. }
             | Entry::SwarmCommit { .. }

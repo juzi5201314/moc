@@ -3292,6 +3292,48 @@
       ],
       "type": "object"
     },
+    "DegradationNoticeInfo": {
+      "additionalProperties": false,
+      "description": "疑似上游路由异常或模型降智的实验性检测提醒（仅供前端展示与静音，不进入模型上下文）。",
+      "properties": {
+        "dismissed": {
+          "description": "用户是否已手动忽略当前这一波提醒。",
+          "type": "boolean"
+        },
+        "evidence": {
+          "description": "展开 `Details` 展示的详细数值证据。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model": {
+          "description": "触发该提醒时的模型选择器。",
+          "type": "string"
+        },
+        "signals": {
+          "description": "命中的检测通道（如 `\"upstream_tokens\"`、`\"behavior_loop\"`）。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "折叠态单行展示的核心指标简写。",
+          "type": "string"
+        },
+        "wave_id": {
+          "description": "同一波异常的稳定标识；后续升级证据与点击 Dismiss 均按此 ID 原地关联。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wave_id",
+        "model",
+        "summary"
+      ],
+      "type": "object"
+    },
     "DiffHunk": {
       "additionalProperties": false,
       "description": "一段连续变更：变更行 + 两侧上下文行。",
@@ -9717,6 +9759,37 @@
       ],
       "type": "object"
     },
+    "SessionDismissDegradationParams": {
+      "additionalProperties": false,
+      "description": "`session/dismiss_degradation` 的参数。",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        },
+        "wave_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "wave_id"
+      ],
+      "type": "object"
+    },
+    "SessionDismissDegradationResult": {
+      "additionalProperties": false,
+      "description": "`session/dismiss_degradation` 的返回结果。",
+      "properties": {
+        "dismissed": {
+          "description": "本次是否实际写入了新的静音记录（已静音时幂等返回 `false`）。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "dismissed"
+      ],
+      "type": "object"
+    },
     "SessionEngine": {
       "description": "会话引擎：模型与工具的交互形态。\n\n引擎是会话级属性：`session/new` 或空白期（没有任何用户提示）的\n`session/set_engine` 决定一次会话的引擎；会话跑过第一条用户提示后\n[`SessionInfo::engine_locked`] 为真，引擎不能再改。\n\nplan 与 ask 不是引擎：plan 是叠加在任意引擎上的持久模式\n（[`SessionInfo::plan_active`]，`session/plan_mode` 进出），ask 是\n[`super::prompt::PromptParams::mode`] 声明的单次提示只读模式。",
       "oneOf": [
@@ -13460,6 +13533,53 @@
           "type": "object"
         },
         {
+          "description": "疑似上游路由异常或模型降智的实验性检测提醒（首次命中或同波升级证据时推送）。",
+          "properties": {
+            "at_ms": {
+              "description": "写入时间的 UNIX 毫秒时间戳。",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "entry_id": {
+              "description": "对应的会话日志条目 ID。",
+              "type": "string"
+            },
+            "notice": {
+              "$ref": "#/$defs/DegradationNoticeInfo",
+              "description": "结构化提醒与实测证据。"
+            },
+            "type": {
+              "const": "degradation_notice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "entry_id",
+            "at_ms",
+            "notice"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "用户已点击 Dismiss 静音某一波疑似降智提醒（广播给同会话在线前端同步隐藏）。",
+          "properties": {
+            "type": {
+              "const": "degradation_dismissed",
+              "type": "string"
+            },
+            "wave_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "wave_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "一条补充消息已经由 core 写入当前会话。\n\n前端收到前将该消息保留在待发送区，收到后移入转写。\n`id` 为 `session/steer` 返回的 core ID，`text` 用于事件先于 RPC 响应到达时直接展示。",
           "properties": {
             "entry_id": {
@@ -15961,6 +16081,17 @@
           ],
           "description": "压缩 checkpoint 的展示投影，message 为空 Custom 消息。"
         },
+        "degradation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DegradationNoticeInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "疑似降智/上游路由异常提醒的展示投影，message 为空 Custom 消息，不进入模型上下文。"
+        },
         "error": {
           "description": "进程内保留的提示失败报错正文；不写入 JSONL 日志，也不进入模型上下文，供同进程回放与切换会话展示。",
           "type": [
@@ -17234,6 +17365,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "SessionDetach"
+      },
+      "session/dismiss_degradation": {
+        "params": {
+          "$ref": "#/$defs/SessionDismissDegradationParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionDismissDegradationResult"
+        },
+        "type": "SessionDismissDegradation"
       },
       "session/export": {
         "params": {
