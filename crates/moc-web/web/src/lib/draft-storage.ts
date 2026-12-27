@@ -202,7 +202,7 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-/** 仅保留正文里实际引用的大粘贴块，避免落盘已删掉仅留供当前撤销栈的载荷。 */
+/** 仅保留正文里实际引用的大粘贴块，避免保存已删掉仅留供当前撤销栈的载荷。 */
 function activePastesForText(
   text: string,
   pastes: readonly TextPaste[] | undefined,
@@ -222,7 +222,7 @@ function activePastesForText(
  * - 剥离瞬态 uploading 标记；已上传文件移除冗余 blob；
  * - Ask 草稿剔除未上传完成的悬空文件，防止刷新后提交按钮永久锁定；
  * - 过滤未被正文引用的残留 pastes；
- * - 清洗后彻底为空时返回 null，触发删除而非落盘空记录。
+ * - 清洗后彻底为空时返回 null，触发删除而非写入空记录。
  */
 export function sanitizeDraftForStorage(key: string, draft: Draft | undefined): Draft | null {
   if (!draft) return null;
@@ -453,7 +453,7 @@ function estimateTextAndPastesBytes(
   return bytes;
 }
 
-/** 线性估算草稿落盘体积（零 JSON.stringify 分配，避免大 Base64/File 造成主线程卡顿）。 */
+/** 线性估算草稿存储体积（零 JSON.stringify 分配，避免大 Base64/File 造成主线程卡顿）。 */
 export function estimateDraftBytes(draft: Draft): number {
   let bytes = estimateTextAndPastesBytes(draft.text, draft.pastes);
   for (const image of draft.images) bytes += estimateImageBytes(image);
@@ -771,7 +771,7 @@ export function fitDraftToBudget(
   return { draft: current, bytes: currentBytes, degraded };
 }
 
-/** 遇到真实 QuotaExceededError 时为当前草稿构造逐级降级候选，最终兜底保正文。 */
+/** 遇到真实 QuotaExceededError 时为当前草稿构造逐级降级候选，最后至少保住正文。 */
 function buildQuotaFallbackCandidates(
   draft: Draft,
 ): Array<{ draft: Draft; reason: Exclude<DraftDegradeReason, "none"> }> {
@@ -1077,7 +1077,7 @@ export function createIndexedDbDraftBackend(dbName = DB_NAME): DraftKvBackend | 
 
 /**
  * 草稿持久化核心引擎：
- * - 串行执行每个落盘操作并通过 keyVersion 防止旧写入覆盖更新后的删除/编辑；
+ * - 串行执行每个写入操作并通过 keyVersion 防止旧写入覆盖更新后的删除/编辑；
  * - 维护轻量内存目录索引，启动与配额回收仅扫描 drafts 对象库，绝不反序列化闲置附件；
  * - 区分纯文本轻量更新与离散附件差异写入，消除持续打字时的附件写放大；
  * - 统一管理 TTL 过期、条数/字节数滚动淘汰与 QuotaExceededError 自愈，级联清理孤儿附件。
@@ -1630,7 +1630,7 @@ export class DraftStorage {
       }
     }
 
-    // 其他草稿全清空仍报配额不足：当前草稿自身超配额，逐级瘦身兜底保存正文。
+    // 其他草稿全清空仍报配额不足：当前草稿自身超配额，逐级裁剪并保底保存正文。
     for (const candidate of buildQuotaFallbackCandidates(draft)) {
       const candidateBytes = estimateDraftBytes(candidate.draft);
       const shrunk = splitDraftToLiteAndAttachments(

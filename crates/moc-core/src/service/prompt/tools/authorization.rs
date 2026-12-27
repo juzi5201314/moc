@@ -159,18 +159,7 @@ async fn confirm_dangerous(
             if let Some(chosen) = planned.into_iter().find(|item| item.scope.id == option) {
                 let covers_whole_command = matches!(chosen.grant, DangerousGrant::ExactCommand(_));
                 ctx.sandbox_grants.write().grant_dangerous(chosen.grant);
-                if let Some(persist) = chosen.persist
-                    && let Err(error) = crate::service::management::persist_sandbox_rule(
-                        &ctx.core,
-                        persist.scope,
-                        &ctx.cwd,
-                        persist.field,
-                        &persist.rule,
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化危险命令放行规则失败");
-                }
+                persist_approval(ctx, chosen.persist).await?;
                 if covers_whole_command {
                     Ok(DangerousConfirm::ApprovedCommand)
                 } else {
@@ -525,18 +514,7 @@ pub(super) async fn request_paths(
                         grants.grant_path(target, access);
                     }
                 }
-                if let Some(persist) = chosen.persist
-                    && let Err(error) = crate::service::management::persist_sandbox_rule(
-                        &ctx.core,
-                        persist.scope,
-                        &ctx.cwd,
-                        persist.field,
-                        &persist.rule,
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化允许目录规则失败");
-                }
+                persist_approval(ctx, chosen.persist).await?;
                 Ok(Authorization::Allowed(AllowedExecution::current(ctx)))
             } else {
                 Ok(Authorization::Denied)
@@ -661,18 +639,7 @@ pub(super) async fn authorize_bash(
                         }
                     }
                 }
-                if let Some(persist) = chosen.persist
-                    && let Err(error) = crate::service::management::persist_sandbox_rule(
-                        &ctx.core,
-                        persist.scope,
-                        &ctx.cwd,
-                        persist.field,
-                        &persist.rule,
-                    )
-                    .await
-                {
-                    tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化允许命令规则失败");
-                }
+                persist_approval(ctx, chosen.persist).await?;
                 Ok(Authorization::Allowed(AllowedExecution {
                     permission: target,
                     call_grants: crate::sandbox::SandboxGrants::default(),
@@ -701,6 +668,31 @@ pub(super) fn write_preview(content: &str) -> String {
     preview
 }
 
+/// 持久规则不随模式切换清空，因此提交前要在切换锁内确认审批仍属于当前代次。
+async fn persist_approval(
+    ctx: &ToolCtx,
+    persist: Option<super::authorization_scopes::PersistAction>,
+) -> Result<(), CoreError> {
+    let Some(persist) = persist else {
+        return Ok(());
+    };
+    let source = ctx.sessions.permission_source(&ctx.session_id).await?;
+    let _change = source.permission_change.lock().await;
+    if !ctx.permission_epoch.changed.is_cancelled()
+        && let Err(error) = crate::service::management::persist_sandbox_rule(
+            &ctx.core,
+            persist.scope,
+            &ctx.cwd,
+            persist.field,
+            &persist.rule,
+        )
+        .await
+    {
+        tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化放行规则失败");
+    }
+    Ok(())
+}
+
 /// 发起一次权限询问；前端不支持时返回 Unavailable，用户关闭弹窗按 Dismissed。
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn ask_permission(
@@ -726,11 +718,12 @@ pub(super) async fn ask_permission(
         body.as_deref(),
         &options,
     );
-    if let Some(option) = ctx
-        .plugins
-        .permission_requested(&event, &plugin_context)
-        .await
-    {
+    let option = tokio::select! {
+        biased;
+        _ = ctx.permission_epoch.changed.cancelled() => return Ok(PermissionAnswer::Dismissed),
+        option = ctx.plugins.permission_requested(&event, &plugin_context) => option,
+    };
+    if let Some(option) = option {
         crate::service::plugin_events::permission_resolved(
             &ctx.plugins,
             &plugin_context,
@@ -754,25 +747,28 @@ pub(super) async fn ask_permission(
         tool_call_id: tool_call_id.to_owned(),
     });
     let op = ctx.op.with_cancel(ctx.cancel.clone());
-    let outcome = ctx
-        .core
-        .request_permission_interaction(
-            &op,
-            moc_protocol::methods::PermissionRequestParams {
-                session_id: ctx.session_id.clone(),
-                prompt_id: ctx.prompt_id.clone(),
-                request_id: request_id.clone(),
-                tool_call_id: tool_call_id.to_owned(),
-                tool_name: tool_name.to_owned(),
-                title,
-                body,
-                details,
-                diff,
-                dangerous,
-                options,
-            },
-        )
-        .await;
+    let request = ctx.core.request_permission_interaction(
+        &op,
+        moc_protocol::methods::PermissionRequestParams {
+            session_id: ctx.session_id.clone(),
+            prompt_id: ctx.prompt_id.clone(),
+            request_id: request_id.clone(),
+            tool_call_id: tool_call_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            title,
+            body,
+            details,
+            diff,
+            dangerous,
+            options,
+        },
+    );
+    // 只撤销当前权限请求；独立的 ask、整轮提示和已启动的进程均不受影响。
+    let outcome = tokio::select! {
+        biased;
+        _ = ctx.permission_epoch.changed.cancelled() => crate::service::interactions::InteractionOutcome::Cancelled,
+        outcome = request => outcome,
+    };
     let (selected, answer) = match outcome {
         crate::service::interactions::InteractionOutcome::Answered(
             moc_protocol::methods::InteractionAnswer::Permission { result },

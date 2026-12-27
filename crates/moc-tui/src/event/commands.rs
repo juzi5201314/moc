@@ -293,6 +293,20 @@ pub(super) fn dispatch_command(
             });
         }
         CommandId::Agents => open_subagents(app, connection),
+        CommandId::Fork => {
+            let Some(session_id) = session_id else {
+                return;
+            };
+            let title = (!rest.trim().is_empty()).then(|| rest.trim().to_owned());
+            super::rewind::spawn_fork(
+                connection,
+                app.events.clone(),
+                session_id,
+                None,
+                title,
+                false,
+            );
+        }
         CommandId::Config => crate::settings::open(app, connection),
         CommandId::New => {
             let client = connection.client.clone();
@@ -438,7 +452,7 @@ pub(super) fn dispatch_command(
         }
         CommandId::Monitor => app.set_modal(Some(Modal::Monitor)),
         CommandId::Doctor => app.push_note(
-            crate::doctor::report(app),
+            crate::doctor::report(app, &connection.host.probe_browser()),
             crate::transcript::NoteTone::Info,
         ),
         CommandId::Help => app.set_modal(Some(Modal::Help { scroll: 0 })),

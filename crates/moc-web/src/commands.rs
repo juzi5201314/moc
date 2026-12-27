@@ -34,6 +34,24 @@ const EXPORT_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     text_available_during_task: None,
 }];
 
+const FORK_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
+    name: "title",
+    kind: ParamKind::Text,
+    required: false,
+    accepts_text: false,
+    description: "web.commands.fork.param.title.desc",
+    placeholder: "web.commands.fork.param.title.placeholder",
+    default_behavior: "web.commands.fork.param.title.default",
+    default_conflicts: &[],
+    default_requires: &[],
+    default_available_during_task: Some(false),
+    choices: &[],
+    dynamic: None,
+    text_conflicts: &[],
+    text_requires: &[],
+    text_available_during_task: Some(false),
+}];
+
 const PLAN_PARAMS: &[CommandParamSpec] = &[CommandParamSpec {
     name: "prompt",
     kind: ParamKind::Text,
@@ -608,6 +626,7 @@ fn params_for(id: CommandId) -> &'static [CommandParamSpec] {
         CommandId::Plan => PLAN_PARAMS,
         CommandId::Grill => GRILL_PARAMS,
         CommandId::Goal => GOAL_PARAMS,
+        CommandId::Fork => FORK_PARAMS,
         CommandId::Swarm => SWARM_PARAMS,
         CommandId::Autonomy => AUTONOMY_PARAMS,
         CommandId::Permission => PERMISSION_PARAMS,

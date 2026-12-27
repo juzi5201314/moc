@@ -52,6 +52,47 @@ it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会�
   }
 });
 
+it("独立计划审查提交指定重点且不触发执行", async () => {
+  const plan = {
+    plan_id: "plan-check",
+    title: "检查",
+    path: "local://plan-check.md",
+    markdown: "# 方案",
+    version: 1,
+    status: "submitted" as const,
+  };
+  const onAction = vi.fn();
+  const call = vi.spyOn(rpc, "call").mockResolvedValue({ reviews: [] });
+  const view = render(
+    <PlanReview
+      sessionId="review"
+      plan={plan}
+      onAction={onAction}
+      busy={false}
+      actionError={null}
+    />,
+    { wrapper: TooltipProvider },
+  );
+  try {
+    fireEvent.click(view.getByRole("button", { name: "Review" }));
+    fireEvent.change(view.getByLabelText("Review focus (optional)"), {
+      target: { value: "回滚风险" },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Start review" }));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("session/plan_review", {
+        session_id: "review",
+        plan_id: "plan-check",
+        focus: "回滚风险",
+      }),
+    );
+    expect(onAction).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    call.mockRestore();
+  }
+});
+
 it("计划审阅的不执行按钮变为恢复待审，恢复不会触发执行", () => {
   const plan = {
     plan_id: "plan-restore",

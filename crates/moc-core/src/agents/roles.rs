@@ -62,7 +62,10 @@ pub(crate) fn fixed_roles_for(
         // 内置角色名不能被插件冒用；禁用内置角色也不能由同名插件重新开启。
         if matches!(
             declaration.name.as_str(),
-            preset::EXPLORER_ROLE | preset::BROWSER_ROLE | preset::SIDEKICK_PRESET
+            preset::EXPLORER_ROLE
+                | preset::BROWSER_ROLE
+                | preset::SIDEKICK_PRESET
+                | preset::PLAN_REVIEWER
         ) || declaration.model == "none"
         {
             continue;
@@ -112,7 +115,10 @@ pub(crate) fn descriptions_for(
         if role.model != "none"
             && !matches!(
                 role.name.as_str(),
-                preset::EXPLORER_ROLE | preset::BROWSER_ROLE | preset::SIDEKICK_PRESET
+                preset::EXPLORER_ROLE
+                    | preset::BROWSER_ROLE
+                    | preset::SIDEKICK_PRESET
+                    | preset::PLAN_REVIEWER
             )
         {
             descriptions.insert(role.name, role.description);

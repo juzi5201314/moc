@@ -176,11 +176,11 @@ pub use transcript::read_entries_sync;
 pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
 
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
-const LISTING_CACHE: &str = ".session-list-v8.json";
+const LISTING_CACHE: &str = ".session-list-v9.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 /// 限制单次冷扫描并行解压线程数，避免多核机器在 `spawn_blocking` 内创建过多 OS 线程。
 const MAX_DECODE_WORKERS: usize = 8;
-const OBSOLETE_LISTING_CACHES: [&str; 7] = [
+const OBSOLETE_LISTING_CACHES: [&str; 8] = [
     ".session-list-v1.json",
     ".session-list-v2.json",
     ".session-list-v3.json",
@@ -188,6 +188,7 @@ const OBSOLETE_LISTING_CACHES: [&str; 7] = [
     ".session-list-v5.json",
     ".session-list-v6.json",
     ".session-list-v7.json",
+    ".session-list-v8.json",
 ];
 
 type ScanOutcome = Result<Arc<Vec<PersistedSessionSummary>>, String>;
@@ -210,7 +211,7 @@ struct CacheWriterState {
     running: bool,
 }
 
-/// 后台串行写回 `.session-list-v8.json`，避免调用方阻塞在磁盘落盘上，同时防止旧快照覆盖新快照。
+/// 后台串行写回 `.session-list-v8.json`，避免调用方阻塞在磁盘写入上，同时防止旧快照覆盖新快照。
 struct ListingCacheWriter {
     path: PathBuf,
     listing_dirty: Arc<AtomicBool>,
@@ -247,7 +248,7 @@ impl ListingCacheWriter {
             let mut state = self.state.lock();
             state.next_generation += 1;
             let generation = state.next_generation;
-            // 新快照直接覆盖尚未落盘的旧快照，确保落盘内容单调更新。
+            // 新快照直接覆盖尚未写入的旧快照，确保持久化内容单调更新。
             state.pending = Some(PendingCacheWrite {
                 generation,
                 snapshot,
@@ -451,6 +452,7 @@ pub struct PersistedSessionSummary {
     pub has_message: bool,
     pub retired_actor: bool,
     pub usage: super::state::SessionUsageSnapshot,
+    pub swarm: Option<moc_protocol::methods::SessionSwarmStatus>,
 }
 
 /// 会话文件的发现、创建、读取和删除。
@@ -462,7 +464,7 @@ pub struct SessionStore {
     listing_loaded: Arc<AtomicBool>,
     listing_load_lock: Arc<parking_lot::Mutex<()>>,
     listing_dirty: Arc<AtomicBool>,
-    /// 多个并发刷新共享同一次扫描结果，不再串行排队或阻塞在缓存落盘上。
+    /// 多个并发刷新共享同一次扫描结果，不再串行排队或阻塞在缓存写入上。
     in_flight_scan: Arc<parking_lot::Mutex<Option<InFlightScan>>>,
     next_scan_id: Arc<AtomicU64>,
     /// 仅由外部写入路径（`cache_listing` 实际变更与 `delete`）递增，避免写后读挂载到旧扫描。
@@ -1088,7 +1090,7 @@ fn ensure_listing_cache_loaded(
     if listing_loaded.load(Ordering::Acquire) {
         return;
     }
-    // v1..v7 投影字段不完整（v7 缺少累计用量与蜂群成员身份）；旧缓存作废。
+    // v1..v8 投影字段不完整（v8 缺少蜂群侧栏状态摘要）；旧缓存作废。
     for obsolete in OBSOLETE_LISTING_CACHES {
         let _ = std::fs::remove_file(root.join(obsolete));
     }
@@ -1289,6 +1291,7 @@ fn summaries_for_unlocked_sync(
                 has_message: item.has_message,
                 retired_actor: item.retired_actor,
                 usage: item.usage,
+                swarm: item.swarm,
             });
         }
     }

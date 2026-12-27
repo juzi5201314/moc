@@ -245,6 +245,15 @@ impl Tool for BashTool {
                 return Err(ToolError::new("E_TOOL_DISABLED", message));
             }
             let asynchronous = args.asynchronous;
+            let permit = if asynchronous {
+                Some(tokio::select! {
+                    biased;
+                    _ = ctx.permission_epoch.changed.cancelled() => return Err(ToolError::permission_changed()),
+                    slot = ctx.jobs.reserve(&ctx.config.tools.job, &ctx.cancel) => slot?,
+                })
+            } else {
+                None
+            };
             let job_id = next_job_id(&ctx.paths, &ctx.state).await?;
             let output_path = ctx.paths.jobs().join(format!("{job_id}.log"));
             let log_capacity = match lifecycle {
@@ -253,11 +262,6 @@ impl Tool for BashTool {
             };
             let log = JobLog::create(output_path.clone(), log_capacity)
                 .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?;
-            let permit = if asynchronous {
-                Some(ctx.jobs.reserve(&ctx.config.tools.job, &ctx.cancel).await?)
-            } else {
-                None
-            };
             let spec = super::job::JobSpec {
                 id: job_id.clone(),
                 command: args.command.clone(),
@@ -269,16 +273,10 @@ impl Tool for BashTool {
                 },
             };
             let limits = ctx.config.tools.bash.limits.resolve();
-            let process = Process::spawn(
-                args,
-                shell,
-                cwd,
-                timeout,
-                log.clone(),
-                ctx.sandbox_policy(),
-                limits,
-            )
-            .await?;
+            let mut policy = ctx.sandbox_policy();
+            policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
+            let process =
+                Process::spawn(args, shell, cwd, timeout, log.clone(), policy, limits).await?;
             if let Some(permit) = permit {
                 ctx.jobs.start_background(ctx, spec, process, permit)?;
                 let uri = ctx

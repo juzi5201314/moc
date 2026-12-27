@@ -181,7 +181,6 @@ impl AllowedDirRule {
         }
     }
 
-    /// 返回原始规则配置文本。
     pub fn raw(&self) -> &str {
         match &self.0 {
             AllowedDirRuleKind::Literal { raw, .. } | AllowedDirRuleKind::Regex { raw, .. } => raw,

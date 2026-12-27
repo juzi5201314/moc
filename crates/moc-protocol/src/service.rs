@@ -49,7 +49,8 @@ use crate::methods::{
     ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
     SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
     SessionCompactParams, SessionContextContentParams, SessionContextParams,
-    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams, SessionGoalParams,
+    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams, SessionForkParams,
+    SessionForkResult, SessionGoalParams,
     SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
     SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
     SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApproveParams,
@@ -751,6 +752,15 @@ pub trait AgentService: Send + Sync + 'static {
         not_supported()
     }
 
+    /// 分叉已有顶层会话：复制整段历史或截至指定消息的快照到独立新会话。
+    fn session_fork(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionForkParams,
+    ) -> ServiceFuture<'_, Result<SessionForkResult, RpcError>> {
+        not_supported()
+    }
+
     /// 向前滚：把最近一次回退截掉的尾部接回到指定条目。
     fn session_redo(
         &self,
@@ -885,6 +895,30 @@ pub trait AgentService: Send + Sync + 'static {
         ctx: RequestContext,
         params: SessionPlanDiffParams,
     ) -> ServiceFuture<'_, Result<SessionPlanDiffResult, RpcError>>;
+
+    fn session_plan_review(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewParams,
+    ) -> ServiceFuture<'_, Result<crate::PlanReviewSummary, RpcError>> {
+        not_supported()
+    }
+
+    fn session_plan_review_cancel(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewCancelParams,
+    ) -> ServiceFuture<'_, Result<crate::Empty, RpcError>> {
+        not_supported()
+    }
+
+    fn session_plan_reviews(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionPlanReviewsParams,
+    ) -> ServiceFuture<'_, Result<crate::SessionPlanReviewsResult, RpcError>> {
+        not_supported()
+    }
 
     /// 手动压缩会话上下文。
     fn session_compact(

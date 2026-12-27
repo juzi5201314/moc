@@ -74,7 +74,7 @@ export function swarmRoleOptions() {
   }));
 }
 
-/** 手动压缩模型选择器中表示「沿用当前会话模型」的哨兵值（不写入命令行或 RPC）。 */
+/** 手动压缩模型选择器中表示「保持当前会话模型」的哨兵值（不写入命令行或 RPC）。 */
 export const COMPACT_CURRENT_MODEL = "__current__";
 
 /** 判断输入片段是否已是一个完整、合法且已配置的非 Fusion 模型选择器（兼容可选 `model://` 前缀）。 */

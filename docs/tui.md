@@ -33,7 +33,8 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
 | `↑` / `↓` | 补全菜单上下选择；否则翻阅输入历史或多行移动光标 |
 | `Tab` | 确认补全；否则在对话区与输入框间切换焦点 |
 | `Ctrl+P` / `Shift+Tab` | 打开模型选择器 / 快速切换思考等级 |
-| `Alt+M` | 切换会话引擎（或点击右下角模式名） |
+| `Alt+M` / `Ctrl+M` | 切换会话引擎（或点击右下角模式名） |
+| `Alt+G` / `Ctrl+D` | 计划模式下切换需求访谈强度（Grill）/ 查看访谈决策 |
 | `Ctrl+T` / `Ctrl+O` | 切换思考显示档位 / 切换工具显示档位 |
 | `Ctrl+G` | 打开设置页 |
 | `Ctrl+R` | 恢复历史会话（列表内按 `Tab` 在当前目录与全部目录间切换） |
@@ -63,25 +64,32 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
 | `/config`、`/settings` | 打开设置页（修改实时保存并生效，支持 `Ctrl+Z` 撤回、`Ctrl+Y` 重做） |
 | `/model` | 切换模型与思考等级（若目标模型窗口装不下当前上下文，会先询问是否压缩） |
 | `/engine`、`/clm-experimental` | 在会话发出第一条消息前切换引擎（`standard` / `ptc` / `clm`） |
+| `/permission [full\|yolo\|workspace\|workspace-only\|clear]` | 切换沙盒权限或 YOLO 开关，`clear` 清空本会话临时授权 |
 | `/plan [prompt]` | 开关计划模式；附带提示词时直接进入并发送 |
+| `/grill [quick\|balanced\|deep\|off] [prompt]` | 别名 `/grill-me`；调整计划模式需求访谈强度，可附带任务描述 |
 | `/confirm-plan` | 重新打开当前待审阅的计划窗口 |
 | `/ask <question>` | 仅本轮以只读方式提问，结束后自动恢复原模式 |
 | `/autonomy` | 切换自主程度：`default`（逐项确认）、`dont_ask`（自动代答提问）、`unattended`（同时自动批准计划并压缩执行） |
 | `/btw [question]` | 打开或追问旁路问答面板 |
 | `/goal [subcommand]` | 设定会话持久目标，自动多轮推进直到完成或遇阻；支持 `pause` / `resume` / `edit` / `clear` |
-| `/swarm [任务或 off]` | 启动共享工作区分工、打开原生看板或退出（支持附件）；`default` / `dont_ask` 手动确认，`unattended` 自动批准新提交，详见[蜂群与键位](swarm.md) |
+| `/swarm [任务或 off]` | 启动共享工作区分工、打开原生看板或退出（支持附件）；默认免审批直启，开启 `swarm.require_approval` 后按自主程度确认，详见[蜂群与键位](swarm.md) |
+| `/pause` | 挂起当前会话及子代理并保存进度，稍后通过 `/retry` 恢复 |
 | `/retry` | 从当前上下文继续执行；若上一次回复被中断或出错，先自动清理半截回复后再续跑 |
-| `/compact [model]` | 手动压缩上下文；可选指定仅用于本次压缩的 `<provider>/<model>[:<level>]`（支持补全与只读模型选择器，压缩后无缝交还当前模型） |
+| `/compact [model]` | 手动压缩上下文；可选指定仅用于本次压缩的 `<provider>/<model>[:<level>]`（支持补全与只读模型选择器，压缩后自动恢复原模型） |
+| `/compact-skills [compact\|force\|cleanup [all]]` | 增量压缩、重压或清理技能目录触发摘要缓存 |
 | `/context` | 打开上下文占用明细面板 |
 | `/tools` | 查看下一轮请求实际开放给模型的工具列表 |
-| `/usage` | 查看各模型调用次数、token 用量、缓存命中率、首字延迟与 TPS（总输出 token ÷ 模型请求总耗时，含首 token 等待和压缩摘要请求） |
+| `/usage [pricing\|refresh [source]]` | 查看各模型调用次数、token 用量、缓存命中率、首字延迟与 TPS；`pricing` / `refresh` 查看或刷新在线价格目录 |
 | `/debuginfo`、`/session` | 查看工具统计与压缩次数 / 会话 ID、日志路径与存储占用（不发给模型，口径见 [用户侧信息命令](../crates/moc-core/README.md#用户侧信息命令)） |
+| `/doctor`、`/monitor`（`/top`） | 诊断终端、键盘协议与沙盒环境 / 打开实时进程与资源监视器 |
 | `/export [path]` | 导出会话历史为 Markdown（自动脱敏常见密钥，不覆盖已有文件） |
+| `/mcp [reconnect [server]]` | 查看 MCP 服务器连接状态或手动重连 |
 | `/jobs` | 打开后台任务弹窗（`x` 连按两次终止选中任务） |
 | `/agents` | 打开子代理键盘选择器 |
 | `/plugins [reload]` | 查看已加载插件及错误原因；`reload` 重新加载并恢复被停用的插件 |
 | `/features` | 查看各项特性的启用状态、阶段与大致上下文开销 |
-| `/new`、`/resume`、`/close`、`/quit` | 新建会话 / 恢复会话 / 卸载会话并释放编辑占用 / 退出 |
+| `/fork [title]` | 从当前会话分叉出独立新会话 |
+| `/new`、`/resume`、`/close`、`/quit`（`/exit`） | 新建会话 / 恢复会话 / 卸载会话并释放编辑占用 / 退出 |
 
 依赖已关闭特性的命令不会出现在自动补全中，在 `/help` 中会标明「特性已禁用」。
 
@@ -102,17 +110,18 @@ TUI 日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），级别为 `debug`
   - 也可在 `Settings → UI` 中将 `Active Submit` 改为 `interrupt`（中断当前任务并重新提交）。
   - 开启 `Queue on Enter`（`queue_on_enter = true`）后两者互换：`Enter` 排队，`Ctrl+Enter` 按 `Active Submit` 插队或中断；输入框图例与快捷键一览同步改写。
 - **原地回退与前滚**：输入框为空且会话空闲时连续按两次 `Esc`，可浏览消息时间线并原地截断到任意位置（不改会话 ID，选中用户消息时会把原文填回输入框便于修改）。刚截断的尾部会暂留在列表下方，按 `Enter` 可随时前滚接回；写入新消息后可前滚记录即清空。
-- **重答提问**：在回退列表选中含模型提问的条目按 `R`，会重新弹出原提问卡片，改选答案后继续推进。
+- **重答提问**：在回退列表选中含模型提问的条目按 `r`，会重新弹出原提问卡片，改选答案后继续推进。
 
 ## 计划审阅与提问卡片
 
 ### 计划审阅
 
-计划模式下，模型起草并提交计划后会自动弹出审阅窗口，包含三个标签：
+计划模式下，模型起草并提交计划后会自动弹出审阅窗口，包含四个标签：
 
 - **Changes**（`d` 切换）：存在上一版计划时默认展示本版差异。
 - **Plan**：浏览排版后的计划，悬停段落点 `+` 或拖选多段即可写批注。
 - **Source**（`a` 切换）：带行号的原文视图，`v` 选行、`c` 写批注、`Ctrl+G` 插入建议改法代码块。
+- **审查**（`r` 切换）：按 `Enter` 启动或停止[独立审查](plan-review.md)，`f` 输入审查重点后回车启动，`h` 展开历史，`[` / `]` 切换轮次，`d` 查看选中轮次的差异，`g` 跳到当前版本的首个问题行。
 
 批注写好后按 `s` 一次性交回模型修订。底部可选择 `Keep planning`、`Submit notes`、`Run`、`Compact & run` 或 `Run in new session`；选择新会话执行时，按 `n` / `e` 可单独指定新会话的模型和引擎，不影响当前会话。按 `Esc` 暂时关闭窗口后，随时可用 `/confirm-plan` 重新打开。
 

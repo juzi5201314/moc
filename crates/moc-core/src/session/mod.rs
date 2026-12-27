@@ -93,6 +93,10 @@ impl RewindTail {
 pub struct SessionRecord {
     pub state: Arc<Mutex<SessionState>>,
     pub prompt_lock: Arc<Mutex<()>>,
+    /// 仅根会话和权限独立的审查角色提供执行策略，子代理不使用自己的历史权限。
+    permission: RwLock<Arc<PermissionEpoch>>,
+    /// 权限切换与截断历史、卸载互斥，不占用整轮提示锁。
+    pub(crate) permission_change: Mutex<()>,
     pub(crate) skills_compacting: AtomicBool,
     append_lock: Mutex<()>,
     title_generation: std::sync::atomic::AtomicU64,
@@ -191,9 +195,12 @@ pub struct SessionTable {
 }
 
 mod configuration;
+mod fork;
 mod history;
 mod lease;
 mod lifecycle;
+mod permission;
+pub(crate) use permission::PermissionEpoch;
 pub(crate) mod persistence;
 mod plugin_state;
 mod rewind;

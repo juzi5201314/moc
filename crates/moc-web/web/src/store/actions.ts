@@ -422,7 +422,7 @@ export async function retrySession(sessionId: string): Promise<void> {
       if (isTransportClosed(error)) throw error;
       const transcript = useTranscript.getState();
       const view = transcript.bySession[sessionId];
-      // 服务端明确判定当前没有可重试内容（如上一轮已正常结束）：不再往对话末尾追加红叉触发死循环 Retry。
+      // 服务端明确判定当前没有可重试内容（如最近一次已正常结束）：不往对话末尾追加红叉，避免死循环重试。
       if (error instanceof RpcError && error.code === ErrorCode.InvalidParams && !view?.live) {
         transcript.failPrompt(sessionId);
         toast.error(t("act.retry_failed", { error: errorText(error) }));

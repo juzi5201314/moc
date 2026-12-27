@@ -18,7 +18,7 @@
 - **浏览器协作**：内置 Chromium 浏览器子代理与 WebUI 实时画面，支持人工接管与自动化联调（[docs/browser.md](docs/browser.md)）。
 - **权限沙盒与资源上限**：提供 `full`、`workspace`、`workspace-only` 三档路径与网络隔离（[docs/sandbox.md](docs/sandbox.md)），并可独立限制命令执行的 CPU 与内存上限（[docs/limits.md](docs/limits.md)）。
 - **多媒体预处理**：统一压缩当前与历史图片并按请求体预算分配空间，支持原生音视频输入（[docs/images.md](docs/images.md)）。
-- **计划与目标模式**：`/plan` 先起草并逐段批注审阅计划再执行；`/goal` 设定持久目标，自动多轮推进直到完成或遇阻。
+- **计划与目标模式**：支持用 `/plan` 起草、批注并执行计划，也可启动[独立计划审查](docs/plan-review.md)自动修订与复核；用 `/goal` 设定持久目标，自动多轮推进直到完成或遇阻。
 - **子代理、Fusion 与蜂群**：支持独立子代理并行处理子任务、[Fusion 双模型协作](docs/fusion.md)与共享工作区多成员分工（[docs/swarm.md](docs/swarm.md)）。
 - **上下文管理与原地回退**：查看发给模型的真实上下文构成，支持多种压缩策略（[docs/compaction.md](docs/compaction.md)）及原地回退/恢复消息。
 - **旁路问答**：主任务运行时用 `/btw 问题` 随时追问，独立于主对话上下文。
@@ -126,7 +126,7 @@ moc update --beta             # 更新到所有通道中的最高版本
 ## 配置文件
 
 - 全局配置：`~/.moc/config.toml`
-- 项目覆盖：工作目录下的 `.moc/config.toml`（需在全局配置中开启 `sources.project_config`）
+- 项目覆盖：工作目录下的 `.moc/config.toml`（存在时自动合并；启用项目配置前请确认仓库可信）
 - 模型选择记录：`~/.moc/model-selection.toml`（TUI 与 Web 共用；恢复旧会话时保持原模型）
 - 界面偏好：`~/.moc/tui.toml`（TUI）、`~/.moc/web.toml`（Web）
 
@@ -141,8 +141,12 @@ cargo build                       # 调试构建
 
 ### Workspace 目录
 
-- `crates/moc-core` — 代理内核：会话、提示调度、蜂群、工具执行、沙盒与循环保护
-- `crates/moc-shared` — 前后端与内核共享的轻量基础库与宿主契约
+- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁、蜂群、工具执行与循环保护
+- `crates/moc-env-types` — 零外部依赖的运行环境基础类型（Shell 类型与主目录探测）
+- `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则
+- `crates/moc-shared` — 前后端与内核共享的轻量基础库与宿主契约（`TuiHost` / `AcpHost`）
+- `crates/moc-web-host` — Web 前端专属宿主契约与浏览器 DTO 映射
+- `crates/moc-llm-types` — 消息、媒体、工具、用量与模型协议配置类型
 - `crates/moc-llm` — 上游模型协议传输与编解码（OpenAI / Anthropic / Gemini / 兼容网关）
 - `crates/moc-protocol` — 前后端 JSON-RPC 协议与 schema
 - `crates/moc-browser` — 跨平台 Chromium 探测、CDP 驱动与实时推流

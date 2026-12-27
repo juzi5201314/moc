@@ -12,6 +12,7 @@ import {
   InlineAnnotationCard,
   InlineAnnotationEditor,
 } from "@/components/plan/plan-annotation-thread";
+import { PlanAudit, reviewRunning } from "@/components/plan/plan-audit";
 import { PlanMarkdown } from "@/components/plan/plan-markdown";
 import {
   InlineFeedback,
@@ -43,12 +44,15 @@ import type {
   ToolDiff,
 } from "@/protocol/types";
 import { sendPrompt } from "@/store/actions";
+import { openFile } from "@/store/files";
 import { selectPlanDraft, usePlanReview } from "@/store/plan-review";
 import { useTranscript } from "@/store/transcript";
 
 type Props = {
   sessionId: string;
   plan: PlanInfo;
+  line?: number;
+  lineNonce?: number;
   busy: boolean;
   actionError: string | null;
   onAction: (
@@ -79,13 +83,21 @@ function defaultViewTab(info: PlanInfo): PlanViewTab {
 export function PlanReview({
   sessionId,
   plan,
+  line,
+  lineNonce,
   busy,
   actionError,
   onAction,
   onSelectVersion,
 }: Props) {
   const t = useT();
-  const annotatable = plan.status === "submitted";
+  const latest = useTranscript((state) =>
+    state.bySession[sessionId]?.planReviews.findLast(
+      (item) => item.plan_id === plan.plan_id || item.base_plan_id === plan.plan_id,
+    ),
+  );
+  const reviewing = reviewRunning(latest);
+  const annotatable = plan.status === "submitted" && !reviewing;
 
   const plans = useTranscript((state) => state.bySession[sessionId]?.plans ?? EMPTY_PLANS);
   const sourceEngine = useTranscript(
@@ -104,7 +116,14 @@ export function PlanReview({
   const chain = useMemo(() => planVersionChain(plans, plan), [plans, plan]);
   const hasPrev = Boolean(plan.previous_plan_id);
 
-  const [tab, setTab] = useState<PlanViewTab>(() => defaultViewTab(plan));
+  const [tab, setTab] = useState<PlanViewTab>(() => (reviewing ? "review" : defaultViewTab(plan)));
+  const [comparison, setComparison] = useState("");
+  const defaultBase =
+    latest?.base_plan_id !== plan.plan_id && latest?.plan_id === plan.plan_id
+      ? latest.base_plan_id
+      : undefined;
+  const base =
+    chain.versions.find((item) => item.plan_id === (comparison || defaultBase)) ?? chain.previous;
   const [diff, setDiff] = useState<ToolDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
@@ -140,14 +159,27 @@ export function PlanReview({
   useEffect(() => {
     if (lastPlanId.current === plan.plan_id) return;
     lastPlanId.current = plan.plan_id;
-    setTab(defaultViewTab(plan));
+    setTab(reviewing ? "review" : defaultViewTab(plan));
+    setComparison("");
     setSelection(null);
     setEditorError(null);
     setSubmitError(null);
     setNotice(null);
     setNotesDrawerOpen(false);
     setShowSubmitted(plan.status !== "submitted" && (plan.annotations?.length ?? 0) > 0);
-  }, [plan]);
+  }, [plan, reviewing]);
+
+  const jumpToLine = useCallback((targetLine: number) => {
+    setTab("source");
+    requestAnimationFrame(() => {
+      scrollHostRef.current
+        ?.querySelector<HTMLElement>(`[data-line-start="${targetLine}"]`)
+        ?.scrollIntoView?.({ block: "center" });
+    });
+  }, []);
+  useEffect(() => {
+    if (line && lineNonce) jumpToLine(line);
+  }, [line, lineNonce, jumpToLine]);
 
   // 计划离开待审态后自动关掉未保存的草稿编辑器与选区浮条。
   useEffect(() => {
@@ -156,7 +188,7 @@ export function PlanReview({
     if (editor) usePlanReview.getState().closeEditor(sessionId, plan.plan_id);
   }, [annotatable, editor, sessionId, plan.plan_id]);
 
-  // 加载与上一版的 diff。
+  // 自动修订完成后默认对比整次审查的首尾版本。
   useEffect(() => {
     setDiff(null);
     setDiffError(null);
@@ -170,6 +202,7 @@ export function PlanReview({
       .call<SessionPlanDiffResult>("session/plan_diff", {
         session_id: sessionId,
         plan_id: plan.plan_id,
+        base_plan_id: base?.plan_id,
       })
       .then((result) => {
         if (alive) setDiff(result.diff);
@@ -183,7 +216,7 @@ export function PlanReview({
     return () => {
       alive = false;
     };
-  }, [sessionId, plan.plan_id, plan.previous_plan_id]);
+  }, [sessionId, plan.plan_id, plan.previous_plan_id, base?.plan_id]);
 
   // 监听文档选区：在正文内拖选或键盘选区时浮出定位气泡；选区塌陷或移出容器时立刻清除。
   useEffect(() => {
@@ -548,8 +581,46 @@ export function PlanReview({
 
       {/* 独立滚动主舞台：无套娃大卡片，正文直接铺于 bg-background。 */}
       <div ref={scrollHostRef} className="relative min-h-0 flex-1 overflow-y-auto">
-        {tab === "diff" ? (
+        {tab === "review" ? (
+          <PlanAudit
+            key={plan.plan_id}
+            sessionId={sessionId}
+            plan={plan}
+            latest={latest}
+            disabled={running || busy || submitting}
+            readOnly={readOnly}
+            hasDrafts={pendingCount > 0 || Boolean(editor)}
+            jump={(id, targetLine) => {
+              const target = plans.find((item) => item.plan_id === id);
+              if (target && id !== plan.plan_id) {
+                openFile(
+                  sessionId,
+                  { kind: "resource", uri: target.path },
+                  { line: targetLine, pin: true },
+                );
+              } else if (id === plan.plan_id) jumpToLine(targetLine);
+            }}
+          />
+        ) : tab === "diff" ? (
           <div className="mx-auto w-full max-w-3xl px-5 py-4 pb-10">
+            {chain.versions.length > 2 && (
+              <label className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
+                {t("pr.compare")}
+                <select
+                  value={base?.plan_id}
+                  onChange={(event) => setComparison(event.target.value)}
+                  className="bg-background"
+                >
+                  {chain.versions
+                    .filter((item) => (item.version ?? 0) < (plan.version ?? 0))
+                    .map((item) => (
+                      <option key={item.plan_id} value={item.plan_id}>
+                        v{item.version}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             {diffError ? (
               <InlineFeedback tone="error">{diffError}</InlineFeedback>
             ) : diff === null ? (
@@ -566,22 +637,22 @@ export function PlanReview({
                 <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <div className="flex items-center gap-2">
                     <span className="font-mono tabular-nums text-foreground">
-                      {chain.previous
+                      {base
                         ? t("pr.diff_vs", {
-                            prev: chain.previous.version ?? 0,
+                            prev: base.version ?? 0,
                             cur: plan.version ?? 0,
                           })
                         : `v${plan.version ?? 0}`}
                     </span>
                     <DiffStat {...diffTotalStats} />
                   </div>
-                  {chain.previous && onSelectVersion && (
+                  {base && onSelectVersion && (
                     <button
                       type="button"
-                      onClick={() => onSelectVersion(chain.previous as PlanInfo)}
+                      onClick={() => onSelectVersion(base)}
                       className="text-xs text-text-tertiary transition-colors hover:text-foreground"
                     >
-                      {t("pr.view_version", { v: chain.previous.version ?? 0 })}
+                      {t("pr.view_version", { v: base.version ?? 0 })}
                     </button>
                   )}
                 </div>

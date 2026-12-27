@@ -17,7 +17,7 @@ import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 
 const CHANNEL_NAME = "moc-web-drafts";
-/** 连续打字防抖与最长落盘间隔：保证频繁输入不放大 I/O，同时崩溃/断电最多丢失约 1 秒内输入。 */
+/** 连续打字防抖与最长写入间隔：保证频繁输入不放大 I/O，同时崩溃/断电最多丢失约 1 秒内输入。 */
 const TEXT_DEBOUNCE_MS = 300;
 const TEXT_MAX_WAIT_MS = 1000;
 /** 图片/文件/粘贴块/恢复等离散改动合并窗口：把同一操作触发的多次 store 写入合并为一次事务。 */

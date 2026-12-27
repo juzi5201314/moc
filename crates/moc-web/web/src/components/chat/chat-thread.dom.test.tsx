@@ -1818,6 +1818,60 @@ it("回退对话默认弹二次确认，但最后一条仅遇上游错误的消�
   thread.unmount();
 });
 
+it("用户气泡与助手回复均提供无确认分叉按钮，只读会话允许分叉，运行中与子代理隐藏分叉", async () => {
+  useI18n.setState({ locale: "en" });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const forkSpy = vi
+    .spyOn(lifecycle, "forkSession")
+    .mockResolvedValue({ ...info, id: "forked-id", forked_from: info.id });
+
+  // 1) 只读顶层会话：Rewind 隐藏，但用户 Fork & edit 与助手 Fork from here 均可用且免确认。
+  const readOnlyView = createView(info);
+  readOnlyView.readOnly = true;
+  readOnlyView.blocks = [
+    { kind: "user", id: "u1", entryId: "entry-u1", text: "第一问", images: [], atMs: 1 },
+    { kind: "text", id: "t1", entryId: "entry-a1", text: "第一答" },
+    { kind: "footer", id: "f1", entryId: "entry-a1", finishReason: "Stop", atMs: 2 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: readOnlyView } });
+  const thread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={info.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(thread.queryByRole("button", { name: "Rewind chat & edit" })).toBeNull();
+  fireEvent.click(thread.getByRole("button", { name: "Fork & edit" }));
+  await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-u1" }));
+  forkSpy.mockClear();
+  fireEvent.click(thread.getByRole("button", { name: "Fork from here" }));
+  await waitFor(() => expect(forkSpy).toHaveBeenCalledWith(info.id, { entryId: "entry-a1" }));
+  thread.unmount();
+
+  // 2) 运行中或子代理会话：隐藏全部消息级分叉按钮。
+  const childInfo: SessionInfo = { ...info, id: "child-1", parent_session_id: info.id };
+  const childView = createView(childInfo);
+  childView.blocks = readOnlyView.blocks;
+  useTranscript.setState({ bySession: { [childInfo.id]: childView } });
+  const childThread = render(
+    <TooltipProvider>
+      <ChatThread sessionId={childInfo.id} />
+    </TooltipProvider>,
+  );
+  await act(async () => {});
+  expect(childThread.queryByRole("button", { name: "Fork & edit" })).toBeNull();
+  expect(childThread.queryByRole("button", { name: "Fork from here" })).toBeNull();
+  childThread.unmount();
+  forkSpy.mockRestore();
+});
+
 it("空助手回复与历史空条目明确展示错误提示与重试按钮，不静默留白", async () => {
   useI18n.setState({ locale: "zh" });
   vi.stubGlobal(

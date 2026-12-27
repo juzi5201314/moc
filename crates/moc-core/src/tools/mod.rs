@@ -181,6 +181,13 @@ impl ToolError {
         }
     }
 
+    pub(crate) fn permission_changed() -> Self {
+        Self::new(
+            "E_PERMISSION_CHANGED",
+            "Session permissions changed before execution. The operation did not run; reassess it under the current permissions.",
+        )
+    }
+
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = format!("\nHint: {}", hint.into());
         self
@@ -219,6 +226,8 @@ pub struct ToolCtx {
     /// 当前提示的执行模式（plan 模式 / ask 单次模式）：只收紧执行许可。
     pub mode: crate::service::mode::Mode,
     pub permission: SessionPermission,
+    /// 授权依据的根权限；`permission` 还可以包含本次调用获批的临时升级。
+    pub(crate) permission_epoch: Arc<crate::session::PermissionEpoch>,
     pub allow_agents: bool,
     /// 当前是否在子代理里；决定 `yield` 是否可用。
     pub subagent: bool,
@@ -385,6 +394,7 @@ pub trait Tool: Send + Sync {
 /// 工具可见范围：同一个注册表在顶层会话和子代理里暴露的工具不同。
 #[derive(Debug, Clone)]
 pub struct ToolScope {
+    plan_reviewer: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
     pub control_agents: bool,
@@ -406,6 +416,7 @@ impl ToolScope {
     /// 顶层会话：所有代理控制工具都可用。
     pub fn top() -> Self {
         Self {
+            plan_reviewer: false,
             control_agents: true,
             swarm: None,
             subagent: false,
@@ -437,6 +448,8 @@ impl ToolScope {
     ) -> Self {
         Self {
             swarm: state.swarm,
+            plan_reviewer: state.session.agent_preset.as_deref()
+                == Some(crate::agents::preset::PLAN_REVIEWER),
             control_agents: state.swarm.is_none()
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
@@ -455,6 +468,9 @@ impl ToolScope {
     }
 
     pub(crate) fn permits(&self, name: &str) -> bool {
+        if self.plan_reviewer && !crate::agents::plan_review::TOOLS.contains(&name) {
+            return false;
+        }
         if let Some(role) = self.swarm {
             if !role.permits(name) {
                 return false;

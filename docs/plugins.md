@@ -186,7 +186,7 @@ commands: {
 
 ### 5. 固定子代理角色（`agents.registerPreset`）
 
-可在模块加载阶段注册固定子代理角色（运行期回调不可注册；`explorer` 与 `sidekick` 为保留名）：
+可在模块加载阶段注册固定子代理角色。运行期回调不可注册。`explorer`、`browser`、`sidekick` 和 `plan-reviewer` 是保留名。独立计划审查不加载插件提供的角色、工具或提示。
 
 ```js
 import { agents } from "moc";
@@ -254,8 +254,10 @@ max_prompt_chars = 4000       # 插件提示词总长度上限
 
 | 错误码 | 含义 |
 |---|---|
+| `E_PLUGIN_MANIFEST` | `plugin.json` 读取、解析或字段校验失败 |
 | `E_PLUGIN_LOAD` / `E_PLUGIN_IMPORT` | 入口读取失败，或模块路径非法/越出插件目录 |
 | `E_PLUGIN_DESCRIPTOR` | `export default` 结构非法（未知字段、缺 `run`、名称不合规等） |
+| `E_PLUGIN_AGENT` | `agents.registerPreset` 调用时机非法、角色名重复/保留或定义无效 |
 | `E_PLUGIN_CONFIG` / `E_PLUGIN_VALUE` | 配置校验或写盘失败 / `state` 值无法无损序列化为 JSON |
 | `E_PLUGIN_MEMORY` / `E_PLUGIN_TIMEOUT` / `E_PLUGIN_INTERRUPTED` | 内存超限、超时或被取消 |
 | `E_PLUGIN_DISABLED` | 插件因先前故障已在本进程停用（执行 `/plugins reload` 恢复） |

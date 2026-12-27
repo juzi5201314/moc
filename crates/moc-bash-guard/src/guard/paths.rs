@@ -569,7 +569,7 @@ pub fn is_within_dir_critical(parent: &NormalizedPath) -> bool {
     is_critical_normalized(&probe)
 }
 
-/// 识别可安全收敛为“父目录下局部通配符”的路径（如 `/tmp/moc-*`、`*.tmp`）。
+/// 识别可安全归类为“父目录下局部通配符”的路径（如 `/tmp/moc-*`、`*.tmp`）。
 ///
 /// 仅当剥离尾斜杠后仅末段含通配符、父路径无通配且未越根，且末段满足 [`is_safe_scoped_glob_tail`]
 /// 时返回 `Some((parent, display))`；`cwd` 为 `None` 时仅接受绝对或波浪号路径，相对通配保守返回 `None`。

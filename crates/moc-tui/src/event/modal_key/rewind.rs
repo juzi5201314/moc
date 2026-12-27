@@ -113,6 +113,34 @@ pub(super) fn handle(
                     (KeyCode::Char('f' | 'F' | '/'), KeyModifiers::NONE) => {
                         state.start_filter();
                     }
+                    // 在选中的当前分支历史条目处无损分叉为独立新会话。
+                    (KeyCode::Char('b' | 'B'), KeyModifiers::NONE) => {
+                        if !state.loading {
+                            let Some(item) = state.selected_item_ref() else {
+                                state.error = Some(t!("tui.rewind.none").into_owned());
+                                return false;
+                            };
+                            if item.future {
+                                state.error = Some(t!("tui.rewind.fork_future").into_owned());
+                                return false;
+                            }
+                            let entry_id = item.entry.id.clone();
+                            let Some(session_id) = session_id.clone() else {
+                                state.error = Some(t!("tui.common.no_session").into_owned());
+                                return false;
+                            };
+                            state.loading = true;
+                            state.error = None;
+                            crate::event::rewind::spawn_fork(
+                                connection,
+                                events,
+                                session_id,
+                                Some(entry_id),
+                                None,
+                                true,
+                            );
+                        }
+                    }
                     // 选中含 ask 调用的条目时重新作答：core 截回未回答状态、按原参数重弹提问卡片。
                     (KeyCode::Char('r' | 'R'), KeyModifiers::NONE) => {
                         if !state.loading {

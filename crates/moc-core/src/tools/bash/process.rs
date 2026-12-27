@@ -172,9 +172,11 @@ impl Process {
             use std::os::unix::process::CommandExt;
             command.as_std_mut().process_group(0);
         }
+        let launch = policy.begin_launch()?;
         let mut child = command
             .spawn()
             .map_err(|error| ToolError::new("E_BASH_SPAWN", error.to_string()))?;
+        drop(launch);
         let pid = child.id();
         #[cfg(windows)]
         {
@@ -318,7 +320,10 @@ impl Process {
             Ok((pid, group)) => (pid, group),
             Err(_) => {
                 return match worker.await {
-                    Ok(Err(error)) => Err(ToolError::new("E_PTY", error.to_string())),
+                    Ok(Err(error)) => match error.downcast::<ToolError>() {
+                        Ok(error) => Err(error),
+                        Err(error) => Err(ToolError::new("E_PTY", error.to_string())),
+                    },
                     Err(error) => Err(ToolError::new("E_PTY", error.to_string())),
                     Ok(Ok(_)) => Err(ToolError::new("E_PTY", "PTY did not report startup status")),
                 };
@@ -421,10 +426,13 @@ fn run_pty(
     #[cfg(windows)]
     let group = ProcessGroup::new_windows(limits)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    // PTY 在阻塞线程里创建；不能在提交线程任务前检查权限，否则排队期间会过期。
+    let launch = policy.begin_launch().map_err(std::io::Error::other)?;
     let mut child = pair
         .slave
         .spawn_command(builder)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
+    drop(launch);
     let pid = child.process_id();
     #[cfg(windows)]
     {

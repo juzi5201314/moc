@@ -20,7 +20,11 @@ recent = 5
 explore = "inherit"
 title = "inherit"
 browser = "inherit"
+plan_reviewer = "inherit"
 image_gen = "none"
+
+[plan.review]
+mode = "manual"
 
 # Fusion：Lead 主导并复核，Sidekick 按需执行。两侧分别使用 供应商/模型[:等级]；
 # 都配置后才能用 fusion 别名，也可直接指定 fusion:<lead>+<sidekick>。见 docs/fusion.md。
@@ -35,7 +39,7 @@ auto = true
 refresh_interval_hours = 24
 # 按优先级依次匹配的在线价格源：内置支持 models.dev、litellm、openrouter，也可直接填写自定义 HTTP(S) JSON 地址
 sources = ["models.dev", "litellm", "openrouter"]
-# 模型价格别名映射：将私有变体（如 "cpa-cx/deepseek-v4.1-flash-wb"）绑定到在线目录规范模型 ID，价格仍随目录自动更新
+# 模型价格别名映射：将私有变体（如 "gateway/custom-model"）绑定到在线目录规范模型 ID，价格仍随目录自动更新
 aliases = {}
 
 [swarm]
@@ -54,7 +58,7 @@ browser = "inherit"
 monitor = "inherit"
 
 [providers]
-# 供应商与模型字段在 /config 的供应商页维护；逐模型 compat 字段以 src/config/catalog.rs
+# 供应商与模型字段在 /config 的供应商页维护；逐模型 compat 字段以 crates/moc-shared/src/catalog.rs
 # 的模型模板为准。
 
 [sandbox]
@@ -66,7 +70,7 @@ network = true
 on_denied = "ask"
 # 是否允许模型申请 full（沙盒外）执行一次
 allow_unsandboxed = true
-# Linux：把 $HOME 挂成会话级 copy-on-write 层，包管理器缓存可写但不落盘
+# Linux：把 $HOME 挂成会话级 copy-on-write 层，包管理器缓存可写且不改动宿主机 $HOME
 overlay_home = true
 # 视同工作目录默认允许的文件夹（免确认读写及删除严格子项）；支持 ~ 与 re: 正则
 allowed_dirs = []
@@ -161,7 +165,7 @@ cpu_cores = 4
 # 内存软限（字节）：超过就节流、明显变慢，但尽量不失败；0 表示不节流。仅 Linux 生效。
 # 宿主没有 swap 时该值会被自动忽略，避免进程无限期停等。
 memory_high_bytes = 8589934592
-# 内存硬顶（字节）：兜底，超过按 OOM 终止；0 表示不设。仅 Linux 生效。
+# 内存硬顶（字节）：超过按 OOM 终止；0 表示不设。仅 Linux 生效。
 memory_max_bytes = 12884901888
 # swap 预算（字节）：0 表示不限制。仅 Linux 生效。
 memory_swap_bytes = 4294967296
@@ -234,7 +238,7 @@ deny_domains = []
 [tools.report]
 # 总开关（默认关闭）；开启后在所有模式、子代理与 PTC 下向模型暴露 `report` 工具，
 # 用于上报 moc 工具缺陷/摩擦与改进建议。报告经脱敏、去重计数后以 zstd 压缩 JSONL
-# 按月落盘在 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`（仅本地存储）。
+# 按月保存在 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`（仅本地存储）。
 enabled = false
 
 [compaction]
@@ -333,7 +337,7 @@ disable = []
 max_plugins = 32
 memory_limit_bytes = 67108864
 load_timeout_ms = 5000
-# 单次调用超时；超时的插件在本进程内禁用，需要重启 moc 恢复。
+# 单次调用超时；超时的插件在本进程内停用，可通过 /plugins reload 或重启 moc 恢复。
 call_timeout_ms = 5000
 # 全部插件提示词贡献的总字符上限。
 max_prompt_chars = 4000

@@ -279,7 +279,9 @@ fn draw_modal_card(frame: &mut Frame, app: &mut App) {
         let total = match state.tab {
             PlanTab::Plan => app.plan_line_sources.len(),
             PlanTab::Source => state.source_lines().len(),
-            PlanTab::Diff => body.scroll_max + usize::from(app.plan_body_area.height),
+            PlanTab::Diff | PlanTab::Review => {
+                body.scroll_max + usize::from(app.plan_body_area.height)
+            }
         };
         let track_height = usize::from(app.plan_body_area.height);
         if total > track_height && track_height > 0 {

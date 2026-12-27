@@ -269,6 +269,9 @@ pub struct SessionState {
     /// 上次提醒使用的间隔；清单变更后归零，下一次从初始间隔开始。
     last_todo_reminder_interval: u32,
     pub plans: Arc<Vec<PlanInfo>>,
+    pub(crate) reviews: Arc<Vec<moc_protocol::PlanReviewSummary>>,
+    pub(crate) review: Option<Arc<super::entries::ReviewCheckpoint>>,
+    pub(crate) review_turn: Option<ReviewTurn>,
     /// 本会话实际执行的计划下标及其指令在 transcript 中的位置。计划原位更新，
     /// 用户消息不参与工具结果重排，回退或派生会话时随日志重建。
     plan_execution: Option<(usize, usize)>,
@@ -337,6 +340,13 @@ pub struct SessionState {
     /// 冷回放进行中：暂以字节长度估算历史 token，待 `finalize_replay` 仅对可见上下文执行一次精确分词。
     replaying: bool,
     pub last_entry_id: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReviewTurn {
+    pub draft: Option<PlanInfo>,
+    pub response: Option<String>,
+    pub impossible: Option<moc_protocol::PlanImpossibility>,
 }
 
 impl SessionState {
@@ -575,6 +585,9 @@ impl SessionState {
             tool_calls_since_todo: 0,
             last_todo_reminder_interval: 0,
             plans: Arc::new(Vec::new()),
+            reviews: Arc::default(),
+            review: None,
+            review_turn: None,
             plan_execution: None,
             child_calls: Arc::new(Vec::new()),
             child_calls_by_parent: Arc::new(std::collections::HashMap::new()),
@@ -674,6 +687,7 @@ impl SessionState {
 
     /// 用日志重建投影时保留运行状态。压缩和重试可能重写历史，但不代表清单有进展。
     pub(super) fn replace_from_replay(&mut self, mut replayed: Self) {
+        replayed.review_turn = self.review_turn.take();
         replayed.notices = std::mem::take(&mut self.notices);
         replayed.job_sequence = self.job_sequence;
         if replayed.todos == self.todos {
@@ -746,8 +760,19 @@ impl SessionState {
                 reminder,
                 job_notice,
                 swarm_wake,
+                user_input,
                 ..
             } => {
+                if matches!(
+                    user_input,
+                    Some(
+                        super::entries::UserInput::Manual
+                            | super::entries::UserInput::BeforeSkill(_)
+                            | super::entries::UserInput::PlanExecution(_)
+                    )
+                ) {
+                    self.review = None;
+                }
                 // 提醒是模型内部状态，不是用户提示：算进 `prompt_sequence` 会让 prompt ID 错位。
                 // goal 续跑轮与蜂群系统唤醒都是完整提示（需要独立 prompt_id 并清空上轮终态），照常计数。
                 if (message.role == Role::User && bash.is_none() && reminder.is_none())
@@ -977,6 +1002,9 @@ impl SessionState {
             }
             Entry::PlanMode { active, .. } => {
                 self.plan_active = *active;
+                if !active {
+                    self.review = None;
+                }
                 self.session.plan_active = *active;
                 if !*active {
                     self.grill = GrillIntensity::Off;
@@ -1111,6 +1139,24 @@ impl SessionState {
                     .iter()
                     .filter(|plan| plan.status == PlanStatus::Submitted)
                     .count() as u32;
+            }
+            Entry::PlanReview { checkpoint, .. } => {
+                let summary = &checkpoint.summary;
+                let reviews = Arc::make_mut(&mut self.reviews);
+                if let Some(last) = reviews
+                    .last_mut()
+                    .filter(|r| r.review_id == summary.review_id)
+                {
+                    *last = summary.clone();
+                } else {
+                    reviews.push(summary.clone());
+                }
+                if summary.phase == moc_protocol::PlanReviewPhase::Impossible {
+                    Arc::make_mut(&mut self.plans).retain(|p| p.status != PlanStatus::Draft);
+                }
+                if checkpoint.owner == self.session.id {
+                    self.review = Some(Arc::new((**checkpoint).clone()));
+                }
             }
             Entry::PlanFeedback {
                 plan_id,

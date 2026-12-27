@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use moc_i18n::t;
-use moc_llm::Protocol;
+use moc_llm_types::Protocol;
 use moc_protocol::{ChoiceOption, ConfigField, FieldKind, SessionPermission};
 use serde_json::{Value, json};
 
@@ -157,6 +157,7 @@ fn rank(key: &str) -> usize {
         "logs_days" => 2,
         // 子代理与角色
         "explore" => 0,
+        "plan_reviewer" => 3,
         "title" => 1,
         "browser" => 2,
         "max_depth" => 1,
@@ -453,6 +454,10 @@ fn walk(
         }
     };
     let options: &[(&str, &str)] = match key {
+        "mode" if joined == "plan.review.mode" => &[
+            ("manual", "core.config.opt.plan_review.manual"),
+            ("auto", "core.config.opt.plan_review.auto"),
+        ],
         "language" => &[
             ("auto", "core.config.opt.language.auto"),
             ("zh", "core.config.opt.language.zh"),
@@ -678,7 +683,7 @@ mod tests {
     fn echo_reasoning_template_and_choices_stay_inside_the_schema() {
         let template = model_template();
         let value = template["compat"]["echo_reasoning"].clone();
-        serde_json::from_value::<moc_llm::ReasoningEcho>(value)
+        serde_json::from_value::<moc_llm_types::ReasoningEcho>(value)
             .expect("模型模板写出的 echo_reasoning 必须是合法枚举值");
         let options = choice_options(
             &json!({"providers": {"p": {"models": {"m": template}}}}),
@@ -686,7 +691,7 @@ mod tests {
         );
         assert!(!options.is_empty(), "候选列表不得为空");
         for option in &options {
-            serde_json::from_value::<moc_llm::ReasoningEcho>(json!(option))
+            serde_json::from_value::<moc_llm_types::ReasoningEcho>(json!(option))
                 .unwrap_or_else(|error| panic!("候选值 {option} 不在 schema 内：{error}"));
         }
     }

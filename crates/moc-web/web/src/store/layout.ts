@@ -8,6 +8,8 @@ export const SIDEBAR_MAX = 400;
 export const SIDEBAR_DEFAULT = 300;
 /** 窗口窄于此值时侧栏改为浮层，主舞台不被挤压。 */
 export const NARROW_VIEWPORT = 1080;
+/** 手机宽度阈值（与 Tailwind `md:` 对齐）：小于此值时隐藏常驻 AppRail，释放完整主舞台宽度。 */
+export const MOBILE_VIEWPORT = 768;
 
 export const RIGHTBAR_MIN = 360;
 export const RIGHTBAR_DEFAULT = 560;

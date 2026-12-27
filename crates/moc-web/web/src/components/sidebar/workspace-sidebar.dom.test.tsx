@@ -9,6 +9,7 @@ import type { ConfigGetResult, SessionInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
 import { useImagePlayground } from "@/store/image-playground";
 import { useLayout } from "@/store/layout";
+import * as lifecycle from "@/store/lifecycle";
 import { usePrefs } from "@/store/prefs";
 import {
   RECENT_WORKSPACES_KEY,
@@ -53,7 +54,7 @@ afterEach(() => {
     orderByCwd: {},
     unread: {},
     todos: {},
-    dismissedOutcomes: {},
+    dismissedAlerts: {},
     workspaceOrder: [],
     recentWorkspaces: [],
   });
@@ -978,4 +979,124 @@ it("协调者空闲但蜂群运行时，侧栏显示蓝色六边形与无底色�
       .getByRole("button", { name: "RimWorld 移植为 Web 游戏" })
       .parentElement?.querySelector('[data-status-kind="swarm_interrupted"]'),
   ).toBeTruthy();
+
+  // 蜂群中断已读后恢复普通空闲会话，不再显示提醒态
+  act(() => useSessionMeta.getState().markRead("s-swarm", { swarm: "swarm:interrupted:1:paused" }));
+  expect(sidebar.queryByText("Swarm · 1 interrupted")).toBeNull();
+  expect(
+    sidebar
+      .getByRole("button", { name: "RimWorld 移植为 Web 游戏" })
+      .parentElement?.querySelector('[data-status-kind="idle"]'),
+  ).toBeTruthy();
+});
+
+it("失败会话被 More 折叠时在组头、More 行与栏头给出入口并支持一键筛选定位", () => {
+  useLayout.setState({ expandedWorkspaces: { "/repo/moc": true } });
+  const sessions: SessionInfo[] = Array.from({ length: 9 }, (_, i) => ({
+    id: `s-${i + 1}`,
+    title: `会话 ${i + 1}`,
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 100 - i,
+    updated_at_ms: 1000 - i,
+  }));
+  act(() => {
+    useSessions.setState({ list: sessions });
+    useSessions.getState().applyStatus({
+      session_id: "s-8",
+      version: 1,
+      state: "idle",
+      last_outcome: { operation_id: "op-8", phase: "failed", error: "boom 8" },
+    });
+    useSessions.getState().applyStatus({
+      session_id: "s-9",
+      version: 1,
+      state: "idle",
+      last_outcome: { operation_id: "op-9", phase: "failed", error: "boom 9" },
+    });
+  });
+
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+
+  // s-8 与 s-9 默认被 More 折叠隐藏
+  expect(sidebar.queryByRole("button", { name: "会话 8" })).toBeNull();
+  const topChip = sidebar.container.querySelector('[data-attention-filter="idle"]');
+  const headerChip = sidebar.container.querySelector('[data-ws-hidden-attention="error"]');
+  const moreChip = sidebar.container.querySelector('[data-more-attention="error"]');
+  expect(topChip?.textContent).toBe("2");
+  expect(headerChip?.textContent).toBe("2");
+  expect(moreChip?.textContent).toBe("2");
+
+  // 点击 More 旁徽标直接切到仅看异常，立即显现全部隐藏失败项且隐去正常会话
+  fireEvent.click(moreChip as HTMLElement);
+  expect(sidebar.getByRole("button", { name: "会话 8" })).toBeTruthy();
+  expect(sidebar.getByRole("button", { name: "会话 9" })).toBeTruthy();
+  expect(sidebar.queryByRole("button", { name: "会话 1" })).toBeNull();
+  expect(sidebar.container.querySelector('[data-attention-filter="active"]')).toBeTruthy();
+
+  // 再点顶部筛选徽标恢复常规列表
+  fireEvent.click(
+    sidebar.container.querySelector('[data-attention-filter="active"]') as HTMLElement,
+  );
+  expect(sidebar.getByRole("button", { name: "会话 1" })).toBeTruthy();
+  expect(sidebar.queryByRole("button", { name: "会话 8" })).toBeNull();
+});
+
+it("侧栏会话菜单提供 Fork session，空闲会话可点击触发，运行中会话禁用", async () => {
+  const forkSpy = vi.spyOn(lifecycle, "forkSession").mockResolvedValue({
+    id: "s-forked",
+    title: "示例会话 (fork)",
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 200,
+    updated_at_ms: 300,
+    forked_from: "s-1",
+  });
+  useLayout.setState({ expandedWorkspaces: { "/repo/moc": true } });
+  const session: SessionInfo = {
+    id: "s-1",
+    title: "示例会话",
+    cwd: "/repo/moc",
+    model: "p/m",
+    engine: "standard",
+    autonomy: "default",
+    permission: "workspace",
+    plan_active: false,
+    fast_mode: false,
+    engine_locked: false,
+    created_at_ms: 100,
+    updated_at_ms: 200,
+  };
+  act(() => {
+    useSessions.setState({ list: [session] });
+  });
+  const sidebar = render(
+    <TooltipProvider>
+      <WorkspaceSidebar />
+    </TooltipProvider>,
+  );
+
+  // 右键会话行弹出菜单并点击 Fork session。
+  fireEvent.contextMenu(sidebar.getByRole("button", { name: "示例会话" }));
+  const forkItem = await sidebar.findByRole("menuitem", { name: "Fork session" });
+  expect(forkItem.getAttribute("data-disabled")).toBeNull();
+  fireEvent.click(forkItem);
+  expect(forkSpy).toHaveBeenCalledWith("s-1");
+  forkSpy.mockRestore();
 });

@@ -4,7 +4,7 @@
 //! - [`scan`]：简单命令段静态 argv 与裸词（供 sandbox 前缀授权与 urlfs 改写）；
 //! - [`tree`]：保留控制流连接符、分组重定向、进程替换与 heredoc 静态性的命令树
 //!   （供 builtin_policy 精确判定）；
-//! - [`Offsets`] 与 [`static_value`]：供 deny.rs 复用同一套字节偏移与词解析逻辑。
+//! - [`static_value`]：提取静态词值，供命令规则与护栏复用。
 
 use std::io::Cursor;
 
@@ -54,7 +54,7 @@ pub struct Scan {
 pub fn scan(command: &str) -> Option<Scan> {
     let options = ParserOptions::default();
     let program = parse_program(command, &options)?;
-    let offsets = Offsets::new(command);
+    let mut cursor = CharCursor::new(command);
     let mut scan = Scan {
         commands: Vec::new(),
         bare_words: Vec::new(),
@@ -76,7 +76,7 @@ pub fn scan(command: &str) -> Option<Scan> {
                             collect_simple(
                                 simple,
                                 &options,
-                                &offsets,
+                                &mut cursor,
                                 &mut parsed,
                                 &mut scan.bare_words,
                             );
@@ -85,12 +85,7 @@ pub fn scan(command: &str) -> Option<Scan> {
                         // 其中的裸词供 urlfs 改写。
                         other => {
                             parsed.unsafe_syntax = true;
-                            collect_bare_words_from_command(
-                                other,
-                                &options,
-                                &offsets,
-                                &mut scan.bare_words,
-                            );
+                            collect_bare_words_from_command(other, &options, &mut scan.bare_words);
                         }
                     }
                     scan.commands.push(parsed);
@@ -110,7 +105,7 @@ pub fn parse_program(command: &str, options: &ParserOptions) -> Option<ast::Prog
 fn collect_simple(
     simple: &ast::SimpleCommand,
     options: &ParserOptions,
-    offsets: &Offsets,
+    cursor: &mut CharCursor<'_>,
     parsed: &mut ParsedCommand,
     bare: &mut Vec<BareWord>,
 ) {
@@ -127,11 +122,11 @@ fn collect_simple(
                 CommandPrefixOrSuffixItem::Word(_) => parsed.unsafe_syntax = true,
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     parsed.unsafe_syntax = true;
-                    collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                    collect_bare_words_from_redirect(redirect, options, bare);
                 }
                 CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
                     parsed.unsafe_syntax = true;
-                    collect_bare_words_from_list(&subshell.list, options, offsets, bare);
+                    collect_bare_words_from_list(&subshell.list, options, bare);
                 }
             }
         }
@@ -143,12 +138,12 @@ fn collect_simple(
     let Some(value) = static_value(name, options) else {
         parsed.unsafe_syntax = true;
         // 命令名动态时仍需收集后缀里的裸词，供 urlfs 改写参数中的 URI。
-        collect_suffix_bare_only(simple, options, offsets, bare);
+        collect_suffix_bare_only(simple, options, bare);
         return;
     };
-    push_token(&mut parsed.tokens, name, &value);
+    push_token(&mut parsed.tokens, name, &value, cursor);
     parsed.argv.push(value);
-    push_bare(name, options, offsets, bare);
+    push_bare(name, options, bare);
     if let Some(suffix) = &simple.suffix {
         for item in &suffix.0 {
             match item {
@@ -157,9 +152,9 @@ fn collect_simple(
                         parsed.unsafe_syntax = true;
                         continue;
                     };
-                    push_token(&mut parsed.tokens, word, &value);
+                    push_token(&mut parsed.tokens, word, &value, cursor);
                     parsed.argv.push(value);
-                    push_bare(word, options, offsets, bare);
+                    push_bare(word, options, bare);
                 }
                 CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
                     if static_value(word, options).is_none() {
@@ -168,23 +163,28 @@ fn collect_simple(
                 }
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     parsed.unsafe_syntax = true;
-                    collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                    collect_bare_words_from_redirect(redirect, options, bare);
                 }
                 CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
                     parsed.unsafe_syntax = true;
-                    collect_bare_words_from_list(&subshell.list, options, offsets, bare);
+                    collect_bare_words_from_list(&subshell.list, options, bare);
                 }
             }
         }
     }
 }
 
-fn push_token(tokens: &mut Vec<CommandToken>, word: &ast::Word, value: &str) {
-    if let Some(loc) = word.loc.as_ref() {
+fn push_token(
+    tokens: &mut Vec<CommandToken>,
+    word: &ast::Word,
+    value: &str,
+    cursor: &mut CharCursor<'_>,
+) {
+    if let Some((char_start, char_end)) = cursor.word_span(word) {
         tokens.push(CommandToken {
             value: value.to_owned(),
-            char_start: loc.start.index,
-            char_end: loc.end.index,
+            char_start,
+            char_end,
         });
     }
 }
@@ -192,7 +192,6 @@ fn push_token(tokens: &mut Vec<CommandToken>, word: &ast::Word, value: &str) {
 fn collect_suffix_bare_only(
     simple: &ast::SimpleCommand,
     options: &ParserOptions,
-    offsets: &Offsets,
     bare: &mut Vec<BareWord>,
 ) {
     let Some(suffix) = &simple.suffix else {
@@ -200,12 +199,12 @@ fn collect_suffix_bare_only(
     };
     for item in &suffix.0 {
         match item {
-            CommandPrefixOrSuffixItem::Word(word) => push_bare(word, options, offsets, bare),
+            CommandPrefixOrSuffixItem::Word(word) => push_bare(word, options, bare),
             CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
-                collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                collect_bare_words_from_redirect(redirect, options, bare);
             }
             CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
-                collect_bare_words_from_list(&subshell.list, options, offsets, bare);
+                collect_bare_words_from_list(&subshell.list, options, bare);
             }
             CommandPrefixOrSuffixItem::AssignmentWord(..) => {}
         }
@@ -215,13 +214,12 @@ fn collect_suffix_bare_only(
 fn collect_bare_words_from_list(
     list: &ast::CompoundList,
     options: &ParserOptions,
-    offsets: &Offsets,
     bare: &mut Vec<BareWord>,
 ) {
     for item in &list.0 {
         for (_, pipeline) in item.0.iter() {
             for cmd in &pipeline.seq {
-                collect_bare_words_from_command(cmd, options, offsets, bare);
+                collect_bare_words_from_command(cmd, options, bare);
             }
         }
     }
@@ -230,7 +228,6 @@ fn collect_bare_words_from_list(
 fn collect_bare_words_from_command(
     cmd: &ast::Command,
     options: &ParserOptions,
-    offsets: &Offsets,
     bare: &mut Vec<BareWord>,
 ) {
     match cmd {
@@ -239,70 +236,70 @@ fn collect_bare_words_from_command(
                 for item in &prefix.0 {
                     match item {
                         CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
-                            collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                            collect_bare_words_from_redirect(redirect, options, bare);
                         }
                         CommandPrefixOrSuffixItem::ProcessSubstitution(_, subshell) => {
-                            collect_bare_words_from_list(&subshell.list, options, offsets, bare);
+                            collect_bare_words_from_list(&subshell.list, options, bare);
                         }
                         _ => {}
                     }
                 }
             }
             if let Some(name) = &simple.word_or_name {
-                push_bare(name, options, offsets, bare);
+                push_bare(name, options, bare);
             }
-            collect_suffix_bare_only(simple, options, offsets, bare);
+            collect_suffix_bare_only(simple, options, bare);
         }
         ast::Command::Compound(compound, redirects) => {
             match compound {
                 ast::CompoundCommand::Subshell(c) => {
-                    collect_bare_words_from_list(&c.list, options, offsets, bare);
+                    collect_bare_words_from_list(&c.list, options, bare);
                 }
                 ast::CompoundCommand::BraceGroup(c) => {
-                    collect_bare_words_from_list(&c.list, options, offsets, bare);
+                    collect_bare_words_from_list(&c.list, options, bare);
                 }
                 ast::CompoundCommand::ForClause(c) => {
                     if let Some(values) = &c.values {
                         for word in values {
-                            push_bare(word, options, offsets, bare);
+                            push_bare(word, options, bare);
                         }
                     }
-                    collect_bare_words_from_list(&c.body.list, options, offsets, bare);
+                    collect_bare_words_from_list(&c.body.list, options, bare);
                 }
                 ast::CompoundCommand::ArithmeticForClause(c) => {
-                    collect_bare_words_from_list(&c.body.list, options, offsets, bare);
+                    collect_bare_words_from_list(&c.body.list, options, bare);
                 }
                 ast::CompoundCommand::WhileClause(c) | ast::CompoundCommand::UntilClause(c) => {
-                    collect_bare_words_from_list(&c.0, options, offsets, bare);
-                    collect_bare_words_from_list(&c.1.list, options, offsets, bare);
+                    collect_bare_words_from_list(&c.0, options, bare);
+                    collect_bare_words_from_list(&c.1.list, options, bare);
                 }
                 ast::CompoundCommand::IfClause(c) => {
-                    collect_bare_words_from_list(&c.condition, options, offsets, bare);
-                    collect_bare_words_from_list(&c.then, options, offsets, bare);
+                    collect_bare_words_from_list(&c.condition, options, bare);
+                    collect_bare_words_from_list(&c.then, options, bare);
                     if let Some(elses) = &c.elses {
                         for clause in elses {
                             if let Some(condition) = &clause.condition {
-                                collect_bare_words_from_list(condition, options, offsets, bare);
+                                collect_bare_words_from_list(condition, options, bare);
                             }
-                            collect_bare_words_from_list(&clause.body, options, offsets, bare);
+                            collect_bare_words_from_list(&clause.body, options, bare);
                         }
                     }
                 }
                 ast::CompoundCommand::CaseClause(c) => {
                     for case in &c.cases {
                         if let Some(body) = &case.cmd {
-                            collect_bare_words_from_list(body, options, offsets, bare);
+                            collect_bare_words_from_list(body, options, bare);
                         }
                     }
                 }
                 ast::CompoundCommand::Coprocess(c) => {
-                    collect_bare_words_from_command(&c.body, options, offsets, bare);
+                    collect_bare_words_from_command(&c.body, options, bare);
                 }
-                ast::CompoundCommand::Arithmetic(_) => {}
+                ast::CompoundCommand::Arithmetic(_) | ast::CompoundCommand::ExtendedTest(_) => {}
             }
             if let Some(redirects) = redirects {
                 for redirect in &redirects.0 {
-                    collect_bare_words_from_redirect(redirect, options, offsets, bare);
+                    collect_bare_words_from_redirect(redirect, options, bare);
                 }
             }
         }
@@ -310,16 +307,8 @@ fn collect_bare_words_from_command(
             collect_bare_words_from_command(
                 &ast::Command::Compound(func.body.0.clone(), func.body.1.clone()),
                 options,
-                offsets,
                 bare,
             );
-        }
-        ast::Command::ExtendedTest(_, redirects) => {
-            if let Some(redirects) = redirects {
-                for redirect in &redirects.0 {
-                    collect_bare_words_from_redirect(redirect, options, offsets, bare);
-                }
-            }
         }
     }
 }
@@ -329,16 +318,15 @@ fn collect_bare_words_from_command(
 fn collect_bare_words_from_redirect(
     redirect: &ast::IoRedirect,
     options: &ParserOptions,
-    offsets: &Offsets,
     bare: &mut Vec<BareWord>,
 ) {
     if let ast::IoRedirect::File(_, kind, target) = redirect {
         match (kind, target) {
             (ast::IoFileRedirectKind::Read, ast::IoFileRedirectTarget::Filename(word)) => {
-                push_bare(word, options, offsets, bare);
+                push_bare(word, options, bare);
             }
             (_, ast::IoFileRedirectTarget::ProcessSubstitution(_, subshell)) => {
-                collect_bare_words_from_list(&subshell.list, options, offsets, bare);
+                collect_bare_words_from_list(&subshell.list, options, bare);
             }
             _ => {}
         }
@@ -377,12 +365,7 @@ fn push_piece(piece: WordPiece, out: &mut String) -> Option<()> {
 }
 
 /// 只收集未加引号、无转义的词；heredoc 正文、注释、输出重定向目标和赋值值都不在内。
-fn push_bare(
-    word: &ast::Word,
-    options: &ParserOptions,
-    offsets: &Offsets,
-    bare: &mut Vec<BareWord>,
-) {
+fn push_bare(word: &ast::Word, options: &ParserOptions, bare: &mut Vec<BareWord>) {
     let Some(location) = word.loc.as_ref() else {
         return;
     };
@@ -401,16 +384,10 @@ fn push_bare(
     if text != &word.value {
         return;
     }
-    let (Some(start), Some(end)) = (
-        offsets.byte(location.start.index),
-        offsets.byte(location.end.index),
-    ) else {
-        return;
-    };
     bare.push(BareWord {
         text: text.clone(),
-        start,
-        end,
+        start: location.start.byte_offset,
+        end: location.end.byte_offset,
     });
 }
 
@@ -712,20 +689,42 @@ fn is_static_heredoc(doc: &ast::IoHereDocument, options: &ParserOptions) -> bool
         .all(|p| matches!(p.piece, WordPiece::Text(_) | WordPiece::EscapeSequence(_)))
 }
 
-/// 字符索引到字节偏移的映射。brush-parser 的 `SourcePosition.index` 是字符索引，
-/// 而重写命令与区间比对需要 UTF-8 字节偏移；命令里出现中文或 emoji 时两者不相等。
-pub struct Offsets(Vec<usize>);
+/// 将解析器的字节区间转为授权界面使用的 Unicode 标量区间。
+/// 顺序遍历时只数新增的字符；回访函数体或定位子句中的参数时从上次位置倒数。
+pub(crate) struct CharCursor<'a> {
+    source: &'a str,
+    byte: usize,
+    chars: usize,
+}
 
-impl Offsets {
-    pub fn new(source: &str) -> Self {
-        let mut offsets = Vec::with_capacity(source.chars().count() + 1);
-        offsets.extend(source.char_indices().map(|(offset, _)| offset));
-        offsets.push(source.len());
-        Self(offsets)
+impl<'a> CharCursor<'a> {
+    pub(crate) fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            byte: 0,
+            chars: 0,
+        }
     }
 
-    pub fn byte(&self, char_index: usize) -> Option<usize> {
-        self.0.get(char_index).copied()
+    pub(crate) fn source(&self) -> &'a str {
+        self.source
+    }
+
+    pub(crate) fn word_span(&mut self, word: &ast::Word) -> Option<(usize, usize)> {
+        let loc = word.loc.as_ref()?;
+        self.span(loc.start.byte_offset, loc.end.byte_offset)
+    }
+
+    pub(crate) fn span(&mut self, start: usize, end: usize) -> Option<(usize, usize)> {
+        let slice = self.source.get(start..end)?;
+        let char_start = if start >= self.byte {
+            self.chars + self.source[self.byte..start].chars().count()
+        } else {
+            self.chars - self.source[start..self.byte].chars().count()
+        };
+        self.byte = end;
+        self.chars = char_start + slice.chars().count();
+        Some((char_start, self.chars))
     }
 }
 
@@ -786,6 +785,13 @@ mod tests {
                 .iter()
                 .any(|w| w.text == "artifact://jobs/b.log")
         );
+        let command = "[[ -n 中文🦀 ]] < artifact://jobs/日志.txt";
+        let test = scan(command).expect("带重定向的扩展测试");
+        assert!(test.commands[0].unsafe_syntax);
+        let [input] = test.bare_words.as_slice() else {
+            panic!("仅应收集输入重定向目标");
+        };
+        assert_eq!(&command[input.start..input.end], "artifact://jobs/日志.txt");
         assert!(scan("! ls").expect("解析").commands[0].unsafe_syntax);
         assert!(scan("for x in a; do echo $x; done").expect("解析").commands[0].unsafe_syntax);
     }

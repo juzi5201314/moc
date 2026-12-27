@@ -16,8 +16,7 @@ use crate::system_prompt::context_files::{
 use crate::tools::JobManager;
 use moc_protocol::RequestContext;
 use moc_protocol::methods::{
-    SessionAutonomy, SessionEngine, SessionPermission, SessionStatusSummary, SessionUpdate,
-    SkillsCompactSnapshot,
+    SessionAutonomy, SessionEngine, SessionStatusSummary, SessionUpdate, SkillsCompactSnapshot,
 };
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
@@ -30,6 +29,12 @@ async fn project_key(cwd: &Path) -> PathBuf {
     tokio::fs::canonicalize(cwd)
         .await
         .unwrap_or_else(|_| cwd.to_owned())
+}
+
+#[derive(Default)]
+pub(super) struct SessionGrants {
+    epoch: std::sync::Weak<crate::session::PermissionEpoch>,
+    grants: Arc<RwLock<crate::sandbox::SandboxGrants>>,
 }
 
 impl SessionRuntime {
@@ -58,11 +63,27 @@ impl SessionRuntime {
             goal_active_round: parking_lot::Mutex::new(None),
             goal_op: tokio::sync::Mutex::new(()),
             grok_prefire: crate::compact::grok_build::prefire::PrefireState::default(),
-            sandbox_grants: Arc::new(RwLock::new(crate::sandbox::SandboxGrants::default())),
+            sandbox_grants: Default::default(),
             sandbox_scratch: scratch,
             last_control_caps: parking_lot::Mutex::new(None),
             pending_suspend: parking_lot::Mutex::new(None),
         }
+    }
+
+    pub(crate) fn sandbox_grants(
+        &self,
+        epoch: &Arc<crate::session::PermissionEpoch>,
+    ) -> Arc<RwLock<crate::sandbox::SandboxGrants>> {
+        let mut cached = self.sandbox_grants.lock();
+        if !std::ptr::eq(cached.epoch.as_ptr(), Arc::as_ptr(epoch)) {
+            // 已失效的调用不得把新代授权换回旧代。
+            if epoch.changed.is_cancelled() {
+                return Arc::default();
+            }
+            cached.epoch = Arc::downgrade(epoch);
+            cached.grants = Arc::default();
+        }
+        Arc::clone(&cached.grants)
     }
 
     fn context_files(&self) -> Arc<ContextFilesCache> {
@@ -88,9 +109,6 @@ impl SessionRuntime {
 }
 
 impl CoreInner {
-    pub(crate) fn effective_permission(&self, permission: SessionPermission) -> SessionPermission {
-        permission
-    }
     pub(crate) fn config(&self) -> Arc<ResolvedConfig> {
         Arc::clone(&self.config.read())
     }
@@ -192,6 +210,26 @@ impl CoreInner {
         update: SessionUpdate,
     ) -> u64 {
         self.session_hub(session_id).publish(operation_id, update)
+    }
+
+    /// 执行不依赖广播。只通知已经存在的根会话和子会话订阅，不唤醒休眠代理。
+    pub(super) fn publish_permission_change(
+        &self,
+        root: &str,
+        permission: moc_protocol::SessionPermission,
+    ) {
+        let hubs: Vec<_> = self
+            .session_hubs
+            .lock()
+            .iter()
+            .filter(|(id, hub)| {
+                id.as_str() == root || hub.permission_root.get().is_some_and(|id| id == root)
+            })
+            .map(|(_, hub)| Arc::clone(hub))
+            .collect();
+        for hub in hubs {
+            hub.publish(None, SessionUpdate::PermissionChanged { permission });
+        }
     }
 
     /// 在 RPC 响应返回前等待发起连接排空该会话已入队的通知，保证通知先于响应送达。
@@ -1020,6 +1058,9 @@ impl CoreInner {
             return false;
         }
         let Ok(_prompt) = record.try_prompt_lock() else {
+            return false;
+        };
+        let Ok(_change) = record.permission_change.try_lock() else {
             return false;
         };
         // 拿到提示锁后二次校验，封死抢锁窗口内的并发附着、提交或交互。

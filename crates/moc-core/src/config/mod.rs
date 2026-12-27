@@ -98,6 +98,7 @@ pub struct ResolvedConfig {
     /// 目录；来自 [`CoreConfig::user_home`]，未配置时取真实用户主目录。
     pub user_home: Option<PathBuf>,
     pub roles: ModelRoles,
+    pub auto_plan_review: bool,
     /// `[models.fusion]` 的默认组合；两侧都为空表示未配置。
     pub fusion: FusionDefaults,
     /// `[models.pricing]`：在线模型价格自动匹配与定时更新配置。
@@ -492,6 +493,7 @@ impl ResolvedConfig {
             cwd,
             user_home,
             roles: document.models.roles,
+            auto_plan_review: document.plan.review.mode == schema::ReviewMode::Auto,
             swarm: document.swarm,
             fusion: document.models.fusion,
             pricing: document.models.pricing,

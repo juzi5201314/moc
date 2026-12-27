@@ -12,6 +12,7 @@ import {
   type SessionSwarmStatus,
   type SessionWaitingKind,
 } from "@/protocol/types";
+import type { DismissedSessionAlerts } from "@/store/session-meta";
 
 export type SessionDisplayKind =
   | "waiting_permission"
@@ -34,7 +35,6 @@ export type SessionDisplayKind =
   | "swarm_planning"
   | "swarm_working"
   | "swarm_queued"
-  | "swarm_idle"
   | "working"
   | "todo"
   | "cancelled"
@@ -67,9 +67,13 @@ export type ResolvedSessionStatus = {
   detail?: string;
   /** 当前终态指纹；已读或手动消隐只作用于当次异常。 */
   outcomeKey?: string;
+  /** 当前会话存在的一次性提醒指纹快照（前台已读或右键标完成/Todo 时整体消隐）。 */
+  dismissible?: DismissedSessionAlerts;
+  /** 是否存在至少一个尚未消隐的一次性提醒（outcome / swarm / plan）。 */
+  hasUndismissedAlert: boolean;
   /** 用户是否手动标记了蓝色 Todo。 */
   isTodo: boolean;
-  /** 是否正阻塞等待人工处理。 */
+  /** 是否正实时阻塞等待人工处理（仅 permission / browser / ask，已读不消）。 */
   isBlocking: boolean;
   /** 是否处于运行/重试/压缩状态。 */
   isRunning: boolean;
@@ -101,11 +105,11 @@ export type ResolveSessionStatusInput = {
   local?: ActiveSessionSignals;
   unread?: boolean;
   todo?: boolean;
-  dismissedOutcome?: string;
+  dismissedAlerts?: DismissedSessionAlerts;
   translate?: typeof defaultTranslate;
 };
 
-/** 为终态异常生成指纹，区分同一次异常与新失败。 */
+/** 为终态异常/取消生成指纹，区分同一次终态与新终态。 */
 export function outcomeKeyOf(summary?: SessionStatusSummary | null): string | undefined {
   if (!summary) return undefined;
   const outcome = summary.last_outcome;
@@ -118,27 +122,69 @@ export function outcomeKeyOf(summary?: SessionStatusSummary | null): string | un
   return undefined;
 }
 
-function resolveWaitingKind(
+/** 为蜂群一次性提醒态（草案待审 / 中断 / 暂停）生成稳定指纹；非提醒态返回 `undefined`。 */
+export function swarmAlertKeyOf(swarm?: SessionSwarmStatus | null): string | undefined {
+  if (!swarm || swarm.phase === "off") return undefined;
+  const pulse = swarm.pulse;
+  const interrupted = pulse?.interrupted ?? 0;
+  if (
+    swarm.phase === "complete" &&
+    (pulse?.working ?? 0) <= 0 &&
+    (pulse?.queued ?? 0) <= 0 &&
+    interrupted <= 0
+  ) {
+    return undefined;
+  }
+  if (swarm.phase === "pending") {
+    return `swarm:pending:${pulse?.members ?? 0}`;
+  }
+  if (interrupted > 0) {
+    return `swarm:interrupted:${interrupted}${swarm.paused ? ":paused" : ""}`;
+  }
+  if (swarm.paused) {
+    return "swarm:paused";
+  }
+  return undefined;
+}
+
+function isOutcomeDismissed(
+  dismissed: DismissedSessionAlerts | undefined,
+  outcome: SessionOutcomeStatus | null | undefined,
+  outcomeKey: string | undefined,
+  outcomeKind: string | undefined,
+  outcomeAtMs: number,
+): boolean {
+  if (!dismissed?.outcome || !outcomeKey) return false;
+  if (dismissed.outcome === outcomeKey) return true;
+  // 重启冷扫描回放的终态不含 operation_id；若之前运行期已消隐同类终态且时间戳未前进，保留已读态避免旧提醒复现。
+  if (
+    !outcome?.operation_id &&
+    outcomeKind &&
+    dismissed.outcomeKind === outcomeKind &&
+    dismissed.outcomeAtMs !== undefined &&
+    outcomeAtMs <= dismissed.outcomeAtMs
+  ) {
+    return true;
+  }
+  return false;
+}
+
+type BlockingWaitingKind = Exclude<SessionWaitingKind, "plan">;
+
+function resolveBlockingWaitingKind(
   summary: SessionStatusSummary | null | undefined,
-  session: SessionInfo,
   active: boolean,
   local?: ActiveSessionSignals,
-): { kind: SessionWaitingKind | null; totalPending: number } {
+): { kind: BlockingWaitingKind | null; totalPending: number } {
   const localPerms = active ? (local?.pendingPermissions ?? 0) : 0;
   const localAsks = active ? (local?.pendingAsks ?? 0) : 0;
   const localBrowser = active ? Boolean(local?.browserWaiting) : false;
-  const plans =
-    active && local?.pendingPlans !== undefined
-      ? local.pendingPlans
-      : (summary?.pending_plans ?? session.pending_plans ?? 0);
 
   const summaryInteractions = summary?.pending_interactions ?? 0;
   const summaryBrowser = Boolean(summary?.browser_waiting);
   const localInteractionCount = localPerms + localAsks;
   const totalPending =
-    Math.max(localInteractionCount, summaryInteractions) +
-    (localBrowser || summaryBrowser ? 1 : 0) +
-    plans;
+    Math.max(localInteractionCount, summaryInteractions) + (localBrowser || summaryBrowser ? 1 : 0);
 
   if (localPerms > 0) return { kind: "permission", totalPending };
   if (localBrowser || summaryBrowser) {
@@ -150,18 +196,35 @@ function resolveWaitingKind(
     return { kind: "ask", totalPending };
   }
 
-  if (summary?.waiting_kind) {
-    // 活跃视图下本地已解决 plan 且无其他待处理项时，不因滞后的 summary 残留 plan 状态。
-    if (summary.waiting_kind === "plan" && plans <= 0 && summaryInteractions <= 0) {
-      return { kind: null, totalPending: 0 };
-    }
+  if (
+    summary?.waiting_kind === "permission" ||
+    summary?.waiting_kind === "browser" ||
+    summary?.waiting_kind === "ask"
+  ) {
     return { kind: summary.waiting_kind, totalPending };
   }
-  if (summary?.state === "waiting_interaction") {
+  if (summary?.state === "waiting_interaction" && summary.waiting_kind !== "plan") {
     return { kind: "ask", totalPending: Math.max(totalPending, 1) };
   }
-  if (plans > 0) return { kind: "plan", totalPending };
   return { kind: null, totalPending: 0 };
+}
+
+function resolvePendingPlans(
+  summary: SessionStatusSummary | null | undefined,
+  session: SessionInfo,
+  active: boolean,
+  local?: ActiveSessionSignals,
+): number {
+  const rawPlans =
+    active && local?.pendingPlans !== undefined
+      ? local.pendingPlans
+      : (summary?.pending_plans ?? session.pending_plans ?? 0);
+  if (rawPlans > 0) return rawPlans;
+  // 活跃视图下本地已解决 plan 时，不因滞后的 summary.waiting_kind === "plan" 残留提示。
+  if (summary?.waiting_kind === "plan" && !(active && local?.pendingPlans !== undefined)) {
+    return 1;
+  }
+  return 0;
 }
 
 function classifyOutcome(
@@ -289,10 +352,10 @@ function resolveActiveSwarm(
 function swarmWorkingLabel(swarm: SessionSwarmStatus, translate: typeof defaultTranslate): string {
   const members = swarm.pulse?.members ?? 0;
   const working = swarm.pulse?.working ?? 0;
-  if (working > 0 && members > 0) {
+  if (members > 0) {
     return translate("sb.status_swarm_working", { working, members });
   }
-  return working > 0 ? translate("sb.status_swarm_running") : translate("sb.status_swarm_waiting");
+  return translate("sb.status_swarm_running");
 }
 
 export function resolveSessionStatus(input: ResolveSessionStatusInput): ResolvedSessionStatus {
@@ -303,23 +366,58 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     local,
     unread = false,
     todo = false,
-    dismissedOutcome,
+    dismissedAlerts,
     translate = defaultTranslate,
   } = input;
 
   const isRunning = (active && Boolean(local?.running)) || summary?.state === "running";
   const swarm = resolveActiveSwarm(summary, active, local);
+  const plans = resolvePendingPlans(summary, session, active, local);
 
   const outcomeKey = isRunning ? undefined : outcomeKeyOf(summary);
-  const outcomeDismissed = Boolean(outcomeKey && dismissedOutcome === outcomeKey);
+  const outcomeClassified =
+    !isRunning && summary?.last_outcome ? classifyOutcome(summary.last_outcome, translate) : null;
+  const outcomeAtMs = Math.max(
+    summary?.last_outcome?.finished_at_ms ?? 0,
+    summary?.updated_at_ms ?? 0,
+    session.updated_at_ms ?? 0,
+  );
+  const outcomeDismissed = isOutcomeDismissed(
+    dismissedAlerts,
+    summary?.last_outcome,
+    outcomeKey,
+    outcomeClassified?.kind,
+    outcomeAtMs,
+  );
 
-  // P0：阻塞等待人工处理（优先级永远高于运行中，绝不被 Working 吞掉）
-  const { kind: waitingKind, totalPending } = resolveWaitingKind(summary, session, active, local);
-  if (waitingKind) {
+  const swarmAlertKey = swarmAlertKeyOf(swarm);
+  const swarmDismissed = Boolean(swarmAlertKey && dismissedAlerts?.swarm === swarmAlertKey);
+
+  const planAlertKey = plans > 0 ? `plan:${plans}` : undefined;
+  const planDismissed = Boolean(planAlertKey && dismissedAlerts?.plan === planAlertKey);
+
+  const dismissible: DismissedSessionAlerts = {};
+  if (outcomeClassified && outcomeKey) {
+    dismissible.outcome = outcomeKey;
+    dismissible.outcomeKind = outcomeClassified.kind;
+    dismissible.outcomeAtMs = outcomeAtMs;
+  }
+  if (swarmAlertKey) dismissible.swarm = swarmAlertKey;
+  if (planAlertKey) dismissible.plan = planAlertKey;
+  const activeDismissible =
+    dismissible.outcome || dismissible.swarm || dismissible.plan ? dismissible : undefined;
+  const hasUndismissedAlert =
+    Boolean(outcomeClassified && outcomeKey && !outcomeDismissed) ||
+    Boolean(swarmAlertKey && !swarmDismissed) ||
+    Boolean(planAlertKey && !planDismissed);
+
+  // P0：实时阻塞等待人工处理（仅 permission / browser / ask，优先级永远高于运行中，且已读不消）
+  const { kind: blockingKind, totalPending } = resolveBlockingWaitingKind(summary, active, local);
+  if (blockingKind) {
     const extraDetail =
       totalPending > 1 ? translate("sb.pending_more", { n: totalPending - 1 }) : undefined;
     const map: Record<
-      SessionWaitingKind,
+      BlockingWaitingKind,
       { kind: SessionDisplayKind; priority: number; label: string }
     > = {
       permission: {
@@ -337,14 +435,8 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         priority: 85,
         label: translate("sb.status_ask"),
       },
-      plan: {
-        kind: "waiting_plan",
-        priority: 80,
-        label: translate("sb.status_plan"),
-      },
     };
-    const matched = map[waitingKind];
-    const canDismissPlans = waitingKind === "plan" && !isRunning;
+    const matched = map[blockingKind];
     return {
       kind: matched.kind,
       category: "waiting",
@@ -353,18 +445,41 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       label: matched.label,
       detail: extraDetail,
       outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: true,
       isRunning: false,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: canDismissPlans || todo || unread,
+      canMarkDone: todo || unread || hasUndismissedAlert,
+    };
+  }
+
+  // P0.5：一次性待审提醒（待审计划 / 蜂群规划草案，未读时高亮提示，访问会话后消隐）
+  if (planAlertKey && !planDismissed) {
+    const canDismissPlans = !isRunning;
+    return {
+      kind: "waiting_plan",
+      category: "waiting",
+      tone: "warn",
+      priority: 80,
+      label: translate("sb.status_plan"),
+      detail: plans > 1 ? translate("sb.pending_more", { n: plans - 1 }) : undefined,
+      outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: false,
+      isAbnormal: false,
+      isUnread: unread,
+      canMarkDone: true,
       canDismissPlans,
     };
   }
 
-  // P0.5：蜂群规划草案待审批（非阻塞阻塞弹窗，但需提醒用户进入看板处理）
-  if (swarm?.phase === "pending") {
+  if (swarm?.phase === "pending" && !swarmDismissed) {
     return {
       kind: "swarm_pending",
       category: "waiting",
@@ -372,42 +487,43 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       priority: 78,
       label: translate("sb.status_swarm_pending"),
       outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: false,
       isRunning: false,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: todo || unread,
+      canMarkDone: true,
     };
   }
 
-  // P1：未消隐的失败与护栏异常停止（协调者 Failed 最高；其余异常可让位于更明确的蜂群中断/暂停）
-  let abnormalOutcome: ReturnType<typeof classifyOutcome> = null;
-  if (!isRunning && !outcomeDismissed && summary?.last_outcome) {
-    const classified = classifyOutcome(summary.last_outcome, translate);
-    if (classified && classified.category !== "cancelled") {
-      if (classified.kind === "failed") {
-        return {
-          kind: classified.kind,
-          category: classified.category,
-          tone: classified.tone,
-          priority: classified.priority,
-          label: classified.label,
-          detail: classified.detail,
-          outcomeKey,
-          isTodo: todo,
-          isBlocking: false,
-          isRunning: false,
-          isAbnormal: true,
-          isUnread: unread,
-          canMarkDone: true,
-        };
-      }
-      abnormalOutcome = classified;
-    }
+  // P1：未消隐的一次性失败、蜂群中断/暂停与护栏异常停止（协调者 Failed 最高；访问会话后均消隐）
+  const abnormalOutcome =
+    outcomeClassified && !outcomeDismissed && outcomeClassified.category !== "cancelled"
+      ? outcomeClassified
+      : null;
+  if (abnormalOutcome?.kind === "failed") {
+    return {
+      kind: abnormalOutcome.kind,
+      category: abnormalOutcome.category,
+      tone: abnormalOutcome.tone,
+      priority: abnormalOutcome.priority,
+      label: abnormalOutcome.label,
+      detail: abnormalOutcome.detail,
+      outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
+      isTodo: todo,
+      isBlocking: false,
+      isRunning: false,
+      isAbnormal: true,
+      isUnread: unread,
+      canMarkDone: true,
+    };
   }
 
-  if (swarm && (swarm.pulse?.interrupted ?? 0) > 0) {
+  if (swarm && (swarm.pulse?.interrupted ?? 0) > 0 && !swarmDismissed) {
     return {
       kind: "swarm_interrupted",
       category: "warning",
@@ -415,16 +531,18 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       priority: 69,
       label: translate("sb.status_swarm_interrupted", { n: swarm.pulse?.interrupted ?? 0 }),
       outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: false,
       isRunning: false,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: todo || unread,
+      canMarkDone: true,
     };
   }
 
-  if (swarm?.paused) {
+  if (swarm?.paused && !swarmDismissed) {
     return {
       kind: "swarm_paused",
       category: "warning",
@@ -432,12 +550,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       priority: 67,
       label: translate("sb.status_swarm_paused"),
       outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: false,
       isRunning: false,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: todo || unread,
+      canMarkDone: true,
     };
   }
 
@@ -450,6 +570,8 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       label: abnormalOutcome.label,
       detail: abnormalOutcome.detail,
       outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: false,
       isRunning: false,
@@ -478,12 +600,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
               max: summary.retry_max_attempts ?? 1,
             })
           : translate("sb.status_retrying"),
+        dismissible: activeDismissible,
+        hasUndismissedAlert,
         isTodo: todo,
         isBlocking: false,
         isRunning: true,
         isAbnormal: false,
         isUnread: unread,
-        canMarkDone: todo || unread,
+        canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
     if (summary?.activity_kind === "rate_limited") {
@@ -493,12 +617,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         tone: "warn",
         priority: 55,
         label: translate("sb.status_rate_limited"),
+        dismissible: activeDismissible,
+        hasUndismissedAlert,
         isTodo: todo,
         isBlocking: false,
         isRunning: true,
         isAbnormal: false,
         isUnread: unread,
-        canMarkDone: todo || unread,
+        canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
     if (summary?.activity_kind === "queued") {
@@ -508,12 +634,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         tone: "warn",
         priority: 54,
         label: translate("sb.status_queued"),
+        dismissible: activeDismissible,
+        hasUndismissedAlert,
         isTodo: todo,
         isBlocking: false,
         isRunning: true,
         isAbnormal: false,
         isUnread: unread,
-        canMarkDone: todo || unread,
+        canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
     const isCompacting =
@@ -527,12 +655,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         tone: "neutral",
         priority: 52,
         label: translate("sb.status_compacting"),
+        dismissible: activeDismissible,
+        hasUndismissedAlert,
         isTodo: todo,
         isBlocking: false,
         isRunning: true,
         isAbnormal: false,
         isUnread: unread,
-        canMarkDone: todo || unread,
+        canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
     if (swarm?.phase === "planning") {
@@ -542,12 +672,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         tone: "brand",
         priority: 51,
         label: translate("sb.status_swarm_planning"),
+        dismissible: activeDismissible,
+        hasUndismissedAlert,
         isTodo: todo,
         isBlocking: false,
         isRunning: true,
         isAbnormal: false,
         isUnread: unread,
-        canMarkDone: todo || unread,
+        canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
     if (swarm?.phase === "running" && (swarm.pulse?.working ?? 0) > 0) {
@@ -562,12 +694,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
           members > 0
             ? translate("sb.status_swarm_working_both", { working, members })
             : translate("sb.running"),
+        dismissible: activeDismissible,
+        hasUndismissedAlert,
         isTodo: todo,
         isBlocking: false,
         isRunning: true,
         isAbnormal: false,
         isUnread: unread,
-        canMarkDone: todo || unread,
+        canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
     if (swarm?.phase === "running" && (swarm.pulse?.queued ?? 0) > 0) {
@@ -577,12 +711,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         tone: "brand",
         priority: 49,
         label: translate("sb.status_swarm_queued", { n: swarm.pulse?.queued ?? 0 }),
+        dismissible: activeDismissible,
+        hasUndismissedAlert,
         isTodo: todo,
         isBlocking: false,
         isRunning: true,
         isAbnormal: false,
         isUnread: unread,
-        canMarkDone: todo || unread,
+        canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
     return {
@@ -591,12 +727,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       tone: "neutral",
       priority: 50,
       label: translate("sb.running"),
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: false,
       isRunning: true,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: todo || unread,
+      canMarkDone: todo || unread || hasUndismissedAlert,
     };
   }
 
@@ -608,12 +746,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       tone: "brand",
       priority: 51,
       label: translate("sb.status_swarm_planning"),
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: false,
       isRunning: true,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: todo || unread,
+      canMarkDone: todo || unread || hasUndismissedAlert,
     };
   }
   if (swarm?.phase === "running" && (swarm.pulse?.working ?? 0) > 0) {
@@ -623,12 +763,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       tone: "brand",
       priority: 50,
       label: swarmWorkingLabel(swarm, translate),
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: false,
       isRunning: true,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: todo || unread,
+      canMarkDone: todo || unread || hasUndismissedAlert,
     };
   }
   if (swarm?.phase === "running" && (swarm.pulse?.queued ?? 0) > 0) {
@@ -638,12 +780,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       tone: "brand",
       priority: 49,
       label: translate("sb.status_swarm_queued", { n: swarm.pulse?.queued ?? 0 }),
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: todo,
       isBlocking: false,
       isRunning: true,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: todo || unread,
+      canMarkDone: todo || unread || hasUndismissedAlert,
     };
   }
 
@@ -656,6 +800,8 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       priority: 40,
       label: translate("sb.status_todo"),
       outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: true,
       isBlocking: false,
       isRunning: false,
@@ -665,44 +811,25 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     };
   }
 
-  // P3.5：仍处于开启态但当前无成员在途的蜂群（静态蓝色六边形，不计入运行中聚合）
-  if (swarm?.phase === "running") {
+  // P4：已手动取消（一次性提示，访问会话或标为完成后恢复普通会话）
+  if (outcomeClassified?.category === "cancelled" && !outcomeDismissed) {
     return {
-      kind: "swarm_idle",
-      category: "idle",
-      tone: "brand",
-      priority: 35,
-      label: swarmWorkingLabel(swarm, translate),
+      kind: "cancelled",
+      category: "cancelled",
+      tone: "muted",
+      priority: outcomeClassified.priority,
+      label: outcomeClassified.label,
+      detail: outcomeClassified.detail,
       outcomeKey,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: false,
       isBlocking: false,
       isRunning: false,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: unread,
+      canMarkDone: true,
     };
-  }
-
-  // P4：已手动取消（未手动标为完成前给予轻量灰提示）
-  if (!outcomeDismissed && summary?.last_outcome) {
-    const classified = classifyOutcome(summary.last_outcome, translate);
-    if (classified && classified.category === "cancelled") {
-      return {
-        kind: "cancelled",
-        category: "cancelled",
-        tone: "muted",
-        priority: classified.priority,
-        label: classified.label,
-        detail: classified.detail,
-        outcomeKey,
-        isTodo: false,
-        isBlocking: false,
-        isRunning: false,
-        isAbnormal: false,
-        isUnread: unread,
-        canMarkDone: true,
-      };
-    }
   }
 
   // 跨进程写锁占用（如同时在 TUI 打开运行）
@@ -720,12 +847,14 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         ? translate("sb.status_locked", { frontend })
         : translate("sb.status_locked_generic"),
       detail,
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: false,
       isBlocking: false,
       isRunning: false,
       isAbnormal: false,
       isUnread: unread,
-      canMarkDone: unread,
+      canMarkDone: unread || hasUndismissedAlert,
     };
   }
 
@@ -737,6 +866,8 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
       tone: "brand",
       priority: 20,
       label: relativeTime(session.updated_at_ms),
+      dismissible: activeDismissible,
+      hasUndismissedAlert,
       isTodo: false,
       isBlocking: false,
       isRunning: false,
@@ -746,13 +877,15 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     };
   }
 
-  // 默认空闲
+  // 默认空闲（包含所有工蜂与协调者均已停下的蜂群会话）
   return {
     kind: "idle",
     category: "idle",
     tone: "neutral",
     priority: 0,
     label: relativeTime(session.updated_at_ms),
+    dismissible: activeDismissible,
+    hasUndismissedAlert,
     isTodo: false,
     isBlocking: false,
     isRunning: false,
@@ -765,11 +898,12 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
 export type StatusBucketSummary = {
   waiting: number;
   failed: number;
+  warning: number;
   running: number;
   todo: number;
   unread: number;
   /** 组内或全局最具代表性的状态类别（用于单个指示点/角标配色）。 */
-  lead: "waiting" | "error" | "running" | "todo" | "unread" | null;
+  lead: "waiting" | "error" | "warning" | "running" | "todo" | "unread" | null;
   /** 对应 `lead` 的条目数。 */
   leadCount: number;
   /** 悬停 Tooltip 用的一行汇总文案。 */
@@ -782,13 +916,15 @@ export function summarizeStatuses(
 ): StatusBucketSummary {
   let waiting = 0;
   let failed = 0;
+  let warning = 0;
   let running = 0;
   let todo = 0;
   let unread = 0;
 
   for (const status of statuses) {
     if (status.category === "waiting") waiting += 1;
-    else if (status.category === "error" || status.category === "warning") failed += 1;
+    else if (status.category === "error") failed += 1;
+    else if (status.category === "warning") warning += 1;
     else if (status.category === "running") running += 1;
     else if (status.category === "todo") todo += 1;
     else if (status.category === "unread") unread += 1;
@@ -802,6 +938,9 @@ export function summarizeStatuses(
   } else if (failed > 0) {
     lead = "error";
     leadCount = failed;
+  } else if (warning > 0) {
+    lead = "warning";
+    leadCount = warning;
   } else if (running > 0) {
     lead = "running";
     leadCount = running;
@@ -816,6 +955,7 @@ export function summarizeStatuses(
   const parts: string[] = [];
   if (waiting > 0) parts.push(translate("sb.summary_waiting", { n: waiting }));
   if (failed > 0) parts.push(translate("sb.summary_failed", { n: failed }));
+  if (warning > 0) parts.push(translate("sb.summary_warning", { n: warning }));
   if (running > 0) parts.push(translate("sb.summary_running", { n: running }));
   if (todo > 0) parts.push(translate("sb.summary_todo", { n: todo }));
   if (unread > 0) parts.push(translate("sb.summary_unread", { n: unread }));
@@ -823,6 +963,7 @@ export function summarizeStatuses(
   return {
     waiting,
     failed,
+    warning,
     running,
     todo,
     unread,
