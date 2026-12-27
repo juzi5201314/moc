@@ -51,6 +51,7 @@ import {
   applySkillsSnapshot,
   compactSkills,
   createQuickSession,
+  forkSession,
   openSession,
   redo,
   rewind,
@@ -839,4 +840,74 @@ it("refreshConfig({ fresh: true }) 会发起新请求并丢弃晚到的过期 co
   firstGate.resolve({ ...config, default_model: "p/stale:low" });
   await first;
   expect(useConnection.getState().config).toEqual(freshConfig);
+});
+
+it("forkSession 会调用 session/fork、自动切入新会话并回填 restored_user 到新会话输入框", async () => {
+  const forkedInfo: SessionInfo = {
+    ...previous,
+    id: "forked-1",
+    title: "旧会话 (fork)",
+    forked_from: previous.id,
+    updated_at_ms: 99,
+  };
+  useSessions.setState({ list: [previous], extra: {}, draftSession: null });
+  useTabs.setState({ open: [previous.id], active: previous.id });
+
+  vi.mocked(rpc.call).mockImplementation((method, params) => {
+    if (method === "session/fork") {
+      expect(params).toEqual({
+        session_id: previous.id,
+        entry_id: "u-2",
+        title: "实验分支",
+      });
+      return Promise.resolve({
+        session: forkedInfo,
+        restored_user: {
+          id: "u-2",
+          at_ms: 20,
+          message: {
+            role: "User",
+            content: [
+              { Text: "改写后的提问" },
+              {
+                Text: '<moc-attachment kind="file" ref="#spec.md" path="/tmp/forked/uploads/spec.md">\n</moc-attachment>',
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (method === "session/attach") {
+      return Promise.resolve({
+        subscription_id: "sub_fork",
+        epoch: 1,
+        seq: 1,
+        read_only: false,
+        snapshot: {
+          type: "inline",
+          snapshot: {
+            session: forkedInfo,
+            read_only: false,
+            history: { session: forkedInfo, entries: [], has_more: false },
+          },
+        },
+      });
+    }
+    if (method === "session/list") {
+      return Promise.resolve({ sessions: [forkedInfo, previous] });
+    }
+    return Promise.resolve({ jobs: [], plugins: [], agents: [], servers: [] });
+  });
+
+  const result = await forkSession(previous.id, { entryId: "u-2", title: "实验分支" });
+  expect(result).toEqual(forkedInfo);
+  expect(useTabs.getState().active).toBe(forkedInfo.id);
+  const draft = useComposer.getState().drafts[forkedInfo.id];
+  expect(draft?.text).toBe("改写后的提问");
+  expect(draft?.files).toEqual([
+    expect.objectContaining({
+      name: "spec.md",
+      path: "/tmp/forked/uploads/spec.md",
+    }),
+  ]);
 });

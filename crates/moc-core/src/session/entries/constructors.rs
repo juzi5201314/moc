@@ -370,6 +370,12 @@ impl Entry {
                 version,
                 previous_plan_id,
             },
+            EntryPayload::PlanReview { checkpoint } => Self::PlanReview {
+                id,
+                parent_id,
+                at_ms,
+                checkpoint,
+            },
             EntryPayload::PlanFeedback {
                 plan_id,
                 annotations,
@@ -513,6 +519,7 @@ impl Entry {
             | Self::TitleChange { id, .. }
             | Self::Todos { id, .. }
             | Self::Plan { id, .. }
+            | Self::PlanReview { id, .. }
             | Self::PlanFeedback { id, .. }
             | Self::ChildTool { id, .. }
             | Self::PtcState { id, .. }
@@ -556,6 +563,7 @@ impl Entry {
             | Self::TitleChange { parent_id, .. }
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
+            | Self::PlanReview { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -591,6 +599,7 @@ impl Entry {
             | Self::TitleChange { parent_id, .. }
             | Self::Todos { parent_id, .. }
             | Self::Plan { parent_id, .. }
+            | Self::PlanReview { parent_id, .. }
             | Self::PlanFeedback { parent_id, .. }
             | Self::ChildTool { parent_id, .. }
             | Self::PtcState { parent_id, .. }
@@ -624,6 +633,7 @@ impl Entry {
             | Self::TitleChange { at_ms, .. }
             | Self::Todos { at_ms, .. }
             | Self::Plan { at_ms, .. }
+            | Self::PlanReview { at_ms, .. }
             | Self::PlanFeedback { at_ms, .. }
             | Self::ChildTool { at_ms, .. }
             | Self::PtcState { at_ms, .. }

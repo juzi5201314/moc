@@ -17,6 +17,7 @@ use moc_protocol::methods::{
 use super::*;
 
 mod behavior;
+mod fork;
 mod history;
 mod lease;
 mod persistence;

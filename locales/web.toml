@@ -8,6 +8,10 @@ export.param.path.placeholder = { zh = "例如 ./notes/session.md（留空使用
 export.param.path.default = { zh = "保存到默认路径并自动下载 Markdown", en = "Export to the default path and download Markdown" }
 session.desc = { zh = "查看当前会话身份、文件路径与分类存储大小", en = "Show current session identity, file path, and per-category storage size" }
 new.desc = { zh = "新建会话", en = "Start a new session" }
+fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into a new independent branch" }
+fork.param.title.desc = { zh = "新分叉会话的自定义标题", en = "Custom title for the forked session" }
+fork.param.title.placeholder = { zh = "留空则沿用原标题并附加 (fork)", en = "Leave empty to derive from current title" }
+fork.param.title.default = { zh = "按当前会话标题自动生成 (fork) 后缀并切入新会话", en = "Derive a (fork) title and switch to the new session" }
 resume.desc = { zh = "搜索并切换到历史会话", en = "Search and switch to a previous session" }
 pause.desc = { zh = "暂停当前会话及子代理，保留进度供恢复", en = "Pause this session and its subagents; preserve progress to resume" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the current session and release the edit lock" }

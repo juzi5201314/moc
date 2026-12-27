@@ -21,6 +21,7 @@ import {
 import { Fragment, type ReactElement, type ReactNode, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { MobileNavButton } from "@/components/layout/app-rail";
 import { BeeSprite } from "@/components/swarm/bees";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -100,7 +101,7 @@ export function HeaderTooltip({
   );
 }
 
-/** 侧栏收起时，顶栏左侧补上展开与新建入口。 */
+/** 侧栏收起时，顶栏左侧补上移动端抽屉入口与新建会话按钮。 */
 export function SidebarReveal() {
   const t = useT();
   const collapsed = useLayout((state) => state.sidebarCollapsed);
@@ -108,7 +109,8 @@ export function SidebarReveal() {
   const narrow = useNarrow();
   if (!(narrow ? !overlay : collapsed)) return null;
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex shrink-0 items-center gap-0.5">
+      <MobileNavButton />
       <IconButton label={t("hd.new")} shortcut="Alt N" onClick={() => createQuickSession()}>
         <SquarePenIcon />
       </IconButton>

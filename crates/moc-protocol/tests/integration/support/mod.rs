@@ -1314,6 +1314,8 @@ pub fn update_tag(update: &SessionUpdate) -> &'static str {
         SessionUpdate::TodoReminder { .. } => "todo_reminder",
         SessionUpdate::PlanSubmitted { .. } => "plan_submitted",
         SessionUpdate::PlanUpdated { .. } => "plan_updated",
+        SessionUpdate::PlanReviewUpdated { .. } => "plan_review_updated",
+        SessionUpdate::PlanImpossible { .. } => "plan_impossible",
         SessionUpdate::ContextCompactionStarted => "context_compaction_started",
         SessionUpdate::ContextCompacted { .. } => "context_compacted",
         SessionUpdate::ContextCompactionFailed { .. } => "context_compaction_failed",

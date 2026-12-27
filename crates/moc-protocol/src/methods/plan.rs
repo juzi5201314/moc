@@ -283,6 +283,8 @@ impl ClientRequest for SessionPlanDiff {}
 pub struct SessionPlanDiffParams {
     pub session_id: String,
     pub plan_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_plan_id: Option<String>,
 }
 
 /// 计划版本 diff 结果。

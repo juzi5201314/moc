@@ -228,6 +228,8 @@ struct HubState {
 /// 单会话事件中心：统一分配 `seq`、维护运行态投影、向订阅者扇出并推送简要状态。
 pub(crate) struct SessionEventHub {
     session_id: String,
+    /// 附着子会话时登记根会话，即使只读记录被淘汰，订阅仍能收到权限更新。
+    pub(crate) permission_root: std::sync::OnceLock<String>,
     state: Mutex<HubState>,
     /// 进程内单调递增的状态版本号分配器，确保 hub 经 unload/空闲淘汰重建后版本号永不回退。
     next_status_version: Arc<AtomicU64>,
@@ -244,6 +246,7 @@ impl SessionEventHub {
         let initial_version = next_status_version.fetch_add(1, Ordering::Relaxed);
         Arc::new(Self {
             session_id,
+            permission_root: Default::default(),
             state: Mutex::new(HubState {
                 epoch,
                 seq: 0,
@@ -953,23 +956,54 @@ fn outcome_status_of(state: &HubState) -> Option<SessionOutcomeStatus> {
         .and_then(|reason| persisted_outcome_status(reason, state.updated_at_ms))
 }
 
-fn swarm_status_of(summary: Option<&SwarmSummary>) -> Option<SessionSwarmStatus> {
-    let summary = summary?;
-    match summary.phase {
+/// 归一化蜂群侧栏状态：已关闭或已完工且无在途/排队/中断成员时返回 `None`。
+pub(crate) fn normalize_swarm_status(status: SessionSwarmStatus) -> Option<SessionSwarmStatus> {
+    match status.phase {
         SwarmPhase::Off => None,
         SwarmPhase::Complete
-            if summary.pulse.working == 0
-                && summary.pulse.queued == 0
-                && summary.pulse.interrupted == 0 =>
+            if status.pulse.working == 0
+                && status.pulse.queued == 0
+                && status.pulse.interrupted == 0 =>
         {
             None
         }
-        _ => Some(SessionSwarmStatus {
-            phase: summary.phase,
-            paused: summary.paused,
-            pulse: summary.pulse.clone(),
-        }),
+        _ => Some(status),
     }
+}
+
+pub(crate) fn swarm_status_of(summary: Option<&SwarmSummary>) -> Option<SessionSwarmStatus> {
+    let summary = summary?;
+    normalize_swarm_status(SessionSwarmStatus {
+        phase: summary.phase,
+        paused: summary.paused,
+        pulse: summary.pulse.clone(),
+    })
+}
+
+/// 冷列表（会话尚未加载进内存 `SessionEventHub`）的蜂群状态投影。
+/// 无人持跨进程写锁时与 `swarm::recovery::Tx::project_recovery` 同口径，
+/// 避免重启后未点开会话前仍显示普通空闲或过期运行态。
+pub(crate) fn cold_swarm_status(
+    raw: Option<SessionSwarmStatus>,
+    externally_locked: bool,
+) -> Option<SessionSwarmStatus> {
+    let mut status = normalize_swarm_status(raw?)?;
+    if externally_locked {
+        return Some(status);
+    }
+    if matches!(status.phase, SwarmPhase::Planning | SwarmPhase::Running) {
+        let in_flight = status.pulse.working.saturating_add(status.pulse.queued);
+        if in_flight > 0 {
+            status.pulse.interrupted = status.pulse.interrupted.saturating_add(in_flight);
+            status.pulse.working = 0;
+            status.pulse.queued = 0;
+            status.paused = true;
+        }
+        if status.phase == SwarmPhase::Running || status.pulse.interrupted > 0 {
+            status.paused = true;
+        }
+    }
+    Some(status)
 }
 
 fn merge_swarm_summary(session_id: &str, state: &mut HubState, summary: &SwarmSummary) {
@@ -2336,6 +2370,76 @@ mod tests {
         assert!(hub.status_summary().unwrap().swarm.is_some());
         hub.sync_swarm(None);
         assert!(hub.status_summary().unwrap().swarm.is_none());
+    }
+
+    #[test]
+    fn cold_swarm_status_mirrors_recovery_unless_externally_locked() {
+        use moc_protocol::methods::SwarmPulse;
+        let running = SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 5,
+                working: 2,
+                queued: 1,
+                interrupted: 0,
+            },
+        };
+        assert_eq!(
+            cold_swarm_status(Some(running.clone()), false),
+            Some(SessionSwarmStatus {
+                phase: SwarmPhase::Running,
+                paused: true,
+                pulse: SwarmPulse {
+                    members: 5,
+                    working: 0,
+                    queued: 0,
+                    interrupted: 3,
+                },
+            })
+        );
+        // 外部进程持写锁时保留原始运行态，不误报为中断。
+        assert_eq!(cold_swarm_status(Some(running), true).unwrap().pulse.working, 2);
+
+        // Running 态即便全员空闲重启后也须标记 paused=true。
+        let idle_running = SessionSwarmStatus {
+            phase: SwarmPhase::Running,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 3,
+                working: 0,
+                queued: 0,
+                interrupted: 0,
+            },
+        };
+        assert!(cold_swarm_status(Some(idle_running), false).unwrap().paused);
+
+        // Complete 且仍有中断成员时保留告警，静默 Complete 返回 None。
+        let complete_interrupted = SessionSwarmStatus {
+            phase: SwarmPhase::Complete,
+            paused: false,
+            pulse: SwarmPulse {
+                members: 3,
+                working: 0,
+                queued: 0,
+                interrupted: 1,
+            },
+        };
+        assert_eq!(
+            cold_swarm_status(Some(complete_interrupted.clone()), false),
+            Some(complete_interrupted)
+        );
+        assert_eq!(
+            cold_swarm_status(
+                Some(SessionSwarmStatus {
+                    phase: SwarmPhase::Complete,
+                    paused: false,
+                    pulse: SwarmPulse::default(),
+                }),
+                false
+            ),
+            None
+        );
     }
 
     #[test]

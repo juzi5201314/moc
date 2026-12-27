@@ -457,6 +457,9 @@ async fn run_forwarded_suggestion(
     if ctx.cancel.is_cancelled() {
         return Ok(cancelled_outcome());
     }
+    if ctx.permission_epoch.changed.is_cancelled() {
+        return Ok(crate::tools::ToolError::permission_changed().into_outcome());
+    }
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
@@ -651,6 +654,39 @@ fn is_user_artifact_mutation(name: &str, raw_arguments: &str) -> bool {
     }
 }
 
+/// Full 与 YOLO 的沙盒范围相同，但从 YOLO 切到 Full 需要重新检查命令护栏。
+fn stricter(
+    mode: moc_protocol::SessionPermission,
+    previous: moc_protocol::SessionPermission,
+) -> bool {
+    mode.width() < previous.width()
+        || (previous == moc_protocol::SessionPermission::Yolo
+            && mode == moc_protocol::SessionPermission::Full)
+}
+
+/// 只在代次失效时重新解析父链。普通代理的临时授权独立，Fusion 搭档和 Lead 共用。
+async fn refresh_permission(ctx: &mut ToolCtx) -> Result<(), CoreError> {
+    let epoch = ctx.sessions.permission(&ctx.session_id).await?;
+    let parent =
+        if ctx.subagent {
+            let state = ctx.state.lock().await;
+            state.session.parent_session_id.clone().filter(|_| {
+                crate::agents::roles::is_sidekick(state.session.agent_preset.as_deref())
+            })
+        } else {
+            None
+        };
+    let owner = ctx
+        .core
+        .runtime(parent.as_deref().unwrap_or(&ctx.session_id))
+        .await;
+    ctx.sandbox_grants = owner.sandbox_grants(&epoch);
+    ctx.permission = epoch.mode;
+    ctx.permission_epoch = epoch;
+    ctx.authorized_paths.clear();
+    Ok(())
+}
+
 async fn execute_tool(
     inner: &CoreInner,
     ctx: &ToolCtx,
@@ -713,6 +749,14 @@ async fn execute_tool(
             format!("Tool `{name}` is not available in the current session scope"),
         ));
     }
+    if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX)
+        && !crate::agents::plan_review::permitted_path(ctx, name, arguments).await
+    {
+        return Ok(ToolOutcome::failure(
+            "E_ACCESS",
+            "Only workspace files and the supplied review resources are available.",
+        ));
+    }
     if !tool.permitted_in(ctx.execution_engine(), ctx.mode) {
         let allow_user_artifact = matches!(
             ctx.mode,
@@ -763,6 +807,15 @@ async fn execute_tool(
             ));
         }
     };
+    let mut active = std::borrow::Cow::Borrowed(ctx);
+    if ctx.permission_epoch.changed.is_cancelled() {
+        refresh_permission(active.to_mut()).await?;
+        // 已排队的原生命令只收紧，不因放宽权限或开启 YOLO 自动升级。
+        if !ctx.nested && name == "bash" && stricter(ctx.permission, active.permission) {
+            active.to_mut().permission = ctx.permission;
+        }
+    }
+    let ctx = active.as_ref();
     // 模型发起的原生和 execute 子调用都应用目标工具钩子；插件内部回调不重入。
     // 改写后的参数才是沙盒、规则和工具真正看到的那份。
     if hooks
@@ -780,6 +833,33 @@ async fn execute_tool(
             diff: None,
         });
     }
+    loop {
+        if let Some(outcome) = run_authorized(&active, call, &args, tool.as_ref(), hooks).await? {
+            return Ok(outcome);
+        }
+        // 仅在尚未启动时复检，绝不重放已产生副作用的工具或插件钩子。
+        let previous = active.permission;
+        refresh_permission(active.to_mut()).await?;
+        if !stricter(active.permission, previous) {
+            return Ok(crate::tools::ToolError::permission_changed().into_outcome());
+        }
+    }
+}
+
+/// `None` 仅表示授权已过期且工具尚未启动。
+async fn run_authorized(
+    ctx: &ToolCtx,
+    call: &moc_llm::ToolCall,
+    args: &Value,
+    tool: &dyn crate::tools::Tool,
+    hooks: bool,
+) -> Result<Option<ToolOutcome>, CoreError> {
+    if ctx.permission_epoch.changed.is_cancelled() {
+        return Ok(None);
+    }
+    let config = &ctx.config;
+    let name = call.name.as_str();
+    let mut args = std::borrow::Cow::Borrowed(args);
     // 除 YOLO 外，先检查原命令，再做内置工具转发和内部 URI 映射。
     let mut history_view = false;
     if name == "bash"
@@ -812,7 +892,7 @@ async fn execute_tool(
             )
             .await?
         {
-            return Ok(outcome);
+            return Ok((!ctx.permission_epoch.changed.is_cancelled()).then_some(outcome));
         }
         // 内置工具优先独立于权限模式：
         // 仅对 POSIX shell 生效，关闭 prefer_builtin 后完全不做检查；
@@ -845,25 +925,27 @@ async fn execute_tool(
                     .iter()
                     .all(|suggestion| builtin_available(ctx, suggestion.tool))
                 {
-                    return forward_to_builtins(ctx, &call.id, &verdict, hooks).await;
+                    return forward_to_builtins(ctx, &call.id, &verdict, hooks)
+                        .await
+                        .map(Some);
                 }
             } else if verdict
                 .suggestions
                 .iter()
                 .all(|suggestion| builtin_available(ctx, suggestion.tool))
             {
-                return Ok(ToolOutcome::failure(
+                return Ok(Some(ToolOutcome::failure(
                     "E_PREFER_BUILTIN",
                     crate::tools::bash::render_prefer_builtin(&verdict),
-                ));
+                )));
             } else if verdict.suggestions.iter().any(|suggestion| {
                 matches!(suggestion.tool, "write" | "edit")
                     && !builtin_available(ctx, suggestion.tool)
             }) {
-                return Ok(ToolOutcome::failure(
+                return Ok(Some(ToolOutcome::failure(
                     "E_MODE",
                     "Command was NOT executed (no files were modified). Workspace edits are not allowed in the current role or mode.",
-                ));
+                )));
             }
         }
         if let Some(shell) = active_shell {
@@ -875,10 +957,10 @@ async fn execute_tool(
             ) {
                 Ok(Some(prepared)) => {
                     history_view = prepared.history_view;
-                    args["command"] = Value::String(prepared.command);
+                    args.to_mut()["command"] = Value::String(prepared.command);
                 }
                 Ok(None) => {}
-                Err(error) => return Ok(error.into_outcome()),
+                Err(error) => return Ok(Some(error.into_outcome())),
             }
         }
     }
@@ -888,12 +970,16 @@ async fn execute_tool(
         .map_err(|error| {
             CoreError::Tool(format!("Could not restore editable snapshots: {error}"))
         })?;
-    let execution = match authorize(ctx, &call.id, name, &args).await? {
+    let authorization = authorize(ctx, &call.id, name, &args).await?;
+    if ctx.permission_epoch.changed.is_cancelled() {
+        return Ok(None);
+    }
+    let execution = match authorization {
         Authorization::Allowed(execution) => execution,
-        denied => return Ok(denied_outcome(denied)),
+        denied => return Ok(Some(denied_outcome(denied))),
     };
     if ctx.cancel.is_cancelled() {
-        return Ok(cancelled_outcome());
+        return Ok(Some(cancelled_outcome()));
     }
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
@@ -906,13 +992,14 @@ async fn execute_tool(
             &execution_ctx.sandbox_policy(),
         )
     {
-        return Ok(error.into_outcome());
+        return Ok(Some(error.into_outcome()));
     }
-    let execution = AssertUnwindSafe(tool.run(&execution_ctx, args.clone())).catch_unwind();
+    let execution =
+        AssertUnwindSafe(tool.run(&execution_ctx, args.as_ref().clone())).catch_unwind();
     let result = if tool.parallel_safe() || name == "ask" {
         tokio::select! {
             biased;
-            _ = ctx.cancel.cancelled() => return Ok(cancelled_outcome()),
+            _ = ctx.cancel.cancelled() => return Ok(Some(cancelled_outcome())),
             result = execution => result,
         }
     } else {
@@ -932,14 +1019,15 @@ async fn execute_tool(
             if hooks && !ctx.plugins.is_empty() {
                 apply_after_tool_hooks(ctx, name, &args, &mut outcome).await;
             }
-            Ok(outcome)
+            Ok(Some(outcome))
         }
         Ok(Err(error)) if error.code == "E_UPDATE" => Err(CoreError::Protocol(error.to_string())),
-        Ok(Err(error)) => Ok(error.into_outcome()),
-        Err(_) => Ok(ToolOutcome::failure(
+        Ok(Err(error)) if name == "bash" && error.code == "E_PERMISSION_CHANGED" => Ok(None),
+        Ok(Err(error)) => Ok(Some(error.into_outcome())),
+        Err(_) => Ok(Some(ToolOutcome::failure(
             "E_TOOL_PANIC",
             format!("Tool {name} panicked during execution"),
-        )),
+        ))),
     }
 }
 
@@ -961,7 +1049,7 @@ pub(crate) async fn execute_nested_tool(
     nested.call_grants = crate::sandbox::SandboxGrants::default();
     nested.authorized_paths.clear();
     // 一次性的 bash 升级只属于那次调用，不能泄漏给 PTC 嵌套工具。
-    nested.permission = ctx.state.lock().await.permission;
+    nested.permission = ctx.permission_epoch.mode;
     execute_tool(inner, &nested, call, from_model).await
 }
 

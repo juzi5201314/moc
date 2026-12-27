@@ -138,6 +138,9 @@ fn register_all(
     client::<SessionPlanApprove>(generator, client_map);
     client::<SessionPlanRevise>(generator, client_map);
     client::<SessionPlanDiff>(generator, client_map);
+    client::<SessionPlanReview>(generator, client_map);
+    client::<SessionPlanReviewCancel>(generator, client_map);
+    client::<SessionPlanReviews>(generator, client_map);
     // plugin.rs
     client::<PluginList>(generator, client_map);
     client::<PluginReload>(generator, client_map);
@@ -175,6 +178,7 @@ fn register_all(
     client::<SessionRename>(generator, client_map);
     client::<SessionRegenerateTitle>(generator, client_map);
     client::<SessionRewind>(generator, client_map);
+    client::<SessionFork>(generator, client_map);
     client::<SessionCompact>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
     client::<SwarmStart>(generator, client_map);

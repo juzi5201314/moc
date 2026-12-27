@@ -10,7 +10,7 @@ use brush_parser::ParserOptions;
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
 use brush_parser::word::{self, WordPiece};
 
-use crate::syntax::{self, Offsets};
+use crate::syntax::{self, CharCursor};
 
 use super::paths::{self, ResolvedPath};
 use super::{DangerFinding, GuardOutcome, MAX_NEST_DEPTH, verb_name};
@@ -163,10 +163,8 @@ fn run_walker(
         };
     };
     let initial_cwds = if cwds.is_empty() { vec![None] } else { cwds };
-    let offsets = Offsets::new(source);
     let mut state = Walker {
-        source,
-        offsets: &offsets,
+        cursor: CharCursor::new(source),
         options: &options,
         workspace,
         cwds: initial_cwds,
@@ -233,8 +231,7 @@ fn run_walker(
 }
 
 struct Walker<'a> {
-    pub(super) source: &'a str,
-    pub(super) offsets: &'a Offsets,
+    cursor: CharCursor<'a>,
     pub(super) options: &'a ParserOptions,
     pub(super) workspace: &'a Path,
     /// 当前可达的工作目录集合（绝大多数情况下长度恒为 1）。
@@ -794,17 +791,6 @@ impl<'a> Walker<'a> {
                     self.inspect_func_conservative(&func.fname.value, &prev.body);
                 }
             }
-            ast::Command::ExtendedTest(ext, redirects) => {
-                self.scan_extended_test_substitutions(&ext.expr);
-                if let Some(redirects) = redirects {
-                    for r in &redirects.0 {
-                        self.walk_redirect(r);
-                        if self.reject.is_some() {
-                            return;
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -850,6 +836,9 @@ impl<'a> Walker<'a> {
             }
             ast::CompoundCommand::Arithmetic(arith_cmd) => {
                 self.eval_unexpanded_arith_mut(&arith_cmd.expr.value);
+            }
+            ast::CompoundCommand::ExtendedTest(ext) => {
+                self.scan_extended_test_substitutions(&ext.expr);
             }
         }
     }
@@ -1444,7 +1433,7 @@ impl<'a> Walker<'a> {
         if words.is_empty() {
             return;
         }
-        let (snippet, snippet_span) = self.simple_snippet(&words);
+        let snippet = self.simple_snippet(&words);
         // 先检查是否直接调用当前作用域已登记的 shell 函数（支持前导 `time`，避免同名 wrapper 吃掉实参）
         if let Some((func_name, call_args)) = self.match_user_function_call(&words) {
             self.invoke_function(&func_name, simple.prefix.as_ref(), call_args);
@@ -1500,25 +1489,25 @@ impl<'a> Walker<'a> {
                 let stdin = self.extract_static_stdin(redir_list.as_ref(), pipe_producer);
                 let next_cwds = self.resolve_chdir_cwds(&unwrapped.chdir);
                 let saved_cwds = std::mem::replace(&mut self.cwds, next_cwds);
-                self.inspect_xargs_rm(args, stdin, &snippet, snippet_span);
+                self.inspect_xargs_rm(args, stdin, &snippet.text, snippet.char_span);
                 self.cwds = saved_cwds;
             }
             "rm" => {
                 let next_cwds = self.resolve_chdir_cwds(&unwrapped.chdir);
                 let saved_cwds = std::mem::replace(&mut self.cwds, next_cwds);
-                self.inspect_rm(args, &snippet, snippet_span);
+                self.inspect_rm(args, &snippet);
                 self.cwds = saved_cwds;
             }
             "find" => {
                 let next_cwds = self.resolve_chdir_cwds(&unwrapped.chdir);
                 let saved_cwds = std::mem::replace(&mut self.cwds, next_cwds);
-                self.inspect_find(args, piped_to_xargs_rm, &snippet, snippet_span);
+                self.inspect_find(args, piped_to_xargs_rm, &snippet.text, snippet.char_span);
                 self.cwds = saved_cwds;
             }
             "chmod" | "chown" | "chgrp" => {
                 let next_cwds = self.resolve_chdir_cwds(&unwrapped.chdir);
                 let saved_cwds = std::mem::replace(&mut self.cwds, next_cwds);
-                self.inspect_recursive_perm(args, &snippet, snippet_span);
+                self.inspect_recursive_perm(args, &snippet.text, snippet.char_span);
                 self.cwds = saved_cwds;
             }
             other => {
@@ -1531,8 +1520,8 @@ impl<'a> Walker<'a> {
                     simple,
                     args,
                     pipe_producer,
-                    &snippet,
-                    snippet_span,
+                    &snippet.text,
+                    snippet.char_span,
                 );
             }
         }
@@ -3983,9 +3972,10 @@ fn command_has_break(cmd: &ast::Command) -> bool {
             }
             ast::CompoundCommand::Subshell(_)
             | ast::CompoundCommand::Coprocess(_)
+            | ast::CompoundCommand::ExtendedTest(_)
             | ast::CompoundCommand::Arithmetic(_) => false,
         },
-        ast::Command::Function(_) | ast::Command::ExtendedTest(_, _) => false,
+        ast::Command::Function(_) => false,
     }
 }
 

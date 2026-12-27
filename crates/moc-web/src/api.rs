@@ -167,7 +167,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         },
-        moc_shared::task::spawn_blocking(moc_shared::browser_dto::probe_report),
+        moc_shared::task::spawn_blocking(moc_web_host::browser_dto::probe_report),
     );
     let browser = match probe.ok() {
         Some(report) => match report.resolved {

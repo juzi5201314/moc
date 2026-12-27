@@ -121,6 +121,27 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
         }
         AppEvent::PlanRevised(result) => crate::event::apply_plan_revised(app, connection, result),
         AppEvent::PlanDiff(result) => crate::event::apply_plan_diff(app, result),
+        AppEvent::PlanAudits(id, request, result) => {
+            if let Some(crate::modal::Modal::Plan { state }) = app.modal.as_mut()
+                && state.plan_id == id
+                && state.audit_request == request
+            {
+                match result {
+                    Ok(data) => {
+                        let previous = state.review_base().map(str::to_owned);
+                        state.review_busy = data
+                            .reviews
+                            .last()
+                            .is_some_and(|r| r.summary.phase.running());
+                        state.audits = data.reviews;
+                        if previous.as_deref() != state.review_base() && state.diff_pair.is_none() {
+                            crate::event::request_plan_diff(app, connection, id);
+                        }
+                    }
+                    Err(error) => state.error = Some(error.to_string()),
+                }
+            }
+        }
         AppEvent::PlanExecutionLoaded {
             result,
             auto_prompt,

@@ -285,6 +285,7 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         core.inner.session_hub(&info.id),
     );
     let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(&info.id).await.unwrap();
     let tool_ctx = ToolCtx {
         session_id: info.id.clone(),
         prompt_id: "p_1".into(),
@@ -316,7 +317,8 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         tool_call_id: String::new(),
         loaded_skills: Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         authorized_paths: Vec::new(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),
@@ -458,6 +460,7 @@ async fn direct_write_bypasses_authorize_still_blocks_outside_and_recheck_blocks
         core.inner.session_hub(&info.id),
     );
     let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(&info.id).await.unwrap();
     let base_ctx = ToolCtx {
         session_id: info.id.clone(),
         prompt_id: "p_sec".into(),
@@ -489,7 +492,8 @@ async fn direct_write_bypasses_authorize_still_blocks_outside_and_recheck_blocks
         tool_call_id: String::new(),
         loaded_skills: Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         authorized_paths: Vec::new(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),
@@ -628,6 +632,7 @@ async fn check_bash_guard_and_authorize_do_not_starve_current_thread_runtime() {
         core.inner.session_hub(&info.id),
     );
     let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+    let epoch = core.inner.sessions.permission(&info.id).await.unwrap();
     let tool_ctx = Arc::new(ToolCtx {
         session_id: info.id.clone(),
         prompt_id: "p_sched".into(),
@@ -659,7 +664,8 @@ async fn check_bash_guard_and_authorize_do_not_starve_current_thread_runtime() {
         tool_call_id: String::new(),
         loaded_skills: Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
-        sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+        sandbox_grants: runtime.sandbox_grants(&epoch),
+        permission_epoch: epoch,
         call_grants: crate::sandbox::SandboxGrants::default(),
         authorized_paths: Vec::new(),
         sandbox_scratch: runtime.sandbox_scratch.clone(),

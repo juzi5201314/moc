@@ -174,6 +174,18 @@ desc = { zh = "监控成员的模型与思考等级（inherit 跟随协调者）
 label = { zh = "Session Title", en = "Session Title" }
 desc = { zh = "自动生成会话标题的模型。", en = "Model used for automatic session titles." }
 
+[core.config.fields.models_roles_plan_reviewer]
+label = { zh = "plan-reviewer", en = "plan-reviewer" }
+desc = { zh = "独立计划审查与争议裁决所用的模型，默认继承主模型。", en = "Model for independent plan review and arbitration. Inherits the lead model by default." }
+
+[core.config.fields.plan_review_mode]
+label = { zh = "计划审查", en = "Plan review" }
+desc = { zh = "手动启动或提交计划后自动启动。启动后持续审查和修订，按实际模型用量计费。不可实现主张始终自动复核。", en = "Start manually or on submission. Review and revision continue across rounds and consume model tokens. Impossibility claims are always checked." }
+
+[core.config.opt.plan_review]
+manual = { zh = "手动", en = "Manual" }
+auto = { zh = "自动", en = "Automatic" }
+
 [core.config.fields.models_roles_browser]
 label = { zh = "Browser", en = "Browser" }
 desc = { zh = "Browser 子代理使用的模型。", en = "Model used by the Browser subagent." }
@@ -1413,6 +1425,10 @@ engine_locked_history = { zh = "INVALID_PARAMS: 会话已有对话历史，引�
 plan_cursor_invalid = { zh = "INVALID_PARAMS: 计划分页位置已失效", en = "INVALID_PARAMS: plan page position is invalid" }
 rewind_msg_missing = { zh = "INVALID_PARAMS: 会话消息不存在：%{id}", en = "INVALID_PARAMS: transcript message not found: %{id}" }
 rewind_not_message = { zh = "INVALID_PARAMS: 回退目标不是会话消息", en = "INVALID_PARAMS: rewind target is not a transcript message" }
+fork_subagent = { zh = "INVALID_PARAMS: 子代理会话不支持分叉", en = "INVALID_PARAMS: subagent sessions cannot be forked" }
+fork_msg_missing = { zh = "INVALID_PARAMS: 分叉目标消息不存在：%{id}", en = "INVALID_PARAMS: fork target message not found: %{id}" }
+fork_not_message = { zh = "INVALID_PARAMS: 分叉目标不是会话消息", en = "INVALID_PARAMS: fork target is not a transcript message" }
+fork_sidecar_failed = { zh = "复制会话工件失败：%{error}", en = "failed to copy session artifacts: %{error}" }
 redo_empty = { zh = "INVALID_PARAMS: 没有可前滚的回退历史", en = "INVALID_PARAMS: no rewound history available to redo" }
 redo_target_missing = { zh = "INVALID_PARAMS: 前滚目标不在已回退尾部：%{id}", en = "INVALID_PARAMS: redo target is not in the rewound tail: %{id}" }
 reask_not_ask = { zh = "INVALID_PARAMS: 只能重新作答 ask 调用，%{id} 是 %{name}", en = "INVALID_PARAMS: only ask calls can be re-answered; %{id} is %{name}" }
@@ -1496,6 +1512,7 @@ sandbox_mode_unavailable = { zh = "当前平台不支持 sandbox.default_mode=%{
 yolo_not_sandbox_mode = { zh = "sandbox.default_mode 不接受 yolo。请在会话中选择 Full access 并打开 YOLO。", en = "sandbox.default_mode does not accept yolo. Select Full access in the session and turn on YOLO." }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
 permission_unsupported = { zh = "当前平台不支持 %{mode} 权限模式；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }
+permission_inherited = { zh = "子代理跟随根会话的权限，请在根会话中切换", en = "Subagents inherit permissions. Change permissions in the root session." }
 engine_feature_disabled = { zh = "引擎 %{engine} 已被 [features] %{flag} = false 禁用", en = "Engine %{engine} is disabled by [features] %{flag} = false" }
 select_model_first = { zh = "请先选择模型；上次选择为空或不可用，非交互模式请传 --model", en = "Select a model first; the last selection is empty or unavailable — pass --model for non-interactive runs" }
 

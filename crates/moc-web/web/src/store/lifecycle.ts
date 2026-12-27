@@ -43,6 +43,7 @@ import type {
   SessionAttachResult,
   SessionAutonomy,
   SessionEngine,
+  SessionForkResult,
   SessionInfo,
   SessionLoadPageResult,
   SessionLoadResult,
@@ -376,6 +377,7 @@ function applySnapshotToStores(
       view.goal = page.goal ?? null;
     }
     view.grillDecisions = snapshot.grill_decisions ?? page?.grill_decisions ?? [];
+    view.planReviews = snapshot.plan_reviews ?? [];
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
     view.fusionPending = Boolean(snapshot.fusion_pending);
@@ -1461,6 +1463,56 @@ export async function renameSession(sessionId: string, title: string): Promise<v
 
 export async function regenerateSessionTitle(sessionId: string): Promise<void> {
   await rpc.call("session/regenerate_title", { session_id: sessionId });
+}
+
+/**
+ * 分叉会话：整会话分叉（省略 `entryId`）或从指定历史消息处分叉。
+ * 自动切入新分叉会话；若 `entryId` 指向普通用户消息，将后端重写上传路径后的该条消息回填到新会话输入框。
+ */
+export async function forkSession(
+  sessionId: string,
+  options?: { entryId?: string; title?: string },
+): Promise<SessionInfo> {
+  const result = await rpc.call<SessionForkResult>("session/fork", {
+    session_id: sessionId,
+    ...(options?.entryId ? { entry_id: options.entryId } : {}),
+    ...(options?.title?.trim() ? { title: options.title.trim() } : {}),
+  });
+  const forkId = result.session.id;
+  await openSession(forkId);
+  if (result.restored_user) {
+    const restored = entriesToBlocks([result.restored_user]).find(
+      (block): block is Extract<ReturnType<typeof entriesToBlocks>[number], { kind: "user" }> =>
+        block.kind === "user",
+    );
+    if (restored) {
+      useComposer.getState().restore(forkId, {
+        text: restored.text,
+        images: restored.images.map((source, index) => ({
+          id: `${restored.id}:image:${index}`,
+          name: `Image ${index + 1}`,
+          source,
+        })),
+        files: (restored.attachments ?? []).flatMap((attachment, index) =>
+          attachment.kind === "file" && attachment.ref
+            ? [
+                {
+                  id: `${restored.id}:file:${index}`,
+                  name: attachment.ref.slice(1),
+                  path: attachment.path,
+                  size: 0,
+                },
+              ]
+            : [],
+        ),
+      });
+    }
+  }
+  void useSessions
+    .getState()
+    .refresh()
+    .catch(() => undefined);
+  return result.session;
 }
 
 /**

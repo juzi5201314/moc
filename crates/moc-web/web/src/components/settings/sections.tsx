@@ -616,6 +616,7 @@ function ChatModelSelectorRow({
   const parsed = parseSelector(selector, models);
   const fallbackText = typeof fallback === "string" && fallback ? fallback : "";
   const explorer = field.path[1] === "roles" && field.path[2] === "explore";
+  const planReviewer = field.path[1] === "roles" && field.path[2] === "plan_reviewer";
   const browserRole = field.path[1] === "roles" && field.path[2] === "browser";
   const titleRole = field.path[1] === "roles" && field.path[2] === "title";
   const isFusion = field.path[1] === "fusion";
@@ -643,7 +644,7 @@ function ChatModelSelectorRow({
 
   let fallbackLabel = isFusion ? t("sf.unset") : t("common.default");
   if (swarmFallback) fallbackLabel = swarmFallback.label;
-  else if ((explorer || browserRole) && fallbackText === "inherit")
+  else if ((explorer || browserRole || planReviewer) && fallbackText === "inherit")
     fallbackLabel = t("ss.use_parent");
   else if (explorer && fallbackText === "none") fallbackLabel = t("ss.disable_explorer");
   else if (browserRole && fallbackText === "none") fallbackLabel = t("ss.disable_browser");
@@ -656,7 +657,7 @@ function ChatModelSelectorRow({
   ];
   if (swarm) {
     specials.push(...swarmOptions.filter((option) => option !== swarmFallback));
-  } else if (explorer) {
+  } else if (explorer || planReviewer) {
     if (fallbackText !== "inherit") {
       specials.push({
         value: "inherit",
@@ -664,7 +665,7 @@ function ChatModelSelectorRow({
         keywords: ["inherit", "parent"],
       });
     }
-    if (fallbackText !== "none") {
+    if (explorer && fallbackText !== "none") {
       specials.push({
         value: "none",
         label: t("ss.disable_explorer"),

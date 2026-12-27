@@ -984,3 +984,113 @@ async fn auto_title_covers_swarm_goal_and_skips_generated_plan_prompt() {
 
     h.close().await;
 }
+
+#[tokio::test]
+async fn session_fork_rpc_handles_title_cut_and_busy_guard() {
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(wiremock::matchers::body_string_contains("阻塞这一轮"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(400))
+                .set_body_raw(text_stream("慢回复"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(text_stream("标准回复"), "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let sid = h.session(SessionEngine::Standard).await;
+    h.client
+        .call::<moc_protocol::SessionRename>(moc_protocol::SessionRenameParams {
+            session_id: sid.clone(),
+            title: "主分支".into(),
+        })
+        .await
+        .unwrap();
+    h.prompt(&sid, "第一轮问题").await;
+    let loaded = h.load(&sid).await;
+    let user_entry = loaded
+        .entries
+        .iter()
+        .find(|entry| entry.message.role == moc_protocol::Role::User && entry.reminder.is_none())
+        .expect("应存在用户消息条目");
+    assert!(loaded.entries.len() >= 2);
+
+    // 1. 整会话分叉：得到新会话，保留历史，历史用量归零。
+    let forked = h
+        .client
+        .call::<moc_protocol::SessionFork>(moc_protocol::SessionForkParams {
+            session_id: sid.clone(),
+            entry_id: None,
+            title: None,
+        })
+        .await
+        .expect("整会话分叉应成功");
+    assert_eq!(forked.session.forked_from.as_deref(), Some(sid.as_str()));
+    assert_eq!(forked.session.title, "主分支 (fork)");
+    assert!(forked.restored_user.is_none());
+    let fork_usage = h
+        .client
+        .call::<moc_protocol::SessionUsage>(moc_protocol::SessionUsageParams {
+            session_id: forked.session.id.clone(),
+        })
+        .await
+        .expect("用量查询");
+    assert_eq!(fork_usage.total.calls, 0, "分叉会话历史用量应归零");
+
+    // 2. 用户消息处分叉：返回 restored_user，新会话可独立发送新提问。
+    let fork_edit = h
+        .client
+        .call::<moc_protocol::SessionFork>(moc_protocol::SessionForkParams {
+            session_id: sid.clone(),
+            entry_id: Some(user_entry.id.clone()),
+            title: Some("改写分支".into()),
+        })
+        .await
+        .expect("用户消息处分叉");
+    assert_eq!(fork_edit.session.title, "改写分支");
+    assert_eq!(
+        fork_edit.restored_user.as_ref().map(|e| e.message.text()),
+        Some("第一轮问题".to_owned())
+    );
+
+    // 3. 运行中拒绝分叉。
+    let client = h.client.clone();
+    let sid_clone = sid.clone();
+    let running = tokio::spawn(async move {
+        client
+            .call::<SessionPrompt>(PromptParams {
+                session_id: sid_clone,
+                input: vec![InputPart::Text {
+                    text: "阻塞这一轮".into(),
+                }],
+                mode: None,
+                enter_plan: false,
+                grill: None,
+                agent_message: None,
+                goal_round: None,
+                max_turns: None,
+            })
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let busy = h
+        .client
+        .call::<moc_protocol::SessionFork>(moc_protocol::SessionForkParams {
+            session_id: sid.clone(),
+            entry_id: None,
+            title: None,
+        })
+        .await;
+    assert!(busy.is_err(), "本端运行中的会话必须拒绝分叉");
+    running.await.unwrap().unwrap();
+    h.close().await;
+}

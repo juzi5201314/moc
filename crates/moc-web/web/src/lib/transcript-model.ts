@@ -31,6 +31,7 @@ import type {
   OperationKind,
   OperationOutcomeSummary,
   PlanInfo,
+  PlanReviewSummary,
   PluginInfo,
   PromptFailure,
   ProviderWaitKind,
@@ -65,6 +66,8 @@ export type HistoryBodyRef = { id: string; span?: readonly [number, number] };
 export type ToolBlock = {
   kind: "tool";
   id: string;
+  /** 发起该工具调用的助手消息条目 ID，供纯工具轮次定位分叉点。 */
+  entryId?: string;
   toolCallId: string;
   /** 从生成预览到持久化工具调用保持不变的身份。 */
   sourceId?: string;
@@ -293,6 +296,8 @@ export type Block =
   | {
       kind: "footer";
       id: string;
+      /** 该轮次对应的最后一条助手消息条目 ID，供 `Fork from here` 定位分叉点。 */
+      entryId?: string;
       model?: string;
       durationMs?: number;
       finishReason?: FinishReason;
@@ -307,6 +312,8 @@ export type LiveTurn = {
   promptId: string;
   model: string;
   startedAt: number;
+  /** 本轮已落库的最后一条助手消息条目 ID，供 `prompt_finished` 写入尾注以支持立即分叉。 */
+  lastAssistantEntryId?: string;
   /** 当前一轮生成的思考块与正文块 id；首个增量到达时才创建。 */
   reasoningId?: string;
   /** 当前开放思考块最近一次追加的 block_id；同响应跨段合并时判断是否补段落空行。 */
@@ -382,6 +389,7 @@ export type SessionView = {
   rewindable: RewindableGeneration | null;
   todos: TodoPhase[];
   plans: PlanInfo[];
+  planReviews: PlanReviewSummary[];
   agents: Record<string, AgentInfo>;
   diffs: ToolDiffRecord[];
   pluginNotice: { plugin: string; code: string; message: string } | null;
@@ -428,6 +436,7 @@ export function createView(info: SessionInfo): SessionView {
     rewindable: null,
     todos: [],
     plans: [],
+    planReviews: [],
     agents: {},
     diffs: [],
     pluginNotice: null,
@@ -1066,6 +1075,7 @@ export function entriesToBlocks(
   const childGroups = new Map(
     chat?.child_groups?.map((group) => [group.parent_tool_call_id, group]),
   );
+  let lastAssistantEntryId: string | undefined;
 
   for (const entry of entries) {
     const message = entry.message;
@@ -1182,6 +1192,7 @@ export function entriesToBlocks(
       blocks.push({
         kind: "footer",
         id: nextId(),
+        entryId: lastAssistantEntryId,
         atMs: entry.at_ms,
         finishReason: entry.finish_reason,
         failure: entry.failure ?? undefined,
@@ -1194,6 +1205,7 @@ export function entriesToBlocks(
     }
     switch (message.role) {
       case "User":
+        lastAssistantEntryId = undefined;
         blocks.push({
           kind: "user",
           history,
@@ -1210,6 +1222,7 @@ export function entriesToBlocks(
         });
         break;
       case "Assistant": {
+        lastAssistantEntryId = entry.id;
         let hasToolCall = false;
         let hasText = false;
         let textIndex = 0;
@@ -1269,6 +1282,7 @@ export function entriesToBlocks(
               entry.id,
             );
             // 历史里没有结果的调用已中断，读到结果时再写入实际终态。
+            block.entryId = entry.id;
             block.status = "cancelled";
             block.sourceId = sourceId;
             if (deferred?.includes(partIndex)) block.historyArgs = entry.id;
@@ -1297,6 +1311,7 @@ export function entriesToBlocks(
           blocks.push({
             kind: "footer",
             id: nextId(),
+            entryId: entry.id,
             model: entry.response?.model,
             atMs: entry.at_ms,
             finishReason,
@@ -1347,6 +1362,7 @@ export function entriesToBlocks(
           blocks.push({
             kind: "footer",
             id: nextId(),
+            entryId: lastAssistantEntryId,
             atMs: entry.at_ms,
             finishReason: entry.finish_reason,
           });
@@ -2259,6 +2275,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "assistant_response_committed": {
       if (view.live) {
         view.live.generationCommitted = true;
+        view.live.lastAssistantEntryId = update.entry.id;
         const already = view.blocks.some(
           (block) => block.kind === "text" && block.entryId === update.entry.id,
         );
@@ -2268,6 +2285,19 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
             if (block.kind === "text" && !block.entryId) {
               block.entryId = update.entry.id;
               break;
+            }
+          }
+        }
+        // 流式发出的工具块未必携带 entryId，按响应内的 tool_call_id 补齐以支持即时分叉。
+        const committedCalls = new Set<string>();
+        for (const part of update.entry.message.content) {
+          if ("ToolCall" in part) committedCalls.add(part.ToolCall.id);
+        }
+        if (committedCalls.size > 0) {
+          for (let index = view.blocks.length - 1; index >= 0; index -= 1) {
+            const block = view.blocks[index];
+            if (block.kind === "tool" && !block.entryId && committedCalls.has(block.toolCallId)) {
+              block.entryId = update.entry.id;
             }
           }
         }
@@ -2780,6 +2810,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.blocks.push({
         kind: "footer",
         id: footerId,
+        entryId: live?.lastAssistantEntryId,
         model: live?.model,
         durationMs: live ? now - live.startedAt : undefined,
         finishReason: update.finish_reason,
@@ -2906,6 +2937,21 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         text: t("tm.todo_reminder", { n: update.open_items }),
       });
       trackLiveBlock(view, id);
+      break;
+    }
+    case "plan_review_updated": {
+      const index = view.planReviews.findIndex(
+        (item) => item.review_id === update.review.review_id,
+      );
+      if (index < 0) view.planReviews.push(update.review);
+      else view.planReviews[index] = update.review;
+      break;
+    }
+    case "plan_impossible": {
+      const review = view.planReviews.find(
+        (item) => item.review_id === update.conclusion.review_id,
+      );
+      if (review) review.impossible = update.conclusion;
       break;
     }
     case "plan_submitted": {

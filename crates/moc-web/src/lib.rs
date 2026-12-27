@@ -31,7 +31,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use moc_i18n::t;
-use moc_shared::host::{CoreServerHandle, WebHost};
+use moc_shared::host::CoreServerHandle;
+use moc_web_host::WebHost;
 use serde::Deserialize;
 use tokio::net::TcpListener;
 

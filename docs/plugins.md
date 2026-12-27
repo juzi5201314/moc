@@ -186,7 +186,7 @@ commands: {
 
 ### 5. 固定子代理角色（`agents.registerPreset`）
 
-可在模块加载阶段注册固定子代理角色（运行期回调不可注册；`explorer` 与 `sidekick` 为保留名）：
+可在模块加载阶段注册固定子代理角色。运行期回调不可注册。`explorer`、`browser`、`sidekick` 和 `plan-reviewer` 是保留名。独立计划审查不加载插件提供的角色、工具或提示。
 
 ```js
 import { agents } from "moc";

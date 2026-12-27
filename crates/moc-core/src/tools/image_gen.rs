@@ -1323,6 +1323,7 @@ image_gen = true
                 .unwrap(),
         );
         let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+        let epoch = core.inner.sessions.permission(&info.id).await.unwrap();
         let base_ctx = ToolCtx {
             session_id: info.id.clone(),
             prompt_id: "p_1".into(),
@@ -1360,7 +1361,8 @@ image_gen = true
             tool_call_id: "call_1".into(),
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: crate::sandbox::SandboxSupport::full_only(),
-            sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+            sandbox_grants: runtime.sandbox_grants(&epoch),
+            permission_epoch: epoch,
             call_grants: crate::sandbox::SandboxGrants::default(),
             authorized_paths: Vec::new(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),

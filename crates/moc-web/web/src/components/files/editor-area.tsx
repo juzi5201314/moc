@@ -191,7 +191,13 @@ function FileView({
   if (plan) {
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <PlanPane sessionId={sessionId} plan={plan} currentTarget={tab.target} />
+        <PlanPane
+          sessionId={sessionId}
+          plan={plan}
+          currentTarget={tab.target}
+          line={tab.line}
+          lineNonce={tab.lineNonce}
+        />
       </div>
     );
   }
@@ -574,10 +580,14 @@ function PlanPane({
   sessionId,
   plan,
   currentTarget,
+  line,
+  lineNonce,
 }: {
   sessionId: string;
   plan: PlanInfo;
   currentTarget: FileTarget;
+  line?: number;
+  lineNonce: number;
 }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
@@ -604,6 +614,8 @@ function PlanPane({
       <LazyPlanReview
         sessionId={sessionId}
         plan={plan}
+        line={line}
+        lineNonce={lineNonce}
         busy={busy}
         actionError={actionError}
         onAction={(_plan, action, executionEngine, executionModel) =>

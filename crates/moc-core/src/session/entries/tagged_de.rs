@@ -141,6 +141,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "title_change",
     "todos",
     "plan",
+    "plan_review",
     "plan_feedback",
     "child_tool",
     "ptc_state",
@@ -490,6 +491,16 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 status,
                 version,
                 previous_plan_id,
+            })
+        }
+        "plan_review" => {
+            let checkpoint = take_required(&mut map, "checkpoint")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "checkpoint"])?;
+            Ok(Entry::PlanReview {
+                id,
+                parent_id,
+                at_ms,
+                checkpoint,
             })
         }
         "plan_feedback" => {

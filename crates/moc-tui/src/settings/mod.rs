@@ -409,7 +409,10 @@ fn model_role(path: &[String]) -> Option<&str> {
         [root, roles, role]
             if root == "models"
                 && roles == "roles"
-                && matches!(role.as_str(), "explore" | "title" | "browser") =>
+                && matches!(
+                    role.as_str(),
+                    "explore" | "title" | "browser" | "plan_reviewer"
+                ) =>
         {
             Some(role)
         }
@@ -438,6 +441,7 @@ fn role_specials(role: &str) -> Vec<(&'static str, String)> {
             options.extend(swarm_role_options());
             options
         }
+        "plan_reviewer" => vec![("inherit", t!("tui.settings.role_inherit").into_owned())],
         "explore" => vec![
             ("inherit", t!("tui.settings.role_inherit").into_owned()),
             ("none", t!("tui.settings.role_none").into_owned()),

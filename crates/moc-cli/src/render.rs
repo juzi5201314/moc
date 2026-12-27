@@ -254,6 +254,22 @@ impl Renderer {
                     plan.markdown
                 );
             }
+            SessionUpdate::PlanReviewUpdated { review } => {
+                if !review.phase.running() && review.impossible.is_none() {
+                    let _ = writeln!(out, "[Plan · {:?}] {}", review.phase, review.detail);
+                }
+            }
+            SessionUpdate::PlanImpossible { conclusion } => {
+                let _ = writeln!(
+                    out,
+                    "[Plan · Impossible] {}\n{}\n{}\n{}\n{}",
+                    conclusion.planner.goal,
+                    conclusion.planner.proof,
+                    conclusion.reviewer.proof,
+                    conclusion.planner.alternatives,
+                    conclusion.reviewer.alternatives
+                );
+            }
             SessionUpdate::PlanUpdated { plan } => {
                 let _ = writeln!(
                     out,

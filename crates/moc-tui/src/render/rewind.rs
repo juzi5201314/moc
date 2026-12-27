@@ -884,6 +884,17 @@ fn draw_dock(frame: &mut Frame, state: &RewindState, area: Rect, theme: &Theme) 
             Some(KeyCode::Char('f')),
             2,
         ));
+        // 选中当前分支历史条目时提示可在此无损分叉。
+        if state.selected_item_ref().is_some_and(|item| !item.future) {
+            segments.push((
+                vec![Span::styled(
+                    t!("tui.rewind.fork_here").into_owned(),
+                    Style::new().fg(theme.accent_model),
+                )],
+                Some(KeyCode::Char('b')),
+                3,
+            ));
+        }
         // 选中含提问调用的历史条目时提示可重新作答。
         if state.selected_item_ref().is_some_and(|item| {
             !item.future

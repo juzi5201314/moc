@@ -146,7 +146,9 @@ pub(crate) async fn pause_session_tree(
             if !crate::agents::live(runtime.info.status) && !suspended {
                 continue;
             }
-            if unified && !crate::fusion_view::visible_agent(&runtime.info) {
+            if id.starts_with(crate::ids::REVIEW_PREFIX)
+                || unified && !crate::fusion_view::visible_agent(&runtime.info)
+            {
                 paused_prompt = true;
             } else {
                 paused_agents = paused_agents.saturating_add(1);

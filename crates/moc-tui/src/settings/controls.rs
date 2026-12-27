@@ -104,7 +104,7 @@ impl Entry {
             Entry::Level => {
                 let level: moc_shared::ThinkingLevel = text
                     .parse()
-                    .map_err(|error: moc_shared::CoreError| anyhow::anyhow!(error.detail()))?;
+                    .map_err(|error: moc_shared::SharedError| anyhow::anyhow!(error.detail()))?;
                 anyhow::ensure!(
                     level != moc_shared::ThinkingLevel::Persistent,
                     "{}",

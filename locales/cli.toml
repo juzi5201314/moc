@@ -111,6 +111,9 @@ desc = { zh = "将会话历史脱敏导出为 Markdown", en = "Export redacted s
 [cli.commands.new]
 desc = { zh = "创建新会话", en = "Create a new session" }
 
+[cli.commands.fork]
+desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into a new independent branch" }
+
 [cli.commands.sessions]
 desc = { zh = "列出会话", en = "List sessions" }
 
@@ -188,6 +191,7 @@ off = { zh = "off", en = "off" }
 
 [cli.cmd]
 exported = { zh = "会话已导出至 %{path}", en = "Session exported to %{path}" }
+forked = { zh = "已分叉为新会话 %{id}（%{title}）", en = "Forked into new session %{id} (%{title})" }
 flag_disabled = { zh = "/%{name} 依赖的特性 %{flag} 已禁用（见 /features）", en = "/%{name} requires feature %{flag}, which is disabled (see /features)" }
 nested_command = { zh = "不能在 /%{cmd} 中嵌套执行 /%{nested}；请分步执行。", en = "Cannot nest /%{nested} inside /%{cmd}; run them separately." }
 cancelled = { zh = "提示取消请求已发送", en = "Prompt cancellation sent" }
