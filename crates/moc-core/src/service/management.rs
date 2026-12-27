@@ -8,7 +8,8 @@ use crate::{
 use moc_i18n::t;
 use moc_protocol::{
     ConfigAction, ConfigReply, ConfigScope, ProtocolError, RequestContext, SteerParams,
-    SteerResult, UnsteerParams, UnsteerResult, UpdateSink, WebStateDocument, WebStateSaveParams,
+    SteerResult, UnsteerParams, UnsteerResult, UpdateSink, WebSessionMetaDocument,
+    WebSessionMetaPatchParams, WebSessionMetaUpdated, WebStateDocument, WebStateSaveParams,
     WebStateUpdated,
 };
 use std::{
@@ -238,6 +239,85 @@ fn broadcast_web_state(inner: &Arc<CoreInner>, origin: u64, document: &WebStateD
                 Err(ProtocolError::ConnectionClosed)
             ) {
                 inner.web_state_sinks.lock().remove(&id);
+            }
+        }
+    });
+}
+
+/// `web/session_meta`：读取 `config_home()/web-session-meta.json` 侧栏会话元数据文档。
+///
+/// 顺手把这条连接登记进 `web/session_meta_updated` 扇出表。
+pub(super) async fn web_session_meta(
+    inner: &CoreInner,
+    ctx: &RequestContext,
+) -> Result<WebSessionMetaDocument, CoreError> {
+    inner
+        .web_session_meta_sinks
+        .lock()
+        .insert(ctx.connection_id(), ctx.updates());
+    let home = inner.config().home.clone();
+    moc_shared::task::spawn_blocking(move || crate::config::web_session_meta::load(&home))
+        .await
+        .map_err(|error| CoreError::Config(error.to_string()))?
+}
+
+/// `web/session_meta_patch`：按增量补丁原子合并写回，仅在状态实际变化时向其余连接扇出。
+pub(super) async fn web_session_meta_patch(
+    inner: &Arc<CoreInner>,
+    ctx: &RequestContext,
+    params: WebSessionMetaPatchParams,
+) -> Result<WebSessionMetaDocument, CoreError> {
+    let home = inner.config().home.clone();
+    let (document, changed) =
+        moc_shared::task::spawn_blocking(move || crate::config::web_session_meta::patch(&home, params))
+            .await
+            .map_err(|error| CoreError::Config(error.to_string()))??;
+    if changed {
+        broadcast_web_session_meta(inner, Some(ctx.connection_id()), &document);
+    }
+    Ok(document)
+}
+
+/// 会话删除后在 Core 侧立即清理其侧栏元数据；文件未变更时零写入零广播。
+pub(super) async fn prune_deleted_session_meta(inner: &Arc<CoreInner>, session_id: &str) {
+    let home = inner.config().home.clone();
+    let id = session_id.to_owned();
+    let updated = moc_shared::task::spawn_blocking(move || {
+        crate::config::web_session_meta::remove_session(&home, &id)
+    })
+    .await;
+    match updated {
+        Ok(Ok(Some(document))) => broadcast_web_session_meta(inner, None, &document),
+        Ok(Ok(None)) => {}
+        Ok(Err(error)) => tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 失败"),
+        Err(error) => tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 任务异常"),
+    }
+}
+
+fn broadcast_web_session_meta(
+    inner: &Arc<CoreInner>,
+    origin: Option<u64>,
+    document: &WebSessionMetaDocument,
+) {
+    let targets: Vec<(u64, UpdateSink)> = inner
+        .web_session_meta_sinks
+        .lock()
+        .iter()
+        .filter(|(id, _)| origin.is_none_or(|o| **id != o))
+        .map(|(id, sink)| (*id, sink.clone()))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    let document = document.clone();
+    moc_shared::task::spawn(async move {
+        for (id, sink) in targets {
+            if matches!(
+                sink.notify::<WebSessionMetaUpdated>(document.clone()).await,
+                Err(ProtocolError::ConnectionClosed)
+            ) {
+                inner.web_session_meta_sinks.lock().remove(&id);
             }
         }
     });

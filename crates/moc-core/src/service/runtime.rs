@@ -279,6 +279,7 @@ impl CoreInner {
         self.global_sinks.lock().remove(&connection_id);
         self.mcp_status_sinks.lock().remove(&connection_id);
         self.web_state_sinks.lock().remove(&connection_id);
+        self.web_session_meta_sinks.lock().remove(&connection_id);
         self.history_transfers
             .lock()
             .remove_connection(connection_id);

@@ -546,11 +546,7 @@ describe("2.0 订阅同步与断线恢复", () => {
     vi.mocked(rpc.call).mockResolvedValueOnce({ sessions: [added, working, first, recent] });
     await useSessions.getState().refresh();
     expect(groups()).toEqual([["first"], ["working", "recent"], ["added"]]);
-    expect(JSON.parse(localStorage.getItem(RECENT_WORKSPACES_KEY) ?? "[]")).toEqual([
-      "/first",
-      "/tmp",
-      "/new",
-    ]);
+    expect(useSessionMeta.getState().recentWorkspaces).toEqual(["/first", "/tmp", "/new"]);
   });
 
   it("resolvePermission / resolveAsk 发送 session/interaction_reply 并在 interaction_resolved 后关闭", async () => {

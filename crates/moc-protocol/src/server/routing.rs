@@ -137,6 +137,8 @@ define_routes![
     (ConfigGet, ConfigGet, handle_config_get, config_get),
     (WebStateGet, WebStateGet, handle_web_state, web_state),
     (WebStateSave, WebStateSave, handle_web_state_save, web_state_save),
+    (WebSessionMetaGet, WebSessionMetaGet, handle_web_session_meta, web_session_meta),
+    (WebSessionMetaPatch, WebSessionMetaPatch, handle_web_session_meta_patch, web_session_meta_patch),
     (PluginList, PluginList, handle_plugin_list, plugin_list),
     (PluginReload, PluginReload, handle_plugin_reload, plugin_reload),
     (PluginRunCommand, PluginRunCommand, handle_plugin_run_command, plugin_run_command),

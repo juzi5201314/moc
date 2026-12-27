@@ -370,7 +370,7 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
   fireEvent(row1, new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }));
   fireEvent.drop(row1);
   expect(titles()).toEqual(["会话 3", "会话 1", "会话 2"]);
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
+  expect(useSessionMeta.getState().orderByCwd).toEqual({
     "/repo/moc": ["s-3", "s-1", "s-2"],
   });
 
@@ -415,16 +415,13 @@ it("支持同工作区拖拽排序、新会话自动置顶与自动 GC 清理，
       ]),
     );
   });
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
+  expect(useSessionMeta.getState().orderByCwd).toEqual({
     "/repo/moc": ["s-1", "s-4"],
   });
   act(() => {
     useSessions.getState().remove("s-4");
   });
   expect(useSessionMeta.getState().orderByCwd).toEqual({ "/repo/moc": ["s-1"] });
-  expect(JSON.parse(localStorage.getItem(SESSION_ORDER_KEY) ?? "{}")).toEqual({
-    "/repo/moc": ["s-1"],
-  });
 });
 
 it("工作区可整组拖动排序，顺序持久化、新工作区追加到末尾，且可重置", async () => {
@@ -470,11 +467,7 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   fireEvent(targetA, new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 105 }));
   fireEvent.drop(targetA);
   expect(names()).toEqual(["c", "a", "b"]);
-  expect(JSON.parse(localStorage.getItem(WORKSPACE_ORDER_KEY) ?? "[]")).toEqual([
-    "/repo/c",
-    "/repo/a",
-    "/repo/b",
-  ]);
+  expect(useSessionMeta.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
 
   // 从操作按钮区起拖不触发工作区拖动。
   const plus = header("a").querySelector("[data-ws-actions] button");
@@ -484,12 +477,8 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   // 未记录的新工作区追加到末尾，已排序的工作区保持手动位置。
   act(() => usePrefs.setState({ workspaces: ["/repo/a", "/repo/b", "/repo/c", "/repo/d"] }));
   expect(names()).toEqual(["c", "a", "b", "d"]);
-
-  // 刷新后从 localStorage 恢复。
-  vi.resetModules();
-  const { useSessionMeta: restored } = await import("@/store/session-meta");
-  expect(restored.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
-  expect(restored.getState().recentWorkspaces).toEqual([
+  expect(useSessionMeta.getState().workspaceOrder).toEqual(["/repo/c", "/repo/a", "/repo/b"]);
+  expect(useSessionMeta.getState().recentWorkspaces).toEqual([
     "/repo/a",
     "/repo/b",
     "/repo/c",
@@ -500,7 +489,7 @@ it("工作区可整组拖动排序，顺序持久化、新工作区追加到末�
   fireEvent.click(sidebar.getByRole("button", { name: "Reset workspace order" }));
   expect(sidebar.queryByRole("button", { name: "Reset workspace order" })).toBeNull();
   expect(names()).toEqual(["a", "b", "c", "d"]);
-  expect(localStorage.getItem(WORKSPACE_ORDER_KEY)).toBeNull();
+  expect(useSessionMeta.getState().workspaceOrder).toEqual([]);
 });
 
 it("会话卡按 running > attention > unread > idle 显示指示点，未读状态持久化并可随打开或清理清除", () => {
@@ -533,11 +522,11 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
       .parentElement?.querySelector("[data-indicator]");
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
 
-  // 标为未读后显示蓝点并写入 localStorage。
+  // 标为未读后显示蓝点并更新未读集合。
   act(() => useSessionMeta.getState().markUnread("s-bg"));
   expect(indicator()?.getAttribute("data-indicator")).toBe("unread");
   expect(indicator()?.className).toContain("bg-brand");
-  expect(JSON.parse(localStorage.getItem(SESSION_UNREAD_KEY) ?? "[]")).toEqual(["s-bg"]);
+  expect(useSessionMeta.getState().unread).toEqual({ "s-bg": true });
 
   // 同时存在 attention 时优先橙点，attention 消除后恢复未读蓝点。
   act(() =>
@@ -561,10 +550,10 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   act(() => useTranscript.setState({ permissions: {} }));
   expect(indicator()?.getAttribute("data-indicator")).toBe("unread");
 
-  // 打开会话后清除未读并移除空 localStorage key。
+  // 打开会话后清除未读。
   act(() => useSessionMeta.getState().markRead("s-bg"));
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
-  expect(localStorage.getItem(SESSION_UNREAD_KEY)).toBeNull();
+  expect(useSessionMeta.getState().unread).toEqual({});
 
   // 未打开会话（bySession 无视图）时，列表元信息 pending_plans > 0 也能直接展示橙点与待确认状态。
   act(() => useSessions.getState().patchPendingPlans("s-bg", 1));

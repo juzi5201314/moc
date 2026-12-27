@@ -521,6 +521,7 @@ impl Core {
             user_cancelled_sessions: RwLock::new(std::collections::HashSet::new()),
             sandbox_support,
             web_state_sinks: parking_lot::Mutex::new(HashMap::new()),
+            web_session_meta_sinks: parking_lot::Mutex::new(HashMap::new()),
             git_switch_lock: Mutex::new(()),
             browser,
             browser_fanout_started: std::sync::atomic::AtomicBool::new(false),

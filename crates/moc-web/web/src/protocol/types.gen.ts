@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 0625dc566486fb5a
+// schema sha256: db2f7fcc5a511950
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -9615,6 +9615,132 @@ export interface Usage4 {
    * 上游给出的总量；缺失时为 `None`。
    */
   total_tokens?: number | null;
+}
+/**
+ * 按维度清理一次性提醒已读指纹的掩码。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebDismissedAlertClearMask".
+ */
+export interface WebDismissedAlertClearMask {
+  outcome?: boolean;
+  plan?: boolean;
+  swarm?: boolean;
+}
+/**
+ * 单会话一次性提醒（终态异常/取消、蜂群暂停/中断/草案、待审计划）的已读消隐指纹。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebDismissedAlerts".
+ */
+export interface WebDismissedAlerts {
+  outcome?: string | null;
+  outcome_at_ms?: number | null;
+  outcome_kind?: string | null;
+  plan?: string | null;
+  swarm?: string | null;
+}
+/**
+ * `config_home()/web-session-meta.json` 持久化的侧栏会话工作流状态（带硬上限与自动裁剪）。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSessionMeta".
+ */
+export interface WebSessionMeta {
+  dismissed_alerts?: {
+    [k: string]: WebDismissedAlerts;
+  };
+  order_by_cwd?: {
+    [k: string]: string[];
+  };
+  recent_workspaces?: string[];
+  todos?: string[];
+  unread?: string[];
+  workspace_order?: string[];
+}
+/**
+ * 一份带版本戳的侧栏会话元数据文档。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSessionMetaDocument".
+ */
+export interface WebSessionMetaDocument {
+  /**
+   * `web-session-meta.json` 是否已存在；`false` 时前端可将旧版 localStorage 数据一次性迁入。
+   */
+  exists: boolean;
+  /**
+   * 文件内容的版本戳（供去重）。
+   */
+  revision: string;
+  state: WebSessionMeta;
+}
+/**
+ * `web/session_meta` 的参数：空对象。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSessionMetaGetParams".
+ */
+export interface WebSessionMetaGetParams {}
+/**
+ * `web/session_meta_patch` 的增量合并参数。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebSessionMetaPatchParams".
+ */
+export interface WebSessionMetaPatchParams {
+  /**
+   * 追加尚未记录的工作区路径到 `recent_workspaces` 尾部。
+   */
+  add_recent_workspaces?: string[];
+  /**
+   * 按维度清理一次性提醒已读指纹。
+   */
+  clear_dismissed_alerts?: {
+    [k: string]: WebDismissedAlertClearMask;
+  };
+  /**
+   * 按维度合并一次性提醒已读指纹（不覆盖同会话其他维度）。
+   */
+  merge_dismissed_alerts?: {
+    [k: string]: WebDismissedAlerts;
+  };
+  /**
+   * 配合 `prune_live_cwd_by_id` 一并裁剪已失效工作区路径（保留存活会话目录与手动目录）。
+   */
+  prune_keep_workspaces?: string[] | null;
+  /**
+   * 若为 `Some`，按当前存活 `session_id -> cwd` 裁剪失效会话记录。
+   */
+  prune_live_cwd_by_id?: {
+    [k: string]: string;
+  } | null;
+  /**
+   * 移除指定会话的全部元数据记录。
+   */
+  remove_sessions?: string[];
+  /**
+   * 覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。
+   */
+  set_order_by_cwd?: {
+    [k: string]: string[];
+  };
+  /**
+   * 设置会话手动 Todo：`true` 标记，`false` 清除。
+   */
+  set_todos?: {
+    [k: string]: boolean;
+  };
+  /**
+   * 设置会话未读标记：`true` 标未读，`false` 清除未读。
+   */
+  set_unread?: {
+    [k: string]: boolean;
+  };
+  /**
+   * 若为 `Some`，整体替换 `workspace_order`（空数组表示重置为默认顺序）。
+   */
+  set_workspace_order?: string[] | null;
 }
 /**
  * `web.toml` 的内容：字段名与 `tui.toml` 的对应项保持同一套词汇。

@@ -206,6 +206,9 @@ fn register_all(
     client::<WebStateGet>(generator, client_map);
     client::<WebStateSave>(generator, client_map);
     server_notification::<WebStateUpdated>(generator, server_ntf);
+    client::<WebSessionMetaGet>(generator, client_map);
+    client::<WebSessionMetaPatch>(generator, client_map);
+    server_notification::<WebSessionMetaUpdated>(generator, server_ntf);
     // workspace.rs
     client::<WorkspaceGitBranch>(generator, client_map);
     client::<WorkspaceGitBranches>(generator, client_map);

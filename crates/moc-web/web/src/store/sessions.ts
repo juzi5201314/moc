@@ -15,7 +15,9 @@ import type {
   SessionStatusSummary,
 } from "@/protocol/types";
 import { pruneComposerDrafts } from "./composer-persist";
-import { applyStoredOrder, useSessionMeta } from "./session-meta";
+import { useConnection } from "./connection";
+import { usePrefs } from "./prefs";
+import { applyStoredOrder, useSessionMeta, waitForSessionMeta } from "./session-meta";
 import { isViewingSession } from "./tabs";
 
 /** 本地草稿会话的参数；权限默认取上次记忆（初始 `full`），不存在 Default 态。 */
@@ -159,7 +161,10 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   refresh: async () => {
     const seq = ++refreshSeq;
     const epoch = statusEpoch;
-    const result = await rpc.call<SessionListResult>("session/list", {});
+    const [result] = await Promise.all([
+      rpc.call<SessionListResult>("session/list", {}),
+      waitForSessionMeta(),
+    ]);
     if (seq !== refreshSeq || epoch !== statusEpoch) return;
     const listed = new Set(result.sessions.map((session) => session.id));
     const extra = Object.fromEntries(Object.entries(get().extra).filter(([id]) => !listed.has(id)));
@@ -169,8 +174,13 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     const sessions = allSessions({ list: result.sessions, extra });
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const meta = useSessionMeta.getState();
+    const defaultWorkspace = useConnection.getState().config?.default_workspace;
+    const prefs = usePrefs.getState();
+    const keepWorkspaces = prefs.loaded
+      ? [...(prefs.workspaces ?? []), ...(defaultWorkspace ? [defaultWorkspace] : [])]
+      : undefined;
     // 服务端列表和本地尚未持久化的 extra 共同决定哪些会话需要保留侧栏记录。
-    meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])));
+    meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])), keepWorkspaces);
     meta.trackSessions(sessions);
     for (const session of sessions) {
       syncDismissedAlerts(session.id, statuses[session.id], session.pending_plans ?? 0);

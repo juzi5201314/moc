@@ -11,6 +11,8 @@
 //! `web/state_save` 成功后 core 向其余读过 `web/state` 的连接广播
 //! `web/state_updated`，负载就是新文档——收到即采用，无需回读。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::SessionPermission;
@@ -260,6 +262,151 @@ impl Method for WebStateUpdated {
 // 通知不返回结果；`Result` 只是 `Method` 的形状要求。
 impl ServerNotification for WebStateUpdated {}
 
+// ---------- 侧栏会话工作流元数据（`config_home()/web-session-meta.json`） ----------
+
+/// `web/session_meta`：读取独立的侧栏会话元数据文档，并登记后续变更广播。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebSessionMetaGet;
+
+impl Method for WebSessionMetaGet {
+    const NAME: &'static str = "web/session_meta";
+    type Params = WebSessionMetaGetParams;
+    type Result = WebSessionMetaDocument;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for WebSessionMetaGet {}
+
+/// `web/session_meta` 的参数：空对象。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WebSessionMetaGetParams {}
+
+/// `web/session_meta_patch`：按操作/维度原子合并侧栏会话元数据，避免多标签页整文档覆盖冲突。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebSessionMetaPatch;
+
+impl Method for WebSessionMetaPatch {
+    const NAME: &'static str = "web/session_meta_patch";
+    type Params = WebSessionMetaPatchParams;
+    type Result = WebSessionMetaDocument;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for WebSessionMetaPatch {}
+
+/// 单会话一次性提醒（终态异常/取消、蜂群暂停/中断/草案、待审计划）的已读消隐指纹。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub struct WebDismissedAlerts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+/// 按维度清理一次性提醒已读指纹的掩码。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub struct WebDismissedAlertClearMask {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outcome: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub swarm: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
+}
+
+/// `config_home()/web-session-meta.json` 持久化的侧栏会话工作流状态（带硬上限与自动裁剪）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub struct WebSessionMeta {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub order_by_cwd: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dismissed_alerts: BTreeMap<String, WebDismissedAlerts>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_workspaces: Vec<String>,
+}
+
+/// `web/session_meta_patch` 的增量合并参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub struct WebSessionMetaPatchParams {
+    /// 覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_order_by_cwd: BTreeMap<String, Vec<String>>,
+    /// 追加尚未记录的工作区路径到 `recent_workspaces` 尾部。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_recent_workspaces: Vec<String>,
+    /// 若为 `Some`，整体替换 `workspace_order`（空数组表示重置为默认顺序）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_workspace_order: Option<Vec<String>>,
+    /// 设置会话未读标记：`true` 标未读，`false` 清除未读。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_unread: BTreeMap<String, bool>,
+    /// 设置会话手动 Todo：`true` 标记，`false` 清除。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_todos: BTreeMap<String, bool>,
+    /// 按维度合并一次性提醒已读指纹（不覆盖同会话其他维度）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merge_dismissed_alerts: BTreeMap<String, WebDismissedAlerts>,
+    /// 按维度清理一次性提醒已读指纹。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clear_dismissed_alerts: BTreeMap<String, WebDismissedAlertClearMask>,
+    /// 移除指定会话的全部元数据记录。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_sessions: Vec<String>,
+    /// 若为 `Some`，按当前存活 `session_id -> cwd` 裁剪失效会话记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune_live_cwd_by_id: Option<BTreeMap<String, String>>,
+    /// 配合 `prune_live_cwd_by_id` 一并裁剪已失效工作区路径（保留存活会话目录与手动目录）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune_keep_workspaces: Option<Vec<String>>,
+}
+
+/// 一份带版本戳的侧栏会话元数据文档。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WebSessionMetaDocument {
+    /// 文件内容的版本戳（供去重）。
+    pub revision: String,
+    /// `web-session-meta.json` 是否已存在；`false` 时前端可将旧版 localStorage 数据一次性迁入。
+    pub exists: bool,
+    pub state: WebSessionMeta,
+}
+
+/// `web/session_meta_updated` 的方法标记：持久化变更后 core 扇出给其余已订阅连接。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebSessionMetaUpdated;
+
+impl Method for WebSessionMetaUpdated {
+    const NAME: &'static str = "web/session_meta_updated";
+    type Params = WebSessionMetaDocument;
+    type Result = crate::methods::Empty;
+    crate::method::json_codec!();
+}
+
+impl ServerNotification for WebSessionMetaUpdated {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +417,15 @@ mod tests {
         assert_eq!(<WebStateGet as Method>::NAME, "web/state");
         assert_eq!(<WebStateSave as Method>::NAME, "web/state_save");
         assert_eq!(<WebStateUpdated as Method>::NAME, "web/state_updated");
+        assert_eq!(<WebSessionMetaGet as Method>::NAME, "web/session_meta");
+        assert_eq!(
+            <WebSessionMetaPatch as Method>::NAME,
+            "web/session_meta_patch"
+        );
+        assert_eq!(
+            <WebSessionMetaUpdated as Method>::NAME,
+            "web/session_meta_updated"
+        );
         assert_eq!(
             serde_json::to_value(WebStateGetParams {}).expect("可序列化"),
             json!({})

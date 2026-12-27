@@ -46,7 +46,8 @@ use moc_protocol::methods::{
     SessionSetPermissionParams, SessionSteer, SessionUnloadParams, SessionUnlockParams,
     SessionUpdate, SessionUsageParams, SessionUsageResult, SkillsCompact, SwarmControlParams,
     SwarmMessagesParams, SwarmMessagesResult, SwarmStart, SwarmStartParams, SwarmViewParams,
-    SwarmViewResult, UnsteerParams, UnsteerResult, WebStateDocument, WebStateGetParams,
+    SwarmViewResult, UnsteerParams, UnsteerResult, WebSessionMetaDocument,
+    WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument, WebStateGetParams,
     WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
     WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
     WorkspaceGitSwitchResult,
@@ -466,6 +467,30 @@ impl AgentService for Core {
     ) -> ServiceFuture<'_, Result<WebStateDocument, RpcError>> {
         Box::pin(async move {
         management::web_state_save(&self.inner, &ctx, params)
+            .await
+            .map_err(to_rpc)
+        })
+    }
+
+    fn web_session_meta(
+        &self,
+        ctx: RequestContext,
+        _params: WebSessionMetaGetParams,
+    ) -> ServiceFuture<'_, Result<WebSessionMetaDocument, RpcError>> {
+        Box::pin(async move {
+        management::web_session_meta(&self.inner, &ctx)
+            .await
+            .map_err(to_rpc)
+        })
+    }
+
+    fn web_session_meta_patch(
+        &self,
+        ctx: RequestContext,
+        params: WebSessionMetaPatchParams,
+    ) -> ServiceFuture<'_, Result<WebSessionMetaDocument, RpcError>> {
+        Box::pin(async move {
+        management::web_session_meta_patch(&self.inner, &ctx, params)
             .await
             .map_err(to_rpc)
         })

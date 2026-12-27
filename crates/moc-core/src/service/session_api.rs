@@ -1264,6 +1264,7 @@ pub(super) async fn session_delete(
         .lock()
         .remove_session(&params.session_id);
     core.inner.runtimes.lock().await.remove(&params.session_id);
+    super::management::prune_deleted_session_meta(&core.inner, &params.session_id).await;
     Ok(Empty {})
 }
 

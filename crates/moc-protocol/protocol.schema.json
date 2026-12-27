@@ -16421,6 +16421,224 @@
       ],
       "type": "string"
     },
+    "WebDismissedAlertClearMask": {
+      "additionalProperties": false,
+      "description": "按维度清理一次性提醒已读指纹的掩码。",
+      "properties": {
+        "outcome": {
+          "type": "boolean"
+        },
+        "plan": {
+          "type": "boolean"
+        },
+        "swarm": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "WebDismissedAlerts": {
+      "additionalProperties": false,
+      "description": "单会话一次性提醒（终态异常/取消、蜂群暂停/中断/草案、待审计划）的已读消隐指纹。",
+      "properties": {
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outcome_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "swarm": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WebSessionMeta": {
+      "additionalProperties": false,
+      "description": "`config_home()/web-session-meta.json` 持久化的侧栏会话工作流状态（带硬上限与自动裁剪）。",
+      "properties": {
+        "dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlerts"
+          },
+          "type": "object"
+        },
+        "order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "object"
+        },
+        "recent_workspaces": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "todos": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unread": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "workspace_order": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "WebSessionMetaDocument": {
+      "additionalProperties": false,
+      "description": "一份带版本戳的侧栏会话元数据文档。",
+      "properties": {
+        "exists": {
+          "description": "`web-session-meta.json` 是否已存在；`false` 时前端可将旧版 localStorage 数据一次性迁入。",
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "文件内容的版本戳（供去重）。",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/WebSessionMeta"
+        }
+      },
+      "required": [
+        "revision",
+        "exists",
+        "state"
+      ],
+      "type": "object"
+    },
+    "WebSessionMetaGetParams": {
+      "additionalProperties": false,
+      "description": "`web/session_meta` 的参数：空对象。",
+      "type": "object"
+    },
+    "WebSessionMetaPatchParams": {
+      "additionalProperties": false,
+      "description": "`web/session_meta_patch` 的增量合并参数。",
+      "properties": {
+        "add_recent_workspaces": {
+          "description": "追加尚未记录的工作区路径到 `recent_workspaces` 尾部。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "clear_dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlertClearMask"
+          },
+          "description": "按维度清理一次性提醒已读指纹。",
+          "type": "object"
+        },
+        "merge_dismissed_alerts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebDismissedAlerts"
+          },
+          "description": "按维度合并一次性提醒已读指纹（不覆盖同会话其他维度）。",
+          "type": "object"
+        },
+        "prune_keep_workspaces": {
+          "description": "配合 `prune_live_cwd_by_id` 一并裁剪已失效工作区路径（保留存活会话目录与手动目录）。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "prune_live_cwd_by_id": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "若为 `Some`，按当前存活 `session_id -> cwd` 裁剪失效会话记录。",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "remove_sessions": {
+          "description": "移除指定会话的全部元数据记录。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "set_order_by_cwd": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "覆盖指定工作区下的会话顺序；空数组表示删除该工作区排序键。",
+          "type": "object"
+        },
+        "set_todos": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "设置会话手动 Todo：`true` 标记，`false` 清除。",
+          "type": "object"
+        },
+        "set_unread": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "设置会话未读标记：`true` 标未读，`false` 清除未读。",
+          "type": "object"
+        },
+        "set_workspace_order": {
+          "description": "若为 `Some`，整体替换 `workspace_order`（空数组表示重置为默认顺序）。",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "WebSketchStyle": {
       "description": "画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。",
       "enum": [
@@ -17792,6 +18010,24 @@
         },
         "type": "SwarmView"
       },
+      "web/session_meta": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaGetParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "type": "WebSessionMetaGet"
+      },
+      "web/session_meta_patch": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaPatchParams"
+        },
+        "result": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "type": "WebSessionMetaPatch"
+      },
       "web/state": {
         "params": {
           "$ref": "#/$defs/WebStateGetParams"
@@ -17901,6 +18137,15 @@
           "$ref": "#/$defs/Empty"
         },
         "type": "SkillsProgress"
+      },
+      "web/session_meta_updated": {
+        "params": {
+          "$ref": "#/$defs/WebSessionMetaDocument"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "WebSessionMetaUpdated"
       },
       "web/state_updated": {
         "params": {

@@ -62,7 +62,8 @@ use crate::methods::{
     SessionDismissDegradationParams, SessionDismissDegradationResult,
     SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
     SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
-    WebStateDocument, WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
+    WebSessionMetaDocument, WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument,
+    WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
     WorkspaceGitBranchResult, WorkspaceGitBranchesParams, WorkspaceGitBranchesResult,
     WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
 };
@@ -344,6 +345,24 @@ pub trait AgentService: Send + Sync + 'static {
         _ctx: RequestContext,
         _params: WebStateSaveParams,
     ) -> ServiceFuture<'_, Result<WebStateDocument, RpcError>> {
+        not_supported()
+    }
+
+    /// 读取 webui 侧栏会话元数据文档（`config_home()/web-session-meta.json`）。
+    fn web_session_meta(
+        &self,
+        _ctx: RequestContext,
+        _params: WebSessionMetaGetParams,
+    ) -> ServiceFuture<'_, Result<WebSessionMetaDocument, RpcError>> {
+        not_supported()
+    }
+
+    /// 按增量补丁合并并原子写回 webui 侧栏会话元数据文档。
+    fn web_session_meta_patch(
+        &self,
+        _ctx: RequestContext,
+        _params: WebSessionMetaPatchParams,
+    ) -> ServiceFuture<'_, Result<WebSessionMetaDocument, RpcError>> {
         not_supported()
     }
 

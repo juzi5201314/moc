@@ -31,6 +31,7 @@ pub use moc_shared::presets;
 mod schema;
 pub mod selection;
 pub mod web;
+pub mod web_session_meta;
 
 pub use model::{ModelCapabilities, ROLE_INHERIT, ROLE_LOCAL, ThinkingLevel};
 pub use schema::{
