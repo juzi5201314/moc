@@ -2111,7 +2111,7 @@ mod tests {
             let server_tx = server.tx.clone();
             let pusher = tokio::spawn(async move {
                 while let Some(ev) = events_rx.recv().await {
-                    if server_tx.send(ev).is_err() {
+                    if server_tx.send(ev).await.is_err() {
                         break;
                     }
                 }
@@ -2142,7 +2142,7 @@ mod tests {
                     {
                         server
                             .tx
-                            .send(
+                            .try_send(
                                 json!({
                                     "id": id,
                                     "error": {
@@ -2184,7 +2184,7 @@ mod tests {
                     };
                     server
                         .tx
-                        .send(json!({"id": id, "result": result}).to_string())
+                        .try_send(json!({"id": id, "result": result}).to_string())
                         .unwrap();
                 }
             });

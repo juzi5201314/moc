@@ -27,8 +27,8 @@ impl Drop for CdpTransportTasks {
 
 /// 抽象的双向 CDP 文本帧传输信道（屏蔽 Pipe 与 WebSocket 差异）。
 pub struct CdpTransport {
-    pub tx: mpsc::UnboundedSender<String>,
-    pub rx: mpsc::UnboundedReceiver<Result<String, BrowserError>>,
+    pub tx: mpsc::Sender<String>,
+    pub rx: mpsc::Receiver<Result<String, BrowserError>>,
     tasks: CdpTransportTasks,
 }
 
@@ -37,8 +37,8 @@ impl CdpTransport {
     pub fn into_parts(
         self,
     ) -> (
-        mpsc::UnboundedSender<String>,
-        mpsc::UnboundedReceiver<Result<String, BrowserError>>,
+        mpsc::Sender<String>,
+        mpsc::Receiver<Result<String, BrowserError>>,
         CdpTransportTasks,
     ) {
         (self.tx, self.rx, self.tasks)
@@ -50,8 +50,8 @@ impl CdpTransport {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-        let (in_tx, in_rx) = mpsc::unbounded_channel::<Result<String, BrowserError>>();
+        let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
+        let (in_tx, in_rx) = mpsc::channel::<Result<String, BrowserError>>(4);
 
         let write_task = tokio::spawn(async move {
             while let Some(payload) = out_rx.recv().await {
@@ -77,20 +77,22 @@ impl CdpTransport {
                 match read_nul_frame(&mut buf_reader, &mut frame, MAX_CDP_FRAME_BYTES).await {
                     Ok(true) => match String::from_utf8(std::mem::take(&mut frame)) {
                         Ok(text) => {
-                            if in_tx.send(Ok(text)).is_err() {
+                            if in_tx.send(Ok(text)).await.is_err() {
                                 break;
                             }
                         }
                         Err(err) => {
-                            let _ = in_tx.send(Err(BrowserError::Transport(format!(
-                                "invalid UTF-8 CDP pipe frame: {err}"
-                            ))));
+                            let _ = in_tx
+                                .send(Err(BrowserError::Transport(format!(
+                                    "invalid UTF-8 CDP pipe frame: {err}"
+                                ))))
+                                .await;
                             break;
                         }
                     },
                     Ok(false) => break,
                     Err(err) => {
-                        let _ = in_tx.send(Err(err));
+                        let _ = in_tx.send(Err(err)).await;
                         break;
                     }
                 }
@@ -127,8 +129,8 @@ impl CdpTransport {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let (mut sink, mut source) = stream.split();
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-        let (in_tx, in_rx) = mpsc::unbounded_channel::<Result<String, BrowserError>>();
+        let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
+        let (in_tx, in_rx) = mpsc::channel::<Result<String, BrowserError>>(4);
 
         let write_task = tokio::spawn(async move {
             while let Some(payload) = out_rx.recv().await {
@@ -143,29 +145,33 @@ impl CdpTransport {
             while let Some(item) = source.next().await {
                 match item {
                     Ok(Message::Text(text)) => {
-                        if in_tx.send(Ok(text.to_string())).is_err() {
+                        if in_tx.send(Ok(text.to_string())).await.is_err() {
                             break;
                         }
                     }
                     Ok(Message::Binary(bytes)) => match String::from_utf8(bytes.to_vec()) {
                         Ok(text) => {
-                            if in_tx.send(Ok(text)).is_err() {
+                            if in_tx.send(Ok(text)).await.is_err() {
                                 break;
                             }
                         }
                         Err(err) => {
-                            let _ = in_tx.send(Err(BrowserError::Transport(format!(
-                                "invalid UTF-8 CDP WebSocket frame: {err}"
-                            ))));
+                            let _ = in_tx
+                                .send(Err(BrowserError::Transport(format!(
+                                    "invalid UTF-8 CDP WebSocket frame: {err}"
+                                ))))
+                                .await;
                             break;
                         }
                     },
                     Ok(Message::Close(_)) => break,
                     Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
                     Err(err) => {
-                        let _ = in_tx.send(Err(BrowserError::Transport(format!(
-                            "CDP WebSocket read error: {err}"
-                        ))));
+                        let _ = in_tx
+                            .send(Err(BrowserError::Transport(format!(
+                                "CDP WebSocket read error: {err}"
+                            ))))
+                            .await;
                         break;
                     }
                 }
@@ -366,14 +372,14 @@ mod tests {
 
         client
             .tx
-            .send(r#"{"id":1,"method":"Browser.getVersion"}"#.into())
+            .try_send(r#"{"id":1,"method":"Browser.getVersion"}"#.into())
             .unwrap();
         let req = server.rx.recv().await.unwrap().unwrap();
         assert_eq!(req, r#"{"id":1,"method":"Browser.getVersion"}"#);
 
         server
             .tx
-            .send(r#"{"id":1,"result":{"product":"Chrome/136"}}"#.into())
+            .try_send(r#"{"id":1,"result":{"product":"Chrome/136"}}"#.into())
             .unwrap();
         let resp = client.rx.recv().await.unwrap().unwrap();
         assert_eq!(resp, r#"{"id":1,"result":{"product":"Chrome/136"}}"#);

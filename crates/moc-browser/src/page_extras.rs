@@ -26,7 +26,97 @@ use super::{BrowserSession, ScreencastEvent};
 /// 近期浏览器事件（供 HUD `[Recent Events]` 展示）上限。
 pub(super) const RECENT_EVENT_CAPACITY: usize = 20;
 /// 下载记录保留上限。
-pub(super) const DOWNLOAD_RING_CAPACITY: usize = 40;
+const DOWNLOAD_RING_CAPACITY: usize = 40;
+const MAX_AGENT_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_AGENT_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_AGENT_FILES: usize = 1024;
+
+fn download_guid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+#[derive(Clone, Copy, Default)]
+struct AgentUsage {
+    files: usize,
+    bytes: u64,
+}
+
+impl AgentUsage {
+    fn add(&mut self, bytes: u64) {
+        self.files += 1;
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    fn full(self) -> bool {
+        self.files >= MAX_AGENT_FILES || self.bytes >= MAX_AGENT_TOTAL_BYTES
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Downloads {
+    dir: Option<PathBuf>,
+    recent: VecDeque<TrackedDownload>,
+    // 磁盘配额不能随 HUD 记录淘汰而归零。根会话与子代理共用一个下载目录。
+    saved: AgentUsage,
+}
+
+impl Downloads {
+    pub(super) fn open(dir: PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir_all(&dir)?;
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err(std::io::Error::other("下载目录不能是符号链接"));
+        }
+        let mut saved = AgentUsage::default();
+        for file in std::fs::read_dir(&dir)? {
+            let file = file?;
+            if file
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix("agent-"))
+                .and_then(|name| name.split_once('_'))
+                .is_some_and(|(id, _)| download_guid(id))
+                && file.file_type()?.is_file()
+            {
+                saved.add(file.metadata()?.len());
+                if saved.full() {
+                    break;
+                }
+            }
+        }
+        Ok(Self {
+            dir: Some(dir),
+            recent: VecDeque::with_capacity(DOWNLOAD_RING_CAPACITY),
+            saved,
+        })
+    }
+
+    fn usage_except(&self, guid: &str) -> AgentUsage {
+        let mut used = self.saved;
+        // 只有正在传输的任务需要预留空间，最多遍历 40 条，不在进度回调中扫描目录。
+        debug_assert!(self.recent.len() <= DOWNLOAD_RING_CAPACITY);
+        for item in &self.recent {
+            let entry = &item.entry;
+            if item.automatic && entry.state == DownloadState::InProgress && entry.id != guid {
+                used.add(entry.total_bytes.max(entry.received_bytes));
+            }
+        }
+        used
+    }
+}
+
+struct TrackedDownload {
+    entry: DownloadEntry,
+    // 以开始下载时的控制权为准，不能在完成时误判为人工保存的文件。
+    automatic: bool,
+}
+
 /// 单个脚本事件队列保留上限。
 const SCRIPT_EVENT_QUEUE_CAPACITY: usize = 32;
 /// 单个虚拟内存上传文件体积上限（16 MiB）。
@@ -113,7 +203,7 @@ impl HostFactsTracker {
             && self.visited_set.insert(origin.clone())
         {
             if self.visited_origins.len() >= 64 {
-                self.visited_origins.remove(0);
+                self.visited_set.remove(&self.visited_origins.remove(0));
             }
             self.visited_origins.push(origin);
         }
@@ -124,7 +214,7 @@ impl HostFactsTracker {
             && self.blocked_set.insert(origin.clone())
         {
             if self.blocked_origins.len() >= 64 {
-                self.blocked_origins.remove(0);
+                self.blocked_set.remove(&self.blocked_origins.remove(0));
             }
             self.blocked_origins.push(origin);
         }
@@ -245,14 +335,17 @@ pub fn is_screencast_frame_stale(
     false
 }
 
-/// 将虚拟上传对象 `{ name, mimeType, bufferBase64 }` 安全写入临时目录，供 `DOM.setFileInputFiles` 消费。
-pub(super) fn stage_virtual_upload_files(
-    dir: &std::path::Path,
-    descriptors: &[Value],
-) -> Result<Vec<PathBuf>, BrowserError> {
-    std::fs::create_dir_all(dir)?;
-    let mut paths = Vec::with_capacity(descriptors.len());
-    for (idx, desc) in descriptors.iter().enumerate() {
+/// 不在宿主机暂存虚拟文件：浏览器可能直到表单提交时才读 File 的内容。
+/// 总量限制在 32 MiB，给 CDP 的 64 MiB 帧留出 Base64 与 JSON 开销。
+pub(super) fn virtual_upload_files(descriptors: &[&Value]) -> Result<Vec<Value>, BrowserError> {
+    if descriptors.len() > 64 {
+        return Err(BrowserError::InvalidArgument(
+            "at most 64 virtual files per upload".into(),
+        ));
+    }
+    let mut files = Vec::with_capacity(descriptors.len());
+    let mut total = 0;
+    for desc in descriptors {
         let raw_name = desc
             .get("name")
             .and_then(Value::as_str)
@@ -266,29 +359,87 @@ pub(super) fn stage_virtual_upload_files(
                     "virtual file upload descriptor missing `bufferBase64`".into(),
                 )
             })?;
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .map_err(|err| {
-                BrowserError::InvalidArgument(format!("invalid base64 in virtual upload: {err}"))
-            })?;
-        if decoded.len() > MAX_VIRTUAL_UPLOAD_BYTES {
+        let size = b64.len().div_ceil(4).saturating_mul(3).saturating_sub(
+            b64.as_bytes()
+                .iter()
+                .rev()
+                .take(2)
+                .take_while(|&&b| b == b'=')
+                .count(),
+        );
+        total += size;
+        if size > MAX_VIRTUAL_UPLOAD_BYTES || total > 32 * 1024 * 1024 {
             return Err(BrowserError::BlockedUpload {
                 path: safe_name,
-                reason: format!(
-                    "virtual upload exceeds {} MiB limit",
-                    MAX_VIRTUAL_UPLOAD_BYTES / (1024 * 1024)
-                ),
+                reason: "virtual upload exceeds 16 MiB per file or 32 MiB per batch".into(),
             });
         }
-        let unique = format!("{}_{}_{}", now_ms(), idx, safe_name);
-        let target = dir.join(unique);
-        std::fs::write(&target, decoded)?;
-        paths.push(target);
+        let mime = desc
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or("application/octet-stream");
+        files.push(json!({"name":safe_name, "type":mime, "data":b64}));
     }
-    Ok(paths)
+    Ok(files)
 }
 
 impl BrowserSession {
+    pub(super) async fn set_input_files(
+        &self,
+        sid: &str,
+        object_id: &str,
+        reference: &Value,
+        paths: &[String],
+        files: Vec<Value>,
+    ) -> Result<(), BrowserError> {
+        if !paths.is_empty() || files.is_empty() {
+            self.cdp
+                .call_session(
+                    sid,
+                    "DOM.setFileInputFiles",
+                    json!({
+                        "objectId": object_id, "files": paths,
+                    }),
+                )
+                .await?;
+        }
+        if files.is_empty() {
+            return Ok(());
+        }
+        // 混合上传时 this 是承载本地文件的独立 input，真实控件只收到一次完整的选择事件。
+        let response = self.cdp.call_session(sid, "Runtime.callFunctionOn", json!({
+            "objectId": object_id,
+            "functionDeclaration": r#"function(ref, files) {
+                const input = globalThis.__mocPageAgent.elementForRef(ref);
+                if (!input || input.type !== 'file') throw new Error('File input is detached');
+                const data = new DataTransfer();
+                if (this !== input) for (const file of this.files) data.items.add(file);
+                for (const {name, type, data: encoded} of files) {
+                    const raw = atob(encoded);
+                    const bytes = new Uint8Array(raw.length);
+                    for (let i = 0; i < raw.length; ++i) bytes[i] = raw.charCodeAt(i);
+                    data.items.add(new File([bytes], name, {type}));
+                }
+                if (!input.multiple && data.files.length > 1) throw new Error('Multiple files not allowed');
+                input.files = data.files;
+                input.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+                input.dispatchEvent(new Event('change', {bubbles: true}));
+            }"#,
+            "arguments": [{"value": reference}, {"value": files}],
+            "returnByValue": true,
+        })).await?;
+        if let Some(error) = response.get("exceptionDetails") {
+            return Err(BrowserError::Page {
+                code: "E_UPLOAD".into(),
+                message: error
+                    .pointer("/exception/description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Could not set virtual files")
+                    .to_owned(),
+            });
+        }
+        Ok(())
+    }
     /// 记录面向模型 HUD 的近期浏览器事件。
     pub(super) fn record_recent_event(&self, kind: &str, summary: impl Into<String>) {
         let mut events = self.recent_events.lock();
@@ -315,7 +466,12 @@ impl BrowserSession {
     }
 
     pub fn recent_downloads(&self) -> Vec<DownloadEntry> {
-        self.downloads.lock().iter().cloned().collect()
+        self.downloads
+            .lock()
+            .recent
+            .iter()
+            .map(|item| item.entry.clone())
+            .collect()
     }
 
     pub fn pending_dialog(&self) -> Option<PendingDialog> {
@@ -356,19 +512,20 @@ impl BrowserSession {
     }
 
     async fn set_download_dir_inner(&self, dir: PathBuf) -> Result<(), BrowserError> {
-        let changed = {
-            let mut slot = self.download_dir.write();
-            if slot.as_ref() == Some(&dir) {
-                false
-            } else {
-                *slot = Some(dir.clone());
-                true
-            }
-        };
-        if !changed {
+        if self.downloads.lock().dir.as_ref() == Some(&dir) {
             return Ok(());
         }
-        tokio::fs::create_dir_all(&dir).await?;
+        let path = dir.clone();
+        let downloads = tokio::task::spawn_blocking(move || Downloads::open(path))
+            .await
+            .map_err(std::io::Error::other)??;
+        {
+            let mut current = self.downloads.lock();
+            if current.dir.as_ref() == Some(&dir) {
+                return Ok(());
+            }
+            *current = downloads;
+        }
         let browser_path = if self.is_windows_host {
             wsl_to_windows_path(&dir).unwrap_or_else(|| dir.to_string_lossy().into_owned())
         } else {
@@ -388,13 +545,15 @@ impl BrowserSession {
 
     /// 按下载 ID 解析已完成下载的本地安全路径与原始展示文件名（供 WebUI HTTP 下载端点流式回传）。
     pub fn resolve_download_file(&self, download_id: &str) -> Option<(PathBuf, String)> {
-        let dir = self.download_dir.read().clone()?;
-        let entry = self
-            .downloads
-            .lock()
+        let downloads = self.downloads.lock();
+        let dir = downloads.dir.clone()?;
+        let entry = downloads
+            .recent
             .iter()
+            .map(|item| &item.entry)
             .find(|d| d.id == download_id && d.state == DownloadState::Completed)
             .cloned()?;
+        drop(downloads);
         let saved = entry.saved_path?;
         let path = PathBuf::from(&saved);
         let canon_dir = std::fs::canonicalize(&dir).ok()?;
@@ -406,6 +565,25 @@ impl BrowserSession {
         }
     }
 
+    fn cancel_download(&self, guid: &str) {
+        let cdp = self.cdp.clone();
+        let mut params = json!({ "guid": guid });
+        if let Some(id) = &self.browser_context_id {
+            params["browserContextId"] = Value::String(id.clone());
+        }
+        let raw = self.downloads.lock().dir.as_ref().map(|dir| dir.join(guid));
+        tokio::spawn(async move {
+            let _ = cdp.call("Browser.cancelDownload", params).await;
+            // 进度事件可能晚于 Chromium 落盘；只回收被拦截的原始 GUID 文件。
+            if let Some(path) = raw
+                && tokio::fs::symlink_metadata(&path)
+                    .await
+                    .is_ok_and(|m| m.is_file())
+            {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+        });
+    }
     /// 处理 CDP `Browser.downloadWillBegin` 事件。
     pub(super) fn handle_download_will_begin(self: &std::sync::Arc<Self>, params: &Value) {
         let Some(guid) = params
@@ -415,6 +593,9 @@ impl BrowserSession {
         else {
             return;
         };
+        if !download_guid(&guid) {
+            return;
+        }
         let frame_id = params.get("frameId").and_then(Value::as_str);
         // 多会话共享浏览器时，若带 frameId 且不归本会话则忽略。
         if let Some(fid) = frame_id
@@ -436,41 +617,52 @@ impl BrowserSession {
 
         // AI 自主操作期间自动拦截高风险可执行文件下载，防止恶意站点诱骗落盘。
         let blocked_ext = self.is_agent_busy() && is_dangerous_download_ext(&filename);
+        let automatic = !self.human_interactive_allowed();
+        let mut downloads = self.downloads.lock();
+        let quota_full = automatic && downloads.usage_except(&guid).full();
+        let list = &mut downloads.recent;
+        if list.len() >= DOWNLOAD_RING_CAPACITY
+            && let Some(i) = list
+                .iter()
+                .position(|item| item.entry.state != DownloadState::InProgress)
+        {
+            list.remove(i);
+        }
+        let full = list.len() >= DOWNLOAD_RING_CAPACITY;
+        let blocked = blocked_ext || full || quota_full;
         let entry = DownloadEntry {
             id: guid.clone(),
             filename: filename.clone(),
             url: safe_url,
             total_bytes: 0,
             received_bytes: 0,
-            state: if blocked_ext {
+            state: if blocked {
                 DownloadState::Blocked
             } else {
                 DownloadState::InProgress
             },
             saved_path: None,
-            error: blocked_ext
-                .then(|| format!("blocked potentially executable download `{filename}` during agent run")),
+            error: if full {
+                Some("too many concurrent downloads".into())
+            } else if quota_full {
+                Some("agent download quota exceeded".into())
+            } else {
+                blocked_ext.then(|| {
+                    format!("blocked potentially executable download `{filename}` during agent run")
+                })
+            },
             at_ms: now_ms(),
         };
-        if blocked_ext {
-            let cdp = self.cdp.clone();
-            let ctx_id = self.browser_context_id.clone();
-            let cancel_guid = guid.clone();
-            tokio::spawn(async move {
-                let mut cancel_params = json!({ "guid": cancel_guid });
-                if let Some(cid) = ctx_id {
-                    cancel_params["browserContextId"] = Value::String(cid);
-                }
-                let _ = cdp.call("Browser.cancelDownload", cancel_params).await;
+        if !full {
+            list.push_back(TrackedDownload {
+                entry: entry.clone(),
+                automatic,
             });
-            self.record_recent_event("download", format!("blocked dangerous download {filename}"));
         }
-        {
-            let mut list = self.downloads.lock();
-            if list.len() >= DOWNLOAD_RING_CAPACITY {
-                list.pop_front();
-            }
-            list.push_back(entry.clone());
+        drop(downloads);
+        if blocked {
+            self.cancel_download(&guid);
+            self.record_recent_event("download", format!("blocked download {filename}"));
         }
         let _ = self.screencast_tx.send(ScreencastEvent::Download(entry));
     }
@@ -496,49 +688,92 @@ impl BrowserSession {
             .max(0.0) as u64;
 
         let updated = {
-            let mut list = self.downloads.lock();
-            let Some(entry) = list.iter_mut().find(|d| d.id == guid) else {
+            let mut downloads = self.downloads.lock();
+            let used = downloads.usage_except(guid);
+            let Downloads { dir, recent, saved } = &mut *downloads;
+            let Some(TrackedDownload { entry, automatic }) =
+                recent.iter_mut().find(|d| d.entry.id == guid)
+            else {
                 return;
             };
-            if entry.state == DownloadState::Blocked {
+            if entry.state != DownloadState::InProgress {
                 return;
             }
             if total > 0 {
                 entry.total_bytes = total;
             }
             entry.received_bytes = received;
-            match state_str {
-                "completed" => {
-                    entry.state = DownloadState::Completed;
-                    if let Some(dir) = self.download_dir.read().clone() {
-                        let raw_guid_path = dir.join(guid);
-                        let pretty_name = format!("{}_{}", &guid[..guid.len().min(8)], entry.filename);
-                        let target_path = dir.join(&pretty_name);
-                        let final_path = if raw_guid_path.exists() {
-                            if std::fs::rename(&raw_guid_path, &target_path).is_ok() {
-                                target_path
+            if *automatic
+                && state_str == "completed"
+                && let Some(dir) = dir.as_ref()
+                && let Ok(meta) = dir.join(guid).symlink_metadata()
+                && meta.is_file()
+            {
+                entry.received_bytes = meta.len();
+            }
+            let size = entry.total_bytes.max(entry.received_bytes);
+            if *automatic && size > MAX_AGENT_DOWNLOAD_BYTES {
+                entry.state = DownloadState::Blocked;
+                entry.error = Some("agent download exceeds 512 MiB".into());
+            } else if *automatic && size > MAX_AGENT_TOTAL_BYTES.saturating_sub(used.bytes) {
+                entry.state = DownloadState::Blocked;
+                entry.error = Some("agent download quota exceeded".into());
+            } else {
+                match state_str {
+                    "completed" => {
+                        entry.state = DownloadState::Completed;
+                        if let Some(dir) = dir.as_ref() {
+                            let raw_guid_path = dir.join(guid);
+                            let prefix = if *automatic {
+                                format!("agent-{guid}")
                             } else {
-                                raw_guid_path
+                                guid[..8].to_owned()
+                            };
+                            // 以字节而非字符计文件名上限，为 GUID 和分隔符预留空间。
+                            let filename =
+                                &entry.filename[..entry.filename.floor_char_boundary(200)];
+                            let pretty_name =
+                                format!("{prefix}_{}", filename.replace(['#', '%'], "_"));
+                            let target_path = dir.join(&pretty_name);
+                            let final_path = if raw_guid_path.exists() {
+                                if std::fs::rename(&raw_guid_path, &target_path).is_ok() {
+                                    target_path
+                                } else {
+                                    raw_guid_path
+                                }
+                            } else if !*automatic && dir.join(&entry.filename).exists() {
+                                dir.join(&entry.filename)
+                            } else {
+                                target_path
+                            };
+                            if *automatic {
+                                saved.add(entry.received_bytes);
                             }
-                        } else if dir.join(&entry.filename).exists() {
-                            dir.join(&entry.filename)
-                        } else {
-                            target_path
-                        };
-                        entry.saved_path = Some(final_path.to_string_lossy().into_owned());
+                            entry.saved_path = Some(final_path.to_string_lossy().into_owned());
+                        }
                     }
-                }
-                "canceled" => {
-                    entry.state = DownloadState::Cancelled;
-                }
-                _ => {
-                    entry.state = DownloadState::InProgress;
+                    "canceled" => {
+                        entry.state = DownloadState::Cancelled;
+                    }
+                    _ => {
+                        entry.state = DownloadState::InProgress;
+                    }
                 }
             }
             entry.clone()
         };
 
-        if updated.state == DownloadState::Completed {
+        if updated.state == DownloadState::Blocked {
+            self.cancel_download(guid);
+            self.record_recent_event(
+                "download",
+                format!(
+                    "blocked download {}: {}",
+                    updated.filename,
+                    updated.error.as_deref().unwrap_or_default()
+                ),
+            );
+        } else if updated.state == DownloadState::Completed {
             let artifact_hint = updated
                 .saved_path
                 .as_deref()
@@ -1197,6 +1432,35 @@ impl BrowserSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_deduplication_tracks_only_the_recent_window() {
+        let mut facts = HostFactsTracker::default();
+        for i in 0..=64 {
+            let url = format!("https://{i}.example.org/");
+            facts.record_visited_url(&url);
+            facts.record_blocked_url(&url);
+        }
+        for _ in 0..2 {
+            facts.record_visited_url("https://0.example.org/new");
+            facts.record_blocked_url("https://0.example.org/new");
+        }
+        assert_eq!(facts.visited_origins, facts.blocked_origins);
+        assert_eq!(facts.visited_origins.len(), 64);
+        assert_eq!(facts.visited_origins[63], "https://0.example.org");
+        assert_eq!(facts.visited_origins[0], "https://2.example.org");
+    }
+
+    #[test]
+    fn virtual_uploads_preserve_bytes_and_limit_batch_size() {
+        let file = json!({"name":"../ref.png", "mimeType":"image/png", "bufferBase64":"AP8="});
+        let files = virtual_upload_files(&[&file]).unwrap();
+        assert_eq!(
+            files,
+            [json!({"name":"ref.png", "type":"image/png", "data":"AP8="})]
+        );
+        assert!(virtual_upload_files(&[&file; 65]).is_err());
+    }
 
     #[test]
     fn jpeg_sof_dimension_parsing_and_stale_frame_detection() {
