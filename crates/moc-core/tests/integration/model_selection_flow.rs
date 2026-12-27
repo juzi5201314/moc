@@ -191,7 +191,7 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
             SessionEngine::Standard,
             SessionPermission::Full,
             None,
-            moc_core::session::entries::SessionOrigin::spawned(latest.id.clone(), 1, None),
+            moc_core::session::entries::SessionOrigin::spawned(resumed.session.id.clone(), 1, None),
             false,
         )
         .await
