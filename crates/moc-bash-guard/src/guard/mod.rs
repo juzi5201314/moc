@@ -586,16 +586,7 @@ pub(super) fn byte_span_to_char_span(
     start: usize,
     end: usize,
 ) -> Option<(usize, usize)> {
-    if start > end
-        || end > source.len()
-        || !source.is_char_boundary(start)
-        || !source.is_char_boundary(end)
-    {
-        return None;
-    }
-    let char_start = source[..start].chars().count();
-    let char_end = char_start + source[start..end].chars().count();
-    Some((char_start, char_end))
+    crate::syntax::CharCursor::new(source).span(start, end)
 }
 
 /// 按路径分级构造一致的 `DangerFinding`。

@@ -13,8 +13,8 @@ use brush_parser::{ParserOptions, tokenize_str};
 use grep_matcher::Matcher;
 use parking_lot::Mutex;
 
+use crate::syntax;
 use crate::{GuardError, ShellKind};
-use crate::syntax::{self, Offsets};
 
 use super::verb_name;
 
@@ -314,8 +314,8 @@ fn simple_risk(simple: &ast::SimpleCommand, options: &ParserOptions) -> CommandR
 fn command_consumes_stdin_as_code(cmd: &ast::Command, options: &ParserOptions) -> bool {
     match cmd {
         ast::Command::Simple(simple) => simple_risk(simple, options).stdin_is_code,
+        ast::Command::Compound(ast::CompoundCommand::ExtendedTest(_), _) => false,
         ast::Command::Compound(..) | ast::Command::Function(..) => true,
-        ast::Command::ExtendedTest(..) => false,
     }
 }
 
@@ -359,13 +359,11 @@ fn collect_source_literals(
     let Some(program) = syntax::parse_program(source, options) else {
         return;
     };
-    let offsets = Offsets::new(source);
-    collect_comment_spans(source, base_offset, &offsets, spans);
+    collect_comment_spans(source, base_offset, spans);
     for complete in &program.complete_commands {
         collect_list(
             source,
             base_offset,
-            &offsets,
             complete,
             stdin_fed_to_eval,
             options,
@@ -374,22 +372,14 @@ fn collect_source_literals(
     }
 }
 
-fn collect_comment_spans(
-    source: &str,
-    base_offset: usize,
-    offsets: &Offsets,
-    spans: &mut Vec<(usize, usize)>,
-) {
+fn collect_comment_spans(source: &str, base_offset: usize, spans: &mut Vec<(usize, usize)>) {
     let Ok(tokens) = tokenize_str(source) else {
         return;
     };
     let mut cursor = 0usize;
     for token in &tokens {
         let loc = token.location();
-        let (Some(start), Some(end)) = (offsets.byte(loc.start.index), offsets.byte(loc.end.index))
-        else {
-            return;
-        };
+        let (start, end) = (loc.start.byte_offset, loc.end.byte_offset);
         if start > cursor {
             scan_gap_comments(source, cursor, start, base_offset, spans);
         }
@@ -429,7 +419,6 @@ fn scan_gap_comments(
 fn collect_list(
     source: &str,
     base_offset: usize,
-    offsets: &Offsets,
     list: &ast::CompoundList,
     stdin_fed_to_eval: bool,
     options: &ParserOptions,
@@ -440,7 +429,6 @@ fn collect_list(
             collect_pipeline(
                 source,
                 base_offset,
-                offsets,
                 pipeline,
                 stdin_fed_to_eval,
                 options,
@@ -453,7 +441,6 @@ fn collect_list(
 fn collect_pipeline(
     source: &str,
     base_offset: usize,
-    offsets: &Offsets,
     pipeline: &ast::Pipeline,
     outer_stdin_fed_to_eval: bool,
     options: &ParserOptions,
@@ -469,22 +456,13 @@ fn collect_pipeline(
         }
     }
     for (cmd, fed_to_eval) in pipeline.seq.iter().zip(downstream_eval) {
-        collect_command(
-            source,
-            base_offset,
-            offsets,
-            cmd,
-            fed_to_eval,
-            options,
-            spans,
-        );
+        collect_command(source, base_offset, cmd, fed_to_eval, options, spans);
     }
 }
 
 fn collect_command(
     source: &str,
     base_offset: usize,
-    offsets: &Offsets,
     cmd: &ast::Command,
     stdin_fed_to_eval: bool,
     options: &ParserOptions,
@@ -502,7 +480,6 @@ fn collect_command(
                             collect_redirect(
                                 source,
                                 base_offset,
-                                offsets,
                                 redirect,
                                 exempt_stdin_literals,
                                 options,
@@ -513,7 +490,6 @@ fn collect_command(
                             collect_list(
                                 source,
                                 base_offset,
-                                offsets,
                                 &subshell.list,
                                 false,
                                 options,
@@ -521,7 +497,7 @@ fn collect_command(
                             );
                         }
                         CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
-                            collect_word(source, base_offset, offsets, word, false, options, spans);
+                            collect_word(source, base_offset, word, false, options, spans);
                         }
                         CommandPrefixOrSuffixItem::Word(_) => {}
                     }
@@ -531,24 +507,15 @@ fn collect_command(
                 for item in &suffix.0 {
                     match item {
                         CommandPrefixOrSuffixItem::Word(word) => {
-                            collect_word(
-                                source,
-                                base_offset,
-                                offsets,
-                                word,
-                                exempt_args,
-                                options,
-                                spans,
-                            );
+                            collect_word(source, base_offset, word, exempt_args, options, spans);
                         }
                         CommandPrefixOrSuffixItem::AssignmentWord(_, word) => {
-                            collect_word(source, base_offset, offsets, word, false, options, spans);
+                            collect_word(source, base_offset, word, false, options, spans);
                         }
                         CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                             collect_redirect(
                                 source,
                                 base_offset,
-                                offsets,
                                 redirect,
                                 exempt_stdin_literals,
                                 options,
@@ -559,7 +526,6 @@ fn collect_command(
                             collect_list(
                                 source,
                                 base_offset,
-                                offsets,
                                 &subshell.list,
                                 false,
                                 options,
@@ -574,7 +540,6 @@ fn collect_command(
             collect_compound(
                 source,
                 base_offset,
-                offsets,
                 compound,
                 stdin_fed_to_eval,
                 options,
@@ -582,15 +547,7 @@ fn collect_command(
             );
             if let Some(redirects) = redirects {
                 for redirect in &redirects.0 {
-                    collect_redirect(
-                        source,
-                        base_offset,
-                        offsets,
-                        redirect,
-                        false,
-                        options,
-                        spans,
-                    );
+                    collect_redirect(source, base_offset, redirect, false, options, spans);
                 }
             }
         }
@@ -598,7 +555,6 @@ fn collect_command(
             collect_compound(
                 source,
                 base_offset,
-                offsets,
                 &func.body.0,
                 stdin_fed_to_eval,
                 options,
@@ -606,30 +562,7 @@ fn collect_command(
             );
             if let Some(redirects) = &func.body.1 {
                 for redirect in &redirects.0 {
-                    collect_redirect(
-                        source,
-                        base_offset,
-                        offsets,
-                        redirect,
-                        false,
-                        options,
-                        spans,
-                    );
-                }
-            }
-        }
-        ast::Command::ExtendedTest(_, redirects) => {
-            if let Some(redirects) = redirects {
-                for redirect in &redirects.0 {
-                    collect_redirect(
-                        source,
-                        base_offset,
-                        offsets,
-                        redirect,
-                        false,
-                        options,
-                        spans,
-                    );
+                    collect_redirect(source, base_offset, redirect, false, options, spans);
                 }
             }
         }
@@ -639,7 +572,6 @@ fn collect_command(
 fn collect_compound(
     source: &str,
     base_offset: usize,
-    offsets: &Offsets,
     compound: &ast::CompoundCommand,
     stdin_fed_to_eval: bool,
     options: &ParserOptions,
@@ -650,7 +582,6 @@ fn collect_compound(
             collect_list(
                 source,
                 base_offset,
-                offsets,
                 &c.list,
                 stdin_fed_to_eval,
                 options,
@@ -661,7 +592,6 @@ fn collect_compound(
             collect_list(
                 source,
                 base_offset,
-                offsets,
                 &c.list,
                 stdin_fed_to_eval,
                 options,
@@ -672,7 +602,6 @@ fn collect_compound(
             collect_list(
                 source,
                 base_offset,
-                offsets,
                 &c.body.list,
                 stdin_fed_to_eval,
                 options,
@@ -683,7 +612,6 @@ fn collect_compound(
             collect_list(
                 source,
                 base_offset,
-                offsets,
                 &c.body.list,
                 stdin_fed_to_eval,
                 options,
@@ -691,11 +619,10 @@ fn collect_compound(
             );
         }
         ast::CompoundCommand::WhileClause(c) | ast::CompoundCommand::UntilClause(c) => {
-            collect_list(source, base_offset, offsets, &c.0, false, options, spans);
+            collect_list(source, base_offset, &c.0, false, options, spans);
             collect_list(
                 source,
                 base_offset,
-                offsets,
                 &c.1.list,
                 stdin_fed_to_eval,
                 options,
@@ -703,19 +630,10 @@ fn collect_compound(
             );
         }
         ast::CompoundCommand::IfClause(c) => {
+            collect_list(source, base_offset, &c.condition, false, options, spans);
             collect_list(
                 source,
                 base_offset,
-                offsets,
-                &c.condition,
-                false,
-                options,
-                spans,
-            );
-            collect_list(
-                source,
-                base_offset,
-                offsets,
                 &c.then,
                 stdin_fed_to_eval,
                 options,
@@ -724,20 +642,11 @@ fn collect_compound(
             if let Some(elses) = &c.elses {
                 for clause in elses {
                     if let Some(condition) = &clause.condition {
-                        collect_list(
-                            source,
-                            base_offset,
-                            offsets,
-                            condition,
-                            false,
-                            options,
-                            spans,
-                        );
+                        collect_list(source, base_offset, condition, false, options, spans);
                     }
                     collect_list(
                         source,
                         base_offset,
-                        offsets,
                         &clause.body,
                         stdin_fed_to_eval,
                         options,
@@ -749,15 +658,7 @@ fn collect_compound(
         ast::CompoundCommand::CaseClause(c) => {
             for case in &c.cases {
                 if let Some(body) = &case.cmd {
-                    collect_list(
-                        source,
-                        base_offset,
-                        offsets,
-                        body,
-                        stdin_fed_to_eval,
-                        options,
-                        spans,
-                    );
+                    collect_list(source, base_offset, body, stdin_fed_to_eval, options, spans);
                 }
             }
         }
@@ -765,21 +666,19 @@ fn collect_compound(
             collect_command(
                 source,
                 base_offset,
-                offsets,
                 &c.body,
                 stdin_fed_to_eval,
                 options,
                 spans,
             );
         }
-        ast::CompoundCommand::Arithmetic(_) => {}
+        ast::CompoundCommand::Arithmetic(_) | ast::CompoundCommand::ExtendedTest(_) => {}
     }
 }
 
 fn collect_redirect(
     source: &str,
     base_offset: usize,
-    offsets: &Offsets,
     redirect: &ast::IoRedirect,
     exempt_stdin_literals: bool,
     options: &ParserOptions,
@@ -791,21 +690,12 @@ fn collect_redirect(
             _,
             ast::IoFileRedirectTarget::ProcessSubstitution(_, subshell),
         ) => {
-            collect_list(
-                source,
-                base_offset,
-                offsets,
-                &subshell.list,
-                false,
-                options,
-                spans,
-            );
+            collect_list(source, base_offset, &subshell.list, false, options, spans);
         }
         ast::IoRedirect::HereString(_, word) => {
             collect_word(
                 source,
                 base_offset,
-                offsets,
                 word,
                 exempt_stdin_literals,
                 options,
@@ -816,7 +706,6 @@ fn collect_redirect(
             collect_heredoc(
                 source,
                 base_offset,
-                offsets,
                 doc,
                 exempt_stdin_literals,
                 options,
@@ -830,7 +719,6 @@ fn collect_redirect(
 fn collect_heredoc(
     source: &str,
     base_offset: usize,
-    offsets: &Offsets,
     doc: &ast::IoHereDocument,
     exempt_literals: bool,
     options: &ParserOptions,
@@ -842,11 +730,7 @@ fn collect_heredoc(
     let Some(loc) = doc.doc.loc.as_ref() else {
         return;
     };
-    let (Some(raw_start), Some(raw_end)) =
-        (offsets.byte(loc.start.index), offsets.byte(loc.end.index))
-    else {
-        return;
-    };
+    let (raw_start, raw_end) = (loc.start.byte_offset, loc.end.byte_offset);
     let Some(raw_slice) = source.get(raw_start..raw_end) else {
         return;
     };
@@ -898,7 +782,6 @@ fn heredoc_body_len(raw: &str, body: &str, remove_tabs: bool) -> Option<usize> {
 fn collect_word(
     source: &str,
     base_offset: usize,
-    offsets: &Offsets,
     word: &ast::Word,
     exempt_literals: bool,
     options: &ParserOptions,
@@ -907,10 +790,7 @@ fn collect_word(
     let Some(loc) = word.loc.as_ref() else {
         return;
     };
-    let (Some(w_start), Some(w_end)) = (offsets.byte(loc.start.index), offsets.byte(loc.end.index))
-    else {
-        return;
-    };
+    let (w_start, w_end) = (loc.start.byte_offset, loc.end.byte_offset);
     if source.get(w_start..w_end) != Some(word.value.as_str()) {
         return;
     }

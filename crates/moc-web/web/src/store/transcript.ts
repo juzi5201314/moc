@@ -1126,6 +1126,9 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
     useSessions.getState().patchTitle(sessionId, update.title);
   }
   if (update.type === "plan_submitted" || update.type === "plan_updated") {
+    if (update.type === "plan_submitted" && update.plan.status === "submitted") {
+      useSessionMeta.getState().clearDismissedAlerts(sessionId, { plan: true });
+    }
     const view = useTranscript.getState().bySession[sessionId];
     if (view) {
       useSessions

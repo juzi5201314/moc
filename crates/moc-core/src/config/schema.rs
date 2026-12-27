@@ -15,6 +15,7 @@ pub(super) struct ConfigDocument {
     /// 用户界面语言：auto 跟随系统环境，或显式 zh/en。
     pub language: String,
     pub models: ModelCatalog,
+    pub plan: PlanConfig,
     pub providers: BTreeMap<String, super::model::ProviderDocument>,
     pub tools: ToolsConfig,
     pub sandbox: SandboxConfig,
@@ -32,6 +33,26 @@ pub(super) struct ConfigDocument {
     pub agents: AgentsConfig,
     pub swarm: SwarmConfig,
     pub features: FeaturesConfig,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlanConfig {
+    pub review: ReviewConfig,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReviewConfig {
+    pub mode: ReviewMode,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewMode {
+    #[default]
+    Manual,
+    Auto,
 }
 
 #[derive(Debug, Clone, Deserialize)]

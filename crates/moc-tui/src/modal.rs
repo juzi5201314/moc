@@ -151,9 +151,10 @@ impl LevelState {
     }
 }
 
-/// 计划审阅窗口的标签页：改动 / 计划 / 源码。
+/// 计划审阅窗口的标签页：改动 / 计划 / 源码 / 审查。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PlanTab {
+    Review,
     /// 与上一版的差异（无上一版时不可用）。
     Diff,
     /// 渲染后的计划正文；块级段落可直接点选批注。
@@ -259,6 +260,13 @@ pub struct PlanReviewState {
     pub next_annotation_id: u64,
     /// 当前标签页。
     pub tab: PlanTab,
+    pub audits: Vec<moc_protocol::PlanReview>,
+    pub review_focus: Option<String>,
+    pub review_history: bool,
+    pub review_index: usize,
+    pub review_busy: bool,
+    pub audit_request: u64,
+    pub diff_pair: Option<(String, String)>,
     /// 源码视图光标（0-based 行下标）；计划标签的块选择也落在它上面。
     pub cursor: usize,
     /// 选区锚点；`Some` 时选区为 `anchor..=cursor`。
@@ -294,6 +302,7 @@ pub struct PlanReviewState {
 }
 
 mod plan;
+pub(crate) use plan::review_label;
 
 impl PlanReviewState {}
 

@@ -200,6 +200,357 @@ async fn external_workspace_changes_do_not_interrupt_or_enter_prompt_context() {
 
 /// 审阅批注 → 修订 → 新版提交：旧版被取代、批注保留、diff 指向上一版。
 #[tokio::test]
+async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() {
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let finding = |disposition| {
+        json!({
+            "id":"F1","severity":"P1","disposition":disposition,"title":"遗漏",
+            "problem":"缺少验证","evidence":"第一行","impact":"无法验收","recommendation":"补充测试","start_line":1
+        })
+    };
+    let proof = |text| json!({"goal":"让零等于一","proof":text,"alternatives":"换一个目标"});
+    let responses = [
+        support::tool_stream(vec![
+            (
+                "private_save",
+                "plan",
+                json!({"title":"方案","markdown":"修改"}),
+            ),
+            ("first_exit", "exit_plan", json!({})),
+        ]),
+        support::tool_stream(vec![(
+            "audit",
+            "yield",
+            json!({"report":"缺少验证","result":{
+                "summary":"需要修订","findings":[finding("open")],"limitations":[]
+            }}),
+        )]),
+        support::tool_stream(vec![
+            (
+                "edit",
+                "plan",
+                json!({"title":"方案","markdown":"修改并测试"}),
+            ),
+            ("submit", "exit_plan", json!({"response":"F1 已补充"})),
+        ]),
+        support::tool_stream(vec![(
+            "verify",
+            "yield",
+            json!({"report":"已核实","result":{
+                "summary":"通过","findings":[finding("resolved")],"limitations":[]
+            }}),
+        )]),
+        support::tool_stream(vec![(
+            "claim",
+            "exit_plan",
+            json!({"impossible":proof("零和一不同")}),
+        )]),
+        support::tool_stream(vec![(
+            "proof",
+            "yield",
+            json!({"report":"目标不可达","result":{
+                "summary":"无法实现","findings":[],"limitations":[],"impossible":proof("一是零的后继，后继不等于零")
+            }}),
+        )]),
+    ];
+    let step = AtomicUsize::new(0);
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = step.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_body_raw(responses[index.min(5)].clone(), "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[plan.review]\nmode = \"auto\"",
+    )
+    .await;
+    let id = h.session_plan(SessionEngine::Standard).await;
+    h.prompt(&id, "需要可验证的方案").await;
+    let loaded = h.load(&id).await;
+    let plans = &loaded.plans;
+    assert_eq!(plans.len(), 2);
+    let results = support::tool_result_texts(&loaded);
+    assert!(results.iter().any(|s| s
+        == &format!(
+            "Plan {} (v2) is ready for review at {}.",
+            plans[1].plan_id, plans[1].path
+        )));
+    assert_eq!(plans[0].status, PlanStatus::Superseded);
+    assert_eq!(plans[1].previous_plan_id.as_ref(), Some(&plans[0].plan_id));
+    let reviews = h
+        .client
+        .call::<moc_protocol::SessionPlanReviews>(moc_protocol::SessionPlanReviewsParams {
+            session_id: id,
+            plan_id: Some(plans[0].plan_id.clone()),
+        })
+        .await
+        .unwrap()
+        .reviews;
+    assert_eq!(
+        reviews[0].summary.phase,
+        moc_protocol::PlanReviewPhase::Passed
+    );
+    assert_eq!(reviews[0].rounds.len(), 2);
+    assert_eq!(reviews[0].rounds[0].response.as_deref(), Some("F1 已补充"));
+    let id = h.session_plan(SessionEngine::Standard).await;
+    h.prompt(&id, "让零等于一").await;
+    let session = h.load(&id).await;
+    assert!(session.plans.is_empty());
+    let reviews = h
+        .client
+        .call::<moc_protocol::SessionPlanReviews>(moc_protocol::SessionPlanReviewsParams {
+            session_id: id,
+            plan_id: None,
+        })
+        .await
+        .unwrap()
+        .reviews;
+    let conclusion = reviews[0].summary.impossible.as_ref().unwrap();
+    assert_ne!(conclusion.planner.proof, conclusion.reviewer.proof);
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 6);
+    let first: serde_json::Value = requests[1].body_json().unwrap();
+    assert!(first["messages"].to_string().contains("需要可验证的方案"));
+    assert!(!first["messages"].to_string().contains("private_save"));
+    let mut names: Vec<_> = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["function"]["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["find", "grep", "read", "yield"]);
+    assert!(String::from_utf8_lossy(&requests[3].body).contains("缺少验证"));
+    assert!(!String::from_utf8_lossy(&requests[5].body).contains("零和一不同"));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
+    use moc_protocol::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let step = AtomicUsize::new(0);
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let signal = ready.clone();
+    let upstream = MockServer::builder().start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = step.fetch_add(1, Ordering::SeqCst);
+            let mut response = ResponseTemplate::new(200);
+            let body = if index == 0 {
+                support::tool_stream(vec![
+                    ("save", "plan", json!({"title":"方案","markdown":"正文"})),
+                    ("submit", "exit_plan", json!({})),
+                ])
+            } else {
+                if index < 3 {
+                    signal.notify_one();
+                    response = response.set_delay(std::time::Duration::from_secs(3));
+                }
+                support::tool_stream(vec![(
+                    "audit",
+                    "yield",
+                    json!({"report":"通过","result":{
+                        "summary":"符合要求","findings":[],"limitations":[]
+                    }}),
+                )])
+            };
+            response.set_body_raw(body, "text/event-stream")
+        })
+        .mount(&upstream)
+        .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let id = h.session_plan(SessionEngine::Standard).await;
+    h.prompt(&id, "写计划").await;
+    let plan = h.load(&id).await.plans.pop().unwrap();
+    let request = SessionPlanReviewParams {
+        session_id: id.clone(),
+        plan_id: plan.plan_id.clone(),
+        focus: Some("检查边界".into()),
+    };
+    let mut events = h.events.subscribe();
+    let first = h
+        .client
+        .call::<SessionPlanReview>(request.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), ready.notified())
+        .await
+        .unwrap();
+    assert!(
+        h.client
+            .call::<SessionPlanReview>(request.clone())
+            .await
+            .is_err()
+    );
+    let agents = h
+        .client
+        .call::<AgentList>(AgentListParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(agents.agents.is_empty());
+    let cancel = SessionPlanReviewCancelParams {
+        session_id: id.clone(),
+        review_id: first.review_id,
+    };
+    h.client
+        .call::<SessionPlanReviewCancel>(cancel.clone())
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while !matches!(
+            events.recv().await.unwrap(),
+            SessionUpdate::OperationFinished { .. }
+        ) {}
+    })
+    .await
+    .unwrap();
+    let second = h.client.call::<SessionPlanReview>(request).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), ready.notified())
+        .await
+        .unwrap();
+    assert!(
+        h.client
+            .call::<SessionPlanReviewCancel>(cancel)
+            .await
+            .is_err()
+    );
+    h.client
+        .call::<SessionPause>(SessionPauseParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let h = h.restart().await;
+    support::attach_control(&h.client, &id).await;
+    let query = SessionPlanReviewsParams {
+        session_id: id.clone(),
+        plan_id: Some(plan.plan_id),
+    };
+    let history = h
+        .client
+        .call::<SessionPlanReviews>(query.clone())
+        .await
+        .unwrap()
+        .reviews;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].summary.phase, PlanReviewPhase::Cancelled);
+    assert_eq!(history[1].summary.phase, PlanReviewPhase::Suspended);
+    h.client
+        .call::<SessionRetry>(SessionRetryParams {
+            session_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    let history = h
+        .client
+        .call::<SessionPlanReviews>(query)
+        .await
+        .unwrap()
+        .reviews;
+    assert_eq!(history[1].summary.review_id, second.review_id);
+    assert_eq!(history[1].summary.phase, PlanReviewPhase::Passed);
+    assert_eq!(h.load(&id).await.plans.len(), 1);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn plan_review_counterexample_and_independent_arbitration() {
+    use serde_json::json;
+    let upstream = MockServer::builder().start().await;
+    let report = |id, summary, issues: Vec<serde_json::Value>| {
+        support::tool_stream(vec![(
+            id,
+            "yield",
+            json!({"report":summary,"result":{"summary":summary,"findings":issues,"limitations":[]}}),
+        )])
+    };
+    let finding = |disposition, evidence| {
+        json!({"id":"F1","severity":"P2","disposition":disposition,
+        "title":"缺少检查","problem":"未说明检查","evidence":evidence,"impact":"可能失败","recommendation":"增加检查"})
+    };
+    let rebut = |id| {
+        support::tool_stream(vec![(
+            id,
+            "exit_plan",
+            json!({"response":"F1 已由第一步涵盖"}),
+        )])
+    };
+    support::mount_tool_rounds(
+        &upstream,
+        [
+            support::tool_stream(vec![(
+                "claim",
+                "exit_plan",
+                json!({"impossible":{
+                    "goal":"检查文件","proof":"找不到接口","alternatives":"人工检查"
+                }}),
+            )]),
+            report("counter", "已有接口可用", vec![]),
+            support::tool_stream(vec![
+                (
+                    "save",
+                    "plan",
+                    json!({"title":"检查","markdown":"使用已有接口检查"}),
+                ),
+                ("submit", "exit_plan", json!({"response":"采纳反例"})),
+            ]),
+            report("open", "检查缺失", vec![finding("open", "第一行")]),
+            rebut("rebut1"),
+            report("keep1", "争议一", vec![finding("open", "第一行")]),
+            rebut("rebut2"),
+            report("keep2", "争议二", vec![finding("open", "第一行")]),
+            rebut("alternative"),
+            report(
+                "arbitration",
+                "已有检查",
+                vec![finding("dismissed", "已有接口已覆盖")],
+            ),
+            report("pass", "通过", vec![]),
+        ],
+    )
+    .await;
+    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let id = h.session_plan(SessionEngine::Standard).await;
+    h.prompt(&id, "检查文件").await;
+    let plans = h.load(&id).await.plans;
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].status, PlanStatus::Submitted);
+    let reviews = h
+        .client
+        .call::<moc_protocol::SessionPlanReviews>(moc_protocol::SessionPlanReviewsParams {
+            session_id: id,
+            plan_id: Some(plans[0].plan_id.clone()),
+        })
+        .await
+        .unwrap()
+        .reviews;
+    assert_eq!(
+        reviews[0].summary.phase,
+        moc_protocol::PlanReviewPhase::Passed
+    );
+    assert_eq!(reviews[0].summary.resolved, 1);
+    assert!(reviews[0].rounds[4].arbitration);
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 11);
+    assert!(String::from_utf8_lossy(&requests[8].body).contains("materially different"));
+    assert!(!String::from_utf8_lossy(&requests[9].body).contains("争议一"));
+    assert!(String::from_utf8_lossy(&requests[10].body).contains("争议一"));
+    h.close().await;
+}
+
+#[tokio::test]
 async fn plan_revision_supersedes_previous_version_and_emits_diff() {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -336,6 +687,7 @@ async fn plan_revision_supersedes_previous_version_and_emits_diff() {
     let diff = h
         .client
         .call::<SessionPlanDiff>(SessionPlanDiffParams {
+            base_plan_id: None,
             session_id: session.clone(),
             plan_id: v2.plan_id.clone(),
         })
@@ -362,6 +714,7 @@ async fn plan_revision_supersedes_previous_version_and_emits_diff() {
     let first_diff = h
         .client
         .call::<SessionPlanDiff>(SessionPlanDiffParams {
+            base_plan_id: None,
             session_id: session.clone(),
             plan_id: v1.plan_id.clone(),
         })

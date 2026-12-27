@@ -90,6 +90,10 @@ pub(super) async fn resolve_profile(
 ) -> Result<(String, crate::session::entries::AgentSessionMeta), CoreError> {
     use crate::session::entries::AgentSessionMeta;
     let (selector, meta) = match profile {
+        SpawnProfile::PlanReviewer => (
+            config.roles.plan_reviewer.clone(),
+            super::plan_review::metadata(),
+        ),
         SpawnProfile::FixedRole(name) => {
             if parent
                 .agent

@@ -921,3 +921,71 @@ fn usage_formats_cost_and_pricing_status() {
     assert!(pricing_text.contains("1200"), "{pricing_text}");
     assert!(pricing_text.contains("models.dev"), "{pricing_text}");
 }
+
+#[tokio::test]
+async fn fork_command_and_rewind_modal_b_key_create_branched_sessions() {
+    let (_core, connection, mut app, mut receiver, _root) = app_with_core().await;
+    let source_id = app.session.as_ref().unwrap().id.clone();
+
+    // 1. `/fork 自定义分支` 应创建并切换到新的分叉会话。
+    execute_command(&mut app, &connection, "/fork 自定义分支".to_owned());
+    let forked_event = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match receiver.recv().await {
+                Some(event @ AppEvent::Forked { .. }) => break event,
+                Some(_) => continue,
+                None => panic!("事件通道提前关闭"),
+            }
+        }
+    })
+    .await
+    .expect("应收到 Forked 事件");
+    if let AppEvent::Forked {
+        from_rewind_modal,
+        result,
+    } = forked_event
+    {
+        assert!(!from_rewind_modal);
+        crate::event::rewind::apply_forked(&mut app, &connection, from_rewind_modal, *result);
+    }
+    let forked = app.session.as_ref().expect("已切换到分叉会话");
+    assert_ne!(forked.id, source_id);
+    assert_eq!(forked.forked_from.as_deref(), Some(source_id.as_str()));
+    assert_eq!(forked.title, "自定义分支");
+
+    // 2. Rewind 模态选中已回退的未来条目按 `b` 应留在模态并提示拒绝。
+    let mut rewind_state = crate::modal::RewindState::default();
+    let user_entry = moc_protocol::methods::TranscriptEntry {
+        id: "e-future".into(),
+        at_ms: 1,
+        message: moc_protocol::Message::user_text("测试提问"),
+        tool: None,
+        bash: None,
+        agent: None,
+        agent_result: None,
+        goal_round: None,
+        reminder: None,
+        plan_execution: false,
+        job_notice: None,
+        swarm_wake: None,
+        response: None,
+        compaction: None,
+        finish_reason: None,
+        failure: None,
+        error: None,
+    };
+    rewind_state.set_entries(vec![], vec![user_entry]);
+    app.modal = Some(Modal::Rewind {
+        state: rewind_state,
+    });
+    crate::event::modal_key::handle_modal_key(
+        &mut app,
+        &connection,
+        KeyModifiers::NONE,
+        KeyCode::Char('b'),
+    );
+    let Some(Modal::Rewind { state }) = &app.modal else {
+        panic!("future 条目分叉被拒后应留在模态并提示错误");
+    };
+    assert!(state.error.is_some(), "已回退的未来条目不得分叉");
+}

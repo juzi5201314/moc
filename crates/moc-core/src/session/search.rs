@@ -476,6 +476,9 @@ impl SessionTable {
         let mut exceeded_scan_budget = false;
 
         for (idx, info) in all_sessions.into_iter().enumerate() {
+            if info.id.starts_with(crate::ids::REVIEW_PREFIX) {
+                continue;
+            }
             if candidates.len() >= MAX_SCANNED_SESSIONS {
                 exceeded_scan_budget = true;
                 break;

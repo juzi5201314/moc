@@ -33,7 +33,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { PlanAction, PlanAnnotation, PlanInfo, SessionEngine } from "@/protocol/types";
 
-export type PlanViewTab = "plan" | "diff" | "source";
+export type PlanViewTab = "plan" | "diff" | "source" | "review";
 
 /** 遵循 DESIGN.md 第 155 条：无框单行轻提示，绝不用彩色实线外框和大面积底色。 */
 export function InlineFeedback({
@@ -150,6 +150,9 @@ export function PlanReviewHeader({
           )}
           <TabButton active={tab === "source"} onClick={() => onSelectTab("source")}>
             {t("pr.tab_source")}
+          </TabButton>
+          <TabButton active={tab === "review"} onClick={() => onSelectTab("review")}>
+            {t("pr.review")}
           </TabButton>
         </div>
 

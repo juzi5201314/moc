@@ -441,6 +441,14 @@ impl State {
             .any(|c| c.name == name && !c.archived)
     }
 
+    /// 是否仍存在未移除的非辅助工蜂（含 `Waiting` / `Stopped` / `Working`）。
+    pub(super) fn has_active_workers(&self) -> bool {
+        self.view
+            .members
+            .iter()
+            .any(|m| active(m) && m.kind.is_some_and(|k| !k.auxiliary()))
+    }
+
     /// 返回当前仍在工作或存在可投递邮件的非辅助活跃工蜂名（供 `[done]` 收尾时提示协调者）。
     pub(super) fn still_active_workers(&self) -> Vec<String> {
         self.view

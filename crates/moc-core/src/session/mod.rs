@@ -191,6 +191,7 @@ pub struct SessionTable {
 }
 
 mod configuration;
+mod fork;
 mod history;
 mod lease;
 mod lifecycle;

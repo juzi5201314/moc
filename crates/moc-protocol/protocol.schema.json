@@ -7341,6 +7341,124 @@
       ],
       "type": "object"
     },
+    "PlanDisposition": {
+      "enum": [
+        "open",
+        "resolved",
+        "dismissed",
+        "suggested"
+      ],
+      "type": "string"
+    },
+    "PlanFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "disposition": {
+          "$ref": "#/$defs/PlanDisposition"
+        },
+        "end_line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "problem": {
+          "type": "string"
+        },
+        "recommendation": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/PlanSeverity"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start_line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "severity",
+        "disposition",
+        "title",
+        "problem",
+        "evidence",
+        "impact",
+        "recommendation"
+      ],
+      "type": "object"
+    },
+    "PlanImpossibility": {
+      "additionalProperties": false,
+      "properties": {
+        "alternatives": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "proof": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal",
+        "proof",
+        "alternatives"
+      ],
+      "type": "object"
+    },
+    "PlanImpossible": {
+      "properties": {
+        "planner": {
+          "$ref": "#/$defs/PlanImpossibility"
+        },
+        "review_id": {
+          "type": "string"
+        },
+        "reviewer": {
+          "$ref": "#/$defs/PlanImpossibility"
+        }
+      },
+      "required": [
+        "review_id",
+        "planner",
+        "reviewer"
+      ],
+      "type": "object"
+    },
     "PlanInfo": {
       "additionalProperties": false,
       "description": "会话当前已知的计划版本。",
@@ -7414,6 +7532,196 @@
         "max_entries"
       ],
       "type": "object"
+    },
+    "PlanReview": {
+      "properties": {
+        "focus": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rounds": {
+          "items": {
+            "$ref": "#/$defs/PlanReviewRound"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "$ref": "#/$defs/PlanReviewSummary"
+        }
+      },
+      "required": [
+        "summary",
+        "rounds"
+      ],
+      "type": "object"
+    },
+    "PlanReviewPhase": {
+      "enum": [
+        "reviewing",
+        "revising",
+        "verifying",
+        "arbitrating",
+        "checking_impossibility",
+        "passed",
+        "impossible",
+        "cancelled",
+        "failed",
+        "suspended"
+      ],
+      "type": "string"
+    },
+    "PlanReviewRound": {
+      "properties": {
+        "arbitration": {
+          "type": "boolean"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/PlanFinding"
+          },
+          "type": "array"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "response": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "round": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "round",
+        "summary",
+        "findings",
+        "limitations",
+        "arbitration"
+      ],
+      "type": "object"
+    },
+    "PlanReviewSummary": {
+      "properties": {
+        "base_plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cost_microusd": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "elapsed_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "impossible": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanImpossible"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "open": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "$ref": "#/$defs/PlanReviewPhase"
+        },
+        "plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolved": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "review_id": {
+          "type": "string"
+        },
+        "round": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "suggestions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "review_id",
+        "phase",
+        "model",
+        "round",
+        "started_at_ms",
+        "elapsed_ms",
+        "tokens",
+        "open",
+        "resolved",
+        "suggestions",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "PlanSeverity": {
+      "enum": [
+        "P0",
+        "P1",
+        "P2",
+        "P3"
+      ],
+      "type": "string"
     },
     "PlanStatus": {
       "description": "计划生命周期状态。\n\n一次计划审阅的典型轨迹：`plan` 反复起草/修订（`draft`）→ `exit_plan`\n提交（`submitted`）→ 用户提交批注（`revised`）→ 模型写出新版后旧版\n（`superseded`）。`approved` 是终态；`rejected` 可由用户恢复为 `submitted`。",
@@ -9463,6 +9771,59 @@
       ],
       "type": "object"
     },
+    "SessionForkParams": {
+      "additionalProperties": false,
+      "description": "`session/fork` 的参数。",
+      "properties": {
+        "entry_id": {
+          "description": "可选分叉消息 ID；省略时分叉整段历史。\n指向普通用户消息时不包含该消息本身（通过 `restored_user` 返回给前端编辑重发）；\n指向助手消息时包含该消息及紧随其后的匹配工具结果。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "description": "源会话 ID（必须是顶层会话，不能是子代理）。",
+          "type": "string"
+        },
+        "title": {
+          "description": "可选自定义标题；省略或空白时沿用源会话标题并附加 `(fork)` 后缀。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionForkResult": {
+      "additionalProperties": false,
+      "description": "`session/fork` 的结果。",
+      "properties": {
+        "restored_user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "当 `entry_id` 指向普通用户消息时返回该条完整消息（已重写上传附件路径），\n供前端直接回填到新会话输入框（Fork & edit）。"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "新创建的分叉会话元信息（`forked_from` 指向源会话）。"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
     "SessionGoalParams": {
       "additionalProperties": false,
       "description": "`session/goal` 的参数。",
@@ -10579,6 +10940,12 @@
       "additionalProperties": false,
       "description": "计划版本 diff 参数。",
       "properties": {
+        "base_plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "plan_id": {
           "type": "string"
         },
@@ -10633,6 +11000,78 @@
       "required": [
         "session_id",
         "active"
+      ],
+      "type": "object"
+    },
+    "SessionPlanReviewCancelParams": {
+      "additionalProperties": false,
+      "properties": {
+        "review_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "review_id"
+      ],
+      "type": "object"
+    },
+    "SessionPlanReviewParams": {
+      "additionalProperties": false,
+      "properties": {
+        "focus": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "plan_id"
+      ],
+      "type": "object"
+    },
+    "SessionPlanReviewsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "plan_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionPlanReviewsResult": {
+      "properties": {
+        "reviews": {
+          "items": {
+            "$ref": "#/$defs/PlanReview"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reviews"
       ],
       "type": "object"
     },
@@ -11261,6 +11700,12 @@
         "pending_interactions": {
           "items": {
             "$ref": "#/$defs/PendingInteraction"
+          },
+          "type": "array"
+        },
+        "plan_reviews": {
+          "items": {
+            "$ref": "#/$defs/PlanReviewSummary"
           },
           "type": "array"
         },
@@ -12718,6 +13163,38 @@
           "required": [
             "type",
             "plan"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "review": {
+              "$ref": "#/$defs/PlanReviewSummary"
+            },
+            "type": {
+              "const": "plan_review_updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "review"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "conclusion": {
+              "$ref": "#/$defs/PlanImpossible"
+            },
+            "type": {
+              "const": "plan_impossible",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "conclusion"
           ],
           "type": "object"
         },
@@ -16763,6 +17240,15 @@
         },
         "type": "SessionExport"
       },
+      "session/fork": {
+        "params": {
+          "$ref": "#/$defs/SessionForkParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionForkResult"
+        },
+        "type": "SessionFork"
+      },
       "session/goal": {
         "params": {
           "$ref": "#/$defs/SessionGoalParams"
@@ -16870,6 +17356,33 @@
           "$ref": "#/$defs/SessionInfo"
         },
         "type": "SessionPlanMode"
+      },
+      "session/plan_review": {
+        "params": {
+          "$ref": "#/$defs/SessionPlanReviewParams"
+        },
+        "result": {
+          "$ref": "#/$defs/PlanReviewSummary"
+        },
+        "type": "SessionPlanReview"
+      },
+      "session/plan_review_cancel": {
+        "params": {
+          "$ref": "#/$defs/SessionPlanReviewCancelParams"
+        },
+        "result": {
+          "$ref": "#/$defs/Empty"
+        },
+        "type": "SessionPlanReviewCancel"
+      },
+      "session/plan_reviews": {
+        "params": {
+          "$ref": "#/$defs/SessionPlanReviewsParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionPlanReviewsResult"
+        },
+        "type": "SessionPlanReviews"
       },
       "session/plan_revise": {
         "params": {

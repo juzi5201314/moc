@@ -84,12 +84,12 @@ export function ModelPicker({ sessionId, disabled }: { sessionId: string; disabl
         <button
           type="button"
           disabled={disabled}
-          className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-ui text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
+          className="inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-lg px-2.5 text-ui text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
           aria-label={t("mp.pick")}
         >
-          <span className="max-w-[180px] truncate">{label}</span>
+          <span className="min-w-0 max-w-[180px] truncate">{label}</span>
           {!fusion && parsed.level && parsed.level !== "off" && (
-            <span className="text-text-tertiary">· {parsed.level}</span>
+            <span className="shrink-0 whitespace-nowrap text-text-tertiary">· {parsed.level}</span>
           )}
         </button>
       </PopoverTrigger>

@@ -1,5 +1,4 @@
 use super::PromptRun;
-use super::execution::run_prompt_locked;
 use super::guard::PromptGuard;
 use super::tools::repair_pending_calls;
 use crate::service::CoreInner;
@@ -196,14 +195,7 @@ pub(crate) fn run_prompt_with_lock(
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let is_swarm_start = run == PromptRun::Swarm;
     let sequence_before = record.state.lock().await.prompt_sequence;
-    let mut result = Box::pin(run_prompt_locked(
-        Arc::clone(&inner),
-        &scoped_op,
-        params,
-        Arc::clone(&record),
-        run,
-    ))
-    .await;
+    let mut result = Box::pin(super::review::run(&inner, &scoped_op, &record, params, run)).await;
     if !op_ctx.cancel.is_cancelled() {
         if partner
             && let Err(error) = &result
@@ -553,13 +545,20 @@ pub(crate) fn run_prompt_with_lock(
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended
     {
+        let require_review = inner.project_config(std::path::Path::new(&plugin_state.session.cwd))
+            .map_err(to_rpc)?.auto_plan_review;
         let submitted_plan_id = {
             let state = record.state.lock().await;
             state
                 .plans
-                .iter()
-                .rev()
-                .find(|plan| plan.status == PlanStatus::Submitted)
+                .last()
+                .filter(|plan| plan.status == PlanStatus::Submitted)
+                .filter(|plan| {
+                    state.reviews.iter().rev().find(|review| {
+                        review.plan_id.as_ref() == Some(&plan.plan_id)
+                            || review.base_plan_id.as_ref() == Some(&plan.plan_id)
+                    }).map_or(!require_review, |review| review.phase == moc_protocol::PlanReviewPhase::Passed)
+                })
                 .map(|plan| plan.plan_id.clone())
         };
         if let Some(plan_id) = submitted_plan_id

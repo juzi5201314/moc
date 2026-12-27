@@ -121,6 +121,7 @@ pub struct FusionModels {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelRoles {
+    pub plan_reviewer: String,
     pub explore: String,
     pub title: String,
     pub browser: String,
@@ -131,6 +132,7 @@ impl Default for ModelRoles {
     fn default() -> Self {
         Self {
             explore: ROLE_INHERIT.into(),
+            plan_reviewer: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
             browser: ROLE_INHERIT.into(),
             image_gen: ROLE_NONE.into(),
@@ -1244,6 +1246,11 @@ pub(super) fn validate_models(
             CoreError::Config(
                 t!("core.err.browser_agent_unparsable", detail = error.detail()).into_owned(),
             )
+        })?;
+    }
+    if catalog.roles.plan_reviewer != ROLE_INHERIT {
+        resolve_one(providers, &catalog.roles.plan_reviewer, None).map_err(|error| {
+            CoreError::Config(format!("models.roles.plan_reviewer: {}", error.detail()))
         })?;
     }
     if catalog.roles.image_gen != ROLE_NONE {

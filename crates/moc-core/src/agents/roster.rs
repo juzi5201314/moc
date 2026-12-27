@@ -64,7 +64,8 @@ async fn load_peers(
     session_id: &str,
     include_archived: bool,
 ) -> Result<Peers, CoreError> {
-    let sessions = inner.sessions.peer_summaries(session_id).await?;
+    let mut sessions = inner.sessions.peer_summaries(session_id).await?;
+    sessions.retain(|s| s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER));
     let caller = sessions
         .iter()
         .find(|summary| summary.info.id == session_id)
@@ -392,6 +393,12 @@ async fn mark_suspended_stopped(
 
 /// 子代理提示：固定角色契约与尾部通信名册。
 pub(crate) async fn subagent_prompt(inner: &CoreInner, session_id: &str) -> Option<SubagentPrompt> {
+    if session_id.starts_with(crate::ids::REVIEW_PREFIX) {
+        return Some(SubagentPrompt {
+            block: super::plan_review::INSTRUCTIONS.into(),
+            roster: String::new(),
+        });
+    }
     if let Ok(record) = inner.sessions.get(session_id).await {
         let state = record.state.lock().await;
         if let Some(identity) = state.swarm_member()
