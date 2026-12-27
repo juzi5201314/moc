@@ -1202,6 +1202,59 @@ describe("applyUpdate", () => {
     expect(view.blocks.some((block) => block.kind === "footer")).toBe(false);
   });
 
+  it("只重放混合批次的待执行项，保留同批结果、差异和已提交的子调用", () => {
+    const view = createView(INFO);
+    applyUpdate(view, { type: "prompt_started", prompt_id: "p", model: "m1", at_ms: 0 });
+    applyUpdate(view, { type: "generation_started", prompt_id: "p" });
+    for (const [id, status, content] of [
+      ["done", "completed", "已写入"],
+      ["denied", "denied", "已拒绝"],
+      ["unknown", "cancelled", "E_OUTCOME_UNKNOWN"],
+      ["script", "cancelled", "等待恢复"],
+      ["script:0", "completed", "子调用结果"],
+    ] as const) {
+      applyUpdate(view, {
+        type: "tool_finished",
+        prompt_id: "p",
+        tool_call_id: id,
+        parent_tool_call_id: id === "script:0" ? "script" : undefined,
+        name: id === "script" ? "execute" : "write",
+        arguments: "{}",
+        status,
+        result: { tool_call_id: id, content, is_error: status !== "completed" },
+        diff: id === "done" ? DIFF : undefined,
+      });
+    }
+    applyUpdate(view, {
+      type: "prompt_finished",
+      prompt_id: "p",
+      message: { role: "Assistant", content: [] },
+      finish_reason: "Cancelled",
+      usage: { input_tokens: 0, output_tokens: 0 },
+    });
+    applyUpdate(view, { type: "prompt_rewound", replayed_tools: true });
+    applyUpdate(view, { type: "prompt_started", prompt_id: "r", model: "m1", at_ms: 1 });
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "r",
+      tool_call_id: "script",
+      name: "execute",
+      arguments: "{}",
+    });
+    expect(view.blocks).toMatchObject([
+      { status: "completed", result: "已写入" },
+      { status: "denied", result: "已拒绝" },
+      { status: "cancelled", result: "E_OUTCOME_UNKNOWN" },
+      {
+        status: "running",
+        result: undefined,
+        isError: false,
+        children: [{ result: "子调用结果" }],
+      },
+    ]);
+    expect(view.diffs.map((diff) => diff.toolCallId)).toEqual(["done"]);
+  });
+
   it("只回退同一 prompt 的最后 generation", () => {
     const view = createView(INFO);
     const usage = {

@@ -1879,6 +1879,28 @@ function ensureLive(view: SessionView, promptId: string, now: number): LiveTurn 
   return view.live;
 }
 
+function startExistingTool(
+  tool: ToolBlock,
+  update: Extract<SessionUpdate, { type: "tool_started" }>,
+  live: LiveTurn | null,
+): void {
+  if (tool.status === "cancelled") {
+    tool.result = undefined;
+    tool.historyResult = undefined;
+    tool.resultStat = undefined;
+    tool.images = [];
+    tool.isError = false;
+    tool.durationMs = undefined;
+    tool.progress = undefined;
+  }
+  tool.name = update.name;
+  tool.arguments = update.arguments;
+  tool.status = "running";
+  tool.preview = undefined;
+  tool.planned = undefined;
+  tool.batchId = live?.batchOf[update.tool_call_id] ?? tool.batchId;
+}
+
 function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
   clearRetryNotice(view);
   clearTransientNotice(view);
@@ -1892,29 +1914,21 @@ function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
   if (ids.size === 0) return;
 
   const removedToolCalls = new Set<string>();
-  const shouldRemove = (block: Block): boolean =>
-    ids.has(block.id) && (!replayedTools || (block.kind !== "text" && block.kind !== "reasoning"));
-  const collectRemovedTools = (block: Block): void => {
-    if (block.kind === "tool") {
-      if (shouldRemove(block)) removedToolCalls.add(block.toolCallId);
-      for (const child of block.children) collectRemovedTools(child);
+  const keep = (block: Block): boolean => {
+    if (block.kind === "tool" && block.children.length)
+      block.children = block.children.filter(keep);
+    if (!ids.has(block.id)) return true;
+    if (replayedTools) {
+      if (block.kind === "text" || block.kind === "reasoning") return true;
+      // 同批已提交的结果不会再次推送，取消状态也可能带有待核验的副作用。
+      if (block.kind === "tool" && (block.result !== undefined || block.children.length > 0)) {
+        return true;
+      }
     }
+    if (block.kind === "tool") removedToolCalls.add(block.toolCallId);
+    return false;
   };
-  for (const block of view.blocks) collectRemovedTools(block);
-  const pruneTools = (blocks: ToolBlock[]): ToolBlock[] =>
-    blocks.flatMap((block) => {
-      if (shouldRemove(block)) return [];
-      block.children = pruneTools(block.children);
-      return [block];
-    });
-  const prune = (blocks: Block[]): Block[] =>
-    blocks.flatMap((block) => {
-      if (shouldRemove(block)) return [];
-      if (block.kind === "tool") block.children = pruneTools(block.children);
-      return [block];
-    });
-
-  view.blocks = prune(view.blocks);
+  view.blocks = view.blocks.filter(keep);
   invalidateActiveToolIndex(view);
   if (removedToolCalls.size > 0) {
     view.diffs = view.diffs.filter((diff) => !removedToolCalls.has(diff.toolCallId));
@@ -2596,12 +2610,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           const existingChild = findChildToolWithIndex(parent, update.tool_call_id);
           if (existingChild) {
             const { block: child, index: childIndex } = existingChild;
-            child.name = update.name;
-            child.arguments = update.arguments;
-            child.status = "running";
-            child.preview = undefined;
-            child.planned = undefined;
-            child.batchId = view.live?.batchOf[update.tool_call_id] ?? child.batchId;
+            startExistingTool(child, update, view.live);
             setActiveToolPath(view, update.tool_call_id, [...parentPath, childIndex]);
             break;
           }
@@ -2622,12 +2631,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       const existing = resolveTopLevelTool(view, update.tool_call_id);
       if (existing) {
         const { block: tool, index } = existing;
-        tool.name = update.name;
-        tool.arguments = update.arguments;
-        tool.status = "running";
-        tool.preview = undefined;
-        tool.planned = undefined;
-        tool.batchId = view.live?.batchOf[update.tool_call_id] ?? tool.batchId;
+        startExistingTool(tool, update, view.live);
         setActiveToolPath(view, update.tool_call_id, [index]);
         break;
       }

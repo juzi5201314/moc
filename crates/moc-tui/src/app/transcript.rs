@@ -43,6 +43,12 @@ impl App {
         let batch_id = self.tool_batches.remove(&id);
         if let Some(entry) = self.tool_entry_mut(&id) {
             if let Block::Tool(tool) = &mut entry.block {
+                if tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled) {
+                    tool.status = None;
+                    tool.result = None;
+                    tool.duration_ms = None;
+                    tool.images.clear();
+                }
                 tool.name = name;
                 tool.parent_id = parent_id;
                 tool.arguments = arguments;
@@ -628,12 +634,8 @@ impl App {
         self.thinking_has_block = false;
     }
 
-    /// 撤掉上一条提示在转写尾部留下的块：那一轮已经被 `/retry` 从会话里剪掉了。
-    ///
-    /// 只撤「肯定不在会话里」的块——说明性提示、状态为取消的工具，以及（整轮被丢弃时）
-    /// 没跑完的助手正文与思考；碰到已落库的内容（跑完的工具、用户消息……）就停手，
-    /// 界面与会话不会因此错位。`keep_reply` 用于重放工具的情况：assistant 消息还留在
-    /// 会话里，它的正文不能跟着撤。
+    /// `/retry` 撤回尾部预览。重放工具时保留助手正文和所有已提交的工具结果；
+    /// 只有收到对应的 `ToolStarted`，才能确定某个取消占位已被重放。
     pub fn rewind_failed_turn(&mut self, keep_reply: bool) -> bool {
         let mut removed = false;
         while self

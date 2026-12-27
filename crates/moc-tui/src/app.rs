@@ -1228,7 +1228,10 @@ pub type PermissionMenu = LegendMenu<SessionPermission>;
 fn trimmable_tail_block(block: &Block, keep_reply: bool) -> bool {
     match block {
         Block::Note { .. } => true,
-        Block::Tool(tool) => tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled),
+        Block::Tool(tool) => {
+            tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled)
+                && (!keep_reply || tool.result.is_none())
+        }
         Block::Assistant { .. } | Block::Thinking { .. } => !keep_reply,
         _ => false,
     }

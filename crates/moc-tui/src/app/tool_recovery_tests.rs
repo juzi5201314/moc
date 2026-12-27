@@ -69,3 +69,51 @@ fn orphan_ptc_child_finish_keeps_parent_and_name() {
     assert_eq!(tool.arguments, r#"{"path":"artifact://ses_1/a.txt"}"#);
     assert_eq!(tool.status, Some(ToolStatus::Error));
 }
+
+#[test]
+fn replay_keeps_sibling_results_and_reopens_only_the_resumed_call() {
+    let (events, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(crate::theme::Theme::global(), events);
+    for (id, status, text) in [
+        ("done", ToolStatus::Completed, "已写入"),
+        ("denied", ToolStatus::Denied, "已拒绝"),
+        ("unknown", ToolStatus::Cancelled, "E_OUTCOME_UNKNOWN"),
+        ("pending", ToolStatus::Cancelled, "等待恢复"),
+    ] {
+        app.finish_tool_block(ToolCallFinish {
+            id: id.into(),
+            name: "bash".into(),
+            parent_id: None,
+            arguments: "{}".into(),
+            status,
+            result: ToolResult {
+                is_error: status != ToolStatus::Completed,
+                ..result(id, text)
+            },
+            duration_ms: Some(7),
+            diff: None,
+        });
+    }
+    app.rewind_failed_turn(true);
+    app.start_tool_block(crate::transcript::ToolCallStart {
+        id: "pending".into(),
+        name: "bash".into(),
+        parent_id: None,
+        arguments: "{}".into(),
+    });
+    assert_eq!(app.blocks.len(), 4);
+    assert_eq!(
+        app.tool_block("done").unwrap().result.as_deref(),
+        Some("已写入")
+    );
+    assert_eq!(
+        app.tool_block("denied").unwrap().status,
+        Some(ToolStatus::Denied)
+    );
+    assert_eq!(
+        app.tool_block("unknown").unwrap().result.as_deref(),
+        Some("E_OUTCOME_UNKNOWN")
+    );
+    let pending = app.tool_block("pending").unwrap();
+    assert!(pending.running && pending.status.is_none() && pending.result.is_none());
+}
