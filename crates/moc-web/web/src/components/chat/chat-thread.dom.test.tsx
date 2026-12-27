@@ -1237,7 +1237,8 @@ it("正文把过程切成「工作了」段，完成后整体再折叠一层", a
       expect(thread.getByRole("button", { name: "Worked 5s" })).toBeTruthy();
       expect(thread.queryByRole("button", { name: /printf ONE/ })).toBeNull();
       expect(thread.getByText("中途说明")).toBeTruthy();
-      expect(thread.getByRole("button", { name: /printf TWO/ })).toBeTruthy();
+      expect(thread.getByRole("button", { name: /^Ran printf TWO/, expanded: true })).toBeTruthy();
+      expect(thread.getByRole("button", { name: /^Bash printf TWO$/ })).toBeTruthy();
     } else {
       expect(thread.queryByText("中途说明")).toBeNull();
       expect(thread.getByText("最终回复")).toBeTruthy();
@@ -2128,7 +2129,7 @@ it.each(["工具之间", "正文之后", "仅压缩"] as const)(
     useTranscript.setState({ bySession: { [info.id]: view } });
     const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
     await act(async () => {});
-    const fold = thread.getByRole("button", { name: /^Working/ });
+    const fold = thread.getByRole("button", { name: /^Compacting context/ });
     const divider = thread.getByRole("status");
     expect(fold.parentElement?.parentElement?.contains(divider)).toBe(true);
     expect(thread.getByText("正在压缩上下文…")).toBeTruthy();
@@ -3130,8 +3131,10 @@ it("历史终态错误在恢复运行或重连后不再滞留底部，工作流�
   );
   try {
     await act(async () => {});
-    expect(thread.getByRole("button", { name: /^Working/ })).toBeTruthy();
-    expect(thread.getByRole("button", { name: /Read segment-0000\.md/ })).toBeTruthy();
+    expect(
+      thread.getByRole("button", { name: /^Read segment-0000\.md/, expanded: true }),
+    ).toBeTruthy();
+    expect(thread.getByRole("button", { name: "Read segment-0000.md" })).toBeTruthy();
     expect(thread.queryByText(/当前会话模型已回复 105 轮/)).toBeNull();
 
     // 2. 运行中插入一条非致命告警并继续跑后续工具：告警留在 Working 内原位、位于后续工具之前，不卡在底部。

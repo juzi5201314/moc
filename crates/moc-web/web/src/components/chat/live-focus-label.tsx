@@ -45,14 +45,20 @@ function useStableFocus(focus: LiveFocus): LiveFocus {
       return;
     }
 
+    const sameKey = focus.key === shown.key;
+    const enteringActive = !focus.fallback && !focus.settled;
+    // 同 key 增量（连续思考流吐字）不刷新驻留计时；从思考流、已完成驻留态或回退态切入新活跃工作/告警时立即生效，
+    // 避免快工具因防抖冷却被吞掉。
     const immediate =
-      focus.key === shown.key ||
-      (Boolean(shown.fallback) && !focus.fallback) ||
+      sameKey ||
+      focus.tone === "warn" ||
+      ((Boolean(shown.fallback) || Boolean(shown.settled) || shown.mode === "stream") &&
+        enteringActive) ||
       focus.mode === "stream";
 
     const commit = () => {
       clear();
-      changedAt.current = Date.now();
+      if (!sameKey) changedAt.current = Date.now();
       setShown(focus);
     };
 
