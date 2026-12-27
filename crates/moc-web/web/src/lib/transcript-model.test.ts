@@ -1253,6 +1253,36 @@ describe("applyUpdate", () => {
       },
     ]);
     expect(view.diffs.map((diff) => diff.toolCallId)).toEqual(["done"]);
+
+    applyUpdate(view, { type: "generation_started", prompt_id: "r" });
+    applyUpdate(view, {
+      type: "tool_batch_started",
+      prompt_id: "r",
+      batch_id: "new",
+      calls: [{ tool_call_id: "unknown", name: "read" }],
+    });
+    applyUpdate(view, {
+      type: "tool_started",
+      prompt_id: "r",
+      tool_call_id: "unknown",
+      name: "read",
+      arguments: "{}",
+    });
+    expect(view.blocks[2]).toMatchObject({ status: "cancelled", result: "E_OUTCOME_UNKNOWN" });
+    expect(view.blocks[2]).not.toMatchObject({ batchId: "new" });
+    expect(view.blocks.at(-1)).toMatchObject({ name: "read", status: "running", batchId: "new" });
+
+    const attached = createView(INFO);
+    attached.blocks = view.blocks.slice(0, 3);
+    hydrateLiveOperation(attached, {
+      kind: "prompt",
+      operation_id: "op",
+      phase: "running",
+      started_at_ms: 2,
+      active_tools: [{ tool_call_id: "unknown", name: "read", arguments: "{}", status: "running" }],
+    });
+    expect(attached.blocks[2]).toMatchObject({ status: "cancelled", result: "E_OUTCOME_UNKNOWN" });
+    expect(attached.blocks.at(-1)).toMatchObject({ name: "read", status: "running" });
   });
 
   it("只回退同一 prompt 的最后 generation", () => {

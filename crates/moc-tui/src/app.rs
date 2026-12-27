@@ -504,6 +504,8 @@ pub struct App {
     /// 工具调用 ID 到转写块下标的索引，工具起止更新走热路径。
     tool_indices: HashMap<String, usize>,
     generation_start: Option<usize>,
+    /// 只有工具回退到下一次生成之间的开始事件能重新打开取消回执。
+    replaying_tools: bool,
     /// 已通过 `session/attach` 订阅的会话：`session_id -> subscription_id`。
     pub attached_sessions: HashMap<String, String>,
     /// `session/attach` 附带的最近一次操作终态，供紧随其后的 `Loaded` 补全缺失的报错便签。
@@ -627,6 +629,7 @@ impl App {
             model_levels: std::collections::BTreeMap::new(),
             blocks: Vec::new(),
             generation_start: None,
+            replaying_tools: false,
             history_has_more: false,
             history_before_entry_id: None,
             history_loading: false,
@@ -1230,7 +1233,7 @@ fn trimmable_tail_block(block: &Block, keep_reply: bool) -> bool {
         Block::Note { .. } => true,
         Block::Tool(tool) => {
             tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled)
-                && (!keep_reply || tool.result.is_none())
+                && tool.result.as_ref().is_none_or(String::is_empty)
         }
         Block::Assistant { .. } | Block::Thinking { .. } => !keep_reply,
         _ => false,

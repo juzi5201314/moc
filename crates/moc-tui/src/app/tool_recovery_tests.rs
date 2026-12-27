@@ -94,6 +94,11 @@ fn replay_keeps_sibling_results_and_reopens_only_the_resumed_call() {
             diff: None,
         });
     }
+    app.push_block(Block::Assistant {
+        text: "后续半截回复".into(),
+    });
+    assert!(app.rewind_failed_turn(false));
+    assert_eq!(app.blocks.len(), 4, "撤回后续回复时保留上一批取消回执");
     app.rewind_failed_turn(true);
     app.start_tool_block(crate::transcript::ToolCallStart {
         id: "pending".into(),
@@ -116,4 +121,23 @@ fn replay_keeps_sibling_results_and_reopens_only_the_resumed_call() {
     );
     let pending = app.tool_block("pending").unwrap();
     assert!(pending.running && pending.status.is_none() && pending.result.is_none());
+
+    app.start_generation();
+    app.register_tool_batch("new".into(), ["unknown".into()]);
+    app.start_tool_block(crate::transcript::ToolCallStart {
+        id: "unknown".into(),
+        name: "read".into(),
+        parent_id: None,
+        arguments: "{}".into(),
+    });
+    assert_eq!(app.blocks.len(), 5, "新一轮复用 ID 不得覆盖旧回执");
+    let Block::Tool(old) = &app.blocks[2].block else {
+        panic!()
+    };
+    assert_eq!(old.result.as_deref(), Some("E_OUTCOME_UNKNOWN"));
+    assert!(old.batch_id.is_none());
+    assert_eq!(
+        app.tool_block("unknown").unwrap().batch_id.as_deref(),
+        Some("new")
+    );
 }

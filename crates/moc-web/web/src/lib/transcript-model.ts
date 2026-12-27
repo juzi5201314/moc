@@ -387,6 +387,8 @@ export type SessionView = {
   live: LiveTurn | null;
   /** 最近结束的 generation；只由 prompt_rewound 消费。 */
   rewindable: RewindableGeneration | null;
+  /** 只在工具回退之后、首次新生成之前接续已取消的调用。 */
+  replayingTools: boolean;
   todos: TodoPhase[];
   plans: PlanInfo[];
   planReviews: PlanReviewSummary[];
@@ -434,6 +436,7 @@ export function createView(info: SessionInfo): SessionView {
     activeOperationKind: null,
     live: null,
     rewindable: null,
+    replayingTools: false,
     todos: [],
     plans: [],
     planReviews: [],
@@ -661,6 +664,10 @@ export function findTool(blocks: Block[], toolCallId: string): ToolBlock | undef
 
 function isOpenToolStatus(status: ToolRunState): boolean {
   return status === "running" || status === "generating" || status === "queued";
+}
+
+function canResumeTool(view: SessionView, block: ToolBlock): boolean {
+  return isOpenToolStatus(block.status) || (view.replayingTools && block.status === "cancelled");
 }
 
 function toolAtPath(blocks: Block[], path: readonly number[] | undefined): ToolBlock | undefined {
@@ -1902,6 +1909,7 @@ function startExistingTool(
 }
 
 function removeRewoundBlocks(view: SessionView, replayedTools: boolean): void {
+  view.replayingTools = replayedTools;
   clearRetryNotice(view);
   clearTransientNotice(view);
   const rewind = view.rewindable;
@@ -2235,6 +2243,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       if (!view.activeOperationId || view.activeOperationId === update.outcome.operation_id) {
         view.activeOperationId = null;
         view.activeOperationKind = null;
+        view.replayingTools = false;
         if (!view.live) view.running = false;
       }
       const outcome = update.outcome;
@@ -2378,6 +2387,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "fusion_wait":
       break;
     case "generation_started": {
+      view.replayingTools = false;
       clearRetryNotice(view, update.prompt_id);
       clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
@@ -2396,6 +2406,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       live.pendingText = undefined;
       live.generationBlockIds = [];
       live.generationCommitted = false;
+      live.batchOf = {};
       live.previewBatchId = undefined;
       break;
     }
@@ -2546,7 +2557,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       const resolved = resolveActiveToolWithPath(view, update.preview_id);
       let block = resolved?.block;
       let blockPath = resolved?.path;
-      if (!block) {
+      if (!block || !isOpenToolStatus(block.status)) {
         closeReasoning(view, now);
         live.textId = undefined;
         live.textIndex = undefined;
@@ -2588,7 +2599,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       for (const call of update.calls) {
         live.batchOf[call.tool_call_id] = update.batch_id;
         const block = resolveActiveTool(view, call.tool_call_id);
-        if (block) block.batchId = update.batch_id;
+        if (block && canResumeTool(view, block)) block.batchId = update.batch_id;
       }
       break;
     }
@@ -2629,7 +2640,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
       }
       const existing = resolveTopLevelTool(view, update.tool_call_id);
-      if (existing) {
+      if (existing && canResumeTool(view, existing.block)) {
         const { block: tool, index } = existing;
         startExistingTool(tool, update, view.live);
         setActiveToolPath(view, update.tool_call_id, [index]);
@@ -2675,7 +2686,11 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         }
       } else {
         const found = resolveTopLevelTool(view, update.tool_call_id);
-        if (found) {
+        if (
+          found &&
+          (canResumeTool(view, found.block) ||
+            (found.block.job && found.block.result === undefined))
+        ) {
           block = found.block;
           blockPath = [found.index];
         }
@@ -2701,11 +2716,18 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
           break;
         }
         const nested = resolveActiveToolWithPath(view, update.tool_call_id, false);
-        if (nested) {
+        if (nested && canResumeTool(view, nested.block)) {
           block = nested.block;
           blockPath = nested.path;
         } else {
-          block = newTool(nextId(view), update.tool_call_id, update.name, update.arguments, now);
+          block = newTool(
+            nextId(view),
+            update.tool_call_id,
+            update.name,
+            update.arguments,
+            now,
+            view.live?.batchOf[update.tool_call_id],
+          );
           view.blocks.push(block);
           blockPath = [view.blocks.length - 1];
           trackLiveBlock(view, block.id);
@@ -2774,6 +2796,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       removeRewoundBlocks(view, update.replayed_tools);
       break;
     case "prompt_finished": {
+      view.replayingTools = false;
       clearRetryNotice(view, update.prompt_id);
       clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
@@ -3184,6 +3207,7 @@ export function hydrateLiveOperation(
 ): void {
   view.live = null;
   view.rewindable = null;
+  view.replayingTools = false;
   view.compactingId = null;
   // 重连/切标签水合已启动的 prompt/retry 时，与实时 prompt_started 保持同一口径：
   // 清除同轮历史中上一回失败遗留的终态错误与错误尾注，避免恢复后旧报错再次冒出。
@@ -3320,8 +3344,17 @@ export function hydrateLiveOperation(
     if (tool.batch_id) live.batchOf[tool.tool_call_id] = tool.batch_id;
     const toolId =
       tool.status === "previewing" ? (tool.preview_id ?? tool.tool_call_id) : tool.tool_call_id;
-    const existingFound =
+    const candidate =
       resolveActiveToolWithPath(view, toolId) ?? resolveActiveToolWithPath(view, tool.tool_call_id);
+    // 刚落库、尚无回执的调用在历史里标作取消。新一轮同名调用不能拿走已有回执。
+    const existingFound =
+      candidate &&
+      (isOpenToolStatus(candidate.block.status) ||
+        (candidate.block.status === "cancelled" &&
+          candidate.block.result === undefined &&
+          !candidate.block.historyResult))
+        ? candidate
+        : undefined;
     const existing = existingFound?.block;
     const block =
       existing ??

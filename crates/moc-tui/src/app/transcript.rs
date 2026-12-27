@@ -27,6 +27,15 @@ impl App {
         }
     }
 
+    /// 调用 ID 可以跨轮复用。任务进度仍按 ID 定位，但新一轮不能重写旧结果。
+    fn pending_tool_mut(&mut self, id: &str, parent: Option<&str>) -> Option<&mut Entry> {
+        let replaying = self.replaying_tools;
+        self.tool_entry_mut(id).filter(|entry| {
+            matches!(&entry.block, Block::Tool(tool) if tool.parent_id.as_deref() == parent
+                && (tool.status.is_none() || (replaying && tool.status == Some(moc_protocol::ToolStatus::Cancelled))))
+        })
+    }
+
     /// 工具执行开始：把更新里的调用信息落地成转写块。
     ///
     /// 模型直发的调用与 `execute` 沙盒里的嵌套调用共用这里，形状只差 `parent_id`
@@ -41,7 +50,7 @@ impl App {
             arguments,
         } = call;
         let batch_id = self.tool_batches.remove(&id);
-        if let Some(entry) = self.tool_entry_mut(&id) {
+        if let Some(entry) = self.pending_tool_mut(&id, parent_id.as_deref()) {
             if let Block::Tool(tool) = &mut entry.block {
                 if tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled) {
                     tool.status = None;
@@ -94,7 +103,7 @@ impl App {
         calls: impl IntoIterator<Item = String>,
     ) {
         for tool_call_id in calls {
-            if let Some(entry) = self.tool_entry_mut(&tool_call_id) {
+            if let Some(entry) = self.pending_tool_mut(&tool_call_id, None) {
                 if let Block::Tool(tool) = &mut entry.block {
                     tool.batch_id = Some(batch_id.clone());
                 }
@@ -121,7 +130,7 @@ impl App {
             duration_ms,
             diff,
         } = finish;
-        if let Some(entry) = self.tool_entry_mut(&id) {
+        if let Some(entry) = self.pending_tool_mut(&id, parent_id.as_deref()) {
             if let Block::Tool(tool) = &mut entry.block {
                 tool.name = name;
                 tool.arguments = arguments;
@@ -172,7 +181,10 @@ impl App {
         name: Option<String>,
         content: moc_protocol::ToolPreviewContent,
     ) {
-        if self.tool_block(&id).is_none() {
+        if self
+            .tool_block(&id)
+            .is_none_or(|tool| tool.status.is_some())
+        {
             self.start_tool_block(ToolCallStart {
                 id: id.clone(),
                 name: name
@@ -600,6 +612,8 @@ impl App {
     }
 
     pub fn start_generation(&mut self) {
+        self.replaying_tools = false;
+        self.tool_batches.clear();
         self.mcp_connecting.clear();
         self.provider_wait = None;
         self.resolve_tool_previews(Vec::new());
@@ -637,6 +651,7 @@ impl App {
     /// `/retry` 撤回尾部预览。重放工具时保留助手正文和所有已提交的工具结果；
     /// 只有收到对应的 `ToolStarted`，才能确定某个取消占位已被重放。
     pub fn rewind_failed_turn(&mut self, keep_reply: bool) -> bool {
+        self.replaying_tools = keep_reply;
         let mut removed = false;
         while self
             .blocks
