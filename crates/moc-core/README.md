@@ -14,7 +14,7 @@ TUI、Web 与行式 CLI 共用两个只读诊断命令（均经协议接口返�
 ### 配置文件层级
 
 1. 全局配置：`$MOC_HOME/config.toml`（默认 `~/.moc/config.toml`）。
-2. 项目配置：工作目录 `.moc/config.toml`（需显式开启 `sources.project_config = true`；启用即信任该仓库，可覆盖全局设置并执行其中的 `!命令`）。
+2. 项目配置：工作目录 `.moc/config.toml`（始终参与合并并覆盖全局设置，使用前请确认仓库可信；项目级 `.mcp.json` 另由 `[mcp].project_config = true` 控制）。
 3. 命令行 `--config` 覆盖层（按传入顺序合并）。
 
 合并规则：TOML 表递归合并，标量与数组整体替换。完整默认值与 schema 见 `src/config/defaults.toml`、`src/config/schema.rs` 与 `src/config/model.rs`。
@@ -41,7 +41,7 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 ### 模型选择与协议接入
 
 - **共享模型记忆**：用户手动选择的完整模型 selector（含思考等级与 Fusion 组合）保存在 `~/.moc/model-selection.toml`，供 TUI、Web 与交互式 CLI 共用。新会话采用最近选择，恢复会话保持其自身模型。
-- **角色模型（`[models.roles]`）**：`explore` 控制 Explore 子代理（默认 `inherit`，`none` 禁用）；`browser` 控制浏览器子代理；`title` 控制会话标题生成（默认继承主模型且关闭思考，`local` 为本地规则）。`[session].title_language` 控制标题语言（默认 `auto`）。标题生成复用模型重试策略，总耗时限 30 秒，用户手动改名后锁定标题。
+- **角色模型（`[models.roles]`）**：`explore` 控制 Explore 子代理（默认 `inherit`，`none` 禁用）；`browser` 控制浏览器子代理；`plan_reviewer` 控制独立计划审查（默认 `inherit`）；`image_gen` 控制生图工具（默认 `none`）；`title` 控制会话标题生成（默认继承主模型且关闭思考，`local` 为本地规则）。`[session].title_language` 控制标题语言（默认 `auto`）。标题生成复用模型重试策略，总耗时限 30 秒，用户手动改名后锁定标题。
 - **上游协议**：支持 `openai_chat`、`openai_responses`、`anthropic_messages` 与 `gemini_generate_content`（含 Google Cloud Vertex AI）。OpenAI 兼容接口自动补齐 `/v1`，Gemini Developer API 自动补齐 `/v1beta`（URL 末尾加 `#` 可跳过）。四协议请求参数覆盖见 [API 请求参数配置](../../docs/api-parameters.md)。
 - **思考强度与快速档位**：开启 `reasoning` 后默认提供 `low` / `medium` / `high` / `xhigh` / `max`（`off` 始终可用），支持自定义等级名并通过 `compat.thinking.effort_map` 映射。`fast_mode = true` 的模型支持会话级 Fast Mode 开关（`session/set_fast_mode`；OpenAI 发送 `service_tier = "fast"`，Gemini 发送 `serviceTier = "priority"`）。
 - **通配默认与兼容项**：`[defaults.models]` 支持 glob 匹配，按模式具体度合并，具体模型字段优先。`[providers.<id>.models.<model>.compat]` 提供 `supports_prompt_cache_key`、`requires_reasoning_content_for_all_assistant_turns`、`requires_reasoning_content_for_tool_calls` 与 `requires_assistant_content_for_tool_calls` 等兼容开关。
@@ -64,7 +64,7 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 - **编辑锚点与撤销**：`read`、本地 `grep` 与 `edit` 共享 `[path#TAG]` 编辑快照，仅完整展示的行可编辑。已展示行位图、文件身份与最近 16 个版本保存在会话 sidecar 的 `anchors/` 下，重启后可恢复并校验文件修改状态。文件写入采用原子替换；撤销栈每文件最多 8 份、全会话最多 64 MiB。
 - **搜索与读取**：`find` 与 `grep` 默认忽略隐藏项与 `.git/`（传 `hidden=true` 可包含）。`grep` 支持 `pattern` 正则/字面量或 `literals` 多字面量单次扫描；目录搜索默认每页 20 文件、每文件 20 命中，超限返回续读参数与 `scan_incomplete`。`read` 遇超长行返回行首预览与 `byte_offset` 分片续读参数。
 - **网页抓取（`web_fetch`）**：单次抓取 1–20 个 URL（并发 4、单响应上限 50 MiB、整批上限 100 MiB、展示预算 16 KiB），支持站点感知提取（GitHub、docs.rs、MDN、arXiv、npm、PyPI）与会话级快照复用（`artifact://outputs/web-<id>.md`）。
-- **待办与后台任务**：`tools.todo` 在连续 8 次工具调用且有未完成项时注入提醒（每次提示最多 3 次）。`tools.job.max_running` 默认 8（`overflow` 支持 `"error"` / `"wait"`），前台命令运行超 60 秒自动转后台，详见 [docs/limits.md](../../docs/limits.md)。
+- **待办与后台任务**：`tools.todo` 在连续 20 次工具调用且有未完成项时注入提醒（`reminders_after = 20`，间隔逐次翻倍至 `reminders_max_interval = 80`，清单变更后重置）。`tools.job.max_running` 默认 8（`overflow` 支持 `"error"` / `"wait"`），前台命令运行超 60 秒自动转后台，详见 [docs/limits.md](../../docs/limits.md)。
 - **工具问题上报**：`tools.report.enabled` 默认 `false`；开启后模型可通过 `report` 上报工具故障，脱敏去重后异步压缩保存至 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`。
 
 ### 历史回查（`history://`）
