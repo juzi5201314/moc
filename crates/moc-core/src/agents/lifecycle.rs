@@ -292,6 +292,7 @@ pub(super) fn activate(
                     },
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: agent,
                     goal_round: None,

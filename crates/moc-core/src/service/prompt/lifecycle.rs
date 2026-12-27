@@ -72,6 +72,7 @@ pub(crate) async fn wake_for_jobs(
             input: Vec::new(),
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -187,11 +188,12 @@ pub(crate) fn run_prompt_with_lock(
     };
     let guard = PromptGuard::new(op_ctx.cancel.child_token(), parent_guard.clone());
     *runtime.guard.lock() = Some(Arc::clone(&guard));
-    // `/goal pause` 按这个标记识别该不该中止当前提示；仅续跑轮有值。
-    *runtime.goal_active_round.lock() = params.goal_round.clone();
+    // `/goal pause` 按这个标记识别该不该中止当前提示；续跑轮立即置位，
+    // `/goal <objective>` 首轮则在 `input::prepare` 创建目标时写入。
+    *runtime.goal_active_id.lock() = params.goal_round.as_ref().map(|meta| meta.goal_id.clone());
     // 本轮期间的 armed 代际：收尾摘 armed 只在没别的目标动作插过手时生效，
     // 否则 pause 取消后轮还没收完就 resume，会被晚到的摘位盖掉续跑状态。
-    let goal_armed_snapshot = runtime.goal_armed.snapshot();
+    guard.set_goal_armed_snapshot(runtime.goal_armed.snapshot());
     let scoped_op = op_ctx.with_cancel(guard.cancel.clone());
     let is_swarm_start = run == PromptRun::Swarm;
     let sequence_before = record.state.lock().await.prompt_sequence;
@@ -326,7 +328,7 @@ pub(crate) fn run_prompt_with_lock(
         crate::agents::sidekick::settle_failure(&inner, &session_id, &id).await;
     }
     *runtime.guard.lock() = None;
-    *runtime.goal_active_round.lock() = None;
+    *runtime.goal_active_id.lock() = None;
     let finish_reason = match &result {
         Ok(outcome) => outcome.finish_reason.clone(),
         Err(_) if op_ctx.cancel.is_cancelled() => FinishReason::Cancelled,
@@ -508,7 +510,9 @@ pub(crate) fn run_prompt_with_lock(
     });
     if !finished_normally {
         // pause 后立即 resume 会推进代际并保留 armed；旧轮仍须把主操作交给恢复后的目标。
-        runtime.goal_armed.disarm_if_unchanged(goal_armed_snapshot);
+        runtime
+            .goal_armed
+            .disarm_if_unchanged(guard.goal_armed_snapshot());
     }
 
     // 固定优先级原子续跑（不释放 prompt_lock 与主操作槽，避免空闲窗口被外部插队）：
@@ -627,6 +631,7 @@ pub(crate) fn run_prompt_with_lock(
                 input: Vec::new(),
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -685,6 +690,7 @@ pub(crate) fn run_prompt_with_lock(
                     }],
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: Some(meta),

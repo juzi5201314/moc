@@ -132,11 +132,33 @@ pub(super) async fn send_prompt_with_plan(
     enter_plan: bool,
     max_turns: Option<u32>,
 ) -> anyhow::Result<moc_protocol::methods::PromptResult> {
+    send_prompt_with_options(client, session_id, prompt, mode, enter_plan, false, max_turns).await
+}
+
+pub(super) async fn send_prompt_with_goal(
+    client: &ClientHandle,
+    session_id: &str,
+    prompt: String,
+    max_turns: Option<u32>,
+) -> anyhow::Result<moc_protocol::methods::PromptResult> {
+    send_prompt_with_options(client, session_id, prompt, None, false, true, max_turns).await
+}
+
+async fn send_prompt_with_options(
+    client: &ClientHandle,
+    session_id: &str,
+    prompt: String,
+    mode: Option<PromptMode>,
+    enter_plan: bool,
+    enter_goal: bool,
+    max_turns: Option<u32>,
+) -> anyhow::Result<moc_protocol::methods::PromptResult> {
     let pending = client.call::<SessionPrompt>(moc_protocol::methods::PromptParams {
         session_id: session_id.to_owned(),
         input: vec![InputPart::Text { text: prompt }],
         mode,
         enter_plan,
+        enter_goal,
         grill: None,
         agent_message: None,
         goal_round: None,

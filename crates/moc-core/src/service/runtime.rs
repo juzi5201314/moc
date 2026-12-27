@@ -60,7 +60,7 @@ impl SessionRuntime {
             agent_finish_gate: Mutex::new(None),
             guard: parking_lot::Mutex::new(None),
             goal_armed: crate::goal::GoalArmed::new(),
-            goal_active_round: parking_lot::Mutex::new(None),
+            goal_active_id: parking_lot::Mutex::new(None),
             goal_op: tokio::sync::Mutex::new(()),
             grok_prefire: crate::compact::grok_build::prefire::PrefireState::default(),
             sandbox_grants: Default::default(),

@@ -975,6 +975,7 @@ pub(super) async fn session_reask(
                             input: Vec::new(),
                             mode: None,
                             enter_plan: false,
+                            enter_goal: false,
                             grill: None,
                             agent_message: None,
                             goal_round: None,

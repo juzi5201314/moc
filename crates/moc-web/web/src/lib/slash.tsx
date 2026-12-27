@@ -386,7 +386,12 @@ export function runSlash(
           }
           goalAction = { action: "edit", objective: invocation.trailingText };
         } else {
-          goalAction = { action: "create", objective: invocation.trailingText || args };
+          const objective = invocation.trailingText || args;
+          if (!objective.trim()) {
+            toast(t("slash.usage", { usage: "/goal <objective>" }));
+            return true;
+          }
+          goalAction = { action: "create", objective };
         }
         break;
       }
@@ -744,6 +749,18 @@ export function runSlash(
     }
     case "goal": {
       if (!goalAction) break;
+      if (goalAction.action === "create") {
+        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+        void sendPrompt(
+          sessionId,
+          toInput(`/goal ${goalAction.objective}`, sendingImages, sendingFiles),
+          {
+            enterGoal: true,
+            ...uploadOpts,
+          },
+        );
+        break;
+      }
       void rpc
         .call<SessionGoalResult>("session/goal", {
           session_id: sessionId,

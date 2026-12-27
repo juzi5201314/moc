@@ -271,6 +271,7 @@ describe("slash 注册表语义", () => {
               acceptsText: true,
               description: "goal",
               textConflicts: ["swarm_member", "swarm_active", "plan_active"],
+              textAvailableDuringTask: false,
               choices: [
                 {
                   value: "resume",
@@ -362,6 +363,31 @@ describe("slash 注册表语义", () => {
           active: false,
         }),
       );
+
+      // 4. 非 Plan 模式下 `/goal 新目标` 走原子 `session/prompt(enter_goal=true)` 并保留 `/goal ` 前缀；运行中拦截新建。
+      useTranscript.getState().mutate(sid, (view) => {
+        view.info.plan_active = false;
+        view.goal = null;
+      });
+      call.mockClear();
+      expect(runSlash(sid, "/goal 新目标", commands)).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("session/prompt", {
+          session_id: sid,
+          input: [{ type: "text", text: "/goal 新目标" }],
+          enter_goal: true,
+        }),
+      );
+      expect(call.mock.calls.some(([method]) => method === "session/goal")).toBe(false);
+
+      useTranscript.getState().mutate(sid, (view) => {
+        view.running = true;
+      });
+      useComposer.getState().setText(sid, "/goal 运行中新建");
+      call.mockClear();
+      expect(runSlash(sid, "/goal 运行中新建", commands)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(useComposer.getState().drafts[sid]?.text).toBe("/goal 运行中新建");
     } finally {
       useTranscript.getState().drop(sid);
       useComposer.getState().clearDraft(sid);

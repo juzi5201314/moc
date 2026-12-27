@@ -2239,6 +2239,13 @@ export function resolveCommandInvocation(
       } else if (rawArgs !== "") {
         branchKind = "text";
         trailingText = rawArgs;
+        if (!gateFailure && (ctx.promptRunning || ctx.readOnly)) {
+          gateFailure = {
+            kind: "running",
+            reason: ctx.readOnly ? t("sw.readonly") : t("cmd.disabled_running"),
+            toast: t("cmd.disabled_running"),
+          };
+        }
       }
     } else if (!command.plugin && command.name === "grill") {
       const lowered = rawFirst.toLowerCase();

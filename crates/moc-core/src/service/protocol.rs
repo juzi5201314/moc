@@ -1776,6 +1776,7 @@ impl AgentService for Core {
             input: params.input,
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             max_turns: None,
             agent_message: None,
@@ -1841,12 +1842,13 @@ impl AgentService for Core {
             &params.session_id,
             SessionAction::Prompt {
                 enter_plan: params.enter_plan,
+                enter_goal: params.enter_goal,
                 ask: params.mode.is_some(),
             },
         )
         .await?;
         if let Some(intensity) = params.grill {
-            if intensity.is_active() && params.mode.is_some() {
+            if intensity.is_active() && (params.mode.is_some() || params.enter_goal) {
                 return Err(control::ControlConflict::PromptModeConflict.into_rpc());
             }
             control::check_session_action(

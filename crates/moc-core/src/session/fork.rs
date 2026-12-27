@@ -89,6 +89,7 @@ fn resolve_fork_cut(
         message,
         bash,
         agent,
+        goal,
         reminder,
         ..
     } = &entries[target]
@@ -98,7 +99,12 @@ fn resolve_fork_cut(
         ));
     };
 
-    if message.role == Role::User && bash.is_none() && agent.is_none() && reminder.is_none() {
+    if message.role == Role::User
+        && bash.is_none()
+        && agent.is_none()
+        && goal.is_none()
+        && reminder.is_none()
+    {
         return Ok((target, Some(entries[target].clone())));
     }
 

@@ -55,6 +55,7 @@ pub(super) async fn prepare(
                 let snapshot = crate::service::control::SessionControlSnapshot::from_state(&state);
                 let action = crate::service::control::SessionAction::Prompt {
                     enter_plan: params.enter_plan,
+                    enter_goal: params.enter_goal,
                     ask: params.mode.is_some(),
                 };
                 crate::service::control::check_action(&snapshot, action)
@@ -62,7 +63,7 @@ pub(super) async fn prepare(
                 if let Some(intensity) = params.grill
                     && intensity.is_active()
                 {
-                    if params.mode.is_some() {
+                    if params.mode.is_some() || params.enter_goal {
                         return Err(
                             crate::service::control::ControlConflict::PromptModeConflict
                                 .into_rpc(),
@@ -404,6 +405,12 @@ pub(super) async fn prepare(
     // 重试与后台唤醒没有新消息：不触发 `messageReceived`，也不做 `/skill:` 改写。
     let mut title_input = None;
     let mut user_input = UserInput::Manual;
+    let mut goal_objective: Option<String> = None;
+    if params.enter_goal && *run != PromptRun::Normal {
+        return Err(crate::service::invalid_params(
+            "GOAL_INVALID_TRANSITION: enter_goal is only valid for direct user prompts",
+        ));
+    }
     let user_message = match user_message {
         Some(message) => {
             let original_text = message.text();
@@ -427,6 +434,9 @@ pub(super) async fn prepare(
                 }
                 None => message,
             };
+            if params.enter_goal {
+                goal_objective = Some(crate::goal::strip_command_prefix(&message.text()).to_owned());
+            }
             // 在 `/skill:` 展开之前提取标题原料，避免展开后的 `<system-reminder>` 污染标题。
             if super::title::is_default_title(&state_snapshot.session.title)
                 && !generated
@@ -437,15 +447,19 @@ pub(super) async fn prepare(
                 && !state_snapshot.session.is_subagent()
                 && !matches!(run, PromptRun::SwarmWake(_))
             {
-                title_input = Some(super::title::TitleInput::from_message(
-                    &message,
-                    input_image_names,
-                ));
+                let mut input =
+                    super::title::TitleInput::from_message(&message, input_image_names);
+                if params.enter_goal {
+                    input.user_text =
+                        crate::goal::strip_command_prefix(&input.user_text).to_owned();
+                }
+                title_input = Some(input);
             }
-            // 代理、goal 续跑与蜂群唤醒消息原样写入会话：skill 调用对用户输入的改写不适用。
+            // 代理、goal 续跑、原子建目标与蜂群唤醒消息原样写入会话：skill 调用对用户输入的改写不适用。
             let before_skill = message.clone();
             let message = if agent_meta.is_none()
                 && goal_meta.is_none()
+                && !params.enter_goal
                 && !matches!(run, PromptRun::Swarm | PromptRun::SwarmWake(_))
                 && message.text().starts_with("/skill:")
             {
@@ -484,6 +498,12 @@ pub(super) async fn prepare(
             | PromptRun::SwarmWake(Some(_))
     ) && state_snapshot.prompt_sequence == 0;
     let mut user_entry_id = None;
+    if params.enter_goal && user_message.is_none() {
+        return Err(crate::service::invalid_params(format!(
+            "GOAL_INVALID_OBJECTIVE: {}",
+            moc_i18n::t!("core.goal.empty_objective")
+        )));
+    }
     if let Some(user_message) = &user_message {
         match (&agent_meta, &goal_meta, &swarm_wake) {
             (Some(meta), _, _) => {
@@ -523,19 +543,70 @@ pub(super) async fn prepare(
                 });
             }
             (None, None, None) => {
-                let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
-                let entry = inner
-                    .sessions
-                    .append_user_input(&params.session_id, user_message.clone(), user_input)
-                    .await
-                    .map_err(to_rpc)?;
-                user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
-                if *run == PromptRun::AgentUserWake {
-                    op.emit(SessionUpdate::SteeringApplied {
-                        id: 0,
-                        text: user_message.text(),
-                        entry_id: user_entry_id.clone(),
-                    });
+                if params.enter_goal {
+                    let runtime = inner.runtime(&params.session_id).await;
+                    let _goal_op = runtime.goal_op.lock().await;
+                    let objective = goal_objective.as_deref().unwrap_or_default();
+                    let snapshot = {
+                        let state = record.state.lock().await;
+                        let control_snapshot =
+                            crate::service::control::SessionControlSnapshot::from_state(&state);
+                        crate::service::control::check_action(
+                            &control_snapshot,
+                            crate::service::control::SessionAction::Goal(
+                                crate::service::control::GoalMutation::Create,
+                            ),
+                        )
+                        .map_err(crate::service::control::ControlConflict::into_rpc)?;
+                        crate::goal::validate_new_goal(
+                            &state,
+                            objective,
+                            crate::session::store::now_ms(),
+                        )?
+                    };
+                    // 顺序严格为 [UserInput, GoalChange]，保证 rewind/fork 锚定在该用户消息时
+                    // 会连同本次创建的活跃目标一并回退或排除。
+                    let entry = inner
+                        .sessions
+                        .append_user_input(&params.session_id, user_message.clone(), user_input)
+                        .await
+                        .map_err(to_rpc)?;
+                    user_entry_id = Some(entry.id().to_owned());
+                    let goal_id = snapshot.id.clone();
+                    inner
+                        .sessions
+                        .append_goal_change(&params.session_id, Some(snapshot))
+                        .await
+                        .map_err(to_rpc)?;
+                    runtime.goal_armed.set(true);
+                    if let Some(guard) = runtime.guard.lock().as_ref() {
+                        guard.set_goal_armed_snapshot(runtime.goal_armed.snapshot());
+                    }
+                    *runtime.goal_active_id.lock() = Some(goal_id);
+                    let current = {
+                        let state = record.state.lock().await;
+                        crate::goal::view(
+                            state.goal.as_ref(),
+                            state.goal_rounds_started,
+                            runtime.goal_armed.is_armed(),
+                        )
+                    };
+                    op.emit(SessionUpdate::GoalChanged { goal: current });
+                } else {
+                    let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
+                    let entry = inner
+                        .sessions
+                        .append_user_input(&params.session_id, user_message.clone(), user_input)
+                        .await
+                        .map_err(to_rpc)?;
+                    user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
+                    if *run == PromptRun::AgentUserWake {
+                        op.emit(SessionUpdate::SteeringApplied {
+                            id: 0,
+                            text: user_message.text(),
+                            entry_id: user_entry_id.clone(),
+                        });
+                    }
                 }
             }
         }

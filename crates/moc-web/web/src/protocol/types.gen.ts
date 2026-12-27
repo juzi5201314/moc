@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 6a4454956cce1fef
+// schema sha256: 6659fc275dabbcda
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -5912,6 +5912,12 @@ export interface PromptParams {
    * 本条输入是代理间消息：携带来源元信息，写入 `Entry::Message.agent`。
    */
   agent_message?: AgentMessageMeta | null;
+  /**
+   * 在同一主操作槽与提示锁内创建并激活会话持久目标，再以本条用户消息执行首轮；
+   * 冲突、已有未完成目标或目标正文为空时零副作用（不写用户消息与 `GoalChange`）。
+   * 与 `mode: Some(PromptMode::Ask)`、`enter_plan` 及活跃 `grill` 互斥。
+   */
+  enter_goal?: boolean;
   /**
    * 在同一主操作槽与提示锁内先原子进入持久 plan 模式，再执行本条提示；
    * 冲突或输入校验失败时零副作用（不改写 `plan_active`）。

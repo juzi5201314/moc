@@ -51,6 +51,8 @@ export type SendOptions = {
   mode?: PromptMode;
   /** 原子切入 Plan 模式后再执行本条提示（`/plan <prompt>` 用）。 */
   enterPlan?: boolean;
+  /** 原子创建并激活持久目标后再执行首轮提示（`/goal <objective>` 用）。 */
+  enterGoal?: boolean;
   /** 原子设置 Grill 访谈强度后再执行本条提示（`/grill [level] <prompt>` 用）。 */
   grill?: GrillIntensity;
   swarm?: boolean;
@@ -376,6 +378,7 @@ export async function sendPrompt(
         input,
         ...(!options.swarm && options.mode ? { mode: options.mode } : {}),
         ...(!options.swarm && options.enterPlan ? { enter_plan: true } : {}),
+        ...(!options.swarm && options.enterGoal ? { enter_goal: true } : {}),
         ...(!options.swarm && options.grill ? { grill: options.grill } : {}),
       });
     } catch (error) {

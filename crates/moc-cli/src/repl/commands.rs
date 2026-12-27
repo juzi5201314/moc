@@ -9,6 +9,7 @@ use super::display::render_goal;
 use super::interaction::approve_plan;
 use super::interaction::read_line;
 use super::interaction::send_prompt;
+use super::interaction::send_prompt_with_goal;
 use super::interaction::send_prompt_with_plan;
 use super::interaction::send_retry;
 use crate::commands::CommandId;
@@ -376,13 +377,18 @@ pub(super) async fn run_command(
                     },
                 },
             };
-            let result = client
-                .call::<SessionGoal>(SessionGoalParams {
-                    session_id: session.id.clone(),
-                    action,
-                })
-                .await?;
-            print!("{}", render_goal(result.goal.as_ref()));
+            if let GoalAction::Create { objective } = action {
+                send_prompt_with_goal(client, &session.id, format!("/goal {objective}"), None)
+                    .await?;
+            } else {
+                let result = client
+                    .call::<SessionGoal>(SessionGoalParams {
+                        session_id: session.id.clone(),
+                        action,
+                    })
+                    .await?;
+                print!("{}", render_goal(result.goal.as_ref()));
+            }
         }
         CommandId::Ask => {
             if argument.is_empty() {

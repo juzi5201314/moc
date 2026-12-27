@@ -55,8 +55,9 @@ pub(crate) struct SessionRuntime {
     /// 由 `session/goal` 的 create/resume 或 `create_goal`/`update_goal` 工具置位。
     /// armed 位与代际打包在同一个字，见 [`crate::goal::GoalArmed`]。
     pub goal_armed: crate::goal::GoalArmed,
-    /// 正在跑的 goal 续跑轮的来源标记；`/goal pause` 用它识别该不该中止当前提示。
-    pub goal_active_round: parking_lot::Mutex<Option<moc_protocol::methods::GoalRoundMeta>>,
+    /// 正在跑的 goal 目标 ID（覆盖 `/goal <objective>` 首轮与后续 `goal_round`）；
+    /// `/goal pause` 用它识别该不该中止当前提示。
+    pub goal_active_id: parking_lot::Mutex<Option<String>>,
     /// 目标操作串行化：RPC 与工具侧的读-改-写互斥。
     pub goal_op: tokio::sync::Mutex<()>,
     /// Grok Build 两遍压缩中提前摘要（prefire）的状态；用同步原语实现，不跨任务持有异步锁。

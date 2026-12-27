@@ -1093,8 +1093,25 @@ pub(super) fn goal_command(app: &mut App, connection: &EmbeddedConnection, rest:
         app.set_notice(gate_notice("goal", failure));
         return;
     }
-    let client = connection.client.clone();
     let session_id = session.id.clone();
+    if let GoalAction::Create { objective } = action {
+        if app.busy() {
+            app.set_notice(t!("tui.cmd.retry_busy"));
+            return;
+        }
+        let prompt = format!("/goal {objective}");
+        app.push_user(prompt.clone());
+        app.inflight_prompts.insert(session_id.clone());
+        app.prompt_running = true;
+        crate::queue::send_prompt_with_goal(
+            &connection.client,
+            session_id,
+            vec![moc_protocol::InputPart::Text { text: prompt }],
+            app.events.clone(),
+        );
+        return;
+    }
+    let client = connection.client.clone();
     let events = app.events.clone();
     moc_shared::task::spawn(async move {
         match client
