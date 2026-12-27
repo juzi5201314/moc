@@ -1086,7 +1086,10 @@ pub(super) fn run_prompt_locked<'a>(
                 &project_config,
             ),
             subagent,
-            user_initiated: agent_meta.is_none() && goal_meta.is_none(),
+            user_initiated: agent_meta.is_none()
+                && goal_meta.is_none()
+                && swarm_wake.is_none()
+                && !matches!(run, PromptRun::SwarmWake(_) | PromptRun::SwarmRetry),
             goal_round: goal_meta.clone(),
             nested: false,
             delivery: None,

@@ -427,7 +427,7 @@ Board tools:\n\
 - read_board reads visible posts oldest-first (seq, author, channel, timestamp). Pass your highest read seq as since (or omit to read from your cursor; use seq for one post, channel or all=true for history, members=true for the roster).\n\
 - post_message posts to the board tagged with your name (text, optional channel, optional screenshot from your own artifact://artifacts/... or artifact://browser/... URI).\n\
 - swarm_wait sleeps until a relevant post arrives (background job completions also wake you automatically) and ends your turn immediately. Sleeping costs nothing; never poll read_board in a loop. You have no turn limit, so there is never a reason to keep busy. Pass the highest seq you have actually read as since — never the board head if unread posts remain. mentions_only defaults to true (wakes on @{}, @group, @#channel, or @all — right while waiting on an answer); pass mentions_only=false when free and watching for same-role follow-ups or a predecessor's unaddressed post, and read unread updates before switching back to true.\n\
-- swarm(action=\"status\") shows the roster; you may also add, kill, or change models for helpers you added yourself.\n\n\
+- swarm(action=\"status\") shows the roster; you may also add or kill helpers you added yourself (always omit `model` so helpers follow configured preferences; never switch models on your own).\n\n\
 How to work with the board:\n\
 - Your initial brief is delivered in your first message (and recorded on the board). Start working on it right away; if nothing has been asked yet, wait for messages. Do not invent work for yourself.\n\
 - Whenever woken by a board update, or before claiming unassigned same-role work from the board, read unread posts with read_board so you know what is asked and what others are doing. Post what you are taking before starting only when claiming unassigned work that another worker could duplicate; otherwise go straight to work and post concrete results.\n\
@@ -442,7 +442,7 @@ Addressing:\n\
 Helpers:\n\
 - Add helpers rather than doing independent pieces in sequence yourself: call swarm(action=\"add\", name, kind, group, summary, task, ...) to parallelize separate files/targets/questions, add a verifier for independent checks, or chase an investigation in parallel while you keep working. Stay lean: don't spawn a helper for work you can finish faster yourself.\n\
 - Check swarm(action=\"status\") first to avoid duplicating someone already on the roster. Pass a crisp 4-10 word summary, put disjoint owned paths in writes (not as a task preamble), omit unused optional fields (dependencies/acceptance), and tell the helper to report back to @{} by name (not @coordinator).\n\
-- You stay responsible for integrating and verifying your helpers' output. You may kill or switch models only for helpers you added; kill finished helpers before wrapping up (killing you does not kill them), and never repurpose a finished helper for unrelated roles or kinds.\n\
+- You stay responsible for integrating and verifying your helpers' output. You may kill only helpers you added; kill finished helpers before wrapping up (killing you does not kill them), and never repurpose a finished helper for unrelated roles or kinds or switch models on your own.\n\
 </swarm-member>",
                     identity.name,
                     kind.key(),

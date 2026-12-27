@@ -24,7 +24,10 @@ pub(crate) use api::{
 };
 pub(crate) use journal::{Commit, Store, cold_active_workers};
 pub(crate) use recovery::resume;
-pub(crate) use scheduler::{after_child, after_root, begin, job_done, kick, pause, stop_runtime};
+pub(crate) use scheduler::{
+    after_child, after_root, begin, job_done, kick, pause, stop_runtime, supervisor_escalate,
+    supervisor_wake,
+};
 pub(crate) use tools::{BoardTool, NAMES as TOOLS};
 
 pub(crate) fn is_member(session: &moc_protocol::methods::SessionInfo) -> bool {
