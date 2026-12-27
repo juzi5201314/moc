@@ -587,7 +587,7 @@ export class DraftStorage {
   /** 内存目录镜像：记录已知持久化的草稿元数据，便于 O(N log N) 极速计算滚动淘汰。 */
   private readonly index = new Map<string, IndexMeta>();
   private indexLoaded = false;
-  /** 每个 key 的单调写代际：跳过已被更新操作覆盖的旧排队任务，杜绝乱序复活。 */
+  /** 只记录尚未出队的最新写操作。串行队列取到它时，旧任务已全部结束。 */
   private readonly keyVersions = new Map<string, number>();
   private queue: Promise<void> = Promise.resolve();
 
@@ -748,6 +748,7 @@ export class DraftStorage {
       if (this.keyVersions.get(key) !== version) {
         return { status: "superseded" };
       }
+      this.keyVersions.delete(key);
 
       try {
         await this.ensureIndexLoaded();
@@ -948,7 +949,10 @@ export class DraftStorage {
         .filter(([key, version]) => this.keyVersions.get(key) === version)
         .map(([key]) => key);
       if (activeKeys.length === 0) return;
-      for (const key of activeKeys) this.index.delete(key);
+      for (const key of activeKeys) {
+        this.keyVersions.delete(key);
+        this.index.delete(key);
+      }
       await this.backend.remove(activeKeys).catch(() => undefined);
     });
   }
