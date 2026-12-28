@@ -73,6 +73,7 @@ impl App {
         self.todos.clear();
         self.todo_hud.reset();
         self.goal = None;
+        self.plan_submitted = info.pending_plans > 0 && !self.prompt_running;
         self.grill_decisions.clear();
         self.grill_decisions_overlay = None;
         if !same_session {
@@ -113,6 +114,7 @@ impl App {
     ///
     /// `prompt_running` 不在其中：提示收尾要清它，切会话则按会话级在飞记账重算。
     pub(super) fn reset_prompt_state(&mut self) {
+        self.entering_plan = None;
         self.resolve_tool_previews(Vec::new());
         // 提示收尾或切会话：在途的重试倒数先定稿，瞬态告警一并清除。
         self.finish_retry_wait();

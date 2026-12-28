@@ -638,6 +638,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const planActive = Boolean(
     isDraft ? (draftSession?.plan ?? info?.plan_active) : info?.plan_active,
   );
+  const enteringPlan = useTranscript((state) => state.bySession[sessionId]?.enteringPlan);
+  const planSubmitted = useTranscript((state) => state.bySession[sessionId]?.planSubmitted);
   const grill = (isDraft ? (draftSession?.grill ?? info?.grill) : info?.grill) ?? "off";
   const grillActive = planActive && grill !== "off";
   const goalView = useTranscript((state) => state.bySession[sessionId]?.goal);
@@ -886,6 +888,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     .join("\n")}|${images.map((image) => image.id).join(",")}`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: chipsKey 是 chips 的内容指纹，避免每次渲染都重建装饰
   const stableChips = useMemo(() => chips, [chipsKey]);
+  const planChip =
+    parsedCommand?.command.name === "plan" &&
+    !parsedCommand.command.plugin &&
+    stableChips.some(({ chip }) => chip.kind === "command");
+  const showGrill = planChip || enteringPlan !== undefined || (planActive && !planSubmitted);
 
   const canEditCommandChip = Boolean(parsedCommand?.editable && !bashMode);
   useEffect(() => {
@@ -1775,7 +1782,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 images: sendingImages,
                 files,
                 keepDraft: outgoing.keep,
-                sentDraft: { text, images, files, pastes },
+                sentDraft: draft ?? { text, images, files, pastes },
               }
             : undefined,
           { onSubmit: rememberSubmitted },
@@ -2385,7 +2392,20 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
           )}
         >
           {!inline && !askExpanded && <ComposerStatus sessionId={sessionId} todos={todos} />}
-          {!inline && <GrillBar sessionId={sessionId} disabled={readOnly || blockedBySync} />}
+          {showGrill && (
+            <GrillBar
+              key={sessionId}
+              sessionId={sessionId}
+              grill={enteringPlan ?? (planActive ? grill : (draft?.planGrill ?? "off"))}
+              onDraftChange={
+                !planActive && draft
+                  ? (planGrill) =>
+                      useComposer.getState().restore(sessionId, { ...draft, planGrill })
+                  : undefined
+              }
+              disabled={readOnly || blockedBySync || enteringPlan !== undefined}
+            />
+          )}
           <FoldPanel open={!inline && !askExpanded && !running && canResume}>
             {canResume && (
               <div className="px-1 pb-1.5">

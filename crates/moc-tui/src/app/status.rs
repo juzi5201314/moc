@@ -142,18 +142,37 @@ impl App {
         (done, total)
     }
 
-    /// 图例与状态栏展示的状态标签：会话引擎 + plan 叠加态 + 单次提示临时模式 + 非默认自主程度。
+    /// 草稿预选、发送中与会话已激活三种状态共用同一档位入口。
+    pub fn grill_level(&self) -> Option<moc_protocol::GrillIntensity> {
+        let session = self.session.as_ref()?;
+        if let Some(level) = self.entering_plan {
+            return Some(level);
+        }
+        if session.plan_active {
+            return (!self.plan_submitted || self.prompt.has_plan_chip()).then_some(session.grill);
+        }
+        self.prompt
+            .has_plan_chip()
+            .then_some(self.prompt.plan_grill)
+    }
+
     pub fn status_label(&self) -> String {
+        let mut label = self.mode_label();
+        if let Some(level) = self.grill_level() {
+            label.push_str("·grill:");
+            label.push_str(level.as_str());
+        }
+        label
+    }
+
+    /// 图例与状态栏展示的状态标签：会话引擎 + plan 叠加态 + 单次提示临时模式 + 非默认自主程度。
+    pub fn mode_label(&self) -> String {
         let Some(session) = self.session.as_ref() else {
             return "idle".to_owned();
         };
         let mut label = engine_label(session.engine).to_owned();
         if session.plan_active {
             label.push_str("+plan");
-            if session.grill.is_active() {
-                label.push_str("·grill:");
-                label.push_str(session.grill.as_str());
-            }
         }
         if self.transient_mode.is_some() || self.prompt.mode.is_some() {
             label.push_str("+ask");

@@ -415,6 +415,7 @@ function applySnapshotToStores(
       view.goal = page.goal ?? null;
     }
     view.grillDecisions = snapshot.grill_decisions ?? page?.grill_decisions ?? [];
+    view.planSubmitted = Boolean(snapshot.session.pending_plans && !snapshot.active_operation);
     view.planReviews = snapshot.plan_reviews ?? [];
     syncJobsSnapshot(view, snapshot.jobs ?? [], snapshot.job_outputs ?? {});
     view.swarm = snapshot.swarm ?? null;
@@ -952,6 +953,10 @@ export async function newSession(
   useSessions.getState().upsert(info);
   const store = useTranscript.getState();
   store.ensureView(info);
+  if (draft) {
+    const entering = store.bySession["draft-session"]?.enteringPlan;
+    if (entering !== undefined) setEnteringPlan(info.id, entering);
+  }
   useTabs.getState().add(info.id);
   const signal = startViewReads(info.id);
   beginAttach(info.id, "control");
@@ -1079,16 +1084,38 @@ export function setDraftCwd(cwd: string): void {
   }
 }
 
-/** 切换 plan 叠加态：草稿会话只改本地标记，真实会话走 `session/plan_mode`。 */
-export async function togglePlanMode(sessionId: string, active: boolean): Promise<void> {
+/** 等待内核确认进 Plan 时保留选择器；失败则回到原来的会话状态。 */
+export function setEnteringPlan(sessionId: string, grill?: GrillIntensity): void {
+  useTranscript.getState().mutate(sessionId, (view) => {
+    view.enteringPlan = grill;
+  });
+}
+
+/** 草稿只改本地标记；带预选强度的 `/plan` 通过一次 RPC 同时进入并设档。 */
+export async function togglePlanMode(
+  sessionId: string,
+  active: boolean,
+  selectedGrill?: GrillIntensity,
+): Promise<void> {
+  const grill = active
+    ? (selectedGrill ?? useComposer.getState().drafts[sessionId]?.planGrill ?? "off")
+    : "off";
   if (sessionId === "draft-session") {
-    patchDraft(
-      active ? { plan: true } : { plan: false, grill: "off" },
-      active ? { plan_active: true } : { plan_active: false, grill: "off" },
-    );
+    patchDraft({ plan: active, grill }, { plan_active: active, grill });
     return;
   }
-  applyInfo(await rpc.call<SessionInfo>("session/plan_mode", { session_id: sessionId, active }));
+  if (active) setEnteringPlan(sessionId, grill);
+  try {
+    if (active && grill !== "off") {
+      await setSessionGrill(sessionId, grill, true);
+    } else {
+      applyInfo(
+        await rpc.call<SessionInfo>("session/plan_mode", { session_id: sessionId, active }),
+      );
+    }
+  } finally {
+    if (active) setEnteringPlan(sessionId);
+  }
 }
 
 /** 切换 Plan 模式下的 Grill 访谈强度（运行中与待答提问期间均可无锁热切；`enterPlan=true` 时由内核单次原子切入 Plan 并设强度）。 */

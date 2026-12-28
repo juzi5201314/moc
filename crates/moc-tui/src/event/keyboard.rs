@@ -444,10 +444,7 @@ pub(super) fn handle_key(
             cycle_focused_agent(app, connection, 1);
         }
         (KeyCode::Char('g' | 'G'), KeyModifiers::ALT)
-            if app
-                .session
-                .as_ref()
-                .is_some_and(|session| session.plan_active) =>
+            if app.entering_plan.is_none() && app.grill_level().is_some() =>
         {
             super::commands::cycle_grill_live(app, connection);
         }
@@ -597,11 +594,12 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
             super::swarm::submit(app, connection);
             return;
         }
-        if matches!(name, "/plan" | "/grill" | "/grill-me" | "/ask")
-            && app.prompt.has_attached_images()
+        if (name == "/plan" && app.prompt.plan_grill.is_active())
+            || (matches!(name, "/plan" | "/grill" | "/grill-me" | "/ask")
+                && app.prompt.has_attached_images())
         {
             let cmd = name.to_owned();
-            super::commands::submit_prompt_command_with_images(app, connection, &cmd);
+            super::commands::submit_prompt_command(app, connection, &cmd);
             return;
         }
         if app.prompt.has_attached_images() {

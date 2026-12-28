@@ -81,6 +81,8 @@ pub struct PromptState {
     /// 取回的独立提示不能再次解释为命令、Shell 或 Steer。
     pub independent: bool,
     pub mode: Option<moc_protocol::PromptMode>,
+    /// `/plan` 胶囊的预选强度；发送前不修改会话配置。
+    pub plan_grill: moc_protocol::GrillIntensity,
     /// 已从队列取回的独立草稿，直到明确提交或清空才删除磁盘副本。
     pub(crate) recovery: Option<std::path::PathBuf>,
     // 远端附件的文件路径、精度及图片源不一定能由本地剪贴板芯片表示。
@@ -136,6 +138,18 @@ impl PromptState {
         (draft.preview_parts() == prompt.input).then_some(draft)
     }
 
+    /// 与引用控件一致：只认行首完整命令，仍在键入的命令名不算胶囊。
+    pub fn has_plan_chip(&self) -> bool {
+        let head = self.text.trim_start();
+        let Some(rest) = head.strip_prefix("/plan") else {
+            return false;
+        };
+        let range = self.text.len() - head.len()..=self.text.len() - rest.len();
+        !self.independent
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            && !(self.typed_at == Some(self.cursor) && range.contains(&self.cursor))
+    }
+
     /// 检查展开后的首字符，不复制长粘贴正文，避免 `!!` 被送入 steering。
     pub fn is_bash_command(&self) -> bool {
         if self.independent {
@@ -169,6 +183,7 @@ impl PromptState {
             images: std::mem::take(&mut self.images),
             independent: std::mem::take(&mut self.independent),
             mode: self.mode.take(),
+            plan_grill: std::mem::take(&mut self.plan_grill),
             recovery: self.recovery.take(),
             references: std::mem::take(&mut self.references),
             next_chip_id: self.next_chip_id,
@@ -649,6 +664,7 @@ impl PromptState {
             }
         };
         self.history_cursor = Some(next);
+        self.plan_grill = Default::default();
         self.text = self.adopt_history(text, entry.fingerprint());
         self.cursor = self.text.len();
         self.atomic.clear();
@@ -729,6 +745,9 @@ impl PromptState {
     fn break_history_browse(&mut self) {
         self.atomic.clear();
         self.typed_at = None;
+        if self.plan_grill.is_active() && !self.has_plan_chip() {
+            self.plan_grill = Default::default();
+        }
         if self.history_cursor.is_some() {
             self.history_cursor = None;
             self.stash.clear();

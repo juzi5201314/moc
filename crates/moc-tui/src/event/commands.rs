@@ -616,13 +616,8 @@ pub(super) fn cycle_engine(app: &mut App, connection: &EmbeddedConnection) {
     set_engine(app, connection, engines[(index + 1) % engines.len()]);
 }
 
-/// 带图片附件的发提示类斜杠命令（`/plan`、`/grill`、`/ask`）提交入口：
-/// 先完成与 `execute_command` 等价的全部门控校验（失败保留草稿），再剥离命令前缀与档位并透传图片。
-pub(super) fn submit_prompt_command_with_images(
-    app: &mut App,
-    connection: &EmbeddedConnection,
-    name: &str,
-) {
+/// 携带图片或预选 Grill 档位的提示命令，校验通过后再消费草稿。
+pub(super) fn submit_prompt_command(app: &mut App, connection: &EmbeddedConnection, name: &str) {
     let Some(CommandRef::Builtin(spec)) = app.commands.resolve(name) else {
         return;
     };
@@ -698,10 +693,15 @@ pub(super) fn submit_prompt_command_with_images(
         return;
     }
 
-    let Some(session_id) = app.session.as_ref().map(|session| session.id.clone()) else {
-        app.set_notice(t!("tui.common.no_session"));
-        return;
-    };
+    if spec.id == CommandId::Plan
+        && app.prompt.plan_grill.is_active()
+        && app
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.plan_active)
+    {
+        grill_intensity = Some(app.prompt.plan_grill);
+    }
 
     let (mut draft, history) = app.prompt.take_submitted_draft();
     if let Some(history) = history {
@@ -718,40 +718,49 @@ pub(super) fn submit_prompt_command_with_images(
                 moc_protocol::methods::PromptMode::Ask,
             );
         }
-        CommandId::Plan => {
+        CommandId::Plan | CommandId::Grill => {
+            if draft.is_empty() {
+                if let Some(level) = grill_intensity {
+                    grill_command(app, connection, level.as_str());
+                } else {
+                    plan_command(app, connection, "");
+                }
+                return;
+            }
             let display = draft.expanded_text();
             let parts = draft.build_input_parts();
-            app.push_user(display);
-            app.inflight_prompts.insert(session_id.clone());
-            app.prompt_running = true;
-            crate::queue::send_prompt_with_plan(
-                &connection.client,
-                session_id,
-                parts,
-                None,
-                true,
-                app.events.clone(),
-            );
-        }
-        CommandId::Grill => {
-            let intensity = grill_intensity.unwrap_or(GrillIntensity::Balanced);
-            let display = draft.expanded_text();
-            let parts = draft.build_input_parts();
-            app.push_user(display);
-            app.inflight_prompts.insert(session_id.clone());
-            app.prompt_running = true;
-            crate::queue::send_prompt_with_plan_and_grill(
-                &connection.client,
-                session_id,
-                parts,
-                None,
-                intensity.is_active(),
-                Some(intensity),
-                app.events.clone(),
-            );
+            send_plan_prompt(app, connection, display, parts, grill_intensity);
         }
         _ => {}
     }
+}
+
+fn send_plan_prompt(
+    app: &mut App,
+    connection: &EmbeddedConnection,
+    display: String,
+    parts: Vec<moc_protocol::InputPart>,
+    grill: Option<GrillIntensity>,
+) {
+    let Some(session) = app.session.as_ref() else {
+        return;
+    };
+    let session_id = session.id.clone();
+    if !session.plan_active {
+        app.entering_plan = Some(grill.unwrap_or_default());
+    }
+    app.push_user(display);
+    app.inflight_prompts.insert(session_id.clone());
+    app.prompt_running = true;
+    crate::queue::send_prompt_with_plan_and_grill(
+        &connection.client,
+        session_id,
+        parts,
+        None,
+        true,
+        grill,
+        app.events.clone(),
+    );
 }
 
 /// `/plan [提示词]`：无参数切换模式；带参数时通过单次原子 `enter_plan` 提示切入计划模式并发送。
@@ -760,34 +769,38 @@ pub(super) fn plan_command(app: &mut App, connection: &EmbeddedConnection, rest:
         app.set_notice(t!("tui.common.no_session"));
         return;
     };
-    let client = connection.client.clone();
-    let session_id = session.id.clone();
     let text = rest.trim();
-    let events = app.events.clone();
     if !text.is_empty() {
-        let prompt = text.to_owned();
-        app.push_user(prompt.clone());
-        app.inflight_prompts.insert(session_id.clone());
-        app.prompt_running = true;
-        crate::queue::send_prompt_with_plan(
-            &client,
-            session_id,
-            vec![moc_protocol::InputPart::Text { text: prompt }],
+        send_plan_prompt(
+            app,
+            connection,
+            text.to_owned(),
+            vec![moc_protocol::InputPart::Text {
+                text: text.to_owned(),
+            }],
             None,
-            true,
-            events,
         );
         return;
     }
     let active = !session.plan_active;
+    if active {
+        app.entering_plan = Some(GrillIntensity::Off);
+    }
+    let client = connection.client.clone();
+    let session_id = session.id.clone();
+    let events = app.events.clone();
     moc_shared::task::spawn(async move {
         if let Err(error) = client
-            .call::<SessionPlanMode>(SessionPlanModeParams { session_id, active })
+            .call::<SessionPlanMode>(SessionPlanModeParams {
+                session_id: session_id.clone(),
+                active,
+            })
             .await
         {
-            let _ = events.send(AppEvent::Notice(
-                t!("tui.cmd.plan_failed_fmt", err = error.to_string()).into_owned(),
-            ));
+            let _ = events.send(AppEvent::PlanModeFailed {
+                session_id,
+                message: t!("tui.cmd.plan_failed_fmt", err = error.to_string()).into_owned(),
+            });
         }
     });
 }
@@ -835,19 +848,14 @@ pub(super) fn grill_command(app: &mut App, connection: &EmbeddedConnection, rest
             return;
         }
         let intensity = explicit_level.unwrap_or(GrillIntensity::Balanced);
-        let session_id = session.id.clone();
-        let prompt = prompt_text.to_owned();
-        app.push_user(prompt.clone());
-        app.inflight_prompts.insert(session_id.clone());
-        app.prompt_running = true;
-        crate::queue::send_prompt_with_plan_and_grill(
-            &connection.client,
-            session_id,
-            vec![moc_protocol::InputPart::Text { text: prompt }],
-            None,
-            intensity.is_active(),
+        send_plan_prompt(
+            app,
+            connection,
+            prompt_text.to_owned(),
+            vec![moc_protocol::InputPart::Text {
+                text: prompt_text.to_owned(),
+            }],
             Some(intensity),
-            app.events.clone(),
         );
         return;
     }
@@ -863,13 +871,16 @@ pub(super) fn grill_command(app: &mut App, connection: &EmbeddedConnection, rest
         return;
     }
     let need_enter_plan = target.is_active() && !plan_active;
+    if need_enter_plan {
+        app.entering_plan = Some(target);
+    }
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
     moc_shared::task::spawn(async move {
         match client
             .call::<SessionSetGrill>(SessionSetGrillParams {
-                session_id,
+                session_id: session_id.clone(),
                 intensity: target,
                 enter_plan: need_enter_plan,
             })
@@ -881,50 +892,28 @@ pub(super) fn grill_command(app: &mut App, connection: &EmbeddedConnection, rest
                 ));
             }
             Err(error) => {
-                let _ = events.send(AppEvent::Notice(
-                    t!("tui.cmd.grill_failed_fmt", err = error.to_string()).into_owned(),
-                ));
+                let _ = events.send(AppEvent::PlanModeFailed {
+                    session_id,
+                    message: t!("tui.cmd.grill_failed_fmt", err = error.to_string()).into_owned(),
+                });
             }
         }
     });
 }
 
-/// 热键 `Alt+G`：在 Plan 模式下就地循环 Grill 强度（`off → quick → balanced → deep`），
-/// 不占用提示锁、不中断待答提问或草稿。
+/// `Alt+G` 在发送前只更新 `/plan` 草稿，进入 Plan 后沿用 `/grill` 的热切换逻辑。
 pub(super) fn cycle_grill_live(app: &mut App, connection: &EmbeddedConnection) {
-    let Some(session) = app.session.as_ref() else {
-        app.set_notice(t!("tui.common.no_session"));
-        return;
-    };
-    if !session.plan_active {
+    if app
+        .session
+        .as_ref()
+        .is_some_and(|session| session.plan_active)
+    {
+        grill_command(app, connection, "");
+    } else if app.prompt.has_plan_chip() {
+        app.prompt.plan_grill = app.prompt.plan_grill.next();
+    } else {
         app.set_notice(t!("core.mode.grill_requires_plan"));
-        return;
     }
-    let next = session.grill.next();
-    let client = connection.client.clone();
-    let session_id = session.id.clone();
-    let events = app.events.clone();
-    moc_shared::task::spawn(async move {
-        match client
-            .call::<SessionSetGrill>(SessionSetGrillParams {
-                session_id,
-                intensity: next,
-                enter_plan: false,
-            })
-            .await
-        {
-            Ok(info) => {
-                let _ = events.send(AppEvent::Notice(
-                    t!("tui.cmd.grill_switched_fmt", level = info.grill.as_str()).into_owned(),
-                ));
-            }
-            Err(error) => {
-                let _ = events.send(AppEvent::Notice(
-                    t!("tui.cmd.grill_failed_fmt", err = error.to_string()).into_owned(),
-                ));
-            }
-        }
-    });
 }
 
 /// `/goal […]` 的参数 → `session/goal` 动作：空为查看，`edit <objective>` 改原文，

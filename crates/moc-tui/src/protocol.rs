@@ -256,6 +256,11 @@ pub enum AppEvent {
     },
     /// 非模态异步操作的用户可见提示。
     Notice(String),
+    /// 无正文的模式切换失败；成功由 PlanModeChanged / GrillChanged 确认。
+    PlanModeFailed {
+        session_id: String,
+        message: String,
+    },
     /// 只在用户主动切换权限成功后更新偏好；恢复会话、清空授权不触发。
     RememberYolo(bool),
     PermissionFailed {

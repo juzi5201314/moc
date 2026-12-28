@@ -385,7 +385,16 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
     // 无会话时右端只画 idle；左端仍能显示选区操作。
     let no_session = app.session.is_none();
     let mut model = app.model_display();
-    let status = app.status_label();
+    let mut status = app.mode_label();
+    let engine_cells = cell_width(&status);
+    let grill = app.grill_level();
+    if let Some(level) = grill {
+        status.push_str("·grill:");
+        status.push_str(level.as_str());
+        if inner >= 64 && app.entering_plan.is_none() {
+            status.push_str(" Alt+G");
+        }
+    }
     let mode = app
         .session
         .as_ref()
@@ -586,9 +595,21 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
     app.engine_area = Rect {
         x: status_start,
         y,
-        width: status_cells,
+        width: engine_cells,
         height: 1,
     };
+    if grill.is_some() && app.entering_plan.is_none() && app.modal.is_none() {
+        app.key_hits.push(labels::KeyHit {
+            area: Rect::new(
+                status_start + engine_cells + 1,
+                y,
+                status_cells - engine_cells - 1,
+                1,
+            ),
+            modifiers: crossterm::event::KeyModifiers::ALT,
+            code: crossterm::event::KeyCode::Char('g'),
+        });
+    }
     app.permission_tag_area = Rect {
         x: perm_start,
         y,

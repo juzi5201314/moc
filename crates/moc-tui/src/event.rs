@@ -571,6 +571,12 @@ async fn event_loop(
                         crate::refs::sync_prompt_atomic(app);
                     }
                     Some(AppEvent::Notice(message)) => app.set_notice(message),
+                    Some(AppEvent::PlanModeFailed { session_id, message }) => {
+                        if app.session.as_ref().is_some_and(|session| session.id == session_id) {
+                            app.entering_plan = None;
+                            app.set_notice(message);
+                        }
+                    }
                     Some(AppEvent::ChooseInitialPermission { generation, params, options }) => {
                         if app.session.is_none() && app.permission_generation == generation {
                             app.choose_initial_permission(params, options);

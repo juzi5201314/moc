@@ -6,7 +6,13 @@ import type { SketchDocument } from "@/components/sketch/types";
 import type { ImageComment } from "@/lib/image-attachments";
 import { createPaste, pasteToken, type TextPaste } from "@/lib/pastes";
 import { remapFileRefs, remapImageRefs, uniqueRefName } from "@/lib/refs";
-import type { ImageDetail, ImageSource, InputPart, PromptMode } from "@/protocol/types";
+import type {
+  GrillIntensity,
+  ImageDetail,
+  ImageSource,
+  InputPart,
+  PromptMode,
+} from "@/protocol/types";
 
 export type Attachment = {
   id: string;
@@ -57,6 +63,8 @@ export type Draft = {
   images: Attachment[];
   files: ComposerFile[];
   pastes?: TextPaste[];
+  /** 仅随尚未提交的 `/plan` 胶囊生效，不提前切换会话模式。 */
+  planGrill?: GrillIntensity;
   /** 从队列取回的提示按原模式重发，不再解析斜杠或 Shell。 */
   prompt?: { mode?: PromptMode; order: Array<string | number> };
 };
@@ -106,9 +114,11 @@ export const useComposer = create<ComposerState>()((set) => ({
   drafts: {},
   pending: {},
   setText: (sessionId, text) =>
-    set((state) => ({
-      drafts: { ...state.drafts, [sessionId]: { ...(state.drafts[sessionId] ?? EMPTY), text } },
-    })),
+    set((state) => {
+      const draft = { ...(state.drafts[sessionId] ?? EMPTY), text };
+      if (draft.planGrill && !/^[ \t]*\/plan(?:\s|$)/.test(text)) delete draft.planGrill;
+      return { drafts: { ...state.drafts, [sessionId]: draft } };
+    }),
   addPaste: (sessionId, paste) =>
     set((state) => {
       const draft = state.drafts[sessionId] ?? EMPTY;

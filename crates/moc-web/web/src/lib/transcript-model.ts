@@ -17,6 +17,7 @@ import type {
   FinishReason,
   GoalView,
   GrillDecision,
+  GrillIntensity,
   HistoryChildGroup,
   HistoryChildPreview,
   HistoryFileStat,
@@ -409,6 +410,10 @@ export type SessionView = {
   jobs: Record<string, JobInfo>;
   /** 当前会话目标（`goal_changed` 最新快照）；无目标为 null。 */
   goal: GoalView | null;
+  /** 从提交 `/plan` 到内核确认期间仅用于展示，不参与命令门控。 */
+  enteringPlan?: GrillIntensity;
+  /** exit_plan 已结束本轮访谈，但会话可能仍在 Plan 模式等待审阅。 */
+  planSubmitted: boolean;
   /** Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。 */
   grillDecisions: GrillDecision[];
   swarm: SwarmSummary | null;
@@ -455,6 +460,7 @@ export function createView(info: SessionInfo): SessionView {
     compactingId: null,
     jobs: {},
     goal: null,
+    planSubmitted: Boolean(info.pending_plans),
     grillDecisions: [],
     swarm: null,
     fusionPending: false,
@@ -2414,6 +2420,8 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "prompt_started":
+      view.enteringPlan = undefined;
+      view.planSubmitted = false;
       clearRetryNotice(view);
       clearTransientNotice(view);
       clearTrailingTurnErrors(view);
@@ -3024,6 +3032,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.info.autonomy = update.autonomy;
       break;
     case "plan_mode_changed":
+      // 预选非关闭档时，内核先通知进入 Plan，再通知 Grill 档位。
+      if (!update.active || view.enteringPlan === "off") view.enteringPlan = undefined;
+      view.planSubmitted = false;
       view.info.plan_active = update.active;
       if (!update.active) {
         view.info.grill = "off";
@@ -3031,6 +3042,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       }
       break;
     case "grill_changed":
+      view.enteringPlan = undefined;
       view.info.grill = update.intensity;
       break;
     case "grill_decisions_updated":
@@ -3066,6 +3078,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "plan_impossible": {
+      view.planSubmitted = true;
       const review = view.planReviews.find(
         (item) => item.review_id === update.conclusion.review_id,
       );
@@ -3073,6 +3086,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "plan_submitted": {
+      view.planSubmitted = true;
       const plan = update.plan;
       const index = view.plans.findIndex((item) => item.plan_id === plan.plan_id);
       if (index >= 0) view.plans[index] = plan;

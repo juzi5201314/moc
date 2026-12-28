@@ -228,6 +228,77 @@ async fn mid_body_slash_completion_hoists_wrapper_and_runs_instant_command_prese
 }
 
 #[tokio::test]
+async fn plan_chip_grill_applies_to_first_prompt_and_clears_with_chip() {
+    use moc_protocol::GrillIntensity;
+
+    let (core, connection, mut app, _events, _root) = app_with_core().await;
+    let session_id = app.session.as_ref().unwrap().id.clone();
+    let cycle = |app: &mut App| handle_key(app, &connection, KeyModifiers::ALT, KeyCode::Char('g'));
+    app.prompt.insert_str_raw("/plan ");
+    app.prompt_changed();
+    assert!(app.status_label().contains("grill:off"));
+    draw_frame(&mut app, 100, 24);
+    let hit = app
+        .key_hits
+        .iter()
+        .find(|hit| hit.modifiers == KeyModifiers::ALT && hit.code == KeyCode::Char('g'))
+        .expect("Grill 档位应能点击")
+        .area;
+    handle_mouse_with_connection(&mut app, &connection, left_click(hit.x, hit.y));
+    assert!(app.status_label().contains("grill:quick"));
+    assert!(!app.session.as_ref().unwrap().plan_active);
+    app.prompt.clear();
+    app.prompt_changed();
+    assert!(!app.status_label().contains("grill:"));
+
+    app.prompt.insert_str_raw("/plan ");
+    app.prompt_changed();
+    assert!(app.status_label().contains("grill:off"));
+    cycle(&mut app);
+    cycle(&mut app);
+    app.prompt.insert_str_raw("设计接口");
+    app.prompt_changed();
+    assert_eq!(app.prompt_text(), "/plan 设计接口");
+    commit_prompt(&mut app, &connection);
+    assert!(app.status_label().contains("grill:balanced"));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let loaded = connection
+                .client
+                .call::<SessionLoad>(SessionLoadParams {
+                    session_id: session_id.clone(),
+                    read_only: true,
+                    max_entries: None,
+                    omit_auxiliary: true,
+                })
+                .await
+                .unwrap();
+            if loaded.session.grill == GrillIntensity::Balanced {
+                assert!(loaded.session.plan_active);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("首条提示应同时切入 Plan 并设置 Grill 强度");
+    apply_update(&mut app, SessionUpdate::PlanModeChanged { active: true });
+    assert!(app.status_label().contains("grill:balanced"));
+    apply_update(
+        &mut app,
+        SessionUpdate::GrillChanged {
+            intensity: GrillIntensity::Off,
+        },
+    );
+    assert!(app.status_label().contains("grill:off"));
+    apply_update(&mut app, SessionUpdate::PlanModeChanged { active: false });
+    assert!(!app.status_label().contains("grill:"));
+
+    connection.shutdown().await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn terminal_event_arrows_preserve_completion_selection() {
     let (core, connection, mut app) = setup_test_app().await;
     app.prompt.insert_str_raw("/co");

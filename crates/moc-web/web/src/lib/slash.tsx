@@ -577,16 +577,19 @@ export function runSlash(
       );
       break;
     case "plan": {
+      const submitted = attachments?.sentDraft ?? composer.drafts[sessionId];
+      const grill = ctx.planActive ? undefined : submitted?.planGrill;
       if (invocation.promptText || hasAttachments) {
-        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+        if (submitted) stashSubmittedDraft(sessionId, submitted);
         void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
           enterPlan: true,
+          grill,
           ...uploadOpts,
         });
         break;
       }
       const active = !ctx.planActive;
-      void togglePlanMode(sessionId, active)
+      void togglePlanMode(sessionId, active, grill)
         .then(() => {
           toast(active ? t("slash.plan_on") : t("slash.plan_off"));
         })

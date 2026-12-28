@@ -203,6 +203,10 @@ pub struct App {
     pub todos: Vec<TodoPhase>,
     /// 当前会话目标（`GoalChanged` 最新快照）；无目标为 `None`。
     pub goal: Option<moc_protocol::methods::GoalView>,
+    /// `/plan` 已发送，等待内核确认模式切换。
+    pub entering_plan: Option<moc_protocol::GrillIntensity>,
+    /// `exit_plan` 已结束本轮访谈，审阅期间仍可处于 Plan 模式。
+    pub plan_submitted: bool,
     /// Plan 周期内的访谈决策面包屑列表（1–2 词短签 + 完整问答）。
     pub grill_decisions: Vec<moc_protocol::methods::GrillDecision>,
     /// 决策总览只读浮层的滚动偏移；`Some` 时覆盖显示而不破坏底层 Ask 草稿。
@@ -642,6 +646,8 @@ impl App {
             scroll_max_offset: 0,
             todos: Vec::new(),
             goal: None,
+            entering_plan: None,
+            plan_submitted: false,
             grill_decisions: Vec::new(),
             grill_decisions_overlay: None,
             fusion_pending: false,

@@ -24,7 +24,13 @@ import type {
 import { type ComposerFile, type Draft, takeSubmittedDraft, useComposer } from "./composer";
 import { dismissStartupTip } from "./connection";
 import { migrateDraftFiles } from "./files";
-import { newSession, openSession, setSessionAutonomy, syncEntryIds } from "./lifecycle";
+import {
+  newSession,
+  openSession,
+  setEnteringPlan,
+  setSessionAutonomy,
+  syncEntryIds,
+} from "./lifecycle";
 import { usePanel } from "./panel";
 import { draftPermission, permissionOptions, requireAvailable } from "./permissions";
 import { useSessions } from "./sessions";
@@ -40,7 +46,7 @@ export type SendOptions = {
   enterPlan?: boolean;
   /** 原子创建并激活持久目标后再执行首轮提示（`/goal <objective>` 用）。 */
   enterGoal?: boolean;
-  /** 原子设置 Grill 访谈强度后再执行本条提示（`/grill [level] <prompt>` 用）。 */
+  /** 结合 enterPlan 原子设置 Grill 强度，首轮提示即生效。 */
   grill?: GrillIntensity;
   swarm?: boolean;
   echo?: boolean;
@@ -228,11 +234,15 @@ export async function sendPrompt(
   if (isSessionSyncing(sessionId)) return;
   if (prompt.length === 0 && !options.uploads?.files.length) return;
   const submittedDraft = takeSubmittedDraft(sessionId) ?? options.uploads?.draft;
+  const entering =
+    options.enterPlan && !useTranscript.getState().bySession[sessionId]?.info.plan_active;
+  if (entering) setEnteringPlan(sessionId, options.grill ?? "off");
   let input = prompt;
   let target: string;
   try {
     target = await materialize(sessionId);
   } catch (error) {
+    if (entering) setEnteringPlan(sessionId);
     if (submittedDraft) restoreDraftIfIdle(sessionId, submittedDraft);
     if (!isTransportClosed(error)) {
       useTranscript
@@ -253,6 +263,7 @@ export async function sendPrompt(
       );
       input = [...input, ...uploaded];
     } catch (error) {
+      if (entering) setEnteringPlan(target);
       useComposer.getState().restore(target, options.uploads.draft);
       useTranscript
         .getState()
@@ -308,6 +319,8 @@ export async function sendPrompt(
         return;
       }
       reportError(t("act.send_failed", { error: errorText(error) }));
+    } finally {
+      if (entering) setEnteringPlan(target);
     }
   });
 }

@@ -762,6 +762,8 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             });
         }
         SessionUpdate::PromptStarted { .. } => {
+            app.entering_plan = None;
+            app.plan_submitted = false;
             app.persistent_deadline = None;
             app.prompt_running = true;
             app.ctrl_c_pending = None;
@@ -803,6 +805,11 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
         }
         SessionUpdate::PlanModeChanged { active } => {
+            app.plan_submitted = false;
+            // 预选非关闭档时还有紧随其后的 GrillChanged，避免中途闪回 off。
+            if !active || app.entering_plan == Some(moc_protocol::GrillIntensity::Off) {
+                app.entering_plan = None;
+            }
             if let Some(session) = app.session.as_mut() {
                 session.plan_active = active;
                 if !active {
@@ -815,6 +822,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
         }
         SessionUpdate::GrillChanged { intensity } => {
+            app.entering_plan = None;
             if let Some(session) = app.session.as_mut() {
                 session.grill = intensity;
             }
@@ -849,6 +857,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::TodoReminder { .. } => app.push_todo_reminder(),
         // unattended 时不弹审阅；自动批准由 apply_update_and_refresh 发起。
         SessionUpdate::PlanSubmitted { plan } => {
+            app.plan_submitted = true;
             if !app.session.as_ref().is_some_and(|session| {
                 session.autonomy == moc_protocol::SessionAutonomy::Unattended
             }) {
@@ -904,6 +913,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
         }
         SessionUpdate::PlanImpossible { conclusion } => {
+            app.plan_submitted = true;
             if matches!(&app.modal, Some(Modal::Plan { .. })) {
                 app.set_modal(None);
             }
