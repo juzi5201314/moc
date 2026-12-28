@@ -158,6 +158,10 @@ impl Process {
                 let (program, argv) = crate::limits::wrap(wrapped.program, wrapped.args, limits);
                 let mut command = Command::new(program);
                 args.proxy.apply(command.as_std_mut());
+                #[cfg(windows)]
+                if let Some(path) = shell.bash_tool_path() {
+                    command.env("PATH", path);
+                }
                 command
                     .current_dir(&cwd)
                     .args(argv)
@@ -534,6 +538,9 @@ fn run_pty(
             crate::shell::ShellKind::Bash | crate::shell::ShellKind::GitBash
         ) {
             builder.env("PS1", "");
+            if let Some(path) = shell.bash_tool_path() {
+                builder.env("PATH", path);
+            }
         }
         for (key, value) in user_env {
             builder.env(key, value);

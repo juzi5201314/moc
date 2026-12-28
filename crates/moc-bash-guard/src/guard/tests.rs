@@ -288,6 +288,7 @@ fn windows_and_git_bash_root_variants_require_strict_confirmation() {
         "rm -rf /d/",
         "rm -rf D:/",
         "rm -rf /mnt/c",
+        "rm -rf /cygdrive/d",
         "rm -rf /",
         "rm -rf ~",
         "rm -rf $HOME",
@@ -305,6 +306,24 @@ fn windows_and_git_bash_root_variants_require_strict_confirmation() {
             matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session),
             "Git Bash/POSIX 盘根变体必须确认且禁止 allow_session: {cmd} -> {verdict:?}"
         );
+    }
+}
+
+#[test]
+fn cygwin_drive_roots_are_not_session_grantable() {
+    for root in ["/cygdrive", "/cygdrive/c", "/cygdrive/D"] {
+        let dir = paths::normalize_absolute_path(Path::new(root)).unwrap();
+        assert!(!dir.is_safe_grant_dir());
+        assert!(paths::is_within_dir_critical(&dir));
+        let ws = r"C:\work\project";
+        let verdict = eval_in(
+            &format!("rm -rf {root}"),
+            Some(ShellKind::Bash),
+            ws,
+            ws,
+            &defaults(),
+        );
+        assert!(matches!(verdict, GuardVerdict::Confirm(ref f) if !f.allow_session));
     }
 }
 
