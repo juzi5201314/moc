@@ -26,11 +26,13 @@ pub use moc_shared::catalog;
 pub mod discovery;
 pub mod editor;
 pub mod model;
+pub mod network;
 pub(crate) use moc_shared::parameters;
 pub use moc_shared::presets;
 mod schema;
 pub mod selection;
 pub mod web;
+pub mod web_session_meta;
 
 pub use model::{ModelCapabilities, ROLE_INHERIT, ROLE_LOCAL, ThinkingLevel};
 pub use schema::{
@@ -97,6 +99,8 @@ pub struct ResolvedConfig {
     /// `.agents` 用户级约定（`~/.agents/mcp.json`、`~/.agents/skills`）的挂靠
     /// 目录；来自 [`CoreConfig::user_home`]，未配置时取真实用户主目录。
     pub user_home: Option<PathBuf>,
+    pub network: std::sync::Arc<network::Network>,
+    pub(crate) fetch_pool: std::sync::Arc<std::sync::OnceLock<reqwest::Client>>,
     pub roles: ModelRoles,
     pub auto_plan_review: bool,
     /// `[models.fusion]` 的默认组合；两侧都为空表示未配置。
@@ -138,6 +142,12 @@ fn use_bash_rule_defaults(defaults: &mut Value) {
 }
 
 impl ResolvedConfig {
+    pub(crate) fn browser_config(&self) -> moc_browser::BrowserConfig {
+        self.tools
+            .browser
+            .to_runtime_config(&self.home, &self.network.browser)
+    }
+
     /// 读取内置默认、全局配置与命令行覆盖层。
     pub fn load(config: &CoreConfig) -> Result<Self, CoreError> {
         Self::load_with_settings(config, None)
@@ -192,7 +202,14 @@ impl ResolvedConfig {
     pub fn for_project(&self, cwd: impl AsRef<Path>) -> Result<Self, CoreError> {
         let cwd = expand_home_path(cwd.as_ref());
         let mut raw = self.base_raw.clone();
-        merge_optional_file(&mut raw, &cwd.join(".moc").join("config.toml"))?;
+        // 从用户主目录启动时，.moc 本身可能就是全局配置目录。
+        let project_dir = cwd.join(".moc");
+        if project_dir != self.home {
+            let mut project = Value::Table(Default::default());
+            merge_optional_file(&mut project, &project_dir.join("config.toml"))?;
+            network::reject_project(&project)?;
+            merge_value(&mut raw, project);
+        }
         for overlay in &self.overlays {
             merge_required_file(&mut raw, overlay)?;
         }
@@ -440,7 +457,8 @@ impl ResolvedConfig {
         })?;
         document.tools.bash.explicit_deny_patterns = explicit_deny_patterns;
         crate::pricing::validate_pricing_config(&document.models.pricing)?;
-        let providers = resolve_catalog(&document.providers)?;
+        let network = document.network.resolve()?;
+        let providers = resolve_catalog(&document.providers, &network.models)?;
         validate_models(&document.models, &providers)?;
         if document.swarm.max_members == 0 {
             return Err(CoreError::Config(t!("core.swarm.limit").into_owned()));
@@ -492,6 +510,8 @@ impl ResolvedConfig {
             home,
             cwd,
             user_home,
+            network: std::sync::Arc::new(network),
+            fetch_pool: Default::default(),
             roles: document.models.roles,
             auto_plan_review: document.plan.review.mode == schema::ReviewMode::Auto,
             swarm: document.swarm,

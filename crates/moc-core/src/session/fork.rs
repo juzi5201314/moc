@@ -89,6 +89,7 @@ fn resolve_fork_cut(
         message,
         bash,
         agent,
+        goal,
         reminder,
         ..
     } = &entries[target]
@@ -98,7 +99,12 @@ fn resolve_fork_cut(
         ));
     };
 
-    if message.role == Role::User && bash.is_none() && agent.is_none() && reminder.is_none() {
+    if message.role == Role::User
+        && bash.is_none()
+        && agent.is_none()
+        && goal.is_none()
+        && reminder.is_none()
+    {
         return Ok((target, Some(entries[target].clone())));
     }
 
@@ -121,7 +127,7 @@ fn resolve_fork_cut(
             }
             end += 1;
         }
-        // 紧随该轮工具结果或回复落盘的轮内状态条目一并纳入，遇下一条消息或配置变更即停。
+        // 紧随该轮工具结果或回复写入的轮内状态条目一并纳入，遇下一条消息或配置变更即停。
         while end < entries.len()
             && matches!(
                 &entries[end],
@@ -152,6 +158,8 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::FusionPending { .. }
             | Entry::FusionHandoff { .. }
             | Entry::SessionSuspend { .. }
+            | Entry::DegradationNotice { .. }
+            | Entry::DegradationDismiss { .. }
             | Entry::WorkflowActivated { .. }
     )
 }
@@ -272,7 +280,7 @@ impl SessionTable {
         }
         let source_paths = source_record.paths.clone();
 
-        // 他端持锁（本进程无写租约）且磁盘已更新时直接读盘，确保分叉基于最新落盘状态。
+        // 他端持锁（本进程无写租约）且磁盘已更新时直接读盘，确保分叉基于最新持久化状态。
         let read_from_disk = if source_record.lease.lock().is_none() {
             let file_slot = source_record.file.lock().await;
             match file_slot.as_ref() {

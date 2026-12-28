@@ -168,12 +168,13 @@ pub use resources::{
 pub use session::ContextCompaction;
 pub use session::{
     CompactResult, CompactStage, ContextContentResult, ContextContentSection, ContextReadResult,
-    ContextUsageResult, ContextUsageSection, FailureCategory, FailurePhase, GoalAction,
+    ContextUsageResult, ContextUsageSection, DegradationNoticeInfo, FailureCategory, FailurePhase, GoalAction,
     GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, ModelSwitchOverflow, ModelUsageSummary,
     PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SessionAutonomy, SessionCompact,
     SessionCompactParams, SessionContext, SessionContextClose, SessionContextCloseParams,
     SessionContextContent, SessionContextContentParams, SessionContextParams, SessionContextRead,
-    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionEngine, SessionFork,
+    SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionDismissDegradation,
+    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionEngine, SessionFork,
     SessionForkParams, SessionForkResult, SessionGoal,
     SessionGoalParams, SessionGoalResult, SessionInfo, SessionList, SessionListParams,
     SessionListResult, SessionLoad, SessionLoadPage, SessionLoadPageParams, SessionLoadPageResult,
@@ -204,8 +205,11 @@ pub use update::{
 pub use web::{
     DEFAULT_WEB_CODE_FONT_SIZE, DEFAULT_WEB_FONT_SIZE, MAX_WEB_CODE_FONT_SIZE, MAX_WEB_FONT_SIZE,
     MIN_WEB_CODE_FONT_SIZE, MIN_WEB_FONT_SIZE, WebChatWidth, WebContextIndicator, WebDetailLevel,
-    WebSketchStyle, WebState, WebStateDocument, WebStateGet, WebStateGetParams, WebStateSave,
-    WebStateSaveParams, WebStateUpdated, WebSubmitAction, WebTheme,
+    WebDismissedAlertClearMask, WebDismissedAlerts, WebSessionMeta, WebSessionMetaDocument,
+    WebSessionMetaGet, WebSessionMetaGetParams, WebSessionMetaPatch, WebSessionMetaPatchParams,
+    WebSessionMetaUpdated, WebSketchStyle, WebState, WebStateDocument, WebStateGet,
+    WebStateGetParams, WebStateSave, WebStateSaveParams, WebStateUpdated, WebSubmitAction,
+    WebTheme,
 };
 pub use workspace::{
     GitBranchEntry, GitOperation, GitRemoteBranchEntry, GitSwitchBlockReason, GitSwitchDirtyPolicy,
@@ -278,6 +282,10 @@ mod tests {
                 <SessionSetFastMode as Method>::NAME,
                 "session/set_fast_mode",
             ),
+            (
+                <SessionDismissDegradation as Method>::NAME,
+                "session/dismiss_degradation",
+            ),
             (<SessionGoal as Method>::NAME, "session/goal"),
             (<SessionPlanMode as Method>::NAME, "session/plan_mode"),
             (<SessionSetGrill as Method>::NAME, "session/set_grill"),
@@ -331,6 +339,11 @@ mod tests {
             (<WorkspaceGitSwitch as Method>::NAME, "workspace/git_switch"),
             (<WebStateGet as Method>::NAME, "web/state"),
             (<WebStateSave as Method>::NAME, "web/state_save"),
+            (<WebSessionMetaGet as Method>::NAME, "web/session_meta"),
+            (
+                <WebSessionMetaPatch as Method>::NAME,
+                "web/session_meta_patch",
+            ),
             (<AgentList as Method>::NAME, "agent/list"),
             (<AgentMessage as Method>::NAME, "agent/message"),
             (<AgentStop as Method>::NAME, "agent/stop"),
@@ -367,6 +380,10 @@ mod tests {
             (<SkillsProgress as Method>::NAME, "skills/progress"),
             (<SkillsChangedMethod as Method>::NAME, "skills/changed"),
             (<WebStateUpdated as Method>::NAME, "web/state_updated"),
+            (
+                <WebSessionMetaUpdated as Method>::NAME,
+                "web/session_meta_updated",
+            ),
             (<McpStatusUpdated as Method>::NAME, "mcp/status_updated"),
             (<PricingUpdated as Method>::NAME, "pricing/updated"),
         ];
@@ -401,6 +418,7 @@ mod tests {
         client::<SessionSetAutonomy>();
         client::<SessionSetModel>();
         client::<SessionSetFastMode>();
+        client::<SessionDismissDegradation>();
         client::<SessionGoal>();
         client::<SessionPlanMode>();
         client::<SessionSetGrill>();
@@ -421,6 +439,9 @@ mod tests {
         server_notification::<SkillsProgress>();
         server_notification::<SkillsChangedMethod>();
         server_notification::<WebStateUpdated>();
+        client::<WebSessionMetaGet>();
+        client::<WebSessionMetaPatch>();
+        server_notification::<WebSessionMetaUpdated>();
         server_notification::<PricingUpdated>();
         client::<McpList>();
         client::<McpReconnect>();

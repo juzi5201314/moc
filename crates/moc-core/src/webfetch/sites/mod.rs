@@ -142,6 +142,7 @@ pub(super) mod test_support {
         cancel: &'a CancellationToken,
     ) -> HttpFetcher<'a> {
         HttpFetcher {
+            client: crate::webfetch::client(&moc_network::Route::direct()),
             timeout: Duration::from_secs(5),
             max_bytes: 1024 * 1024,
             batch,

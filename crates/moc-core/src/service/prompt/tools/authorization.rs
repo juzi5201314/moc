@@ -36,6 +36,7 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
             "E_PERMISSION_UNAVAILABLE",
             "This frontend cannot show permission prompts; approve from an interactive frontend or switch the session permission".to_owned(),
         ),
+        Authorization::Interrupted => return super::cancelled_outcome(),
         Authorization::Allowed(_) => unreachable!("denied_outcome 不处理允许结果"),
     };
     ToolOutcome {
@@ -53,15 +54,26 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
 /// 按命令逐项复检临时豁免；整条获准时才继续执行。
 pub(super) async fn check_bash_guard(
     ctx: &ToolCtx,
-    tool_call_id: &str,
+    tool_call_id: Option<&str>,
     command: &str,
     shell_kind: Option<crate::shell::ShellKind>,
     cwd: &std::path::Path,
-    env: Option<&std::collections::BTreeMap<String, String>>,
-    os_sandboxed: bool,
+    args: &Value,
 ) -> Result<Option<ToolOutcome>, CoreError> {
     use crate::tools::bash::{GuardContext, GuardVerdict, guard_command};
 
+    let requests_full_escalation =
+        args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
+    let os_sandboxed = !ctx.permission.is_unsandboxed() && !requests_full_escalation;
+    let extra_env = args
+        .get("env")
+        .filter(|_| !os_sandboxed)
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect::<std::collections::BTreeMap<String, String>>()
+        });
     const MAX_GUARD_CONFIRM_ROUNDS: usize = 8;
     for _ in 0..MAX_GUARD_CONFIRM_ROUNDS {
         let core = std::sync::Arc::clone(&ctx.core);
@@ -70,7 +82,7 @@ pub(super) async fn check_bash_guard(
         let command_owned = command.to_owned();
         let workspace = ctx.cwd.clone();
         let cwd_owned = cwd.to_path_buf();
-        let env_owned = env.cloned();
+        let env_owned = extra_env.clone();
         let verdict = moc_shared::task::spawn_blocking(move || {
             let config = core
                 .project_config(&workspace)
@@ -99,6 +111,9 @@ pub(super) async fn check_bash_guard(
                 return Ok(Some(ToolOutcome::failure(code, message)));
             }
             Ok(GuardVerdict::Confirm(finding)) => finding,
+        };
+        let Some(tool_call_id) = tool_call_id else {
+            return Ok(Some(denied_outcome(Authorization::Denied)));
         };
         match confirm_dangerous(ctx, tool_call_id, command, &finding).await? {
             DangerousConfirm::ApprovedCommand => return Ok(None),
@@ -165,6 +180,7 @@ async fn confirm_dangerous(
     {
         PermissionAnswer::Unavailable => Ok(DangerousConfirm::Denied(Authorization::Unavailable)),
         PermissionAnswer::Dismissed => Ok(DangerousConfirm::Denied(Authorization::Denied)),
+        PermissionAnswer::Interrupted => Ok(DangerousConfirm::Denied(Authorization::Interrupted)),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
             Ok(DangerousConfirm::ApprovedCommand)
         }
@@ -618,6 +634,7 @@ pub(super) async fn request_paths(
     {
         PermissionAnswer::Unavailable => Ok(Authorization::Unavailable),
         PermissionAnswer::Dismissed => Ok(Authorization::Denied),
+        PermissionAnswer::Interrupted => Ok(Authorization::Interrupted),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
             let (grants, authorized_paths) = moc_shared::task::spawn_blocking(move || {
                 let mut grants = crate::sandbox::SandboxGrants::default();
@@ -787,6 +804,7 @@ pub(super) async fn authorize_bash(
     {
         PermissionAnswer::Unavailable => Ok(Authorization::Unavailable),
         PermissionAnswer::Dismissed => Ok(Authorization::Denied),
+        PermissionAnswer::Interrupted => Ok(Authorization::Interrupted),
         PermissionAnswer::Selected(option) if option == "allow_once" => {
             Ok(Authorization::Allowed(AllowedExecution {
                 permission: target,
@@ -876,6 +894,23 @@ pub(super) async fn ask_permission(
     let request_id = crate::ids::entry_id();
     // 插件有机会在询问用户之前代答，但只能代替一次：会话级授权仍由人选择。
     let plugin_context = ctx.plugin_call_context();
+    // 权限钩子可写插件状态，和工具钩子共用同一条派发记录。
+    if plugin_context.writable
+        && (ctx
+            .plugins
+            .has_hook(moc_plugin::HookKind::PermissionRequested)
+            || ctx
+                .plugins
+                .has_hook(moc_plugin::HookKind::PermissionResolved))
+    {
+        super::prepare_dispatch(ctx, true)
+            .await
+            .map_err(|error| CoreError::Tool(error.to_string()))?;
+        if ctx.cancel.is_cancelled() || ctx.permission_epoch.changed.is_cancelled() {
+            return Ok(PermissionAnswer::Interrupted);
+        }
+        super::start_dispatch(ctx);
+    }
     let event = crate::service::plugin_events::permission_request_payload(
         &ctx.prompt_id,
         &request_id,
@@ -887,7 +922,8 @@ pub(super) async fn ask_permission(
     );
     let option = tokio::select! {
         biased;
-        _ = ctx.permission_epoch.changed.cancelled() => return Ok(PermissionAnswer::Dismissed),
+        _ = ctx.cancel.cancelled() => return Ok(PermissionAnswer::Interrupted),
+        _ = ctx.permission_epoch.changed.cancelled() => return Ok(PermissionAnswer::Interrupted),
         option = ctx.plugins.permission_requested(&event, &plugin_context) => option,
     };
     if let Some(option) = option {
@@ -946,8 +982,10 @@ pub(super) async fn ask_permission(
         crate::service::interactions::InteractionOutcome::Unavailable(_) => {
             (None, PermissionAnswer::Unavailable)
         }
+        crate::service::interactions::InteractionOutcome::Cancelled => {
+            (None, PermissionAnswer::Interrupted)
+        }
         crate::service::interactions::InteractionOutcome::Dismissed
-        | crate::service::interactions::InteractionOutcome::Cancelled
         | crate::service::interactions::InteractionOutcome::Answered(_) => {
             (None, PermissionAnswer::Dismissed)
         }

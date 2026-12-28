@@ -658,11 +658,21 @@ fn apply_edit(
                 );
                 return Ok(());
             }
-            anyhow::ensure!(
-                !value.is_empty() && !value.chars().any(char::is_control),
-                "{}",
-                t!("tui.form.title_lang_custom_invalid")
-            );
+            if path.first().is_some_and(|root| root == "network") {
+                anyhow::ensure!(
+                    matches!(value.split_once("://"), Some(("http" | "https" | "socks5" | "socks5h", host)) if !host.is_empty())
+                        && !value.contains('@')
+                        && !value.chars().any(char::is_whitespace),
+                    "{}",
+                    t!("tui.form.proxy_hint")
+                );
+            } else {
+                anyhow::ensure!(
+                    !value.is_empty() && !value.chars().any(char::is_control),
+                    "{}",
+                    t!("tui.form.title_lang_custom_invalid")
+                );
+            }
             panel.commit(label, app, connection, |panel| {
                 panel.set_value(path, json!(value));
                 Ok(Store::of(path))

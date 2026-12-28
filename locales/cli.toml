@@ -117,9 +117,6 @@ desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current 
 [cli.commands.sessions]
 desc = { zh = "列出会话", en = "List sessions" }
 
-[cli.commands.pause]
-desc = { zh = "暂停当前会话及子代理，保留进度供 /retry 恢复", en = "Pause this session and its subagents; preserve progress for /retry" }
-
 [cli.commands.cancel]
 desc = { zh = "取消当前提示（运行中按 Ctrl+C）", en = "Cancel the current prompt (Ctrl+C while running)" }
 
@@ -196,8 +193,6 @@ flag_disabled = { zh = "/%{name} 依赖的特性 %{flag} 已禁用（见 /featur
 nested_command = { zh = "不能在 /%{cmd} 中嵌套执行 /%{nested}；请分步执行。", en = "Cannot nest /%{nested} inside /%{cmd}; run them separately." }
 cancelled = { zh = "提示取消请求已发送", en = "Prompt cancellation sent" }
 no_prompt_running = { zh = "当前没有进行中的提示", en = "No prompt is running" }
-paused = { zh = "已暂停并保存进度（%{agents} 个子代理）；输入 /retry 可继续。", en = "Paused and saved progress (%{agents} subagents); run /retry to resume." }
-nothing_to_pause = { zh = "当前会话没有需要暂停的活跃任务。", en = "Nothing active to pause in this session." }
 usage_plugins = { zh = "用法：/plugins [reload]", en = "Usage: /plugins [reload]" }
 usage_mcp = { zh = "用法：/mcp [reconnect [server]]", en = "Usage: /mcp [reconnect [server]]" }
 usage_usage = { zh = "用法：/usage [pricing|refresh [source]]", en = "Usage: /usage [pricing|refresh [source]]" }
@@ -271,6 +266,7 @@ field_model = { zh = "model", en = "model" }
 field_effort = { zh = "thinking effort", en = "thinking effort" }
 mismatch_field = { zh = "%{label} %{requested} → %{reported}", en = "%{label} %{requested} → %{reported}" }
 upstream_mismatch = { zh = "\n[警告：上游生效配置与请求不一致：%{detail}]", en = "\n[Warning: upstream effective config differs from request: %{detail}]" }
+degradation_notice = { zh = "\n[警告（实验性）：疑似上游路由异常或模型降智：%{summary}]", en = "\n[Warning (experimental): suspected upstream routing anomaly or model degradation: %{summary}]" }
 error = { zh = "\n[错误：%{message}]", en = "\n[Error: %{message}]" }
 engine = { zh = "\n[Engine: %{engine}]", en = "\n[Engine: %{engine}]" }
 autonomy = { zh = "\n[Autonomy: %{autonomy}]", en = "\n[Autonomy: %{autonomy}]" }

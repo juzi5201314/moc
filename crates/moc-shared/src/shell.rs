@@ -15,7 +15,7 @@ use std::time::Duration;
 use moc_i18n::t;
 use moc_protocol::ShellTestResult;
 
-pub use moc_env_types::ShellKind;
+pub use moc_env_types::{ChildKind, ShellKind};
 
 /// 选中的 shell：类型与可执行文件路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,7 +236,7 @@ pub async fn probe_choice(choice: &ShellChoice) -> ShellTestResult {
     let kind_name = choice.display_name();
     let path_str = choice.program.display().to_string();
 
-    let mut std_cmd = std::process::Command::new(&choice.program);
+    let mut std_cmd = ChildKind::Shell.command(&choice.program);
     apply_arguments(&mut std_cmd, choice, PROBE_COMMAND);
     std_cmd
         .stdin(Stdio::null())

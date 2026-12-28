@@ -313,7 +313,7 @@ impl EmbeddedConnection {
     }
 }
 
-/// 新会话优先遵从项目的沙盒范围。仅在默认 Full 下沿用本前端记住的 YOLO 开关。
+/// 新会话优先遵从项目的沙盒范围。仅在默认 Full 下恢复本前端记住的 YOLO 开关。
 pub(crate) async fn new_session(
     client: &ClientHandle,
     yolo: bool,

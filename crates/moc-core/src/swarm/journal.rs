@@ -79,6 +79,11 @@ pub(super) struct State {
     /// 跳读只标记实际读出的帖子；连续前缀推进时收回稀疏项。
     pub ahead: BTreeMap<String, BTreeSet<u64>>,
     pub watch: Watch,
+    /// 已向协调者发过一次性故障通知的成员名与模型选择器，避免同一次故障反复唤醒协调者刷爆上下文。
+    #[serde(default)]
+    pub notified_failed_members: BTreeSet<String>,
+    #[serde(default)]
+    pub notified_failed_models: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +131,8 @@ pub(crate) struct Store {
     pub(super) live: Option<ClientCapabilitySnapshot>,
     pub(super) timer: Option<CancellationToken>,
     pub(super) running: HashSet<String>,
+    /// 正在 `AgentSupervisor` 后台队列中静默等待自动恢复的工蜂子会话 ID。
+    pub(super) recovering: HashSet<String>,
     pub(super) blocked: HashSet<String>,
     /// 只有正在正常收尾的同一次操作才能自动批准，绝不序列化这项资格。
     pub(super) submitted_by: Option<String>,
@@ -144,18 +151,20 @@ impl Store {
     pub(super) fn disarm(&mut self) {
         self.live = None;
         self.submitted_by = None;
+        self.recovering.clear();
         self.blocked.clear();
         if let Some(timer) = self.timer.take() {
             timer.cancel();
         }
     }
 
-    /// 蜂群是否仍处于进程内活跃或布防态（运行中、排队投递、待自动审批、监控计时或已布防的未收尾阶段）。
+    /// 蜂群是否仍处于进程内活跃或布防态（运行中、自动恢复中、排队投递、待自动审批、监控计时或已布防的未收尾阶段）。
     ///
     /// 用于阻止空闲维护误回收根会话运行时而意外解除蜂群布防；
     /// 已完成（`Complete` 且无在途/待投递）、已暂停（`disarm`）或已关闭（`Off`）的蜂群可安全回收。
     pub(crate) fn keeps_runtime_alive(&self) -> bool {
         if !self.running.is_empty()
+            || !self.recovering.is_empty()
             || !self.blocked.is_empty()
             || self.timer.is_some()
             || self.submitted_by.is_some()
@@ -975,7 +984,7 @@ impl Tx {
             .await?;
         self.staged.ids.retain(|id| !commit.sessions.contains(id));
         if let Some(roll) = rolled {
-            // 根会话提交已落盘，此时安全回收已被滚动基线取代的旧 `.jsonl` 与上一代基线文件。
+            // 根会话提交已写入磁盘，此时安全回收已被滚动基线取代的旧 `.jsonl` 与上一代基线文件。
             let old_base_path = roll.old_base_path;
             let _ = moc_shared::task::spawn_blocking(move || {
                 let _ = write_atomic_bytes(&file_path, b"", false);
@@ -998,6 +1007,7 @@ impl Tx {
                 self.store.reset_history();
                 // 启动轮已在锁内登记为协调者；只清掉上一个群的成员预留。
                 self.store.running.retain(|id| id == &self.root);
+                self.store.recovering.clear();
             }
             if let Some(delta) = delta {
                 self.store.posts_bytes = self
@@ -1043,6 +1053,43 @@ impl Tx {
         }
         Ok(())
     }
+}
+
+/// 冷扫描兼容旧版日志（`SwarmPulse.workers` 缺失时）读取状态槽统计活跃非辅助工蜂数。
+pub(crate) fn cold_active_workers(sidecar: &Path, swarm_id: &str, revision: u64) -> Option<usize> {
+    if uuid::Uuid::parse_str(swarm_id).is_err() {
+        return None;
+    }
+    #[derive(Deserialize)]
+    struct MinimalCheckpoint {
+        state: MinimalState,
+    }
+    #[derive(Deserialize)]
+    struct MinimalState {
+        view: MinimalView,
+    }
+    #[derive(Deserialize)]
+    struct MinimalView {
+        members: Vec<MinimalMember>,
+    }
+    #[derive(Deserialize)]
+    struct MinimalMember {
+        #[serde(default)]
+        kind: Option<moc_protocol::methods::SwarmKind>,
+        status: SwarmStatus,
+    }
+    let state_file = sidecar
+        .join("swarm")
+        .join(format!("{swarm_id}.state.{}.zst", revision & 1));
+    let checkpoint: MinimalCheckpoint = read_zstd_json(&state_file).ok()?;
+    let workers = checkpoint
+        .state
+        .view
+        .members
+        .iter()
+        .filter(|m| m.status != SwarmStatus::Killed && m.kind.is_some_and(|k| !k.auxiliary()))
+        .count();
+    Some(workers)
 }
 
 #[cfg(test)]

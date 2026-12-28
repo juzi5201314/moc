@@ -202,6 +202,14 @@ fn summarize(frozen: &FrozenPageRefs, start: usize, end: usize) -> Option<Fold> 
     let mut page_start = 0;
     for (position, entry) in frozen.transcript[start..=end].iter().enumerate() {
         if entry.message.role != Role::Assistant {
+            // 未静音的疑似降智提醒必须常显在时间线上，不能被收入折叠工作段。
+            if entry
+                .degradation
+                .as_ref()
+                .is_some_and(|notice| !notice.dismissed)
+            {
+                return None;
+            }
             visible |= entry.compaction.is_some()
                 || entry.agent.is_some()
                 || entry.agent_result.is_some()

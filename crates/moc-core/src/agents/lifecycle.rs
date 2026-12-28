@@ -292,6 +292,7 @@ pub(super) fn activate(
                     },
                     mode: None,
                     enter_plan: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: agent,
                     goal_round: None,
@@ -320,13 +321,13 @@ pub(super) fn activate(
                 result,
             )
             .await;
-            drop(finishing);
             if swarm
                 && let Err(error) =
                     crate::swarm::after_child(&task_inner, &parent_id, &agent_id, &record).await
             {
                 tracing::warn!(%agent_id, %error, "蜂群成员收尾失败");
             }
+            drop(finishing);
             if terminal {
                 task_inner.evict_excess_terminal_subagents(&agent_id).await;
             }
@@ -439,7 +440,6 @@ async fn finish(
             let mut retry_at_ms = None;
 
             if !hibernating
-                && !swarm
                 && !cancel.is_cancelled()
                 && let Some(meta) = suspend_meta.as_ref()
                 && matches!(

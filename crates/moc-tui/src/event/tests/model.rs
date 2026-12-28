@@ -133,6 +133,7 @@ async fn model_picker_asks_before_compacting() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

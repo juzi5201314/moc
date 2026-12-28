@@ -308,9 +308,10 @@ pub(super) async fn resolve_wait_targets(
     }
 }
 
-/// `wait_checked` 的返回：区分常规就绪/超时与「全部等待目标已因上游挂起或休眠」。
+/// 手动停止不等于收到回执；纯等待可接续，阻塞交接按原策略停止搭档。
 pub(crate) enum WaitOutcome {
     Ready(AgentWaitResult),
+    Cancelled(AgentWaitResult),
     AllSuspended(AgentWaitResult),
 }
 
@@ -324,7 +325,9 @@ pub(crate) async fn wait(
     cancel: &CancellationToken,
 ) -> Result<AgentWaitResult, CoreError> {
     match wait_checked(inner, session_id, agent_ids, timeout_secs, progress, cancel).await? {
-        WaitOutcome::Ready(result) | WaitOutcome::AllSuspended(result) => Ok(result),
+        WaitOutcome::Ready(result)
+        | WaitOutcome::Cancelled(result)
+        | WaitOutcome::AllSuspended(result) => Ok(result),
     }
 }
 
@@ -398,7 +401,7 @@ pub(crate) async fn wait_checked(
                     rows, false, false, false,
                 )));
             }
-            return Ok(WaitOutcome::Ready(wait_result(
+            return Ok(WaitOutcome::Cancelled(wait_result(
                 rows,
                 false,
                 messages_pending,
@@ -424,7 +427,7 @@ pub(crate) async fn wait_checked(
                 if preserve_wait() {
                     return Ok(WaitOutcome::AllSuspended(wait_result(rows, false, false, false)));
                 }
-                return Ok(WaitOutcome::Ready(wait_result(rows, false, false, false)));
+                return Ok(WaitOutcome::Cancelled(wait_result(rows, false, false, false)));
             }
             // 所有待决子代理都处于 429 自动恢复冷却期时，暂停 180s 超时时钟，防止误打断父模型。
             _ = tokio::time::sleep_until(step_deadline), if !all_auto_recovering => {

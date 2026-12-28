@@ -64,6 +64,7 @@ impl BatchBudget {
 }
 
 pub(super) struct HttpFetcher<'a> {
+    pub client: reqwest::Client,
     pub timeout: Duration,
     pub max_bytes: usize,
     pub batch: &'a BatchBudget,
@@ -85,7 +86,8 @@ impl HttpFetcher<'_> {
         url: &str,
         headers: &HeaderMap,
     ) -> Result<HttpResponse, WebFetchFailure> {
-        let request = super::client()
+        let request = self
+            .client
             .get(url)
             .timeout(self.timeout)
             .headers(headers.clone());

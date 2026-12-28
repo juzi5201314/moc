@@ -249,6 +249,7 @@ enum Field {
     EditAfter,
     EditText,
     TodoOp,
+    Action,
     TodoRootPhase,
     TodoRootItem,
     TodoPhaseName,
@@ -310,6 +311,7 @@ pub(super) struct JsonPreview {
     single_task: LineBuffer,
     spawn_tasks: Vec<StreamingSpawnTask>,
     edit_ops: Vec<StreamingEditOp>,
+    action: ClosedField,
     todo_op: ClosedField,
     todo_root_phase: ClosedField,
     todo_root_task: ClosedField,
@@ -356,6 +358,7 @@ impl JsonPreview {
             single_task: LineBuffer::default(),
             spawn_tasks: Vec::new(),
             edit_ops: Vec::new(),
+            action: ClosedField::default(),
             todo_op: ClosedField::default(),
             todo_root_phase: ClosedField::default(),
             todo_root_task: ClosedField::default(),
@@ -411,7 +414,9 @@ impl JsonPreview {
                     let (context, bucket_op) = match self.stack.last() {
                         None if c == '{' => (Context::Root, None),
                         Some(f) if f.context == Context::Root && c == '[' => match f.key.as_str() {
-                            "glob" | "literals" | "urls" => (Context::SubjectList, None),
+                            "glob" | "literals" | "urls" | "agent_ids" => {
+                                (Context::SubjectList, None)
+                            }
                             "tasks" => (Context::Tasks, None),
                             "questions" => (Context::Questions, None),
                             "list" => (Context::TodoList, None),
@@ -506,16 +511,19 @@ impl JsonPreview {
     fn begin_value(&mut self, is_string: bool) {
         self.field = match self.stack.last() {
             Some(f) if f.context == Context::Root => match f.key.as_str() {
-                "path" | "file_path" => Field::Path,
+                "path" | "file_path" | "output_path" => Field::Path,
                 "cwd" => Field::Cwd,
                 "description" => Field::Description,
                 "command" => Field::Command,
                 "code" => Field::Code,
                 "content" => Field::Content,
                 "report" => Field::Report,
+                "action" => Field::Action,
                 "op" => {
-                    self.subject.reset_all();
-                    self.subject_priority = 2;
+                    if self.subject_priority < 2 {
+                        self.subject.reset_all();
+                        self.subject_priority = 1;
+                    }
                     Field::TodoOp
                 }
                 "phase" => Field::TodoRootPhase,
@@ -525,11 +533,20 @@ impl JsonPreview {
                     self.subject_priority = 2;
                     Field::SingleTitle
                 }
-                "pattern" | "glob" | "name" | "target" | "agent_id" | "selector" | "reason"
-                | "query" | "url" | "saved" | "run_id" | "hole" => {
+                "pattern" | "glob" | "name" | "target" | "agent_id" | "job_id" | "selector"
+                | "reason" | "query" | "url" | "saved" | "run_id" | "hole" | "tool" | "channel" => {
                     self.subject.reset_all();
                     self.subject_priority = 2;
                     Field::Subject
+                }
+                "prompt" | "summary" | "objective" | "text" => {
+                    if self.subject_priority < 2 {
+                        self.subject.reset_all();
+                        self.subject_priority = 1;
+                        Field::SubjectLine
+                    } else {
+                        Field::Ignore
+                    }
                 }
                 "message" => {
                     if self.subject_priority < 2 {
@@ -571,8 +588,11 @@ impl JsonPreview {
                 Field::Cwd => self.cwd.begin(),
                 Field::Description => self.description.begin(),
                 Field::Subject | Field::SubjectListItem => self.subject.begin(),
+                Field::Action => self.action.begin(),
                 Field::TodoOp => {
-                    self.subject.begin();
+                    if self.subject_priority == 1 {
+                        self.subject.begin();
+                    }
                     self.todo_op.begin();
                 }
                 Field::TodoRootPhase => self.todo_root_phase.begin(),
@@ -629,8 +649,11 @@ impl JsonPreview {
                     op.text.begin();
                 }
             }
+            Field::Action => self.action.begin(),
             Field::TodoOp => {
-                self.subject.begin();
+                if self.subject_priority == 1 {
+                    self.subject.begin();
+                }
                 self.todo_op.begin();
             }
             Field::TodoRootPhase => self.todo_root_phase.begin(),
@@ -652,6 +675,7 @@ impl JsonPreview {
             Field::Path => self.path.push(c, META_BYTES),
             Field::Cwd => self.cwd.push(c, META_BYTES),
             Field::Description => self.description.push(c, META_BYTES),
+            Field::Action => self.action.push(c, META_BYTES),
             Field::Subject | Field::SubjectListItem => self.subject.push(c, META_BYTES),
             _ => {}
         }
@@ -679,6 +703,7 @@ impl JsonPreview {
             Field::Path => self.path.commit_replace(),
             Field::Cwd => self.cwd.commit_replace(),
             Field::Description => self.description.commit_replace(),
+            Field::Action => self.action.commit_replace(),
             Field::Subject => self.subject.commit_replace(),
             Field::SubjectListItem => self.subject.commit_append(" ", META_BYTES),
             _ => {}
@@ -728,8 +753,11 @@ impl JsonPreview {
                     op.text.commit();
                 }
             }
+            Field::Action => self.action.commit_replace(),
             Field::TodoOp => {
-                self.subject.commit_replace();
+                if self.subject_priority == 1 {
+                    self.subject.commit_replace();
+                }
                 self.todo_op.commit_replace();
             }
             Field::TodoRootPhase => self.todo_root_phase.commit_replace(),
@@ -781,6 +809,7 @@ impl JsonPreview {
             Field::Path => self.path.push(c, META_BYTES),
             Field::Cwd => self.cwd.push(c, META_BYTES),
             Field::Description => self.description.push(c, META_BYTES),
+            Field::Action => self.action.push(c, META_BYTES),
             Field::Subject | Field::SubjectListItem => self.subject.push(c, META_BYTES),
             Field::SubjectLine => {
                 if c == '\n' {
@@ -835,7 +864,9 @@ impl JsonPreview {
                 }
             }
             Field::TodoOp => {
-                self.subject.push(c, META_BYTES);
+                if self.subject_priority == 1 {
+                    self.subject.push(c, META_BYTES);
+                }
                 self.todo_op.push(c, META_BYTES);
             }
             Field::TodoRootPhase => self.todo_root_phase.push(c, META_BYTES),
@@ -1166,6 +1197,7 @@ impl JsonPreview {
     pub(super) fn content(&self, name: &str) -> ToolPreviewContent {
         let target_field = match name {
             "read" | "write" | "edit" => Self::pick_field(&[&self.path, &self.subject, &self.cwd]),
+            "image_gen" => Self::pick_field(&[&self.path, &self.subject]),
             "bash" | "execute" | "browser_run" => Self::pick_field(&[&self.path, &self.cwd]),
             "grep"
             | "find"
@@ -1174,21 +1206,48 @@ impl JsonPreview {
             | "todo"
             | "clm_context"
             | "spawn_agent"
+            | "wait_agent"
             | "message_agent"
             | "stop_agent"
             | "retry_agent"
             | "ask"
             | "sidekick"
             | "plan"
+            | "report"
+            | "post_message"
+            | "read_board"
+            | "create_goal"
             | "browser_snapshot"
             | "browser_screenshot"
             | "browser_pause_for_user" => Self::pick_field(&[&self.subject, &self.path, &self.cwd]),
             _ => Self::pick_field(&[&self.path, &self.subject, &self.cwd]),
         };
-        let target = if name == "todo" {
-            self.todo_target()
-        } else {
-            target_field.text().to_owned()
+        let target = match name {
+            "todo" => self.todo_target(),
+            "job" => {
+                let op = self.todo_op.text();
+                let id = self.subject.text();
+                if !op.is_empty() && !id.is_empty() && id != op {
+                    format!("{op} {id}")
+                } else {
+                    Self::pick_field(&[&self.todo_op, &self.subject])
+                        .text()
+                        .to_owned()
+                }
+            }
+            "swarm" => {
+                let action = self.action.text();
+                let subject = self.subject.text();
+                if !action.is_empty() && !subject.is_empty() && subject != action {
+                    format!("{action} {subject}")
+                } else {
+                    Self::pick_field(&[&self.action, &self.subject])
+                        .text()
+                        .to_owned()
+                }
+            }
+            "update_goal" => self.action.text().to_owned(),
+            _ => target_field.text().to_owned(),
         };
 
         let (body, language, body_truncated) = match name {
@@ -1214,22 +1273,30 @@ impl JsonPreview {
             | "todo"
             | "clm_context"
             | "spawn_agent"
+            | "wait_agent"
+            | "list_agents"
             | "message_agent"
             | "stop_agent"
             | "retry_agent"
             | "ask"
             | "sidekick"
             | "plan"
+            | "exit_plan"
             | "yield"
             | "job"
             | "image_gen"
+            | "report"
+            | "get_goal"
+            | "create_goal"
+            | "update_goal"
             | "swarm"
             | "read_board"
             | "post_message"
             | "swarm_wait"
             | "browser_snapshot"
             | "browser_screenshot"
-            | "browser_pause_for_user" => (String::new(), None, false),
+            | "browser_pause_for_user"
+            | "browser_close" => (String::new(), None, false),
             _ => (self.raw.text(), Some("json".into()), self.raw.truncated),
         };
 
@@ -1400,6 +1467,32 @@ mod tests {
                 r#"{"op":"init","list":[{"phase":"P1","items":["A","B"]}]}"#,
                 "init 2 tasks",
             ),
+            ("job", r#"{"op":"wait","job_id":"job_1"}"#, "wait job_1"),
+            ("job", r#"{"job_id":"job_2","op":"output"}"#, "output job_2"),
+            ("job", r#"{"op":"list"}"#, "list"),
+            (
+                "swarm",
+                r#"{"action":"add","name":"verifier","summary":"Run checks"}"#,
+                "add verifier",
+            ),
+            (
+                "swarm",
+                r#"{"name":"parser","action":"kill"}"#,
+                "kill parser",
+            ),
+            ("swarm", r#"{"action":"status"}"#, "status"),
+            ("post_message", r#"{"channel":"design","text":"hello\nmore"}"#, "design"),
+            ("read_board", r#"{"channel":"main"}"#, "main"),
+            (
+                "image_gen",
+                r#"{"prompt":"cute cat","output_path":"assets/cat.png"}"#,
+                "assets/cat.png",
+            ),
+            ("image_gen", r#"{"prompt":"cute cat\nwith hat"}"#, "cute cat"),
+            ("report", r#"{"tool":"edit","summary":"bad anchor"}"#, "edit"),
+            ("create_goal", r#"{"objective":"Finish migration\nDetails"}"#, "Finish migration"),
+            ("update_goal", r#"{"action":"complete","goal_id":"g1"}"#, "complete"),
+            ("wait_agent", r#"{"agent_ids":["a1","a2"]}"#, "a1 a2"),
         ];
         for (name, input, expected) in cases {
             let mut p = JsonPreview::default();

@@ -159,7 +159,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
     let browser_enabled = state.core.features().enabled(FeatureFlag::Browser);
     let (git_version, probe) = tokio::join!(
         async {
-            tokio::process::Command::new("git")
+            tokio::process::Command::from(moc_shared::shell::ChildKind::Git.command("git"))
                 .arg("--version")
                 .output()
                 .await

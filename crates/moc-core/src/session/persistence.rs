@@ -302,6 +302,26 @@ impl SessionTable {
         .await
     }
 
+    pub(crate) async fn append_tool_result(
+        &self,
+        session_id: &str,
+        message: Message,
+        tool: ToolExecution,
+        finish_reason: Option<FinishReason>,
+        recovery: Option<entries::ToolRecovery>,
+    ) -> Result<Entry, CoreError> {
+        self.append(
+            session_id,
+            EntryPayload::ToolMessage {
+                message,
+                tool,
+                finish_reason,
+                recovery,
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn append_user_input(
         &self,
         session_id: &str,
@@ -472,9 +492,10 @@ impl SessionTable {
             let snapshot = record.state.lock().await.clone();
             let (entries, output) = prepare(snapshot).await?;
             let replay_entries = entries.clone();
-            let state = moc_shared::task::spawn_blocking(move || archive::replay(replay_entries))
-                .await
-                .map_err(|error| CoreError::Session(error.to_string()))??;
+            let mut state =
+                moc_shared::task::spawn_blocking(move || archive::replay(replay_entries))
+                    .await
+                    .map_err(|error| CoreError::Session(error.to_string()))??;
             if state.session.id != session_id {
                 return Err(CoreError::Session(
                     "重写 transcript 的会话 ID 不匹配".into(),
@@ -493,6 +514,10 @@ impl SessionTable {
                 .rewrite(&entries)
                 .await?;
             let mut current = record.state.lock().await;
+            // 重试、压缩不重置会话。未写入用户消息的提示序号无法从日志推回。
+            if reason.is_none() {
+                state.prompt_sequence = state.prompt_sequence.max(current.prompt_sequence);
+            }
             current.replace_from_replay(state);
             record.sync_permission(current.permission, false);
             if let Some(hook) = &commit_hook {
@@ -508,7 +533,7 @@ impl SessionTable {
         .map_err(|error| CoreError::Session(error.to_string()))?
     }
 
-    /// 已落盘时读回磁盘上的全部原始条目，包括其它进程的追加；未落盘时读取内存日志。
+    /// 已持久化时读回磁盘上的全部原始条目，包括其它进程的追加；未持久化时读取内存日志。
     pub async fn read_entries(&self, session_id: &str) -> Result<Vec<Entry>, CoreError> {
         let record = self.get(session_id).await?;
         if record.file.lock().await.is_none() {

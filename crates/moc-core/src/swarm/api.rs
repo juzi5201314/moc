@@ -73,6 +73,8 @@ pub(crate) async fn start(
         // 不重置已有成员的 done：避免已完工且无关的旧角色被重新计入写入冲突告警；
         // 若确需复用同职责成员，协调者定向 @点名时 board::post 会重置其 done。
         tx.state.watch = Default::default();
+        tx.state.notified_failed_members.clear();
+        tx.state.notified_failed_models.clear();
         tx.state.member_mut(COORDINATOR)?.model = model;
         tx
     };
@@ -391,7 +393,8 @@ pub(crate) async fn view(
     let mut cached_descendants = None;
     reconcile_members_with_summaries(inner, &mut tx.state, &mut cached_descendants).await;
 
-    // 一次加锁取出所有活跃工蜂的实时活动摘要，避免在成员循环内反复加锁。
+    // 一次加锁取出所有活跃工蜂的实时活动摘要（含自动恢复倒计时），避免在成员循环内反复加锁。
+    let now = crate::session::store::now_ms();
     let live_activities: std::collections::HashMap<String, String> = {
         let agents = inner.agents.lock().await;
         tx.state
@@ -403,10 +406,22 @@ pub(crate) async fn view(
                     return None;
                 }
                 let id = m.session_id.as_ref()?;
-                let rt = agents
-                    .items
-                    .get(id)
-                    .filter(|rt| crate::agents::live(rt.info.status))?;
+                let rt = agents.items.get(id)?;
+                if rt.info.status == moc_protocol::methods::AgentStatus::Suspended
+                    && rt.info.auto_recovering
+                {
+                    let label = match rt.info.retry_at_ms {
+                        Some(at) if at > now => {
+                            let secs = at.saturating_sub(now).div_ceil(1000);
+                            format!("Auto-retrying in {secs}s")
+                        }
+                        _ => "Auto-retrying…".to_owned(),
+                    };
+                    return Some((id.clone(), label));
+                }
+                if !crate::agents::live(rt.info.status) {
+                    return None;
+                }
                 let activity = rt
                     .active_tools
                     .values()
@@ -910,6 +925,7 @@ pub(crate) async fn control(
             tx.state.mail.clear();
             tx.state.delivering.clear();
             tx.store.submitted_by = None;
+            tx.store.recovering.clear();
             for m in tx.state.view.members.iter_mut().filter(|m| active(m)) {
                 let archive_failure =
                     m.kind.is_some() && (m.suspended || (m.status == SwarmStatus::Stopped && !m.done));
@@ -926,10 +942,20 @@ pub(crate) async fn control(
             tx.control_post(COORDINATOR, "off".into());
         }
         SwarmAction::Model { name, model } => {
+            let (unlaunched, had_proposal) = {
+                let m = tx.state.member(&name).map_err(to_rpc)?;
+                (m.session_id.is_none(), m.proposed_model.is_some())
+            };
             tx.state
                 .select(config()?.as_ref(), &name, &model, true)
                 .map_err(to_rpc)?;
             tx.switch_idle(&name).await.map_err(to_rpc)?;
+            if unlaunched
+                && had_proposal
+                && matches!(phase, SwarmPhase::Running | SwarmPhase::Complete)
+            {
+                tx.launch(None).await.map_err(to_rpc)?;
+            }
         }
         SwarmAction::KindModel { kind, model } => {
             tx.state
@@ -937,18 +963,19 @@ pub(crate) async fn control(
                 .map_err(to_rpc)?;
         }
         SwarmAction::DecideModel { name, accept } => {
-            let model = tx
-                .state
-                .member_mut(&name)
-                .map_err(to_rpc)?
-                .proposed_model
-                .take()
-                .ok_or_else(|| to_rpc(stale()))?;
+            let (model, unlaunched) = {
+                let m = tx.state.member_mut(&name).map_err(to_rpc)?;
+                let model = m.proposed_model.take().ok_or_else(|| to_rpc(stale()))?;
+                (model, m.session_id.is_none())
+            };
             if accept {
                 tx.state
                     .select(config()?.as_ref(), &name, &model, true)
                     .map_err(to_rpc)?;
                 tx.switch_idle(&name).await.map_err(to_rpc)?;
+            }
+            if unlaunched && matches!(phase, SwarmPhase::Running | SwarmPhase::Complete) {
+                tx.launch(None).await.map_err(to_rpc)?;
             }
         }
         SwarmAction::BatchPause { names } if !pending => {
@@ -968,6 +995,9 @@ pub(crate) async fn control(
         }
         SwarmAction::Kill { name } if !pending => {
             retire = tx.state.kill_exact(COORDINATOR, &name).map_err(to_rpc)?;
+            for id in &retire {
+                tx.store.recovering.remove(id);
+            }
             tx.control_post(COORDINATOR, format!("kill {name}"));
         }
         _ => return Err(to_rpc(stale())),

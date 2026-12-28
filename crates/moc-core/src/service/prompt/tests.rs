@@ -260,6 +260,7 @@ fn seed_realistic_session(model_selector: &str) -> crate::session::state::Sessio
             at_ms: ts,
             message: Message::user_text(format!("cargo test output {i}\n{}", "ok ... ".repeat(50))),
             tool: None,
+            recovery: None,
             finish_reason: None,
             failure: None,
             bash: Some(BashCommand {
@@ -351,6 +352,7 @@ fn bench_turn_inputs_20_turns() {
                 ],
             },
             tool: None,
+            recovery: None,
             finish_reason: Some(FinishReason::ToolCalls),
             failure: None,
             bash: None,
@@ -490,6 +492,7 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
                 ],
             },
             tool: None,
+            recovery: None,
             finish_reason: Some(FinishReason::ToolCalls),
             failure: None,
             bash: None,
@@ -517,6 +520,9 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
         };
         ts += 1;
         state.apply_entry(response);
+        let batch = batch_measurement(&state, &model_gpt, fixed_gpt);
+        assert!(batch.anchored);
+        assert_eq!(batch.total_tokens, inputs.estimated_input_tokens + 120 + 40);
 
         let tool_res = Entry::from_payload(
             EntryPayload::Message {
@@ -540,6 +546,16 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
     assert_eq!(switched.fixed_tokens, exp_fixed);
     assert_eq!(switched.context_tokens, exp_ctx);
     assert_eq!(switched.estimated_input_tokens, exp_local);
+    let batch = batch_measurement(&state, &model_claude, fixed_claude);
+    assert!(!batch.anchored);
+    assert_eq!(batch.total_tokens, exp_local);
+    state.anchor.as_mut().unwrap().input_tokens = 1;
+    let invalid = batch_measurement(&state, &model_gpt, fixed_gpt);
+    assert!(!invalid.anchored);
+    assert_eq!(
+        invalid.total_tokens,
+        full_scan_expected(&state, &system, &model_gpt, &tools).2
+    );
 
     // 3. 浏览器子代理预设折叠锚点前 ARIA 快照时必须回退全量扫描，不能复用未折叠的锚点本地估算。
     let mut browser_header = Entry::header(
@@ -580,6 +596,7 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
                 })],
             },
             tool: None,
+            recovery: None,
             finish_reason: Some(FinishReason::ToolCalls),
             failure: None,
             bash: None,

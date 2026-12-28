@@ -30,7 +30,7 @@ pub struct TuiConfig {
     pub notify_complete: bool,
     pub notify_waiting: bool,
     pub active_submit: ActiveSubmit,
-    /// 仅在新会话的沙盒模式为 Full 时，沿用上一次手动选择的 YOLO 开关。
+    /// 仅在新会话的沙盒模式为 Full 时，恢复上一次手动选择的 YOLO 开关。
     pub yolo: bool,
     /// 运行中互换 send 与 queue 键位的含义：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
     pub queue_on_enter: bool,

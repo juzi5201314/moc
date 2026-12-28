@@ -2,7 +2,7 @@
 //!
 //! - 优先级：手动模型配置（`providers.<p>.models.<m>.pricing` 或 `[defaults.models]`）永远高于在线自动匹配；
 //! - 内置支持 `models.dev`、`litellm`、`openrouter` 三个免鉴权公开源，并支持任意自定义 HTTP(S) JSON 镜像；
-//! - 本地精简缓存落盘于 `$MOC_HOME/pricing-cache.json`，支持 ETag / If-Modified-Since（HTTP 304）；
+//! - 本地精简缓存保存在 `$MOC_HOME/pricing-cache.json`，支持 ETag / If-Modified-Since（HTTP 304）；
 //! - 单个源拉取失败时保留该源上次成功缓存并上报错误，不影响其余源正常工作。
 
 pub mod matcher;
@@ -81,7 +81,6 @@ impl Default for PricingConfig {
     }
 }
 
-/// 解析后的价格源定义。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PricingSourceSpec {
     pub id: String,
@@ -676,7 +675,9 @@ impl PricingService {
         }
         let _guard = self.refresh_lock.lock().await;
         self.refreshing.store(true, Ordering::Release);
-        let _ = self.run_fetch_batch(&targets).await;
+        let _ = self
+            .run_fetch_batch(&targets, &config.network.pricing)
+            .await;
         self.refreshing.store(false, Ordering::Release);
         Ok(self.status(config))
     }
@@ -725,14 +726,18 @@ impl PricingService {
             return None;
         }
         self.refreshing.store(true, Ordering::Release);
-        let _ = self.run_fetch_batch(&due).await;
+        let _ = self.run_fetch_batch(&due, &config.network.pricing).await;
         self.refreshing.store(false, Ordering::Release);
         Some(self.status(config))
     }
 
     /// 并发拉取一批价格源，更新内存索引并原子持久化磁盘缓存。返回是否有任意源成功更新或校验。
-    async fn run_fetch_batch(&self, specs: &[PricingSourceSpec]) -> bool {
-        let client = match build_http_client() {
+    async fn run_fetch_batch(
+        &self,
+        specs: &[PricingSourceSpec],
+        route: &moc_network::Route,
+    ) -> bool {
+        let client = match build_http_client(route) {
             Ok(client) => client,
             Err(error) => {
                 let now = now_ms();
@@ -889,9 +894,10 @@ fn empty_runtime(spec: &PricingSourceSpec) -> CachedSourceRuntime {
     }
 }
 
-fn build_http_client() -> Result<reqwest::Client, String> {
+fn build_http_client(route: &moc_network::Route) -> Result<reqwest::Client, String> {
     moc_llm::ensure_tls_provider();
-    reqwest::Client::builder()
+    route
+        .client_builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::limited(5))

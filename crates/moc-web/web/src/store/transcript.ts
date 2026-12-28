@@ -213,7 +213,7 @@ function syncSlicesForIds(
   return { streamBySession, metaBySession };
 }
 
-/** 兜底路径（直接替换 `bySession` 时）按会话块引用变化同步 `artifactTitles`。 */
+/** 回退路径（直接替换 `bySession` 时）按会话块引用变化同步 `artifactTitles`。 */
 function syncArtifactTitlesForIds(
   prevArtifactTitles: Record<string, SessionArtifactTitleMap>,
   prevBySession: Record<string, SessionView>,
@@ -373,7 +373,7 @@ function withBlockChanges(recipe: (state: TranscriptState) => void) {
   };
 }
 
-/** 兜底同步直接 `useTranscript.setState({ bySession })` 或 `{ ...state, bySession }` 写入（主要用于测试夹具）。 */
+/** 回退同步直接 `useTranscript.setState({ bySession })` 或 `{ ...state, bySession }` 写入（主要用于测试夹具）。 */
 function withSliceSync<T extends TranscriptState>(
   config: StateCreator<T, [], []>,
 ): StateCreator<T, [], []> {

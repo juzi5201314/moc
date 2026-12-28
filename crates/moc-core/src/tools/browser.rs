@@ -33,7 +33,7 @@ pub const BROWSER_TOOLS: &[&str] = &[
 
 /// 单次工具结果最多附带给多模态模型的截图数量，控制 token 与请求体积。
 const MAX_INLINE_IMAGES: usize = 4;
-/// `browser_run` 单次脚本返回值超过该字节数时自动落盘为会话产物并向模型返回预览 + URI。
+/// `browser_run` 单次脚本返回值超过该字节数时自动保存为会话产物并向模型返回预览 + URI。
 const SPILL_THRESHOLD_BYTES: usize = 16 * 1024;
 /// 浏览器子代理上下文多步压缩：完整保留最近 N 条浏览器工具结果中的 ARIA 快照与内联图片。
 const BROWSER_COMPACT_KEEP_RECENT: usize = 2;
@@ -188,7 +188,7 @@ fn strip_untrusted_snapshot_blocks(text: &str) -> String {
     out
 }
 
-/// 将超长脚本返回正文落盘至会话浏览器产物目录，并返回精简预览与 `artifact://` URI。
+/// 将超长脚本返回正文保存至会话浏览器产物目录，并返回精简预览与 `artifact://` URI。
 async fn spill_large_script_output(
     paths: &crate::session::store::SessionPaths,
     text: String,
@@ -334,7 +334,10 @@ fn map_browser_err(err: BrowserError) -> ToolError {
 }
 
 fn effective_browser_config(ctx: &ToolCtx) -> moc_browser::BrowserConfig {
-    ctx.config.tools.browser.to_runtime_config(&ctx.config.home)
+    ctx.config
+        .tools
+        .browser
+        .to_runtime_config(&ctx.config.home, &ctx.core.config().network.browser)
 }
 
 async fn ensure_browser_session(ctx: &ToolCtx) -> Result<Arc<BrowserSession>, ToolError> {

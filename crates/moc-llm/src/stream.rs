@@ -1,6 +1,6 @@
 //! 流式对象与累加器。
 //!
-//! [`ChatStream`] 是「SSE 字节流 → [`StreamEvent`] 序列 → 完整 [`ChatResponse`]」
+//! [`ChatStream`] 是「SSE / WebSocket → [`StreamEvent`] 序列 → 完整 [`ChatResponse`]」
 //! 的唯一通道：事件按到达顺序交付给调用方，同时喂给内部累加器，因此
 //! [`ChatStream::finish`] 与 [`ChatStream::interrupt`] 都能给出可直接回灌历史的
 //! assistant 消息。
@@ -415,16 +415,19 @@ fn redacted_data(item: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// 流式响应。
-///
-/// 被 drop 时 `reqwest` 的字节流随之释放、连接关闭，不需要额外的取消机制。
+enum Source {
+    Sse {
+        body: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>,
+        frames: SseDecoder,
+        decoder: Box<dyn StreamDecoder>,
+    },
+    WebSocket(Box<crate::client::websocket::ResponseStream>),
+    Closed,
+}
+
+/// 两种传输共享事件累加、循环保护和中断语义。只有 `finish` 成功后才归还连接。
 pub struct ChatStream {
-    /// 响应体字节流。
-    body: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>,
-    /// SSE 帧解码器。
-    sse: SseDecoder,
-    /// 协议状态机。
-    decoder: Box<dyn StreamDecoder>,
+    source: Source,
     /// 待交付事件。
     queue: VecDeque<Result<StreamEvent, LlmError>>,
     /// 解码暂存缓冲，跨帧复用以免每帧分配。
@@ -454,10 +457,28 @@ impl ChatStream {
         cfg: &LlmConfig,
         req: &ChatRequest,
     ) -> ChatStream {
+        Self::from_source(
+            Source::Sse {
+                body,
+                frames: SseDecoder::new(),
+                decoder: crate::codec::stream_decoder(cfg, req),
+            },
+            cfg,
+            req,
+        )
+    }
+
+    pub(crate) fn websocket(
+        stream: crate::client::websocket::ResponseStream,
+        cfg: &LlmConfig,
+        req: &ChatRequest,
+    ) -> Self {
+        Self::from_source(Source::WebSocket(Box::new(stream)), cfg, req)
+    }
+
+    fn from_source(source: Source, cfg: &LlmConfig, req: &ChatRequest) -> Self {
         ChatStream {
-            body,
-            sse: SseDecoder::new(),
-            decoder: crate::codec::stream_decoder(cfg, req),
+            source,
             queue: VecDeque::new(),
             pending: Vec::new(),
             accumulator: Accumulator::default(),
@@ -560,7 +581,11 @@ impl ChatStream {
             }
             None => {
                 let mut response = self.accumulator.fold(self.protocol, false);
-                response.finish_detail = self.decoder.finish_detail();
+                match self.source {
+                    Source::Sse { decoder, .. } => response.finish_detail = decoder.finish_detail(),
+                    Source::WebSocket(stream) => stream.complete(&response),
+                    Source::Closed => unreachable!("关闭的流已有错误"),
+                }
                 Ok(response)
             }
         }
@@ -599,56 +624,73 @@ impl ChatStream {
         }
     }
 
-    /// 读一块字节并把解出的事件推入队列；返回 `Pending` 表示网络暂无数据。
+    /// 解码一条 WebSocket 消息或一批已缓冲的 SSE 帧。
     fn pump(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        match self.body.as_mut().poll_next(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(Ok(chunk))) => {
-                self.sse.push(&chunk);
-                self.drain_frames();
-                Poll::Ready(())
-            }
-            Poll::Ready(Some(Err(err))) => {
-                self.stop_with(LlmError::Stream(
-                    t!("llm.err.read_body_failed", err = err.without_url()).into_owned(),
-                ));
-                Poll::Ready(())
-            }
-            Poll::Ready(None) => {
-                self.finished = true;
-                if self.decoder.has_terminal_signal() {
-                    self.terminal_seen = true;
+        match &mut self.source {
+            Source::WebSocket(stream) => {
+                match std::task::ready!(stream.poll_decode(cx, &mut self.pending)) {
+                    Ok(terminal) => {
+                        self.flush_pending();
+                        if terminal {
+                            self.terminal_seen = true;
+                            self.finished = true;
+                        }
+                    }
+                    Err(error) => self.stop_with(error),
                 }
-                self.decoder.finish(&mut self.pending);
-                self.flush_pending();
-                Poll::Ready(())
             }
+            Source::Sse {
+                body,
+                frames,
+                decoder,
+            } => match std::task::ready!(body.as_mut().poll_next(cx)) {
+                Some(Ok(chunk)) => {
+                    frames.push(&chunk);
+                    self.drain_frames();
+                }
+                Some(Err(err)) => self.stop_with(LlmError::Stream(
+                    t!("llm.err.read_body_failed", err = err.without_url()).into_owned(),
+                )),
+                None => {
+                    self.finished = true;
+                    self.terminal_seen = decoder.has_terminal_signal();
+                    decoder.finish(&mut self.pending);
+                    self.flush_pending();
+                }
+            },
+            Source::Closed => unreachable!("已停止读取"),
         }
+        Poll::Ready(())
     }
-
     /// 把缓冲区里所有完整 SSE 帧喂给协议状态机。
     fn drain_frames(&mut self) {
-        while let Some(frame) = self.sse.next_event() {
-            self.decoder.decode(frame, &mut self.pending);
+        while let Source::Sse {
+            frames, decoder, ..
+        } = &mut self.source
+        {
+            let Some(frame) = frames.next_event() else {
+                if frames.is_overflowed() {
+                    self.stop_with(LlmError::Stream(
+                        t!(
+                            "llm.err.sse_buffer_limit",
+                            max = crate::codec::sse::MAX_BUFFERED_BYTES
+                        )
+                        .into_owned(),
+                    ));
+                }
+                return;
+            };
+            decoder.decode(frame, &mut self.pending);
+            let terminal = decoder.is_terminated();
             self.flush_pending();
             if self.finished {
                 return;
             }
-            if self.decoder.is_terminated() {
-                // 终态：不再读网络，连接随 drop 关闭。
+            if terminal {
                 self.terminal_seen = true;
                 self.finished = true;
                 return;
             }
-        }
-        if self.sse.is_overflowed() {
-            self.stop_with(LlmError::Stream(
-                moc_i18n::t!(
-                    "llm.err.sse_buffer_limit",
-                    max = crate::codec::sse::MAX_BUFFERED_BYTES
-                )
-                .into_owned(),
-            ));
         }
     }
 
@@ -755,13 +797,12 @@ impl ChatStream {
         self.finished = true;
         self.error = Some(error.clone());
         // 立即释放上游；即使调用方保留 ChatStream 也不继续下载。
-        self.body = Box::pin(crate::stream::EmptyBody);
+        self.source = Source::Closed;
         if matches!(self.error, Some(LlmError::Guard(_))) {
             self.accumulator.finish_reason = Some(FinishReason::LoopDetected);
             self.accumulator.blocks.clear();
             self.accumulator.slots.clear();
             self.queue.clear();
-            self.sse = SseDecoder::new();
         }
         self.queue.push_back(Err(error));
     }
@@ -794,16 +835,6 @@ impl std::fmt::Debug for ChatStream {
             .field("queued", &self.queue.len())
             .field("blocks", &self.accumulator.blocks.len())
             .finish()
-    }
-}
-
-struct EmptyBody;
-
-impl Stream for EmptyBody {
-    type Item = reqwest::Result<Bytes>;
-
-    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(None)
     }
 }
 

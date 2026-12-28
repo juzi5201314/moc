@@ -85,7 +85,7 @@ struct Timeline {
     counter: TokenCounter,
     remaining: u64,
     rows: Vec<String>,
-    // 反向扫描时只记连续批量生成中的最后一次落盘，避免它们挤掉跨批次的校验。
+    // 反向扫描时只记连续批量生成中的最后一次写入，避免它们挤掉跨批次的校验。
     last_bulk_write: bool,
 }
 
@@ -200,7 +200,7 @@ impl Evidence {
                     let ContentPart::ToolCall(call) = part else {
                         continue;
                     };
-                    for child in state.children_of(&call.id).rev() {
+                    for child in state.children_of(batch, &call.id).rev() {
                         evidence.record(
                             Action {
                                 batch,
@@ -227,6 +227,7 @@ impl Evidence {
                     );
                 }
             });
+            outcomes.clear();
         }
         evidence.commands.reverse();
         evidence

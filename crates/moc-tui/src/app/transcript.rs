@@ -27,6 +27,15 @@ impl App {
         }
     }
 
+    /// 调用 ID 可以跨轮复用。任务进度仍按 ID 定位，但新一轮不能重写旧结果。
+    fn pending_tool_mut(&mut self, id: &str, parent: Option<&str>) -> Option<&mut Entry> {
+        let replaying = self.replaying_tools;
+        self.tool_entry_mut(id).filter(|entry| {
+            matches!(&entry.block, Block::Tool(tool) if tool.parent_id.as_deref() == parent
+                && (tool.status.is_none() || (replaying && tool.status == Some(moc_protocol::ToolStatus::Cancelled))))
+        })
+    }
+
     /// 工具执行开始：把更新里的调用信息落地成转写块。
     ///
     /// 模型直发的调用与 `execute` 沙盒里的嵌套调用共用这里，形状只差 `parent_id`
@@ -41,8 +50,14 @@ impl App {
             arguments,
         } = call;
         let batch_id = self.tool_batches.remove(&id);
-        if let Some(entry) = self.tool_entry_mut(&id) {
+        if let Some(entry) = self.pending_tool_mut(&id, parent_id.as_deref()) {
             if let Block::Tool(tool) = &mut entry.block {
+                if tool.status == Some(moc_protocol::methods::ToolStatus::Cancelled) {
+                    tool.status = None;
+                    tool.result = None;
+                    tool.duration_ms = None;
+                    tool.images.clear();
+                }
                 tool.name = name;
                 tool.parent_id = parent_id;
                 tool.arguments = arguments;
@@ -88,7 +103,7 @@ impl App {
         calls: impl IntoIterator<Item = String>,
     ) {
         for tool_call_id in calls {
-            if let Some(entry) = self.tool_entry_mut(&tool_call_id) {
+            if let Some(entry) = self.pending_tool_mut(&tool_call_id, None) {
                 if let Block::Tool(tool) = &mut entry.block {
                     tool.batch_id = Some(batch_id.clone());
                 }
@@ -115,7 +130,7 @@ impl App {
             duration_ms,
             diff,
         } = finish;
-        if let Some(entry) = self.tool_entry_mut(&id) {
+        if let Some(entry) = self.pending_tool_mut(&id, parent_id.as_deref()) {
             if let Block::Tool(tool) = &mut entry.block {
                 tool.name = name;
                 tool.arguments = arguments;
@@ -166,7 +181,10 @@ impl App {
         name: Option<String>,
         content: moc_protocol::ToolPreviewContent,
     ) {
-        if self.tool_block(&id).is_none() {
+        if self
+            .tool_block(&id)
+            .is_none_or(|tool| tool.status.is_some())
+        {
             self.start_tool_block(ToolCallStart {
                 id: id.clone(),
                 name: name
@@ -533,6 +551,51 @@ impl App {
         self.blocks.push(Entry::new(Block::Note { text, tone }));
     }
 
+    /// 原地插入或升级同一波疑似降智便签，避免重复刷屏。
+    pub fn upsert_degradation_note(&mut self, wave_id: &str, text: String) {
+        if let Some(previous) = self.degradation_notes.get(wave_id)
+            && let Some(entry) = self.blocks.iter_mut().rev().find(|entry| {
+                matches!(
+                    &entry.block,
+                    Block::Note {
+                        text: existing,
+                        tone: crate::transcript::NoteTone::Warn,
+                    } if existing == previous
+                )
+            })
+        {
+            if let Block::Note { text: slot, .. } = &mut entry.block {
+                *slot = text.clone();
+            }
+            entry.touch();
+            self.degradation_notes.insert(wave_id.to_owned(), text);
+            self.view_gen += 1;
+            return;
+        }
+        self.push_note(text.clone(), crate::transcript::NoteTone::Warn);
+        self.degradation_notes.insert(wave_id.to_owned(), text);
+    }
+
+    /// 同步隐藏已被静音的疑似降智便签。
+    pub fn dismiss_degradation_note(&mut self, wave_id: &str) {
+        let Some(previous) = self.degradation_notes.remove(wave_id) else {
+            return;
+        };
+        if let Some(pos) = self.blocks.iter().rposition(|entry| {
+            matches!(
+                &entry.block,
+                Block::Note {
+                    text: existing,
+                    tone: crate::transcript::NoteTone::Warn,
+                } if existing == &previous
+            )
+        }) {
+            self.blocks.remove(pos);
+            self.rebuild_tool_indices();
+            self.view_gen += 1;
+        }
+    }
+
     /// 隐式 todo 提醒：按工具样式插入一条占位块，让用户知道刚刚注入了一次提醒。
     pub fn push_todo_reminder(&mut self) {
         self.push_block(Block::Tool(Box::new(ToolCallBlock {
@@ -594,6 +657,8 @@ impl App {
     }
 
     pub fn start_generation(&mut self) {
+        self.replaying_tools = false;
+        self.tool_batches.clear();
         self.mcp_connecting.clear();
         self.provider_wait = None;
         self.resolve_tool_previews(Vec::new());
@@ -628,13 +693,10 @@ impl App {
         self.thinking_has_block = false;
     }
 
-    /// 撤掉上一条提示在转写尾部留下的块：那一轮已经被 `/retry` 从会话里剪掉了。
-    ///
-    /// 只撤「肯定不在会话里」的块——说明性提示、状态为取消的工具，以及（整轮被丢弃时）
-    /// 没跑完的助手正文与思考；碰到已落库的内容（跑完的工具、用户消息……）就停手，
-    /// 界面与会话不会因此错位。`keep_reply` 用于重放工具的情况：assistant 消息还留在
-    /// 会话里，它的正文不能跟着撤。
+    /// `/retry` 撤回尾部预览。重放工具时保留助手正文和所有已提交的工具结果；
+    /// 只有收到对应的 `ToolStarted`，才能确定某个取消占位已被重放。
     pub fn rewind_failed_turn(&mut self, keep_reply: bool) -> bool {
+        self.replaying_tools = keep_reply;
         let mut removed = false;
         while self
             .blocks

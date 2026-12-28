@@ -125,6 +125,9 @@ pub struct SwarmPulse {
     pub working: usize,
     pub queued: usize,
     pub interrupted: usize,
+    /// 未移除的非辅助工蜂数量；历史日志未记录该字段时为 `None`，冷投影按 `members > 1` 回退。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

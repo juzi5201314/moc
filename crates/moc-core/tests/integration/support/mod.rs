@@ -7,6 +7,7 @@
 // 走 wiremock 的全局对象池，同一测试进程内并发的用例会共用池化实例与 mock 表，
 // 实测会把别的用例的 mock 应答到当前用例（压缩摘要随机串台）。
 pub mod content;
+pub mod recovery;
 pub mod steering;
 
 use moc_core::{Core, CoreConfig, PtcWorkerCommand};
@@ -267,6 +268,7 @@ impl Harness {
                 input: vec![InputPart::Text { text: text.into() }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,

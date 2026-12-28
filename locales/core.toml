@@ -15,10 +15,14 @@ paused = { zh = "蜂群已挂起，请先恢复工作", en = "The swarm is pause
 exit_first = { zh = "请先用 /swarm off 退出蜂群，再切换工作模式", en = "Use /swarm off before switching work modes" }
 [core.config]
 invalid_language = { zh = "language 仅支持 auto、zh、en", en = "language only supports auto, zh, and en" }
+network_global_only = { zh = "[network] 只能写入全局配置或 --config 指定的文件", en = "[network] is only allowed in global settings or an explicit --config file" }
+invalid_network = { zh = "network.{key} 应为 system、direct 或不含凭据的 HTTP(S)、SOCKS5、SOCKS5H 代理 URL；组件还可选 inherit", en = "network.{key} expects system, direct, or an HTTP(S), SOCKS5 or SOCKS5H proxy URL without credentials. Components also accept inherit." }
+invalid_no_proxy = { zh = "network.no_proxy 每项应为一个域名、IP 或 CIDR 网段", en = "Each network.no_proxy entry must be a single domain, IP address or CIDR range" }
 invalid_title_language = { zh = "session.title_language 不能包含控制字符或换行", en = "session.title_language must not contain control characters or newlines" }
 fallback_desc = { zh = "自定义配置项。", en = "Custom option." }
 
 [core.config.tabs]
+network = { zh = "Network", en = "Network" }
 models = { zh = "Models", en = "Models" }
 swarm = { zh = "Swarm", en = "Swarm" }
 providers = { zh = "Providers", en = "Providers" }
@@ -35,6 +39,12 @@ session = { zh = "Session", en = "Session" }
 auto = { zh = "Auto", en = "Auto" }
 zh = { zh = "中文", en = "中文" }
 en = { zh = "English", en = "English" }
+
+[core.config.opt.network]
+inherit = { zh = "继承全局", en = "Inherit default" }
+system = { zh = "系统代理", en = "System proxy" }
+direct = { zh = "直连", en = "Direct" }
+fixed = { zh = "固定代理…", en = "Fixed proxy…" }
 
 [core.config.opt.api]
 openai_chat = { zh = "OpenAI Chat", en = "OpenAI Chat" }
@@ -208,7 +218,7 @@ desc = { zh = "后台定时拉取最新在线价格的间隔小时数（默认 2
 
 [core.config.fields.models_pricing_sources]
 label = { zh = "Pricing Sources", en = "Pricing Sources" }
-desc = { zh = "按优先级顺序匹配的在线价格源，支持内置源（models.dev、litellm、openrouter）或自定义 HTTP(S) JSON 地址。", en = "Online pricing feeds tried in priority order: built-ins (models.dev, litellm, openrouter) or custom HTTP(S) JSON URLs." }
+desc = { zh = "按顺序匹配的在线价格源（models.dev、litellm、openrouter 或自定义 JSON 地址）。", en = "Online pricing feeds tried in order: built-ins (models.dev, litellm, openrouter) or custom HTTP(S) JSON URLs." }
 
 [core.config.fields.models_pricing_aliases]
 label = { zh = "Pricing Aliases", en = "Pricing Aliases" }
@@ -579,6 +589,50 @@ desc = { zh = "按扣除固定开销后可用净历史的百分比、上下文�
 label = { zh = "Target Limit", en = "Target Limit" }
 desc = { zh = "百分比模式填 1–100，固定模式填 token 数；实际放行上限仍不超过触发线与窗口较小值的一半。", en = "1–100 in percentage modes; token count in fixed mode. Effective cap never exceeds half of min(threshold, context window)." }
 
+[core.config.fields.network_default]
+label = { zh = "Default", en = "Default" }
+desc = { zh = "默认用于所有组件和子进程。系统代理优先读取环境变量，WSL 也会检查 Windows 代理。", en = "Applies to all components and child processes. System mode checks environment variables first, then desktop settings, including Windows under WSL." }
+
+[core.config.fields.network_models]
+label = { zh = "Models", en = "Models" }
+desc = { zh = "模型请求、连接测试、模型列表、文件上传和生图。", en = "Model requests, connection tests, model catalogs, uploads and image generation." }
+
+[core.config.fields.network_web_fetch]
+label = { zh = "WebFetch", en = "WebFetch" }
+desc = { zh = "网页抓取和站点 API。", en = "Web pages and site APIs." }
+
+[core.config.fields.network_mcp]
+label = { zh = "MCP", en = "MCP" }
+desc = { zh = "HTTP 连接和 stdio 服务。修改后下次连接使用新策略。", en = "HTTP connections and stdio servers use the new route on reconnect." }
+
+[core.config.fields.network_bash]
+label = { zh = "Bash", en = "Bash" }
+desc = { zh = "新启动的工具命令和手动 Shell 命令，不改变沙盒网络权限。", en = "New tool and manual shell commands. Sandbox restrictions still apply." }
+
+[core.config.fields.network_terminal]
+label = { zh = "Terminal", en = "Terminal" }
+desc = { zh = "新建的 Web 终端。", en = "New Web terminals." }
+
+[core.config.fields.network_browser]
+label = { zh = "Browser", en = "Browser" }
+desc = { zh = "由 moc 启动的 Chromium。已有浏览器需关闭并重新打开，外接 CDP 不受影响。", en = "Chromium launched by moc. Reopen existing browsers to switch. External CDP sessions are unaffected." }
+
+[core.config.fields.network_git]
+label = { zh = "Git", en = "Git" }
+desc = { zh = "moc 直接启动的 Git 命令。Shell 内的 Git 继承 Shell 环境。", en = "Git commands launched by moc. Git inside a shell inherits that shell’s environment." }
+
+[core.config.fields.network_pricing]
+label = { zh = "Pricing", en = "Pricing" }
+desc = { zh = "在线模型价格同步。", en = "Online model pricing updates." }
+
+[core.config.fields.network_update]
+label = { zh = "Update", en = "Update" }
+desc = { zh = "moc update 的版本查询和下载。", en = "Version checks and downloads by moc update." }
+
+[core.config.fields.network_no_proxy]
+label = { zh = "No Proxy", en = "No Proxy" }
+desc = { zh = "追加直连的域名、IP 或 CIDR 网段。回环地址始终直连。", en = "Additional domains, IP addresses or CIDR ranges to connect to directly. Loopback always bypasses proxies." }
+
 [core.config.fields.web_fetch_enabled]
 label = { zh = "Enable", en = "Enable" }
 desc = { zh = "向模型开放 web_fetch 网页抓取工具。", en = "Expose the web_fetch tool to the model." }
@@ -706,6 +760,14 @@ desc = { zh = "开启音视频输入会将对应附件内容发送给供应商�
 [core.config.keys.fast_mode]
 label = { zh = "Fast Mode", en = "Fast Mode" }
 desc = { zh = "在模型选择器中启用快速模式开关。", en = "Show Fast Mode toggle in the model picker." }
+
+[core.config.keys.websocket]
+label = { zh = "WebSocket", en = "WebSocket" }
+desc = { zh = "使用 Codex Responses WebSocket v2。下次请求生效，不打断当前回复。", en = "Use Codex Responses WebSocket v2 starting with the next request. The current response is not interrupted." }
+
+[core.config.keys.detect_degradation]
+label = { zh = "Degradation Detection (Experimental)", en = "Degradation Detection (Experimental)" }
+desc = { zh = "高度实验性：启发式检测疑似上游路由异常或模型降智，可能存在误报；开关后即时生效。", en = "Highly experimental: heuristically detects suspected upstream routing anomalies or model degradation (may false-positive). Takes effect immediately." }
 
 [core.config.keys.image_gen]
 label = { zh = "Image Gen", en = "Image Gen" }
@@ -1364,7 +1426,7 @@ tip_11 = { zh = "`/usage` 查看当前会话各模型的调用次数、token、�
 tip_12 = { zh = "`/context` 查看实际发送给模型的内容：System Prompt、工具定义与每条消息", en = "`/context` inspects what is actually sent to the model: system prompt, tool definitions, and every message" }
 tip_13 = { zh = "`/autonomy` 调整自主级别：unattended 模式下自动回答提问，并自动批准执行计划", en = "`/autonomy` adjusts autonomy: unattended auto-answers questions and auto-approves submitted plans" }
 tip_14 = { zh = "回复生成中发出的消息会直接补充进当前轮次，无需等待完成", en = "Messages sent while a reply is streaming steer the current turn directly without waiting" }
-tip_15 = { zh = "在线模型价格会自动匹配并估算费用；在模型配置中填写 `pricing` 可覆盖单价，可在 `Settings → Pricing` 管理价格源与刷新", en = "Online model pricing matches automatically for cost estimates; set `pricing` on a model to override it, and manage feeds in `Settings → Pricing`" }
+tip_15 = { zh = "在线模型价格自动估算费用；模型配置填 `pricing` 可覆盖单价，价格源在 `Settings → Pricing` 管理", en = "Online model pricing estimates costs automatically; set `pricing` on a model to override, and manage feeds in `Settings → Pricing`" }
 tip_16 = { zh = "在模型配置中开启 `fast_mode = true`，模型选择器将显示 Fast Mode 开关", en = "Set `fast_mode = true` on a model to show a Fast Mode toggle in the model picker" }
 tip_17 = { zh = "在消息中单独写 `@path/to/image.png`，可直接附带本地图片发给多模态模型", en = "Write `@path/to/image.png` on its own in a message to attach a local image for multimodal models" }
 tip_18 = { zh = "放入项目 `.moc/plugins` 的插件会自动加载，可扩展自定义工具与斜杠命令", en = "Plugins placed in `.moc/plugins` load automatically to add custom tools and slash commands" }
@@ -1911,3 +1973,10 @@ http_status = { zh = "HTTP %{status}", en = "HTTP %{status}" }
 response_too_large = { zh = "响应体积超过 %{max_mb} MiB 上限", en = "Response exceeds the %{max_mb} MiB limit" }
 parse_failed = { zh = "解析价格数据失败：%{error}", en = "Failed to parse pricing payload: %{error}" }
 empty_catalog = { zh = "返回内容未包含有效模型定价", en = "Response did not contain any valid model pricing entries" }
+
+[core.degradation]
+summary_tokens = { zh = "token %{ratio}×", en = "token %{ratio}×" }
+summary_loop = { zh = "连续 %{cycles} 轮短周期空转（重读 %{overlap}%）", en = "%{cycles} short idle compactions (%{overlap}% reread)" }
+evidence_tokens_baseline = { zh = "上游统计：连续 %{streak} 轮回报输入 token 为本地估算 %{ratio}×（%{upstream} / %{local}，会话基线 %{baseline}×）", en = "Upstream telemetry: %{streak} consecutive turns reported %{ratio}× local input tokens (%{upstream} vs %{local}; session baseline %{baseline}×)" }
+evidence_tokens_abs = { zh = "上游统计：连续 %{streak} 轮回报输入 token 为本地估算 %{ratio}×（%{upstream} / %{local}）", en = "Upstream telemetry: %{streak} consecutive turns reported %{ratio}× local input tokens (%{upstream} vs %{local})" }
+evidence_loop = { zh = "行为空转：连续 %{cycles} 个自动压缩周期仅 %{turns} 轮触发压缩、%{edits} 次代码修改，重读 %{overlap_files}/%{total_files} 个（%{overlap_pct}%）上周期未改动文件", en = "Behavior loop: %{cycles} consecutive auto-compactions in %{turns} turns with %{edits} edits, rereading %{overlap_files}/%{total_files} (%{overlap_pct}%) unmodified files from the previous cycle" }

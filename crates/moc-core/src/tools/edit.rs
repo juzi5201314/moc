@@ -7,6 +7,7 @@ use moc_llm::ToolDef;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::output::Page;
 use super::{Tier, Tool, ToolControl, ToolCtx, ToolError, ToolOutcome, resolve_tool_path};
 use crate::hashline::apply::{
     EditBatch, EditError, EditOp, EditOutput, EditRequest, MoveRequest, apply_edit,
@@ -353,6 +354,35 @@ async fn apply_one(
             } else {
                 track_diff(ctx, &output, &[&source_path]);
             }
+            if let Some(delivery) = &ctx.delivery
+                && let Some(diff) = &output.diff
+                && (output.content.len() > super::output::budget(&ctx.config.tools.output)
+                    || !delivery.budget.fits(&output.content))
+            {
+                // 只省略差异正文；移动涉及的两个文件都要能按新版本重新定位。
+                let mut receipt =
+                    String::from("Edit applied. Re-read omitted lines before editing again.");
+                for (i, path) in std::iter::once(&source_path)
+                    .chain(&target_path)
+                    .enumerate()
+                {
+                    let display = display_uri
+                        .as_deref()
+                        .map_or_else(|| path.to_string_lossy(), std::borrow::Cow::Borrowed);
+                    let tag = ctx
+                        .anchors
+                        .current_tag(path)
+                        .expect("提交编辑后已登记新版本");
+                    let _ = write!(receipt, "\n[{display}#{}]", crate::hashline::tag_text(tag));
+                    if let Some(hunk) = diff.files.get(i).and_then(|file| file.hunks.first()) {
+                        let _ = write!(receipt, " read offset={}", hunk.new_start.max(1));
+                    }
+                }
+                delivery.stage(Page {
+                    visible: Some(receipt),
+                    ..Default::default()
+                });
+            }
             Ok(Ok(output))
         }
         Err(EditError::Tool(content)) => Ok(Err(error_outcome(
@@ -434,11 +464,15 @@ fn append_current_lines(
     let max_bytes = ctx.config.tools.output.max_file_bytes.min(4 * 1024 * 1024);
     let mut body_budget =
         super::output::budget(&ctx.config.tools.output).saturating_sub(content.len());
+    let mut receipt = ctx.delivery.as_ref().map(|_| content.clone());
     for (path, tag, hints) in files {
         let display =
             display_uri.map_or_else(|| path.to_string_lossy(), std::borrow::Cow::Borrowed);
         let Ok(snapshot) = crate::hashline::served::read_snapshot(path, max_bytes) else {
             let _ = write!(content, "\n\nCould not re-read {display}; read it again.");
+            if let Some(receipt) = &mut receipt {
+                let _ = write!(receipt, "\nCould not re-read {display}; read it again.");
+            }
             continue;
         };
         let len = snapshot.lines.len();
@@ -504,7 +538,7 @@ fn append_current_lines(
                 page.push_str(&numbered_line(position + 1, &snapshot.lines[position]));
             }
         }
-        ctx.anchors.record_page(
+        let tag = ctx.anchors.record_page(
             path.to_path_buf(),
             snapshot.epoch,
             len,
@@ -514,6 +548,19 @@ fn append_current_lines(
         );
         content.push_str("\n\nCurrent ");
         content.push_str(&page);
+        if let Some(receipt) = &mut receipt {
+            let _ = write!(
+                receipt,
+                "\nCurrent [{display}#{}]; read the target before retrying.",
+                crate::hashline::tag_text(tag)
+            );
+            receipt.push_str(&missing_feedback(
+                &display,
+                ranges.clone(),
+                &[],
+                served.as_ref(),
+            ));
+        }
         // 回显只补一部分时，也要扣掉请求之前就已展示的行。
         windows.sort_unstable_by_key(|range| range.start);
         let missing = missing_feedback(&display, ranges, &windows, served.as_ref());
@@ -526,6 +573,15 @@ fn append_current_lines(
                 content.push_str("\nReview these lines and retry with this tag.");
             }
         }
+    }
+    if let (Some(delivery), Some(visible)) = (&ctx.delivery, receipt)
+        && !delivery.budget.fits(content)
+        && visible.len() < content.len()
+    {
+        delivery.stage(Page {
+            visible: Some(visible),
+            ..Default::default()
+        });
     }
 }
 

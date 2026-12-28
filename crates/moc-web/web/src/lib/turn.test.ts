@@ -541,4 +541,30 @@ describe("turnDurationMs", () => {
       "m2",
     ]);
   });
+
+  it("疑似降智提醒在后续继续执行工具后仍保持常显不被折叠吞掉", () => {
+    const degNotice: Block = {
+      kind: "status",
+      id: "deg-1",
+      tone: "warn",
+      text: "token 2.15×",
+      degradation: {
+        wave_id: "wave_1",
+        model: "p/m",
+        signals: ["upstream_tokens"],
+        summary: "token 2.15×",
+        evidence: ["ev1"],
+        dismissed: false,
+      },
+    };
+    const turn = firstTurn([
+      userBlock("u-deg"),
+      tool("read", { id: "r1", atMs: 1000 }),
+      degNotice,
+      tool("read", { id: "r2", atMs: 2000 }),
+      { kind: "text", id: "t1", text: "done" },
+    ]);
+    const notice = turn.segments.find((s) => s.kind === "notice");
+    expect(notice && pinnedSegment(notice)).toBe(true);
+  });
 });

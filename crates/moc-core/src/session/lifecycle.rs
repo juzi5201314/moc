@@ -24,7 +24,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::Mutex;
 
-fn root_swarm_status(
+pub(crate) fn root_swarm_status(
     state: &SessionState,
 ) -> Option<moc_protocol::methods::SessionSwarmStatus> {
     state
@@ -32,6 +32,32 @@ fn root_swarm_status(
         .as_ref()
         .filter(|commit| commit.summary.root_id == state.session.id)
         .and_then(|commit| crate::service::events::swarm_status_of(Some(&commit.summary)))
+}
+
+pub(crate) fn root_swarm_status_for_sidecar(
+    sidecar: &Path,
+    state: &SessionState,
+) -> Option<moc_protocol::methods::SessionSwarmStatus> {
+    let commit = state
+        .swarm
+        .as_ref()
+        .filter(|commit| commit.summary.root_id == state.session.id)?;
+    let mut status = crate::service::events::swarm_status_of(Some(&commit.summary))?;
+    if status.phase == moc_protocol::methods::SwarmPhase::Running
+        && !status.paused
+        && status.pulse.workers.is_none()
+        && status.pulse.members > 1
+        && status.pulse.working == 0
+        && status.pulse.queued == 0
+        && status.pulse.interrupted == 0
+    {
+        status.pulse.workers = crate::swarm::cold_active_workers(
+            sidecar,
+            &commit.summary.swarm_id,
+            commit.summary.revision,
+        );
+    }
+    Some(status)
 }
 
 impl SessionTable {
@@ -271,11 +297,12 @@ impl SessionTable {
                 has_message.then(|| super::store::CachedListing {
                     info: state.session_info(),
                     last_finish_reason: state.last_finish_reason.clone(),
+                    last_finish_at_ms: state.last_finish_at_ms,
                     suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
                     has_message,
                     retired_actor: state.retired_actor(),
                     usage: state.usage_snapshot(),
-                    swarm: root_swarm_status(&state),
+                    swarm: root_swarm_status_for_sidecar(&record.paths.sidecar, &state),
                     agent_message: None,
                 }),
             );
@@ -453,7 +480,7 @@ impl SessionTable {
         .await
     }
 
-    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未落盘的子会话。
+    /// 子代理目录与会话树同构。恢复时只读这棵树，包括尚未写入磁盘的子会话。
     pub(crate) async fn descendant_summaries(
         &self,
         root_id: &str,
@@ -507,11 +534,12 @@ impl SessionTable {
                 PersistedSessionSummary {
                     info,
                     last_finish_reason: state.last_finish_reason.clone(),
+                    last_finish_at_ms: state.last_finish_at_ms,
                     suspend_reason: state.last_suspend.as_ref().map(|s| s.reason),
                     has_message,
                     retired_actor: state.retired_actor(),
                     usage: state.usage_snapshot(),
-                    swarm: root_swarm_status(&state),
+                    swarm: root_swarm_status_for_sidecar(&record.paths.sidecar, &state),
                 },
             );
         }

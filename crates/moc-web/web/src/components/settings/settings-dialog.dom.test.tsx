@@ -265,6 +265,7 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
               timeout_secs: 120,
               context_window: 400000,
               reasoning: true,
+              websocket: false,
               thinking_levels: ["low", "high"],
             },
           },
@@ -325,6 +326,14 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
       },
       {
         tab: "providers",
+        path: ["providers", "acme", "models", "gpt-5", "websocket"],
+        label: "WebSocket",
+        description: "Codex Responses WebSocket v2",
+        kind: { type: "bool" },
+        advanced: false,
+      },
+      {
+        tab: "providers",
         path: ["providers", "acme", "models", "gpt-5", "pricing"],
         label: "pricing",
         description: "Pricing",
@@ -357,6 +366,15 @@ it("搜索可直达供应商与模型，详情支持模型钻取、通配默认�
   fireEvent.change(view.getByPlaceholderText("搜索设置"), { target: { value: "gpt-5" } });
   fireEvent.click(view.getByRole("button", { name: /acme \/ gpt-5/ }));
   expect(await view.findByRole("heading", { name: "gpt-5" })).toBeTruthy();
+  const websocket = view.getByRole("switch", { name: "WebSocket" });
+  expect(websocket.getAttribute("aria-checked")).toBe("false");
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  try {
+    fireEvent.click(websocket);
+    expect(save).toHaveBeenCalledWith(["providers", "acme", "models", "gpt-5", "websocket"], true);
+  } finally {
+    save.mockRestore();
+  }
   // 定价结构化 4 格输入存在，不再是 JSON 文本框
   expect(view.getByLabelText("pricing input")).toBeTruthy();
   // 思考等级芯片可见（已选展示为芯片，未选内置等级可点击添加）
@@ -623,6 +641,55 @@ it("通配默认规则支持在列表与详情中重命名并保留原配置，�
     });
   } finally {
     callSpy.mockRestore();
+  }
+});
+
+it("从项目设置进入 Network 只写全局，非法代理地址不会发出保存请求", async () => {
+  const path = ["network", "mcp"];
+  const global: SettingsDocument = {
+    ...doc,
+    inherited: { network: { mcp: "inherit" } },
+    fields: [
+      {
+        tab: "Network",
+        path,
+        label: "MCP",
+        description: "MCP 服务代理",
+        advanced: false,
+        kind: {
+          type: "choice",
+          options: [
+            { value: "inherit", label: "跟随全局" },
+            { value: "system", label: "系统代理" },
+            { value: "direct", label: "直连" },
+          ],
+        },
+      },
+    ],
+  };
+  useSettings.setState({ scope: "project", docs: { global, project: doc } });
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  try {
+    const view = openDialog();
+    fireEvent.click(view.getByRole("button", { name: "Network" }));
+    const trigger = view.getByRole("combobox", { name: "MCP" });
+    expect(trigger.textContent).toContain("跟随全局");
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "固定代理…" }));
+    const input = view.getByLabelText("MCP 代理 URL");
+    fireEvent.change(input, { target: { value: "http://user:password@proxy.test:8080" } });
+    fireEvent.blur(input);
+    expect(save).not.toHaveBeenCalled();
+    expect(view.getByText(/请输入不含凭据/)).toBeTruthy();
+    const url = "socks5h://127.0.0.1:1080";
+    fireEvent.change(input, { target: { value: url } });
+    fireEvent.blur(input);
+    expect(save).toHaveBeenCalledWith(path, url, "global");
+    expect(useSettings.getState().scope).toBe("project");
+  } finally {
+    save.mockRestore();
+    restore();
   }
 });
 

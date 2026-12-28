@@ -12,6 +12,9 @@ use moc_protocol::{
 use serde_json::Value;
 use std::{panic::AssertUnwindSafe, time::Instant};
 
+use crate::session::entries::{FusionWait, ToolRecovery, ToolWait};
+pub(crate) use crate::session::entries::{NOT_EXECUTED, SUSPENDED_SIDEKICK_PREFIX, SUSPENDED_WAIT};
+
 /// 一个已经持久化的工具步骤。
 ///
 /// 完整结果在提交时已经写入 transcript，这里只在批次收尾前短暂保留发送通知所需的副本；
@@ -29,6 +32,7 @@ struct CommittedTool {
     /// 上游协议错误：本步骤仍以失败结果入库，但必须终止本批次。
     protocol_fault: Option<String>,
     result: moc_llm::ToolResult,
+    reduced: bool,
 }
 
 fn note_protocol_fault(stop_reason: &mut Option<RpcError>, committed: &CommittedTool) {
@@ -41,11 +45,12 @@ fn note_protocol_fault(stop_reason: &mut Option<RpcError>, committed: &Committed
 async fn run_step(
     inner: &CoreInner,
     ctx: &ToolCtx,
-    call: &moc_llm::ToolCall,
-    resume_sidekick: Option<&str>,
+    item: &super::ReplayCall,
     start: Instant,
+    budget: Option<crate::tools::output::CallBudget>,
 ) -> Result<CommittedTool, CoreError> {
-    let anchor_scope = if resume_sidekick.is_none() && call.name == "execute" {
+    let call = &item.call;
+    let anchor_scope = if call.name == "execute" {
         ctx.anchors
             .restore(&ctx.paths.sidecar)
             .await
@@ -53,54 +58,90 @@ async fn run_step(
                 CoreError::Tool(format!("Could not restore editable snapshots: {error}"))
             })?;
         Some(ctx.anchors.begin_rollback_scope())
+    } else if call.name == "edit" && budget.is_some() {
+        // edit 在授权后恢复快照；作用域只在第一次改动时捕获旧权限。
+        Some(ctx.anchors.begin_rollback_scope())
     } else {
         None
     };
-    let (outcome, protocol_fault) = if let Some(agent_id) = resume_sidekick {
-        (
-            resume_suspended_sidekick(ctx, &call.id, agent_id).await,
-            None,
-        )
-    } else {
-        match execute_tool(inner, ctx, call, true).await {
+    let mut call_ctx = ctx.clone();
+    call_ctx.tool_call_id.clone_from(&call.id);
+    call_ctx.tool_owner = Some(std::sync::Arc::clone(&item.owner));
+    call_ctx.execution_started = std::sync::Arc::default();
+    // write 已只返回完整回执；控制协议及其他结构化工具没有可独立裁剪的正文。
+    call_ctx.delivery = budget
+        .filter(|_| {
+            matches!(
+                call.name.as_str(),
+                "read" | "grep" | "find" | "edit" | "bash" | "execute"
+            )
+        })
+        .map(|share| std::sync::Arc::new(crate::tools::output::Delivery::new(share)));
+    call_ctx.resume_wait.clone_from(&item.wait);
+    let (outcome, protocol_fault) =
+        match execute_tool(inner, &call_ctx, call, item.wait.is_none()).await {
             Ok(outcome) => (outcome, None),
             Err(CoreError::Protocol(message)) => (
-                ToolOutcome::failure("E_PROTOCOL", message.clone()),
+                if call_ctx.started() {
+                    unknown_outcome(&call.id)
+                } else {
+                    ToolOutcome::failure("E_PROTOCOL", message.clone())
+                },
                 Some(message),
             ),
+            Err(error) if call_ctx.started() => {
+                tracing::warn!(%error, tool = %call.name, "工具启动后未能提交结果");
+                (unknown_outcome(&call.id), None)
+            }
             Err(error) => (ToolOutcome::failure("E_TOOL", error.to_string()), None),
-        }
-    };
+        };
+    let recovery = outcome.recovery(call_ctx.started(), item.wait.as_ref());
     let duration_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    let mut committed =
-        commit_outcome_with_scope(inner, ctx, call, outcome, duration_ms, anchor_scope).await?;
+    let mut committed = commit_outcome_with_scope(
+        inner,
+        &call_ctx,
+        call,
+        outcome,
+        duration_ms,
+        anchor_scope,
+        recovery,
+    )
+    .await?;
     committed.protocol_fault = protocol_fault;
     Ok(committed)
 }
 
-/// 重放此前因 sidekick 上游挂起而暂停的阻塞调用：直接接续等待该 sidekick，不重复投递消息。
-pub(crate) async fn resume_suspended_sidekick(
-    ctx: &ToolCtx,
-    call_id: &str,
-    agent_id: &str,
-) -> ToolOutcome {
+fn cancelled_outcome() -> ToolOutcome {
+    let mut outcome = ToolOutcome::failure(
+        "E_CANCELLED",
+        "Prompt cancelled; this call was not executed or was terminated.",
+    );
+    outcome.status = Some(ToolStatus::Cancelled);
+    outcome
+}
+
+/// 在普通工具入口的实时授权之后，只接续原交接，不再投递消息。
+async fn resume_suspended_sidekick(ctx: &ToolCtx, wait: &FusionWait) -> ToolOutcome {
+    let agent_id = wait.agent_id.as_str();
     let legacy = {
         let state = ctx.state.lock().await;
         if ctx.mode.read_only()
             || ctx.subagent
             || state.swarm_role().is_some()
             || !crate::config::model::is_fusion_selector(&state.model)
-            || state
-                .pending_sidekick
-                .as_deref()
-                .is_some_and(|id| id != agent_id)
         {
             return ToolOutcome::failure(
                 "E_AGENT",
                 "This handoff is unavailable in the current mode.",
             );
         }
-        state.pending_sidekick.is_none()
+        let legacy = wait.handoff_id.is_none()
+            && state.fusion_handoff.is_none()
+            && state.pending_sidekick.is_none();
+        if !legacy && FusionWait::current(&state).as_ref() != Some(wait) {
+            return unknown_outcome(&ctx.tool_call_id);
+        }
+        legacy
     };
     // 旧版阻塞交接只在等待占位（含 execute 子调用）记录目标，没有 FusionPending。
     if legacy {
@@ -117,8 +158,8 @@ pub(crate) async fn resume_suspended_sidekick(
             Ok(()) => {}
             Err(error @ CoreError::Llm(_)) => {
                 ctx.guard.fail_partner_compaction(error, &desired.selector);
-                return ToolOutcome::suspend_sidekick(
-                    agent_id.to_owned(),
+                return ToolOutcome::suspend_wait(
+                    Some(ToolWait::Sidekick(wait.clone())),
                     format!("{SUSPENDED_SIDEKICK_PREFIX}{agent_id}"),
                 );
             }
@@ -128,7 +169,7 @@ pub(crate) async fn resume_suspended_sidekick(
     let progress = crate::agents::WaitProgress {
         op: ctx.op.clone(),
         prompt_id: ctx.prompt_id.clone(),
-        tool_call_id: call_id.to_owned(),
+        tool_call_id: ctx.tool_call_id.clone(),
     };
     match crate::agents::sidekick::resume_wait(
         &ctx.core,
@@ -140,12 +181,10 @@ pub(crate) async fn resume_suspended_sidekick(
     .await
     {
         Ok(crate::agents::sidekick::Handoff::Json(json)) => ToolOutcome::success(json.to_string()),
-        Ok(crate::agents::sidekick::Handoff::Suspended { agent_id }) => {
-            ToolOutcome::suspend_sidekick(
-                agent_id.clone(),
-                format!("{SUSPENDED_SIDEKICK_PREFIX}{agent_id}"),
-            )
-        }
+        Ok(crate::agents::sidekick::Handoff::Suspended { agent_id }) => ToolOutcome::suspend_wait(
+            Some(ToolWait::Sidekick(wait.clone())),
+            format!("{SUSPENDED_SIDEKICK_PREFIX}{agent_id}"),
+        ),
         Ok(crate::agents::sidekick::Handoff::Cancelled) => {
             let mut outcome = ToolOutcome::failure(
                 "E_CANCELLED",
@@ -165,45 +204,28 @@ async fn commit_outcome(
     call: &moc_llm::ToolCall,
     outcome: ToolOutcome,
     duration_ms: u64,
+    recovery: Option<crate::session::entries::ToolRecovery>,
 ) -> Result<CommittedTool, CoreError> {
-    commit_outcome_with_scope(inner, ctx, call, outcome, duration_ms, None).await
+    commit_outcome_with_scope(inner, ctx, call, outcome, duration_ms, None, recovery).await
 }
 
 async fn commit_outcome_with_scope(
     inner: &CoreInner,
     ctx: &ToolCtx,
     call: &moc_llm::ToolCall,
-    outcome: ToolOutcome,
+    mut outcome: ToolOutcome,
     duration_ms: u64,
     anchor_scope: Option<crate::hashline::store::AnchorRollbackGuard<'_>>,
+    mut recovery: Option<ToolRecovery>,
 ) -> Result<CommittedTool, CoreError> {
     let observation = if ctx.config.limits.loop_detection {
         Some(super::guard::observe_tool(ctx, call, &outcome).await?)
     } else {
         None
     };
-    commit_prepared(
-        inner,
-        ctx,
-        call,
-        outcome,
-        duration_ms,
-        observation,
-        anchor_scope,
-    )
-    .await
-}
-
-async fn commit_prepared(
-    inner: &CoreInner,
-    ctx: &ToolCtx,
-    call: &moc_llm::ToolCall,
-    mut outcome: ToolOutcome,
-    duration_ms: u64,
-    observation: Option<(u128, bool, bool)>,
-    anchor_scope: Option<crate::hashline::store::AnchorRollbackGuard<'_>>,
-) -> Result<CommittedTool, CoreError> {
     let mut revoked = crate::hashline::store::Revoked::default();
+    let mut reduced = false;
+    let mut grants = Vec::new();
     let (mut content, mut display, truncated) =
         match crate::tools::output::prepare_outcome_with_meta(
             &outcome,
@@ -212,51 +234,73 @@ async fn commit_prepared(
         )
         .await
         {
-            Ok(prepared) => {
-                if let Some(scope) = anchor_scope {
-                    revoked = if !prepared.truncated {
-                        scope.retain_visible(&[&prepared.content])
-                    } else if let ToolOutput::Text(text) = &outcome.content
-                        && outcome.structured_content.is_none()
-                    {
-                        let (head, tail) =
-                            crate::tools::output::preview_parts(text, &ctx.config.tools.output);
-                        scope.retain_visible(&[head, tail])
-                    } else {
-                        scope.retain_visible(&[])
-                    };
+            Ok(mut prepared) => {
+                if let Some(delivery) = &ctx.delivery {
+                    (reduced, grants) = prepared
+                        .project(delivery, &call.name, &outcome, &ctx.artifact_store())
+                        .await;
                 }
-                (prepared.content, prepared.display, prepared.truncated)
+                let truncated = prepared.truncated();
+                if let Some(scope) = anchor_scope {
+                    if call.name == "edit" {
+                        // 只交付变更回执时撤销新增权限；已有行仍沿位移表映射至新版本。
+                        if reduced {
+                            revoked = scope.retain_visible(&[]);
+                        }
+                    } else if truncated && outcome.structured_content.is_some() {
+                        revoked = scope.retain_visible(&[]);
+                    } else {
+                        revoked = scope.retain_visible(&prepared.visible_parts());
+                    }
+                }
+                (prepared.content, prepared.display, truncated)
             }
             Err(error) => {
                 if let Some(scope) = anchor_scope {
                     revoked = scope.retain_visible(&[]);
                 }
+                if ctx.started() && recovery.is_none() {
+                    recovery = Some(ToolRecovery::OutcomeUnknown);
+                }
                 outcome.is_error = true;
                 outcome.error_code = Some("E_ARTIFACT".into());
                 (
-                    format!(
-                        "[E_ARTIFACT] Tool ran, but its output could not be delivered: {error}"
-                    ),
+                    format!("[E_ARTIFACT] Tool output could not be delivered: {error}"),
                     None,
                     false,
                 )
             }
         };
-    if revoked.files > 0 {
+    if recovery == Some(ToolRecovery::OutcomeUnknown)
+        && outcome.error_code.as_deref() != Some("E_OUTCOME_UNKNOWN")
+    {
+        // 超时或中断不抹掉已有进程输出、日志位置和失败原因。
+        let note = format!(
+            "[E_OUTCOME_UNKNOWN] Verify the external effects of {} ({}) before retrying.\n",
+            call.name, call.id
+        );
+        content.insert_str(0, &note);
+        if let Some(display) = &mut display {
+            display.insert_str(0, &note);
+        }
+    }
+    if revoked.files > 0 || !grants.is_empty() {
+        for grant in grants {
+            grant.commit(&ctx.anchors);
+        }
         ctx.anchors.flush().await.map_err(|error| {
-            CoreError::Tool(format!("Could not save revoked edit anchors: {error}"))
+            CoreError::Tool(format!("Could not save delivered edit anchors: {error}"))
         })?;
-        // 脚本可以只返回计算结果；未截断时不能把 JSON 等结果改成带提示的文本。
-        if truncated {
-            let note =
-                "\n[Output truncated; edit anchors for omitted or partial results were revoked.]";
-            content.push_str(note);
-            content.push_str(&revoked.missing);
-            if let Some(display) = &mut display {
-                display.push_str(note);
-                display.push_str(&revoked.missing);
-            }
+    }
+    // 脚本只返回计算结果时也会撤销未交付锚点，不能因此给未截断的 JSON 添加文字。
+    if revoked.files > 0 && call.name == "execute" && truncated {
+        let note =
+            "\n[Output truncated; edit anchors for omitted or partial results were revoked.]";
+        content.push_str(note);
+        content.push_str(&revoked.missing);
+        if !reduced && let Some(display) = &mut display {
+            display.push_str(note);
+            display.push_str(&revoked.missing);
         }
     }
     let status = outcome.status.unwrap_or(if outcome.is_error {
@@ -272,26 +316,36 @@ async fn commit_prepared(
         is_error: outcome.is_error,
         images,
     };
-    // EndTurn 工具（yield/exit_plan）的结果带上「正常结束」标记，供历史回放和重试判断。
+    // EndTurn 工具（yield/exit_plan）的结果带上正常结束标记，供历史回放和重试判断。
     let finish_reason = (outcome.control == ToolControl::EndTurn).then_some(FinishReason::Stop);
+    let clear_ptc_journal = call.name == "execute"
+        && recovery.is_none()
+        && !outcome
+            .error_code
+            .as_deref()
+            .is_some_and(|code| code.starts_with("E_REPLAY_"));
     inner
         .sessions
-        .append_message(
+        .append_tool_result(
             &ctx.session_id,
             Message {
                 role: Role::Tool,
                 content: vec![ContentPart::ToolResult(result.clone())].into(),
             },
-            Some(ToolExecution {
+            ToolExecution {
                 tool_call_id: call.id.clone(),
                 status,
                 duration_ms: Some(duration_ms),
                 diff: outcome.diff.clone(),
                 display: display.clone(),
-            }),
+            },
             finish_reason,
+            recovery,
         )
         .await?;
+    if clear_ptc_journal {
+        crate::tools::ptc::clear_tool_journal(ctx).await;
+    }
     let suspend_turn = matches!(outcome.control, ToolControl::SuspendTurn { .. });
     Ok(CommittedTool {
         status,
@@ -303,6 +357,7 @@ async fn commit_prepared(
         observation,
         protocol_fault: None,
         result,
+        reduced,
     })
 }
 
@@ -319,6 +374,8 @@ use authorization::check_bash_guard;
 use authorization::denied_outcome;
 mod batch;
 pub(super) use batch::execute_tool_batch;
+mod budget;
+pub(super) use budget::BatchBudget;
 
 /// prefer_builtin 建议对应的内置工具在当前上下文是否可用：已注册、配置启用、
 /// 引擎/模式允许、且通过当前会话 scope 与 preset 策略。
@@ -390,6 +447,19 @@ async fn apply_after_tool_hooks(
     args: &Value,
     outcome: &mut ToolOutcome,
 ) {
+    if !ctx.plugins.has_hook(moc_plugin::HookKind::AfterToolCall) {
+        return;
+    }
+    if !ctx.mode.read_only() {
+        if let Err(error) = prepare_dispatch(ctx, true).await {
+            *outcome = error.into_outcome();
+            return;
+        }
+        if ctx.permission_epoch.changed.is_cancelled() {
+            return;
+        }
+        start_dispatch(ctx);
+    }
     let result = moc_plugin::ToolResult {
         content: match &outcome.content {
             crate::tools::ToolOutput::Text(text) | crate::tools::ToolOutput::Verbatim(text) => {
@@ -407,6 +477,12 @@ async fn apply_after_tool_hooks(
         .after_tool_call(name, args, &result, &ctx.plugin_call_context())
         .await;
     if let Some(content) = rewrite.content {
+        if content != result.content
+            && let Some(delivery) = &ctx.delivery
+        {
+            // 改写后的正文不能继承旧页的范围，也不能被旧投影覆盖。
+            delivery.take();
+        }
         outcome.content = if let crate::tools::ToolOutput::Verbatim(_) = outcome.content {
             crate::tools::ToolOutput::Verbatim(content)
         } else {
@@ -435,25 +511,17 @@ async fn run_forwarded_suggestion(
         ));
     };
     let mut sub_args = Value::Object(suggestion.args.clone());
-    if hooks
-        && !ctx.plugins.is_empty()
-        && let Some(denied) = plugin_before_tool_call(ctx, name, &mut sub_args).await
-    {
-        return Ok(ToolOutcome {
-            content: format!("[E_PLUGIN_DENIED] {denied}").into(),
-            is_error: true,
-            structured_content: None,
-            error_code: Some("E_PLUGIN_DENIED".into()),
-            images: Vec::new(),
-            control: ToolControl::Continue,
-            status: Some(ToolStatus::Denied),
-            diff: None,
-        });
+    if hooks && let Some(outcome) = apply_before_tool_hooks(ctx, name, &mut sub_args).await {
+        return Ok(outcome);
     }
     let execution = match authorize(ctx, call_id, name, &sub_args).await? {
         Authorization::Allowed(execution) => execution,
         denied => return Ok(denied_outcome(denied)),
     };
+    let needs_marker = crate::tools::ptc::tool_needs_marker(name, &sub_args);
+    if let Err(error) = prepare_dispatch(ctx, needs_marker).await {
+        return Ok(error.into_outcome());
+    }
     if ctx.cancel.is_cancelled() {
         return Ok(cancelled_outcome());
     }
@@ -465,7 +533,15 @@ async fn run_forwarded_suggestion(
     execution_ctx.call_grants = execution.call_grants;
     execution_ctx.authorized_paths = execution.authorized_paths;
     execution_ctx.tool_call_id = call_id.to_owned();
-    let execution = AssertUnwindSafe(tool.run(&execution_ctx, sub_args.clone())).catch_unwind();
+    if let Some(dispatch) = &ctx.replay_dispatch {
+        dispatch.record_access(&execution_ctx, name, &sub_args);
+    }
+    let execution = async {
+        start_dispatch(ctx);
+        AssertUnwindSafe(tool.run(&execution_ctx, sub_args.clone()))
+            .catch_unwind()
+            .await
+    };
     let result = tokio::select! {
         biased;
         _ = ctx.cancel.cancelled() => return Ok(cancelled_outcome()),
@@ -533,17 +609,30 @@ async fn forward_to_builtins(
             content.push('\n');
         }
         content.push_str(&notice);
+        if let Some(delivery) = &ctx.delivery
+            && let Some(mut page) = delivery.take()
+        {
+            if let Some(visible) = &mut page.visible {
+                visible.push('\n');
+                visible.push_str(&notice);
+            }
+            delivery.stage(page);
+        }
         outcome.content = ToolOutput::Verbatim(content);
         return Ok(outcome);
     }
 
     let anchor_scope = ctx.anchors.begin_forwarded_reads();
+    const REVOKED: &str = "\n[Output truncated; edit anchors from reads/greps in this call were revoked. Re-read files directly before editing.]";
+    // 多段转发共享一个最终预览；各段沿用转发作用域，不占用外层的单页交付槽。
+    let mut forwarded = ctx.clone();
+    forwarded.delivery = None;
     let mut sections = Vec::with_capacity(verdict.suggestions.len());
     let mut images = Vec::new();
     let mut any_error = false;
     let mut error_code = None;
     for suggestion in &verdict.suggestions {
-        let sub_outcome = run_forwarded_suggestion(ctx, call_id, suggestion, hooks).await?;
+        let sub_outcome = run_forwarded_suggestion(&forwarded, call_id, suggestion, hooks).await?;
         if matches!(
             sub_outcome.status,
             Some(ToolStatus::Denied | ToolStatus::Cancelled)
@@ -593,13 +682,37 @@ async fn forward_to_builtins(
     )
     .await
     {
-        Ok(prepared) => {
-            let revoked = if prepared.truncated {
-                anchor_scope.rollback()
+        Ok(mut prepared) => {
+            let hard = prepared.truncated();
+            if !any_error
+                && let Some(delivery) = &ctx.delivery
+                && prepared
+                    .shorten_combined(delivery.budget, &ctx.artifact_store())
+                    .await
+            {
+                let revoked = if hard {
+                    anchor_scope.rollback()
+                } else {
+                    anchor_scope.retain_visible(&prepared.visible_parts()).files
+                };
+                let mut visible = prepared.content;
+                if revoked > 0 {
+                    visible.push_str(REVOKED);
+                }
+                visible.push('\n');
+                visible.push_str(&notice);
+                delivery.stage(crate::tools::output::Page {
+                    visible: Some(visible),
+                    ..Default::default()
+                });
+                (
+                    prepared.display.expect("缩减前的原始分组"),
+                    if hard { revoked } else { 0 },
+                )
             } else {
-                0
-            };
-            (prepared.content, revoked)
+                let revoked = if hard { anchor_scope.rollback() } else { 0 };
+                (prepared.content, revoked)
+            }
         }
         Err(error) => {
             let revoked = anchor_scope.rollback();
@@ -617,7 +730,7 @@ async fn forward_to_builtins(
         ))
     })?;
     if revoked_anchors > 0 && error_code.as_deref() != Some("E_ARTIFACT") {
-        content.push_str("\n[Output truncated; edit anchors from reads/greps in this call were revoked. Re-read files directly before editing.]");
+        content.push_str(REVOKED);
     }
     if !content.is_empty() {
         content.push('\n');
@@ -687,27 +800,23 @@ async fn refresh_permission(ctx: &mut ToolCtx) -> Result<(), CoreError> {
     Ok(())
 }
 
-async fn execute_tool(
+async fn checked_tool(
     inner: &CoreInner,
     ctx: &ToolCtx,
     call: &moc_llm::ToolCall,
-    hooks: bool,
-) -> Result<ToolOutcome, CoreError> {
-    if ctx.cancel.is_cancelled() {
-        return Ok(cancelled_outcome());
-    }
+) -> Result<std::sync::Arc<dyn crate::tools::Tool>, ToolOutcome> {
     let name = call.name.as_str();
     let arguments = call.arguments.as_str();
     let config = &ctx.config;
     if !ctx.nested && name.starts_with("mcp__") {
-        return Ok(ToolOutcome::failure(
+        return Err(ToolOutcome::failure(
             "E_MODE",
             "Call MCP tools through execute",
         ));
     }
     // 原生、execute 子调用与插件内部回调共享本轮工具快照。
     let Some(tool) = ctx.catalog.get(name) else {
-        return Ok(ToolOutcome::failure(
+        return Err(ToolOutcome::failure(
             "E_TOOL_NOT_FOUND",
             format!("tool `{name}` is not registered"),
         ));
@@ -718,13 +827,13 @@ async fn execute_tool(
             "spawn_agent" | "stop_agent" | "retry_agent" | "wait_agent"
         )
     {
-        return Ok(ToolOutcome::failure(
+        return Err(ToolOutcome::failure(
             "E_MODE",
             "Subagents cannot create or control other subagents",
         ));
     }
     if name == "yield" && !ctx.subagent {
-        return Ok(ToolOutcome::failure(
+        return Err(ToolOutcome::failure(
             "E_MODE",
             "yield is available only to subagents",
         ));
@@ -733,18 +842,18 @@ async fn execute_tool(
     // 防止主会话或其他角色直接经 execute 绕过展示白名单调用受限工具（如 browser_*）。
     if !ctx.catalog.scope_permits(name) {
         if crate::tools::browser::BROWSER_TOOLS.contains(&name) {
-            return Ok(ToolOutcome::failure(
+            return Err(ToolOutcome::failure(
                 "E_TOOL_DISABLED",
                 "Browser tools are only available to the browser subagent",
             ));
         }
         if ctx.subagent {
-            return Ok(ToolOutcome::failure(
+            return Err(ToolOutcome::failure(
                 "E_TOOL_DISABLED",
                 "This tool is not available under the active agent preset",
             ));
         }
-        return Ok(ToolOutcome::failure(
+        return Err(ToolOutcome::failure(
             "E_MODE",
             format!("Tool `{name}` is not available in the current session scope"),
         ));
@@ -752,7 +861,7 @@ async fn execute_tool(
     if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX)
         && !crate::agents::plan_review::permitted_path(ctx, name, arguments).await
     {
-        return Ok(ToolOutcome::failure(
+        return Err(ToolOutcome::failure(
             "E_ACCESS",
             "Only workspace files and the supplied review resources are available.",
         ));
@@ -769,14 +878,14 @@ async fn execute_tool(
             } else {
                 "This tool is not allowed in the current mode"
             };
-            return Ok(ToolOutcome::failure("E_MODE", message));
+            return Err(ToolOutcome::failure("E_MODE", message));
         }
     }
     if ctx.mode.read_only()
         && name == "image_gen"
         && !crate::tools::image_gen::is_session_artifact_only(arguments)
     {
-        return Ok(ToolOutcome::failure(
+        return Err(ToolOutcome::failure(
             "E_MODE",
             "In read-only mode, image_gen cannot write to output_path; omit output_path to save under artifact://images/ instead",
         ));
@@ -790,11 +899,64 @@ async fn execute_tool(
         inner.ask_available_for_caps(&caps, ctx.state.lock().await.session.autonomy),
         config,
     ) {
-        return Ok(ToolOutcome::failure(
+        return Err(ToolOutcome::failure(
             "E_TOOL_DISABLED",
             "This tool is disabled",
         ));
     }
+    Ok(tool)
+}
+
+/// 复用宿主结果前复检当前能力和命令护栏；不运行插件，不询问或取得新授权。
+pub(crate) async fn permits_replay(ctx: &ToolCtx, name: &str, args: &Value) -> bool {
+    let call = moc_llm::ToolCall::new(&ctx.tool_call_id, name, args.to_string());
+    if checked_tool(&ctx.core, ctx, &call).await.is_err() {
+        return false;
+    }
+    if name == "bash"
+        && ctx.permission != moc_protocol::SessionPermission::Yolo
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+    {
+        let shell = crate::shell::resolve_configured(&ctx.config.tools.bash.shell).ok();
+        let cwd =
+            crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
+        return matches!(
+            check_bash_guard(
+                ctx,
+                None,
+                command,
+                shell.as_ref().map(|s| s.kind),
+                cwd.as_deref().unwrap_or(&ctx.cwd),
+                args
+            )
+            .await,
+            Ok(None)
+        );
+    }
+    true
+}
+
+async fn execute_tool(
+    inner: &CoreInner,
+    ctx: &ToolCtx,
+    call: &moc_llm::ToolCall,
+    hooks: bool,
+) -> Result<ToolOutcome, CoreError> {
+    if ctx.cancel.is_cancelled() {
+        return Ok(cancelled_outcome());
+    }
+    let tool = match checked_tool(inner, ctx, call).await {
+        Ok(tool) => tool,
+        Err(outcome) => return Ok(outcome),
+    };
+    let name = call.name.as_str();
+    let arguments = match &ctx.resume_wait {
+        Some(ToolWait::Execute {
+            arguments: Some(effective),
+            ..
+        }) => effective.as_str(),
+        _ => call.arguments.as_str(),
+    };
     let mut args: Value = match serde_json::from_str(arguments) {
         Ok(args) => args,
         Err(_) => {
@@ -815,26 +977,22 @@ async fn execute_tool(
             active.to_mut().permission = ctx.permission;
         }
     }
-    let ctx = active.as_ref();
-    // 模型发起的原生和 execute 子调用都应用目标工具钩子；插件内部回调不重入。
     // 改写后的参数才是沙盒、规则和工具真正看到的那份。
-    if hooks
-        && !ctx.plugins.is_empty()
-        && let Some(denied) = plugin_before_tool_call(ctx, name, &mut args).await
-    {
-        return Ok(ToolOutcome {
-            content: format!("[E_PLUGIN_DENIED] {denied}").into(),
-            is_error: true,
-            structured_content: None,
-            error_code: Some("E_PLUGIN_DENIED".into()),
-            images: Vec::new(),
-            control: ToolControl::Continue,
-            status: Some(ToolStatus::Denied),
-            diff: None,
-        });
+    if hooks && let Some(outcome) = apply_before_tool_hooks(&active, name, &mut args).await {
+        return Ok(outcome);
     }
     loop {
-        if let Some(outcome) = run_authorized(&active, call, &args, tool.as_ref(), hooks).await? {
+        if let Some(mut outcome) =
+            run_authorized(&active, call, &args, tool.as_ref(), hooks).await?
+        {
+            if let ToolControl::SuspendTurn {
+                wait: Some(ToolWait::Execute { arguments, .. }),
+            } = &mut outcome.control
+                && serde_json::from_str::<Value>(&call.arguments)
+                    .is_ok_and(|original| original != args)
+            {
+                *arguments = Some(args.to_string());
+            }
             return Ok(outcome);
         }
         // 仅在尚未启动时复检，绝不重放已产生副作用的工具或插件钩子。
@@ -868,31 +1026,25 @@ async fn run_authorized(
         let active_shell = crate::shell::resolve_configured(&config.tools.bash.shell).ok();
         let resolved_cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
-        let requests_full_escalation =
-            args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
-        let os_sandboxed = !ctx.permission.is_unsandboxed() && !requests_full_escalation;
-        let extra_env = args
-            .get("env")
-            .filter(|_| !os_sandboxed)
-            .and_then(Value::as_object)
-            .map(|map| {
-                map.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
-                    .collect::<std::collections::BTreeMap<String, String>>()
-            });
         if ctx.permission != moc_protocol::SessionPermission::Yolo
             && let Some(outcome) = check_bash_guard(
                 ctx,
-                &call.id,
+                Some(&call.id),
                 command,
                 active_shell.as_ref().map(|choice| choice.kind),
                 resolved_cwd.as_deref().unwrap_or(&ctx.cwd),
-                extra_env.as_ref(),
-                os_sandboxed,
+                &args,
             )
             .await?
         {
-            return Ok((!ctx.permission_epoch.changed.is_cancelled()).then_some(outcome));
+            return if outcome.status == Some(ToolStatus::Cancelled)
+                && !ctx.cancel.is_cancelled()
+                && ctx.permission_epoch.changed.is_cancelled()
+            {
+                Ok(None)
+            } else {
+                Ok(Some(outcome))
+            };
         }
         // 内置工具优先独立于权限模式：
         // 仅对 POSIX shell 生效，关闭 prefer_builtin 后完全不做检查；
@@ -970,22 +1122,34 @@ async fn run_authorized(
         .map_err(|error| {
             CoreError::Tool(format!("Could not restore editable snapshots: {error}"))
         })?;
-    let authorization = authorize(ctx, &call.id, name, &args).await?;
-    if ctx.permission_epoch.changed.is_cancelled() {
-        return Ok(None);
-    }
-    let execution = match authorization {
+    let execution = match authorize(ctx, &call.id, name, &args).await? {
         Authorization::Allowed(execution) => execution,
+        Authorization::Interrupted
+            if !ctx.cancel.is_cancelled() && ctx.permission_epoch.changed.is_cancelled() =>
+        {
+            return Ok(None);
+        }
         denied => return Ok(Some(denied_outcome(denied))),
     };
+    let needs_marker =
+        ctx.resume_wait.is_none() && crate::tools::ptc::tool_needs_marker(name, &args);
+    if let Err(error) = prepare_dispatch(ctx, needs_marker).await {
+        return Ok(Some(error.into_outcome()));
+    }
     if ctx.cancel.is_cancelled() {
         return Ok(Some(cancelled_outcome()));
+    }
+    if ctx.permission_epoch.changed.is_cancelled() {
+        return Ok(None);
     }
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
     execution_ctx.authorized_paths = execution.authorized_paths;
     execution_ctx.tool_call_id = call.id.clone();
+    if let Some(dispatch) = &ctx.replay_dispatch {
+        dispatch.record_access(&execution_ctx, name, &args);
+    }
     if history_view
         && let Err(error) = crate::tools::bash::urlfs::refresh_history(
             &execution_ctx.paths,
@@ -994,8 +1158,34 @@ async fn run_authorized(
     {
         return Ok(Some(error.into_outcome()));
     }
-    let execution =
-        AssertUnwindSafe(tool.run(&execution_ctx, args.as_ref().clone())).catch_unwind();
+    if let Some(wait) = &ctx.resume_wait {
+        if !wait.matches(name, &args) {
+            return Ok(Some(unknown_outcome(&call.id)));
+        }
+        match wait {
+            ToolWait::Sidekick(handoff) => {
+                return Ok(Some(
+                    resume_suspended_sidekick(&execution_ctx, handoff).await,
+                ));
+            }
+            ToolWait::Agents { agent_ids, fusion } => {
+                let state = ctx.state.lock().await;
+                let current =
+                    FusionWait::current(&state).filter(|wait| agent_ids.contains(&wait.agent_id));
+                if current.as_ref() != fusion.as_ref() {
+                    return Ok(Some(unknown_outcome(&call.id)));
+                }
+                args.to_mut()["agent_ids"] = serde_json::json!(agent_ids);
+            }
+            ToolWait::Execute { .. } => {}
+        }
+    }
+    let execution = async {
+        start_dispatch(ctx);
+        AssertUnwindSafe(tool.run(&execution_ctx, args.as_ref().clone()))
+            .catch_unwind()
+            .await
+    };
     let result = if tool.parallel_safe() || name == "ask" {
         tokio::select! {
             biased;
@@ -1046,15 +1236,56 @@ pub(crate) async fn execute_nested_tool(
     }
     let mut nested = ctx.clone();
     nested.nested = true;
+    nested.delivery = None;
     nested.call_grants = crate::sandbox::SandboxGrants::default();
     nested.authorized_paths.clear();
     // 一次性的 bash 升级只属于那次调用，不能泄漏给 PTC 嵌套工具。
     nested.permission = ctx.permission_epoch.mode;
-    execute_tool(inner, &nested, call, from_model).await
+    execute_tool(
+        inner,
+        &nested,
+        call,
+        from_model && nested.resume_wait.is_none(),
+    )
+    .await
 }
 
-/// 调用全部插件的 `beforeToolCall`；拒绝时返回原因，允许时就地改写参数。
-async fn plugin_before_tool_call(ctx: &ToolCtx, name: &str, args: &mut Value) -> Option<String> {
+async fn prepare_dispatch(
+    ctx: &ToolCtx,
+    needs_marker: bool,
+) -> Result<(), crate::tools::ToolError> {
+    if needs_marker && let Some(dispatch) = &ctx.replay_dispatch {
+        dispatch.prepare().await?;
+    }
+    Ok(())
+}
+
+fn start_dispatch(ctx: &ToolCtx) {
+    ctx.execution_started
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 钩子即使最终拒绝调用，也可能已写入插件状态，所以要和工具实现共用派发边界。
+async fn apply_before_tool_hooks(
+    ctx: &ToolCtx,
+    name: &str,
+    args: &mut Value,
+) -> Option<ToolOutcome> {
+    if !ctx.plugins.has_hook(moc_plugin::HookKind::BeforeToolCall) {
+        return None;
+    }
+    if !ctx.mode.read_only() {
+        if let Err(error) = prepare_dispatch(ctx, true).await {
+            return Some(error.into_outcome());
+        }
+        if ctx.cancel.is_cancelled() {
+            return Some(cancelled_outcome());
+        }
+        if ctx.permission_epoch.changed.is_cancelled() {
+            return Some(crate::tools::ToolError::permission_changed().into_outcome());
+        }
+        start_dispatch(ctx);
+    }
     match ctx
         .plugins
         .before_tool_call(name, args, &ctx.plugin_call_context())
@@ -1064,7 +1295,11 @@ async fn plugin_before_tool_call(ctx: &ToolCtx, name: &str, args: &mut Value) ->
             *args = rewritten;
             None
         }
-        moc_plugin::BeforeToolCall::Deny(reason) => Some(reason),
+        moc_plugin::BeforeToolCall::Deny(reason) => {
+            let mut outcome = ToolOutcome::failure("E_PLUGIN_DENIED", reason);
+            outcome.status = Some(ToolStatus::Denied);
+            Some(outcome)
+        }
     }
 }
 
@@ -1076,6 +1311,8 @@ enum Authorization {
     SandboxDenied(String),
     /// 前端不支持权限询问，拿不到一次性授权。
     Unavailable,
+    /// 提示取消或授权代次撤销，尚未得到用户决定。
+    Interrupted,
 }
 
 struct AllowedExecution {
@@ -1102,29 +1339,7 @@ enum PermissionAnswer {
     Unavailable,
     Selected(String),
     Dismissed,
-}
-
-/// 提示被取消时，为「模型请求过、但这批工具还没开始跑」的调用补的结果正文。
-///
-/// `/retry` 靠这句原文区分「确实没执行」（可以安全重放）与「执行到一半被打断」
-/// （结果未知，只能让模型重新决定），所以改文案会改变重试行为。
-pub(super) const NOT_EXECUTED: &str = "Prompt cancelled; this call was not executed.";
-
-/// `wait_agent`（及同批未开始调用）因等待的子代理全部上游挂起而暂停时的占位正文；
-/// `/retry` 识别后将其剪掉并原地重放。
-pub(crate) const SUSPENDED_WAIT: &str =
-    "Suspended while waiting for subagents; retry will resume subagents and replay this wait.";
-
-/// 阻塞 `sidekick` 已投递任务后因上游挂起暂停时的占位前缀（后接 agent_id）；
-/// `/retry` 识别后接续等待该 sidekick 而不重复投递消息。
-pub(crate) const SUSPENDED_SIDEKICK_PREFIX: &str =
-    "Suspended while waiting for sidekick; retry will resume and continue waiting. sidekick_id=";
-
-pub(crate) fn suspended_sidekick_id(content: &str) -> Option<&str> {
-    content
-        .strip_prefix(SUSPENDED_SIDEKICK_PREFIX)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
+    Interrupted,
 }
 
 pub(super) async fn persist_tool_result(
@@ -1135,7 +1350,8 @@ pub(super) async fn persist_tool_result(
     is_error: bool,
     status: ToolStatus,
     duration_ms: u64,
-) -> Result<(), CoreError> {
+    recovery: Option<crate::session::entries::ToolRecovery>,
+) -> Result<crate::session::entries::Entry, CoreError> {
     persist_tool_result_with_images(
         inner,
         session_id,
@@ -1145,6 +1361,7 @@ pub(super) async fn persist_tool_result(
         is_error,
         status,
         duration_ms,
+        recovery,
     )
     .await
 }
@@ -1208,11 +1425,12 @@ pub(super) async fn persist_tool_result_with_images(
     is_error: bool,
     status: ToolStatus,
     duration_ms: u64,
-) -> Result<(), CoreError> {
+    recovery: Option<crate::session::entries::ToolRecovery>,
+) -> Result<crate::session::entries::Entry, CoreError> {
     sanitize_tool_images(&inner.client, &mut content, None, &mut images).await;
     inner
         .sessions
-        .append_message(
+        .append_tool_result(
             session_id,
             Message {
                 role: Role::Tool,
@@ -1224,37 +1442,25 @@ pub(super) async fn persist_tool_result_with_images(
                 })]
                 .into(),
             },
-            Some(ToolExecution {
+            ToolExecution {
                 tool_call_id,
                 status,
                 duration_ms: Some(duration_ms),
                 diff: None,
                 display: None,
-            }),
+            },
             None,
+            recovery,
         )
-        .await?;
-    Ok(())
+        .await
 }
 
-fn cancelled_outcome() -> ToolOutcome {
-    let mut outcome = ToolOutcome::failure(
-        "E_CANCELLED",
-        "Prompt cancelled; this call was not executed or was terminated.",
-    );
-    outcome.status = Some(ToolStatus::Cancelled);
-    outcome
-}
-
-/// 恢复时给没有记录的调用补结果。
-///
-/// 进程可能在工具已经产生副作用、但结果还没提交时退出，所以这里不能声称“未执行”：
-/// 模型必须先去核实外部状态，而不是把非幂等操作直接重跑一遍。
-fn unknown_outcome() -> ToolOutcome {
+pub(crate) fn unknown_outcome(call_id: &str) -> ToolOutcome {
     let mut outcome = ToolOutcome::failure(
         "E_OUTCOME_UNKNOWN",
-        "Crash recovery: this call has no recorded result. Its side effects are unknown; \
-         verify external state before retrying non-idempotent operations.",
+        format!(
+            "Tool call {call_id} may have run. Verify its external effects before retrying it."
+        ),
     );
     outcome.status = Some(ToolStatus::Cancelled);
     outcome
@@ -1267,20 +1473,39 @@ pub(super) async fn repair_pending_calls(
 ) -> Result<(), CoreError> {
     let pending = {
         let state = record.state.lock().await;
+        // 只有最后一个 assistant 的结果仍可能在途；不能把旧轮缺失的回执追加到同名新调用下。
+        let mut results = std::collections::HashSet::new();
         let mut pending = Vec::new();
-        for entry in state.transcript.iter() {
-            pending.extend(entry.message.content.tool_call_ids().map(str::to_owned));
-            for result_id in entry.message.content.tool_result_ids() {
-                pending.retain(|id| id != result_id);
+        for entry in state
+            .entries
+            .iter()
+            .rev()
+            .filter_map(crate::session::stored::StoredEntry::message_entry)
+        {
+            match entry.message.role {
+                Role::Assistant => {
+                    pending.extend(
+                        entry
+                            .message
+                            .content
+                            .tool_call_ids()
+                            .filter(|id| !results.contains(id))
+                            .map(str::to_owned),
+                    );
+                    break;
+                }
+                Role::User if entry.agent.is_none() && entry.agent_result.is_none() => break,
+                Role::Tool => results.extend(entry.message.content.tool_result_ids()),
+                _ => {}
             }
         }
         pending
     };
     for id in pending {
-        let ToolOutput::Text(content) = unknown_outcome().content else {
+        let ToolOutput::Text(content) = unknown_outcome(&id).content else {
             unreachable!("未知结果必须是文本");
         };
-        persist_tool_result(
+        let repaired = persist_tool_result(
             inner,
             session_id,
             id,
@@ -1288,8 +1513,13 @@ pub(super) async fn repair_pending_calls(
             true,
             ToolStatus::Cancelled,
             0,
+            Some(crate::session::entries::ToolRecovery::OutcomeUnknown),
         )
         .await?;
+        if let crate::session::entries::Entry::Message { message, .. } = repaired {
+            crate::tools::clm::append_message(&inner.sessions, &record.state, session_id, &message)
+                .await?;
+        }
     }
     Ok(())
 }
