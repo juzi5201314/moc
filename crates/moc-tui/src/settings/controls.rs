@@ -350,6 +350,12 @@ pub fn control(field: &ConfigField) -> Control {
                             .iter()
                             .map(|option| Pick::set(json!(option.value), option.label.clone())),
                     )
+                    .chain(
+                        (path.first().is_some_and(|root| root == "network")).then(|| Pick {
+                            label: t!("core.config.opt.network.fixed").into_owned(),
+                            action: PickAction::Custom,
+                        }),
+                    )
                     .collect(),
             ),
             FieldKind::Strings => Control::List(ListSpec {

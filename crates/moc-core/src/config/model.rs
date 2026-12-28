@@ -531,7 +531,11 @@ impl ResolvedProvider {
             ..Default::default()
         }
     }
-    pub(super) fn from_document(id: &str, document: ProviderDocument) -> Result<Self, CoreError> {
+    pub(super) fn from_document(
+        id: &str,
+        document: ProviderDocument,
+        route: &moc_network::Route,
+    ) -> Result<Self, CoreError> {
         let api = document.api.ok_or_else(|| {
             CoreError::Config(t!("core.err.provider_no_api", id = id).into_owned())
         })?;
@@ -665,7 +669,7 @@ impl ResolvedProvider {
 
         // 已停用的供应商跳过密钥环境变量/命令求值，避免停用项阻塞其他配置保存。
         let auth = if document.enabled {
-            let key = resolve_api_key(id, &document.api_key)?;
+            let key = resolve_secret(&format!("providers.{id}.api_key"), &document.api_key, route)?;
             match (api.protocol(), &document.endpoint, key) {
                 (_, _, None) => Auth::None,
                 (Protocol::AnthropicMessages, _, Some(value)) => Auth::Header {
@@ -918,13 +922,14 @@ impl<'a> ModelSelector<'a> {
 
 pub(super) fn resolve_catalog(
     providers: &BTreeMap<String, ProviderDocument>,
+    route: &moc_network::Route,
 ) -> Result<BTreeMap<String, ResolvedProvider>, CoreError> {
     providers
         .iter()
         .map(|(id, document)| {
             Ok((
                 id.clone(),
-                ResolvedProvider::from_document(id, document.clone())?,
+                ResolvedProvider::from_document(id, document.clone(), route)?,
             ))
         })
         .collect()
@@ -1162,10 +1167,11 @@ pub(super) fn all_image_models(
     result
 }
 
-fn shell_command(command: &str) -> Result<Command, CoreError> {
+fn shell_command(command: &str, route: &moc_network::Route) -> Result<Command, CoreError> {
     let shell = crate::shell::detect()
         .ok_or_else(|| CoreError::Config(t!("core.err.no_shell_keys").into_owned()))?;
     let mut process = Command::new(&shell.program);
+    route.apply(&mut process);
     crate::shell::apply_arguments(&mut process, shell, command);
     Ok(process)
 }
@@ -1173,7 +1179,11 @@ fn shell_command(command: &str) -> Result<Command, CoreError> {
 /// 解析密钥描述：空 → None；`env:NAME` → 环境变量；`!command` → 命令输出；否则字面量。
 ///
 /// `label` 用于错误信息（如 `providers.p.api_key`），从不携带密钥值。
-pub(crate) fn resolve_secret(label: &str, spec: &str) -> Result<Option<String>, CoreError> {
+fn resolve_secret(
+    label: &str,
+    spec: &str,
+    route: &moc_network::Route,
+) -> Result<Option<String>, CoreError> {
     if spec.is_empty() {
         return Ok(None);
     }
@@ -1182,7 +1192,7 @@ pub(crate) fn resolve_secret(label: &str, spec: &str) -> Result<Option<String>, 
             CoreError::Config(t!("core.err.env_missing", label = label, name = name).into_owned())
         })?
     } else if let Some(command) = spec.strip_prefix('!') {
-        let output = shell_command(command)?.output().map_err(|error| {
+        let output = shell_command(command, route)?.output().map_err(|error| {
             CoreError::Config(t!("core.err.cmd_start", label = label, error = error).into_owned())
         })?;
         if !output.status.success() {
@@ -1205,10 +1215,6 @@ pub(crate) fn resolve_secret(label: &str, spec: &str) -> Result<Option<String>, 
         ));
     }
     Ok(Some(value))
-}
-
-fn resolve_api_key(provider: &str, spec: &str) -> Result<Option<String>, CoreError> {
-    resolve_secret(&format!("providers.{provider}.api_key"), spec)
 }
 
 pub(super) fn validate_models(
@@ -1367,7 +1373,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let catalog = resolve_catalog(&providers).unwrap();
+        let catalog = resolve_catalog(&providers, &Default::default()).unwrap();
         let plain = resolve_one(&catalog, "r/alias", None).unwrap();
         assert_eq!(plain.thinking_level, ThinkingLevel::Low);
         assert_eq!(
@@ -1402,7 +1408,7 @@ mod tests {
             .get_mut("m")
             .unwrap()
             .thinking_levels = Some(vec![ThinkingLevel::Persistent]);
-        assert!(resolve_catalog(&providers).is_err());
+        assert!(resolve_catalog(&providers, &Default::default()).is_err());
     }
 
     #[test]
@@ -1434,7 +1440,7 @@ mod tests {
         };
         let mut map = BTreeMap::new();
         map.insert("p".to_owned(), provider);
-        let catalog = resolve_catalog(&map).expect("解析目录");
+        let catalog = resolve_catalog(&map, &Default::default()).expect("解析目录");
 
         let agent_ids: Vec<_> = all_models(&catalog).into_iter().map(|m| m.id).collect();
         let image_ids: Vec<_> = all_image_models(&catalog)
@@ -1481,7 +1487,8 @@ mod tests {
         map.insert("active".to_owned(), active_provider);
         map.insert("paused".to_owned(), disabled_provider);
 
-        let catalog = resolve_catalog(&map).expect("停用的供应商不应因缺失环境变量而阻止加载");
+        let catalog = resolve_catalog(&map, &Default::default())
+            .expect("停用的供应商不应因缺失环境变量而阻止加载");
         let agent_ids: Vec<_> = all_models(&catalog).into_iter().map(|m| m.id).collect();
         assert_eq!(agent_ids, vec!["active/enabled-m"]);
         assert!(resolve_one(&catalog, "active/enabled-m", None).is_ok());

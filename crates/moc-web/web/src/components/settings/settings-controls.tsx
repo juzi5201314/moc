@@ -23,7 +23,7 @@ import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
 import { formatBytesHuman, parseByteSize } from "@/lib/settings-doc";
 import { cn } from "@/lib/utils";
-import type { ConfigField } from "@/protocol/types";
+import type { ConfigField, ConfigScope } from "@/protocol/types";
 import { writeField } from "./settings-store";
 
 /** 只有输入后才保留草稿。未编辑时跟随后台重读结果，提交或取消时传入 null。 */
@@ -333,10 +333,12 @@ export function StringListEditor({
   field,
   explicit,
   fallback,
+  scope,
 }: {
   field: ConfigField;
   explicit: unknown;
   fallback: unknown;
+  scope?: ConfigScope;
 }) {
   const t = useT();
   const [draft, setDraft] = useState("");
@@ -358,7 +360,11 @@ export function StringListEditor({
   const collapseByDefault = !isOverridden && fallbackItems.length > 6;
 
   const commit = (next: string[]) => {
-    void writeField(field.path, next.length === 0 && !fallbackItems.length ? undefined : next);
+    void writeField(
+      field.path,
+      next.length === 0 && !fallbackItems.length ? undefined : next,
+      scope,
+    );
   };
 
   const addRaw = (raw: string) => {

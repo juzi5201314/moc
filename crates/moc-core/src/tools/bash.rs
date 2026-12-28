@@ -53,6 +53,9 @@ struct BashArgs {
     command: String,
     cwd: Option<String>,
     env: Option<BTreeMap<String, String>>,
+    // 由宿主注入，不能通过工具参数覆盖全局网络设置。
+    #[serde(skip)]
+    proxy: moc_network::Route,
     timeout_secs: Option<u64>,
     lifecycle: Option<BashLifecycle>,
     pty: Option<bool>,
@@ -222,7 +225,7 @@ impl Tool for BashTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
-            let args: BashArgs = serde_json::from_value(args)
+            let mut args: BashArgs = serde_json::from_value(args)
                 .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
             validate_escalation(&args, ctx.permission)?;
             if args.command.trim().is_empty() {
@@ -275,6 +278,7 @@ impl Tool for BashTool {
             let limits = ctx.config.tools.bash.limits.resolve();
             let mut policy = ctx.sandbox_policy();
             policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
+            args.proxy = ctx.core.config().network.bash.clone();
             let process =
                 Process::spawn(args, shell, cwd, timeout, log.clone(), policy, limits).await?;
             if let Some(permit) = permit {
@@ -392,12 +396,13 @@ pub(crate) async fn run_manual(
     paths: &crate::session::store::SessionPaths,
     state: &tokio::sync::Mutex<crate::session::state::SessionState>,
     skills: &crate::skills::SkillIndex,
-    config: &crate::config::BashConfig,
+    settings: &crate::ResolvedConfig,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<ToolOutcome, ToolError> {
     if cancel.is_cancelled() {
         return Err(ToolError::new("E_CANCELLED", "Command cancelled"));
     }
+    let config = &settings.tools.bash;
     let shell = crate::shell::resolve_configured(&config.shell)
         .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))?;
     let policy = crate::sandbox::SandboxPolicy::full(cwd.clone());
@@ -420,6 +425,7 @@ pub(crate) async fn run_manual(
         command,
         cwd: None,
         env: None,
+        proxy: settings.network.bash.clone(),
         timeout_secs: Some(timeout.as_secs()),
         lifecycle: Some(BashLifecycle::Monitored),
         pty: Some(false),
@@ -640,6 +646,7 @@ mod tests {
             command: "cargo build".into(),
             cwd: None,
             env: None,
+            proxy: Default::default(),
             timeout_secs: None,
             lifecycle: None,
             pty: None,

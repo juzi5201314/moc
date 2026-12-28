@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -40,13 +40,20 @@ pub struct PreparedStream {
 
 #[derive(Debug)]
 struct ClientInner {
-    http: OnceLock<Result<reqwest::Client, LlmError>>,
     options: ClientBuilder,
-    /// 按完整 Duration 分组，最多缓存 8 个连接池，热路径点查。
-    transports: Mutex<HashMap<Duration, reqwest::Client>>,
+    transport: RwLock<Arc<Transport>>,
     images: crate::images::ImageCache,
     media: crate::media::UploadCache,
     image_workers: Arc<tokio::sync::Semaphore>,
+}
+
+/// 切换出口时整体更换连接池，已发出的请求仍持有原客户端。
+#[derive(Debug, Default)]
+struct Transport {
+    route: moc_network::Route,
+    http: OnceLock<Result<reqwest::Client, LlmError>>,
+    /// 按完整 Duration 分组，最多缓存 8 个连接池，热路径点查。
+    transports: Mutex<HashMap<Duration, reqwest::Client>>,
 }
 
 impl Client {
@@ -54,9 +61,8 @@ impl Client {
     pub fn new() -> Client {
         Self {
             inner: Arc::new(ClientInner {
-                http: OnceLock::new(),
+                transport: RwLock::default(),
                 options: ClientBuilder::new(),
-                transports: Mutex::new(HashMap::new()),
                 images: crate::images::ImageCache::default(),
                 image_workers: Arc::new(tokio::sync::Semaphore::new(2)),
                 media: Default::default(),
@@ -64,12 +70,27 @@ impl Client {
         }
     }
 
-    fn default_http(&self) -> Result<&reqwest::Client, LlmError> {
+    fn transport(&self) -> Arc<Transport> {
+        Arc::clone(&self.inner.transport.read().expect("模型连接池"))
+    }
+
+    pub fn set_proxy(&self, route: moc_network::Route) {
+        let mut current = self.inner.transport.write().expect("模型连接池");
+        if current.route != route {
+            *current = Arc::new(Transport {
+                route,
+                ..Default::default()
+            });
+        }
+    }
+
+    pub(crate) fn proxy(&self) -> moc_network::Route {
         self.inner
-            .http
-            .get_or_init(|| self.inner.options.build_http())
-            .as_ref()
-            .map_err(Clone::clone)
+            .transport
+            .read()
+            .expect("模型连接池")
+            .route
+            .clone()
     }
 
     /// 自定义构造器（`user_agent` / 连接池 / 超时）。
@@ -368,16 +389,22 @@ impl Client {
     }
 
     pub(crate) fn http_for(&self, cfg: &LlmConfig) -> Result<reqwest::Client, LlmError> {
-        let Some(seconds) = cfg.connect_timeout_secs else {
-            return Ok(self.default_http()?.clone());
+        let transport = self.transport();
+        let timeout = cfg
+            .connect_timeout_secs
+            .map(Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|error| {
+                LlmError::Encode(t!("llm.err.timeout_cfg", error = error).into_owned())
+            })?;
+        let Some(timeout) = timeout.filter(|t| Some(*t) != self.inner.options.connect_timeout)
+        else {
+            return transport
+                .http
+                .get_or_init(|| self.inner.options.build_http(&transport.route))
+                .clone();
         };
-        let timeout = Duration::try_from_secs_f64(seconds).map_err(|error| {
-            LlmError::Encode(t!("llm.err.timeout_cfg", error = error).into_owned())
-        })?;
-        if self.inner.options.connect_timeout == Some(timeout) {
-            return Ok(self.default_http()?.clone());
-        }
-        let mut transports = self.inner.transports.lock().expect("HTTP 连接池表");
+        let mut transports = transport.transports.lock().expect("HTTP 连接池表");
         if let Some(http) = transports.get(&timeout) {
             return Ok(http.clone());
         }
@@ -388,14 +415,14 @@ impl Client {
                 .options
                 .clone()
                 .connect_timeout(timeout)
-                .build_http();
+                .build_http(&transport.route);
         }
         let http = self
             .inner
             .options
             .clone()
             .connect_timeout(timeout)
-            .build_http()?;
+            .build_http(&transport.route)?;
         transports.insert(timeout, http.clone());
         Ok(http)
     }
@@ -646,12 +673,16 @@ impl ClientBuilder {
     }
 
     pub fn build(self) -> Result<Client, LlmError> {
-        let http = self.build_http()?;
+        let route = moc_network::Route::default();
+        let http = self.build_http(&route)?;
         Ok(Client {
             inner: Arc::new(ClientInner {
-                http: OnceLock::from(Ok(http)),
+                transport: RwLock::new(Arc::new(Transport {
+                    route,
+                    http: OnceLock::from(Ok(http)),
+                    transports: Mutex::default(),
+                })),
                 options: self,
-                transports: Mutex::new(HashMap::new()),
                 images: crate::images::ImageCache::default(),
                 image_workers: Arc::new(tokio::sync::Semaphore::new(2)),
                 media: Default::default(),
@@ -659,13 +690,13 @@ impl ClientBuilder {
         })
     }
 
-    fn build_http(&self) -> Result<reqwest::Client, LlmError> {
-        Ok(self.http_builder().build()?)
+    fn build_http(&self, route: &moc_network::Route) -> Result<reqwest::Client, LlmError> {
+        Ok(self.http_builder(route).build()?)
     }
 
-    fn http_builder(&self) -> reqwest::ClientBuilder {
+    fn http_builder(&self, route: &moc_network::Route) -> reqwest::ClientBuilder {
         crate::ensure_tls_provider();
-        let mut builder = reqwest::Client::builder();
+        let mut builder = route.client_builder();
         if let Some(user_agent) = &self.user_agent {
             builder = builder.user_agent(user_agent);
         }
@@ -715,7 +746,7 @@ mod tests {
         }
 
         assert_eq!(
-            client.inner.transports.lock().unwrap().len(),
+            client.transport().transports.lock().unwrap().len(),
             MAX_CACHED_TRANSPORTS
         );
     }
@@ -724,12 +755,37 @@ mod tests {
     fn default_transport_is_lazy_and_shared() {
         let client = Client::new();
         let clone = client.clone();
-        assert!(client.inner.http.get().is_none());
+        assert!(client.transport().http.get().is_none());
         let config = LlmConfig::default();
         drop(client.post(&config, "http://127.0.0.1/").unwrap());
-        assert!(client.inner.http.get().is_some());
+        assert!(client.transport().http.get().is_some());
         assert!(Arc::ptr_eq(&client.inner, &clone.inner));
-        assert!(clone.inner.http.get().is_some());
+        assert!(clone.transport().http.get().is_some());
+    }
+
+    #[test]
+    fn proxy_change_rotates_both_pools_across_existing_clones() {
+        let client = Client::new();
+        let active = client.clone();
+        let fixed = moc_network::Route::parse("http://127.0.0.1:7890", "").unwrap();
+        client.set_proxy(fixed.clone());
+        let old = active.transport();
+        active.http_for(&LlmConfig::default()).unwrap();
+        active
+            .http_for(&LlmConfig {
+                connect_timeout_secs: Some(4.0),
+                ..Default::default()
+            })
+            .unwrap();
+        client.set_proxy(fixed);
+        assert!(Arc::ptr_eq(&old, &active.transport()));
+        client.set_proxy(moc_network::Route::direct());
+        let current = active.transport();
+        assert_eq!(current.route, moc_network::Route::direct());
+        assert!(current.http.get().is_none());
+        assert!(current.transports.lock().unwrap().is_empty());
+        assert!(old.http.get().is_some());
+        assert_eq!(old.transports.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -744,7 +800,7 @@ mod tests {
             Client::builder()
                 .build()
                 .unwrap()
-                .inner
+                .transport()
                 .http
                 .get()
                 .is_some()

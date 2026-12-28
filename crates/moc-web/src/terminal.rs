@@ -308,7 +308,13 @@ impl Scrollback {
 }
 
 /// 起一个新终端；`cwd` 必须是已存在的绝对目录。
-fn spawn(cwd: PathBuf, id: u64, cols: u16, rows: u16) -> std::io::Result<Arc<Terminal>> {
+fn spawn(
+    cwd: PathBuf,
+    id: u64,
+    cols: u16,
+    rows: u16,
+    proxy: &moc_network::Route,
+) -> std::io::Result<Arc<Terminal>> {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows,
@@ -344,6 +350,13 @@ fn spawn(cwd: PathBuf, id: u64, cols: u16, rows: u16) -> std::io::Result<Arc<Ter
         (builder, choice.label().to_owned())
     };
     builder.cwd(&cwd);
+    for (name, value) in proxy.env() {
+        if let Some(value) = value {
+            builder.env(name, value);
+        } else {
+            builder.env_remove(name);
+        }
+    }
     builder.env("TERM", "xterm-256color");
     builder.env("COLORTERM", "truecolor");
 
@@ -687,8 +700,9 @@ pub async fn create(
         inner.next_id
     };
     let terminals = state.terminals.clone();
+    let proxy = state.core.terminal_proxy();
     match moc_shared::task::spawn_blocking(move || {
-        let terminal = spawn(cwd, id, body.cols, body.rows)?;
+        let terminal = spawn(cwd, id, body.cols, body.rows, &proxy)?;
         let info = terminal.info();
         terminals
             .inner
@@ -922,7 +936,8 @@ mod tests {
     #[tokio::test]
     async fn pty_tail_output_is_broadcast_before_exit() {
         let cwd = tempfile::tempdir().expect("临时目录");
-        let terminal = spawn(cwd.path().to_path_buf(), 1, 80, 24).expect("启动终端");
+        let terminal =
+            spawn(cwd.path().to_path_buf(), 1, 80, 24, &Default::default()).expect("启动终端");
         let mut events = terminal.events.subscribe();
         terminal
             .write(b"head -c 262144 /dev/zero; printf 'TAIL_%s\\n' 'OUTPUT'; exit\n")
@@ -956,7 +971,8 @@ mod tests {
     #[tokio::test]
     async fn kill_releases_terminal_threads_with_background_slave_holder() {
         let cwd = tempfile::tempdir().expect("临时目录");
-        let terminal = spawn(cwd.path().to_path_buf(), 1, 80, 24).expect("启动终端");
+        let terminal =
+            spawn(cwd.path().to_path_buf(), 1, 80, 24, &Default::default()).expect("启动终端");
         // trap '' HUP 让 shell 无视 SIGHUP，迫使 kill() 走升级 SIGKILL 的路径；
         // sleep 后台常驻并继承持有 slave fd，covering 孙进程占 slave 的场景。
         terminal.write(b"trap '' HUP\nsleep 300 &\n").await;
@@ -1007,7 +1023,8 @@ mod tests {
     #[tokio::test]
     async fn kill_escalation_terminates_foreground_job() {
         let cwd = tempfile::tempdir().expect("临时目录");
-        let terminal = spawn(cwd.path().to_path_buf(), 1, 80, 24).expect("启动终端");
+        let terminal =
+            spawn(cwd.path().to_path_buf(), 1, 80, 24, &Default::default()).expect("启动终端");
         // shell 无视 SIGHUP，再跑常驻前台作业：作业控制会把它切进独立的前台进程组。
         // set -m 显式开作业控制，用户登录配置里的 set +m 不干扰测试。
         terminal.write(b"trap '' HUP\nset -m\nsleep 300\n").await;

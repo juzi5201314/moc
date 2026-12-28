@@ -235,6 +235,15 @@ pub fn spawn_chromium_pipe(
     program: &std::path::Path,
     args: &[String],
 ) -> Result<(tokio::process::Child, CdpTransport), BrowserError> {
+    spawn_chromium_pipe_with_proxy(program, args, &Default::default())
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_chromium_pipe_with_proxy(
+    program: &std::path::Path,
+    args: &[String],
+    route: &moc_network::Route,
+) -> Result<(tokio::process::Child, CdpTransport), BrowserError> {
     use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 
     fn make_cloexec_pipe() -> Result<(OwnedFd, OwnedFd), BrowserError> {
@@ -275,6 +284,7 @@ pub fn spawn_chromium_pipe(
     let child_write_raw = c2p_write.into_raw_fd();
 
     let mut command = tokio::process::Command::new(program);
+    route.apply(command.as_std_mut());
     command
         .args(args)
         .stdin(std::process::Stdio::null())

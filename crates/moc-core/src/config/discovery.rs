@@ -10,22 +10,29 @@ use moc_llm::{Auth, EndpointStyle, LlmConfig, Protocol, error::RequestStage};
 use moc_protocol::{CatalogModel, ModelPricing, ProviderTestResult};
 use serde_json::Value;
 
-fn resolve_for_probe(id: &str, value: Value) -> Result<LlmConfig, CoreError> {
+fn resolve_for_probe(
+    id: &str,
+    value: Value,
+    route: &moc_network::Route,
+) -> Result<LlmConfig, CoreError> {
     let mut document: ProviderDocument =
         serde_json::from_value(value).map_err(|error| CoreError::Config(error.to_string()))?;
     document.models.clear();
     // 即使供应商处于停用状态，仍允许先测试连接或拉取模型再启用。
     document.enabled = true;
-    let resolved = ResolvedProvider::from_document(id, document)?;
+    let resolved = ResolvedProvider::from_document(id, document, route)?;
     Ok(resolved.catalog_config(id))
 }
 
 fn build_client(
     config: &LlmConfig,
     timeout: Option<Duration>,
+    route: &moc_network::Route,
 ) -> Result<reqwest::Client, CoreError> {
     moc_llm::ensure_tls_provider();
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let mut builder = route
+        .client_builder()
+        .redirect(reqwest::redirect::Policy::none());
     if let Some(seconds) = config.connect_timeout_secs {
         builder = builder.connect_timeout(Duration::from_secs_f64(seconds));
     }
@@ -210,9 +217,13 @@ fn parse_gemini_catalog_row(row: &Value) -> Result<Option<CatalogModel>, CoreErr
     })))
 }
 
-pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreError> {
-    let config = resolve_for_probe(id, value)?;
-    let client = build_client(&config, None)?;
+pub async fn models(
+    id: &str,
+    value: Value,
+    route: &moc_network::Route,
+) -> Result<Vec<CatalogModel>, CoreError> {
+    let config = resolve_for_probe(id, value, route)?;
+    let client = build_client(&config, None, route)?;
     if matches!(config.endpoint, EndpointStyle::VertexAi { .. }) {
         return Err(CoreError::Config(
             t!("core.err.vertex_no_public_models").into_owned(),
@@ -302,8 +313,12 @@ pub async fn models(id: &str, value: Value) -> Result<Vec<CatalogModel>, CoreErr
 }
 
 /// 探测供应商配置的有效性、鉴权与网络连通性；不修改配置文件。
-pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult, CoreError> {
-    let config = match resolve_for_probe(id, value) {
+pub async fn test_provider(
+    id: &str,
+    value: Value,
+    route: &moc_network::Route,
+) -> Result<ProviderTestResult, CoreError> {
+    let config = match resolve_for_probe(id, value, route) {
         Ok(config) => config,
         Err(error) => {
             return Ok(ProviderTestResult {
@@ -331,7 +346,7 @@ pub async fn test_provider(id: &str, value: Value) -> Result<ProviderTestResult,
         }
     };
     let endpoint = RequestStage::Probe.endpoint(&url);
-    let client = build_client(&config, Some(Duration::from_secs(15)))?;
+    let client = build_client(&config, Some(Duration::from_secs(15)), route)?;
     let started = Instant::now();
     let response = match build_request(&client, &config, url).send().await {
         Ok(response) => response,
@@ -427,10 +442,15 @@ mod tests {
             .mount(&server)
             .await;
         let config = serde_json::json!({"api":"openai_responses", "base_url":server.uri()});
-        let probe = test_provider("relay", config.clone()).await.unwrap();
+        let probe = test_provider("relay", config.clone(), &Default::default())
+            .await
+            .unwrap();
         assert!(probe.ok);
         assert_eq!(probe.status, Some(404));
-        let failure = models("relay", config).await.unwrap_err().detail();
+        let failure = models("relay", config, &Default::default())
+            .await
+            .unwrap_err()
+            .detail();
         for message in [&probe.message, &failure] {
             assert!(
                 message.contains(&format!("GET {}/v1/models", server.uri())),

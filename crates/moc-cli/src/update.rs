@@ -97,15 +97,17 @@ pub async fn run(args: UpdateArgs) -> Result<()> {
 
 impl Updater {
     fn new() -> Result<Self> {
+        let route = moc_core::config::network::update_route(&moc_core::CoreConfig::default().home)?;
         Self::with_api(
             format!("https://api.github.com/repos/{REPO}"),
             std::env::current_exe().context(t!("cli.update.no_exe").to_string())?,
+            route.client_builder(),
         )
     }
 
-    fn with_api(api_base: String, exe: PathBuf) -> Result<Self> {
+    fn with_api(api_base: String, exe: PathBuf, builder: reqwest::ClientBuilder) -> Result<Self> {
         moc_llm::ensure_tls_provider();
-        let client = reqwest::Client::builder()
+        let client = builder
             .user_agent(format!("moc-updater/{CURRENT_VERSION}"))
             .timeout(Duration::from_secs(300))
             .build()
@@ -543,7 +545,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("moc");
         std::fs::write(&exe, b"installed").unwrap();
-        let updater = Updater::with_api(String::new(), exe.clone()).unwrap();
+        let updater = Updater::with_api(
+            String::new(),
+            exe.clone(),
+            reqwest::Client::builder().no_proxy(),
+        )
+        .unwrap();
         let old = |name: &str| {
             let path = dir.path().join(name);
             std::fs::File::create(&path)
@@ -668,6 +675,7 @@ mod tests {
             let updater = Updater::with_api(
                 format!("{}/repos/test/moc", server.uri()),
                 PathBuf::from("unused"),
+                reqwest::Client::builder().no_proxy(),
             )
             .unwrap();
             assert_eq!(
@@ -761,8 +769,12 @@ mod tests {
             .mount(&server)
             .await;
 
-        let updater =
-            Updater::with_api(format!("{}/repos/test/moc", server.uri()), exe.clone()).unwrap();
+        let updater = Updater::with_api(
+            format!("{}/repos/test/moc", server.uri()),
+            exe.clone(),
+            reqwest::Client::builder().no_proxy(),
+        )
+        .unwrap();
         updater.execute(None, UpdateChannel::Stable).await.unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), payload);

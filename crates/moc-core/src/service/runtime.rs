@@ -115,9 +115,13 @@ impl CoreInner {
     }
 
     /// 与 `cache_project_config` 采用相同的锁序，避免新全局配置配上旧项目快照。
-    pub(super) fn install_config(&self, config: Arc<ResolvedConfig>) {
+    pub(super) fn install_config(&self, mut config: Arc<ResolvedConfig>) {
         {
             let mut current = self.config.write();
+            self.client.set_proxy(config.network.models.clone());
+            if current.network.web_fetch == config.network.web_fetch {
+                Arc::make_mut(&mut config).fetch_pool = Arc::clone(&current.fetch_pool);
+            }
             *current = config;
             self.project_configs.write().clear();
         }
@@ -802,7 +806,7 @@ impl CoreInner {
         }
         let key = key.to_owned();
         // 解析期间可保存设置；拿到发布锁后复核，避免旧配置覆盖刚失效的管理器或错误。
-        let (parsed, mut managers) = loop {
+        let (parsed, mut managers, route) = loop {
             let base = self.config();
             let resolved = self.config_for_key(&key, cache_empty).await?;
             let paths = paths.filter(|paths| paths.cwd == resolved.cwd).cloned();
@@ -817,7 +821,7 @@ impl CoreInner {
                 return Ok(Arc::clone(existing));
             }
             if Arc::ptr_eq(&base, &self.config.read()) {
-                break (parsed, managers);
+                break (parsed, managers, base.network.mcp.clone());
             }
         };
         let (servers, config_ok) = match parsed {
@@ -833,7 +837,7 @@ impl CoreInner {
                 (Vec::new(), false)
             }
         };
-        let manager = moc_mcp::McpManager::new(servers, self.shutdown.child_token());
+        let manager = moc_mcp::McpManager::with_proxy(servers, self.shutdown.child_token(), route);
         let watch = !manager.is_empty();
         if config_ok && (cache_empty || watch) {
             managers.insert(key.clone(), Arc::clone(&manager));
@@ -1373,7 +1377,7 @@ impl CoreInner {
         if let Ok(record) = self.sessions.get(&root_id).await {
             let cwd = record.state.lock().await.session.cwd.clone();
             if let Ok(cfg) = self.project_config(Path::new(&cwd)) {
-                return cfg.tools.browser.to_runtime_config(&cfg.home);
+                return cfg.browser_config();
             }
         }
         self.browser.config()

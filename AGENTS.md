@@ -36,7 +36,8 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 ## Workspace 结构
 
 - `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、循环保护
-- `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind` 与主目录探测），供 `moc-bash-guard` 与 `moc-shared` 共用
+- `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind`、主目录探测与 `ChildKind` 辅助命令环境注入），供 Shell、浏览器探测与前端共用
+- `crates/moc-network` — 系统代理探测（含 WSL）、HTTP(S) 与 SOCKS5 路由、子进程代理环境和 Chromium 参数；全局 `[network]` 由 `moc-core` 解析（见 `docs/http-errors.md`）
 - `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）
 - `crates/moc-shared` — 前后端与内核共用轻量基础库与类型擦除宿主契约（版本、配置目录、预设、路径/Shell/附件/进程监控、`SharedError`、`TuiHost`/`AcpHost`），不依赖 `moc-bash-guard`、`moc-browser` 或 `moc-llm`
 - `crates/moc-web-host` — Web 前端专属宿主契约（`WebHost`/`WebImageModel`/`WebImageRequest`）与浏览器 DTO 映射，隔离 `moc-browser` 与生图重型依赖以免波及 TUI / ACP

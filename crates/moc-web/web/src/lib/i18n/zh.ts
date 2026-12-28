@@ -1683,6 +1683,12 @@ export const zh = {
   "sd.load_failed": "读取配置失败：{error}",
   "sd.mcp": "MCP",
   "sd.mcp_desc": "MCP 服务加载策略与调用限制。",
+  "sd.network": "Network",
+  "sd.network_desc":
+    "所有项目共用。可按组件选择直连、系统代理或固定 HTTP(S) / SOCKS5 代理。保存后对新请求和新进程生效。",
+  "sd.network_fixed": "固定代理…",
+  "sd.network_url": "{name} 代理 URL",
+  "sd.network_invalid": "请输入不含凭据的 HTTP(S) 或 SOCKS5(H) 地址，如 socks5h://127.0.0.1:1080。",
   "sd.no_match": "没有匹配「{query}」的设置项。",
   "sd.not_connected": "Offline",
   "sd.path_copied": "已复制配置文件路径。",

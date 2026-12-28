@@ -15,10 +15,14 @@ paused = { zh = "蜂群已挂起，请先恢复工作", en = "The swarm is pause
 exit_first = { zh = "请先用 /swarm off 退出蜂群，再切换工作模式", en = "Use /swarm off before switching work modes" }
 [core.config]
 invalid_language = { zh = "language 仅支持 auto、zh、en", en = "language only supports auto, zh, and en" }
+network_global_only = { zh = "[network] 只能写入全局配置或 --config 指定的文件", en = "[network] is only allowed in global settings or an explicit --config file" }
+invalid_network = { zh = "network.{key} 应为 system、direct 或不含凭据的 HTTP(S)、SOCKS5、SOCKS5H 代理 URL；组件还可选 inherit", en = "network.{key} expects system, direct, or an HTTP(S), SOCKS5 or SOCKS5H proxy URL without credentials. Components also accept inherit." }
+invalid_no_proxy = { zh = "network.no_proxy 每项应为一个域名、IP 或 CIDR 网段", en = "Each network.no_proxy entry must be a single domain, IP address or CIDR range" }
 invalid_title_language = { zh = "session.title_language 不能包含控制字符或换行", en = "session.title_language must not contain control characters or newlines" }
 fallback_desc = { zh = "自定义配置项。", en = "Custom option." }
 
 [core.config.tabs]
+network = { zh = "Network", en = "Network" }
 models = { zh = "Models", en = "Models" }
 swarm = { zh = "Swarm", en = "Swarm" }
 providers = { zh = "Providers", en = "Providers" }
@@ -35,6 +39,12 @@ session = { zh = "Session", en = "Session" }
 auto = { zh = "Auto", en = "Auto" }
 zh = { zh = "中文", en = "中文" }
 en = { zh = "English", en = "English" }
+
+[core.config.opt.network]
+inherit = { zh = "继承全局", en = "Inherit default" }
+system = { zh = "系统代理", en = "System proxy" }
+direct = { zh = "直连", en = "Direct" }
+fixed = { zh = "固定代理…", en = "Fixed proxy…" }
 
 [core.config.opt.api]
 openai_chat = { zh = "OpenAI Chat", en = "OpenAI Chat" }
@@ -578,6 +588,50 @@ desc = { zh = "按扣除固定开销后可用净历史的百分比、上下文�
 [core.config.fields.compaction_shake_target_value]
 label = { zh = "Target Limit", en = "Target Limit" }
 desc = { zh = "百分比模式填 1–100，固定模式填 token 数；实际放行上限仍不超过触发线与窗口较小值的一半。", en = "1–100 in percentage modes; token count in fixed mode. Effective cap never exceeds half of min(threshold, context window)." }
+
+[core.config.fields.network_default]
+label = { zh = "Default", en = "Default" }
+desc = { zh = "默认用于所有组件和子进程。系统代理优先读取环境变量，WSL 也会检查 Windows 代理。", en = "Applies to all components and child processes. System mode checks environment variables first, then desktop settings, including Windows under WSL." }
+
+[core.config.fields.network_models]
+label = { zh = "Models", en = "Models" }
+desc = { zh = "模型请求、连接测试、模型列表、文件上传和生图。", en = "Model requests, connection tests, model catalogs, uploads and image generation." }
+
+[core.config.fields.network_web_fetch]
+label = { zh = "WebFetch", en = "WebFetch" }
+desc = { zh = "网页抓取和站点 API。", en = "Web pages and site APIs." }
+
+[core.config.fields.network_mcp]
+label = { zh = "MCP", en = "MCP" }
+desc = { zh = "HTTP 连接和 stdio 服务。修改后下次连接使用新策略。", en = "HTTP connections and stdio servers use the new route on reconnect." }
+
+[core.config.fields.network_bash]
+label = { zh = "Bash", en = "Bash" }
+desc = { zh = "新启动的工具命令和手动 Shell 命令，不改变沙盒网络权限。", en = "New tool and manual shell commands. Sandbox restrictions still apply." }
+
+[core.config.fields.network_terminal]
+label = { zh = "Terminal", en = "Terminal" }
+desc = { zh = "新建的 Web 终端。", en = "New Web terminals." }
+
+[core.config.fields.network_browser]
+label = { zh = "Browser", en = "Browser" }
+desc = { zh = "由 moc 启动的 Chromium。已有浏览器需关闭并重新打开，外接 CDP 不受影响。", en = "Chromium launched by moc. Reopen existing browsers to switch. External CDP sessions are unaffected." }
+
+[core.config.fields.network_git]
+label = { zh = "Git", en = "Git" }
+desc = { zh = "moc 直接启动的 Git 命令。Shell 内的 Git 继承 Shell 环境。", en = "Git commands launched by moc. Git inside a shell inherits that shell’s environment." }
+
+[core.config.fields.network_pricing]
+label = { zh = "Pricing", en = "Pricing" }
+desc = { zh = "在线模型价格同步。", en = "Online model pricing updates." }
+
+[core.config.fields.network_update]
+label = { zh = "Update", en = "Update" }
+desc = { zh = "moc update 的版本查询和下载。", en = "Version checks and downloads by moc update." }
+
+[core.config.fields.network_no_proxy]
+label = { zh = "No Proxy", en = "No Proxy" }
+desc = { zh = "追加直连的域名、IP 或 CIDR 网段。回环地址始终直连。", en = "Additional domains, IP addresses or CIDR ranges to connect to directly. Loopback always bypasses proxies." }
 
 [core.config.fields.web_fetch_enabled]
 label = { zh = "Enable", en = "Enable" }

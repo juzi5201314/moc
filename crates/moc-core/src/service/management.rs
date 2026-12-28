@@ -394,16 +394,19 @@ pub(super) async fn manage(
             // 按变更域差分决定哪些子系统需要热更新，避免改一个开关触发全量冷重启。
             let plugins_changed =
                 outcome.previous_document.get("plugins") != outcome.saved_document.get("plugins");
-            let mcp_changed =
-                outcome.previous_document.get("mcp") != outcome.saved_document.get("mcp");
-            let browser_changed = outcome
-                .previous_document
-                .get("tools")
-                .and_then(|value| value.get("browser"))
-                != outcome
-                    .saved_document
+            let previous_network = Arc::clone(&inner.config().network);
+            let mcp_route_changed = previous_network.mcp != outcome.resolved.network.mcp;
+            let mcp_changed = mcp_route_changed
+                || outcome.previous_document.get("mcp") != outcome.saved_document.get("mcp");
+            let browser_changed = previous_network.browser != outcome.resolved.network.browser
+                || outcome
+                    .previous_document
                     .get("tools")
-                    .and_then(|value| value.get("browser"));
+                    .and_then(|value| value.get("browser"))
+                    != outcome
+                        .saved_document
+                        .get("tools")
+                        .and_then(|value| value.get("browser"));
             let skills_changed =
                 outcome.previous_document.get("skills") != outcome.saved_document.get("skills");
             let context_files_changed = outcome.previous_document.get("context_files")
@@ -444,9 +447,7 @@ pub(super) async fn manage(
 
             if browser_changed {
                 let latest = inner.config();
-                inner
-                    .browser
-                    .set_default_config(latest.tools.browser.to_runtime_config(&latest.home));
+                inner.browser.set_default_config(latest.browser_config());
                 // 同步热更新活跃根会话的动态策略（deny_domains / idle_timeout_secs），
                 // 空闲 Chromium 进程回收放到后台，避免被浏览器启动锁拖慢配置保存。
                 let active_ids = inner.browser.active_session_ids().await;
@@ -461,10 +462,7 @@ pub(super) async fn manage(
                     };
                     inner
                         .browser
-                        .update_session_config(
-                            &sid,
-                            effective.tools.browser.to_runtime_config(&effective.home),
-                        )
+                        .update_session_config(&sid, effective.browser_config())
                         .await;
                 }
                 let browser = Arc::clone(&inner.browser);
@@ -545,7 +543,7 @@ pub(super) async fn manage(
                         let had_error = errors.contains_key(&key);
                         let unchanged = match (&next, managers.get(&key)) {
                             (Ok(servers), Some(existing)) if !had_error => {
-                                existing.matches_configs(servers)
+                                !mcp_route_changed && existing.matches_configs(servers)
                             }
                             (Ok(servers), None) if !had_error => servers.is_empty(),
                             _ => false,
@@ -614,17 +612,19 @@ pub(super) async fn manage(
         ConfigAction::Models { id, mut provider } => {
             editor::remove_nulls(&mut provider);
             let cancel = ctx.cancel();
+            let config = inner.config();
             tokio::select! {
                 _ = cancel.cancelled() => Err(CoreError::Cancelled),
-                models = discovery::models(&id, provider) => models.map(ConfigReply::Models),
+                models = discovery::models(&id, provider, &config.network.models) => models.map(ConfigReply::Models),
             }
         }
         ConfigAction::TestProvider { id, mut provider } => {
             editor::remove_nulls(&mut provider);
             let cancel = ctx.cancel();
+            let config = inner.config();
             tokio::select! {
                 _ = cancel.cancelled() => Err(CoreError::Cancelled),
-                result = discovery::test_provider(&id, provider) => result.map(ConfigReply::ProviderTest),
+                result = discovery::test_provider(&id, provider, &config.network.models) => result.map(ConfigReply::ProviderTest),
             }
         }
         ConfigAction::ExecutableChoices { kind, refresh } => {
@@ -1078,6 +1078,31 @@ mod tests {
             original.shutdown_token().is_cancelled(),
             "修改 MCP 配置后旧管理器必须关闭"
         );
+
+        // 只改全局出口也要替换继承它的 MCP 和 WebFetch，已保存的项目快照不得继续复用。
+        let previous = core.inner.project_config(&boot.cwd).unwrap();
+        let pool = Arc::clone(&core.inner.config().fetch_pool);
+        let mut view = editor::inspect(&boot, ConfigScope::Global, &boot.cwd).unwrap();
+        view.document["network"] = serde_json::json!({"default": "direct", "bash": "system"});
+        client
+            .call::<ConfigManage>(ConfigAction::Save {
+                scope: ConfigScope::Global,
+                cwd: boot.cwd.to_string_lossy().into_owned(),
+                document: view.document,
+                revision: view.revision,
+            })
+            .await
+            .unwrap();
+        let current = core.inner.project_config(&boot.cwd).unwrap();
+        assert_eq!(previous.network.default, moc_network::Route::default());
+        assert_eq!(current.network.web_fetch, moc_network::Route::direct());
+        assert_eq!(current.network.bash, previous.network.bash);
+        assert!(!Arc::ptr_eq(&pool, &core.inner.config().fetch_pool));
+        assert!(after_mcp_change.shutdown_token().is_cancelled());
+        assert!(!Arc::ptr_eq(
+            &after_mcp_change,
+            &core.inner.project_mcp(&boot.cwd).await.unwrap()
+        ));
 
         client.close().await;
         connection.close();

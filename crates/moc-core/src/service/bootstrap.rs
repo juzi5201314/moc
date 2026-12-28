@@ -99,6 +99,10 @@ impl moc_web_host::WebHost for Core {
         Core::config_home(self)
     }
 
+    fn terminal_proxy(&self) -> moc_network::Route {
+        self.inner.config().network.terminal.clone()
+    }
+
     fn features(&self) -> moc_protocol::features::FeatureStates {
         Core::features(self)
     }
@@ -465,12 +469,11 @@ impl Core {
         if let Some(session_dir) = &config.session_dir {
             resolved.session.dir = session_dir.clone();
         }
+        config.client.set_proxy(resolved.network.models.clone());
         let resolved = Arc::new(resolved);
         std::fs::create_dir_all(&resolved.session.dir)?;
         let sessions = Arc::new(SessionTable::new(resolved.session.dir.clone(), true));
-        let browser = moc_browser::BrowserManager::new(
-            resolved.tools.browser.to_runtime_config(&resolved.home),
-        );
+        let browser = moc_browser::BrowserManager::new(resolved.browser_config());
         let report_sink = crate::tools::report::ReportSink::new(&resolved.home);
         let pricing = crate::pricing::PricingService::load(&resolved.home);
         let shutdown = tokio_util::sync::CancellationToken::new();

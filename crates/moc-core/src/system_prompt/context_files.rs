@@ -167,7 +167,8 @@ impl ProjectPaths {
 }
 
 pub(crate) fn git_root(cwd: &Path) -> Option<PathBuf> {
-    match std::process::Command::new("git")
+    match crate::shell::ChildKind::Git
+        .command("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
         .output()

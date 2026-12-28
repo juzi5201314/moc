@@ -1726,6 +1726,13 @@ export const en: Record<MsgKey, string> = {
   "sd.load_failed": "Failed to load config: {error}",
   "sd.mcp": "MCP",
   "sd.mcp_desc": "Loading policies and invocation limits for MCP servers.",
+  "sd.network": "Network",
+  "sd.network_desc":
+    "Choose direct, system or fixed HTTP(S) / SOCKS5 routing per component. Changes apply to new requests and processes in all projects.",
+  "sd.network_fixed": "Fixed proxy…",
+  "sd.network_url": "{name} proxy URL",
+  "sd.network_invalid":
+    "Enter an HTTP(S) or SOCKS5(H) URL without credentials, e.g. socks5h://127.0.0.1:1080.",
   "sd.no_match": 'No settings matching "{query}".',
   "sd.not_connected": "Offline",
   "sd.path_copied": "Copied config path.",

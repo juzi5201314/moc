@@ -11,6 +11,7 @@ doctest = false
 [dependencies]
 moc-workspace-hack.workspace = true
 moc-i18n.workspace = true
+moc-network.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

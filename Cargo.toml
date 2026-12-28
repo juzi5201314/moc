@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-env-types", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-web-host", "crates/moc-workspace-hack"]
+members = ["crates/moc-acp", "crates/moc-bash-guard", "crates/moc-browser", "crates/moc-chart", "crates/moc-cli", "crates/moc-core", "crates/moc-env-types", "crates/moc-i18n", "crates/moc-llm", "crates/moc-llm-types", "crates/moc-mcp", "crates/moc-network", "crates/moc-plugin", "crates/moc-protocol", "crates/moc-ptc-protocol", "crates/moc-ptc-worker", "crates/moc-shared", "crates/moc-tok", "crates/moc-tui", "crates/moc-web", "crates/moc-web-host", "crates/moc-workspace-hack"]
 default-members = ["crates/moc-cli", "crates/moc-tui"]
 
 [workspace.dependencies]
@@ -12,7 +12,7 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 semver = "1"
 sha2 = "0.10"
 # TLS 走 rustls + ring，免除 aws-lc-sys 的数百个 C/ASM 文件编译与 nasm 系统依赖。
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "charset", "http2", "system-proxy", "stream", "json", "gzip", "multipart"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "charset", "http2", "system-proxy", "socks", "stream", "json", "gzip", "multipart"] }
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 thiserror = { version = "2.0.21" }
 anyhow = { version = "1.0.104" }
@@ -79,6 +79,7 @@ moc-env-types = { path = "crates/moc-env-types" }
 # 用户面文案本地化：workspace 单份静态排序目录（build.rs 线性解析 locales/*.toml）
 moc-i18n = { path = "crates/moc-i18n" }
 moc-llm-types = { path = "crates/moc-llm-types" }
+moc-network = { path = "crates/moc-network" }
 # 多家族离线分词计数：内嵌 zstd 压缩词表（OpenAI / Claude / Qwen / DeepSeek / Kimi / GLM）
 moc-tok = { path = "crates/moc-tok" }
 # 纯文本表格→图表语义规划层（零外部依赖）

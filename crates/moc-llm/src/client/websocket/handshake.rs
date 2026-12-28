@@ -18,12 +18,13 @@ impl Client {
         cfg: &LlmConfig,
         encoded: &EncodedRequest,
         turn: &ResponsesTurn,
+        route: &moc_network::Route,
     ) -> Result<Option<Connection>, LlmError> {
         // HTTP/2 的 ALPN 会阻止传统 Upgrade；也不能把供应商的附加头重定向到别处。
         let mut builder = self
             .inner
             .options
-            .http_builder()
+            .http_builder(route)
             .http1_only()
             .redirect(reqwest::redirect::Policy::none());
         if let Some(secs) = cfg.connect_timeout_secs {

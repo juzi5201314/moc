@@ -109,6 +109,7 @@ impl Drop for ProfileFileLock {
 struct LaunchKey {
     executable: String,
     cdp_url: String,
+    proxy: Option<moc_network::Route>,
     headless: bool,
     profile_mode: ProfileMode,
     profile_dir: PathBuf,
@@ -124,6 +125,7 @@ impl LaunchKey {
         };
         Self {
             executable,
+            proxy: cdp_url.is_empty().then(|| cfg.proxy.clone()),
             cdp_url,
             headless: cfg.headless,
             profile_mode: cfg.profile_mode,
@@ -1796,6 +1798,7 @@ async fn launch_or_attach(
         "--disable-popup-blocking".into(),
         "--metrics-recording-only".into(),
     ];
+    cfg.proxy.chromium_args(&mut args);
     if cfg.headless {
         args.push("--headless=new".into());
     }
@@ -1814,8 +1817,11 @@ async fn launch_or_attach(
     if !is_windows_host {
         args.push("--remote-debugging-pipe".into());
         args.push("about:blank".into());
-        let (mut child, transport) =
-            crate::transport::spawn_chromium_pipe(Path::new(&candidate.path), &args)?;
+        let (mut child, transport) = crate::transport::spawn_chromium_pipe_with_proxy(
+            Path::new(&candidate.path),
+            &args,
+            &cfg.proxy,
+        )?;
         let cdp = CdpClient::new(transport);
         // 握手验证浏览器已就绪，显式 30s 超时防止异常挂死
         match tokio::time::timeout(
@@ -1863,6 +1869,7 @@ async fn launch_or_attach(
     args.push("about:blank".into());
 
     let mut command = tokio::process::Command::new(&candidate.path);
+    cfg.proxy.apply(command.as_std_mut());
     command
         .args(&args)
         .stdin(Stdio::null())
@@ -2091,6 +2098,12 @@ mod tests {
         assert_ne!(k_base, k_eph);
         assert_ne!(k_base, k_headed);
         assert_ne!(k_base, k_cdp);
+        let direct = |mut config: BrowserConfig| {
+            config.proxy = moc_network::Route::direct();
+            LaunchKey::from_config(&config)
+        };
+        assert_ne!(k_base, direct(base));
+        assert_eq!(k_cdp, direct(custom_cdp));
         assert!(k_base.uses_persistent_profile());
         assert!(!k_eph.uses_persistent_profile());
         assert!(!k_cdp.uses_persistent_profile());

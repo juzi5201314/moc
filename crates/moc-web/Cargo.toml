@@ -13,6 +13,7 @@ moc-workspace-hack.workspace = true
 moc-browser = { path = "../moc-browser" }
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }
+moc-network.workspace = true
 moc-protocol = { path = "../moc-protocol" }
 moc-shared.workspace = true
 moc-web-host.workspace = true

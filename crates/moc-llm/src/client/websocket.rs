@@ -183,6 +183,13 @@ impl Client {
         let encoded = &prepared.encoded;
         // URL、供应商、模型、鉴权或自定义头变化都必须重握手，不在缓存键里保留密钥原文。
         let mut hash = Sha256::new();
+        // 闲置套接字不能跨出口复用；握手和键使用同一份策略快照。
+        let route = self.proxy();
+        for (_, value) in route.env() {
+            let value = value.unwrap_or_default();
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
         for part in [&cfg.provider_id, &cfg.model, &encoded.url, &turn.session_id]
             .into_iter()
             .chain(
@@ -198,7 +205,7 @@ impl Client {
         let key = hash.finalize().into();
         let mut connection = match turn.session.take(&key).await {
             Some(connection) => connection,
-            None => match self.upgrade(cfg, encoded, turn).await? {
+            None => match self.upgrade(cfg, encoded, turn, &route).await? {
                 Some(connection) => connection,
                 None => {
                     // Codex 用 426 明确拒绝升级。此时还没有发送 response.create。

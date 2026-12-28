@@ -361,7 +361,23 @@ fn walk(
             && values.get("image_gen").and_then(Value::as_bool) == Some(true);
         // 对象键按配置顺序无关紧要，这里按展示顺序重排，同档保持原有字母序。
         let mut keys: Vec<&String> = values.keys().collect();
-        keys.sort_by_key(|key| rank(key));
+        if path.as_slice() == ["network"] {
+            keys.sort_by_key(|key| match key.as_str() {
+                "default" => 0,
+                "models" => 1,
+                "web_fetch" => 2,
+                "mcp" => 3,
+                "bash" => 4,
+                "terminal" => 5,
+                "browser" => 6,
+                "git" => 7,
+                "pricing" => 8,
+                "update" => 9,
+                _ => 10,
+            });
+        } else {
+            keys.sort_by_key(|key| rank(key));
+        }
         for key in keys {
             if image_gen_model
                 && !matches!(
@@ -457,10 +473,20 @@ fn walk(
             "skills" => t!("core.config.tabs.skills"),
             "mcp" => t!("core.config.tabs.mcp"),
             "plugins" => t!("core.config.tabs.plugins"),
+            "network" => t!("core.config.tabs.network"),
             _ => t!("core.config.tabs.session"),
         }
     };
     let options: &[(&str, &str)] = match key {
+        "default" if joined == "network.default" => &[
+            ("system", "core.config.opt.network.system"),
+            ("direct", "core.config.opt.network.direct"),
+        ],
+        _ if joined.starts_with("network.") && key != "no_proxy" => &[
+            ("inherit", "core.config.opt.network.inherit"),
+            ("system", "core.config.opt.network.system"),
+            ("direct", "core.config.opt.network.direct"),
+        ],
         "mode" if joined == "plan.review.mode" => &[
             ("manual", "core.config.opt.plan_review.manual"),
             ("auto", "core.config.opt.plan_review.auto"),
