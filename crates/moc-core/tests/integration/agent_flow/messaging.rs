@@ -224,11 +224,14 @@ async fn injected_message_during_closing_window_is_answered() {
     // 门控掐住子代理首响：注入必然落在首轮在飞窗口，收尾窗口交付由流程保证。
     let gate = support::Gate::new();
     let held = gate.clone();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let requested = started.clone();
     mount_router(&upstream, move |body| {
         if body.to_string().contains("PARENT_LATE") {
             return yield_call("call_yield", "FINAL_REPORT");
         }
         if is_subagent_request(body) {
+            requested.notify_one();
             held.wait();
             return yield_call("call_yield", "FIRST_REPORT");
         }
@@ -239,6 +242,9 @@ async fn injected_message_during_closing_window_is_answered() {
     let parent_id = harness.session(moc_protocol::SessionEngine::Standard).await;
     let child_id = spawn_child(&harness, &parent_id, "SLOW_TASK").await;
     support::attach_control(&harness.client, &child_id).await;
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
 
     let receipt = message_agent(&harness, &parent_id, &child_id, "PARENT_LATE")
         .await
@@ -255,7 +261,7 @@ async fn injected_message_during_closing_window_is_answered() {
     }
     gate.open();
 
-    let waited = wait_children(&harness, &parent_id, Some(vec![child_id]), Some(10)).await;
+    let waited = wait_children(&harness, &parent_id, Some(vec![child_id.clone()]), Some(10)).await;
     assert!(waited.settled);
 
     // 子代理必须再发一次请求把注入消息答掉：消息进入后续请求的上下文。
@@ -267,6 +273,95 @@ async fn injected_message_during_closing_window_is_answered() {
         .map(|body| body["messages"].to_string().matches("PARENT_LATE").count())
         .sum::<usize>();
     assert_eq!(delivered, 1, "注入消息必须且只能进入一次后续请求");
+    let reports: Vec<_> = harness
+        .load(&parent_id)
+        .await
+        .entries
+        .into_iter()
+        .filter(|e| e.agent_result.is_some())
+        .map(|entry| entry.message.text())
+        .collect();
+    assert_eq!(reports, ["FINAL_REPORT"]);
+    use moc_core::session::entries::{Entry, TurnCommit};
+    let log = transcript_entries(&harness, &child_id).await;
+    let pending_id = log
+        .iter()
+        .find_map(|entry| {
+            let Entry::Message {
+                turn: Some(turn), ..
+            } = entry
+            else {
+                return None;
+            };
+            let TurnCommit::Candidate {
+                route: None,
+                pending,
+                ..
+            } = turn.as_ref()
+            else {
+                return None;
+            };
+            assert_eq!(pending.len(), 1);
+            Some(&pending[0].id)
+        })
+        .expect("首次交付必须记录待答消息");
+    assert_eq!(
+        log.iter()
+            .filter(|e| matches!(e, Entry::AgentYield { .. }))
+            .count(),
+        1
+    );
+    // 退到首次 yield 已写、待答消息还没落盘的断点；不能把该候选提前交给父模型。
+    let harness = harness.restart().await;
+    super::delivery::cut_before(
+        &harness,
+        &child_id,
+        |entry| matches!(entry, Entry::Message { id, .. } if id == pending_id),
+    )
+    .await;
+    super::delivery::cut_before(&harness, &parent_id, |entry| {
+        matches!(
+            entry,
+            Entry::Message {
+                agent_result: Some(_),
+                ..
+            }
+        )
+    })
+    .await;
+    support::attach_control(&harness.client, &parent_id).await;
+    support::attach_control(&harness.client, &child_id).await;
+    assert!(
+        harness
+            .load(&parent_id)
+            .await
+            .entries
+            .iter()
+            .all(|e| e.agent_result.is_none())
+    );
+    harness
+        .client
+        .call::<moc_protocol::SessionRetry>(moc_protocol::SessionRetryParams {
+            session_id: child_id.clone(),
+        })
+        .await
+        .unwrap();
+    let resumed = upstream.received_requests().await.unwrap();
+    assert_eq!(resumed.len(), requests.len() + 1);
+    let body: Value = resumed.last().unwrap().body_json().unwrap();
+    assert_eq!(
+        body["messages"].to_string().matches("PARENT_LATE").count(),
+        1
+    );
+    let reports: Vec<_> = harness
+        .load(&parent_id)
+        .await
+        .entries
+        .into_iter()
+        .filter(|e| e.agent_result.is_some())
+        .map(|e| e.message.text())
+        .collect();
+    assert_eq!(reports, ["FINAL_REPORT"]);
     harness.close().await;
 }
 

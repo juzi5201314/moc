@@ -77,7 +77,9 @@ fn format_todo_stall(phases: &[moc_protocol::TodoPhase], open_items: usize) -> S
 pub(super) fn thinking_redirect(detail: &str) -> Reminder {
     Reminder::once(
         reminder::key::THINKING,
-        format!("<system-interrupt reason=\"thinking_loop\">{detail}. Stop repeating the same reasoning; act on what you know or state the blocker and finish.</system-interrupt>"),
+        format!(
+            "<system-interrupt reason=\"thinking_loop\">{detail}. Stop repeating the same reasoning; act on what you know or state the blocker and finish.</system-interrupt>"
+        ),
     )
 }
 
@@ -349,6 +351,30 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         ));
     }
     flush_reminders(inner, session_id, record, engine, &candidates, true).await?;
+    // 已收到的子报告不能在取出候选时消耗；只确认本次实际写入提醒的键。
+    if record
+        .delivery_pending
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        crate::agents::delivery::recover(inner, session_id)
+            .await
+            .map_err(to_rpc)?;
+    }
+    let notices = record.state.lock().await.delivery.notices.clone();
+    if !notices.is_empty() {
+        let (keys, texts): (Vec<_>, Vec<_>) = notices.into_iter().unzip();
+        let notice = [Reminder::once(reminder::key::NOTICE, texts.join("\n"))];
+        let (message, items) = reminder::render(&reminder::select(&notice, &Default::default()));
+        inner
+            .sessions
+            .append_turn(
+                session_id,
+                EntryPayload::Reminder { message, items },
+                crate::session::entries::TurnCommit::Notifications { keys },
+            )
+            .await
+            .map_err(to_rpc)?;
+    }
     Ok(candidates)
 }
 

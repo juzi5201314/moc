@@ -103,21 +103,62 @@ pub(crate) fn run_prompt_entry(
     })
 }
 
-/// 用调用方已经拿到的提示锁与操作守卫跑一次提示。
-///
-/// 代理唤醒、计划自动执行与目标续跑都在调用前持有主操作槽位与提示锁；
-/// 本函数收尾时按固定优先级（Unattended 计划批准 → 后台任务唤醒 → 目标续跑）
-/// 在释放提示锁前原子交接给下一个 Core 操作，不产生空闲窗口。
+pub(crate) struct LockedPrompt {
+    pub op: OperationContext,
+    pub guard: OperationGuard,
+    pub params: PromptParams,
+    pub record: Arc<crate::session::SessionRecord>,
+    pub lock: tokio::sync::OwnedMutexGuard<()>,
+    pub run: PromptRun,
+}
+
+/// RPC 和已经准入的后台续跑，都必须按真实会话身份分流。
 pub(crate) fn run_prompt_with_lock(
     inner: Arc<CoreInner>,
-    op_ctx: OperationContext,
-    mut op_guard: OperationGuard,
+    op: OperationContext,
+    guard: OperationGuard,
     params: PromptParams,
     record: Arc<crate::session::SessionRecord>,
-    prompt_lock: tokio::sync::OwnedMutexGuard<()>,
+    lock: tokio::sync::OwnedMutexGuard<()>,
     run: PromptRun,
 ) -> futures_util::future::BoxFuture<'static, Result<PromptResult, RpcError>> {
     Box::pin(async move {
+        let child = record.state.lock().await.session.is_subagent();
+        let locked = LockedPrompt {
+            op,
+            guard,
+            params,
+            record,
+            lock,
+            run,
+        };
+        if child {
+            crate::agents::run_direct(inner, locked).await
+        } else {
+            Box::pin(run_owned(inner, locked)).await
+        }
+    })
+}
+
+pub(crate) fn run_child(
+    inner: Arc<CoreInner>,
+    child: crate::agents::ChildPrompt,
+) -> futures_util::future::BoxFuture<'static, Result<PromptResult, RpcError>> {
+    Box::pin(run_owned(inner, child.into_locked()))
+}
+
+/// 只运行已核验根操作或生命周期签发的子回合。收尾前按优先级原子交接。
+async fn run_owned(
+    inner: Arc<CoreInner>,
+    LockedPrompt {
+        op: op_ctx,
+        guard: mut op_guard,
+        params,
+        record,
+        lock: prompt_lock,
+        run,
+    }: LockedPrompt,
+) -> Result<PromptResult, RpcError> {
     if record.retired_actor() {
         return Err(to_rpc(crate::CoreError::ArchivedActor));
     }
@@ -127,12 +168,7 @@ pub(crate) fn run_prompt_with_lock(
     } else {
         OperationKind::Prompt
     };
-    // 审查子回合由持有读锁的父操作同步等待；有维护写锁排队时再次读锁会互相等待。
-    let _epoch = if op_ctx.review.is_some() {
-        None
-    } else {
-        Some(inner.config_epoch.read().await)
-    };
+    let _epoch = inner.config_epoch.read().await;
     let started = Instant::now();
     let started_at_ms = now_ms();
     op_ctx.emit(SessionUpdate::OperationStarted {
@@ -285,7 +321,7 @@ pub(crate) fn run_prompt_with_lock(
             tracing::warn!(%error, "停止 Fusion 搭档失败");
         }
     }
-    let result = if let Some(violation) = guard.violation() {
+    let mut result = if let Some(violation) = guard.violation() {
         async {
             let prompt_id = match &result {
                 Ok(result) => result.prompt_id.clone(),
@@ -338,6 +374,11 @@ pub(crate) fn run_prompt_with_lock(
     }
     *runtime.guard.lock() = None;
     *runtime.goal_active_id.lock() = None;
+    if record.state.lock().await.session.is_subagent()
+        && let Err(error) = crate::agents::delivery::seal(&inner, &session_id, &record).await
+    {
+        result = Err(error.into());
+    }
     let finish_reason = match &result {
         Ok(outcome) => outcome.finish_reason.clone(),
         Err(_) if op_ctx.cancel.is_cancelled() => FinishReason::Cancelled,
@@ -423,9 +464,10 @@ pub(crate) fn run_prompt_with_lock(
             mark_pre_start_error(error.rpc)
         }
     });
-    for entry in super::super::management::drain_steering(&inner, &session_id, &op_ctx.operation_id, true)
-        .await
-        .map_err(to_rpc)?
+    for entry in
+        super::super::management::drain_steering(&inner, &session_id, &op_ctx.operation_id, true)
+            .await
+            .map_err(to_rpc)?
     {
         op_ctx.emit(SessionUpdate::SteeringApplied {
             id: entry.id,
@@ -441,10 +483,10 @@ pub(crate) fn run_prompt_with_lock(
     let plugin_state = record.state.lock().await.metadata();
     if !session_id.starts_with(crate::ids::REVIEW_PREFIX)
         && let Some(host) = crate::service::plugin_events::host_for(
-        &inner,
-        std::path::Path::new(&plugin_state.session.cwd),
-    )
-    .await
+            &inner,
+            std::path::Path::new(&plugin_state.session.cwd),
+        )
+        .await
     {
         let context = crate::service::plugin_events::context(
             &session_id,
@@ -557,16 +599,23 @@ pub(crate) fn run_prompt_with_lock(
 
     // 优先级 1：Unattended 自动批准最新待审计划并原子衔接执行。
     // 恢复审查会合成 Stop；只有真实启动的生成轮才有普通提示完成证明。
-    let normal_stop = result.is_ok() && !op_ctx.cancel.is_cancelled()
-        && !inner.shutdown.is_cancelled() && !hold_fusion
-        && matches!(finish_reason, FinishReason::Stop | FinishReason::StopSequence);
-    let queue_success=normal_stop && sequence_after!=sequence_before;
+    let normal_stop = result.is_ok()
+        && !op_ctx.cancel.is_cancelled()
+        && !inner.shutdown.is_cancelled()
+        && !hold_fusion
+        && matches!(
+            finish_reason,
+            FinishReason::Stop | FinishReason::StopSequence
+        );
+    let queue_success = normal_stop && sequence_after != sequence_before;
     if finished_normally
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended
     {
-        let require_review = inner.project_config(std::path::Path::new(&plugin_state.session.cwd))
-            .map_err(to_rpc)?.auto_plan_review;
+        let require_review = inner
+            .project_config(std::path::Path::new(&plugin_state.session.cwd))
+            .map_err(to_rpc)?
+            .auto_plan_review;
         let submitted_plan_id = {
             let state = record.state.lock().await;
             state
@@ -574,15 +623,30 @@ pub(crate) fn run_prompt_with_lock(
                 .last()
                 .filter(|plan| plan.status == PlanStatus::Submitted)
                 .filter(|plan| {
-                    state.reviews.iter().rev().find(|review| {
-                        review.plan_id.as_ref() == Some(&plan.plan_id)
-                            || review.base_plan_id.as_ref() == Some(&plan.plan_id)
-                    }).map_or(!require_review, |review| review.phase == moc_protocol::PlanReviewPhase::Passed)
+                    state
+                        .reviews
+                        .iter()
+                        .rev()
+                        .find(|review| {
+                            review.plan_id.as_ref() == Some(&plan.plan_id)
+                                || review.base_plan_id.as_ref() == Some(&plan.plan_id)
+                        })
+                        .map_or(!require_review, |review| {
+                            review.phase == moc_protocol::PlanReviewPhase::Passed
+                        })
                 })
                 .map(|plan| plan.plan_id.clone())
         };
         if let Some(plan_id) = submitted_plan_id
-            && let Some(next_guard) = crate::service::queue::approval(&inner, &record, &op_ctx, &mut op_guard, &plan_id, normal_stop).await?
+            && let Some(next_guard) = crate::service::queue::approval(
+                &inner,
+                &record,
+                &op_ctx,
+                &mut op_guard,
+                &plan_id,
+                normal_stop,
+            )
+            .await?
         {
             let next_op = OperationContext::new(
                 next_guard.operation_id.clone(),
@@ -605,6 +669,7 @@ pub(crate) fn run_prompt_with_lock(
                         execution_engine: None,
                         execution_model: None,
                         auto_execute: true,
+                        accept_risk: None,
                     },
                     record,
                     prompt_lock,
@@ -620,8 +685,17 @@ pub(crate) fn run_prompt_with_lock(
     }
 
     // 先领取已验证前置任务的队首，不能让后台唤醒或 Goal 抢占这次交接。
-    let Some(prompt_lock) = crate::service::queue::finish(&inner, &record, &op_ctx, &mut op_guard,
-        prompt_lock, queue_success, effective_caps.clone()).await? else {
+    let Some(prompt_lock) = crate::service::queue::finish(
+        &inner,
+        &record,
+        &op_ctx,
+        &mut op_guard,
+        prompt_lock,
+        queue_success,
+        effective_caps.clone(),
+    )
+    .await?
+    else {
         return result;
     };
 
@@ -725,7 +799,6 @@ pub(crate) fn run_prompt_with_lock(
     }
 
     result
-    })
 }
 
 fn mark_pre_start_error(mut error: RpcError) -> RpcError {

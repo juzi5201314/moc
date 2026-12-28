@@ -30,11 +30,11 @@ pub(crate) mod tools;
 mod retry;
 pub(crate) mod review;
 pub(crate) use retry::finish_reask;
-pub(crate) use retry::turn_completed;
+pub(crate) use retry::{stored_turn_completed, turn_completed};
 mod lifecycle;
 pub(crate) use lifecycle::run_prompt_entry;
-pub(crate) use lifecycle::run_prompt_with_lock;
 pub(crate) use lifecycle::wake_for_jobs;
+pub(crate) use lifecycle::{LockedPrompt, run_child, run_prompt_with_lock};
 mod warnings;
 
 /// 提示运行类型，仅在 crate 内部区分输入处理语义。
@@ -89,17 +89,21 @@ pub(crate) fn is_suspended_reason(reason: Option<&moc_llm::FinishReason>) -> boo
 /// 也不落库新的用户消息，直接把当前 transcript 交给模型。
 pub(crate) async fn run_retry(
     inner: Arc<CoreInner>,
-    op_ctx: OperationContext,
+    mut op_ctx: OperationContext,
     guard: OperationGuard,
     params: moc_protocol::methods::SessionRetryParams,
 ) -> Result<PromptResult, RpcError> {
     let session_id = params.session_id;
+    op_ctx.recovery = super::operation::Recovery::manual();
     let record = inner.sessions.get(&session_id).await.map_err(to_rpc)?;
     let prompt_lock = record.try_prompt_lock().map_err(to_rpc)?;
     // 只读会话升级时先同步外部追加，随后直接检查内存中的日志尾部。
     inner
         .sessions
         .ensure_write_lease(&session_id, &record, &op_ctx.capabilities.frontend)
+        .await
+        .map_err(to_rpc)?;
+    crate::agents::delivery::recover(&inner, &session_id)
         .await
         .map_err(to_rpc)?;
     // 父回合已结束时只恢复挂起的后台工作，不再请求父模型（非 Plan 模式下挂起的 Fusion 搭档须走 Lead 恢复/接管路径）。
@@ -118,31 +122,26 @@ pub(crate) async fn run_retry(
         .then(|| {
             (
                 state.prompt_sequence,
-                state.model.clone(),
-                state.session.cwd.clone(),
                 (!state.plan_active)
                     .then(|| state.pending_sidekick.clone())
                     .flatten(),
             )
         })
     };
-    if let Some((prompt_seq, model_selector, cwd, pending_sidekick)) = completed {
-        if let Some(key) = inner.recovery_key(&cwd, &model_selector) {
-            inner
-                .provider_gate(&key.provider_id)
-                .clear_recovery_block(&key.scope);
-        }
+    if let Some((prompt_seq, pending_sidekick)) = completed {
         let sidekick_suspended = match pending_sidekick {
             Some(id) => crate::agents::sidekick::is_suspended(&inner, &id).await,
             None => false,
         };
-        let resumed_swarm = crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities)
-            .await
-            .map_err(to_rpc)?;
+        let resumed_swarm =
+            crate::swarm::resume(&inner, &session_id, &op_ctx.capabilities, &op_ctx.recovery)
+                .await
+                .map_err(to_rpc)?;
         let resumed_agents = crate::agents::resume_suspended_descendants(
             Arc::clone(&inner),
             op_ctx.capabilities.clone(),
             session_id.clone(),
+            &op_ctx.recovery,
         )
         .await
         .map_err(to_rpc)?;

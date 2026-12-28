@@ -105,19 +105,43 @@ pub(crate) fn turn_completed(entries: &[Entry]) -> bool {
         Entry::Message {
             message,
             finish_reason,
+            agent_result: None,
+            turn,
             ..
-        } => Some((message, finish_reason.as_ref())),
+        } => Some((
+            message,
+            completed_reason(finish_reason.as_ref(), turn.as_deref()),
+        )),
         _ => None,
     }))
 }
 
-pub(super) fn stored_turn_completed(entries: &[StoredEntry]) -> bool {
+pub(crate) fn stored_turn_completed(entries: &[StoredEntry]) -> bool {
     completed_tail(entries.iter().rev().filter_map(|stored| {
         let entry = stored.message_entry()?;
-        Some((&entry.message, entry.finish_reason.as_ref()))
+        if entry.agent_result.is_some() {
+            return None;
+        }
+        Some((
+            &entry.message,
+            completed_reason(entry.finish_reason.as_ref(), stored.turn()),
+        ))
     }))
 }
 
+fn completed_reason<'a>(
+    reason: Option<&'a FinishReason>,
+    commit: Option<&crate::session::entries::TurnCommit>,
+) -> Option<&'a FinishReason> {
+    if matches!(
+        commit,
+        Some(crate::session::entries::TurnCommit::Candidate { route: None, .. })
+    ) {
+        None
+    } else {
+        reason
+    }
+}
 fn completed_tail<'a>(
     mut messages: impl Iterator<Item = (&'a moc_llm::Message, Option<&'a FinishReason>)>,
 ) -> bool {
@@ -159,6 +183,7 @@ fn retry_bookkeeping(entry: &Entry) -> bool {
             | Entry::FusionHandoff { .. }
             | Entry::SwarmCommit { .. }
             | Entry::AgentYield { .. }
+            | Entry::AgentDelivery { .. }
     )
 }
 

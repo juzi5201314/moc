@@ -100,7 +100,7 @@ impl From<CoreError> for PromptError {
             CoreError::Config(_) | CoreError::UnsupportedImageInput | CoreError::ArchivedActor => {
                 Category::Validation
             }
-            CoreError::Session(_) => Category::Session,
+            CoreError::Session(_) | CoreError::SessionBusy => Category::Session,
             CoreError::Io(_) => Category::Io,
             CoreError::Protocol(_) => Category::Protocol,
             CoreError::Tool(_) => Category::Tool,

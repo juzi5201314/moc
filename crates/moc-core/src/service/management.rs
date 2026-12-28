@@ -61,7 +61,10 @@ pub(super) async fn steer(
     let model = config.resolve_model(&snapshot.model)?;
     let runtime = inner.runtime(&params.session_id).await;
     if runtime.steering.lock().await.accepting.as_deref() != Some(&params.target_operation_id) {
-        return Ok(SteerResult { accepted: false, id: None });
+        return Ok(SteerResult {
+            accepted: false,
+            id: None,
+        });
     }
     let message = super::prompt::request::project_input(
         params.input,
@@ -120,7 +123,12 @@ pub(super) async fn steer(
     }
     steering.next_id += 1;
     let id = steering.next_id;
-    steering.messages.push_back(PendingSteering { entry_id: crate::ids::entry_id(), id, message, operation_id: params.target_operation_id });
+    steering.messages.push_back(PendingSteering {
+        entry_id: crate::ids::entry_id(),
+        id,
+        message,
+        operation_id: params.target_operation_id,
+    });
     steering.notify.notify_waiters();
     Ok(SteerResult {
         accepted: true,
@@ -135,11 +143,9 @@ pub(super) async fn unsteer(
 ) -> Result<UnsteerResult, CoreError> {
     let runtime = inner.runtime(&params.session_id).await;
     let mut steering = runtime.steering.lock().await;
-    let Some(index) = steering
-        .messages
-        .iter()
-        .position(|entry| entry.id == params.id && entry.operation_id == params.target_operation_id)
-    else {
+    let Some(index) = steering.messages.iter().position(|entry| {
+        entry.id == params.id && entry.operation_id == params.target_operation_id
+    }) else {
         return Ok(UnsteerResult { removed: false });
     };
     steering.messages.remove(index);
@@ -182,12 +188,20 @@ pub(super) async fn drain_steering(
                 entry.entry_id,
             )
             .await?;
-        if let Some(queue)=super::queue::checkpoint(&inner.sessions,session,operation_id,|task|task.last_steer=Some(appended.id().to_owned())).await?
-            && let Some(hub)=inner.session_hub_if_present(session) {
-            hub.publish(None,moc_protocol::SessionUpdate::QueueChanged{queue});
+        if let Some(queue) =
+            super::queue::checkpoint(&inner.sessions, session, operation_id, |task| {
+                task.last_steer = Some(appended.id().to_owned())
+            })
+            .await?
+            && let Some(hub) = inner.session_hub_if_present(session)
+        {
+            hub.publish(None, moc_protocol::SessionUpdate::QueueChanged { queue });
         }
         let epoch = inner.sessions.permission(session).await?;
-        super::prompt::request::grant_referenced_files(&entry.message, &runtime.sandbox_grants(&epoch));
+        super::prompt::request::grant_referenced_files(
+            &entry.message,
+            &runtime.sandbox_grants(&epoch),
+        );
         applied.push(AppliedSteering {
             id: entry.id,
             text,
@@ -222,9 +236,10 @@ pub(super) async fn web_state_save(
     params: WebStateSaveParams,
 ) -> Result<WebStateDocument, CoreError> {
     let home = inner.config().home.clone();
-    let document = moc_shared::task::spawn_blocking(move || crate::config::web::save(&home, params))
-        .await
-        .map_err(|error| CoreError::Config(error.to_string()))??;
+    let document =
+        moc_shared::task::spawn_blocking(move || crate::config::web::save(&home, params))
+            .await
+            .map_err(|error| CoreError::Config(error.to_string()))??;
     broadcast_web_state(inner, ctx.connection_id(), &document);
     Ok(document)
 }
@@ -282,10 +297,11 @@ pub(super) async fn web_session_meta_patch(
     params: WebSessionMetaPatchParams,
 ) -> Result<WebSessionMetaDocument, CoreError> {
     let home = inner.config().home.clone();
-    let (document, changed) =
-        moc_shared::task::spawn_blocking(move || crate::config::web_session_meta::patch(&home, params))
-            .await
-            .map_err(|error| CoreError::Config(error.to_string()))??;
+    let (document, changed) = moc_shared::task::spawn_blocking(move || {
+        crate::config::web_session_meta::patch(&home, params)
+    })
+    .await
+    .map_err(|error| CoreError::Config(error.to_string()))??;
     if changed {
         broadcast_web_session_meta(inner, Some(ctx.connection_id()), &document);
     }
@@ -303,8 +319,12 @@ pub(super) async fn prune_deleted_session_meta(inner: &Arc<CoreInner>, session_i
     match updated {
         Ok(Ok(Some(document))) => broadcast_web_session_meta(inner, None, &document),
         Ok(Ok(None)) => {}
-        Ok(Err(error)) => tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 失败"),
-        Err(error) => tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 任务异常"),
+        Ok(Err(error)) => {
+            tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 失败")
+        }
+        Err(error) => {
+            tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 任务异常")
+        }
     }
 }
 
@@ -337,6 +357,26 @@ fn broadcast_web_session_meta(
     });
 }
 
+/// 父提示持读锁等待子提示；排队的写锁会阻止子提示取得自己的读锁。
+async fn maintenance_epoch<'a>(
+    epoch: &'a tokio::sync::RwLock<()>,
+    cancel: &tokio_util::sync::CancellationToken,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Result<tokio::sync::RwLockWriteGuard<'a, ()>, CoreError> {
+    loop {
+        if cancel.is_cancelled() || shutdown.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        if let Ok(guard) = epoch.try_write() {
+            return Ok(guard);
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(CoreError::Cancelled),
+            _ = shutdown.cancelled() => return Err(CoreError::Cancelled),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+        }
+    }
+}
 pub(super) async fn manage(
     inner: &Arc<CoreInner>,
     ctx: RequestContext,
@@ -613,9 +653,11 @@ pub(super) async fn manage(
             let view = if plugins_changed || language_changed {
                 let boot = inner.boot.clone();
                 let path = cwd.clone();
-                moc_shared::task::spawn_blocking(move || editor::inspect(&boot, scope, Path::new(&path)))
-                    .await
-                    .map_err(|error| CoreError::Config(error.to_string()))??
+                moc_shared::task::spawn_blocking(move || {
+                    editor::inspect(&boot, scope, Path::new(&path))
+                })
+                .await
+                .map_err(|error| CoreError::Config(error.to_string()))??
             } else {
                 outcome.view
             };
@@ -728,11 +770,8 @@ pub(super) async fn manage(
             Ok(ConfigReply::PricingStatus(status))
         }
         ConfigAction::Maintenance { apply } => {
-            let cancel = ctx.cancel();
-            let _epoch = tokio::select! {
-                _ = cancel.cancelled() => return Err(CoreError::Cancelled),
-                epoch = inner.config_epoch.write() => epoch,
-            };
+            let _epoch =
+                maintenance_epoch(&inner.config_epoch, &ctx.cancel(), &inner.shutdown).await?;
             inner
                 .sessions
                 .maintenance(&inner.config().session.retention, apply)
@@ -887,6 +926,25 @@ mod tests {
     use moc_protocol::{ClientBuilder, ClientInfo, ConfigManage, Server, transport};
     use std::time::Duration;
 
+    #[tokio::test(start_paused = true)]
+    async fn maintenance_wait_does_not_queue_a_writer_between_parent_and_child() {
+        let epoch = tokio::sync::RwLock::new(());
+        let parent = epoch.read().await;
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let mut waiting = Box::pin(maintenance_epoch(&epoch, &cancel, &shutdown));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        let child = epoch.try_read().expect("等待维护不能挡住子提示");
+        cancel.cancel();
+        assert!(matches!(waiting.await, Err(CoreError::Cancelled)));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut waiting = Box::pin(maintenance_epoch(&epoch, &cancel, &shutdown));
+        drop(child);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        drop(parent);
+        let _exclusive = waiting.await.unwrap();
+        assert!(epoch.try_read().is_err());
+    }
     #[tokio::test]
     async fn config_save_does_not_block_on_active_prompt_and_defers_mcp_shutdown() {
         let root = tempfile::tempdir().unwrap();

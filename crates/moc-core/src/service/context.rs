@@ -396,14 +396,16 @@ pub(crate) async fn content(
         .await
         .image_limits
         .get(&snapshot.model.llm);
-    let view = moc_shared::task::spawn_blocking(move || build_view(snapshot, &session_id, &client, limits))
-        .await
-        .map_err(|error| {
-            RpcError::new(
-                moc_protocol::RpcErrorCode::InternalError.code(),
-                error.to_string(),
-            )
-        })??;
+    let view = moc_shared::task::spawn_blocking(move || {
+        build_view(snapshot, &session_id, &client, limits)
+    })
+    .await
+    .map_err(|error| {
+        RpcError::new(
+            moc_protocol::RpcErrorCode::InternalError.code(),
+            error.to_string(),
+        )
+    })??;
     let result = view.page(params.cursor, params.limit)?;
     view::install(inner, &ctx, &params.session_id, view).await?;
     Ok(result)
@@ -457,7 +459,10 @@ async fn prepare_context(
     session_id: &str,
 ) -> Result<PreparedContext, RpcError> {
     let record = inner.sessions.get(session_id).await.map_err(to_rpc)?;
-    let mut state = record.state.lock().await.metadata();
+    let (mut state, mode) = {
+        let state = record.state.lock().await;
+        (state.metadata(), state.transcript_mode())
+    };
     let cwd = PathBuf::from(&state.session.cwd);
     let engine = state.engine;
     let fallback =
@@ -479,14 +484,13 @@ async fn prepare_context(
     flags.swarm = state.swarm;
     let skills = inner.prompt_skills(&project, flags).await.map_err(to_rpc)?;
     let context_files = Arc::clone(&project.context_files().await.map_err(to_rpc)?.files);
-    let subagent = crate::agents::subagent_prompt(inner, session_id).await;
     let plugins = inner.cached_plugins(&config).await;
     let plugin_prompt = if let Some(host) = plugins.as_ref() {
         let context = super::plugin_events::context(
             session_id,
             &state.session.cwd,
             engine,
-            super::mode::Mode::effective(state.plan_active, None),
+            mode,
             state.permission,
             &model.selector,
             state.session.is_subagent(),
@@ -510,7 +514,14 @@ async fn prepare_context(
         inner.prompt_mcp(&project).await.map_err(to_rpc)?,
         inner.ask_available_for_caps(&caps, state.session.autonomy),
     )
-    .map_err(to_rpc)?;
+    .map_err(to_rpc)?
+    .for_turn(state.session.is_subagent(), mode);
+    let subagent = crate::agents::subagent_prompt(
+        inner,
+        session_id,
+        prompt_tools.surface.allows_in("yield", mode),
+    )
+    .await;
     let pieces = prompt_tools.pieces(
         inner,
         &config,
@@ -556,8 +567,7 @@ async fn snapshot(
     .await?;
     let fixed_tokens = fixed.fixed_tokens();
     let pieces = Arc::try_unwrap(pieces_arc).unwrap_or_else(|arc| (*arc).clone());
-    let system_messages =
-        Arc::try_unwrap(system_messages_arc).unwrap_or_else(|arc| (*arc).clone());
+    let system_messages = Arc::try_unwrap(system_messages_arc).unwrap_or_else(|arc| (*arc).clone());
     let tools = Arc::try_unwrap(tools_arc).unwrap_or_else(|arc| (*arc).clone());
     let system = SystemPrompt {
         messages: system_messages,

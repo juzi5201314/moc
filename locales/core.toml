@@ -1680,6 +1680,7 @@ uri_is_namespace = { zh = "该 URI 是命名空间，请使用 resource/list 列
 retry_no_context = { zh = "当前会话没有可重试的上下文", en = "Current session has no context to retry" }
 title_no_manual_input = { zh = "当前会话没有可用于生成标题的手动消息", en = "This session has no manual messages to use for its title" }
 retry_turn_completed = { zh = "上一轮已正常结束，没有可重试的内容；请直接发送新消息", en = "The previous turn completed normally with nothing to retry; send a new message instead" }
+agent_output_conflict = { zh = "此角色要求结构化交付，但当前模式不允许使用 yield", en = "This role requires structured output, but yield is unavailable in this mode" }
 suspended_wait_notice = { zh = "等待中的子代理因上游故障已挂起并保留进度；恢复后用 `/retry` 继续", en = "Waiting subagents paused after upstream failures with progress saved; run `/retry` once upstream recovers" }
 paused_notice = { zh = "会话及活跃后台任务已休眠保存进度；随时使用 `/retry` 接续执行", en = "Session and active background work hibernated with progress preserved; use `/retry` anytime to continue" }
 escalated_suspend_notice = { zh = "上游故障超时，子代理已暂停并保留进度；排查后用 `/retry` 恢复", en = "Upstream failures exceeded the auto-resume window; subagents paused with progress saved — run `/retry` later" }

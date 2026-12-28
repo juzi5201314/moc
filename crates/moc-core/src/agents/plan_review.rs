@@ -69,32 +69,25 @@ pub(crate) async fn create(
     Ok(session)
 }
 
-pub(super) struct Handoff {
-    pub progress: Arc<Progress>,
-    pub finished: oneshot::Sender<Result<(), RpcError>>,
-}
-
 pub(crate) async fn run(
     inner: &Arc<CoreInner>,
     op: &OperationContext,
     info: &SessionInfo,
-    task: String,
+    lock: tokio::sync::OwnedMutexGuard<()>,
+    task: Option<String>,
     progress: Arc<Progress>,
-) -> Result<Option<Value>, RpcError> {
-    let record = inner.sessions.get(&info.id).await.map_err(to_rpc)?;
-    let lock = record.try_prompt_lock().map_err(to_rpc)?;
+) -> Result<(), RpcError> {
     let (finished, done) = oneshot::channel();
-    super::lifecycle::activate_managed(
+    super::lifecycle::launch(
         Arc::clone(inner),
         op.capabilities.clone(),
         info,
-        task,
-        op.cancel.child_token(),
-        super::Wakeup {
-            prompt_lock: Some(lock),
-            awaited: true,
-            review: Some(Handoff { progress, finished }),
-            ..Default::default()
+        Some(lock),
+        super::lifecycle::Turn::Review {
+            input: task,
+            cancel: op.cancel.child_token(),
+            progress,
+            finished,
         },
     )
     .await
@@ -102,11 +95,7 @@ pub(crate) async fn run(
     // 即使取消也要等子会话收尾，以免下一轮与上次的写入、挂起或取消交错。
     done.await
         .map_err(|_| to_rpc(crate::CoreError::Cancelled))??;
-    let state = record.state.lock().await;
-    Ok(state
-        .last_yield
-        .as_ref()
-        .and_then(|delivery| delivery.result.clone()))
+    Ok(())
 }
 
 pub(crate) async fn permitted_path(ctx: &crate::tools::ToolCtx, name: &str, raw: &str) -> bool {

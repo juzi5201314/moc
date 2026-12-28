@@ -55,6 +55,7 @@ pub(super) struct Generation {
 
 pub(super) enum AttemptError {
     Cancelled,
+    ProbeBlocked,
     Local(CoreError),
     Rejected(FailurePhase, LlmError),
 }
@@ -94,7 +95,12 @@ impl Transport<'_> {
             });
         }
         // 排队和本地编码不占请求预算，也不产生只有开始、没有结束的插件回调。
-        let mut permit = self.permit(context_tokens).await?;
+        let mut permit = match self.permit(context_tokens).await {
+            Err(_) if op.recovery.deadline().is_some() && !op.cancel.is_cancelled() => {
+                return Err(AttemptError::ProbeBlocked);
+            }
+            other => other?,
+        };
         if self.codex.is_some_and(|turn| turn.expired()) {
             return Err(AttemptError::Rejected(
                 FailurePhase::Preparation,

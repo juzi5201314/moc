@@ -1,30 +1,23 @@
-use super::AgentRuntime;
 use super::SpawnProfile;
 use super::SpawnSpec;
-use super::Wakeup;
 use super::info_from_session;
 use super::invalid;
-use super::lifecycle::activate;
+use super::lifecycle::{Turn, launch};
 use super::parent_snapshot;
 use super::preset;
 use super::roles;
 use super::roster::current_info;
 use super::validate_text;
-use crate::agents::child_cancel;
 use crate::error::CoreError;
 use crate::service::CoreInner;
 use crate::service::operation::ClientCapabilitySnapshot;
 use crate::session::entries::SessionOrigin;
 use moc_llm::Message;
 use moc_llm::Role;
-use moc_protocol::methods::AgentInfo;
 use moc_protocol::methods::AgentSpawnResult;
 use moc_protocol::methods::AgentStatus;
-use moc_protocol::methods::SessionUpdate;
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::Notify;
-use tokio_util::sync::CancellationToken;
 
 pub(crate) fn resolve_model(
     config: &crate::ResolvedConfig,
@@ -37,49 +30,6 @@ pub(crate) fn resolve_model(
         selector
     };
     Ok(config.resolve_model(selector)?.actual_selector().to_owned())
-}
-
-/// 登记即将启动的子代理，并先打开收件箱。
-///
-/// 顺序不能反：`accepting = true` 必须在注册表条目出现之前生效。投递消息时先看收件箱
-/// 再看状态，否则在「已登记、提示还没拿到锁」的窗口里，投递会走唤醒路径，和即将启动的
-/// 提示抢同一个会话。
-pub(super) async fn prepare_agent(inner: &CoreInner, info: &AgentInfo, cancel: CancellationToken) {
-    inner
-        .runtime(&info.id)
-        .await
-        .agent_inbox
-        .lock()
-        .await
-        .accepting = true;
-    let mut registry = inner.agents.lock().await;
-    // 复用既有 Notify 句柄（自动恢复重唤醒时，外层 `wait_agent` 持有的等待者不会断链）；
-    // 同时在 sidekick 自动恢复期间保持 `awaited = true`，避免完成后重复投递 AgentResult。
-    let (notify, awaited) = match registry.items.get(&info.id) {
-        Some(existing) if existing.info.auto_recovering => {
-            (Arc::clone(&existing.notify), existing.awaited)
-        }
-        _ => (Arc::new(Notify::new()), false),
-    };
-    registry.items.insert(
-        info.id.clone(),
-        AgentRuntime {
-            info: info.clone(),
-            cancel,
-            user_cancelled: false,
-            retired: false,
-            notify,
-            message: None,
-            finish_reason: None,
-            yielded: None,
-            structured: None,
-            awaited,
-            activity: None,
-            active_tools: std::collections::BTreeMap::new(),
-            last_progress: None,
-            last_swarm_activity: None,
-        },
-    );
 }
 
 async fn resolve_profile(
@@ -229,25 +179,67 @@ pub(super) async fn spawn_with_awaited(
     let task = validate_text(&spec.task, "task")?;
     let (session, parent) =
         create_child(&inner, &session_id, spec.title.as_deref(), spec.profile).await?;
-    let record = inner.sessions.get(&session.id).await?;
-    inner
-        .sessions
-        .ensure_write_lease(&session.id, &record, &capabilities.frontend)
-        .await?;
-    let info = info_from_session(&session, AgentStatus::Queued, None);
-    let cancel = child_cancel(&inner, &session_id).await;
-    prepare_agent(&inner, &info, cancel.clone()).await;
+    let id = session.id.clone();
+    let result = launch(
+        inner.clone(),
+        capabilities,
+        &session,
+        None,
+        Turn::First {
+            task,
+            parent: Box::new(parent),
+            awaited,
+        },
+    )
+    .await;
+    if let Err(error) = result {
+        // 已写入的启动记录保留失败终态；从未开始的空壳不留在名册中。
+        if let Ok(record) = inner.sessions.get(&id).await {
+            if record.state.lock().await.entries.len() == 1 {
+                if let Err(err) = inner.sessions.delete(&id).await {
+                    tracing::warn!(%id, %err, "清理未启动的子会话失败");
+                }
+            } else if let Err(err) = inner
+                .sessions
+                .append(
+                    &id,
+                    crate::session::entries::EntryPayload::PromptEnd {
+                        finish_reason: moc_llm::FinishReason::Other("error".into()),
+                        failure: None,
+                        error: Some(error.to_string()),
+                    },
+                )
+                .await
+            {
+                tracing::warn!(%id, %err, "保存子代理启动失败原因出错");
+            }
+        }
+        return Err(error);
+    }
+    Ok(AgentSpawnResult {
+        agent: current_info(&inner, &id).await?,
+    })
+}
+
+pub(super) async fn prepare_first(
+    inner: &CoreInner,
+    session: &moc_protocol::SessionInfo,
+    parent: &crate::session::state::SessionState,
+    task: String,
+) -> Result<String, CoreError> {
+    let session_id = &parent.session.id;
+    let info = info_from_session(session, AgentStatus::Queued, None);
     let plugin_host =
-        crate::service::plugin_events::host_for(&inner, Path::new(&parent.session.cwd)).await;
+        crate::service::plugin_events::host_for(inner, Path::new(&parent.session.cwd)).await;
     if let Some(host) = &plugin_host {
         // 子代理会话同样是「会话」：`sessionStart` 注入的初始消息进入它的 transcript。
-        let child_context = crate::service::plugin_events::context_from_info(&session);
+        let child_context = crate::service::plugin_events::context_from_info(session);
         for message in crate::service::plugin_events::session_start(
             host,
             &child_context,
-            &session,
+            session,
             "subagent",
-            Some(&session_id),
+            Some(session_id),
         )
         .await
         {
@@ -272,7 +264,7 @@ pub(super) async fn spawn_with_awaited(
     let mut task = task;
     if let Some(host) = &plugin_host {
         let parent_context = crate::service::plugin_events::context(
-            &session_id,
+            session_id,
             &parent.session.cwd,
             parent.engine,
             crate::service::mode::Mode::effective(parent.plan_active, None),
@@ -286,26 +278,5 @@ pub(super) async fn spawn_with_awaited(
             task = rewritten;
         }
     }
-    inner.publish_session_update(
-        &session_id,
-        None,
-        SessionUpdate::AgentStarted {
-            agent: info.clone(),
-        },
-    );
-    activate(
-        Arc::clone(&inner),
-        capabilities,
-        session_id,
-        info.id.clone(),
-        task,
-        cancel,
-        Wakeup {
-            awaited,
-            ..Default::default()
-        },
-    )
-    .await?;
-    let info = current_info(&inner, &info.id).await?;
-    Ok(AgentSpawnResult { agent: info })
+    Ok(task)
 }

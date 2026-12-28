@@ -62,6 +62,15 @@ impl PromptTools {
         })
     }
 
+    /// 子代理只读回合没有 yield 义务，工具定义和前缀都不得再声明该能力。
+    /// 根会话仍按引擎固定前缀，以免临时 /ask 破坏主对话缓存。
+    pub fn for_turn(mut self, subagent: bool, mode: crate::service::mode::Mode) -> Self {
+        if subagent && mode.read_only() {
+            self.surface = self.surface.in_mode(mode);
+            self.definitions.retain(|tool| self.surface.has(&tool.name));
+        }
+        self
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn pieces(
         &self,
