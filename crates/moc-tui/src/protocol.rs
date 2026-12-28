@@ -376,6 +376,7 @@ pub async fn connect_embedded(
         version: moc_shared::version().into(),
         frontend: "tui".into(),
     })
+    .request_startup_tip(true)
     .capabilities(ClientCapabilities {
         permission_requests: true,
         ask_requests: true,

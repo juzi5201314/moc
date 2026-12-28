@@ -22,6 +22,7 @@ import type {
   SessionPlanApproveResult,
 } from "@/protocol/types";
 import { type ComposerFile, type Draft, takeSubmittedDraft, useComposer } from "./composer";
+import { dismissStartupTip } from "./connection";
 import { migrateDraftFiles } from "./files";
 import { newSession, openSession, setSessionAutonomy, syncEntryIds } from "./lifecycle";
 import { usePanel } from "./panel";
@@ -273,6 +274,7 @@ export async function sendPrompt(
   }
   ensureListed(target);
   if (!options.automatic) {
+    dismissStartupTip();
     requestThreadFollow(target);
     useSessions.getState().bumpSession(target);
   }
@@ -386,6 +388,7 @@ export async function runBash(
     return;
   }
   ensureListed(target);
+  dismissStartupTip();
   try {
     await rpc.call<BashResult>("session/bash", {
       session_id: target,

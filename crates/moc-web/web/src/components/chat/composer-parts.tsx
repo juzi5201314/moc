@@ -58,7 +58,7 @@ import { type MsgKey, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { SessionEngine, SessionPermission, TodoItem } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
-import { useConnection } from "@/store/connection";
+import { dismissStartupTip, useConnection } from "@/store/connection";
 import {
   setSessionAutonomy,
   setSessionEngine,
@@ -69,6 +69,7 @@ import { usePanel } from "@/store/panel";
 import { draftPermission, permissionOptions, usePermissionOptions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
+import { openSettings } from "@/store/ui";
 import { SessionStatusPopover } from "./session-status-popover";
 
 export function ShellModeNotice({
@@ -245,6 +246,7 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
   const running = Boolean(meta?.running);
   const [open, setOpen] = useState(false);
   const { tip, canRefresh, refresh: refreshTip } = useTip(sessionId, running);
+  const startupTip = useConnection((state) => state.server?.startup_tip);
   const displayTodos = useFrozenValue(todos.length > 0 ? todos : null) ?? todos;
 
   const changes = useMemo(() => {
@@ -324,6 +326,37 @@ export function ComposerStatus({ sessionId, todos }: { sessionId: string; todos:
                 className="font-sans text-sm"
               />
             </div>
+          ) : startupTip ? (
+            <>
+              <TipLine tip={startupTip.message} />
+              {startupTip.action === "install_git_bash" ? (
+                <Button asChild variant="link" size="xs">
+                  <a
+                    href="https://gitforwindows.org/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={dismissStartupTip}
+                  >
+                    Git for Windows
+                  </a>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  onClick={() => {
+                    dismissStartupTip();
+                    openSettings("tools");
+                  }}
+                >
+                  {t("sb.settings")}
+                </Button>
+              )}
+              <IconButton size="xs" label={t("common.close")} onClick={dismissStartupTip}>
+                <XIcon />
+              </IconButton>
+            </>
           ) : (
             tip && (
               <>

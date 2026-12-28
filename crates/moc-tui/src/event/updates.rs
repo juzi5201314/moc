@@ -419,8 +419,11 @@ pub(super) fn apply_update_and_refresh(
     if let Some(plan_id) = revised_plan {
         request_plan_diff(app, connection, plan_id);
     }
-    if prompt_started && app.cancel_requested {
-        cancel_prompt(&connection.client, app);
+    if prompt_started {
+        app.startup_tip = None;
+        if app.cancel_requested {
+            cancel_prompt(&connection.client, app);
+        }
     }
     if refresh {
         refresh_context(app, connection);

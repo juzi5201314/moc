@@ -105,7 +105,7 @@ pub use history::{
 };
 pub use initialize::{
     ClientCapabilities, ClientInfo, EmptyParams, Initialize, InitializeParams, InitializeResult,
-    Ping, PingResult, ServerCapabilities, ServerInfo,
+    Ping, PingResult, ServerCapabilities, ServerInfo, StartupTip, StartupTipAction,
 };
 pub use job::{
     JobBackground, JobInfo, JobKill, JobLifecycle, JobList, JobListParams, JobListResult,

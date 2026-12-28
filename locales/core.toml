@@ -1981,6 +1981,8 @@ no_models_endpoint = { zh = "服务可达（HTTP %{status}，%{ms} ms），但�
 network_error = { zh = "连接失败：%{error}", en = "Connection failed: %{error}" }
 
 [core.shell]
+install_git_bash = { zh = "当前使用 PowerShell。安装 Git Bash 可减少命令语法错误。", en = "Using PowerShell. Install Git Bash for better Bash compatibility." }
+switch_git_bash = { zh = "当前使用 PowerShell。切换到 Git Bash 可减少命令语法错误。", en = "Using PowerShell. Switch to Git Bash for better Bash compatibility." }
 auto_detected = { zh = "Auto（%{shell}）", en = "Auto (%{shell})" }
 auto_unavailable = { zh = "Auto（未探测到可用 shell）", en = "Auto (no shell detected)" }
 empty = { zh = "Shell 路径不能为空", en = "Shell path must not be empty" }

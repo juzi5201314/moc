@@ -5362,6 +5362,10 @@
         "protocol_version": {
           "description": "前端声明的协议版本，形状 `major.minor`；major 参与协商。",
           "type": "string"
+        },
+        "request_startup_tip": {
+          "description": "只有能展示启动建议的交互前端才申请，后台连接不消耗首次展示机会。",
+          "type": "boolean"
         }
       },
       "required": [
@@ -5390,6 +5394,17 @@
         "server": {
           "$ref": "#/$defs/ServerInfo",
           "description": "服务端自报家门。"
+        },
+        "startup_tip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartupTip"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "只供本次启动展示，不参与随机提示轮换。"
         },
         "tips": {
           "default": [],
@@ -15250,6 +15265,28 @@
         "skills"
       ],
       "type": "object"
+    },
+    "StartupTip": {
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/StartupTipAction"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "action"
+      ],
+      "type": "object"
+    },
+    "StartupTipAction": {
+      "enum": [
+        "install_git_bash",
+        "open_shell_settings"
+      ],
+      "type": "string"
     },
     "SteerParams": {
       "additionalProperties": false,

@@ -20,6 +20,9 @@ pub struct InitializeParams {
     /// 的用户面文案跟随它（`zh*` 为中文，其余英文）；缺省按 core 进程环境变量探测。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
+    /// 只有能展示启动建议的交互前端才申请，后台连接不消耗首次展示机会。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request_startup_tip: bool,
 }
 
 /// 前端自报家门。
@@ -66,6 +69,24 @@ pub struct InitializeResult {
     /// 前端空闲时随机展示的一句话提示；反引号片段按代码样式渲染。老 core 不下发时为空。
     #[serde(default)]
     pub tips: Vec<String>,
+    /// 只供本次启动展示，不参与随机提示轮换。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_tip: Option<StartupTip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StartupTip {
+    pub message: String,
+    pub action: StartupTipAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum StartupTipAction {
+    InstallGitBash,
+    OpenShellSettings,
 }
 
 /// 服务端自报家门。
@@ -161,6 +182,7 @@ mod tests {
                 ask_requests: true,
             },
             locale: None,
+            request_startup_tip: false,
         };
         assert_eq!(
             serde_json::to_value(&params).expect("可序列化"),
@@ -178,6 +200,7 @@ mod tests {
         .expect("可反序列化");
         assert!(!parsed.capabilities.permission_requests);
         assert!(!parsed.capabilities.ask_requests);
+        assert!(!parsed.request_startup_tip);
         let parsed: InitializeParams = serde_json::from_value(json!({
             "protocol_version": "1.0",
             "client": { "name": "x", "version": "1", "frontend": "webui" },
@@ -209,6 +232,7 @@ mod tests {
                 session_queue: false,
             },
             tips: vec!["`/retry` 接着生成".into()],
+            startup_tip: None,
         };
         assert_eq!(
             serde_json::to_value(&result).expect("可序列化"),
@@ -227,5 +251,6 @@ mod tests {
         .expect("可反序列化");
         assert_eq!(parsed.capabilities, ServerCapabilities::default());
         assert!(parsed.tips.is_empty());
+        assert!(parsed.startup_tip.is_none());
     }
 }

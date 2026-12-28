@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 53ddbf92e0e938ff
+// schema sha256: 63a67cb53b84c8bb
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -887,6 +887,11 @@ export type JobStatus = ("running" | "exited" | "killed" | "timed_out") | "killi
  * via the `definition` "SwarmWakeKind".
  */
 export type SwarmWakeKind = "board" | "brief" | "task";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StartupTipAction".
+ */
+export type StartupTipAction = "install_git_bash" | "open_shell_settings";
 /**
  * 正常作答的结构化答案载荷。
  *
@@ -4962,6 +4967,10 @@ export interface InitializeParams {
    * 前端声明的协议版本，形状 `major.minor`；major 参与协商。
    */
   protocol_version: string;
+  /**
+   * 只有能展示启动建议的交互前端才申请，后台连接不消耗首次展示机会。
+   */
+  request_startup_tip?: boolean;
 }
 /**
  * 前端能力。
@@ -5010,6 +5019,10 @@ export interface InitializeResult {
   protocol_version: string;
   server: ServerInfo;
   /**
+   * 只供本次启动展示，不参与随机提示轮换。
+   */
+  startup_tip?: StartupTip | null;
+  /**
    * 前端空闲时随机展示的一句话提示；反引号片段按代码样式渲染。老 core 不下发时为空。
    */
   tips?: string[];
@@ -5047,6 +5060,14 @@ export interface ServerInfo {
    * 版本。
    */
   version: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StartupTip".
+ */
+export interface StartupTip {
+  action: StartupTipAction;
+  message: string;
 }
 /**
  * 工具权限确认回复载荷（经 `session/interaction_reply` 提交）。

@@ -42,6 +42,8 @@ cargo build --release
 
 `bash` 工具默认依次尝试 Git Bash、MSYS2、Cygwin、PowerShell 7、Windows PowerShell 和 cmd，不需要 WSL。`MOC_GIT_BASH_PATH` 指定的有效 Bash 路径优先于自动探测。
 
+首次交互启动时，如果 `moc` 自动选中了 PowerShell，会提示安装或切换到 Git Bash。TUI、WebUI 和交互式 REPL 共用一次提示；手动指定 Shell 时不提示。
+
 除系统盘上的 `msys64\usr\bin`、`msys32\usr\bin`、`cygwin64\bin` 和 `cygwin\bin` 外，`moc` 还会检查 `PATH` 中的绝对目录，通过 `bash.exe` 同目录的 `msys-2.0.dll` 或 `cygwin1.dll` 识别发行版。安装或修改 `PATH` 后请重启 `moc`。
 
 如果安装在其他位置，或希望优先使用某个版本，可在设置中指定 Shell 的完整路径，也可在 `~/.moc/config.toml` 中配置，无需修改系统 `PATH`：

@@ -456,6 +456,8 @@ pub struct App {
     /// 启动时新会话是否直接进 plan 叠加态（`--plan`）。
     pub startup_plan: bool,
     pub startup_pending: Option<String>,
+    /// 仅在首条消息前显示，不进入会话转写。
+    pub startup_tip: Option<moc_protocol::StartupTip>,
     /// 命令注册表：内置命令元数据 + 本工作区插件命令的动态来源。
     pub commands: crate::commands::Registry,
     /// `config/get` 下发的特性开关快照；命令门控与引擎清单共用。
@@ -769,6 +771,7 @@ impl App {
             startup_engine: SessionEngine::Standard,
             startup_plan: false,
             startup_pending: None,
+            startup_tip: None,
             commands: crate::commands::registry(),
             features: moc_protocol::features::FeatureStates::defaults(),
             plugins: Vec::new(),

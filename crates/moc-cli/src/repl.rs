@@ -1,4 +1,4 @@
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -249,7 +249,6 @@ pub(crate) fn use_tui(args: &CliArgs) -> bool {
         if args.print || args.list || args.repl {
             return false;
         }
-        use std::io::IsTerminal as _;
         std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
     }
 }
@@ -363,6 +362,13 @@ async fn run_embedded(core: Arc<Core>, args: CliArgs) -> anyhow::Result<()> {
         version: crate::VERSION.into(),
         frontend: if args.print { "print" } else { "tui" }.into(),
     })
+    .request_startup_tip(
+        !args.print
+            && !args.list
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal(),
+    )
     .capabilities(ClientCapabilities {
         // print 默认弹不出权限询问；给了 --allow-tools 或 --allow-dangerous 就换成非交互自动应答。
         permission_requests: !args.print || !args.allow_tools.is_empty() || args.allow_dangerous,
@@ -658,6 +664,13 @@ async fn run_repl(
             permission = session.permission.as_str()
         )
     );
+    if let Some(tip) = &client.server().startup_tip {
+        let target = match tip.action {
+            moc_protocol::StartupTipAction::InstallGitBash => "https://gitforwindows.org/",
+            moc_protocol::StartupTipAction::OpenShellSettings => "tools.bash.shell",
+        };
+        eprintln!("{}  {target}", tip.message);
+    }
     // 特性快照与 TUI 同一来源：config/get 返回的 FeatureStates；拉取失败按默认处理。
     let registry = crate::commands::registry();
     let (features, models) = client

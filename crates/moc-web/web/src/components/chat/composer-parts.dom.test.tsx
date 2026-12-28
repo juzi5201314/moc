@@ -13,6 +13,7 @@ import * as lifecycle from "@/store/lifecycle";
 import { invalidatePermissions, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
+import { useUi } from "@/store/ui";
 import { ComposerEditor } from "./composer-editor";
 import {
   ComposerStatus,
@@ -152,6 +153,50 @@ it("手动命令在非 full 权限下提示例外，普通文本和 full 模式�
     }
   } finally {
     useI18n.setState({ locale: original });
+  }
+});
+
+it("Git Bash 启动建议优先于随机提示，关闭或进入设置后不再展示", () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const server = {
+    protocol_version: "1.0",
+    server: { name: "moc-core", version: "0.0.0" },
+    tips: ["Random tip"],
+  };
+  useConnection.setState({
+    server: { ...server, startup_tip: { action: "install_git_bash", message: "Install Git Bash" } },
+  });
+  const view = render(
+    <TooltipProvider>
+      <ComposerStatus sessionId="draft-session" todos={[]} />
+    </TooltipProvider>,
+  );
+  expect(view.queryByText("Random tip")).toBeNull();
+  expect(view.getByRole("link", { name: "Git for Windows" }).getAttribute("href")).toBe(
+    "https://gitforwindows.org/",
+  );
+  fireEvent.click(view.getByRole("button", { name: "Close" }));
+  expect(view.getByText("Random tip")).toBeTruthy();
+  expect(useConnection.getState().server?.startup_tip).toBeNull();
+
+  const { settings } = useUi.getState();
+  try {
+    act(() => {
+      useConnection.setState({
+        server: { ...server, startup_tip: { action: "open_shell_settings", message: "Switch" } },
+      });
+    });
+    fireEvent.click(view.getByRole("button", { name: "Settings" }));
+    expect(useUi.getState().settings).toEqual({ open: true, section: "tools" });
+    expect(view.queryByText("Switch")).toBeNull();
+  } finally {
+    useUi.setState({ settings });
   }
 });
 

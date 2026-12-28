@@ -704,6 +704,7 @@ impl AgentService for ScriptedService {
             },
             capabilities,
             tips: Vec::new(),
+            startup_tip: None,
         })
         })
     }

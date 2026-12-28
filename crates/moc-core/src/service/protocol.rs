@@ -232,6 +232,7 @@ impl AgentService for Core {
                     session_queue: self.inner.sessions.locking_enabled(),
                 },
                 tips: crate::tips::tips(),
+                startup_tip: crate::tips::startup(params.request_startup_tip, &config).await,
             })
         })
     }

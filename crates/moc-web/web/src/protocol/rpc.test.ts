@@ -98,6 +98,7 @@ async function connected() {
   socket.open();
   const init = socket.last();
   expect(init.method).toBe("initialize");
+  expect(init.params).toMatchObject({ request_startup_tip: true });
   socket.receive({
     jsonrpc: "2.0",
     id: init.id,

@@ -908,6 +908,7 @@ mod tests {
                 },
                 capabilities: ServerCapabilities::default(),
                 tips: Vec::new(),
+                startup_tip: None,
             })))
         }
 

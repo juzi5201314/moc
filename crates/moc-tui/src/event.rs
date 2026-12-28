@@ -72,6 +72,7 @@ pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()>
     app.startup_engine = opts.engine;
     app.startup_plan = opts.plan;
     app.startup_pending = opts.initial_prompt.clone();
+    app.startup_tip = connection.client.server().startup_tip.clone();
     bootstrap(&connection.client, &mut app, &opts).await;
     if app.session.is_some() {
         commands::refresh_permissions(&mut app, &connection, false);
