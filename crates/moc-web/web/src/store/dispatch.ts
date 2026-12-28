@@ -4,7 +4,7 @@
 
 import { dispatchNext } from "./actions";
 import { useComposer } from "./composer";
-import { subscribeSessionUpdate } from "./subscriptions";
+import { getSubscription, subscribeSessionUpdate, useSubscriptions } from "./subscriptions";
 import { dispatchPaused, useUi } from "./ui";
 
 subscribeSessionUpdate(({ session_id: sessionId, update }) => {
@@ -16,6 +16,14 @@ subscribeSessionUpdate(({ session_id: sessionId, update }) => {
   } else if (update.type === "prompt_finished" || update.type === "operation_finished") {
     // 仅在 Core 确已空闲且本连接同步完成时续发待发队列（dispatchNext 内校验在线与同步状态）。
     queueMicrotask(() => dispatchNext(sessionId));
+  }
+});
+
+// 完成事件可能已包含在快照中，不会再次推送。只在提交快照、回放完缓冲事件后续发，
+// 不把取消 attach 或 detach 导致的同步标记清除当作成功。
+useSubscriptions.subscribe(({ syncing }, previous) => {
+  for (const id of Object.keys(previous.syncing)) {
+    if (!syncing[id] && getSubscription(id)?.subscriptionId) dispatchNext(id);
   }
 });
 

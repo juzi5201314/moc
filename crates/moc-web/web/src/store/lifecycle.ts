@@ -175,6 +175,14 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** 后台主会话有待发项时仍需接收收尾事件；排空后再解除订阅。 */
+export function detachInactiveSession(sessionId: string): void {
+  if (useTabs.getState().active === sessionId) return;
+  if (useComposer.getState().pending[sessionId]?.length) return;
+  const view = useTranscript.getState().bySession[sessionId];
+  if (view && !view.info.parent_session_id) detachSession(sessionId);
+}
+
 /** 打开会话：加入标签并 attach；已有效订阅且未失步的只切换。若此前有未提交的空白新会话，自动丢弃。 */
 export function openSession(sessionId: string, options: OpenOptions = {}): Promise<void> {
   if (sessionId !== "draft-session") {
@@ -193,17 +201,8 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
   ) {
     useSessionMeta.getState().markRead(sessionId);
   }
-  // 切换主视图会话时仅对旧的非活跃主会话 detach，绝不 unload 或中断其后台操作。
-  if (
-    activate &&
-    previousActive &&
-    previousActive !== sessionId &&
-    previousActive !== "draft-session"
-  ) {
-    const prevView = useTranscript.getState().bySession[previousActive];
-    if (prevView && !prevView.info.parent_session_id) {
-      detachSession(previousActive);
-    }
+  if (activate && previousActive && previousActive !== "draft-session") {
+    detachInactiveSession(previousActive);
   }
   touchCachedSession(sessionId);
   if (activate && sessionId !== "draft-session") {
@@ -1663,12 +1662,11 @@ clientListeners.ready.add(() => {
     if (active && active !== "draft-session") {
       toResync.add(active);
     }
-    // 保留重连前仍在打开的只读子代理订阅（例如主舞台聚焦或侧栏子代理标签）。
-    for (const sub of activeSubscriptions()) {
-      if (sub.sessionId !== "draft-session" && sub.mode === "observe") {
-        if (useTranscript.getState().bySession[sub.sessionId]) {
-          toResync.add(sub.sessionId);
-        }
+    // 重连后恢复只读观察和有待发项的后台会话，不能只等下一次切回。
+    for (const { sessionId, mode } of activeSubscriptions()) {
+      if (sessionId === "draft-session" || !useTranscript.getState().bySession[sessionId]) continue;
+      if (mode === "observe" || useComposer.getState().pending[sessionId]?.length) {
+        toResync.add(sessionId);
       }
     }
     for (const stack of Object.values(useUi.getState().focusedAgents)) {

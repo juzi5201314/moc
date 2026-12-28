@@ -35,6 +35,7 @@ import {
 } from "./composer";
 import { selectModels, useConnection } from "./connection";
 import {
+  detachInactiveSession,
   newSession,
   openSession,
   setSessionAutonomy,
@@ -139,6 +140,7 @@ useComposer.subscribe((state, prev) => {
   for (const sid of ids) {
     if (state.pending[sid] !== prev.pending[sid]) {
       syncContinuationHold(sid);
+      if (!inflightQueued.has(sid)) detachInactiveSession(sid);
     }
   }
 });
@@ -192,7 +194,7 @@ async function ownPrompt(
     }
   } finally {
     ownPrompts.delete(sessionId);
-    inflightQueued.delete(sessionId);
+    if (inflightQueued.delete(sessionId)) detachInactiveSession(sessionId);
     if (!disconnected) {
       afterPrompt(sessionId);
       dispatchNext(sessionId);
@@ -203,21 +205,21 @@ async function ownPrompt(
 
 /** 会话在线、同步完成、空闲、没有本端提示在跑且未暂停时，发出队首的队列项。 */
 export function dispatchNext(sessionId: string): void {
-  if (dispatchPaused(useUi.getState()) || ownPrompts.has(sessionId)) return;
+  if (ownPrompts.has(sessionId) || inflightQueued.has(sessionId)) return;
+  const pending = useComposer.getState().pending[sessionId];
+  if (!pending?.length || dispatchPaused(useUi.getState())) return;
   const conn = useConnection.getState();
   if ((conn.everOnline && conn.status !== "online") || isSessionSyncing(sessionId)) return;
   const view = useTranscript.getState().bySession[sessionId];
-  if (!view || view.running || view.readOnly) return;
+  // prompt_finished 只结束生成，主操作还可能正在收尾。
+  if (!view || view.running || view.activeOperationId || view.readOnly) return;
   const model = parseSelector(
     leadSelector(view.info.model),
     selectModels(useConnection.getState()),
   ).model;
   const acceptsImages = !model || Boolean(model.inputs?.includes("image"));
-  for (const next of useComposer.getState().pending[sessionId] ?? []) {
+  for (const next of pending) {
     if (next.kind !== "queue") continue;
-    const keepHold = continuationHeld.has(sessionId);
-    if (keepHold) inflightQueued.add(sessionId);
-    useComposer.getState().removePending(sessionId, next.key);
     const outgoing = splitDraftImages(next, acceptsImages);
     if (outgoing.keep.images.length > 0) {
       retainDraftImages(sessionId, outgoing.keep.images);
@@ -225,13 +227,10 @@ export function dispatchNext(sessionId: string): void {
     }
     const { text, images, files } = outgoing.send;
     const input = toInput(text, images, files);
-    if (input.length === 0) {
-      if (keepHold) {
-        inflightQueued.delete(sessionId);
-        syncContinuationHold(sessionId);
-      }
-      continue;
-    }
+    // 出队前占住发送位置，避免同批结束事件在 sendPrompt 首次 await 期间取走下一条。
+    if (input.length > 0) inflightQueued.add(sessionId);
+    useComposer.getState().removePending(sessionId, next.key);
+    if (input.length === 0) continue;
     void sendPrompt(sessionId, input, { mode: next.mode });
     return;
   }

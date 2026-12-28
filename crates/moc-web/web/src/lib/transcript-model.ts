@@ -2264,13 +2264,15 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.preStartRejected = false;
       break;
     case "operation_finished": {
-      if (!view.activeOperationId || view.activeOperationId === update.outcome.operation_id) {
+      const outcome = update.outcome;
+      if (!view.activeOperationId || view.activeOperationId === outcome.operation_id) {
+        // 快照可能落在 prompt_finished 与 operation_finished 之间，仍为该操作恢复了 live。
+        if (view.activeOperationId === outcome.operation_id) view.live = null;
         view.activeOperationId = null;
         view.activeOperationKind = null;
         view.replayingTools = false;
         if (!view.live) view.running = false;
       }
-      const outcome = update.outcome;
       const errorText = outcome.error?.trim();
       const tail = view.blocks.at(-1);
       const rejectedBeforeStart =
