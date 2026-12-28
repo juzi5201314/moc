@@ -15,7 +15,7 @@ import {
   SaveIcon,
   WrapTextIcon,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
@@ -39,6 +39,7 @@ import { useComposer } from "@/store/composer";
 import {
   ensureFileLoaded,
   type FileRoot,
+  hasFileEdits,
   type OpenFile,
   reloadFromDisk,
   saveFile,
@@ -137,9 +138,9 @@ function FileView({
   const dark = useIsDark();
   const locale = useI18n((state) => state.locale);
   const key = targetKey(tab.target);
-  const dirty = tab.draft !== undefined && tab.draft !== tab.content;
+  const dirty = hasFileEdits(tab);
   const [wrap, setWrap] = useState(false);
-  const [markdownPreview, setMarkdownPreview] = useState(true);
+  const [markdownPreview, setMarkdownPreview] = useState(tab.line === undefined);
   const [widgetPreview, setWidgetPreview] = useState(true);
   const [sketchPreview, setSketchPreview] = useState(true);
   const [widgetReloadNonce, setWidgetReloadNonce] = useState(0);
@@ -173,9 +174,10 @@ function FileView({
       : undefined,
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (tab.heading) setMarkdownPreview(true);
-  }, [tab.heading]);
+    else if (tab.line !== undefined && tab.lineNonce > 0) setMarkdownPreview(false);
+  }, [tab.heading, tab.line, tab.lineNonce]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件、内容更新或手动重置时清掉旧报错
   useEffect(() => {
@@ -296,7 +298,7 @@ function FileView({
         ) : (
           <Breadcrumb path={breadcrumb} />
         )}
-        {dirty && !isResource && (
+        {dirty && (
           <Button size="xs" className="h-6" onClick={() => void saveFile(sessionId, key)}>
             <SaveIcon className="size-3.5" />
             {t("common.save")}
@@ -371,6 +373,7 @@ function FileView({
           )}
       </div>
 
+      {tab.error && dirty && <p className="px-4 py-2 text-xs text-destructive">{tab.error}</p>}
       {tab.diskConflict && (
         <div className="mx-3 mb-1 flex items-center gap-2 rounded-lg bg-warn/10 px-3 py-1.5 text-xs text-warn">
           <span className="min-w-0 flex-1">{t("fe.disk_changed")}</span>
@@ -474,7 +477,16 @@ function ContentView({
   );
   if (tab.loading)
     return <p className="px-4 py-6 text-xs text-text-tertiary">{t("common.loading")}</p>;
-  if (tab.error) return <p className="px-4 py-6 text-xs text-destructive">{tab.error}</p>;
+  if (tab.error && !hasFileEdits(tab)) {
+    return (
+      <div className="flex flex-col items-start gap-2 px-4 py-6 text-xs">
+        <p className="break-all text-destructive">{tab.error}</p>
+        <Button size="xs" variant="secondary" onClick={() => void reloadFromDisk(sessionId, key)}>
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
 
   const target = tab.target;
   const name = tabTitle(tab).toLowerCase();
@@ -523,7 +535,7 @@ function ContentView({
     return <BinaryCard size={tab.size} />;
   }
 
-  const text = tab.content ?? "";
+  const text = hasFileEdits(tab) ? tab.draft : (tab.content ?? "");
 
   if (isJobLog) {
     return (
@@ -572,7 +584,7 @@ function ContentView({
     >
       <CodeEditor
         fileName={tabTitle(tab)}
-        content={tab.draft ?? text}
+        content={text}
         editable={!isResource}
         wrap={wrap}
         line={tab.line}

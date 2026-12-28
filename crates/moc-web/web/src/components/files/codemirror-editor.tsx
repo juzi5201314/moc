@@ -2,11 +2,17 @@
 // 深浅色各一套配色，与对话区 shiki 代码块（github-light/dark）协调；
 // 悬停、聚焦都由默认样式承担，只有当前行给极淡底色。
 
-import { history } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { HighlightStyle, LanguageDescription, syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { drawSelection, EditorView, highlightActiveLine, lineNumbers } from "@codemirror/view";
+import {
+  drawSelection,
+  EditorView,
+  highlightActiveLine,
+  keymap,
+  lineNumbers,
+} from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useEffect, useMemo, useRef } from "react";
 import { useIsDark } from "@/lib/use-dark";
@@ -62,6 +68,7 @@ export function CodeMirrorEditor({
           lineNumbers(),
           highlightActiveLine(),
           history(),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
           drawSelection(),
           langConf.of([]),
           themeConf.of(theme),

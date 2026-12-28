@@ -58,6 +58,7 @@ import type {
 import { useBtw } from "./btw";
 import { useComposer } from "./composer";
 import { useConnection } from "./connection";
+import { askCloseSessionFiles, dropSessionFiles, saveSessionFiles } from "./files";
 import { readHistoryView } from "./history-view";
 import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
@@ -821,7 +822,14 @@ function waitForIdle(sessionId: string): Promise<void> {
  * 空白临时草稿直接丢弃；已持写权会话先取消主操作/btw → 等收尾 → `session/unload`。
  * 只读观察者仅 `session/detach` 释放本地订阅。
  */
-export function closeSession(sessionId: string): Promise<void> {
+export function closeSession(sessionId: string, edits?: "save" | "discard"): Promise<void> {
+  if (edits === "save") {
+    return saveSessionFiles(sessionId).then((saved) => {
+      // 保存期间可能又有修改，重新经过关闭检查。
+      if (saved) return closeSession(sessionId);
+    });
+  }
+  if (edits !== "discard" && askCloseSessionFiles(sessionId)) return Promise.resolve();
   useTabs.getState().close(sessionId);
   cancelViewReads(sessionId);
   const pending = closing.get(sessionId);
@@ -835,6 +843,7 @@ async function finishClose(sessionId: string): Promise<void> {
   const loading = opening.get(sessionId);
   if (loading) await loading.task.catch(() => undefined);
   if (sessionId === "draft-session") {
+    dropSessionFiles(sessionId);
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop(sessionId);
     return;

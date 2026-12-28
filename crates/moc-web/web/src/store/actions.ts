@@ -34,6 +34,7 @@ import {
   useComposer,
 } from "./composer";
 import { selectModels, useConnection } from "./connection";
+import { migrateDraftFiles } from "./files";
 import {
   detachInactiveSession,
   newSession,
@@ -281,6 +282,7 @@ async function materialize(sessionId: string): Promise<string> {
     composer.restore(info.id, remaining);
     composer.deleteDrafts([sessionId]);
   }
+  migrateDraftFiles(info.id);
   useSessions.getState().setDraftSession(null);
   useTabs.getState().replace("draft-session", info.id);
   usePanel.getState().migrateDraft(info.id);

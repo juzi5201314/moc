@@ -9,6 +9,7 @@ import { WelcomeView } from "@/components/chat/welcome";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
+import { FileCloseConfirm } from "@/components/files/file-close-confirm";
 import { AppFrame } from "@/components/layout/AppFrame";
 import { SubagentComposer } from "@/components/panels/subagent-composer";
 import { settingsDialog } from "@/components/settings/settings-entry";
@@ -312,6 +313,7 @@ export function App() {
               <LazyModal active={quickOpen}>
                 <QuickOpenDialog sessionId={sessionId} />
               </LazyModal>
+              <FileCloseConfirm sessionId={sessionId} />
               <DeleteSessionDialog />
               <DeleteWorkspaceDialog />
               <LazyModal active={toolsSession !== null}>
