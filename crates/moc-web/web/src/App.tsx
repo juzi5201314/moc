@@ -27,6 +27,7 @@ import { useWindowActivitySync } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import { createQuickSession, loadReadOnlySession } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
+import { connectRemote, useRemote } from "@/store/remote";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
@@ -66,6 +67,7 @@ const DoctorDialog = lazy(() =>
   import("@/components/dialogs/doctor-dialog").then((m) => ({ default: m.DoctorDialog })),
 );
 const UpdateDialog = lazy(() => import("@/components/dialogs/update-dialog"));
+const RemoteDialog = lazy(() => import("@/components/dialogs/remote-dialog"));
 const MonitorDialog = lazy(() =>
   import("@/components/dialogs/monitor-dialog").then((m) => ({ default: m.MonitorDialog })),
 );
@@ -131,6 +133,7 @@ export function App() {
   const featuresOpen = useUi((state) => state.features);
   const doctorOpen = useUi((state) => state.doctor);
   const updateOpen = useUpdates((state) => state.open);
+  const remoteOpen = useRemote((state) => state.open);
   const monitorOpen = useUi((state) => state.monitor);
   const contextDialogOpen = useUi((state) => state.contextDialog !== null);
   const settingsOpen = useUi((state) => state.settings.open);
@@ -161,6 +164,7 @@ export function App() {
   }, []);
 
   useEffect(connectUpdates, []);
+  useEffect(connectRemote, []);
 
   useEffect(() => {
     if (!active && needsDraft) createQuickSession(undefined, "init");
@@ -355,6 +359,9 @@ export function App() {
           </LazyModal>
           <LazyModal active={updateOpen}>
             <UpdateDialog />
+          </LazyModal>
+          <LazyModal active={remoteOpen}>
+            <RemoteDialog />
           </LazyModal>
           <SessionAlertSyncHost />
           <SketchModalHost />

@@ -56,6 +56,51 @@ it("本机连接默认使用裸地址，仅显式启用令牌时给 HTTP 和 Web
   }
 });
 
+it("远端从片段兑换票据，不读写本机令牌，重开页面只用 Cookie", async () => {
+  const request = vi.fn().mockImplementation(async () => Response.json(true));
+  vi.stubGlobal("fetch", request);
+  const marker = document.createElement("meta");
+  marker.name = "moc-remote";
+  document.head.append(marker);
+  try {
+    vi.resetModules();
+    localStorage.setItem("moc-token", "local-only");
+    history.replaceState(null, "", "/?token=ignored#pair=one-time");
+    const remote = await import("./client");
+    expect(location.search + location.hash).toBe("");
+    expect(await remote.initialAccess()).toBe("granted");
+    expect(request).toHaveBeenLastCalledWith(
+      "/auth",
+      expect.objectContaining({ body: "one-time" }),
+    );
+    expect(remote.wsUrl("/ws")).toBe(`ws://${location.host}/ws`);
+    const { connectRemote, useRemote } = await import("@/store/remote");
+    expect(connectRemote()).toBeUndefined();
+    useRemote.getState().setOpen(true);
+    expect(useRemote.getState().open).toBe(false);
+    expect(remote.authedUrl("/pty")).toBe("/pty");
+    vi.resetModules();
+    const reopened = await import("./client");
+    expect(await reopened.initialAccess()).toBe("granted");
+    expect(request).toHaveBeenLastCalledWith("/auth", expect.objectContaining({ body: "" }));
+    request.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    expect(await reopened.signIn()).toBe("required");
+    expect(localStorage.getItem("moc-token")).toBe("local-only");
+    history.replaceState(null, "", "/#pair=new-code");
+    expect(await reopened.initialAccess()).toBe("granted");
+    expect(location.hash).toBe("");
+    expect(request).toHaveBeenLastCalledWith(
+      "/auth",
+      expect.objectContaining({ body: "new-code" }),
+    );
+  } finally {
+    marker.remove();
+    localStorage.removeItem("moc-token");
+    history.replaceState(null, "", "/");
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  }
+});
 class FakeSocket implements SocketLike {
   readyState = 0;
   sent: Record<string, unknown>[] = [];

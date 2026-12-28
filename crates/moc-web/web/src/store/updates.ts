@@ -2,7 +2,8 @@
 import { toast } from "sonner";
 import { create } from "zustand";
 import { t } from "@/lib/i18n";
-import { authedUrl, clientListeners, wsUrl } from "@/protocol/client";
+import { authedUrl } from "@/protocol/client";
+import { subscribeStatus } from "@/protocol/status-stream";
 import { initComposerPersistence } from "./composer-persist";
 import { hasFileEdits, useFiles } from "./files";
 import { rememberUpdateSession } from "./tabs";
@@ -128,39 +129,16 @@ async function reloadAfterUpdate() {
   toast.info(t("up.save_reload"), { duration: Number.POSITIVE_INFINITY });
 }
 export function connectUpdates() {
-  let stopped = false;
-  let socket: WebSocket | undefined;
-  let retry: ReturnType<typeof setTimeout>;
-  let delay = 500;
-  const connect = () => {
-    socket = new WebSocket(wsUrl("/updates/ws"));
-    socket.onmessage = (event) => {
-      if (stopped) return;
-      delay = 500;
-      const status: UpdateStatus = JSON.parse(event.data);
+  return subscribeStatus<UpdateStatus>(
+    "/updates/ws",
+    (status) => {
       const previous = useUpdates.getState().status;
       useUpdates.setState({ status, connected: true });
       // 不能只等协议握手：升级后新 Core 可能已经不兼容当前页面的协议。
       if (previous?.phase === "ready" && previous.current !== status.current) {
         void reloadAfterUpdate();
       }
-    };
-    socket.onclose = () => {
-      if (stopped) return;
-      useUpdates.setState({ connected: false });
-      retry = setTimeout(connect, delay);
-      delay = Math.min(delay * 2, 5000);
-    };
-  };
-  const start = () => {
-    clientListeners.ready.delete(start);
-    connect();
-  };
-  clientListeners.ready.add(start);
-  return () => {
-    stopped = true;
-    clearTimeout(retry);
-    clientListeners.ready.delete(start);
-    socket?.close();
-  };
+    },
+    () => useUpdates.setState({ connected: false }),
+  );
 }

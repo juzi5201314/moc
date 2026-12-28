@@ -1519,6 +1519,67 @@ export const en: Record<MsgKey, string> = {
   "login.submit": "Sign in",
   "login.pending": "Signing in…",
 
+  "remote.title": "Remote",
+  "remote.mode": "Tunnel mode",
+  "remote.warning":
+    "Traffic passes through Cloudflare. Paired devices can read and write files, control sessions, and use your terminal. Only share pairing links with devices you trust.",
+  "remote.login":
+    "Generate a pairing code in Remote on the host WebUI. Scan it or open the pairing link on this device.",
+  "remote.expired": "This pairing link is no longer valid. Generate a new one on the host.",
+  "remote.retry": "Retry",
+  "remote.copy_failed": "Could not copy. Check clipboard permissions.",
+  "remote.install":
+    "Install cloudflared on the host ({platform}) and add it to PATH, or set CLOUDFLARED_PATH to its absolute path before starting moc web. Remote devices only need a browser.",
+  "remote.downloads": "Installation guide",
+  "remote.detect": "Check again",
+  "remote.dashboard": "Open Cloudflare Tunnels",
+  "remote.route":
+    "Route the root of your hostname to the HTTP service below on a dedicated tunnel you control. Preserve the original Host.",
+  "remote.domain": "Hostname",
+  "remote.port": "Origin port",
+  "remote.keep_token": "Leave blank to reuse the configured token",
+  "remote.remember_token":
+    "Remember configuration (the Tunnel Token is stored in plain text in a private file on this host)",
+  "remote.forget": "Forget configuration and devices",
+  "remote.quick":
+    "No Cloudflare account needed. Devices must pair with the temporary hostname again each time you start a new tunnel.",
+  "remote.start": "Start",
+  "remote.stop": "Stop",
+  "remote.running": "Remote is on",
+  "remote.starting": "Connecting and checking the origin…",
+  "remote.stopping": "Disconnecting…",
+  "remote.stopped": "Stopped",
+  "remote.connecting": "Connecting to the local service…",
+  "remote.qr": "One-time pairing QR code",
+  "remote.pair_help":
+    "Scan or open the pairing link once within 5 minutes. Bookmark the address above for later visits.",
+  "remote.new_device": "Adding a device? Generating a new link invalidates the previous link.",
+  "remote.remember_device": "Trust this device until it has been inactive for 90 days",
+  "remote.copy_pair": "Copy pairing link",
+  "remote.generate": "New link",
+  "remote.devices": "Paired devices",
+  "remote.revoke_all": "Revoke all",
+  "remote.revoke": "Revoke",
+  "remote.trusted": "Trusted",
+  "remote.temporary": "This tunnel only",
+  "remote.error.invalid": "Check your configuration and token length.",
+  "remote.error.busy": "The tunnel state changed. Try again.",
+  "remote.error.missing": "Could not start cloudflared. Check its path and permissions.",
+  "remote.error.domain": "Enter a hostname without a scheme, port, or path.",
+  "remote.error.token": "Invalid Tunnel Token. Copy the connector token from your existing tunnel.",
+  "remote.error.port":
+    "Invalid or busy port. Change the port and update the tunnel route to match.",
+  "remote.error.origin":
+    "Could not reach this tunnel through the hostname. Check DNS, the origin URL, Host, and access policies.",
+  "remote.error.disconnected":
+    "The connector exited or took too long to register. Check your connection and try again.",
+  "remote.error.storage":
+    "Could not read or write the private configuration. Check the directory and file permissions.",
+  "remote.error.locked":
+    "Another moc instance is using this configuration. Stop the tunnel there first.",
+  "remote.error.limit": "Device limit reached. Revoke an old device first.",
+  "remote.error.network": "Could not reach the local Remote service.",
+
   // ---------- background jobs ----------
   "job.copy_log": "Copy log",
   "job.desc":

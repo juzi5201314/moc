@@ -97,7 +97,8 @@ async fn run_inner(
     // 保证 raw mode 与 MCP 子进程都不因信号退出而丢失。
     let result = tokio::select! {
         result = run_frontend(Arc::clone(&core), args, frontend, web_log_path) => result,
-        signal = termination_signal() => {
+        // Web 自己接收退出信号，必须先回收正在运行的隧道，再关闭 Core。
+        signal = termination_signal(), if frontend != crate::Frontend::Web => {
             eprintln!("{}", t!("cli.repl.signal_exit", signal = signal));
             Ok(None)
         }
@@ -199,7 +200,7 @@ async fn run_frontend(
                 None => (moc_web::DEFAULT_PORT, true),
             };
             let open_browser = !args.no_open;
-            let port = moc_web::run(
+            let Some(port) = moc_web::run(
                 core,
                 moc_web::WebOptions {
                     port,
@@ -209,8 +210,12 @@ async fn run_frontend(
                     log_path: web_log_path,
                 },
                 Arc::new(updates),
+                web_shutdown(),
             )
-            .await?;
+            .await?
+            else {
+                return Ok(None);
+            };
             return Ok(Some(crate::restart::Restart {
                 exe,
                 port,
@@ -235,6 +240,14 @@ async fn run_frontend(
     run_embedded(core, args).await.map(|()| None)
 }
 
+#[cfg(feature = "web")]
+async fn web_shutdown() {
+    let signal = tokio::select! {
+        signal = termination_signal() => signal,
+        Ok(()) = tokio::signal::ctrl_c() => "Ctrl+C",
+    };
+    eprintln!("{}", t!("cli.repl.signal_exit", signal = signal));
+}
 /// 等 SIGTERM / SIGHUP 到来，返回信号名（清理由调用方负责）。
 #[cfg(unix)]
 fn termination_signal() -> impl std::future::Future<Output = &'static str> {

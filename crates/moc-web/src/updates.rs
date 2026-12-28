@@ -1,4 +1,4 @@
-//! Web 进程级更新接口。与 PTY 一样使用现有的本机访问校验，不把可执行文件操作开放给会话 RPC。
+//! Web 进程级更新接口。与 PTY 一样由入口统一鉴权，不把可执行文件操作开放给会话 RPC。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,8 +38,14 @@ struct Snapshot {
     restarting: bool,
 }
 
-pub(super) async fn subscribe(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
-    ws.on_upgrade(move |socket| stream(socket, state))
+pub(super) async fn subscribe(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    axum::Extension(cancel): axum::Extension<CancellationToken>,
+) -> Response {
+    ws.on_upgrade(move |socket| async move {
+        cancel.run_until_cancelled(stream(socket, state)).await;
+    })
 }
 
 async fn stream(mut socket: WebSocket, state: AppState) {

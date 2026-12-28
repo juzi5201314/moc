@@ -5,6 +5,7 @@ import {
   MessagesSquareIcon,
   PanelLeftIcon,
   PuzzleIcon,
+  RadioTowerIcon,
   SettingsIcon,
   XIcon,
 } from "lucide-react";
@@ -12,13 +13,16 @@ import type { ReactNode } from "react";
 import { IconButton, Kbd } from "@/components/common/icon-button";
 import { MocLogo } from "@/components/common/moc-logo";
 import { settingsDialog } from "@/components/settings/settings-entry";
+import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/lib/i18n";
+import { isRemote } from "@/lib/remote-entry";
 import { type AppRoute, navigate, useRoute } from "@/lib/route";
 import { useGlobalSessionSummary } from "@/lib/session-alerts";
 import { useMobile, useNarrow } from "@/lib/use-narrow";
 import { cn } from "@/lib/utils";
 import { useLayout } from "@/store/layout";
+import { useRemote } from "@/store/remote";
 import { openSettings } from "@/store/ui";
 
 function RailButton({
@@ -153,6 +157,7 @@ export function AppRail({
   const route = useRoute();
   const narrow = useNarrow();
   const collapsed = useLayout((state) => state.sidebarCollapsed);
+  const sharing = useRemote((state) => state.status?.phase === "running");
   const overlay = useLayout((state) => state.sidebarOverlay);
   const sidebarShown = narrow ? overlay : !collapsed;
   const { summary, backgroundSummary } = useGlobalSessionSummary();
@@ -166,6 +171,10 @@ export function AppRail({
 
   const closeOverlayIfNarrow = () => {
     if (narrow) useLayout.getState().setSidebarOverlay(false);
+  };
+  const openRemote = () => {
+    closeOverlayIfNarrow();
+    useRemote.getState().setOpen(true);
   };
 
   if (labeled) {
@@ -236,19 +245,31 @@ export function AppRail({
             );
           })}
         </div>
-        <button
-          type="button"
-          onPointerEnter={settingsDialog.preload}
-          onFocus={settingsDialog.preload}
-          onClick={() => {
-            closeOverlayIfNarrow();
-            openSettings(route === "image" ? "image_playground" : undefined);
-          }}
-          className="flex h-10 w-full items-center gap-3 rounded-lg px-2.5 text-sm text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] [&>svg]:size-5"
-        >
-          <SettingsIcon />
-          <span className="truncate">{t("sb.settings")}</span>
-        </button>
+        <div className="flex flex-col gap-1">
+          {!isRemote && (
+            <Button
+              variant="ghost"
+              onClick={openRemote}
+              className="h-10 w-full justify-start gap-3 px-2.5"
+            >
+              <RadioTowerIcon data-icon="inline-start" className={cn(sharing && "text-brand")} />
+              {t("remote.title")}
+            </Button>
+          )}
+          <button
+            type="button"
+            onPointerEnter={settingsDialog.preload}
+            onFocus={settingsDialog.preload}
+            onClick={() => {
+              closeOverlayIfNarrow();
+              openSettings(route === "image" ? "image_playground" : undefined);
+            }}
+            className="flex h-10 w-full items-center gap-3 rounded-lg px-2.5 text-sm text-muted-foreground transition-colors hover:bg-black/[0.045] hover:text-foreground dark:hover:bg-white/[0.06] [&>svg]:size-5"
+          >
+            <SettingsIcon />
+            <span className="truncate">{t("sb.settings")}</span>
+          </button>
+        </div>
       </nav>
     );
   }
@@ -294,6 +315,15 @@ export function AppRail({
         ))}
       </div>
       <div className="flex flex-col items-center gap-1">
+        {!isRemote && (
+          <RailButton
+            label={t("remote.title")}
+            tooltip={sharing ? t("remote.running") : undefined}
+            onClick={openRemote}
+          >
+            <RadioTowerIcon className={cn(sharing && "text-brand")} />
+          </RailButton>
+        )}
         <RailButton
           label={t("sb.settings")}
           preload={settingsDialog.preload}

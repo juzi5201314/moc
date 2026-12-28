@@ -27,7 +27,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 use tokio_util::io::ReaderStream;
 
-use crate::{AppState, origin_allowed};
+use crate::AppState;
 
 /// 单个字体文件（或 ZIP 内单字面）的体积上限（32 MiB）。
 pub const FONT_MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -1125,16 +1125,8 @@ pub async fn list(State(state): State<AppState>) -> Response {
 pub async fn upload(
     State(state): State<AppState>,
     Query(query): Query<UploadFontQuery>,
-    headers: HeaderMap,
     request: Request,
 ) -> Response {
-    if !origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            t!("web.err.write_denied").into_owned(),
-        )
-            .into_response();
-    }
     let dir = fonts_dir(&state);
     let raw_name = query.name.unwrap_or_default();
     match save_font(
@@ -1168,10 +1160,11 @@ async fn save_font(
         .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
 
     let dir_for_temp = dir.to_owned();
-    let staged = moc_shared::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(dir_for_temp))
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-        .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
+    let staged =
+        moc_shared::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(dir_for_temp))
+            .await
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+            .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
 
     let (handle, temporary) = staged.into_parts();
     let mut file = tokio::fs::File::from_std(handle);
@@ -1213,19 +1206,20 @@ async fn save_font(
 
     let is_zip = is_zip_magic(&magic);
     let raw_name_owned = raw_name.to_owned();
-    let prepared = moc_shared::task::spawn_blocking(move || -> Result<PreparedFontFamily, Failure> {
-        if is_zip {
-            let mut file = std::fs::File::open(&*temporary)
-                .map_err(|error| bad("web.err.body_read", error.to_string()))?;
-            prepare_zip_font(&mut file, &raw_name_owned)
-        } else {
-            let data = std::fs::read(&*temporary)
-                .map_err(|error| bad("web.err.body_read", error.to_string()))?;
-            prepare_single_font(data, &raw_name_owned)
-        }
-    })
-    .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    let prepared =
+        moc_shared::task::spawn_blocking(move || -> Result<PreparedFontFamily, Failure> {
+            if is_zip {
+                let mut file = std::fs::File::open(&*temporary)
+                    .map_err(|error| bad("web.err.body_read", error.to_string()))?;
+                prepare_zip_font(&mut file, &raw_name_owned)
+            } else {
+                let data = std::fs::read(&*temporary)
+                    .map_err(|error| bad("web.err.body_read", error.to_string()))?;
+                prepare_single_font(data, &raw_name_owned)
+            }
+        })
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
 
     let _guard = store.write_lock.lock().await;
     let dir_owned = dir.to_owned();
@@ -1275,18 +1269,7 @@ async fn save_font(
 }
 
 /// `DELETE /fonts/{id}`：删除指定字体族并清理不再被引用的字面文件。
-pub async fn remove(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    if !origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            t!("web.err.write_denied").into_owned(),
-        )
-            .into_response();
-    }
+pub async fn remove(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     let dir = fonts_dir(&state);
     match delete_font(&dir, &state.fonts, &id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

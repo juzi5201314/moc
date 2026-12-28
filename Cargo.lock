@@ -3279,11 +3279,13 @@ dependencies = [
  "png",
  "portable-pty",
  "ravif",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
  "toml",
  "tracing",
@@ -3291,6 +3293,7 @@ dependencies = [
  "ttf-parser",
  "uuid",
  "webpx",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

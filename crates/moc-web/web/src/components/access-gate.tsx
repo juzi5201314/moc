@@ -4,11 +4,28 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
-import { type Access, clientListeners, signIn } from "@/protocol/client";
+import { isRemote } from "@/lib/remote-entry";
+import {
+  type Access,
+  clientListeners,
+  initialAccess,
+  renewWhileActive,
+  signIn,
+} from "@/protocol/client";
 import type { ConnectionStatus } from "@/protocol/rpc";
 
 export function AccessGate({ initial, children }: { initial: Access; children: ReactNode }) {
   const [access, setAccess] = useState(initial);
+
+  // 在配对说明页粘贴同一域名的新链接只触发 hashchange，不会重新加载入口脚本。
+  useEffect(() => {
+    if (!isRemote || access === "granted") return;
+    const pair = () => {
+      if (location.hash.startsWith("#pair=")) void initialAccess().then(setAccess);
+    };
+    window.addEventListener("hashchange", pair);
+    return () => window.removeEventListener("hashchange", pair);
+  }, [access]);
 
   useEffect(() => {
     if (access !== "granted") return;
@@ -24,7 +41,9 @@ export function AccessGate({ initial, children }: { initial: Access; children: R
       });
     };
     clientListeners.status.add(onStatus);
+    const stopRenewal = renewWhileActive(() => setAccess("required"));
     return () => {
+      stopRenewal?.();
       probe?.abort();
       clientListeners.status.delete(onStatus);
     };
@@ -44,12 +63,12 @@ function LoginForm({ access, onAccess }: { access: Access; onAccess: (result: Ac
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const field = input.current;
-    if (!field || pending) return;
+    if ((!field && !isRemote) || pending) return;
     setPending(true);
-    const result = await signIn(field.value || undefined);
+    const result = await signIn(field?.value || undefined);
     setPending(false);
     onAccess(result);
-    if (result === "invalid") field.select();
+    if (result === "invalid") field?.select();
   }
 
   return (
@@ -62,30 +81,34 @@ function LoginForm({ access, onAccess }: { access: Access; onAccess: (result: Ac
               <MocWordmark label="moc" />
             </h1>
           </CardTitle>
-          <CardDescription id="login-prompt">{t("login.prompt")}</CardDescription>
+          <CardDescription id="login-prompt">
+            {t(isRemote ? "remote.login" : "login.prompt")}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form className="flex flex-col gap-3" onSubmit={submit} aria-busy={pending}>
-            <Input
-              ref={input}
-              type="password"
-              aria-label="Token"
-              placeholder="Token"
-              aria-describedby={error ? "login-prompt login-error" : "login-prompt"}
-              aria-invalid={invalid}
-              autoComplete="off"
-              autoFocus
-              required={access !== "unavailable"}
-              readOnly={pending}
-              onChange={() => error && onAccess("required")}
-            />
+            {!isRemote && (
+              <Input
+                ref={input}
+                type="password"
+                aria-label="Token"
+                placeholder="Token"
+                aria-describedby={error ? "login-prompt login-error" : "login-prompt"}
+                aria-invalid={invalid}
+                autoComplete="off"
+                autoFocus
+                required={access !== "unavailable"}
+                readOnly={pending}
+                onChange={() => error && onAccess("required")}
+              />
+            )}
             {error && (
               <p id="login-error" role="alert" className="text-ui text-destructive">
-                {t(invalid ? "login.invalid" : "login.unavailable")}
+                {t(invalid ? (isRemote ? "remote.expired" : "login.invalid") : "login.unavailable")}
               </p>
             )}
             <Button type="submit" disabled={pending}>
-              {t(pending ? "login.pending" : "login.submit")}
+              {t(pending ? "login.pending" : isRemote ? "remote.retry" : "login.submit")}
             </Button>
           </form>
         </CardContent>

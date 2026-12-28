@@ -16,6 +16,7 @@ mod commands;
 mod fonts;
 mod fsraw;
 mod image_playground;
+mod remote;
 mod terminal;
 mod updates;
 mod uploads;
@@ -36,6 +37,7 @@ use moc_shared::host::CoreServerHandle;
 use moc_web_host::WebHost;
 use serde::Deserialize;
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 /// 未指定 `--port` 时优先尝试的端口。
 pub const DEFAULT_PORT: u16 = 7432;
@@ -61,12 +63,13 @@ pub struct WebOptions {
     pub log_path: Option<std::path::PathBuf>,
 }
 
-/// 启动 Web 前端。仅在用户确认重启后正常返回实际监听端口（包括随机端口）。
+/// 仅在用户确认重启后返回实际监听端口；信号退出不触发重启。
 pub async fn run(
     core: Arc<dyn WebHost>,
     options: WebOptions,
     service: Arc<dyn moc_shared::update::UpdateService>,
-) -> anyhow::Result<u16> {
+    shutdown: impl Future<Output = ()>,
+) -> anyhow::Result<Option<u16>> {
     let (listener, fell_back) = listen(options.port, options.fallback)
         .await
         .with_context(|| t!("web.err.bind_failed", port = options.port).into_owned())?;
@@ -81,7 +84,9 @@ pub async fn run(
 
     let server = core.server(bridge::options());
     let activity = Arc::new(tokio::sync::Notify::new());
-    let restart = tokio_util::sync::CancellationToken::new();
+    let restart = CancellationToken::new();
+    let remote = remote::Remote::new(core.config_home());
+    let _remote_guard = remote.shutdown.clone().drop_guard();
     let terminals = terminal::Terminals::default();
     let state = AppState {
         core,
@@ -124,17 +129,23 @@ pub async fn run(
         }
     }
     println!("{}", t!("web.err.stop_hint"));
-    let serving = axum::serve(listener, routes(state, options.token.map(Arc::from)))
-        .with_graceful_shutdown(restart.clone().cancelled_owned());
+    let serving = axum::serve(
+        listener,
+        routes(state, options.token.map(Arc::from), remote.clone()),
+    )
+    .with_graceful_shutdown(restart.clone().cancelled_owned());
     // 先让重启请求收到响应。长时间占用的 HTTP 流不能阻止端口交接。
-    tokio::select! {
-        result = std::future::IntoFuture::into_future(serving) => result?,
-        _ = async { restart.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(2)).await; } => {}
-    }
+    let result = tokio::select! {
+        biased;
+        _ = shutdown => Ok(None),
+        result = std::future::IntoFuture::into_future(serving) => result.map(|_| restart.is_cancelled().then_some(addr.port())),
+        _ = async { restart.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(2)).await; } => Ok(Some(addr.port())),
+    };
+    remote.close().await;
     reclaim_task.abort();
     server.shutdown();
     terminals.shutdown();
-    Ok(addr.port())
+    Ok(result?)
 }
 
 /// 空闲时归还 ELF 只读文件页（`.text`/`.rodata`，含内嵌前端归档与未用词表），
@@ -192,16 +203,18 @@ struct AppState {
 
 /// 受保护的入口页只包含登录标记，不含令牌。免登录时直接复用预压缩资源。
 fn login_page() -> bytes::Bytes {
-    let html = assets::index().body();
-    let html = std::str::from_utf8(&html).expect("入口页使用 UTF-8");
-    bytes::Bytes::from(html.replacen("<head>", "<head><meta name=\"moc-token-required\">", 1))
+    marked_page("moc-token-required")
 }
 
-fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
-    let login_page = token.is_some().then(login_page);
-    let track_idle = axum::middleware::from_fn_with_state(state.clone(), track_activity);
-    // 敏感接口统一在升级 WebSocket、读取请求体之前检查访问权限。
-    let app = Router::new()
+fn marked_page(marker: &str) -> bytes::Bytes {
+    let html = assets::index().body();
+    let html = std::str::from_utf8(&html).expect("入口页使用 UTF-8");
+    bytes::Bytes::from(html.replacen("<head>", &format!("<head><meta name=\"{marker}\">"), 1))
+}
+
+/// 两个监听器共享业务能力，但在读取请求体或升级 WebSocket 前分别鉴权。
+fn business_routes() -> Router<AppState> {
+    Router::new()
         .route("/ws", get(ws_handler))
         .route("/updates/ws", get(updates::subscribe))
         .route("/updates/notes", get(updates::notes))
@@ -241,6 +254,12 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
             get(browser_ws::download_file),
         )
         .merge(image_playground::router())
+}
+
+fn routes(state: AppState, token: Option<Arc<str>>, remote: remote::Remote) -> Router {
+    let page = token.is_some().then(login_page);
+    let app = business_routes()
+        .merge(remote::management(remote, state.clone()))
         .route_layer(axum::middleware::from_fn_with_state(
             token.clone(),
             require_access,
@@ -249,6 +268,13 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
         // 公开元数据和内容寻址的只读字体不需要令牌，允许首帧与沙盒加载。
         .route("/commands.json", get(commands_handler))
         .route("/fonts/file/{id}", get(fonts::serve_file))
+        .layer(axum::Extension(CancellationToken::new()));
+    web_pages(app, state, page)
+}
+
+fn web_pages(app: Router<AppState>, state: AppState, login_page: Option<bytes::Bytes>) -> Router {
+    let track_idle = axum::middleware::from_fn_with_state(state.clone(), track_activity);
+    let app = app
         .fallback(get(static_handler).with_state(login_page))
         .layer(track_idle)
         .layer(axum::middleware::from_fn(security_headers))
@@ -287,23 +313,22 @@ async fn track_activity(
 /// 页面只加载自身资源；连接层显式放行回环 WebSocket（`'self'` 不覆盖 `ws://` 直连）。
 /// IPv6 回环 `[::1]` 不写入主机源：CSP 主机名只允许字母、数字与连字符，写进去会被浏览器整条忽略并在控制台报错。
 /// `frame-src 'self'` 仅允许内嵌同源 `/widget-host` 沙盒宿主页；`frame-ancestors 'none'` 禁止被外站嵌套。
-const CSP: &str = concat!(
+const CSP_BASE: &str = concat!(
     "default-src 'self'",
     "; script-src 'self'",
     "; style-src 'self' 'unsafe-inline'",
     "; img-src 'self' data: blob: https: http:",
     "; font-src 'self' data:",
-    "; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:*",
     "; object-src 'none'",
     "; frame-src 'self'",
     "; base-uri 'self'",
     "; form-action 'self'",
     "; frame-ancestors 'none'",
+    "; connect-src 'self'",
 );
 
 /// 所有响应统一的安全头：HTML、静态资源、JSON 与错误页一视同仁，新路由自动继承。
-const SECURITY_HEADERS: [(header::HeaderName, &str); 5] = [
-    (header::CONTENT_SECURITY_POLICY, CSP),
+const SECURITY_HEADERS: [(header::HeaderName, &str); 4] = [
     // `frame-ancestors` 的旧式兼容头；现代浏览器以 CSP 为准。
     (header::X_FRAME_OPTIONS, "DENY"),
     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -316,6 +341,13 @@ const SECURITY_HEADERS: [(header::HeaderName, &str); 5] = [
 ];
 
 fn apply_security_headers(headers: &mut HeaderMap) {
+    static LOCAL_CSP: std::sync::LazyLock<HeaderValue> = std::sync::LazyLock::new(|| {
+        HeaderValue::from_str(&format!(
+            "{CSP_BASE} ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:*"
+        ))
+        .expect("本机安全策略是固定值")
+    });
+    headers.insert(header::CONTENT_SECURITY_POLICY, LOCAL_CSP.clone());
     for (name, value) in SECURITY_HEADERS {
         headers.insert(name, HeaderValue::from_static(value));
     }
@@ -488,6 +520,13 @@ async fn require_access(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    if needs_origin(&request) && !origin_allowed(request.headers()) {
+        return (
+            StatusCode::FORBIDDEN,
+            t!("web.err.csrf_denied").into_owned(),
+        )
+            .into_response();
+    }
     match check_access(request.headers(), token.as_deref(), query.token.as_deref()) {
         Ok(()) => next.run(request).await,
         Err(error) => error.into_response(),
@@ -517,9 +556,22 @@ fn check_access(
     Ok(())
 }
 
+fn needs_origin(request: &axum::extract::Request) -> bool {
+    !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) || request.headers().contains_key(header::UPGRADE)
+}
 /// 默认无令牌时限制目标主机，拒绝跨源页面（包括其他本机端口）和沙盒的 null 来源。
 /// 浏览器的 GET 可能不带 Origin，此时检查 Fetch Metadata；本机非浏览器客户端可省略两者。
 fn local_request(headers: &HeaderMap) -> bool {
+    // 即使隧道路由误把回源 Host 改写成 localhost，也不能借用本机的免登录权限。
+    if ["cf-connecting-ip", "cf-ray", "cf-visitor"]
+        .iter()
+        .any(|key| headers.contains_key(*key))
+    {
+        return false;
+    }
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };
@@ -540,13 +592,9 @@ fn local_request(headers: &HeaderMap) -> bool {
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
-    headers: HeaderMap,
+    axum::Extension(cancel): axum::Extension<CancellationToken>,
 ) -> Response {
-    if !origin_allowed(&headers) {
-        return (StatusCode::FORBIDDEN, t!("web.err.ws_denied").into_owned()).into_response();
-    }
-    let server = state.server.clone();
-    ws.on_upgrade(move |socket| bridge::serve(socket, server))
+    ws.on_upgrade(move |socket| bridge::serve(socket, state.server, cancel))
 }
 
 /// 写操作和 WebSocket 即便启用了令牌，也只允许本机浏览器来源。
@@ -607,6 +655,9 @@ mod tests {
         assert!(check_access(&headers, None, None).is_err());
         headers.remove("sec-fetch-site");
         headers.insert(header::HOST, "example.org:7432".parse().unwrap());
+        assert!(check_access(&headers, None, None).is_err());
+        headers.insert(header::HOST, "127.0.0.1:7432".parse().unwrap());
+        headers.insert("cf-ray", "forwarded".parse().unwrap());
         assert!(check_access(&headers, None, None).is_err());
     }
 

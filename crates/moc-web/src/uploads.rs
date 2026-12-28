@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use moc_i18n::t;
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt;
 
-use crate::{AppState, origin_allowed};
+use crate::AppState;
 
 /// 单个上传文件的体积上限，与 `/fs/raw` 一致。
 pub const UPLOAD_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -104,16 +104,8 @@ pub async fn lookup(State(state): State<AppState>, Query(query): Query<UploadQue
 pub async fn store(
     State(state): State<AppState>,
     Query(query): Query<UploadQuery>,
-    headers: HeaderMap,
     request: Request,
 ) -> Response {
-    if !origin_allowed(&headers) {
-        return (
-            StatusCode::FORBIDDEN,
-            t!("web.err.write_denied").into_owned(),
-        )
-            .into_response();
-    }
     let result = async {
         let slot = slot(&state, &query).await?;
         let name = file_name(query.name.as_deref().unwrap_or_default());

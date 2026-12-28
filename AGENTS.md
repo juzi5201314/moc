@@ -19,6 +19,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 ## 运行与发布要点
 
 - **WebUI**：`moc web` 默认绑定 `127.0.0.1` 免登录；`--token` 随机生成令牌，`--token <值>` 使用指定令牌（见 `docs/web.md`）。
+- **WebUI 远程访问**：本机 `Remote` 面板手动启动 `cloudflared`（PATH 或绝对路径 `CLOUDFLARED_PATH`）。Quick 使用随机回源端口，Standard 默认回源 `http://127.0.0.1:7433`，两者均独立配对，重启不自动开启。不要将隧道指向本机免登录端口。
 - **自更新**：`moc update` 和 Web 共用 `moc-cli/src/update/` 的下载、校验和替换逻辑。仅发布构建在 Web / TUI 后台检查；Web 手动确认后重启，交接实际端口与令牌（见 `docs/release.md`）。
 - **执行权限**：`/permission` 选择 Full（YOLO 开关）、工作区（限制外部读取对应 `workspace-only`）或 Linux `landlock` 写保护。`/permission yolo` 跳过 Bash 护栏与执行确认，`/permission full` 关闭。不可用时不自动降级（见 `docs/sandbox.md`）。
 - **蜂群（TUI / WebUI）**：`/swarm <任务>` 规划分工，`/swarm` 打开看板，`/swarm off` 退出并保留历史；成员共享当前工作目录（见 `docs/swarm.md`）。
