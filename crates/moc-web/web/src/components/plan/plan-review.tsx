@@ -38,6 +38,7 @@ import type {
   PlanAction,
   PlanAnnotation,
   PlanInfo,
+  PlanReviewAction,
   SessionEngine,
   SessionPlanDiffResult,
   SessionPlanReviseResult,
@@ -47,6 +48,7 @@ import { sendPrompt } from "@/store/actions";
 import { openFile } from "@/store/files";
 import { selectPlanDraft, usePlanReview } from "@/store/plan-review";
 import { useTranscript } from "@/store/transcript";
+import { needsAttention, useReviewDetails } from "./review-evidence";
 
 type Props = {
   sessionId: string;
@@ -60,6 +62,7 @@ type Props = {
     action: PlanAction,
     executionEngine?: SessionEngine,
     executionModel?: string,
+    acceptRisk?: PlanReviewAction,
   ) => void;
   /** 切换到同会话版本链里的另一版计划。 */
   onSelectVersion?: (target: PlanInfo) => void;
@@ -116,7 +119,18 @@ export function PlanReview({
   const chain = useMemo(() => planVersionChain(plans, plan), [plans, plan]);
   const hasPrev = Boolean(plan.previous_plan_id);
 
-  const [tab, setTab] = useState<PlanViewTab>(() => (reviewing ? "review" : defaultViewTab(plan)));
+  const attention = needsAttention(latest);
+  const [tab, setTab] = useState<PlanViewTab>(() =>
+    reviewing || attention ? "review" : defaultViewTab(plan),
+  );
+  const details = useReviewDetails(
+    sessionId,
+    plan,
+    latest,
+    tab === "review" || !!attention,
+    actionError,
+  );
+  const risk = details.history.find((r) => r.action);
   const [comparison, setComparison] = useState("");
   const defaultBase =
     latest?.base_plan_id !== plan.plan_id && latest?.plan_id === plan.plan_id
@@ -160,14 +174,14 @@ export function PlanReview({
   useEffect(() => {
     if (lastPlanId.current === plan.plan_id) return;
     lastPlanId.current = plan.plan_id;
-    setTab(reviewing ? "review" : defaultViewTab(plan));
+    setTab(reviewing || attention ? "review" : defaultViewTab(plan));
     setComparison("");
     setEditorError(null);
     setSubmitError(null);
     setNotice(null);
     setNotesDrawerOpen(false);
     setShowSubmitted(plan.status !== "submitted" && (plan.annotations?.length ?? 0) > 0);
-  }, [plan, reviewing]);
+  }, [plan, reviewing, attention]);
 
   const jumpToLine = useCallback((targetLine: number) => {
     setTab("source");
@@ -548,6 +562,7 @@ export function PlanReview({
             sessionId={sessionId}
             plan={plan}
             latest={latest}
+            details={details}
             disabled={running || busy || submitting}
             readOnly={readOnly}
             hasDrafts={pendingCount > 0 || Boolean(editor)}
@@ -714,6 +729,11 @@ export function PlanReview({
         <PlanReviewFooter
           plan={plan}
           annotatable={annotatable}
+          risk={risk}
+          riskLoading={Boolean(
+            attention &&
+              (details.loading || details.error || (latest?.phase === "needs_input" && !risk)),
+          )}
           drafts={drafts}
           submittedCount={submitted.length}
           pendingCount={pendingCount}
@@ -746,10 +766,12 @@ export function PlanReview({
             usePlanReview.getState().setOverallOpen(sessionId, plan.plan_id, open)
           }
           onSubmitRevision={() => void submitRevision()}
-          onAction={(action, engine, model) =>
-            engine !== undefined || model !== undefined
-              ? onAction(plan, action, engine, model)
-              : onAction(plan, action)
+          onAction={(action, engine, model, acceptRisk) =>
+            acceptRisk
+              ? onAction(plan, action, engine, model, acceptRisk)
+              : engine !== undefined || model !== undefined
+                ? onAction(plan, action, engine, model)
+                : onAction(plan, action)
           }
           onToggleSubmitted={() => setShowSubmitted((value) => !value)}
         />

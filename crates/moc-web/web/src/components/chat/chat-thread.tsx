@@ -2602,6 +2602,12 @@ function PlanCard({
             </>
           )}
         </div>
+        {pending && review?.phase === "needs_input" && (
+          <p className="mt-1 text-xs text-warn">{t("pr.input_next")}</p>
+        )}
+        {pending && review?.phase === "failed" && (
+          <p className="mt-1 text-xs text-muted-foreground">{t("pr.failure_next")}</p>
+        )}
       </div>
       {!reviewing && (pending || plan?.status === "rejected") && (
         <Button

@@ -14,10 +14,11 @@ import type {
   PlanReview,
   PlanReviewSummary,
   SessionPlanDiffResult,
-  SessionPlanReviewsResult,
 } from "@/protocol/types";
+import { retrySession } from "@/store/actions";
 import { selectModels, useConnection } from "@/store/connection";
 import { openFile } from "@/store/files";
+import { ReviewRisks, RoundChecks, Supplement, useReviewDetails } from "./review-evidence";
 
 function RoundDiff({ sessionId, from, to }: { sessionId: string; from: string; to: string }) {
   const t = useT();
@@ -74,15 +75,17 @@ function ReviewReport({
   review,
   summary,
   jump,
+  hideDetail = false,
 }: {
   sessionId: string;
   review?: PlanReview;
   summary: PlanReviewSummary;
   jump: (planId: string, line: number) => void;
+  hideDetail?: boolean;
 }) {
   const t = useT();
   // 最近的轮次结论也会写进摘要；出错、挂起等额外说明才需要单独展示。
-  const detail = summary.detail !== review?.rounds.at(-1)?.summary && summary.detail;
+  const detail = !hideDetail && summary.detail !== review?.rounds.at(-1)?.summary && summary.detail;
   if (!review?.focus && !detail && !review?.rounds.length) return null;
   return (
     <div className="flex flex-col gap-3 pt-3">
@@ -105,7 +108,15 @@ function ReviewReport({
             <span className="text-muted-foreground">{round.summary}</span>
           </>
         );
-        if (!round.findings.length && !round.limitations.length && !round.response && !diff) {
+        if (
+          !round.findings.length &&
+          !round.limitations.length &&
+          !round.response &&
+          !diff &&
+          !round.checks?.length &&
+          !round.evidence?.length &&
+          !round.supplement
+        ) {
           return (
             <div key={round.round} className="flex gap-2 text-ui">
               {heading}
@@ -176,6 +187,7 @@ function ReviewReport({
                   </article>
                 );
               })}
+              <RoundChecks round={round} />
               {round.limitations.length > 0 && (
                 <p className="text-ui text-muted-foreground">
                   {t("pr.limits")} · {round.limitations.join("\n")}
@@ -203,6 +215,7 @@ export function PlanAudit({
   readOnly,
   hasDrafts,
   jump,
+  details,
 }: {
   sessionId: string;
   plan: PlanInfo;
@@ -211,35 +224,18 @@ export function PlanAudit({
   readOnly: boolean;
   hasDrafts: boolean;
   jump: (planId: string, line: number) => void;
+  details?: ReturnType<typeof useReviewDetails>;
 }) {
   const t = useT();
   const [focus, setFocus] = useState("");
   const [model, setModel] = useState("");
   const models = useConnection(selectModels);
   const selected = parseSelector(model, models);
-  const [history, setHistory] = useState<PlanReview[]>([]);
+  const local = useReviewDetails(sessionId, plan, latest, !details);
+  const { history, error: loadError, reload } = details ?? local;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const running = reviewRunning(latest);
-  const revision = latest && [latest.review_id, latest.round, latest.phase].join("/");
-  useEffect(() => {
-    if (!revision && plan.status === "submitted") return;
-    let alive = true;
-    rpc
-      .call<SessionPlanReviewsResult>("session/plan_reviews", {
-        session_id: sessionId,
-        plan_id: plan.plan_id,
-      })
-      .then((result) => {
-        if (alive) setHistory(result.reviews.reverse());
-      })
-      .catch((e: unknown) => {
-        if (alive) setError(String(e));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [sessionId, plan.plan_id, plan.status, revision]);
 
   async function act() {
     setPending(true);
@@ -270,13 +266,72 @@ export function PlanAudit({
   const current = latest
     ? history.find(({ summary }) => summary.review_id === latest.review_id)
     : history[0];
-  const summary = latest ?? current?.summary;
+  const summary =
+    current?.recovery || current?.can_resume ? current.summary : (latest ?? current?.summary);
+  const risk = history.find((item) => item.action);
+  const action = risk?.action;
   const previous = history.filter((review) => review !== current);
   const editable = plan.status === "submitted" && !readOnly;
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 px-5 py-4 text-sm">
       {!summary && <p className="text-muted-foreground">{t("pr.empty")}</p>}
+      {summary && (
+        <ReviewStatus
+          key={summary.review_id}
+          sessionId={sessionId}
+          summary={summary}
+          onCancel={editable && running ? act : undefined}
+          pending={pending}
+          nextSteps={
+            !running &&
+            (risk || current?.can_resume || summary.phase === "suspended") && (
+              <div className="flex flex-col items-start gap-3 pt-3">
+                {risk && <ReviewRisks review={risk} />}
+                {editable && action && risk === current && summary.phase === "needs_input" && (
+                  <Supplement
+                    key={action.submission + action.checkpoint}
+                    action={action}
+                    disabled={pending || disabled || hasDrafts}
+                    onError={(message) => {
+                      setError(message);
+                      reload();
+                    }}
+                  />
+                )}
+                {editable && (current?.can_resume || summary.phase === "suspended") && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={pending || disabled || hasDrafts}
+                    onClick={() =>
+                      void retrySession(sessionId).catch((e: unknown) => setError(String(e)))
+                    }
+                  >
+                    {t("pr.resume_review")}
+                  </Button>
+                )}
+              </div>
+            )
+          }
+        >
+          <ReviewReport
+            sessionId={sessionId}
+            review={current}
+            summary={summary}
+            jump={jump}
+            hideDetail={summary.phase === "failed"}
+          />
+        </ReviewStatus>
+      )}
+      {loadError && (
+        <p role="alert">
+          {loadError}{" "}
+          <Button variant="ghost" size="sm" onClick={reload}>
+            {t("common.retry")}
+          </Button>
+        </p>
+      )}
       {editable && !running && (
         <div className="flex flex-wrap items-center gap-2">
           <RoleModelPicker
@@ -298,8 +353,9 @@ export function PlanAudit({
             onChange={(e) => setFocus(e.target.value)}
           />
           <Button size="sm" disabled={pending || disabled || hasDrafts} onClick={act}>
-            {t("pr.start")}
+            {t(summary ? "pr.restart_review" : "pr.start")}
           </Button>
+          <p className="basis-full text-xs text-muted-foreground">{t("pr.full_access")}</p>
           {hasDrafts && <p className="text-xs text-muted-foreground">{t("pr.draft")}</p>}
         </div>
       )}
@@ -307,17 +363,6 @@ export function PlanAudit({
         <p role="alert" className="text-destructive">
           {error}
         </p>
-      )}
-      {summary && (
-        <ReviewStatus
-          key={summary.review_id}
-          sessionId={sessionId}
-          summary={summary}
-          onCancel={editable && running ? act : undefined}
-          pending={pending}
-        >
-          <ReviewReport sessionId={sessionId} review={current} summary={summary} jump={jump} />
-        </ReviewStatus>
       )}
       {previous.length > 0 && (
         <section className="flex flex-col gap-2">

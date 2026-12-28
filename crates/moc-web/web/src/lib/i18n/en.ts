@@ -1640,7 +1640,7 @@ export const en: Record<MsgKey, string> = {
   "pr.usage_pending": "Waiting for token usage",
   "pr.usage_unknown": "Usage unavailable",
   "pr.view_agent": "View reviewer",
-  "pr.managed": "Read-only reviewer. Manage this review from the plan.",
+  "pr.managed": "Observation only. Manage the review from the plan.",
   "pr.empty": "Check requirements and code independently, revise the plan, and verify changes.",
   "pr.draft": "Submit or remove draft annotations first.",
   "pr.open": "Open",
@@ -1653,6 +1653,35 @@ export const en: Record<MsgKey, string> = {
   "pr.fix": "Recommendation",
   "pr.response": "Planner response",
   "pr.limits": "Limitations",
+  "pr.needs_input": "Your input is needed",
+  "pr.check_pending": "Pending evidence",
+  "pr.check_verified": "Verified",
+  "pr.check_dismissed": "Ruled out",
+  "pr.check_acceptance": "Verify after implementation",
+  "pr.check_needs_input": "Needs input",
+  "pr.input_next":
+    "Review the missing evidence. Supply information, request changes or accept the risk before running.",
+  "pr.failure_next":
+    "Open review details for the cause. Starting a new review incurs new model charges.",
+  "pr.attempts": "Already tried",
+  "pr.supplement": "Additional information",
+  "pr.supplement_hint":
+    "Address each ID with evidence, access information or a product decision. This does not grant permissions.",
+  "pr.continue": "Submit and continue",
+  "pr.resume_review": "Resume review",
+  "pr.restart_review": "New review (billed separately)",
+  "pr.full_access":
+    "Reviewers and arbitrators use Full (not YOLO), with network access, Bash, and enabled Fetch and MCP tools. They can read or modify local or remote data.",
+  "pr.accept_run": "Accept risk and run",
+  "pr.confirm_risk": "Run v{version} with unverified assumptions?",
+  "pr.risk_desc":
+    "The following risks remain. Confirm to run as selected without changing the review verdict to passed.",
+  "pr.confirm_run": "Confirm risk and run",
+  "pr.legacy_limitations":
+    "This legacy review stopped at these limitations. Start a new review to investigate them.",
+  "pr.from_child": "Final round recovered from the review session.",
+  "pr.unavailable":
+    "Final round unavailable. Rounds and counts reflect verified history only. Start a new review.",
   "pr.reviewing": "Reviewing",
   "pr.revising": "Revising",
   "pr.verifying": "Verifying",

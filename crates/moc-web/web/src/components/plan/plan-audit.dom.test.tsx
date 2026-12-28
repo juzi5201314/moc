@@ -5,6 +5,7 @@ import { rpc } from "@/protocol/client";
 import type { PlanReviewSummary } from "@/protocol/types";
 import * as panels from "@/store/panel-actions";
 import { PlanAudit } from "./plan-audit";
+import { PlanExecuteMenu } from "./plan-execute-menu";
 import { ReviewStatus } from "./plan-review-status";
 
 const active: PlanReviewSummary = {
@@ -85,4 +86,93 @@ it("正文默认收起用量，保留实时活动和非零待解决数", () => {
   fireEvent.click(ui.getByRole("button", { expanded: false }));
   expect(ui.getByTitle(active.model)).toBeTruthy();
   expect(ui.getByTitle("$3.3356").textContent).toBe("$3.34");
+});
+
+it("补充和风险执行保留原提交标识，执行前必须二次确认", async () => {
+  const summary: PlanReviewSummary = {
+    ...active,
+    phase: "needs_input",
+    round: 3,
+    checks: { needs_input: 1, verified: 0, dismissed: 0, pending: 0, acceptance: 1 },
+  };
+  const action = {
+    session_id: "session",
+    plan_id: "plan",
+    review_id: "latest",
+    version: 2,
+    round: 3,
+    submission: "entry",
+    checkpoint: "cp",
+  };
+  const risk = {
+    action,
+    summary,
+    rounds: [
+      {
+        round: 3,
+        summary: "核对私有部署",
+        arbitration: true,
+        limitations: [],
+        findings: [],
+        checks: [
+          {
+            id: "P1",
+            status: "needs_input" as const,
+            scope: "fact" as const,
+            claim: "部署支持",
+            impact: "启动失败",
+            basis: "公开文档不足",
+            question: "部署策略？",
+          },
+        ],
+      },
+    ],
+  };
+  const call = vi
+    .spyOn(rpc, "call")
+    .mockResolvedValueOnce({ reviews: [risk] })
+    .mockResolvedValue({ ...summary, phase: "revising" });
+  const props = {
+    sessionId: "session",
+    plan: {
+      plan_id: "plan",
+      version: 2,
+      title: "方案",
+      markdown: "计划",
+      path: "local://plan.md",
+      status: "submitted" as const,
+    },
+    latest: summary,
+    disabled: false,
+    readOnly: false,
+    hasDrafts: false,
+    jump: vi.fn(),
+  };
+  const ui = render(<PlanAudit {...props} />);
+  const field = await ui.findByLabelText(t("pr.supplement"));
+  expect(ui.getAllByText("部署策略？").length).toBeGreaterThan(0);
+  fireEvent.change(field, { target: { value: "仅限内网" } });
+  await act(async () => fireEvent.click(ui.getByRole("button", { name: t("pr.continue") })));
+  expect(call).toHaveBeenLastCalledWith("session/plan_review", {
+    session_id: "session",
+    plan_id: "plan",
+    supplement: { action, text: "仅限内网" },
+  });
+  ui.rerender(<PlanAudit {...props} readOnly />);
+  expect(ui.queryByLabelText(t("pr.supplement"))).toBeNull();
+  const onExecute = vi.fn();
+  ui.rerender(
+    <PlanExecuteMenu
+      sourceEngine="standard"
+      sourceModel="test/model"
+      disabled={false}
+      busy={false}
+      risk={risk}
+      onExecute={onExecute}
+    />,
+  );
+  fireEvent.click(ui.getByRole("button", { name: t("pr.accept_run") }));
+  expect(onExecute).not.toHaveBeenCalled();
+  fireEvent.click(await ui.findByRole("button", { name: t("pr.confirm_run") }));
+  expect(onExecute).toHaveBeenCalledWith("execute", undefined, undefined, action);
 });

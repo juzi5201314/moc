@@ -70,6 +70,7 @@ export function ReviewStatus({
   mode = "current",
   onCancel,
   pending,
+  nextSteps,
   children,
 }: {
   sessionId: string;
@@ -77,6 +78,7 @@ export function ReviewStatus({
   mode?: "current" | "history" | "inline";
   onCancel?: () => void;
   pending?: boolean;
+  nextSteps?: ReactNode;
   children?: ReactNode;
 }) {
   const t = useT();
@@ -112,7 +114,8 @@ export function ReviewStatus({
                 phase === "passed" && "text-success",
                 phase === "cancelled" && "text-muted-foreground",
                 phase === "failed" && "text-destructive",
-                (phase === "suspended" || phase === "impossible") && "text-warn",
+                (phase === "needs_input" || phase === "suspended" || phase === "impossible") &&
+                  "text-warn",
               )}
             >
               {t(`pr.${phase}`)}
@@ -168,23 +171,42 @@ export function ReviewStatus({
         )}
         <div className={cn("col-span-full min-w-0", running && "pl-6")}>
           {running && activity && <p className="mt-1 text-ui text-muted-foreground">{activity}</p>}
-          {(!history || expanded) && (open > 0 || resolved > 0 || suggestions > 0) && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
-              {open > 0 && (
-                <Badge variant="warn">
-                  {t("pr.open")} {open}
-                </Badge>
-              )}
-              {resolved > 0 && (
-                <span>
-                  {t("pr.settled")} {resolved}
-                </span>
-              )}
-              {suggestions > 0 && (
-                <span>
-                  {t("pr.suggested")} {suggestions}
-                </span>
-              )}
+          {(!history || expanded) &&
+            (open > 0 || resolved > 0 || suggestions > 0 || summary.checks) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                {open > 0 && (
+                  <Badge variant="warn">
+                    {t("pr.open")} {open}
+                  </Badge>
+                )}
+                {resolved > 0 && (
+                  <span>
+                    {t("pr.settled")} {resolved}
+                  </span>
+                )}
+                {suggestions > 0 && (
+                  <span>
+                    {t("pr.suggested")} {suggestions}
+                  </span>
+                )}
+                {summary.checks &&
+                  (["pending", "verified", "dismissed", "acceptance", "needs_input"] as const).map(
+                    (key) =>
+                      summary.checks?.[key] ? (
+                        <span key={key}>
+                          {t(`pr.check_${key}`)} {summary.checks[key]}
+                        </span>
+                      ) : null,
+                  )}
+              </div>
+            )}
+          {!history && phase === "needs_input" && (
+            <p className="mt-2 text-ui text-warn">{t("pr.input_next")}</p>
+          )}
+          {!history && phase === "failed" && (
+            <div className="mt-2 space-y-1 text-ui">
+              {summary.detail && <p className="whitespace-pre-wrap">{summary.detail}</p>}
+              <p className="text-muted-foreground">{t("pr.failure_next")}</p>
             </div>
           )}
           <FoldPanel open={expanded} innerClassName="pt-2">
@@ -192,6 +214,7 @@ export function ReviewStatus({
           </FoldPanel>
         </div>
       </div>
+      {nextSteps}
       {children && <FoldPanel open={expanded}>{children}</FoldPanel>}
     </section>
   );

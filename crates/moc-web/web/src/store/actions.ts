@@ -12,6 +12,8 @@ import type {
   GrillIntensity,
   InputPart,
   PlanAction,
+  PlanReviewAction,
+  PlanReviewSummary,
   PromptMode,
   PromptResult,
   SessionDismissDegradationResult,
@@ -398,6 +400,23 @@ export async function runBash(
     .catch(() => undefined);
 }
 
+export async function supplementReview(action: PlanReviewAction, text: string) {
+  const summary = await rpc.call<PlanReviewSummary>("session/plan_review", {
+    session_id: action.session_id,
+    plan_id: action.plan_id,
+    supplement: { action, text },
+  });
+  useTranscript.getState().mutate(action.session_id, (view) => {
+    const current = view.planReviews.at(-1);
+    if (
+      current?.review_id === action.review_id &&
+      current.round === action.round &&
+      current.phase === "needs_input"
+    ) {
+      Object.assign(current, summary);
+    }
+  });
+}
 /**
  * 审批计划：`auto_execute: true` 让 Core 在压缩/新建会话后原子拉起后续执行操作，
  * 前端在 `execute_new_session` 时切到新会话并订阅，仅在 Core 未启动操作时兼容补发 `auto_prompt`。
@@ -408,11 +427,13 @@ export async function approvePlan(
   action: PlanAction,
   executionEngine?: SessionEngine,
   executionModel?: string,
+  acceptRisk?: PlanReviewAction,
 ): Promise<void> {
   const result = await rpc.call<SessionPlanApproveResult>("session/plan_approve", {
     session_id: sessionId,
     plan_id: planId,
     action,
+    ...(acceptRisk ? { accept_risk: acceptRisk } : {}),
     ...(executionEngine ? { execution_engine: executionEngine } : {}),
     // 只有新会话执行才会带：原地/压缩执行始终用源会话当前模型。
     ...(executionModel ? { execution_model: executionModel } : {}),

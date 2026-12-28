@@ -40,7 +40,7 @@ import { isSketchArtifactUri } from "@/lib/sketch-uri";
 import { useIsDark } from "@/lib/use-dark";
 import { cn, formatBytes } from "@/lib/utils";
 import { rawFileUrl } from "@/lib/web-api";
-import type { PlanAction, PlanInfo, SessionEngine } from "@/protocol/types";
+import type { PlanAction, PlanInfo, PlanReviewAction, SessionEngine } from "@/protocol/types";
 import { approvePlan } from "@/store/actions";
 import { useComposer } from "@/store/composer";
 import {
@@ -644,11 +644,19 @@ function PlanPane({
     action: PlanAction,
     executionEngine?: SessionEngine,
     executionModel?: string,
+    acceptRisk?: PlanReviewAction,
   ) => {
     setBusy(true);
     setActionError(null);
     try {
-      await approvePlan(sessionId, plan.plan_id, action, executionEngine, executionModel);
+      await approvePlan(
+        sessionId,
+        plan.plan_id,
+        action,
+        executionEngine,
+        executionModel,
+        acceptRisk,
+      );
     } catch (error) {
       setActionError(errorText(error));
     } finally {
@@ -666,8 +674,8 @@ function PlanPane({
         lineNonce={lineNonce}
         busy={busy}
         actionError={actionError}
-        onAction={(_plan, action, executionEngine, executionModel) =>
-          void act(action, executionEngine, executionModel)
+        onAction={(_plan, action, executionEngine, executionModel, acceptRisk) =>
+          void act(action, executionEngine, executionModel, acceptRisk)
         }
         onSelectVersion={(target) =>
           switchFileTab(sessionId, currentTarget, { kind: "resource", uri: target.path })
