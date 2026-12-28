@@ -8,6 +8,7 @@ import { rawFileUrl } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
 import { openFile, useFiles } from "@/store/files";
 import { usePanel } from "@/store/panel";
+import { useTranscript } from "@/store/transcript";
 import { FileTabView } from "./editor-area";
 
 it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会话控制请求", async () => {
@@ -49,6 +50,56 @@ it("打开后台任务日志可渲染生产形态的 ANSI 组件且不发送会�
     call.mockRestore();
     useFiles.setState(initialFiles);
     usePanel.setState(initialPanel);
+  }
+});
+
+it("Markdown 预览按文档目录打开带标题的相对链接，页内重复跳转不重读文件", async () => {
+  const sessionId = "markdown-panel";
+  const source = { kind: "fs", path: "/repo/docs/http-errors.md" } as const;
+  const target = { kind: "fs", path: "/repo/docs/images.md" } as const;
+  const heading = "上游拒收图片时如何继续";
+  const initialFiles = useFiles.getState();
+  const initialPanel = usePanel.getState();
+  const initialTranscript = useTranscript.getState();
+  useTranscript.setState({ bySession: { [sessionId]: { info: { cwd: "/repo" } } as never } });
+  const scroll = vi.fn();
+  const originalScroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scroll;
+  const call = vi.spyOn(rpc, "call").mockImplementation(async (method, params) => {
+    if (method === "fs/list_dirs") {
+      return {
+        items: (params as { paths: string[] }).paths.map(() => ({ result: { entries: [] } })),
+      };
+    }
+    if (method !== "fs/read_file") throw new Error(`意外的 RPC：${method}`);
+    const content =
+      (params as { path: string }).path === source.path
+        ? `[缩减图片后重试](images.md#${heading})`
+        : `# 图片\n\n### ${heading}\n\n[跳转](#more-info)\n\n## More **Info**`;
+    return { content, encoding: "utf8", size: content.length, truncated: false };
+  });
+  const view = render(<FileTabView sessionId={sessionId} target={source} />, {
+    wrapper: TooltipProvider,
+  });
+  try {
+    fireEvent.click(await view.findByText("缩减图片后重试"));
+    expect(call).toHaveBeenCalledWith("fs/read_file", { path: target.path });
+    view.rerender(<FileTabView sessionId={sessionId} target={target} />);
+    const title = await view.findByRole("heading", { name: heading });
+    expect(scroll.mock.contexts.at(-1)).toBe(title);
+    const link = view.getByText("跳转");
+    fireEvent.click(link);
+    fireEvent.click(link);
+    const more = view.getByRole("heading", { name: "More Info" });
+    expect(scroll.mock.contexts.slice(-2)).toEqual([more, more]);
+    expect(call.mock.calls.filter(([method]) => method === "fs/read_file")).toHaveLength(2);
+  } finally {
+    view.unmount();
+    HTMLElement.prototype.scrollIntoView = originalScroll;
+    call.mockRestore();
+    useFiles.setState(initialFiles);
+    usePanel.setState(initialPanel);
+    useTranscript.setState(initialTranscript);
   }
 });
 

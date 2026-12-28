@@ -15,7 +15,7 @@ import {
   SaveIcon,
   WrapTextIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
@@ -24,6 +24,7 @@ import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/
 import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
+import { MarkdownFileContext } from "@/components/common/markdown-refs";
 import { Button } from "@/components/ui/button";
 import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
 import type { FileTarget } from "@/lib/file-target";
@@ -171,6 +172,10 @@ function FileView({
       ? state.artifactTitles[sessionId]?.[userArtifactUri]?.writeTitle
       : undefined,
   );
+
+  useEffect(() => {
+    if (tab.heading) setMarkdownPreview(true);
+  }, [tab.heading]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换文件、内容更新或手动重置时清掉旧报错
   useEffect(() => {
@@ -427,6 +432,23 @@ function FileView({
   );
 }
 
+/** 在当前预览内按渲染后的标题匹配原文或短横线锚点，重复标题依次追加 -1、-2。 */
+function scrollToMarkdownHeading(root: HTMLElement, fragment: string): void {
+  const wanted = fragment.toLowerCase();
+  const counts = new Map<string, number>();
+  for (const heading of root.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+    const text = heading.textContent.trim().toLowerCase();
+    const base = text.replace(/[^\p{L}\p{M}\p{N} _-]/gu, "").replaceAll(" ", "-");
+    const count = counts.get(base) ?? 0;
+    counts.set(base, count + 1);
+    const slug = count ? `${base}-${count}` : base;
+    if (text === wanted || slug === wanted) {
+      heading.scrollIntoView({ block: "start" });
+      return;
+    }
+  }
+}
+
 function ContentView({
   sessionId,
   tab,
@@ -444,6 +466,12 @@ function ContentView({
 }) {
   const t = useT();
   const key = targetKey(tab.target);
+  const previewRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node && tab.heading) scrollToMarkdownHeading(node, tab.heading.text);
+    },
+    [tab.heading],
+  );
   if (tab.loading)
     return <p className="px-4 py-6 text-xs text-text-tertiary">{t("common.loading")}</p>;
   if (tab.error) return <p className="px-4 py-6 text-xs text-destructive">{tab.error}</p>;
@@ -529,8 +557,12 @@ function ContentView({
   }
   if (markdownPreview) {
     return (
-      <div className="mx-auto w-full max-w-3xl px-6 py-5">
-        <MessageResponse sessionId={sessionId}>{text}</MessageResponse>
+      <div ref={previewRef} className="mx-auto w-full max-w-3xl px-6 py-5">
+        <MarkdownFileContext.Provider value={target}>
+          <MessageResponse sessionId={sessionId} mode="static">
+            {text}
+          </MessageResponse>
+        </MarkdownFileContext.Provider>
       </div>
     );
   }

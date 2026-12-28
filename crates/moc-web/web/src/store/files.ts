@@ -69,6 +69,8 @@ export type OpenFile = {
   line?: number;
   /** 行号跳转的触发计数：同一文件再带 line 打开时自增，让编辑器重滚。 */
   lineNonce: number;
+  /** 每次点击都产生新请求，同一标题也能重复定位。 */
+  heading?: { text: string };
 };
 
 export function targetKey(target: FileTarget): string {
@@ -511,17 +513,19 @@ export function disposeFileBuffer(sessionId: string, key: string): void {
 export function openFile(
   sessionId: string,
   target: FileTarget,
-  options: { line?: number; pin?: boolean } = {},
+  options: { line?: number; heading?: string; pin?: boolean } = {},
 ): void {
   const root: "workspace" | "session" = target.kind === "fs" ? "workspace" : "session";
 
   const key = targetKey(target);
   const files = session(useFiles.getState(), sessionId);
   const existing = files.tabs.find((tab) => targetKey(tab.target) === key);
+  const heading = options.heading ? { text: options.heading } : undefined;
   if (existing) {
     patchFileTab(sessionId, key, {
       preview: options.pin ? false : existing.preview,
-      line: options.line ?? existing.line,
+      heading,
+      line: heading ? undefined : (options.line ?? existing.line),
       lineNonce: options.line !== undefined ? existing.lineNonce + 1 : existing.lineNonce,
       diskConflict: undefined,
     });
@@ -533,6 +537,7 @@ export function openFile(
       encoding: "utf8",
       size: 0,
       truncated: false,
+      heading,
       line: options.line,
       lineNonce: options.line !== undefined ? 1 : 0,
     };
