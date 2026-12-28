@@ -1083,7 +1083,7 @@ async fn long_retry_after_429_fails_fast_and_never_poisons_provider() {
     assert_eq!(retried.message.text(), "手动重试立即恢复");
     assert_eq!(calls.load(Ordering::SeqCst), 4);
 
-    // 冷重启后重读 s1：脱敏结构化 failure 保留，原始报错不落盘故 error 为 None。
+    // 冷重启后重读 s1：脱敏结构化 failure 保留，原始报错不写入磁盘故 error 为 None。
     let h = h.restart().await;
     let reloaded_s1 = h.load(&s1).await;
     let cold_terminal = reloaded_s1

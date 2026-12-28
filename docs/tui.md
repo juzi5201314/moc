@@ -23,7 +23,8 @@
 | `↑` / `↓` | 补全菜单选择；否则翻阅输入历史或多行移动光标 |
 | `Tab` | 确认补全；否则在对话区与输入框间切换焦点 |
 | `Ctrl+P` / `Shift+Tab` | 打开模型选择器（含 Fusion）/ 快速切换思考等级 |
-| `Alt+M` | 切换会话引擎（首条消息前可用，也可点击右下角模式名） |
+| `Alt+M` / `Ctrl+M` | 切换会话引擎（首条消息前可用，也可点击右下角模式名） |
+| `Alt+G` / `Ctrl+D` | 计划模式下切换需求访谈强度（Grill）/ 查看访谈决策 |
 | `Ctrl+T` / `Ctrl+O` | 切换思考显示档位 / 切换工具显示档位 |
 | `Ctrl+G` | 打开设置页（修改即时保存，支持 `Ctrl+Z` 撤回、`Ctrl+Y` 重做） |
 | `Ctrl+R` | 恢复历史会话（列表内按 `Tab` 切换当前目录 / 全部目录） |
@@ -59,21 +60,26 @@
 | `/model` | 切换模型、思考等级或配置 [Fusion 双模型分工](fusion.md)（目标窗口不足时先询问是否压缩） |
 | `/engine`、`/clm-experimental` | 首条消息前切换引擎（`standard` / `ptc` / `clm`） |
 | `/plan [prompt]` / `/confirm-plan` | 进入或退出计划模式 / 重新打开当前待审计划 |
+| `/grill [quick\|balanced\|deep\|off] [prompt]` | 别名 `/grill-me`；调整计划模式需求访谈强度，可附带任务描述 |
 | `/ask <question>` | 仅本轮只读提问，结束后自动恢复原模式 |
 | `/autonomy` | 切换自主程度：`default`（逐项确认）、`dont_ask`（代答提问）、`unattended`（代答并自动压缩执行计划） |
-| `/permission` | 切换 `full` / `workspace` / `workspace-only` 沙盒模式或 `yolo` 开关（详见 [沙盒与路径权限](sandbox.md)） |
+| `/permission` | 切换 `full` / `workspace` / `workspace-only` 沙盒模式或 `yolo` 开关，`clear` 清空临时授权（详见 [沙盒与路径权限](sandbox.md)） |
 | `/btw [question]` | 打开或追问旁路问答面板（读取当前上下文快照，不调工具、不写入主历史或用量，内存中保留最近 20 轮，退出清空） |
 | `/goal [pause\|resume\|edit\|clear]` | 设定持久目标，自动多轮推进直到完成或遇阻 |
 | `/swarm [任务\|off]` | 启动同工作区蜂群、打开原生看板或停止保留历史（详见 [蜂群协作](swarm.md)） |
 | `/retry` | 从当前上下文续跑；上次回复中断或出错时先清理半截内容，也会级联恢复挂起的子代理 |
 | `/compact [model]` | 手动压缩上下文；可附带 `<provider>/<model>[:<level>]` 临时换模型压缩，完成后交还当前模型 |
+| `/compact-skills [compact\|force\|cleanup [all]]` | 增量压缩、重压或清理技能目录触发摘要缓存 |
 | `/context` | 打开真实上下文分布面板（按 `AGENTS.md` / `tools` / `system` / `skills` / `plugins` / `messages` 分组钻取，按 `r` 刷新） |
 | `/tools` / `/features` | 查看下一轮开放给模型的工具列表 / 特性状态与大致上下文开销 |
-| `/usage` | 查看各模型调用次数、token、缓存命中率、首字延迟与 TPS（含首 token 等待与摘要耗时） |
+| `/usage [pricing\|refresh [source]]` | 查看各模型调用次数、token、缓存命中率、首字延迟与 TPS；`pricing` / `refresh` 查看或刷新在线价格目录 |
 | `/debuginfo` / `/session` | 只读查看当前会话工具调用统计与压缩次数 / 会话 ID、日志路径与各附属目录占用（均不发给模型） |
+| `/doctor` / `/monitor`（`/top`） | 诊断终端、键盘协议与沙盒环境 / 打开实时进程与资源监视器 |
 | `/export [path]` | 导出脱敏后的会话 Markdown（不覆盖已有文件） |
+| `/mcp [reconnect [server]]` | 查看 MCP 服务器连接状态或手动重连 |
 | `/jobs` / `/agents` | 管理后台任务（连按两次 `x` 终止）/ 打开子代理选择器 |
 | `/plugins [reload]` | 查看插件状态；出错停用后用 `reload` 热恢复 |
+| `/fork [title]` | 从当前会话分叉出独立新会话 |
 | `/new`、`/resume`、`/close`、`/quit` | 新建 / 恢复 / 卸载会话并释放编辑锁 / 退出 |
 
 ## TUI 特色交互

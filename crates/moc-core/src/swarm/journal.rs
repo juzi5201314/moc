@@ -984,7 +984,7 @@ impl Tx {
             .await?;
         self.staged.ids.retain(|id| !commit.sessions.contains(id));
         if let Some(roll) = rolled {
-            // 根会话提交已落盘，此时安全回收已被滚动基线取代的旧 `.jsonl` 与上一代基线文件。
+            // 根会话提交已写入磁盘，此时安全回收已被滚动基线取代的旧 `.jsonl` 与上一代基线文件。
             let old_base_path = roll.old_base_path;
             let _ = moc_shared::task::spawn_blocking(move || {
                 let _ = write_atomic_bytes(&file_path, b"", false);

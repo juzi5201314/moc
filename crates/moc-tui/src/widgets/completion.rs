@@ -130,7 +130,7 @@ pub fn command_accepts_body(id: CommandId) -> bool {
     )
 }
 
-/// 方案 A：输入框已有正文时，无参只读/弹窗/就地配置类命令允许直接执行并保留原草稿。
+/// 输入框已有正文时，无参只读/弹窗/就地配置类命令允许直接执行并保留原草稿。
 pub fn is_draft_preserving_instant_command(id: CommandId) -> bool {
     matches!(
         id,

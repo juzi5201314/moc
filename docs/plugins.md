@@ -235,8 +235,10 @@ max_prompt_chars = 4000       # 插件提示词总字符上限
 
 | 错误码 | 含义 |
 |---|---|
+| `E_PLUGIN_MANIFEST` | `plugin.json` 读取、解析或字段校验失败 |
 | `E_PLUGIN_LOAD` / `E_PLUGIN_IMPORT` | 入口读取失败，或模块路径非法/越出插件目录 |
 | `E_PLUGIN_DESCRIPTOR` | `export default` 结构非法（未知字段、缺 `run`、名称不合规等） |
+| `E_PLUGIN_AGENT` | `agents.registerPreset` 调用时机非法、角色名重复/保留或定义无效 |
 | `E_PLUGIN_CONFIG` / `E_PLUGIN_VALUE` | 配置校验/写盘失败，或 `state` 含不可无损序列化 JSON 的值 |
 | `E_PLUGIN_MEMORY` / `E_PLUGIN_TIMEOUT` / `E_PLUGIN_INTERRUPTED` | 内存超限、超时或被取消 |
 | `E_PLUGIN_DISABLED` | 插件因先前故障已停用（执行 `/plugins reload` 恢复） |

@@ -262,7 +262,7 @@ describe("TurnRail component", () => {
     if (!hotzone) return;
 
     fireEvent.mouseEnter(hotzone);
-    // 唤醒后热区交由刻度容器承接，刻度轨变为可见。
+    // 唤醒后热区交由刻度容器接管，刻度轨变为可见。
     expect(container.querySelector("[data-turn-rail-hotzone]")).toBeNull();
     const tick = container.querySelector<HTMLButtonElement>('[data-rail-index="1"]');
     expect(tick).not.toBeNull();

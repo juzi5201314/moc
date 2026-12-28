@@ -351,7 +351,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
   }
 }
 
-/** 同目录重开沿用已显示的文档，两个范围各自就绪即可编辑。 */
+/** 同目录重开继续使用已显示的文档，两个范围各自就绪即可编辑。 */
 export async function loadSettings(cwd: string): Promise<void> {
   const scopes = ["global", "project"] as const;
   if (useSettings.getState().cwd !== cwd) {

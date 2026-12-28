@@ -156,7 +156,7 @@ function isOutcomeDismissed(
 ): boolean {
   if (!dismissed?.outcome || !outcomeKey) return false;
   if (dismissed.outcome === outcomeKey) return true;
-  // 重启冷扫描回放的终态不含 operation_id；若之前运行期已消隐同类终态且时间戳未前进，沿用已读态避免旧提醒复现。
+  // 重启冷扫描回放的终态不含 operation_id；若之前运行期已消隐同类终态且时间戳未前进，保留已读态避免旧提醒复现。
   if (
     !outcome?.operation_id &&
     outcomeKind &&

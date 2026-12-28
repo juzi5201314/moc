@@ -85,7 +85,7 @@ struct Timeline {
     counter: TokenCounter,
     remaining: u64,
     rows: Vec<String>,
-    // 反向扫描时只记连续批量生成中的最后一次落盘，避免它们挤掉跨批次的校验。
+    // 反向扫描时只记连续批量生成中的最后一次写入，避免它们挤掉跨批次的校验。
     last_bulk_write: bool,
 }
 

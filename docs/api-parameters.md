@@ -75,12 +75,12 @@ websocket = true
 
 - **存储位置**：供应商默认值存放在 `providers.<供应商>.extra_body` / `headers`，模型级覆盖存放在 `providers.<供应商>.models.<模型>.compat.extra_body` / `compat.headers`。对象字段逐层合并，数组字段整体替换。
 - **JSON 编辑器**：与表单字段操作同一份数据，适合填写供应商私有字段、停止序列或联合类型工具选择（如 `stop = ["END,", "\n结束"]`）。
-- **思考强度优先级**：会话内手动选定的思考等级优先于 API 默认强度。选 `off` 时自动移除强度、预算与显示字段（Gemini 显式配了 `thinkingBudget` 时写 `0`）。
+- **思考强度优先级**：会话内手动选定的思考等级优先于 API 默认强度。选 `off` 时按协议关闭思考：`openai_responses` 移除摘要字段并发送 `reasoning.effort = "none"`；`openai_chat` 发送 `reasoning_effort = "none"`（若配置了 `toggle_field` 则写入对应禁用字段）；`anthropic_messages` 清除预算与显示字段并写入 `thinking.type = "disabled"`；`gemini_generate_content` 默认移除 `thinkingConfig`（显式配了 `thinkingBudget` 时写 `0`）。
 - **Gemini 2.5 与 Gemini 3+**：`thinkingLevel` 与 `thinkingBudget` 互斥。默认发 `thinkingLevel`（适配 Gemini 3+），显式配置 `thinkingBudget`（如 `-1` 动态预算）时切换预算模式；经预设或拉取添加 `gemini-2.5*` 时自动预填 `thinkingBudget = -1`。
 - **内置默认参数**（未显式覆盖时启用）：
   - Responses：`reasoning.summary = "auto"`；Anthropic：`thinking.display = "summarized"`；Gemini 开启思考时：`includeThoughts = true`；
   - OpenAI Chat 流式：`stream_options.include_usage = true`（**手动关闭会导致 token 与费用统计缺失**）；
-  - 开启 Fast Mode 时优先写入 OpenAI `service_tier = "fast"` 或 Gemini `serviceTier = "priority"`。
+  - 配置了 `fast_mode = true` 的模型开启 Fast Mode 时，Gemini 优先写入 `serviceTier = "priority"`，其余协议优先写入 `service_tier = "fast"`。
 
 ## 配置示例
 

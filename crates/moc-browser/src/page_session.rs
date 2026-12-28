@@ -1594,7 +1594,7 @@ impl BrowserSession {
                         cdp_session_id: sid.to_owned(),
                     });
                     let _ = self.screencast_tx.send(ScreencastEvent::DialogOpened(info));
-                    // 5 分钟兜底自动取消，防止前端断连后渲染进程永久挂死。
+                    // 5 分钟超时自动取消，防止前端断连后渲染进程永久挂死。
                     let weak = Arc::downgrade(self);
                     let id_for_timeout = dialog_id;
                     tokio::spawn(async move {

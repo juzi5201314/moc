@@ -81,7 +81,7 @@ target = { mode = "net_percent", value = 17 } # 也可为 percent 或 tokens
 - **不保留普通尾部**（仅保留在途未完成的工具组）；
 - 直接从原始日志提取本阶段首条与最新用户原话，避免反复转述走样；
 - 围绕“剩下要做什么”生成六个固定章节：`Objective`、`Established Facts`、`Applied Changes`、`Verification`、`Dead Ends`、`Remaining Plan`；
-- 简报格式或预算不达标时最多重试 3 次；全部失败则原样保留当前历史，绝不写入残缺摘要。
+- 简报正文上限 4,096 估算 token，格式或预算不达标时最多重试 3 次；全部失败则原样保留当前历史，绝不写入残缺摘要。
 
 ```toml
 [compaction]

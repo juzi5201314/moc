@@ -1073,7 +1073,7 @@ pub(crate) async fn pause(inner: &Arc<CoreInner>, root: &str) -> Result<(), Core
     if tx.store.live.is_none() {
         return Ok(());
     }
-    // Running 态且仍有活跃非辅助工蜂时（即便全员停在 swarm_wait）仍持有进程内调度与监控定时器，停机时须落盘暂停以便重启后提示恢复。
+    // Running 态且仍有活跃非辅助工蜂时（即便全员停在 swarm_wait）仍持有进程内调度与监控定时器，停机时须持久化暂停态以便重启后提示恢复。
     let should_pause = (tx.state.view.summary.phase == SwarmPhase::Running
         && tx.state.has_active_workers())
         || !tx.store.running.is_empty()

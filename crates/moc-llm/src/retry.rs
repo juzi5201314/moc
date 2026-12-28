@@ -324,7 +324,7 @@ mod tests {
             None,
             "超过退避上限的周级 Retry-After 应立即停止重试"
         );
-        // 常规分钟级 RPM 限流在最小 60s 兜底上限内仍受尊重，超过上限则快速失败。
+        // 常规分钟级 RPM 限流在最小 60s 保底上限内仍受尊重，超过上限则快速失败。
         assert_eq!(
             policy(0.5, 10.0, 3).delay(1, Some(Duration::from_secs(45))),
             Some(Duration::from_secs(45))

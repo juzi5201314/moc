@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: db2f7fcc5a511950
+// schema sha256: 1faee22d05b7001f
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -6973,7 +6973,7 @@ export interface SessionForkParams {
    */
   session_id: string;
   /**
-   * 可选自定义标题；省略或空白时沿用源会话标题并附加 `(fork)` 后缀。
+   * 可选自定义标题；省略或空白时在源会话标题后附加 `(fork)` 后缀。
    */
   title?: string | null;
 }

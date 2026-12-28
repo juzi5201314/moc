@@ -83,7 +83,7 @@ export type ComposerState = {
 
 const EMPTY: Draft = { text: "", images: [], files: [] };
 
-/** 本次提交前暂存的原始草稿：若后端在落盘前拒绝发送，立即无损还原回输入框。 */
+/** 本次提交前暂存的原始草稿：若后端在持久化前拒绝发送，立即无损还原回输入框。 */
 const submittedDrafts = new Map<string, Draft>();
 
 export function stashSubmittedDraft(sessionId: string, draft: Draft): void {

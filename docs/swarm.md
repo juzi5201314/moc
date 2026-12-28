@@ -56,7 +56,7 @@ browser = "inherit"
 monitor = "inherit"
 ```
 
-七类成员默认均为 `inherit`（跟随协调者），也可以指定 `供应商/模型[:思考等级]`，或引用全局角色（`[models.roles]`）：
+七类成员默认均为 `inherit`（跟随协调者），也可以指定 `供应商/模型[:思考等级]`，或引用全局角色（`[models.roles]`，仅支持下表三项，不含 `plan_reviewer`）：
 
 | 引用值 | 生效规则 |
 |---|---|

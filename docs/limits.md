@@ -17,7 +17,7 @@ memory_max_bytes = 12884901888 # 12 GiB 硬限：超限按 OOM 终止；0 表示
 memory_swap_bytes = 4294967296 # 4 GiB swap 预算；0 表示不限
 ```
 
-开启 `enabled = true` 时至少需设置一项非零值，且 `memory_high_bytes` 不能大于 `memory_max_bytes`。
+开启 `enabled = true` 时至少需设置一项非零值，并满足 `cpu_cores <= 256`、非零内存上限 ≥ 64 MiB 且 `memory_high_bytes <= memory_max_bytes`。
 
 ## 平台支持与副作用
 
@@ -60,7 +60,7 @@ memory_swap_bytes = 4294967296 # 4 GiB swap 预算；0 表示不限
 
 在设置的 **Tools → Bash** 中可调整以下超时参数：
 
-- **自动转后台与并发**：前台 `bash` 运行超过 `tools.bash.foreground_after_secs`（默认 60 秒）自动转入后台，返回尾部输出并在标题标注 `· bg job_X`。每会话默认最多并行 `tools.job.max_running = 8` 个后台任务；占满时拒绝新异步命令，前台命令留在前台运行。
+- **自动转后台与并发**：前台 `bash` 运行超过 `tools.bash.foreground_after_secs`（默认 60 秒）自动转入后台，返回尾部输出并在标题标注 `· bg job_X`。每会话默认最多并行 `tools.job.max_running = 8` 个后台任务；占满时默认（`tools.job.overflow = "error"`）拒绝新异步命令（设为 `"wait"` 则等待空闲名额），前台命令留在前台运行。
 - **硬超时**：普通命令从启动时起计时，达 `tools.bash.monitored_timeout_secs`（默认 600 秒，单条命令可覆写至 `max_timeout_secs = 3600` 秒）终止进程组；转后台与再次等待不重置计时。常驻服务（`lifecycle="persistent"`）无硬超时。
 - **等待与停滞提醒**：连续无输出或持续重复输出达 `tools.bash.stall_after_secs`（默认 120 秒）时，监视器会返回停滞原因与样本（每段停滞提醒一次，不主动杀进程；规律心跳可能误报，带变化时间戳的死循环可能漏报）。
 - **空闲唤醒与管理**：后台任务结束时若会话空闲，会自动开启新一轮把结果交给模型（你此前主动取消生成时不会自动唤醒）。随时用 `/jobs` 查看进度、日志或终止任务。

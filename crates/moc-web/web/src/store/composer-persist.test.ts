@@ -178,7 +178,7 @@ describe("composer-persist 与 useComposer 集成", () => {
     );
     await controller.ready;
 
-    // 每 200ms 持续按键，不触发 300ms 静止防抖，但到 1000ms maxWait 必须落盘一次。
+    // 每 200ms 持续按键，不触发 300ms 静止防抖，但到 1000ms maxWait 必须写入一次。
     for (let step = 1; step <= 5; step += 1) {
       useComposer.getState().setText("ses-typing", `字`.repeat(step));
       now += 200;
@@ -187,7 +187,7 @@ describe("composer-persist 与 useComposer 集成", () => {
     await Promise.resolve();
     expect(backend.records.get("ses-typing")?.draft.text).toBe("字字字字字");
 
-    // 继续打字后立即触发 pagehide（页面刷新/关闭），应立即落盘而无需等防抖。
+    // 继续打字后立即触发 pagehide（页面刷新/关闭），应立即写入而无需等防抖。
     useComposer.getState().setText("ses-typing", "最后补的一句");
     window.dispatchEvent(new Event("pagehide"));
     await controller.flush();
@@ -252,7 +252,7 @@ describe("composer-persist 与 useComposer 集成", () => {
     await vi.advanceTimersByTimeAsync(400);
     await controller.flush();
 
-    // 另一标签页发消息清空了 ses-active：本页无未落盘编辑时应立即同步清除。
+    // 另一标签页发消息清空了 ses-active：本页无未保存编辑时应立即同步清除。
     const peerChannel = hub.connect();
     peerChannel.postMessage({ type: "deleted", keys: ["ses-active"], senderId: "other-tab" });
     expect(useComposer.getState().drafts["ses-active"]).toBeUndefined();

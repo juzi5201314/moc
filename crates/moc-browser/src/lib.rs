@@ -357,7 +357,7 @@ pub enum DownloadState {
     Blocked,
 }
 
-/// 浏览器下载进度与落盘信息。
+/// 浏览器下载进度与保存信息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadEntry {
     pub id: String,

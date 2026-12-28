@@ -310,7 +310,7 @@ impl Core {
         Ok(self.inner.sessions.get(session_id).await?.paths.uploads())
     }
 
-    /// 会话共享的浏览器产物目录（截图、下载与超长结果落盘）；会话不存在时报错。
+    /// 会话共享的浏览器产物目录（保存截图、下载与超长结果）；会话不存在时报错。
     pub async fn session_browser_dir(&self, session_id: &str) -> Result<PathBuf, crate::CoreError> {
         let root_id = self.inner.root_session_id(session_id).await;
         Ok(self.inner.sessions.get(&root_id).await?.paths.browser())

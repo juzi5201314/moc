@@ -121,7 +121,7 @@ struct TrackedDownload {
 const SCRIPT_EVENT_QUEUE_CAPACITY: usize = 32;
 /// 单个虚拟内存上传文件体积上限（16 MiB）。
 const MAX_VIRTUAL_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
-/// 人工响应 JS 对话框兜底超时（5 分钟，防止无人值守永久冻住渲染进程）。
+/// 人工响应 JS 对话框超时上限（5 分钟，防止无人值守永久冻住渲染进程）。
 pub(super) const DIALOG_FAILSAFE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// 处于等待人工决策中的 JS 对话框槽位。
@@ -615,7 +615,7 @@ impl BrowserSession {
         let filename = sanitize_download_filename(suggested);
         let safe_url = sanitize_url_for_log(raw_url);
 
-        // AI 自主操作期间自动拦截高风险可执行文件下载，防止恶意站点诱骗落盘。
+        // AI 自主操作期间自动拦截高风险可执行文件下载，防止恶意站点诱骗保存。
         let blocked_ext = self.is_agent_busy() && is_dangerous_download_ext(&filename);
         let automatic = !self.human_interactive_allowed();
         let mut downloads = self.downloads.lock();

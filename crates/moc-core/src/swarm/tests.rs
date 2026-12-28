@@ -2253,7 +2253,7 @@ async fn brief_flag_backfill_done_beyond_64_decisions_and_revise_clears_state() 
     tx.store.disarm();
     tx.state.mail.clear();
 
-    // launch 自动简报帖置 brief=true；无 Write scope 兜底特征也能被 is_brief_post 识别。
+    // launch 自动简报帖置 brief=true；无 Write scope 回退特征也能被 is_brief_post 识别。
     let brief_msg = &tx.posts.iter().find(|p| p.message.brief).unwrap().message;
     assert!(super::board::is_brief_post(brief_msg));
     let mut legacy = brief_msg.clone();

@@ -1041,7 +1041,7 @@ async fn attach_with_include_side_data_bundles_and_degrades_gracefully() {
     assert!(serialized.get("plugins").is_none());
     assert!(serialized.get("mcp_status").is_none());
 
-    // 发送一轮对话使会话落盘，便于后续重启测试辅态失败降级。
+    // 发送一轮对话使会话持久化，便于后续重启测试辅态失败降级。
     client
         .handle
         .call::<SessionPrompt>(PromptParams {

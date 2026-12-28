@@ -156,7 +156,7 @@ moc --print "总结近期改动"  # 非交互单次执行
 ## 配置文件
 
 - 全局配置：`~/.moc/config.toml`
-- 项目配置：工作目录下的 `.moc/config.toml`（自动覆盖全局配置；项目级 `.mcp.json` 需在全局配置中开启 `[mcp].project_config`）
+- 项目配置：工作目录下的 `.moc/config.toml`（自动覆盖全局配置，使用前请确认仓库可信；项目级 `.mcp.json` 需在全局配置中开启 `[mcp].project_config`）
 - 界面偏好与模型记录：`~/.moc/tui.toml`、`~/.moc/web.toml`、`~/.moc/model-selection.toml`
 
 在 TUI 的 `/config → Network` 或 WebUI 的 `Settings → Network` 设置[全局代理与组件例外](docs/http-errors.md#网络代理)。默认跟随系统代理，WSL 也会读取 Windows 用户代理。`[network]` 不接受项目覆盖。

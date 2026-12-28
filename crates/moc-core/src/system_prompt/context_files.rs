@@ -681,7 +681,7 @@ mod tests {
         fs::write(nested.join("AGENTS.md"), "local rules\n@../shared.md\n").expect("本地规则");
         let paths = ProjectPaths::new(&nested);
         assert_eq!(paths.git_root(), None);
-        // 模拟技能发现后仓库边界改变；同一次准备必须沿用 Git 的否定结果。
+        // 模拟技能发现后仓库边界改变；同一次准备必须保留 Git 的否定结果。
         fs::remove_file(nested.join(".git")).unwrap();
         let report = load_project_context_files(&paths, &outer.join("home"), &Default::default());
         assert_eq!(report.files.len(), 1);
