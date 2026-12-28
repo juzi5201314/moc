@@ -83,6 +83,7 @@ function makeAttachResult(
     epoch?: number;
     seq?: number;
     pendingText?: string;
+    compacting?: boolean;
     pendingInteractions?: PendingInteraction[];
     skillsCompact?: SkillsCompactSnapshot;
   } = {},
@@ -111,13 +112,13 @@ function makeAttachResult(
           ? {
               operation_id: "op_live",
               kind: "prompt",
-              phase: "running",
+              phase: opts.compacting ? "compacting" : "running",
               started_at_ms: 100,
               prompt_id: "p_live",
               pending_text: opts.pendingText,
               pending_reasoning: "",
               mcp_connecting: [],
-              compacting: false,
+              compacting: opts.compacting ?? false,
               active_tools: [],
             }
           : undefined,
@@ -160,7 +161,7 @@ afterEach(() => {
   useBtw.setState({ threads: {} });
   useConnection.setState({ config: null, status: "offline", everOnline: false });
   useComposer.setState({ pending: {}, drafts: {} });
-  useUi.setState({ skillsWorking: null });
+  useUi.setState({ skillsWorking: null, compactingSessions: {} });
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -296,6 +297,53 @@ describe("2.0 订阅同步与断线恢复", () => {
     expect(useTabs.getState().active).toBe(id);
     await expect(resyncSession(id)).rejects.toBe(removed);
     expect(useTabs.getState().active).toBeNull();
+  });
+
+  async function attachForUpdates(session: SessionInfo, result = makeAttachResult(session)) {
+    vi.mocked(rpc.call).mockImplementation(async (method) =>
+      method === "session/attach" ? result : { sessions: [], plugins: [], servers: [] },
+    );
+    await openSession(session.id);
+    let seq = result.seq;
+    return (update: SessionUpdateParams["update"]) => {
+      rpcState.handlers.get("session/update")?.({
+        session_id: session.id,
+        subscription_id: result.subscription_id,
+        epoch: result.epoch,
+        seq: ++seq,
+        update,
+      } satisfies SessionUpdateParams);
+    };
+  }
+
+  it.each([
+    { type: "context_compacted", method: "soft", tokens_before: 100, tokens_after: 50, full: true },
+    { type: "context_compaction_failed", message: "压缩失败" },
+  ] as const)("自动压缩期间切回会话，$type 后继续工作且不占用手动压缩入口", async (update) => {
+    const session = makeSession("ses_compacting");
+    const result = makeAttachResult(session, { pendingText: "", compacting: true });
+    const push = await attachForUpdates(session, result);
+    const view = () => useTranscript.getState().bySession[session.id];
+    expect(view().compactingId).not.toBeNull();
+    push(update);
+    expect(view()).toMatchObject({ running: true, compactingId: null });
+    expect(useUi.getState().compactingSessions[session.id]).toBeUndefined();
+  });
+
+  it("另一端在手动压缩时卸载会话，侧栏和压缩占位同步收尾", async () => {
+    const session = makeSession("ses_unloaded");
+    const push = await attachForUpdates(session);
+    push({ type: "operation_started", kind: "compact", operation_id: "op", started_at_ms: 1 });
+    push({ type: "context_compaction_started" });
+    push({ type: "session_unloaded" });
+    const state = useTranscript.getState();
+    expect(state.activity[session.id]).toBeUndefined();
+    expect(state.bySession[session.id]).toMatchObject({
+      readOnly: true,
+      running: false,
+      compactingId: null,
+      blocks: [],
+    });
   });
 
   it("切回未变化的会话保留已补齐的轮次，快照更新后以新历史为准", async () => {

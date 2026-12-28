@@ -1665,6 +1665,22 @@ function pushPromptStatus(
   if (view.rewindable?.promptId === promptId) view.rewindable.blockIds.push(id);
 }
 
+/** 手动压缩占用整个操作，自动压缩只占用提示中的一个阶段。 */
+export function isCompacting(view: SessionView | undefined): boolean {
+  return view?.activeOperationKind === "compact" || view?.compactingId != null;
+}
+
+/** 操作取消或重建快照时可能没有压缩终态，只移除临时占位，不推断压缩结果。 */
+function clearCompactionPlaceholder(view: SessionView): void {
+  const id = view.compactingId;
+  if (!id) return;
+  view.compactingId = null;
+  const index = view.blocks.findLastIndex((block) => block.id === id);
+  if (index < 0) return;
+  view.blocks.splice(index, 1);
+  shiftActiveToolRootIndices(view, [index]);
+}
+
 function clearRetryNotice(view: SessionView, promptId?: string): void {
   if (!view.hasRetryNotice) return;
   const removedIndices: number[] = [];
@@ -2257,6 +2273,15 @@ function resolveToolPreviews(view: SessionView, calls: ToolPreviewResolution[] =
 /** 把一条 `session/update` 折进视图；未知类型保持不变。`now` 便于测试注入。 */
 export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date.now()): void {
   switch (update.type) {
+    case "session_unloaded":
+      clearCompactionPlaceholder(view);
+      view.readOnly = true;
+      view.holder = null;
+      view.running = false;
+      view.live = null;
+      view.activeOperationId = null;
+      view.activeOperationKind = null;
+      break;
     case "operation_started":
       view.running = true;
       view.activeOperationId = update.operation_id;
@@ -2266,6 +2291,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
     case "operation_finished": {
       const outcome = update.outcome;
       if (!view.activeOperationId || view.activeOperationId === outcome.operation_id) {
+        clearCompactionPlaceholder(view);
         // 快照可能落在 prompt_finished 与 operation_finished 之间，仍为该操作恢复了 live。
         if (view.activeOperationId === outcome.operation_id) view.live = null;
         view.activeOperationId = null;
@@ -2823,6 +2849,7 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "prompt_finished": {
       view.replayingTools = false;
+      clearCompactionPlaceholder(view);
       clearRetryNotice(view, update.prompt_id);
       clearProviderWaitNotice(view, update.prompt_id);
       clearTransientNotice(view, update.prompt_id);
@@ -3054,6 +3081,8 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     }
     case "context_compaction_started": {
+      // 手动压缩的快照可能先于模型压缩的开始事件到达。
+      if (view.compactingId) break;
       const id = nextId(view);
       view.blocks.push({
         kind: "status",
@@ -3070,13 +3099,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       const restored = entryId
         ? view.blocks.find((block) => block.kind === "status" && block.entryId === entryId)
         : undefined;
-      const running = view.blocks.find((block) => block.id === view.compactingId);
       // 快照可能已经带回 checkpoint，但压缩操作尚未发出终态：合并历史条目并移除占位。
-      if (restored && running && restored !== running) {
-        view.blocks = view.blocks.filter((block) => block.id !== running.id);
-        invalidateActiveToolIndex(view);
-      }
-      const block = restored ?? running;
+      if (restored) clearCompactionPlaceholder(view);
+      const block = restored ?? view.blocks.findLast((item) => item.id === view.compactingId);
       if (block?.kind === "status") {
         Object.assign(block, completedCompaction(block.id, entryId, update));
       } else {
@@ -3257,7 +3282,7 @@ export function hydrateLiveOperation(
   view.live = null;
   view.rewindable = null;
   view.replayingTools = false;
-  view.compactingId = null;
+  clearCompactionPlaceholder(view);
   // 重连/切标签水合已启动的 prompt/retry 时，与实时 prompt_started 保持同一口径：
   // 清除同轮历史中上一回失败遗留的终态错误与错误尾注，避免恢复后旧报错再次冒出。
   if (
@@ -3309,17 +3334,7 @@ export function hydrateLiveOperation(
     return;
   }
 
-  if (op.compacting) {
-    const id = nextId(view);
-    view.compactingId = id;
-    view.blocks.push({
-      kind: "status",
-      id,
-      tone: "info",
-      text: t("tm.compacting"),
-      compaction: { phase: "running" },
-    });
-  }
+  if (op.compacting) applyUpdate(view, { type: "context_compaction_started" }, now);
 
   if (op.kind !== "prompt" && op.kind !== "retry") return;
 
@@ -3514,6 +3529,7 @@ export function hydrateLastOutcome(
 
 /** 断线时收尾：仅用于单元测试或明确本地中止场景；正常断线不再调用此函数。 */
 export function interruptLive(view: SessionView): void {
+  clearCompactionPlaceholder(view);
   clearRetryNotice(view);
   clearProviderWaitNotice(view);
   clearTransientNotice(view);

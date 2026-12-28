@@ -2096,6 +2096,29 @@ it("压缩完成记录从历史恢复，迟到终态与进行中占位合并且�
   });
 });
 
+it("手动压缩快照与开始事件共用占位，操作取消或重同步时不残留进行中提示", () => {
+  const view = createView(INFO);
+  hydrateLiveOperation(view, {
+    operation_id: "op",
+    kind: "compact",
+    phase: "compacting",
+    compacting: true,
+    started_at_ms: 1,
+  });
+  const id = view.compactingId;
+  applyUpdate(view, { type: "context_compaction_started" });
+  expect(view.blocks).toMatchObject([{ id, compaction: { phase: "running" } }]);
+  applyUpdate(view, {
+    type: "operation_finished",
+    outcome: { operation_id: "op", kind: "compact", phase: "cancelled", finished_at_ms: 2 },
+  });
+  expect(view.compactingId).toBeNull();
+  expect(view.blocks).toEqual([]);
+  applyUpdate(view, { type: "context_compaction_started" });
+  hydrateLiveOperation(view, null);
+  expect(view.blocks).toEqual([]);
+});
+
 it("会话私有工件改动不进入 view.diffs 与 historyDiffs，真实工作区改动照常统计", () => {
   const widgetDiff: ToolDiff = {
     files: [

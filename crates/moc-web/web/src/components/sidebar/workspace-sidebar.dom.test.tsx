@@ -4,6 +4,7 @@ import { PlaygroundSidebar } from "@/components/image-playground/playground-side
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
 import type { PlaygroundSessionSummary } from "@/lib/image-playground-api";
+import { applyUpdate } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type { ConfigGetResult, SessionInfo } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
@@ -566,7 +567,7 @@ it("会话卡按 running > attention > unread > idle 显示指示点，未读状
   expect(indicator()?.getAttribute("data-indicator")).toBe("idle");
 });
 
-it("切走后收到后台会话完成状态时停止转圈，并显示未读蓝点", () => {
+it("活动会话实时切换压缩状态，切走后收到后台完成状态时停止转圈并显示未读蓝点", () => {
   const session: SessionInfo = {
     id: "s-bg-done",
     title: "后台回复",
@@ -585,13 +586,13 @@ it("切走后收到后台会话完成状态时停止转圈，并显示未读蓝�
   useTabs.setState({ open: [session.id, "other"], active: session.id });
   useTranscript.getState().ensureView(session);
   useTranscript.setState({ activity: { [session.id]: { running: true } } });
-  useSessions.getState().applyStatus({
+  const running = {
     session_id: session.id,
-    version: 1,
     state: "running",
     active_operation_id: "op_prompt",
     active_operation_kind: "prompt",
-  });
+  } as const;
+  useSessions.getState().applyStatus({ ...running, version: 1 });
 
   const sidebar = render(
     <TooltipProvider>
@@ -603,11 +604,35 @@ it("切走后收到后台会话完成状态时停止转圈，并显示未读蓝�
   expect(sidebar.getByText("Working")).toBeTruthy();
   expect(row?.querySelector('[class~="motion-safe:animate-spin"]')).toBeTruthy();
 
+  // 主操作仍在运行，自动压缩的开始和结束不能依赖下一条全局状态摘要。
+  act(() =>
+    useTranscript.getState().mutate(session.id, (view) => {
+      applyUpdate(view, { type: "context_compaction_started" });
+    }),
+  );
+  expect(sidebar.getByText("Compacting")).toBeTruthy();
+  act(() => {
+    useSessions.getState().applyStatus({ ...running, version: 2, activity_kind: "compacting" });
+    useTranscript.getState().mutate(session.id, (view) => {
+      applyUpdate(view, {
+        type: "context_compacted",
+        method: "soft",
+        tokens_before: 100,
+        tokens_after: 50,
+        full: true,
+      });
+    });
+  });
+  expect(sidebar.getByText("Working")).toBeTruthy();
+
   // 切走后本地对话视图保留旧运行标记，完成时只收到全局状态摘要。
-  act(() => useTabs.setState({ active: "other" }));
+  act(() => {
+    useTabs.setState({ active: "other" });
+    useSessions.getState().applyStatus({ ...running, version: 3 });
+  });
   expect(sidebar.getByText("Working")).toBeTruthy();
   act(() =>
-    useSessions.getState().applyStatus({ session_id: session.id, version: 2, state: "idle" }),
+    useSessions.getState().applyStatus({ session_id: session.id, version: 4, state: "idle" }),
   );
 
   expect(sidebar.queryByText("Working")).toBeNull();

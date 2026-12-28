@@ -79,7 +79,7 @@ import {
 } from "@/store/session-meta";
 import { groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
-import { useTranscript } from "@/store/transcript";
+import { useSessionCompacting, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
 
@@ -1148,9 +1148,7 @@ function SessionRow({
     if (!meta) return undefined;
     return meta.plans.filter((plan) => plan.status === "submitted").length;
   });
-  const localCompacting = useUi((state) =>
-    active ? Boolean(state.compactingSessions[session.id]) : false,
-  );
+  const localCompacting = useSessionCompacting(active ? session.id : null);
   const localBrowserWaiting = useBrowser((state) =>
     useLocal
       ? Boolean(

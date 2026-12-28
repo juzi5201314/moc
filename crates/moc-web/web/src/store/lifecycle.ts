@@ -16,6 +16,7 @@ import {
   hydrateLastOutcome,
   hydrateLiveOperation,
   invalidateActiveToolIndex,
+  isCompacting,
   joinHistoryPages,
   mergeLocalNotes,
   messageImages,
@@ -426,18 +427,6 @@ function applySnapshotToStores(
     if (!state.activity[sessionId]) return state;
     const { [sessionId]: _, ...rest } = state.activity;
     return { activity: rest };
-  });
-
-  useUi.setState((state) => {
-    const compacting =
-      snapshot.active_operation?.kind === "compact" ||
-      Boolean(snapshot.active_operation?.compacting);
-    if (compacting) {
-      return { compactingSessions: { ...state.compactingSessions, [sessionId]: true } };
-    }
-    if (!state.compactingSessions[sessionId]) return state;
-    const { [sessionId]: _, ...rest } = state.compactingSessions;
-    return { compactingSessions: rest };
   });
 
   hydratePendingInteractions(sessionId, snapshot.pending_interactions ?? []);
@@ -1157,7 +1146,6 @@ export async function compactSession(sessionId: string, model?: string): Promise
   useUi.setState((state) => ({
     compactingSessions: { ...state.compactingSessions, [sessionId]: true },
   }));
-  let disconnected = false;
   try {
     const result = await rpc.call<CompactResult>("session/compact", {
       session_id: sessionId,
@@ -1165,19 +1153,11 @@ export async function compactSession(sessionId: string, model?: string): Promise
     });
     void refreshSideData(sessionId);
     return result;
-  } catch (error) {
-    if (error instanceof RpcError && error.code === ErrorCode.ConnectionClosed) {
-      disconnected = true;
-    }
-    throw error;
   } finally {
-    if (!disconnected) {
-      useUi.setState((state) => {
-        if (!state.compactingSessions[sessionId]) return state;
-        const { [sessionId]: _, ...rest } = state.compactingSessions;
-        return { compactingSessions: rest };
-      });
-    }
+    useUi.setState((state) => {
+      const { [sessionId]: _, ...rest } = state.compactingSessions;
+      return { compactingSessions: rest };
+    });
   }
 }
 
@@ -1195,7 +1175,8 @@ export async function shakeMedia(sessionId: string): Promise<void> {
 
 /** 发起手动压缩并统一反馈结果（`/compact` 与上下文浮层共用）。 */
 export async function triggerSessionCompact(sessionId: string, model?: string): Promise<void> {
-  if (useUi.getState().compactingSessions[sessionId]) return;
+  const view = useTranscript.getState().bySession[sessionId];
+  if (useUi.getState().compactingSessions[sessionId] || isCompacting(view)) return;
   try {
     const result = await compactSession(sessionId, model);
     if (result.method === "noop") {
@@ -1644,17 +1625,9 @@ usePrefs.subscribe((state, previous) => {
   }
 });
 
-// 另一端卸载或删除会话时同步清理本地控制态并刷新列表。
-subscribeSessionUpdate(({ session_id: sessionId, update }) => {
+// 另一端卸载或删除会话时刷新列表。
+subscribeSessionUpdate(({ update }) => {
   if (update.type !== "session_unloaded") return;
-  useTranscript.getState().mutate(sessionId, (view) => {
-    view.readOnly = true;
-    view.holder = null;
-    view.running = false;
-    view.live = null;
-    view.activeOperationId = null;
-    view.activeOperationKind = null;
-  });
   void useSessions
     .getState()
     .refresh()

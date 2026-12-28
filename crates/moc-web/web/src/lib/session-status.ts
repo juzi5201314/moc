@@ -370,7 +370,8 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
     translate = defaultTranslate,
   } = input;
 
-  const isRunning = (active && Boolean(local?.running)) || summary?.state === "running";
+  const localRunning = active && Boolean(local?.running || local?.compacting);
+  const isRunning = localRunning || summary?.state === "running";
   const swarm = resolveActiveSwarm(summary, active, local);
   const plans = resolvePendingPlans(summary, session, active, local);
 
@@ -641,10 +642,11 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
         canMarkDone: todo || unread || hasUndismissedAlert,
       };
     }
+    // 已订阅的运行会话以实时阶段为准，避免较迟更新的全局摘要把标题改回压缩中。
     const isCompacting =
-      summary?.activity_kind === "compacting" ||
-      summary?.active_operation_kind === "compact" ||
-      (active && Boolean(local?.compacting));
+      localRunning && local?.compacting !== undefined
+        ? local.compacting
+        : summary?.activity_kind === "compacting" || summary?.active_operation_kind === "compact";
     if (isCompacting) {
       return {
         kind: "compacting",
