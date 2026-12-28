@@ -34,7 +34,7 @@ const snapshots = new Map<string, ThreadScrollSnapshot>();
 /** 展开态和已测活动行高度按同一个线程槽保存，滚出视口不视为收起。 */
 export type ThreadWindowMemory = {
   history?: { beforeId: string; heights: PageHeights };
-  values: Map<string, boolean | string>;
+  values: Map<string, boolean | string | ReadonlySet<string>>;
   sizes: Map<string, number>;
   /** 仅在对应视口挂载期间接收本端发送请求。 */
   followLatest?: () => void;

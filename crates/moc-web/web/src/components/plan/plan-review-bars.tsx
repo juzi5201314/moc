@@ -94,6 +94,7 @@ export function PlanReviewHeader({
   plan,
   chain,
   tab,
+  outline,
   hasPrev,
   diffStatsTotal,
   hasDiffHunks,
@@ -106,6 +107,7 @@ export function PlanReviewHeader({
   plan: PlanInfo;
   chain: PlanVersionChain;
   tab: PlanViewTab;
+  outline?: ReactNode;
   hasPrev: boolean;
   diffStatsTotal: { added: number; removed: number };
   hasDiffHunks: boolean;
@@ -219,6 +221,7 @@ export function PlanReviewHeader({
             </IconButton>
           )}
 
+          {outline}
           <IconButton
             size="xs"
             label={copiedMd ? t("pr.copied") : t("pr.copy_md")}

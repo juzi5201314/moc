@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { PlanReview } from "@/components/plan/plan-review";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { FileTarget } from "@/lib/file-target";
+import { t } from "@/lib/i18n";
 import { clearRefInspectCache } from "@/lib/ref-inspect";
 import { rawFileUrl } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
@@ -77,7 +78,7 @@ it("Markdown 预览按文档目录打开带标题的相对链接，页内重复�
     const content =
       (params as { path: string }).path === source.path
         ? `[缩减图片后重试](images.md#${heading})`
-        : `# 图片\n\n### ${heading}\n\n[跳转](#more-info)\n\n## More **Info**`;
+        : `# 图片\n\n### ${heading}\n\n[跳转](#more-info) [末节](#details-1)\n\n## More **Info**\n\n### Details\n\n### Details\n\n末段`;
     return { content, encoding: "utf8", size: content.length, truncated: false };
   });
   const view = render(<FileTabView sessionId={sessionId} target={source} />, {
@@ -94,6 +95,11 @@ it("Markdown 预览按文档目录打开带标题的相对链接，页内重复�
     fireEvent.click(link);
     const more = view.getByRole("heading", { name: "More Info" });
     expect(scroll.mock.contexts.slice(-2)).toEqual([more, more]);
+    fireEvent.click(view.getAllByRole("button", { name: t("md.toggle_section") })[2]);
+    expect(view.getByText("末段").hasAttribute("hidden")).toBe(true);
+    fireEvent.click(view.getByText("末节"));
+    expect(scroll.mock.contexts.at(-1)).toBe(view.getAllByRole("heading", { name: "Details" })[1]);
+    expect(view.getByText("末段").hasAttribute("hidden")).toBe(false);
     expect(call.mock.calls.filter(([method]) => method === "fs/read_file")).toHaveLength(2);
   } finally {
     view.unmount();
@@ -110,7 +116,7 @@ it("独立计划审查提交本次模型和重点，不切换会话模型或执�
     plan_id: "plan-check",
     title: "检查",
     path: "local://plan-check.md",
-    markdown: "# 方案",
+    markdown: "# 方案\n\n## 验收",
     version: 1,
     status: "submitted" as const,
   };
@@ -141,7 +147,9 @@ it("独立计划审查提交本次模型和重点，不切换会话模型或执�
     { wrapper: TooltipProvider },
   );
   try {
-    fireEvent.click(view.getByRole("button", { name: "Review" }));
+    expect(view.getByRole("button", { name: t("md.outline") })).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: t("pr.review") }));
+    expect(view.queryByRole("button", { name: t("md.outline") })).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Review model" }));
     fireEvent.click(await view.findByRole("option", { name: /auditor/i }));
     fireEvent.change(view.getByLabelText("Review focus (optional)"), {

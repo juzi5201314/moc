@@ -6,6 +6,7 @@ import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
+import { ChatOutlineProvider } from "@/components/common/markdown-outline";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
@@ -256,16 +257,18 @@ export function App() {
                       key={`agent:${focusedAgentId}`}
                       className="moc-fade-in flex h-full min-h-0 flex-1 flex-col"
                     >
-                      <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
-                      {focusedReady ? (
-                        <ChatThread sessionId={focusedAgentId} />
-                      ) : (
-                        <div className="flex flex-1 items-center justify-center">
-                          {showFocusedSpinner && (
-                            <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
-                          )}
-                        </div>
-                      )}
+                      <ChatOutlineProvider>
+                        <SubagentFocusHeader rootSessionId={sessionId} stack={focusedStack} />
+                        {focusedReady ? (
+                          <ChatThread sessionId={focusedAgentId} />
+                        ) : (
+                          <div className="flex flex-1 items-center justify-center">
+                            {showFocusedSpinner && (
+                              <Loader2Icon className="moc-fade-in size-5 animate-spin text-text-tertiary" />
+                            )}
+                          </div>
+                        )}
+                      </ChatOutlineProvider>
                       <SubagentComposer
                         parentSessionId={focusedParentId}
                         agentId={focusedAgentId}
@@ -285,8 +288,10 @@ export function App() {
                     </div>
                   ) : (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
-                      <SessionHeader sessionId={sessionId} />
-                      <ChatThread sessionId={sessionId} />
+                      <ChatOutlineProvider>
+                        <SessionHeader sessionId={sessionId} />
+                        <ChatThread sessionId={sessionId} />
+                      </ChatOutlineProvider>
                       <BrowserWaitingBar sessionId={sessionId} />
                       <ComposerBar sessionId={sessionId} />
                     </div>

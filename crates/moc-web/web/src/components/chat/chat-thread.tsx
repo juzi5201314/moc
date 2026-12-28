@@ -75,6 +75,9 @@ import { CopyButton } from "@/components/chat/tool-views";
 import { TurnRail } from "@/components/chat/turn-rail";
 import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
+import { MarkdownOutline } from "@/components/common/markdown-outline";
+import { ChatReadingArea, useReadingArea } from "@/components/common/markdown-reader";
+import { ReadingSelection } from "@/components/common/markdown-selection";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
 import { ReviewConclusion, reviewRunning } from "@/components/plan/plan-review-status";
@@ -978,7 +981,9 @@ function TranscriptRows({
   const keepViewOnExpand = (event: MouseEvent) => {
     if (
       !(event.target instanceof Element) ||
-      !event.target.closest('button[aria-expanded="false"]:not([aria-haspopup])')
+      !event.target.closest(
+        'button[aria-expanded="false"]:not([aria-haspopup], [data-md-toggle], [data-md-actions])',
+      )
     ) {
       return;
     }
@@ -999,6 +1004,11 @@ function TranscriptRows({
   );
   const cancelJumpRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelJumpRef.current?.(), []);
+  const beginReading = useCallback(() => {
+    cancelJumpRef.current?.();
+    holdViewOnGrow();
+  }, [holdViewOnGrow]);
+  const readingArea = useReadingArea(scrollRef, beginReading, viewport.adjust);
   useLayoutEffect(() => {
     const { memory } = viewport;
     memory.followLatest = () => {
@@ -1127,37 +1137,39 @@ function TranscriptRows({
         onClickCapture={keepViewOnExpand}
       >
         <ThreadViewport.Provider value={viewport}>
-          <div style={{ height: totalSize, position: "relative" }}>
-            {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
-            {view.hasMore && nearHistory && (
-              <div
-                className="absolute left-0 w-full"
-                style={{ top: paddingStart - historyHeaderHeight }}
-              >
-                <HistoryLoader
-                  sessionId={sessionId}
-                  loading={view.loadingOlder}
-                  prefetch={prefetch}
-                />
-              </div>
-            )}
-            {/* 虚拟器只定位连续窗口的起点。轮次按文档流排布，换行或图表加载无需等测量就能推开下一轮。 */}
-            <div
-              className="absolute left-0 flex w-full flex-col"
-              style={{ top: virtualItems[0]?.start, gap }}
-            >
-              {virtualItems.map((item) => (
+          <ChatReadingArea.Provider value={readingArea}>
+            <div style={{ height: totalSize, position: "relative" }}>
+              {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
+              {view.hasMore && nearHistory && (
                 <div
-                  key={item.key}
-                  data-index={item.index}
-                  ref={virtualizer.measureElement}
-                  className="relative"
+                  className="absolute left-0 w-full"
+                  style={{ top: paddingStart - historyHeaderHeight }}
                 >
-                  {renderRow(rows[item.index])}
+                  <HistoryLoader
+                    sessionId={sessionId}
+                    loading={view.loadingOlder}
+                    prefetch={prefetch}
+                  />
                 </div>
-              ))}
+              )}
+              {/* 虚拟器只定位连续窗口的起点。轮次按文档流排布，换行或图表加载无需等测量就能推开下一轮。 */}
+              <div
+                className="absolute left-0 flex w-full flex-col"
+                style={{ top: virtualItems[0]?.start, gap }}
+              >
+                {virtualItems.map((item) => (
+                  <div
+                    key={item.key}
+                    data-index={item.index}
+                    ref={virtualizer.measureElement}
+                    className="relative"
+                  >
+                    {renderRow(rows[item.index])}
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
+          </ChatReadingArea.Provider>
         </ThreadViewport.Provider>
       </ConversationContent>
       {!compact && (
@@ -1170,6 +1182,8 @@ function TranscriptRows({
           onJump={jumpToRailItem}
         />
       )}
+      {!compact && <MarkdownOutline area={readingArea} chatContent={contentRef} />}
+      <ReadingSelection area={readingArea} sessionId={sessionId} />
     </>
   );
 }
@@ -1975,7 +1989,10 @@ function AssistantTurn({
     turnMountedRef.current = true;
   }, []);
 
-  const renderSegment = (segment: Segment, animateInitial = false): ReactElement => {
+  const renderSegment = (
+    segment: Segment,
+    { animateInitial = false, body = false } = {},
+  ): ReactElement => {
     switch (segment.kind) {
       case "history-work":
         return (
@@ -2029,6 +2046,7 @@ function AssistantTurn({
         const render = (text: string) => (
           <MessageResponse
             key={segment.id}
+            readingId={body ? segment.id : undefined}
             allowWidgets={context.widgets}
             allowSketches={context.sketches}
             sessionId={context.sessionId}
@@ -2087,7 +2105,7 @@ function AssistantTurn({
   const activityOf = (run: WorkRun, animateInitial = false): ReactElement[] =>
     run.segments
       .filter((segment) => !pinnedSegment(segment))
-      .map((segment) => renderSegment(segment, animateInitial));
+      .map((segment) => renderSegment(segment, { animateInitial }));
   const foldRun = (run: WorkRun, nested: boolean): ReactElement => (
     <WorkFold
       key={run.id}
@@ -2111,7 +2129,7 @@ function AssistantTurn({
   const bodyNodes: ReactElement[] =
     !foldTurn && !userShell
       ? parts.flatMap((part, index) => {
-          if (part.kind !== "work") return [renderSegment(part)];
+          if (part.kind !== "work") return [renderSegment(part, { body: true })];
           if (part.blocks.length === 0)
             return part.segments.map((segment) => renderSegment(segment));
           const isCurrent = live && index === parts.length - 1;
@@ -2160,7 +2178,7 @@ function AssistantTurn({
             : []),
           ...segments.flatMap((segment) =>
             segment === final || pinnedSegment(segment) || !hasProcess
-              ? [renderSegment(segment)]
+              ? [renderSegment(segment, { body: true })]
               : [],
           ),
         ];

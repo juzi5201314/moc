@@ -31,7 +31,10 @@ export const ThreadViewport = createContext<{
   memory: ThreadWindowMemory;
 } | null>(null);
 
-export function useThreadRowState<T extends string | boolean>(key: string, initial: T) {
+export function useThreadRowState<T extends string | boolean | ReadonlySet<string>>(
+  key: string,
+  initial: T,
+) {
   const values = useContext(ThreadViewport)?.memory.values;
   const [value, setValue] = useState(() => (values?.get(key) as T | undefined) ?? initial);
   const set = useCallback(

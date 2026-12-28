@@ -54,8 +54,8 @@ export type UiState = {
   /** 进程资源监控（/monitor）。 */
   monitor: boolean;
   focusComposer: number;
-  /** 旁路输入框聚焦请求计数。 */
-  focusBtw: number;
+  /** 旁路输入框挂载时由目标会话消费聚焦请求。 */
+  focusBtw: string | null;
   /** 会话状态单浮层（总览及 Usage / MCP / Skills / /agents 原地子视图）。 */
   statusPopover: {
     sessionId: string;
@@ -85,7 +85,7 @@ export const useUi = create<UiState>()((set) => ({
   doctor: false,
   monitor: false,
   focusComposer: 0,
-  focusBtw: 0,
+  focusBtw: null,
   statusPopover: null,
   contextDialog: null,
   overviewOpen: false,

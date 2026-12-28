@@ -15,7 +15,7 @@ import {
   SaveIcon,
   WrapTextIcon,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { WidgetFrame } from "@/components/ai-elements/widget-card";
@@ -24,7 +24,14 @@ import { isWidgetArtifactUri, sanitizeFilename } from "@/components/ai-elements/
 import { Ansi } from "@/components/common/ansi";
 import { FileImage, isImageFile } from "@/components/common/file-image";
 import { IconButton } from "@/components/common/icon-button";
+import { MarkdownOutline } from "@/components/common/markdown-outline";
+import {
+  MarkdownReader,
+  type ReadingArea,
+  useReadingArea,
+} from "@/components/common/markdown-reader";
 import { MarkdownFileContext } from "@/components/common/markdown-refs";
+import { ReadingSelection } from "@/components/common/markdown-selection";
 import { Button } from "@/components/ui/button";
 import { artifactKindOf, resolveArtifactTitle } from "@/lib/artifacts";
 import type { FileTarget } from "@/lib/file-target";
@@ -141,6 +148,8 @@ function FileView({
   const dirty = hasFileEdits(tab);
   const [wrap, setWrap] = useState(false);
   const [markdownPreview, setMarkdownPreview] = useState(tab.line === undefined);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const readingArea = useReadingArea(scrollRef);
   const [widgetPreview, setWidgetPreview] = useState(true);
   const [sketchPreview, setSketchPreview] = useState(true);
   const [widgetReloadNonce, setWidgetReloadNonce] = useState(0);
@@ -314,6 +323,9 @@ function FileView({
             <DownloadIcon />
           </IconButton>
         )}
+        {isMarkdown && markdownPreview && !tab.loading && !tab.error && !tab.truncated && (
+          <MarkdownOutline key={`${sessionId}:${key}`} area={readingArea} />
+        )}
         {isMarkdown && (
           <IconButton
             label={markdownPreview ? t("fe.view_source") : t("fe.view_md")}
@@ -394,7 +406,7 @@ function FileView({
         </div>
       )}
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto">
         {isWidgetHtml && widgetPreview && !tab.loading && !tab.error && !tab.truncated ? (
           <div className="flex h-full min-h-0 flex-col">
             <div className="flex min-h-0 flex-1 flex-col p-3">
@@ -426,6 +438,7 @@ function FileView({
             tab={tab}
             wrap={wrap}
             markdownPreview={isMarkdown && markdownPreview}
+            readingArea={readingArea}
             isResource={isResource}
             readOnly={readOnly}
           />
@@ -435,28 +448,12 @@ function FileView({
   );
 }
 
-/** 在当前预览内按渲染后的标题匹配原文或短横线锚点，重复标题依次追加 -1、-2。 */
-function scrollToMarkdownHeading(root: HTMLElement, fragment: string): void {
-  const wanted = fragment.toLowerCase();
-  const counts = new Map<string, number>();
-  for (const heading of root.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
-    const text = heading.textContent.trim().toLowerCase();
-    const base = text.replace(/[^\p{L}\p{M}\p{N} _-]/gu, "").replaceAll(" ", "-");
-    const count = counts.get(base) ?? 0;
-    counts.set(base, count + 1);
-    const slug = count ? `${base}-${count}` : base;
-    if (text === wanted || slug === wanted) {
-      heading.scrollIntoView({ block: "start" });
-      return;
-    }
-  }
-}
-
 function ContentView({
   sessionId,
   tab,
   wrap,
   markdownPreview,
+  readingArea,
   isResource,
   readOnly,
 }: {
@@ -464,17 +461,12 @@ function ContentView({
   tab: OpenFile;
   wrap: boolean;
   markdownPreview: boolean;
+  readingArea: ReadingArea;
   isResource: boolean;
   readOnly: boolean;
 }) {
   const t = useT();
   const key = targetKey(tab.target);
-  const previewRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (node && tab.heading) scrollToMarkdownHeading(node, tab.heading.text);
-    },
-    [tab.heading],
-  );
   if (tab.loading)
     return <p className="px-4 py-6 text-xs text-text-tertiary">{t("common.loading")}</p>;
   if (tab.error && !hasFileEdits(tab)) {
@@ -569,13 +561,25 @@ function ContentView({
   }
   if (markdownPreview) {
     return (
-      <div ref={previewRef} className="mx-auto w-full max-w-3xl px-6 py-5">
-        <MarkdownFileContext.Provider value={target}>
-          <MessageResponse sessionId={sessionId} mode="static">
-            {text}
-          </MessageResponse>
-        </MarkdownFileContext.Provider>
-      </div>
+      <>
+        <MarkdownReader
+          key={`${sessionId}:${key}`}
+          area={readingArea}
+          fragment={tab.heading}
+          className="mx-auto w-full max-w-3xl px-6 py-5"
+        >
+          <MarkdownFileContext.Provider value={target}>
+            <MessageResponse sessionId={sessionId} mode="static">
+              {text}
+            </MessageResponse>
+          </MarkdownFileContext.Provider>
+        </MarkdownReader>
+        <ReadingSelection
+          key={`selection:${sessionId}:${key}`}
+          area={readingArea}
+          sessionId={sessionId}
+        />
+      </>
     );
   }
   return (

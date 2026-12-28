@@ -583,6 +583,38 @@
   color: var(--muted-foreground);
 }
 
+/* 只有显式启用阅读控件的正文参与折叠。箭头随标题文字排布，给计划批注留出左槽。 */
+[data-md-reader] [data-md-hidden] {
+  display: none;
+}
+[data-md-reader] :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 20px;
+}
+[data-md-toggle]:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.25rem;
+  vertical-align: middle;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  user-select: none;
+  transition: opacity var(--motion-fast) ease;
+}
+[data-md-toggle][aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+[data-md-toggle]:is(:hover, :focus-visible) {
+  background: var(--accent);
+  color: var(--foreground);
+  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  :not(:hover, :focus-within) > [data-md-toggle][aria-expanded="true"] {
+    opacity: 0;
+  }
+}
 .moc-prose [data-streamdown="unordered-list"],
 .moc-prose [data-streamdown="ordered-list"] {
   margin: 0.45em 0;
@@ -852,6 +884,58 @@
   background: transparent;
 }
 
+/* 长代码只截取预览源码；展开后由所在阅读区滚动，工具条跟随块顶。 */
+.moc-prose [data-md-code] {
+  position: relative;
+  min-width: 0;
+  border-radius: 8px;
+  background: var(--code-bg);
+}
+.moc-prose [data-md-code] [data-streamdown="code-block"] {
+  margin: 0;
+}
+.moc-prose [data-md-code][data-wrap="true"] :is(pre, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[data-md-actions] {
+  user-select: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  :is([data-md-code], [data-streamdown="table-wrapper"]):not(:hover, :focus-within)
+    div[data-md-actions] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+/* 表格放大保留可选择的文字，横纵滚动都在弹窗内完成。 */
+.moc-block-preview [data-streamdown="table"] {
+  max-width: none;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.moc-block-preview [data-streamdown="table"] :is(td, th) {
+  max-width: min(32rem, 65vw);
+  white-space: normal;
+}
+.moc-block-preview [data-streamdown="table"] th,
+.moc-block-preview [data-streamdown="table"] tr > :is(th, td):first-child {
+  position: sticky;
+  z-index: 1;
+  background: var(--popover);
+}
+.moc-block-preview [data-streamdown="table"] th {
+  top: 0;
+  z-index: 2;
+}
+.moc-block-preview [data-streamdown="table"] tr > :is(th, td):first-child {
+  left: 0;
+  min-width: min(calc(var(--moc-col-min, 0em) + 16px), 32vw);
+  max-width: min(18rem, 32vw);
+}
+.moc-block-preview [data-streamdown="table"] tr > th:first-child {
+  z-index: 3;
+}
 .moc-prose .katex {
   font-size: 1.05em;
 }

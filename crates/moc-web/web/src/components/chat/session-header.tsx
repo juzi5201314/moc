@@ -21,6 +21,7 @@ import {
 import { Fragment, type ReactElement, type ReactNode, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
+import { ChatOutlineSlot } from "@/components/common/markdown-outline";
 import { MobileNavButton } from "@/components/layout/app-rail";
 import { BeeSprite } from "@/components/swarm/bees";
 import { Badge } from "@/components/ui/badge";
@@ -604,6 +605,7 @@ export function SubagentFocusHeader({
           <Minimize2Icon />
         </IconButton>
         <SwarmButton sessionId={rootSessionId} detailBreakpoint="subagent" />
+        <ChatOutlineSlot />
         <OverviewPanel sessionId={rootSessionId} />
         <InspectorToggle sessionId={rootSessionId} />
       </div>
@@ -811,6 +813,7 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
           </DropdownMenu>
         )}
         {!isDraft && <SwarmButton sessionId={sessionId} />}
+        {!isDraft && <ChatOutlineSlot />}
         {!isDraft && <OverviewPanel sessionId={sessionId} />}
         <InspectorToggle sessionId={sessionId} />
       </div>

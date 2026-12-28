@@ -863,8 +863,9 @@ export function UsageTab({
 export function BtwTab({ sessionId }: { sessionId: string }) {
   const t = useT();
   const thread = useBtw((state) => state.threads[sessionId]);
-  const focus = useUi((state) => state.focusBtw);
-  const [question, setQuestion] = useState("");
+  const focus = useUi((state) => state.focusBtw === sessionId);
+  const question = useBtw((state) => state.drafts[sessionId] ?? "");
+  const setQuestion = (value: string) => useBtw.getState().setDraft(sessionId, value);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const isDraft = sessionId === "draft-session";
@@ -873,7 +874,11 @@ export function BtwTab({ sessionId }: { sessionId: string }) {
   const lastAnswer = turns.at(-1)?.answer;
 
   useEffect(() => {
-    if (focus > 0) inputRef.current?.focus();
+    const input = inputRef.current;
+    if (!focus || !input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    useUi.getState().set({ focusBtw: null });
   }, [focus]);
 
   useEffect(() => {
