@@ -211,7 +211,10 @@ line_max_chars = 200
 output_bytes = 131072
 context_before = 0
 context_after = 0
+# 目录扫描中的每个文件及内部资源。
 max_file_bytes = 4194304
+# 显式指定本地单文件时的搜索上限，仍受 tools.output.max_file_bytes 限制。超过 4 MiB 只读。
+max_single_file_bytes = 67108864
 timeout_ms = 30000
 max_candidate_files = 20000
 

@@ -204,6 +204,13 @@ pub(super) fn page(
             ]
             .iter()
             .any(|prefix| display.starts_with(prefix)));
+    let size_notice = if anchored || resource {
+        ""
+    } else if epoch.size <= ctx.config.tools.grep.max_single_file_bytes {
+        "\n[File exceeds the 4 MiB snapshot limit; read-only. Pass this file's path to grep for match positions.]"
+    } else {
+        "\n[File exceeds both the 4 MiB snapshot limit and the single-file search limit; use read with offset and limit.]"
+    };
     let limit = args.limit.unwrap_or(config.default_limit).max(1);
     let cap = super::page_byte_budget(
         limit,
@@ -278,11 +285,7 @@ pub(super) fn page(
             };
             let tail = super::page_footer(start + 1, number + 1, total, args.limit, limit);
             let reserve = if long || omitted { LONG.len() } else { 0 }
-                + if !anchored && !resource {
-                    LARGE.len()
-                } else {
-                    0
-                }
+                + size_notice.len()
                 + if !resource { INVALID.len() } else { 0 };
             if output.len() + usize::from(end > start) + rendered.len() + tail.len() + reserve > cap
             {
@@ -326,9 +329,7 @@ pub(super) fn page(
         limit,
     ));
     let notices = output.len();
-    if !anchored && !resource {
-        output.push_str(LARGE);
-    }
+    output.push_str(size_notice);
     if invalid && !resource {
         output.push_str(INVALID);
     }
@@ -339,7 +340,7 @@ pub(super) fn page(
     if output.len() > cap || (start < total && start == end) {
         return Err(ToolError::new(
             "E_OUTPUT_LIMIT",
-            "Page cannot fit a line; use grep or byte_offset with limit=1",
+            "Page cannot fit a line; use byte_offset with limit=1",
         ));
     }
     if ctx.cancel.is_cancelled() {
@@ -419,8 +420,7 @@ pub(super) fn page(
     Ok(ToolOutcome::success(ToolOutput::Verbatim(output)))
 }
 
-const LONG: &str = "\n[Long lines omitted; use grep to locate text or query to summarize JSON. Partial or omitted lines cannot authorize edits.]";
-const LARGE: &str = "\n[File exceeds the 4 MiB snapshot limit; line-number edits are unavailable; use grep to locate text.]";
+const LONG: &str = "\n[Long lines omitted; use byte_offset with limit=1 or query to summarize JSON. Partial or omitted lines cannot authorize edits.]";
 const INVALID: &str = "\n[Invalid UTF-8 shown as U+FFFD; editing rewrites the file as UTF-8]";
 
 #[cfg(test)]

@@ -65,6 +65,8 @@ thinking_levels = ["low", "medium", "high", "xhigh", "max"]
 - **统一输出预算（`tools.output`）**：所有工具（含 MCP）共用首尾各 20 KiB 输出预算与 100 MiB 读写文件上限，超限文本自动归档至 `artifact://outputs/`。
 - **编辑锚点与撤销**：`read`、本地 `grep` 与 `edit` 共享 `[path#TAG]` 编辑快照，仅完整展示的行可编辑。已展示行位图、文件身份与最近 16 个版本保存在会话 sidecar 的 `anchors/` 下，重启后可恢复并校验文件修改状态。文件写入采用原子替换；撤销栈每文件最多 8 份、全会话最多 64 MiB。
 - **搜索与读取**：`find` 与 `grep` 默认忽略隐藏项与 `.git/`（传 `hidden=true` 可包含）。`grep` 支持 `pattern` 正则/字面量或 `literals` 多字面量单次扫描；目录搜索默认每页 20 文件、每文件 20 命中，超限返回续读参数与 `scan_incomplete`。`read` 遇超长行返回行首预览与 `byte_offset` 分片续读参数。
+  - 目录搜索与内部资源的单文件上限默认 4 MiB（`tools.grep.max_file_bytes`）。显式指定本地文件时，搜索上限默认 64 MiB（`tools.grep.max_single_file_bytes`），且不超过 `tools.output.max_file_bytes`。超过 4 MiB 的文件只返回只读预览和匹配坐标。
+  - 目录搜索跳过二进制文件。单文件搜索遇到 NUL 字节会标记扫描未完成；确认是含空洞的文本日志时，传 `text=true` 可只读搜索整个文件。
 - **网页抓取（`web_fetch`）**：单次抓取 1–20 个 URL（并发 4、单响应上限 50 MiB、整批上限 100 MiB、展示预算 16 KiB），支持站点感知提取（GitHub、docs.rs、MDN、arXiv、npm、PyPI）与会话级快照复用（`artifact://outputs/web-<id>.md`）。
 - **待办与后台任务**：`tools.todo` 在连续 20 次工具调用且有未完成项时注入提醒（`reminders_after = 20`，间隔逐次翻倍至 `reminders_max_interval = 80`，清单变更后重置）。`tools.job.max_running` 默认 8（`overflow` 支持 `"error"` / `"wait"`），前台命令运行超 60 秒自动转后台，详见 [docs/limits.md](../../docs/limits.md)。
 - **工具问题上报**：`tools.report.enabled` 默认 `false`；开启后模型可通过 `report` 上报工具故障，脱敏去重后异步压缩保存至 `$MOC_HOME/reports/tool-reports-YYYY-MM.jsonl.zst`。
