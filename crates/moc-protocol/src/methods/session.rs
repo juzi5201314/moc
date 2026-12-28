@@ -301,6 +301,10 @@ pub struct SessionDismissDegradation;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionCompact;
 
+/// 仅在本地从模型上下文移除当前已有媒体。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionShakeMedia;
+
 /// `session/context`：估算当前会话上下文，并按组成部分返回 token 明细。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionContext;
@@ -895,6 +899,31 @@ pub struct SessionSetModelResult {
     pub compaction_error: Option<String>,
 }
 
+/// 媒体裁剪只作用于指定会话。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionShakeMediaParams {
+    pub session_id: String,
+}
+
+/// 本次移除的媒体数。没有新增媒体时返回零，不写入记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SessionShakeMediaResult {
+    pub removed: usize,
+}
+
+impl SessionShakeMediaResult {
+    pub fn notice(&self) -> String {
+        if self.removed == 0 {
+            moc_i18n::t!("core.history.shake_empty").into_owned()
+        } else {
+            moc_i18n::t!("core.history.shake_removed", count = self.removed).into_owned()
+        }
+    }
+}
 /// `session/compact` 的参数。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1125,6 +1154,15 @@ impl Method for SessionCompact {
 }
 
 impl ClientRequest for SessionCompact {}
+
+impl Method for SessionShakeMedia {
+    const NAME: &'static str = "session/shake_media";
+    type Params = SessionShakeMediaParams;
+    type Result = SessionShakeMediaResult;
+    crate::method::json_codec!();
+}
+
+impl ClientRequest for SessionShakeMedia {}
 
 impl Method for SessionContext {
     const NAME: &'static str = "session/context";

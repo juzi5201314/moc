@@ -398,6 +398,9 @@ impl ApiError {
 
     /// 是否值得重放（额度耗尽不重试，等待不会改变结果）。
     pub fn is_retryable(&self) -> bool {
+        if self.kind == ApiErrorKind::Unknown && self.is_image_limit() {
+            return false;
+        }
         // 明确的 HTTP 拒绝不能被错误体里的笼统限流/服务错误覆盖；
         // 但代理网关把服务端缓冲/容量耗尽误包装为 400/404/422 且正文明确要求稍后重试时，允许按过载重试。
         if matches!(self.status, Some(400 | 404 | 422))
@@ -490,6 +493,16 @@ impl ApiError {
                 Models | Probe => t!("llm.request.models_hint"),
             };
             return (t!("llm.request.not_found"), hint);
+        }
+        if self.is_image_limit()
+            && self.request.as_ref().is_some_and(|r| {
+                matches!(r.stage, RequestStage::Inference | RequestStage::WebSocket)
+            })
+        {
+            return (
+                status::explanation(self.status, self.kind).0,
+                t!("llm.img.limit_hint"),
+            );
         }
         status::explanation(self.status, self.kind)
     }

@@ -447,6 +447,12 @@ pub enum Entry {
         parent_id: Option<String>,
         at_ms: u64,
     },
+    /// 此前的媒体只保留在原始日志和前端，后续模型请求仅回放文本。
+    MediaBoundary {
+        id: String,
+        parent_id: Option<String>,
+        at_ms: u64,
+    },
     /// 子代理 `yield` 交付结果持久化快照；跨重启仍可为父会话提供完整报告、结构化输出与文件变更。
     AgentYield {
         id: String,
@@ -674,6 +680,7 @@ pub enum EntryPayload {
     },
     ResetBoundary,
     ReasoningBoundary,
+    MediaBoundary,
     SwarmCommit {
         commit: Box<crate::swarm::Commit>,
     },

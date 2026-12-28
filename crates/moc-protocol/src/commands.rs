@@ -540,6 +540,7 @@ pub enum BuiltinCommandId {
     ClmExperimental,
     Close,
     Compact,
+    Shake,
     CompactSkills,
     Config,
     ConfirmPlan,
@@ -584,6 +585,7 @@ impl BuiltinCommandId {
         Self::ClmExperimental,
         Self::Close,
         Self::Compact,
+        Self::Shake,
         Self::CompactSkills,
         Self::Config,
         Self::ConfirmPlan,
@@ -628,6 +630,7 @@ impl BuiltinCommandId {
             Self::ClmExperimental => "clm-experimental",
             Self::Close => "close",
             Self::Compact => "compact",
+            Self::Shake => "shake",
             Self::CompactSkills => "compact-skills",
             Self::Config => "config",
             Self::ConfirmPlan => "confirm-plan",
@@ -1396,6 +1399,28 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
                 .args(ArgCompletion::Dynamic(DynamicArg::Model)),
             FrontendCommandOverride::new(FrontendTarget::Cli, 18, "cli.commands.compact.desc")
                 .usage("[model]"),
+        ],
+    },
+    BuiltinCommandEntry {
+        id: BuiltinCommandId::Shake,
+        name: "shake",
+        aliases: &[],
+        usage: "media",
+        group: CommandGroup::Context,
+        execution: CommandExecutionKind::MainOperation,
+        needs_session: true,
+        available_during_task: false,
+        available_in_side: true,
+        conflicts: &[SessionConflictTag::SwarmMember],
+        requires: &[],
+        reject_nested_command: false,
+        hidden: false,
+        args: ArgCompletion::Choices(&["media"]),
+        flag: None,
+        frontends: &[
+            FrontendCommandOverride::new(FrontendTarget::Tui, 36, "tui.commands.shake.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Web, 35, "web.commands.shake.desc"),
+            FrontendCommandOverride::new(FrontendTarget::Cli, 27, "cli.commands.shake.desc"),
         ],
     },
     BuiltinCommandEntry {
@@ -2682,7 +2707,7 @@ mod tests {
 
     #[test]
     fn builtin_catalog_covers_all_variants_and_unique_frontend_orders() {
-        assert_eq!(BuiltinCommandId::ALL.len(), 39);
+        assert_eq!(BuiltinCommandId::ALL.len(), 40);
         assert_eq!(BUILTIN_COMMANDS.len(), BuiltinCommandId::ALL.len());
 
         let mut seen_ids = std::collections::HashSet::new();
@@ -2716,9 +2741,9 @@ mod tests {
         }
 
         for (target, expected_len) in [
-            (FrontendTarget::Tui, 35),
-            (FrontendTarget::Web, 34),
-            (FrontendTarget::Cli, 26),
+            (FrontendTarget::Tui, 36),
+            (FrontendTarget::Web, 35),
+            (FrontendTarget::Cli, 27),
         ] {
             let mut orders: Vec<u16> = BUILTIN_COMMANDS
                 .iter()
@@ -2747,6 +2772,7 @@ mod tests {
                 .collect();
             assert!(!names.contains(&"pause"));
             assert!(names.contains(&"retry"));
+            assert!(names.contains(&"shake"));
             let total_names = names.len();
             names.sort_unstable();
             names.dedup();

@@ -11683,6 +11683,34 @@
       ],
       "type": "object"
     },
+    "SessionShakeMediaParams": {
+      "additionalProperties": false,
+      "description": "媒体裁剪只作用于指定会话。",
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "SessionShakeMediaResult": {
+      "additionalProperties": false,
+      "description": "本次移除的媒体数。没有新增媒体时返回零，不写入记录。",
+      "properties": {
+        "removed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "removed"
+      ],
+      "type": "object"
+    },
     "SessionSnapshot": {
       "additionalProperties": false,
       "description": "同一一致性边界冻结的完整会话快照。",
@@ -17902,6 +17930,15 @@
           "$ref": "#/$defs/SessionInfo"
         },
         "type": "SessionSetPermission"
+      },
+      "session/shake_media": {
+        "params": {
+          "$ref": "#/$defs/SessionShakeMediaParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionShakeMediaResult"
+        },
+        "type": "SessionShakeMedia"
       },
       "session/steer": {
         "params": {

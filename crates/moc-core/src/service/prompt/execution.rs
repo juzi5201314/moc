@@ -564,7 +564,10 @@ pub(super) fn run_prompt_locked<'a>(
                     parallel,
                 };
                 let mut attempts = Attempts::default();
-                let mut recovery = Recovery::new(project_config.compaction.enabled);
+                let mut recovery = Recovery::new(
+                    project_config.compaction.enabled,
+                    runtime.image_limits.get(&model.llm),
+                );
                 // 进入此循环后不再领取轮次、消费追加输入或准备提醒。只有接受响应才能离开它去提交。
                 let (response, Generation {
                     response_id, interrupted, mut previews, preview_identities,
@@ -577,6 +580,7 @@ pub(super) fn run_prompt_locked<'a>(
                     let warning = RequestWarning::spawn(
                         op, &prompt_id, project_config.limits.request_warn_secs,
                     );
+                    request.options.image_limits = recovery.image_limits;
                     let result = transport.send(
                         &mut request,
                         inputs.context_tokens,
@@ -586,7 +590,12 @@ pub(super) fn run_prompt_locked<'a>(
                     ).await;
                     drop(warning);
                     let (phase, error) = match result {
-                        Ok(received) => break received,
+                        Ok(received) => {
+                            if recovery.image_retries > 0 && attempts.images.images > 0 {
+                                runtime.image_limits.remember(&model.llm, recovery.image_limits);
+                            }
+                            break received;
+                        }
                         Err(AttemptError::Cancelled) => {
                             final_reason = guard.reason();
                             break 'turns;
@@ -595,17 +604,17 @@ pub(super) fn run_prompt_locked<'a>(
                         Err(AttemptError::Rejected(phase, error)) => (phase, error),
                     };
                     let sent = (phase != FailurePhase::Preparation).then(|| attempts.retry.attempts());
+                    let streaming = phase == FailurePhase::Stream;
                     let action = recovery.decide(
                         phase,
                         error,
-                        &attempts.retry,
+                        &attempts,
                         &model.llm.retry,
                         thinking_redirects,
                         cancel.is_cancelled(),
                     );
-                    let streaming = phase == FailurePhase::Stream;
                     // 需要重写历史时先释放失效的编码结果。流内只在失败后才重建旧投影，供压缩和比对使用。
-                    if matches!(action, Action::Compact(_) | Action::StripReasoning(_) | Action::Redirect(_)) {
+                    if matches!(action, Action::Compact(_) | Action::StripReasoning(_) | Action::Redirect(_) | Action::ReduceImages(_)) {
                         attempts.prepared = None;
                         if streaming {
                             request = make_request(load_inputs().await.messages);
@@ -620,6 +629,12 @@ pub(super) fn run_prompt_locked<'a>(
                             guard.stop(violation);
                             final_reason = guard.reason();
                             break 'turns;
+                        }
+                        Action::ReduceImages(limits) => {
+                            recovery.image_retries += 1;
+                            recovery.image_limits = limits;
+                            discard_preview(op, &prompt_id, t!("core.err.image_retry").into_owned());
+                            continue;
                         }
                         Action::Fail(error) => {
                             if phase != FailurePhase::Preparation && suspend_member(&error) {

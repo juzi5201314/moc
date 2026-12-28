@@ -151,7 +151,7 @@ pub(crate) async fn compact(
             }
             Err(error) => match classify_failure(&error) {
                 SampleFailure::Deterministic => {
-                    if matches!(error, CoreError::Llm(moc_llm::LlmError::Encode(_)))
+                    if matches!(&error, CoreError::Llm(llm) if matches!(llm, moc_llm::LlmError::Encode(_)) || llm.is_image_limit())
                         && attempts < MAX_ATTEMPTS
                         && view.strip_media(state, model)
                     {
@@ -218,6 +218,9 @@ fn classify_failure(error: &CoreError) -> SampleFailure {
 
 fn classify_llm_failure(llm: &moc_llm::LlmError) -> SampleFailure {
     use moc_llm::ApiErrorKind;
+    if llm.is_image_limit() {
+        return SampleFailure::Deterministic;
+    }
     if llm.is_capacity_error() {
         return SampleFailure::Overflow;
     }
@@ -306,13 +309,13 @@ pub(crate) fn carrier_from_raw(raw: &str) -> String {
 /// 只重注入已经离开保留尾部的最后一条真实用户消息，避免切回 moc 裁剪后重复。
 pub(crate) fn last_user_message(state: &SessionState) -> Option<Message> {
     super::replay::latest_user_request(state, super::replay::visible_history_start(state))
-        .map(|(_, message)| message.clone())
+        .map(|(_, message)| message)
 }
 
 /// 本次压缩提交后会被重注入的最后一条真实用户消息。
 pub(crate) fn pending_last_query(state: &SessionState) -> Option<Message> {
     super::replay::latest_user_request(state, state.transcript.len())
-        .map(|(_, message)| message.clone())
+        .map(|(_, message)| message)
 }
 
 #[cfg(test)]

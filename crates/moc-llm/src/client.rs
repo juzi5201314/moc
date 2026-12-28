@@ -38,6 +38,13 @@ pub struct PreparedStream {
     prepared: crate::images::PreparedRequest,
 }
 
+impl PreparedStream {
+    /// 仅持有计数，流式预览释放请求体后仍可据此恢复。
+    pub fn diagnostics(&self) -> crate::RequestDiagnostics {
+        self.prepared.diagnostics
+    }
+}
+
 #[derive(Debug)]
 struct ClientInner {
     options: ClientBuilder,

@@ -468,6 +468,11 @@ impl Entry {
                 parent_id,
                 at_ms,
             },
+            EntryPayload::MediaBoundary => Self::MediaBoundary {
+                id,
+                parent_id,
+                at_ms,
+            },
             EntryPayload::SwarmCommit { commit } => Self::SwarmCommit {
                 id,
                 parent_id,
@@ -571,6 +576,7 @@ impl Entry {
             | Self::ClmContext { id, .. }
             | Self::ResetBoundary { id, .. }
             | Self::ReasoningBoundary { id, .. }
+            | Self::MediaBoundary { id, .. }
             | Self::GoalChange { id, .. }
             | Self::SwarmCommit { id, .. }
             | Self::AgentYield { id, .. }
@@ -617,6 +623,7 @@ impl Entry {
             | Self::ClmContext { parent_id, .. }
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
+            | Self::MediaBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
             | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
@@ -655,6 +662,7 @@ impl Entry {
             | Self::ClmContext { parent_id, .. }
             | Self::ResetBoundary { parent_id, .. }
             | Self::ReasoningBoundary { parent_id, .. }
+            | Self::MediaBoundary { parent_id, .. }
             | Self::GoalChange { parent_id, .. }
             | Self::SwarmCommit { parent_id, .. }
             | Self::AgentYield { parent_id, .. }
@@ -691,6 +699,7 @@ impl Entry {
             | Self::ClmContext { at_ms, .. }
             | Self::ResetBoundary { at_ms, .. }
             | Self::ReasoningBoundary { at_ms, .. }
+            | Self::MediaBoundary { at_ms, .. }
             | Self::GoalChange { at_ms, .. }
             | Self::SwarmCommit { at_ms, .. }
             | Self::AgentYield { at_ms, .. }

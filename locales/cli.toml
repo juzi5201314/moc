@@ -159,6 +159,9 @@ desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact t
 [cli.commands.compact]
 desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally specifying a compaction model and thinking level" }
 
+[cli.commands.shake]
+desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
+
 [cli.commands.usage]
 desc = { zh = "查看当前会话模型用量", en = "Show model usage of the current session" }
 

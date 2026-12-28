@@ -451,6 +451,8 @@ export const zh = {
   "slash.compacted": "上下文已压缩：{before} → {after} tokens。",
   "slash.compact_empty": "暂无可压缩的对话历史。",
   "slash.compact_failed": "压缩上下文失败：{error}",
+  "slash.shake_removed": "已从上下文移除 {count} 个媒体附件，原始记录不变。",
+  "slash.shake_empty": "上下文中没有需要移除的媒体。",
   "slash.no_plan": "当前没有待审阅的计划。",
   "slash.plugins_reloaded": "插件已重新加载。",
   "slash.plugins_failed": "重载插件失败：{error}",

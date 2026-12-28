@@ -225,11 +225,13 @@ pub(crate) fn entry_tokens_for(
         return 0;
     }
     if state.transcript_token_encoding == counter.encoding
+        && !(index < state.media_start
+            && (entry.message.content.has_images() || entry.message.content.has_media()))
         && (counter.protocol.is_none() || !message_has_image(&entry.message))
     {
         return state.transcript_token_counts[index];
     }
-    entry.context_message().map_or(0, |message| {
+    state.context_message(index).map_or(0, |message| {
         counter.entry_message_tokens(&message, entry.response.as_ref())
     })
 }

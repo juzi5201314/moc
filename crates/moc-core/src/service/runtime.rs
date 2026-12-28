@@ -47,6 +47,7 @@ impl SessionRuntime {
             anchors: Arc::new(crate::hashline::AnchorStore::new()),
             jobs: Arc::new(JobManager::new()),
             responses: Default::default(),
+            image_limits: Default::default(),
             context_files: Default::default(),
             plugin_prompt: Default::default(),
             reminders: tokio::sync::Mutex::new(

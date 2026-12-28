@@ -73,6 +73,7 @@ compact_skills.param.cleanup_scope.default = { zh = "仅清理已失效的摘要
 compact_skills.choice.all.desc = { zh = "清空全部 skills 摘要缓存", en = "Clear all skills summary caches" }
 compact.usage = { zh = "[model]", en = "[model]" }
 compact.desc = { zh = "压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Compact the current context, optionally using a specific model and thinking level" }
+shake.desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
 compact.param.model.desc = { zh = "可选：仅用于本次压缩的模型与思考等级（压缩后继续使用当前模型）", en = "Optional model and thinking level for this compaction only (resumes with the current model afterward)" }
 compact.param.model.placeholder = { zh = "provider/model[:level]", en = "provider/model[:level]" }
 compact.param.model.default = { zh = "使用当前会话模型压缩并归档旧历史", en = "Compact and archive older history with the current session model" }

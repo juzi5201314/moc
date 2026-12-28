@@ -41,6 +41,7 @@ pub(crate) struct SessionRuntime {
     pub jobs: Arc<JobManager>,
     /// 主对话独占的 Responses 连接；不同会话和子代理不能共享续接状态。
     pub responses: moc_llm::ResponsesSession,
+    pub image_limits: prompt::recovery::LearnedLimits,
     context_files: parking_lot::Mutex<Arc<runtime::ContextFilesCache>>,
     pub plugin_prompt: parking_lot::Mutex<Option<prompt::prefix::PluginPrompt>>,
     pub reminders: tokio::sync::Mutex<crate::system_prompt::reminder::ReminderState>,

@@ -301,6 +301,8 @@ pub struct SessionState {
     pub(crate) synthetic_rev: u64,
     pub(crate) reset_start: usize,
     pub(crate) reasoning_start: usize,
+    /// 此索引之前的图片和音视频不再进入模型上下文。
+    pub(crate) media_start: usize,
     pub(crate) compact_end: usize,
     /// 继承摘要的局部裁剪不能移动原始请求的查找终点，否则新用户消息会挤掉旧摘要的依据。
     pub(crate) summary_end: usize,
@@ -622,6 +624,7 @@ impl SessionState {
             synthetic_rev: 0,
             reset_start: 0,
             reasoning_start: 0,
+            media_start: 0,
             compact_end: 0,
             summary_end: 0,
             has_reset: false,
@@ -958,6 +961,7 @@ impl SessionState {
                 self.reset_start = self.transcript.len();
                 self.context_start = self.reset_start;
                 self.reasoning_start = self.reset_start;
+                self.media_start = self.reset_start;
                 self.summary_end = self.reset_start;
                 self.ptc_state.clear();
                 self.ptc_state_bytes = 0;
@@ -986,6 +990,11 @@ impl SessionState {
             Entry::ReasoningBoundary { .. } => {
                 self.reasoning_start = self.transcript.len();
                 // 剥离旧思考块会改变下一轮实际重放的历史负载，作废旧上游锚点。
+                self.anchor = None;
+            }
+            Entry::MediaBoundary { .. } => {
+                self.media_start = self.transcript.len();
+                self.synthetic_rev = self.synthetic_rev.wrapping_add(1);
                 self.anchor = None;
             }
             Entry::ClmContext { content, .. } => {
@@ -1647,11 +1656,15 @@ impl SessionState {
     /// 读取指定 transcript 条目的模型视图消息：带包装文本且已缓存时 O(1) 复用，否则回退即时构造。
     pub(crate) fn context_message(&self, index: usize) -> Option<moc_llm::Message> {
         let entry = self.transcript.get(index)?;
-        sanitize_context_message(
+        let mut message = sanitize_context_message(
             entry,
             self.wrapped_context_messages.get(&index),
             self.suspended_wait_at(index),
-        )
+        )?;
+        if index < self.media_start {
+            crate::compact::images::omit_media(&mut message);
+        }
+        Some(message)
     }
 
     pub(crate) fn suspended_wait_at(&self, index: usize) -> bool {

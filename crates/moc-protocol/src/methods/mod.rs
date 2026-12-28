@@ -172,6 +172,7 @@ pub use session::{
     GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, ModelSwitchOverflow, ModelUsageSummary,
     PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SessionAutonomy, SessionCompact,
     SessionCompactParams, SessionContext, SessionContextClose, SessionContextCloseParams,
+    SessionShakeMedia, SessionShakeMediaParams, SessionShakeMediaResult,
     SessionContextContent, SessionContextContentParams, SessionContextParams, SessionContextRead,
     SessionContextReadParams, SessionDelete, SessionDeleteParams, SessionDismissDegradation,
     SessionDismissDegradationParams, SessionDismissDegradationResult, SessionEngine, SessionFork,
@@ -295,6 +296,7 @@ mod tests {
             (<SessionSteer as Method>::NAME, "session/steer"),
             (<SessionUnsteer as Method>::NAME, "session/unsteer"),
             (<SessionCompact as Method>::NAME, "session/compact"),
+            (<SessionShakeMedia as Method>::NAME, "session/shake_media"),
             (<SessionContext as Method>::NAME, "session/context"),
             (
                 <SessionContextContent as Method>::NAME,
@@ -430,6 +432,7 @@ mod tests {
         client::<AgentRetry>();
         client::<AgentWait>();
         client::<SessionCompact>();
+        client::<SessionShakeMedia>();
         client::<SessionContextContent>();
         client::<SessionContextRead>();
         client::<SessionContextClose>();

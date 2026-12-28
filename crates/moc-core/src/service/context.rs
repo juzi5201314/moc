@@ -391,7 +391,12 @@ pub(crate) async fn content(
     let snapshot = snapshot(inner, &ctx, &params.session_id).await?;
     let session_id = params.session_id.clone();
     let client = inner.client.clone();
-    let view = moc_shared::task::spawn_blocking(move || build_view(snapshot, &session_id, &client))
+    let limits = inner
+        .runtime(&session_id)
+        .await
+        .image_limits
+        .get(&snapshot.model.llm);
+    let view = moc_shared::task::spawn_blocking(move || build_view(snapshot, &session_id, &client, limits))
         .await
         .map_err(|error| {
             RpcError::new(
@@ -408,9 +413,10 @@ fn build_view(
     mut snapshot: Snapshot,
     session_id: &str,
     client: &moc_llm::Client,
+    limits: moc_llm::ImageLimits,
 ) -> Result<view::View, RpcError> {
     let usage = snapshot.usage();
-    let request = super::prompt::request::build_request(
+    let mut request = super::prompt::request::build_request(
         &snapshot.model,
         &snapshot.config,
         std::mem::take(&mut snapshot.messages),
@@ -421,6 +427,7 @@ fn build_view(
             trailing_reminders: 0,
         },
     );
+    request.options.image_limits = limits;
     let inspection = client.inspect_request(&snapshot.model.llm, &request, true);
     let mut view = outline::build(snapshot, request, inspection, usage);
     view.bound_text(view::TEXT_CACHE_BYTES).map_err(|error| {

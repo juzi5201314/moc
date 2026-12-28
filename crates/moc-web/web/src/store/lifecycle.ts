@@ -49,6 +49,7 @@ import type {
   SessionLoadResult,
   SessionPermission,
   SessionSetModelResult,
+  SessionShakeMediaResult,
   SessionSnapshot,
   SkillsCompactAction,
   SkillsCompactResult,
@@ -1169,6 +1170,18 @@ export async function compactSession(sessionId: string, model?: string): Promise
       });
     }
   }
+}
+
+export async function shakeMedia(sessionId: string): Promise<void> {
+  const result = await rpc.call<SessionShakeMediaResult>("session/shake_media", {
+    session_id: sessionId,
+  });
+  if (result.removed === 0) {
+    toast(t("slash.shake_empty"));
+    return;
+  }
+  void refreshSideData(sessionId);
+  toast.success(t("slash.shake_removed", { count: result.removed }));
 }
 
 /** 发起手动压缩并统一反馈结果（`/compact` 与上下文浮层共用）。 */

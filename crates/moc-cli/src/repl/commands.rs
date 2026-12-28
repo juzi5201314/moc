@@ -87,6 +87,7 @@ const fn is_supported_in_repl(id: CommandId) -> bool {
         | CommandId::Approve
         | CommandId::CompactSkills
         | CommandId::Compact
+        | CommandId::Shake
         | CommandId::Usage
         | CommandId::Export
         | CommandId::DebugInfo
@@ -412,6 +413,17 @@ pub(super) async fn run_command(
             for warning in result.warnings {
                 eprintln!("{}", t!("cli.cmd.warning", msg = warning));
             }
+        }
+        CommandId::Shake => {
+            if argument.trim() != "media" {
+                bail!("{}", t!("core.history.shake_usage"));
+            }
+            let result = client
+                .call::<moc_protocol::SessionShakeMedia>(moc_protocol::SessionShakeMediaParams {
+                    session_id: session.id.clone(),
+                })
+                .await?;
+            println!("{}", result.notice());
         }
         CommandId::Compact => {
             let trimmed = argument.trim();

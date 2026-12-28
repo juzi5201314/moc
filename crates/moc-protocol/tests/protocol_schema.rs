@@ -180,6 +180,7 @@ fn register_all(
     client::<SessionRewind>(generator, client_map);
     client::<SessionFork>(generator, client_map);
     client::<SessionCompact>(generator, client_map);
+    client::<SessionShakeMedia>(generator, client_map);
     client::<SessionGoal>(generator, client_map);
     client::<SwarmStart>(generator, client_map);
     client::<SwarmControl>(generator, client_map);

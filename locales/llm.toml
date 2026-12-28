@@ -453,6 +453,7 @@ gemini_no_image = { zh = "Gemini 响应未包含生成图片（%{detail}）", en
 
 [llm.img]
 diag_body = { zh = "请求体 %{body}（上限 %{limit}）", en = "body %{body} (limit %{limit})" }
+limit_hint = { zh = "请减少图片或缩小尺寸。也可用 /shake media 从上下文移除已有媒体，再用 /retry 继续。", en = "Send fewer or smaller images, or run /shake media to remove existing media from context, then /retry." }
 diag_images = { zh = "，图片 %{images} 张", en = ", %{images} images" }
 diag_images_history = { zh = "，图片 %{images} 张（历史 %{history} 张）", en = ", %{images} images (%{history} from history)" }
 diag_wait = { zh = "，等待 %{wait}s", en = ", waited %{wait}s" }

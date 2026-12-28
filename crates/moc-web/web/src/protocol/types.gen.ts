@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 26220b160a3ab4d8
+// schema sha256: 70ff8358c3342d68
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -8207,6 +8207,24 @@ export interface SessionSetPermissionParams {
   clear_grants?: boolean;
   permission: SessionPermission;
   session_id: string;
+}
+/**
+ * 媒体裁剪只作用于指定会话。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionShakeMediaParams".
+ */
+export interface SessionShakeMediaParams {
+  session_id: string;
+}
+/**
+ * 本次移除的媒体数。没有新增媒体时返回零，不写入记录。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionShakeMediaResult".
+ */
+export interface SessionShakeMediaResult {
+  removed: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

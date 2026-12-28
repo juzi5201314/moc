@@ -468,6 +468,8 @@ export const en: Record<MsgKey, string> = {
   "slash.compacted": "Context compacted: {before} → {after} tokens.",
   "slash.compact_empty": "No conversation history to compact yet.",
   "slash.compact_failed": "Compaction failed: {error}",
+  "slash.shake_removed": "Removed {count} media attachments from context. History is unchanged.",
+  "slash.shake_empty": "No media to remove from context.",
   "slash.no_plan": "No plan awaiting review.",
   "slash.plugins_reloaded": "Plugins reloaded.",
   "slash.plugins_failed": "Plugin reload failed: {error}",

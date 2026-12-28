@@ -794,6 +794,7 @@ retry.desc = { zh = "基于当前上下文继续执行", en = "Continue with the
 compact_skills.desc = { zh = "手动压缩 skills 目录或清理摘要缓存", en = "Compact the skills catalog or clean the summary cache" }
 compact.usage = { zh = "[model]", en = "[model]" }
 compact.desc = { zh = "手动压缩当前上下文，可指定仅用于本次压缩的模型与思考等级", en = "Manually compact context, optionally using a specific model and thinking level" }
+shake.desc = { zh = "从上下文移除已有图片和音视频，保留原始记录", en = "Remove existing images, audio and video from context without changing history" }
 tools.desc = { zh = "查看下一轮请求实际开放的工具列表", en = "Show the tools exposed in the next request" }
 context.desc = { zh = "查看上下文 token 占用与来源正文", en = "Show context token usage and source content" }
 usage.desc = { zh = "查看当前会话各模型的用量与速度统计", en = "Show current session model usage and speed stats" }

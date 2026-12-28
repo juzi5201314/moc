@@ -149,6 +149,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "clm_context",
     "reset_boundary",
     "reasoning_boundary",
+    "media_boundary",
     "agent_yield",
     "fusion_anchor",
     "fusion_pending",
@@ -601,6 +602,14 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
         "reasoning_boundary" => {
             ensure_empty(&map, &["id", "parent_id", "at_ms"])?;
             Ok(Entry::ReasoningBoundary {
+                id,
+                parent_id,
+                at_ms,
+            })
+        }
+        "media_boundary" => {
+            ensure_empty(&map, &["id", "parent_id", "at_ms"])?;
+            Ok(Entry::MediaBoundary {
                 id,
                 parent_id,
                 at_ms,

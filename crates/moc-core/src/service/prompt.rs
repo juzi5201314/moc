@@ -20,7 +20,7 @@ pub(crate) mod persistent;
 pub(crate) mod prefix;
 mod preview;
 pub(crate) use preview::script_calls;
-mod recovery;
+pub(super) mod recovery;
 mod reminders;
 pub(crate) mod request;
 mod stream;

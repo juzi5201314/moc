@@ -484,6 +484,29 @@ pub(super) fn dispatch_command(
                 let _ = events.send(AppEvent::SkillsCompacted(result));
             });
         }
+        CommandId::Shake => {
+            if rest.trim() != "media" {
+                app.set_notice(t!("core.history.shake_usage"));
+                return;
+            }
+            let session_id = session_id.expect("needs_session 已校验");
+            let client = connection.client.clone();
+            let events = app.events.clone();
+            app.inflight_session_ops.insert(session_id.clone());
+            moc_shared::task::spawn(async move {
+                let outcome = client
+                    .call::<moc_protocol::SessionShakeMedia>(moc_protocol::SessionShakeMediaParams {
+                        session_id: session_id.clone(),
+                    })
+                    .await;
+                let notice = outcome.as_ref().ok().map(|result| result.notice());
+                let _ = events.send(AppEvent::SessionControlSettled {
+                    session_id,
+                    notice,
+                    result: outcome.map(|_| None).map_err(|error| error.to_string()),
+                });
+            });
+        }
         CommandId::Compact => {
             // needs_session 已在分派前检查。
             let session_id = session_id.expect("needs_session 已校验");

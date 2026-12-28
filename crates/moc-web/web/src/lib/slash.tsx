@@ -53,6 +53,7 @@ import {
   setSessionAutonomy,
   setSessionGrill,
   setSessionPermission,
+  shakeMedia,
   togglePlanMode,
   triggerSessionCompact,
 } from "@/store/lifecycle";
@@ -661,6 +662,13 @@ export function runSlash(
       break;
     case "retry":
       void retrySession(sessionId);
+      break;
+    case "shake":
+      if (args.trim() !== "media") {
+        toast.error(t("slash.usage", { usage: "/shake media" }));
+        break;
+      }
+      void shakeMedia(sessionId).catch((error) => toast.error(errorText(error)));
       break;
     case "compact": {
       const trimmed = args.trim();

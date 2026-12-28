@@ -69,6 +69,7 @@
 | `/swarm [任务\|off]` | 启动同工作区蜂群、打开原生看板或停止保留历史（详见 [蜂群协作](swarm.md)） |
 | `/retry` | 从当前上下文续跑；上次回复中断或出错时先清理半截内容，也会级联恢复挂起的子代理 |
 | `/compact [model]` | 手动压缩上下文；可附带 `<provider>/<model>[:<level>]` 临时换模型压缩，完成后交还当前模型 |
+| `/shake media` | 本地移除当前上下文中的图片、音频和视频，不改动原始记录，也不调用模型 |
 | `/compact-skills [compact\|force\|cleanup [all]]` | 增量压缩、重压或清理技能目录触发摘要缓存 |
 | `/context` | 打开真实上下文分布面板（按 `AGENTS.md` / `tools` / `system` / `skills` / `plugins` / `messages` 分组钻取，按 `r` 刷新） |
 | `/tools` / `/features` | 查看下一轮开放给模型的工具列表 / 特性状态与大致上下文开销 |

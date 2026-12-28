@@ -37,6 +37,7 @@ pub(super) struct Attempts {
     pub number: u32,
     pub retry: RetryBudget,
     pub prepared: Option<moc_llm::PreparedStream>,
+    pub images: moc_llm::RequestDiagnostics,
 }
 
 /// 只有返回的响应可以提交；失败路径已释放流并撤销全部工具预览。
@@ -137,6 +138,7 @@ impl Transport<'_> {
             started,
         );
         let prepared = attempts.prepared.as_ref().expect("请求体已准备");
+        attempts.images = prepared.diagnostics();
         let streamed = tokio::select! {
             biased;
             _ = op.cancel.cancelled() => None,

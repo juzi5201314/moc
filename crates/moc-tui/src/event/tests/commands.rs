@@ -60,6 +60,14 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
     assert_eq!(h.app.notice.as_deref(), Some("暂无可压缩的对话历史"));
     assert!(!h.app.inflight_session_ops.contains(&h.session));
     assert_eq!(h.upstream.received_requests().await.unwrap().len(), before);
+    execute_command(&mut h.app, &h.connection, "/shake media".into());
+    let event = h.settle().await;
+    assert!(
+        matches!(&event, AppEvent::SessionControlSettled { result: Ok(_), notice: Some(notice), .. } if notice == "上下文中没有需要移除的媒体")
+    );
+    crate::interaction::handle_event(&mut h.app, &h.connection, event);
+    assert!(!h.app.inflight_session_ops.contains(&h.session));
+    assert_eq!(h.upstream.received_requests().await.unwrap().len(), before);
     h.shutdown().await;
 }
 

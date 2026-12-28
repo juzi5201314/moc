@@ -954,6 +954,15 @@ pub trait AgentService: Send + Sync + 'static {
         params: SessionCompactParams,
     ) -> ServiceFuture<'_, Result<CompactResult, RpcError>>;
 
+    /// 不调用模型，移除当前上下文已有的图片和音视频。
+    fn session_shake_media(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::methods::SessionShakeMediaParams,
+    ) -> ServiceFuture<'_, Result<crate::methods::SessionShakeMediaResult, RpcError>> {
+        not_supported()
+    }
+
     /// 当前会话下一轮请求的工具定义；与提示发送共用工具过滤逻辑。
     fn session_tools(
         &self,

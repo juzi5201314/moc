@@ -202,6 +202,7 @@ define_routes![
     (SessionPlanReviewCancel, SessionPlanReviewCancel, handle_session_plan_review_cancel, session_plan_review_cancel),
     (SessionPlanReviews, SessionPlanReviews, handle_session_plan_reviews, session_plan_reviews),
     (SessionCompact, SessionCompact, handle_session_compact, session_compact),
+    (SessionShakeMedia, SessionShakeMedia, handle_session_shake_media, session_shake_media),
     (SessionTools, SessionTools, handle_session_tools, session_tools),
     (SessionContext, SessionContext, handle_session_context, session_context),
     (SessionContextContent, SessionContextContent, handle_session_context_content, session_context_content),

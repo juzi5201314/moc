@@ -109,6 +109,7 @@ impl AgentService for Core {
                 | <SessionRetry as Method>::NAME
                 | <SessionBash as Method>::NAME
                 | <SessionCompact as Method>::NAME
+                | <moc_protocol::SessionShakeMedia as Method>::NAME
                 | <SessionReask as Method>::NAME
                 | <SessionPlanApprove as Method>::NAME
                 | <PluginRunCommand as Method>::NAME
@@ -1605,6 +1606,44 @@ impl AgentService for Core {
         })
     }
 
+    fn session_shake_media(
+        &self,
+        ctx: RequestContext,
+        params: moc_protocol::SessionShakeMediaParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionShakeMediaResult, RpcError>> {
+        Box::pin(async move {
+            let id = params.session_id;
+            self.inner
+                .ensure_control_allowed(ctx.connection_id(), &id)?;
+            control::check_session_action(&self.inner, &id, SessionAction::Compact).await?;
+            let core = self.clone();
+            self.run_admitted_operation(
+                &ctx,
+                &id,
+                OperationAdmission::Main,
+                |op, guard| async move {
+                    let _guard = guard;
+                    let sessions = &core.inner.sessions;
+                    let id = &op.session_id;
+                    let record = sessions.get(id).await.map_err(to_rpc)?;
+                    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+                    sessions
+                        .ensure_write_lease(id, &record, &op.capabilities.frontend)
+                        .await
+                        .map_err(|error| write_lease_error(&core, id, &record, error))?;
+                    let removed = compact::images::pending_media(&*record.state.lock().await);
+                    if removed > 0 {
+                        sessions
+                            .append(id, crate::session::entries::EntryPayload::MediaBoundary)
+                            .await
+                            .map_err(to_rpc)?;
+                    }
+                    Ok(moc_protocol::SessionShakeMediaResult { removed })
+                },
+            )
+            .await
+        })
+    }
     fn session_compact(
         &self,
         ctx: RequestContext,

@@ -258,6 +258,7 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
         | Entry::FastModeChange { .. }
         | Entry::ResetBoundary { .. }
         | Entry::ReasoningBoundary { .. }
+        | Entry::MediaBoundary { .. }
         | Entry::FusionAnchor { .. }
         | Entry::FusionPending { .. } => 96,
     }
