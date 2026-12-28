@@ -98,6 +98,9 @@ async fn video_reference_is_reused_and_scoped_to_provider_headers() {
             json!({"type":"input_video_reference","execution":"server","file_id":"file-example"})
         );
     }
+    for upload in server.received_requests().await.unwrap() {
+        assert!(!String::from_utf8_lossy(&upload.body).contains("expires_after"));
+    }
     std::fs::remove_file(file(&req)).unwrap();
 }
 

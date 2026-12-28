@@ -46,7 +46,7 @@ max_request_bytes = 2097152 # 整份请求上限 2 MiB（含文本、工具定�
 
 | API 协议 | 支持范围与传输方式 |
 |---|---|
-| `openai_responses` | 视频经 Files API 上传（`input_video_reference` + `video_read`，请求 24 小时过期）；小音频走 `input_audio.audio_url`，大音频走文件 ID（音频上限 100 MiB） |
+| `openai_responses` | 视频经 Files API 上传（`input_video_reference` + `video_read`）；小音频走 `input_audio.audio_url`，大音频走文件 ID（音频上限 100 MiB）。上传文件的保留期限由上游决定。 |
 | `gemini_generate_content` | 短片与音频优先内联；Base64 总量超 16 MiB 或请求预算一半时，经 Gemini Files API 上传并发送 `fileData`（**Vertex AI 仅支持预算内内联**） |
 | `openai_chat` | 仅支持预算内的 MP3、WAV 音频 |
 | `anthropic_messages` | **不支持音视频原文**，仅发送路径 |
