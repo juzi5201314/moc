@@ -120,6 +120,23 @@ pub(crate) fn run_prompt_with_lock(
     if record.retired_actor() {
         return Err(to_rpc(crate::CoreError::ArchivedActor));
     }
+    if let Some(wt) = record.state.lock().await.session.worktree.as_ref() {
+        match wt.status {
+            moc_protocol::SessionWorktreeStatus::PrepareFailed => {
+                return Err(RpcError::new(
+                    moc_protocol::RpcErrorCode::InvalidRequest.code(),
+                    moc_i18n::t!("core.worktree.err_prepare_failed_block").into_owned(),
+                ));
+            }
+            moc_protocol::SessionWorktreeStatus::Cleaned => {
+                return Err(RpcError::new(
+                    moc_protocol::RpcErrorCode::InvalidRequest.code(),
+                    moc_i18n::t!("core.worktree.err_cleaned_block").into_owned(),
+                ));
+            }
+            _ => {}
+        }
+    }
     let session_id = params.session_id.clone();
     let op_kind = if matches!(run, PromptRun::Retry | PromptRun::SwarmRetry) {
         OperationKind::Retry

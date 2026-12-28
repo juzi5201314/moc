@@ -1334,6 +1334,29 @@ impl CoreInner {
                 manager.shutdown().await;
             }
         }
+
+        // 4. 低频零风险工作树自动回收（每 30 分钟最多执行一次，仅清理已合并/零提交 + 干净 + 无锁 + 超宽限期）。
+        const WORKTREE_GC_INTERVAL_MS: u64 = 30 * 60 * 1000;
+        if self.config().worktree.auto_gc_enabled {
+            let last_gc = self.last_worktree_gc_ms.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(last_gc) >= WORKTREE_GC_INTERVAL_MS
+                && self
+                    .last_worktree_gc_ms
+                    .compare_exchange(last_gc, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                let _ = crate::worktree::gc::run_gc(
+                    self,
+                    &moc_protocol::WorkspaceWorktreeGcParams {
+                        cwd: None,
+                        all_repos: true,
+                        dry_run: false,
+                        include_unexpired_clean: false,
+                    },
+                )
+                .await;
+            }
+        }
     }
 
     /// 沿 `parent_session_id` 向上回溯至顶层根会话，让 `browser` 子代理与主会话共享同一浏览器视图。

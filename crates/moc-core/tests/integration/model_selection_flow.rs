@@ -29,6 +29,7 @@ async fn create(client: &ClientHandle, model: Option<&str>, plan_active: bool) -
             plan_active,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap()
@@ -81,6 +82,7 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .is_err()

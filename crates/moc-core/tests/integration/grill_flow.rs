@@ -86,6 +86,7 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
             plan_active: true,
             grill: GrillIntensity::Balanced,
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("创建带 Grill 的计划会话");
@@ -328,6 +329,7 @@ async fn grill_rejects_outside_plan_and_without_ask_capability() {
             plan_active: false,
             grill: GrillIntensity::Balanced,
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect_err("非 Plan 新建会话不得激活 Grill");

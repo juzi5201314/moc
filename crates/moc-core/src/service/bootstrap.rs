@@ -220,6 +220,14 @@ impl moc_web_host::WebHost for Core {
                 .map_err(|error| error.to_string())
         })
     }
+
+    fn worktree_env(&self, cwd: &std::path::Path) -> Vec<(String, String)> {
+        let config = self
+            .inner
+            .project_config(cwd)
+            .unwrap_or_else(|_| self.inner.config());
+        crate::worktree::hydrate::resolve_worktree_env(cwd, &config)
+    }
 }
 
 impl Core {
@@ -529,8 +537,15 @@ impl Core {
             report_sink,
             pricing,
             pricing_sync_started: std::sync::atomic::AtomicBool::new(false),
+            last_worktree_gc_ms: std::sync::atomic::AtomicU64::new(0),
         });
         inner.ensure_maintenance();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let startup_inner = Arc::clone(&inner);
+            handle.spawn(async move {
+                crate::worktree::gc::reconcile_on_startup(&startup_inner).await;
+            });
+        }
         let weak_inner = Arc::downgrade(&inner);
         inner
             .sessions
@@ -592,6 +607,8 @@ impl Core {
                         } else if let Entry::TitleChange { title, .. } = entry {
                             // 和 HistoryReset 在同一提交点排序，避免已回退的标题通知迟到。
                             hub.publish(None, SessionUpdate::TitleChanged { title });
+                        } else if let Entry::WorktreeChange { cwd, worktree, .. } = entry {
+                            hub.publish(None, SessionUpdate::WorktreeChanged { cwd, worktree });
                         }
                     }
                     crate::session::SessionCommitEvent::Rewritten(Some(reason)) => {
@@ -609,6 +626,7 @@ impl Core {
         self.inner
             .hibernating
             .store(true, std::sync::atomic::Ordering::Release);
+        crate::worktree::gc::cleanup_ephemeral_on_shutdown(&self.inner).await;
         self.inner.supervisor.clear_all();
         let loaded_ids: Vec<String> = self.inner.runtimes.lock().await.keys().cloned().collect();
         for id in &loaded_ids {

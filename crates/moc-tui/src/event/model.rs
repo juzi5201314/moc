@@ -75,6 +75,7 @@ pub(super) fn request_session_model(
                     plan_active,
                     grill: moc_protocol::GrillIntensity::Off,
                     fast_mode: false,
+                    worktree: None,
                 },
             )
             .await

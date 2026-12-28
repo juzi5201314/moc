@@ -45,6 +45,7 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -417,6 +418,7 @@ async fn alt_m_cycles_the_session_engine() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -516,6 +518,7 @@ async fn engine_menu_switches_the_session_engine() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();

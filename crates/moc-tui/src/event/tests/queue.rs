@@ -85,6 +85,7 @@ async fn closing_modal_resumes_queue_after_turn_finishes() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();
@@ -174,6 +175,7 @@ async fn ask_command_queues_a_read_only_prompt() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();

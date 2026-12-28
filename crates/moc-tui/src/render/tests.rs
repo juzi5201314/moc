@@ -156,6 +156,7 @@ fn prompt_resource_refs_render_and_map_atomically() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     app.refs.take_missing("ses_test", "@src/main.rs");
     app.refs.store(
@@ -220,6 +221,7 @@ fn terminal_title_reflects_app_state() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     assert_eq!(terminal_title(&app), "moc — myproject");
 
@@ -356,6 +358,7 @@ fn status_legend_hit_area_carries_the_menu() {
         created_at_ms: 0,
         updated_at_ms: 0,
         lock: None,
+        worktree: None,
     });
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("构造测试终端");
     let mut view = ScrollbackView::new();

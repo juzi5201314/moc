@@ -179,6 +179,19 @@ fn rank(key: &str) -> usize {
         "override" => 0,
         "append" => 1,
         "co_author" => 0,
+        // 受管工作树与缓存
+        "base_dir" => 0,
+        "branch_prefix" => 1,
+        "cargo_target" => 2,
+        "cow_clone_deps" => 3,
+        "offline_install_fallback" => 4,
+        "copy_ignored" => 5,
+        "symlink" => 6,
+        "setup" => 8,
+        "auto_gc_enabled" => 9,
+        "auto_gc_grace_hours" => 10,
+        "warn_max_per_repo" => 11,
+        "warn_max_disk_mib" => 12,
         // MCP 与插件
         "user_config" => 1,
         "project_config" => 2,
@@ -443,6 +456,7 @@ fn walk(
         match path.first().map_or("", String::as_str) {
             "tools" | "web_fetch" => t!("core.config.tabs.tools"),
             "sandbox" => t!("core.config.tabs.sandbox"),
+            "worktree" => t!("core.config.tabs.worktree"),
             "compaction" | "limits" => t!("core.config.tabs.context"),
             "context_files" | "system_prompt" | "git" => t!("core.config.tabs.instructions"),
             "defaults" | "agents" => t!("core.config.tabs.models"),
@@ -567,6 +581,12 @@ fn walk(
         "on_denied" if path.first().is_some_and(|part| part == "sandbox") => &[
             ("ask", "core.config.opt.on_denied.ask"),
             ("deny", "core.config.opt.on_denied.deny"),
+        ],
+        "cargo_target" if path.first().is_some_and(|part| part == "worktree") => &[
+            ("shared_main", "core.config.opt.cargo_target.shared_main"),
+            ("cow_or_shared", "core.config.opt.cargo_target.cow_or_shared"),
+            ("shared_pool", "core.config.opt.cargo_target.shared_pool"),
+            ("isolated", "core.config.opt.cargo_target.isolated"),
         ],
         "profile_mode" if path.as_slice() == ["tools", "browser", "profile_mode"] => &[
             ("persistent", "core.config.opt.browser_profile.persistent"),

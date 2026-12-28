@@ -14,6 +14,7 @@ export type SettingsSection =
   | "tools"
   | "browser"
   | "sandbox"
+  | "worktrees"
   | "context"
   | "session"
   | "mcp"
@@ -35,6 +36,8 @@ export type UiState = {
     onPickFiles?: (files: FsDirEntry[]) => void;
   };
   settings: { open: boolean; section?: SettingsSection };
+  /** 受管工作树管理器弹窗（`/worktree` 与侧栏入口）。 */
+  worktrees: { open: boolean; cwd?: string };
   palette: boolean;
   /** Ctrl+P 工作区文件快速打开浮层。 */
   quickOpen: boolean;
@@ -74,6 +77,7 @@ export const useUi = create<UiState>()((set) => ({
   compactingSessions: {},
   folderPicker: { open: false },
   settings: { open: false },
+  worktrees: { open: false },
   palette: false,
   quickOpen: false,
   modelPicker: null,

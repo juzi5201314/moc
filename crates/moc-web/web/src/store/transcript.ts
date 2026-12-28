@@ -1125,6 +1125,12 @@ subscribeSessionUpdate((params: SessionUpdateParams) => {
   if (update.type === "title_changed") {
     useSessions.getState().patchTitle(sessionId, update.title);
   }
+  if (update.type === "worktree_changed") {
+    const view = useTranscript.getState().bySession[sessionId];
+    if (view) {
+      useSessions.getState().patch({ ...view.info });
+    }
+  }
   if (update.type === "plan_submitted" || update.type === "plan_updated") {
     if (update.type === "plan_submitted" && update.plan.status === "submitted") {
       useSessionMeta.getState().clearDismissedAlerts(sessionId, { plan: true });

@@ -175,6 +175,8 @@ pub(crate) struct CoreInner {
     pub pricing: Arc<crate::pricing::PricingService>,
     /// 后台在线模型价格定时同步循环是否已启动。
     pub pricing_sync_started: AtomicBool,
+    /// 上次后台自动执行零风险工作树 GC 的 UNIX 毫秒时间戳。
+    pub last_worktree_gc_ms: AtomicU64,
 }
 
 /// 代理运行时，通过协议层的 [`moc_protocol::AgentService`] 对外提供服务。
@@ -276,7 +278,7 @@ pub(crate) mod browser_api;
 mod config_api;
 mod debug_info;
 pub(crate) mod export;
-mod git;
+pub(crate) mod git;
 pub(crate) use git::git_ignore_paths;
 mod inspect;
 mod mcp_api;
@@ -286,6 +288,7 @@ mod session_api;
 mod session_config;
 mod skills_api;
 mod usage;
+mod worktree_api;
 
 mod protocol;
 

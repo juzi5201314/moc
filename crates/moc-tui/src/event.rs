@@ -33,6 +33,8 @@ pub struct TuiOptions {
     pub initial_prompt: Option<String>,
     /// 启动覆盖显示档位；工具的 Full 按简略处理，`None` 用偏好设置。
     pub detail: Option<DetailLevel>,
+    /// 启动时在受管 Git Worktree 中创建新会话（`--worktree`）。
+    pub worktree: Option<moc_protocol::methods::SessionNewWorktreeSpec>,
 }
 
 /// 运行 TUI 直到退出。
@@ -165,6 +167,7 @@ mod clipboard;
 mod commands;
 pub(crate) use clipboard::write_osc52;
 mod modal_key;
+mod worktrees;
 
 /// 主循环。
 ///
@@ -466,6 +469,130 @@ async fn event_loop(
                             scope: SessionScope::default(),
                             picker: crate::modal::PickerState::default(),
                         }));
+                    }
+                    Some(AppEvent::WorktreesLoaded { all_repos, result }) => {
+                        if let Some(Modal::Worktrees { state }) = app.modal.as_mut()
+                            && state.all_repos == all_repos
+                        {
+                            state.loading = false;
+                            match result {
+                                Ok(list) => {
+                                    state.error = None;
+                                    state.cow_supported = list.cow_supported;
+                                    state.fs_label = list.fs_label;
+                                    state.entries = list.worktrees;
+                                    state.warnings = Some(list.warnings);
+                                    state.clamp_selection();
+                                }
+                                Err(error) => {
+                                    state.error = Some(error.to_string());
+                                }
+                            }
+                        }
+                    }
+                    Some(AppEvent::WorktreeSessionUpdated { session, notice }) => {
+                        let cwd = session.cwd.clone();
+                        if app.session.as_ref().is_some_and(|s| s.id == session.id) {
+                            app.session = Some(session);
+                            refresh_git_branch(app, &cwd);
+                        }
+                        app.set_notice(notice);
+                        if let Some(Modal::Worktrees { state }) = app.modal.as_mut() {
+                            state.loading = true;
+                            let target_cwd = state.cwd.clone();
+                            let all_repos = state.all_repos;
+                            worktrees::refresh_modal(app, connection, target_cwd, all_repos);
+                        }
+                    }
+                    Some(AppEvent::WorktreeRolledBack { deleted_session_id }) => {
+                        app.attached_sessions.remove(&deleted_session_id);
+                        app.set_notice(t!("tui.worktree.removed_notice"));
+                        if app
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.id == deleted_session_id)
+                        {
+                            let base_cwd = worktrees::current_repo_cwd(app);
+                            let client = connection.client.clone();
+                            let events = app.events.clone();
+                            let yolo = app.preferences.yolo;
+                            let engine = app.startup_engine;
+                            moc_shared::task::spawn(async move {
+                                if let Ok(info) = crate::protocol::new_session(
+                                    &client,
+                                    yolo,
+                                    moc_protocol::SessionNewParams {
+                                        cwd: Some(base_cwd),
+                                        model: None,
+                                        title: None,
+                                        engine,
+                                        plan_active: false,
+                                        grill: moc_protocol::GrillIntensity::Off,
+                                        fast_mode: false,
+                                        worktree: None,
+                                    },
+                                )
+                                .await
+                                {
+                                    let _ =
+                                        attach_and_notify(&client, &events, &info.id, false).await;
+                                    let _ = events.send(AppEvent::Loaded(
+                                        info,
+                                        Vec::new(),
+                                        false,
+                                        None,
+                                        Vec::new(),
+                                        false,
+                                        None,
+                                    ));
+                                }
+                            });
+                        }
+                    }
+                    Some(AppEvent::WorktreeGcCompleted(result)) => {
+                        match result {
+                            Ok(gc) => {
+                                if gc.removed_ids.is_empty() {
+                                    app.set_notice(t!("tui.worktree.gc_none"));
+                                } else {
+                                    let freed =
+                                        crate::modal::format_worktree_bytes(gc.freed_bytes);
+                                    app.set_notice(
+                                        t!(
+                                            "tui.worktree.gc_done_fmt",
+                                            cleaned = gc.removed_ids.len(),
+                                            freed = freed
+                                        )
+                                        .into_owned(),
+                                    );
+                                }
+                            }
+                            Err(error) => app.set_error_notice(
+                                t!("tui.worktree.action_failed_fmt", err = error.to_string())
+                                    .into_owned(),
+                            ),
+                        }
+                        if let Some(Modal::Worktrees { state }) = app.modal.as_mut() {
+                            state.loading = true;
+                            let target_cwd = state.cwd.clone();
+                            let all_repos = state.all_repos;
+                            worktrees::refresh_modal(app, connection, target_cwd, all_repos);
+                        }
+                    }
+                    Some(AppEvent::WorktreeRemoved(result)) => {
+                        match result {
+                            Ok(_) => app.set_notice(t!("tui.worktree.removed_notice")),
+                            Err(error) => app.set_error_notice(
+                                t!("tui.worktree.action_failed_fmt", err = error.to_string())
+                                    .into_owned(),
+                            ),
+                        }
+                        if let Some(Modal::Worktrees { state }) = app.modal.as_mut() {
+                            state.loading = true;
+                            let target_cwd = state.cwd.clone();
+                            let all_repos = state.all_repos;
+                            worktrees::refresh_modal(app, connection, target_cwd, all_repos);
+                        }
                     }
                     Some(AppEvent::SubagentsLoaded(result)) => match result {
                         Ok(agents) => {

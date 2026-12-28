@@ -469,6 +469,7 @@ async fn continuation_hold_yields_to_queued_prompt_and_releases_on_disconnect() 
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap()

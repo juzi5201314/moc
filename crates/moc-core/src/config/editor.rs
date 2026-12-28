@@ -63,10 +63,20 @@ pub fn read_document(boot: &CoreConfig, scope: ConfigScope, cwd: &Path) -> Resul
     serde_json::to_value(document).map_err(|error| CoreError::Config(error.to_string()))
 }
 
+fn effective_project_root(cwd: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    if let Some(main_root) = crate::service::git::main_repo_root_fast(&canonical)
+        && main_root != canonical
+    {
+        return main_root;
+    }
+    cwd.to_path_buf()
+}
+
 fn path(home: &Path, cwd: &Path, scope: ConfigScope) -> PathBuf {
     match scope {
         ConfigScope::Global => home.join("config.toml"),
-        ConfigScope::Project => cwd.join(".moc/config.toml"),
+        ConfigScope::Project => effective_project_root(cwd).join(".moc/config.toml"),
     }
 }
 
@@ -134,7 +144,7 @@ fn build_layers(
     let defaults = defaults_table();
     let overlays = read_overlays(&boot.overlays)?;
     let other_path = match scope {
-        ConfigScope::Global => cwd.join(".moc/config.toml"),
+        ConfigScope::Global => effective_project_root(cwd).join(".moc/config.toml"),
         ConfigScope::Project => home.join("config.toml"),
     };
     let other_raw = read_optional_toml(&other_path)?;
@@ -396,7 +406,7 @@ fn save_inner(
             user_home,
             boot.overlays.clone(),
         )?;
-        super::validate_sandbox_boundaries(&resolved.sandbox, cwd)?;
+        super::validate_sandbox_boundaries(&resolved.sandbox, cwd, &resolved.worktree_dir)?;
         resolved
     } else {
         ResolvedConfig::from_merged(

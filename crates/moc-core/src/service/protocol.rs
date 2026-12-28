@@ -6,7 +6,7 @@ use super::operation::{OperationAdmission, OperationGuard};
 use super::{
     Core, bash, browser_api, btw, config_api, context, debug_info, export, git, history, inspect,
     management, mcp_api, mode, plugin_api, prompt, resource_api, session_api, session_config,
-    usage,
+    usage, worktree_api,
 };
 use crate::compact;
 use crate::session::store::now_ms;
@@ -48,7 +48,11 @@ use moc_protocol::methods::{
     SwarmViewResult, UnsteerParams, UnsteerResult, WebStateDocument, WebStateGetParams,
     WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
     WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
-    WorkspaceGitSwitchResult,
+    WorkspaceGitSwitchResult, WorkspaceWorktreeCleanParams, WorkspaceWorktreeCleanResult,
+    WorkspaceWorktreeGcParams, WorkspaceWorktreeGcResult, WorkspaceWorktreeListParams,
+    WorkspaceWorktreeListResult, WorkspaceWorktreePrepareActionParams,
+    WorkspaceWorktreePrepareActionResult, WorkspaceWorktreeRecreateParams,
+    WorkspaceWorktreeRecreateResult, WorkspaceWorktreeRemoveParams, WorkspaceWorktreeRemoveResult,
 };
 use moc_protocol::{
     Admission, AgentService, Method, RequestContext, RpcError, RpcErrorCode, ServiceFuture,
@@ -1075,6 +1079,56 @@ impl AgentService for Core {
         Box::pin(async move {
         Ok(git::git_switch(&self.inner, params).await)
         })
+    }
+
+    fn workspace_worktree_list(
+        &self,
+        _ctx: RequestContext,
+        params: WorkspaceWorktreeListParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeListResult, RpcError>> {
+        Box::pin(async move { worktree_api::workspace_worktree_list(self, params).await })
+    }
+
+    fn workspace_worktree_prepare_action(
+        &self,
+        ctx: RequestContext,
+        params: WorkspaceWorktreePrepareActionParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreePrepareActionResult, RpcError>> {
+        Box::pin(
+            async move { worktree_api::workspace_worktree_prepare_action(self, ctx, params).await },
+        )
+    }
+
+    fn workspace_worktree_clean(
+        &self,
+        ctx: RequestContext,
+        params: WorkspaceWorktreeCleanParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeCleanResult, RpcError>> {
+        Box::pin(async move { worktree_api::workspace_worktree_clean(self, ctx, params).await })
+    }
+
+    fn workspace_worktree_recreate(
+        &self,
+        ctx: RequestContext,
+        params: WorkspaceWorktreeRecreateParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeRecreateResult, RpcError>> {
+        Box::pin(async move { worktree_api::workspace_worktree_recreate(self, ctx, params).await })
+    }
+
+    fn workspace_worktree_remove(
+        &self,
+        _ctx: RequestContext,
+        params: WorkspaceWorktreeRemoveParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeRemoveResult, RpcError>> {
+        Box::pin(async move { worktree_api::workspace_worktree_remove(self, params).await })
+    }
+
+    fn workspace_worktree_gc(
+        &self,
+        _ctx: RequestContext,
+        params: WorkspaceWorktreeGcParams,
+    ) -> ServiceFuture<'_, Result<WorkspaceWorktreeGcResult, RpcError>> {
+        Box::pin(async move { worktree_api::workspace_worktree_gc(self, params).await })
     }
 
     fn session_new(

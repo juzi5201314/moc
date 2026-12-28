@@ -6,6 +6,7 @@ import { ChatThread } from "@/components/chat/chat-thread";
 import { ComposerBar } from "@/components/chat/composer-bar";
 import { SessionHeader, SubagentFocusHeader } from "@/components/chat/session-header";
 import { WelcomeView } from "@/components/chat/welcome";
+import { WorktreeBanner } from "@/components/chat/worktree-banner";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DeleteSessionDialog } from "@/components/dialogs/delete-session-dialog";
 import { DeleteWorkspaceDialog } from "@/components/dialogs/delete-workspace-dialog";
@@ -64,6 +65,9 @@ const DoctorDialog = lazy(() =>
 );
 const MonitorDialog = lazy(() =>
   import("@/components/dialogs/monitor-dialog").then((m) => ({ default: m.MonitorDialog })),
+);
+const WorktreesDialog = lazy(() =>
+  import("@/components/worktrees/worktrees-dialog").then((m) => ({ default: m.WorktreesDialog })),
 );
 
 const EMPTY_FOCUS_STACK: readonly string[] = [];
@@ -127,6 +131,7 @@ export function App() {
   const featuresOpen = useUi((state) => state.features);
   const doctorOpen = useUi((state) => state.doctor);
   const monitorOpen = useUi((state) => state.monitor);
+  const worktreesOpen = useUi((state) => state.worktrees.open);
   const contextDialogOpen = useUi((state) => state.contextDialog !== null);
   const settingsOpen = useUi((state) => state.settings.open);
   const active = useTabs((state) => state.active);
@@ -285,6 +290,9 @@ export function App() {
                   ) : (
                     <div className="moc-fade-in flex h-full min-h-0 flex-1 flex-col">
                       <SessionHeader sessionId={sessionId} />
+                      <div className="shrink-0 px-4 empty:hidden">
+                        <WorktreeBanner sessionId={sessionId} />
+                      </div>
                       <ChatThread sessionId={sessionId} />
                       <BrowserWaitingBar sessionId={sessionId} />
                       <ComposerBar sessionId={sessionId} />
@@ -328,6 +336,9 @@ export function App() {
               </LazyModal>
               <LazyModal active={monitorOpen}>
                 <MonitorDialog />
+              </LazyModal>
+              <LazyModal active={worktreesOpen}>
+                <WorktreesDialog />
               </LazyModal>
               <LazyModal active={contextDialogOpen}>
                 <ContextDialog />

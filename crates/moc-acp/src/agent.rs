@@ -262,6 +262,7 @@ impl<B: Backend> Bridge<B> {
                 plan_active: self.options().plan,
                 grill: moc_protocol::GrillIntensity::Off,
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .map_err(|e| rpc_err(&e, None))?;
@@ -408,6 +409,7 @@ impl<B: Backend> Bridge<B> {
         let session_id = req.session_id.0.to_string();
         self.moc_call::<SessionDelete>(SessionDeleteParams {
             session_id: session_id.clone(),
+            worktree_action: Default::default(),
         })
         .await
         .map_err(|e| rpc_err(&e, Some(&session_id)))?;
@@ -603,6 +605,7 @@ mod tests {
             created_at_ms: 0,
             updated_at_ms: 0,
             lock: None,
+            worktree: None,
         }
     }
 

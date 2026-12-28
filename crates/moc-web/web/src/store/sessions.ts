@@ -15,8 +15,16 @@ import type {
   SessionStatusSummary,
 } from "@/protocol/types";
 import { pruneComposerDrafts } from "./composer-persist";
-import { applyStoredOrder, useSessionMeta } from "./session-meta";
+import { applyStoredOrder, useSessionMeta, workspaceKey } from "./session-meta";
 import { isViewingSession } from "./tabs";
+
+/** 本地草稿会话的 Worktree 意图：首条消息发送时才向 core 实际创建工作树。 */
+export type DraftWorktreeConfig = {
+  baseBranch: string;
+  remote: boolean;
+  branch?: string;
+  carryDirty: boolean;
+};
 
 /** 本地草稿会话的参数；权限默认取上次记忆（初始 `full`），不存在 Default 态。 */
 export type DraftSession = {
@@ -30,6 +38,8 @@ export type DraftSession = {
   permission: SessionPermission;
   /** 本草稿是否已被用户显式切过权限；未切过时随 web.toml 读回同步更新。 */
   permissionTouched?: boolean;
+  /** 选择「在新工作树中打开」时的目标基线与分支参数。 */
+  worktree?: DraftWorktreeConfig;
 };
 
 export type Workspace = {
@@ -146,7 +156,7 @@ function recordWorkFinished(
 
   // 全局摘要也覆盖已离开或从未打开的顶层会话。
   const meta = useSessionMeta.getState();
-  meta.bumpSession(session.cwd, session.id);
+  meta.bumpSession(workspaceKey(session), session.id);
   if (!isViewingSession(session.id)) meta.markUnread(session.id);
 }
 
@@ -170,7 +180,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     const byId = new Map(sessions.map((session) => [session.id, session]));
     const meta = useSessionMeta.getState();
     // 服务端列表和本地尚未持久化的 extra 共同决定哪些会话需要保留侧栏记录。
-    meta.prune(new Map(sessions.map(({ id, cwd }) => [id, cwd])));
+    meta.prune(new Map(sessions.map((session) => [session.id, workspaceKey(session)])));
     meta.trackSessions(sessions);
     for (const session of sessions) {
       syncDismissedAlerts(session.id, statuses[session.id], session.pending_plans ?? 0);
@@ -240,7 +250,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     if (info.parent_session_id) return;
     const { list, extra } = get();
     const existing = findSession({ list, extra }, info.id);
-    if (existing?.cwd !== info.cwd) useSessionMeta.getState().trackSessions([info]);
+    if (!existing || workspaceKey(existing) !== workspaceKey(info)) {
+      useSessionMeta.getState().trackSessions([info]);
+    }
     if (existing && !extra[info.id]) {
       set({ list: list.map((session) => (session.id === info.id ? info : session)) });
     } else {
@@ -251,7 +263,7 @@ export const useSessions = create<SessionsState>()((set, get) => ({
   bumpSession: (id) => {
     const session = findSession(get(), id);
     if (session && !session.parent_session_id) {
-      useSessionMeta.getState().bumpSession(session.cwd, id);
+      useSessionMeta.getState().bumpSession(workspaceKey(session), id);
     }
   },
 
@@ -260,7 +272,9 @@ export const useSessions = create<SessionsState>()((set, get) => ({
     const { list, extra } = get();
     const existing = findSession({ list, extra }, info.id);
     if (!existing) return;
-    if (existing.cwd !== info.cwd) useSessionMeta.getState().trackSessions([info]);
+    if (workspaceKey(existing) !== workspaceKey(info)) {
+      useSessionMeta.getState().trackSessions([info]);
+    }
     if (!extra[info.id]) {
       set({ list: list.map((session) => (session.id === info.id ? info : session)) });
     } else {
@@ -350,10 +364,8 @@ export function pinTodoSessions(
 }
 
 /**
- * 按 cwd 分组。手动添加的目录即使还没有会话也列出；
- * 搜索时只保留标题或路径命中的会话。会话和工作区按侧栏记录的顺序排列；
- * 手动标记为 Todo 的会话始终置顶于组内顶部，其余会话保持正常排序；
- * 会话活动仅调整组内顺序，工作区保持原位，新工作区追加到末尾。
+ * 按所属主仓库 / 工作目录分组（受管工作树会话归并到主仓库 `worktree.repo_root` 下）。
+ * 手动添加的目录即使还没有会话也列出；搜索时保留标题、路径或工作树分支命中的会话。
  */
 export function groupWorkspaces(
   sessions: SessionInfo[],
@@ -378,14 +390,17 @@ export function groupWorkspaces(
   for (const cwd of extraDirs) if (cwd) ensure(cwd);
   for (const session of sessions) {
     if (session.parent_session_id) continue;
+    const key = workspaceKey(session);
     if (
       needle &&
       !session.title.toLowerCase().includes(needle) &&
-      !session.cwd.toLowerCase().includes(needle)
+      !session.cwd.toLowerCase().includes(needle) &&
+      !key.toLowerCase().includes(needle) &&
+      !(session.worktree?.branch?.toLowerCase().includes(needle) ?? false)
     ) {
       continue;
     }
-    const group = ensure(session.cwd);
+    const group = ensure(key);
     group.sessions.push(session);
   }
 
@@ -409,3 +424,5 @@ export function groupWorkspaces(
 export function workspaceName(cwd: string): string {
   return cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd;
 }
+
+export { workspaceKey };

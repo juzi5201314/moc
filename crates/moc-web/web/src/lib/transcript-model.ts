@@ -417,6 +417,8 @@ export type SessionView = {
   hasTransientNotice: boolean;
   /** 活动工具的块路径索引（`toolCallId -> [rootIndex, ...childIndices]`），避免热路径递归扫描历史子调用树。 */
   activeToolPaths: Record<string, number[]>;
+  /** 受管工作树准备阶段的实时进度提示（`worktree_prepare_progress`）。 */
+  worktreeProgress?: { phase: string; detail?: string } | null;
   seq: number;
 };
 
@@ -2892,6 +2894,21 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       break;
     case "title_changed":
       view.info.title = update.title;
+      break;
+    case "worktree_prepare_progress":
+      view.worktreeProgress = {
+        phase: update.phase,
+        detail: update.detail ?? undefined,
+      };
+      break;
+    case "worktree_changed":
+      view.info.worktree = update.worktree ?? undefined;
+      if (update.cwd) {
+        view.info.cwd = update.cwd;
+      }
+      if (update.worktree?.status !== "preparing") {
+        view.worktreeProgress = null;
+      }
       break;
     case "lock_changed":
       view.holder = update.lock ?? null;

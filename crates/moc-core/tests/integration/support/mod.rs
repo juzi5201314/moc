@@ -232,6 +232,7 @@ impl Harness {
                 plan_active: false,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .unwrap()
@@ -252,6 +253,7 @@ impl Harness {
                 plan_active: true,
                 grill: Default::default(),
                 fast_mode: false,
+                worktree: None,
             })
             .await
             .unwrap()

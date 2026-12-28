@@ -152,6 +152,7 @@ fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
         reads.push(scratch.home.clone());
         reads.extend(policy.extra_read.iter().cloned());
         reads.extend(policy.extra_write.iter().cloned());
+        reads.extend(policy.worktree_write.iter().cloned());
         reads.extend(
             policy
                 .allowed_dirs
@@ -163,9 +164,9 @@ fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
         push_allow(&mut rules, "file-read-data", &reads);
         // 显式拒读连元数据一起拒：只拒 file-read-data 时 stat 仍成功，
         // `test -e`/目录列举能看到被拒内容，与 Linux 侧 Landlock 语义不一致。
-        push_deny(&mut rules, "file-read*", &policy.deny_read);
+        push_deny_with_worktree_punch(&mut rules, "file-read*", &policy.deny_read, policy);
     } else {
-        push_deny(&mut rules, "file-read*", &policy.deny_read);
+        push_deny_with_worktree_punch(&mut rules, "file-read*", &policy.deny_read, policy);
     }
 
     rules.push("(deny file-write*)".to_owned());
@@ -176,6 +177,7 @@ fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
         scratch.home.clone(),
     ];
     writes.extend(policy.extra_write.iter().cloned());
+    writes.extend(policy.worktree_write.iter().cloned());
     writes.extend(
         policy
             .allowed_dirs
@@ -185,12 +187,43 @@ fn profile(policy: &SandboxPolicy, scratch: &SandboxScratch) -> String {
     writes.extend(policy.grant_write.iter().cloned());
     writes.push(PathBuf::from("/dev"));
     push_allow(&mut rules, "file-write*", &writes);
-    push_deny(&mut rules, "file-write*", &policy.deny_write);
+    push_deny_with_worktree_punch(&mut rules, "file-write*", &policy.deny_write, policy);
 
     if !policy.network {
         rules.push("(deny network*)".to_owned());
     }
     rules.join(" ")
+}
+
+fn push_deny_with_worktree_punch(
+    rules: &mut Vec<String>,
+    operation: &str,
+    denies: &[PathBuf],
+    policy: &SandboxPolicy,
+) {
+    let mut ancestors = Vec::new();
+    let mut others = Vec::new();
+    for path in denies {
+        if super::is_strict_ancestor(path, &policy.workspace) {
+            ancestors.push(path.clone());
+        } else {
+            others.push(path.clone());
+        }
+    }
+    push_deny(rules, operation, &ancestors);
+    if !ancestors.is_empty() {
+        let mut punch = vec![policy.workspace.clone()];
+        for wt_mount in &policy.worktree_write {
+            if ancestors
+                .iter()
+                .any(|ancestor| super::is_strict_ancestor(ancestor, wt_mount))
+            {
+                punch.push(wt_mount.clone());
+            }
+        }
+        push_allow(rules, operation, &punch);
+    }
+    push_deny(rules, operation, &others);
 }
 
 fn push_allow(rules: &mut Vec<String>, operation: &str, paths: &[PathBuf]) {

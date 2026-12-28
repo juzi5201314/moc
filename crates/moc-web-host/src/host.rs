@@ -63,4 +63,8 @@ pub trait WebHost: Send + Sync + 'static {
         swarm_id: &'a str,
         seq: u64,
     ) -> BoxFuture<'a, Result<PathBuf, String>>;
+    /// 计算受管/链接工作树应注入到 WebUI 终端 PTY 的环境变量（如 `CARGO_TARGET_DIR` 与 `[worktree.env]`）。
+    fn worktree_env(&self, _cwd: &std::path::Path) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }

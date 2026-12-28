@@ -1000,6 +1000,10 @@ impl SessionState {
             Entry::FastModeChange { enabled, .. } => {
                 self.session.fast_mode = *enabled;
             }
+            Entry::WorktreeChange { cwd, worktree, .. } => {
+                self.session.cwd = cwd.clone();
+                self.session.worktree = worktree.clone();
+            }
             Entry::PlanMode { active, .. } => {
                 self.plan_active = *active;
                 if !active {

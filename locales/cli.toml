@@ -59,6 +59,9 @@ session_dir = { zh = "指定会话保存目录。", en = "Override the session s
 port = { zh = "moc web 监听端口（默认 7432，仅绑定 127.0.0.1）。", en = "Port for moc web (default 7432, binds 127.0.0.1 only)." }
 token = { zh = "为 moc web 启用访问令牌；省略值时随机生成。", en = "Require an access token for moc web; omit the value to generate one." }
 no_open = { zh = "启动 moc web 后不自动打开浏览器。", en = "Do not open a browser when moc web starts." }
+worktree = { zh = "在受管 Git Worktree 中启动新会话（可选指定基线分支，默认当前分支）。", en = "Start a new session in a managed Git worktree (optional base branch; defaults to current branch)." }
+worktree_branch = { zh = "为 --worktree 指定新分支名（省略时按前缀自动生成）。", en = "Branch name for --worktree (auto-generated from prefix when omitted)." }
+worktree_carry_dirty = { zh = "配合 --worktree 复制当前主工作区未提交改动到新工作树（不清空主目录）。", en = "Copy uncommitted working-tree changes into the new worktree without clearing the main repo." }
 
 [cli.output_format]
 text = { zh = "只输出最终回答", en = "Print only the final answer" }
@@ -109,7 +112,10 @@ desc = { zh = "查看当前会话身份、文件路径与分类存储大小", en
 desc = { zh = "将会话历史脱敏导出为 Markdown", en = "Export redacted session history as Markdown" }
 
 [cli.commands.new]
-desc = { zh = "创建新会话", en = "Create a new session" }
+desc = { zh = "创建新会话（支持 --worktree [base]）", en = "Create a new session (supports --worktree [base])" }
+
+[cli.commands.worktree]
+desc = { zh = "列出或清理受管 Git Worktree", en = "List or clean managed Git worktrees" }
 
 [cli.commands.fork]
 desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into a new independent branch" }
@@ -245,6 +251,17 @@ plugin_unavailable = { zh = "  不可用：%{error}", en = "  unavailable: %{err
 plugin_tool = { zh = "  tool %{name} [%{modes}]", en = "  tool %{name} [%{modes}]" }
 plugin_command = { zh = "  command /%{name}", en = "  command /%{name}" }
 unknown = { zh = "未知命令 `/%{name}`；输入 /help 查看命令列表。", en = "Unknown command `/%{name}`; type /help to list commands." }
+usage_new = { zh = "用法：/new [--worktree [base]] [--branch <name>] [--carry-dirty]", en = "Usage: /new [--worktree [base]] [--branch <name>] [--carry-dirty]" }
+usage_worktree = { zh = "用法：/worktree [list [--all]|clean [--force] [-D]|gc [--all] [--dry-run]|recreate|main|retry|ignore|rollback]", en = "Usage: /worktree [list [--all]|clean [--force] [-D]|gc [--all] [--dry-run]|recreate|main|retry|ignore|rollback]" }
+worktree_empty = { zh = "当前没有受管工作树。", en = "No managed worktrees found." }
+worktree_cleaned = { zh = "工作树已清理，会话历史已保留。", en = "Worktree cleaned; session history preserved." }
+worktree_recreated = { zh = "工作树已重建：%{path}", en = "Worktree recreated: %{path}" }
+worktree_switched_main = { zh = "已切换到主仓库：%{path}", en = "Switched to main repository: %{path}" }
+worktree_gc_done = { zh = "已安全回收 %{cleaned} 个工作树，释放 %{freed}（跳过 %{skipped} 个）。", en = "Cleaned %{cleaned} worktree(s), freed %{freed} (skipped %{skipped})." }
+worktree_gc_dry_run = { zh = "预演：可回收 %{cleaned} 个工作树，预计释放 %{freed}（跳过 %{skipped} 个）。", en = "Dry run: %{cleaned} worktree(s) eligible, ~%{freed} reclaimable (skipped %{skipped})." }
+worktree_prepare_failed_hint = { zh = "⚠ 工作树准备失败：%{err}（输入 /worktree retry|ignore|rollback 处理）", en = "⚠ Worktree preparation failed: %{err} (run /worktree retry|ignore|rollback)" }
+worktree_rolled_back = { zh = "工作树与当前会话已回滚删除。", en = "Worktree and session rolled back and deleted." }
+worktree_ready = { zh = "工作树已就绪：%{branch}（%{path}）", en = "Worktree ready: %{branch} (%{path})" }
 
 # ---- 行式输出渲染（SessionUpdate → bracket 行，工作区全英文）----
 

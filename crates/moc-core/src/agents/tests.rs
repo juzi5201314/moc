@@ -99,6 +99,7 @@ fn target(id: &str) -> SessionInfo {
         created_at_ms: 1,
         updated_at_ms: 1,
         lock: None,
+        worktree: None,
     }
 }
 

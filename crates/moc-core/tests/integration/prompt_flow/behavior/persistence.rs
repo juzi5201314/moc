@@ -80,6 +80,7 @@ async fn plain_text_turn_persists_authoritative_message_over_rpc() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");

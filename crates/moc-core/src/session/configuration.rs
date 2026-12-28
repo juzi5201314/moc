@@ -173,4 +173,19 @@ impl SessionTable {
         session.lock = self.external_lock(session_id, &record);
         Ok(session)
     }
+
+    /// 更新会话的工作目录与受管工作树状态，并追加可重放的 `WorktreeChange` 记录。
+    pub async fn update_worktree(
+        &self,
+        session_id: &str,
+        cwd: String,
+        worktree: Option<moc_protocol::SessionWorktreeMeta>,
+    ) -> Result<SessionInfo, CoreError> {
+        let record = self.get(session_id).await?;
+        self.append(session_id, EntryPayload::WorktreeChange { cwd, worktree })
+            .await?;
+        let mut session = record.state.lock().await.session_info();
+        session.lock = self.external_lock(session_id, &record);
+        Ok(session)
+    }
 }

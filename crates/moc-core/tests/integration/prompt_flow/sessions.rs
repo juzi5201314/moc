@@ -115,6 +115,7 @@ async fn plan_approval_defaults_to_current_session_model() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create plan session");

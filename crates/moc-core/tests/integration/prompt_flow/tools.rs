@@ -133,6 +133,7 @@ async fn plan_tools_write_then_exit_emit_review_only_on_exit() {
             plan_active: true,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create plan session");
@@ -423,6 +424,7 @@ async fn model_read_then_edit_updates_the_workspace_and_replays_tool_results() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");
@@ -693,6 +695,7 @@ async fn prompt_keeps_arguments_when_tool_name_precedes_call_id() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");

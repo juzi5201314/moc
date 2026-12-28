@@ -239,6 +239,11 @@ pub(crate) fn wrap_argv(
             push_bind(&mut args, "--bind", path, path);
         }
     }
+    for path in &policy.worktree_write {
+        if !is_within(path, &policy.workspace) {
+            push_bind(&mut args, "--bind", path, path);
+        }
+    }
     for rule in &policy.allowed_dirs {
         if let Some(path) = rule.existing_mount_path()
             && !is_within(path, &policy.workspace)
@@ -279,6 +284,65 @@ fn push_deny_masks(args: &mut Vec<OsString>, policy: &SandboxPolicy) {
         return;
     };
     let mut seen = Vec::new();
+
+    // 1. 先处理“是受管工作区严格祖先”的拒读/拒写目录（如 deny_read = ["~/.moc"]，
+    //    工作区位于 ~/.moc/worktrees/<repo>/<wt>）：遮蔽祖先目录本身，再将工作区
+    //    及位于该祖先下的 worktree_write 挂载重绑回顶层，确保兄弟路径（如 ~/.moc/config.toml）
+    //    仍然不可见/不可写，而工作区内部正常工作。
+    let mut ancestor_masked: Vec<PathBuf> = Vec::new();
+    let mut ancestor_ro_remounts: Vec<PathBuf> = Vec::new();
+    for path in &policy.deny_read {
+        if seen.iter().any(|s| s == path) || path == Path::new("/") {
+            continue;
+        }
+        if !super::is_strict_ancestor(path, &policy.workspace) {
+            continue;
+        }
+        seen.push(path.clone());
+        let Some(resolved) = resolve_access_path(path) else {
+            continue;
+        };
+        if std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir()) {
+            args.push("--tmpfs".into());
+            args.push(path.as_os_str().to_owned());
+            ancestor_masked.push(path.clone());
+            ancestor_ro_remounts.push(path.clone());
+        }
+    }
+    for path in &policy.deny_write {
+        if seen.iter().any(|s| s == path) || path == Path::new("/") {
+            continue;
+        }
+        if !super::is_strict_ancestor(path, &policy.workspace) {
+            continue;
+        }
+        seen.push(path.clone());
+        let Some(resolved) = resolve_access_path(path) else {
+            continue;
+        };
+        if std::fs::metadata(&resolved).is_ok() {
+            push_bind(args, "--ro-bind", &resolved, path);
+            ancestor_masked.push(path.clone());
+        }
+    }
+    if !ancestor_masked.is_empty() {
+        for wt_mount in &policy.worktree_write {
+            if !is_within(wt_mount, &policy.workspace)
+                && ancestor_masked
+                    .iter()
+                    .any(|ancestor| super::is_strict_ancestor(ancestor, wt_mount))
+            {
+                push_bind(args, "--bind", wt_mount, wt_mount);
+            }
+        }
+        push_bind(args, "--bind", &policy.workspace, &policy.workspace);
+        for path in &ancestor_ro_remounts {
+            args.push("--remount-ro".into());
+            args.push(path.as_os_str().to_owned());
+        }
+    }
+
+    // 2. 再处理常规拒读与拒写（包括位于工作区内部的 .env 等），确保内部规则优先生效。
     for path in &policy.deny_read {
         if skip_deny_mask(path, &policy.workspace, &seen) {
             continue;

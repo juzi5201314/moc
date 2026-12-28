@@ -43,6 +43,7 @@ pub mod system_prompt;
 mod tips;
 pub mod tools;
 pub(crate) mod webfetch;
+pub mod worktree;
 pub use service::{Core, CoreServer};
 
 pub use config::model::{ModelCapabilities, ResolvedModel, ThinkingLevel};

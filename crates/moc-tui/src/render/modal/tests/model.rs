@@ -158,6 +158,7 @@ fn session_picker_scopes_to_current_folder_and_marks_fork_provenance() {
         created_at_ms: 1,
         updated_at_ms: 2,
         lock: None,
+        worktree: None,
     };
     let rows = |scope| -> Vec<String> {
         let modal = Modal::Sessions {

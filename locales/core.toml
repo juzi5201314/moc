@@ -24,6 +24,7 @@ swarm = { zh = "Swarm", en = "Swarm" }
 providers = { zh = "Providers", en = "Providers" }
 tools = { zh = "Tools", en = "Tools" }
 sandbox = { zh = "Sandbox", en = "Sandbox" }
+worktree = { zh = "Worktrees", en = "Worktrees" }
 context = { zh = "Context", en = "Context" }
 instructions = { zh = "Instructions", en = "Instructions" }
 skills = { zh = "Skills", en = "Skills" }
@@ -1911,3 +1912,89 @@ http_status = { zh = "HTTP %{status}", en = "HTTP %{status}" }
 response_too_large = { zh = "响应体积超过 %{max_mb} MiB 上限", en = "Response exceeds the %{max_mb} MiB limit" }
 parse_failed = { zh = "解析价格数据失败：%{error}", en = "Failed to parse pricing payload: %{error}" }
 empty_catalog = { zh = "返回内容未包含有效模型定价", en = "Response did not contain any valid model pricing entries" }
+
+[core.config.opt.cargo_target]
+shared_main = { zh = "Shared main target/", en = "Shared main target/" }
+cow_or_shared = { zh = "CoW clone (or shared)", en = "CoW clone (or shared)" }
+shared_pool = { zh = "Shared worktree pool", en = "Shared worktree pool" }
+isolated = { zh = "Isolated per worktree", en = "Isolated per worktree" }
+
+[core.config.fields.worktree_base_dir]
+label = { zh = "Base Directory", en = "Base Directory" }
+desc = { zh = "受管工作树存放根目录；留空默认 ~/.moc/worktrees。", en = "Root directory for managed worktrees; empty defaults to ~/.moc/worktrees." }
+
+[core.config.fields.worktree_branch_prefix]
+label = { zh = "Branch Prefix", en = "Branch Prefix" }
+desc = { zh = "未指定分支名时自动生成新分支的前缀（如 moc/）。", en = "Prefix for auto-generated branch names when none is specified (e.g. moc/)." }
+
+[core.config.fields.worktree_cargo_target]
+label = { zh = "Cargo target Strategy", en = "Cargo target Strategy" }
+desc = { zh = "Rust 项目 target/ 缓存复用方式：默认共享主仓库 target/，零增量空间且免冷编译。", en = "How Rust projects reuse target/ cache: defaults to sharing the main repo's target/ with zero extra disk." }
+
+[core.config.fields.worktree_cow_clone_deps]
+label = { zh = "CoW Clone Dependencies", en = "CoW Clone Dependencies" }
+desc = { zh = "在支持 CoW（APFS/Btrfs/XFS/ReFS）的文件系统上，写时复制克隆 node_modules、.venv、vendor 等目录。", en = "Copy-on-write clone node_modules, .venv, vendor, etc. on CoW-capable filesystems (APFS/Btrfs/XFS/ReFS)." }
+
+[core.config.fields.worktree_offline_install_fallback]
+label = { zh = "Offline Install Fallback", en = "Offline Install Fallback" }
+desc = { zh = "不支持 CoW 时（如 ext4/NTFS），按锁文件自动执行 pnpm/uv/bun 离线快速装配。", en = "On non-CoW filesystems (e.g. ext4/NTFS), run offline pnpm/uv/bun install from global hardlink stores." }
+
+[core.config.fields.worktree_copy_ignored]
+label = { zh = "Copy Ignored Files", en = "Copy Ignored Files" }
+desc = { zh = "创建工作树时默认复制（优先 CoW）的本地忽略文件或 glob（如 .env、.env.local）。", en = "Gitignored local files or globs copied (CoW-preferred) into new worktrees (e.g. .env, .env.local)." }
+
+[core.config.fields.worktree_symlink]
+label = { zh = "Symlink Paths", en = "Symlink Paths" }
+desc = { zh = "显式建立符号链接（Windows 为目录联接）指向主仓库的相对路径。", en = "Relative paths explicitly symlinked (or junctioned on Windows) to the main repository." }
+
+[core.config.fields.worktree_env]
+label = { zh = "Environment Variables", en = "Environment Variables" }
+desc = { zh = "注入到工作树会话（Agent Bash、!cmd 与 WebUI 终端）的额外环境变量，支持 ${WORKTREE_PATH} 与 ${REPO_ROOT}。", en = "Extra environment variables injected into worktree sessions (Agent Bash, !cmd, and WebUI terminals); supports ${WORKTREE_PATH} and ${REPO_ROOT}." }
+
+[core.config.fields.worktree_setup]
+label = { zh = "Setup Commands (Advanced)", en = "Setup Commands (Advanced)" }
+desc = { zh = "可选高级项：拉出工作树并复原依赖后按序执行的初始化命令，默认留空。", en = "Optional commands run sequentially after creating a worktree and hydrating dependencies; empty by default." }
+
+[core.config.fields.worktree_auto_gc_enabled]
+label = { zh = "Auto-Clean Merged Worktrees", en = "Auto-Clean Merged Worktrees" }
+desc = { zh = "开启零风险自动回收：仅清理已合并（或零提交）、工作区完全干净且无活跃锁的受管工作树，聊天记录完整保留。", en = "Enable zero-risk auto-cleanup for merged (or zero-commit), clean, unlocked managed worktrees while preserving transcripts." }
+
+[core.config.fields.worktree_auto_gc_grace_hours]
+label = { zh = "Auto-Clean Grace (Hours)", en = "Auto-Clean Grace (Hours)" }
+desc = { zh = "满足零风险回收条件的工作树在空闲超过该小时数后自动回收（默认 72 小时）。", en = "Idle grace period in hours before an eligible merged, clean worktree is auto-cleaned (default 72h)." }
+
+[core.config.fields.worktree_warn_max_per_repo]
+label = { zh = "Per-Repo Warning Count", en = "Per-Repo Warning Count" }
+desc = { zh = "单仓库活跃受管工作树超过此数量时在界面显示轻提醒（0 表示关闭）。", en = "Show a subtle reminder when active managed worktrees for a repo exceed this count (0 disables)." }
+
+[core.config.fields.worktree_warn_max_disk_mib]
+label = { zh = "Disk Warning Threshold (MiB)", en = "Disk Warning Threshold (MiB)" }
+desc = { zh = "全部受管工作树磁盘占用超过此值（MiB）时在界面显示轻提醒（0 表示关闭）。", en = "Show a subtle reminder when total managed worktree disk usage exceeds this MiB threshold (0 disables)." }
+
+[core.worktree]
+err_invalid_branch_prefix = { zh = "worktree.branch_prefix `%{prefix}` 包含非法字符或路径片段", en = "worktree.branch_prefix `%{prefix}` contains invalid characters or path segments" }
+err_invalid_relative_path = { zh = "worktree.symlink 仅允许仓库内相对路径，不能包含 `..`：%{path}", en = "worktree.symlink only accepts relative paths inside the repo without `..`: %{path}" }
+err_invalid_env_key = { zh = "worktree.env 变量名无效：%{key}", en = "Invalid environment variable name in worktree.env: %{key}" }
+err_not_a_repo = { zh = "当前目录不在 Git 仓库中，无法创建工作树", en = "Current directory is not inside a Git repository; cannot create a worktree" }
+err_unborn_repo = { zh = "仓库尚无任何提交，请先完成首次提交再创建工作树", en = "Repository has no commits yet; create an initial commit before opening a worktree" }
+err_base_not_found = { zh = "找不到基线分支 `%{base}`", en = "Base branch `%{base}` not found" }
+err_branch_exists = { zh = "分支 `%{branch}` 已存在，请换一个名称或留空自动生成", en = "Branch `%{branch}` already exists; pick another name or leave blank to auto-generate" }
+err_invalid_branch = { zh = "分支名 `%{branch}` 不符合 Git 命名规范", en = "Branch name `%{branch}` is not a valid Git branch name" }
+err_git_failed = { zh = "Git 工作树操作失败：%{error}", en = "Git worktree operation failed: %{error}" }
+err_carry_dirty_failed = { zh = "带入主工作树未提交改动失败：%{error}", en = "Failed to carry uncommitted changes into the new worktree: %{error}" }
+err_not_managed = { zh = "该会话未关联受管工作树", en = "This session is not associated with a managed worktree" }
+err_not_found = { zh = "找不到指定的受管工作树：%{id}", en = "Managed worktree not found: %{id}" }
+err_locked_by_active = { zh = "该工作树仍有活跃会话正在运行或持锁，请先停止后再清理", en = "This worktree is held by an active session; stop or unload it before cleaning" }
+err_shared_by_sessions = { zh = "该工作树仍被其他 %{count} 个会话共享，暂无法直接移除目录", en = "This worktree is still shared by %{count} other session(s) and cannot be removed yet" }
+err_dirty_or_unmerged = { zh = "工作树存在未提交改动或未合并提交，请确认处理方式后再删除", en = "Worktree has uncommitted changes or unmerged commits; confirm how to proceed before removing" }
+err_prepare_failed_block = { zh = "工作树依赖复原或 setup 失败，请先选择忽略继续、重试或取消并删除工作树", en = "Worktree preparation failed; choose Ignore & continue, Retry, or Rollback & delete first" }
+err_cleaned_block = { zh = "该会话的工作树已回收（只读历史），请先重建工作树或切换到主仓库继续", en = "This session's worktree was cleaned (read-only history); recreate the worktree or switch to the main repository first" }
+phase_creating = { zh = "正在创建 Git 工作树…", en = "Creating Git worktree…" }
+phase_carry_dirty = { zh = "正在复制主目录未提交改动…", en = "Copying uncommitted changes from main worktree…" }
+phase_copy_ignored = { zh = "正在复制忽略文件与符号链接…", en = "Copying ignored files and symlinks…" }
+phase_hydrating_deps = { zh = "正在复原编译与依赖缓存…", en = "Hydrating build and dependency caches…" }
+phase_setup = { zh = "正在执行自定义 setup 命令…", en = "Running custom setup commands…" }
+phase_ready = { zh = "工作树已就绪", en = "Worktree ready" }
+guard_summary_shared_cache = { zh = "清空工作树共享编译缓存", en = "Clear shared worktree build cache" }
+guard_reason_cargo_clean = { zh = "当前工作树正共享外部 Cargo target 缓存，执行全局 `cargo clean`（未指定 `-p`/`--package`）会清空主仓库与其他工作树的编译产物。", en = "This worktree shares an external Cargo target cache; running global `cargo clean` (without `-p`/`--package`) will wipe build artifacts shared with the main repo and other worktrees." }
+guard_reason_delete_cache = { zh = "该命令会删除或清空工作树共享缓存目录 %{path}，将影响主仓库与其他工作树的编译缓存。", en = "This command deletes or empties the shared worktree cache directory %{path}, affecting build caches shared with the main repo and other worktrees." }

@@ -128,6 +128,10 @@ struct Metadata {
     outcome: Option<crate::service::CallOutcome>,
     #[serde(default)]
     commit: Option<SwarmCommitMeta>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    worktree: Option<moc_protocol::SessionWorktreeMeta>,
 }
 
 #[derive(serde::Deserialize)]
@@ -175,6 +179,7 @@ struct Pending {
     plan_active: Option<bool>,
     grill: Option<GrillIntensity>,
     permission: Option<SessionPermission>,
+    worktree_update: Option<(String, Option<moc_protocol::SessionWorktreeMeta>)>,
     engine_locked: bool,
     plan_submitted: HashMap<String, bool>,
     /// 本帧内 `last_finish_reason` 的最后一次变化：`Some(None)` 表示新轮开始清空了旧终态。
@@ -464,6 +469,11 @@ impl LineVisitor for Listing<'_> {
                 self.pending.swarm_reset = true;
                 self.pending.swarm_state = Some(None);
             }
+            "worktree_change" => {
+                if let Some(cwd) = metadata.cwd {
+                    self.pending.worktree_update = Some((cwd, metadata.worktree));
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -518,6 +528,10 @@ impl LineVisitor for Listing<'_> {
         }
         if let Some(active) = pending.plan_active {
             info.plan_active = active;
+        }
+        if let Some((cwd, worktree)) = pending.worktree_update {
+            info.cwd = cwd;
+            info.worktree = worktree;
         }
         if let Some(grill) = pending.grill {
             info.grill = grill;

@@ -176,11 +176,11 @@ pub use transcript::read_entries_sync;
 pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
 
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
-const LISTING_CACHE: &str = ".session-list-v9.json";
+const LISTING_CACHE: &str = ".session-list-v10.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 /// 限制单次冷扫描并行解压线程数，避免多核机器在 `spawn_blocking` 内创建过多 OS 线程。
 const MAX_DECODE_WORKERS: usize = 8;
-const OBSOLETE_LISTING_CACHES: [&str; 8] = [
+const OBSOLETE_LISTING_CACHES: [&str; 9] = [
     ".session-list-v1.json",
     ".session-list-v2.json",
     ".session-list-v3.json",
@@ -189,6 +189,7 @@ const OBSOLETE_LISTING_CACHES: [&str; 8] = [
     ".session-list-v6.json",
     ".session-list-v7.json",
     ".session-list-v8.json",
+    ".session-list-v9.json",
 ];
 
 type ScanOutcome = Result<Arc<Vec<PersistedSessionSummary>>, String>;

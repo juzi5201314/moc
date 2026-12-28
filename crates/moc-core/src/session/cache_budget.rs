@@ -222,6 +222,7 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
         | Entry::AutonomyChange { .. }
         | Entry::PermissionChange { .. }
         | Entry::FastModeChange { .. }
+        | Entry::WorktreeChange { .. }
         | Entry::ResetBoundary { .. }
         | Entry::ReasoningBoundary { .. }
         | Entry::FusionAnchor { .. }

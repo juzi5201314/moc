@@ -182,6 +182,7 @@ async fn input_bang_commands_render_results_and_remain_out_of_agent_context_when
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();

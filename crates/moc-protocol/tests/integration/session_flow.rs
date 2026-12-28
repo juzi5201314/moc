@@ -528,6 +528,7 @@ async fn session_lock_blocks_writes_but_allows_reads() {
         handle
             .call::<SessionDelete>(SessionDeleteParams {
                 session_id: "ses_1".to_owned(),
+                worktree_action: Default::default(),
             })
             .await
             .expect_err("被锁时禁止删除")

@@ -47,6 +47,8 @@ pub mod todo;
 pub mod update;
 pub mod web;
 pub mod workspace;
+pub mod worktree;
+pub use worktree::*;
 
 use serde::{Deserialize, Serialize};
 
@@ -329,6 +331,30 @@ mod tests {
                 "workspace/git_branches",
             ),
             (<WorkspaceGitSwitch as Method>::NAME, "workspace/git_switch"),
+            (
+                <WorkspaceWorktreeList as Method>::NAME,
+                "workspace/worktree_list",
+            ),
+            (
+                <WorkspaceWorktreePrepareAction as Method>::NAME,
+                "workspace/worktree_prepare_action",
+            ),
+            (
+                <WorkspaceWorktreeClean as Method>::NAME,
+                "workspace/worktree_clean",
+            ),
+            (
+                <WorkspaceWorktreeRecreate as Method>::NAME,
+                "workspace/worktree_recreate",
+            ),
+            (
+                <WorkspaceWorktreeRemove as Method>::NAME,
+                "workspace/worktree_remove",
+            ),
+            (
+                <WorkspaceWorktreeGc as Method>::NAME,
+                "workspace/worktree_gc",
+            ),
             (<WebStateGet as Method>::NAME, "web/state"),
             (<WebStateSave as Method>::NAME, "web/state_save"),
             (<AgentList as Method>::NAME, "agent/list"),

@@ -137,6 +137,7 @@ import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
 import { resolveAsk, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
+import { useWorktrees } from "@/store/worktrees";
 import { AddContextMenu } from "./add-context-menu";
 import { AskTray } from "./ask-panel";
 import { CommandChipEditor } from "./command-chip-editor";
@@ -465,6 +466,15 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
   const blockedBySync = syncing || (everOnline && connStatus !== "online");
   const skillsWorking = useUi((state) => state.skillsWorking !== null);
+  const creatingWorktree = useWorktrees(
+    (state) => sessionId === "draft-session" && state.creatingDraft,
+  );
+  const worktreeStatus = sessionId === "draft-session" ? undefined : info?.worktree?.status;
+  const blockedByWorktree =
+    creatingWorktree ||
+    worktreeStatus === "preparing" ||
+    worktreeStatus === "prepare_failed" ||
+    worktreeStatus === "cleaned";
   const running = promptRunning || skillsWorking;
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
@@ -1630,6 +1640,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     !readOnly &&
     !reading &&
     !blockedBySync &&
+    !blockedByWorktree &&
     !skillsWorking &&
     !files.some((file) => file.uploading || (running && !file.path));
 

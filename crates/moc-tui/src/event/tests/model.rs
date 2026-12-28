@@ -109,6 +109,7 @@ async fn model_picker_asks_before_compacting() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .unwrap();

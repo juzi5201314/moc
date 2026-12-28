@@ -416,6 +416,9 @@ pub struct SessionNewParams {
     /// 新会话初始 Fast Mode 开关（通常继承上一会话）。
     #[serde(default)]
     pub fast_mode: bool,
+    /// 在新的受管 Git Worktree 中创建会话；`None` 表示直接使用 `cwd`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<super::worktree::SessionNewWorktreeSpec>,
 }
 
 /// 一条会话的元信息。
@@ -469,6 +472,9 @@ pub struct SessionInfo {
     pub delegation_depth: u32,
     /// 工作目录。
     pub cwd: String,
+    /// 受管工作树元信息；普通目录会话为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<super::worktree::SessionWorktreeMeta>,
     /// 创建时间的 UNIX 毫秒时间戳。
     pub created_at_ms: u64,
     /// 最近一次更新的 UNIX 毫秒时间戳。
@@ -761,6 +767,9 @@ pub struct SessionRegenerateTitleParams {
 pub struct SessionDeleteParams {
     /// 目标会话。
     pub session_id: String,
+    /// 目标会话关联受管工作树时的处置策略；缺省为 `Default`。
+    #[serde(default)]
+    pub worktree_action: super::worktree::WorktreeDeleteAction,
 }
 
 /// `session/unlock` 的参数。

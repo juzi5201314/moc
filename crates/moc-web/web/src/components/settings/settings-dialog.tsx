@@ -8,6 +8,7 @@ import {
   CpuIcon,
   DollarSignIcon,
   FileTextIcon,
+  GitForkIcon,
   GlobeIcon,
   HardDriveIcon,
   ImageIcon,
@@ -53,6 +54,7 @@ import { flushSettings, useActiveSettings, useSettings } from "./settings-store"
 const providers = settingsModule(() => import("./providers").then((m) => m.ProvidersSection));
 const browser = settingsModule(() => import("./browser-section").then((m) => m.BrowserSection));
 const sandbox = settingsModule(() => import("./sandbox-section").then((m) => m.SandboxSection));
+const worktrees = settingsModule(() => import("./worktree-section").then((m) => m.WorktreeSection));
 const imagePlayground = settingsModule(() =>
   import("@/components/image-playground/playground-settings").then(
     (m) => m.ImagePlaygroundSettingsSection,
@@ -170,6 +172,13 @@ const NAV: { group: MsgKey; items: SectionMeta[] }[] = [
         description: "sd.sandbox_desc",
         icon: <ShieldIcon />,
         fields: byPath("sandbox"),
+      },
+      {
+        id: "worktrees",
+        label: "sd.worktrees",
+        description: "sd.worktrees_desc",
+        icon: <GitForkIcon />,
+        fields: byPath("worktree"),
       },
       {
         id: "context",
@@ -609,6 +618,10 @@ function SearchResults({
               <SettingsContent source={sandbox}>
                 {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} onlyMatched />}
               </SettingsContent>
+            ) : section.id === "worktrees" ? (
+              <SettingsContent source={worktrees}>
+                {(Worktrees) => <Worktrees doc={doc} fields={fields} onlyMatched />}
+              </SettingsContent>
             ) : (
               <FieldList fields={fields} doc={doc} includeAdvanced />
             )}
@@ -716,6 +729,12 @@ export function SettingsDialog() {
       return (
         <SettingsContent source={sandbox}>
           {(Sandbox) => <Sandbox doc={doc} fields={fields} cwd={cwd} />}
+        </SettingsContent>
+      );
+    if (section === "worktrees")
+      return (
+        <SettingsContent source={worktrees}>
+          {(Worktrees) => <Worktrees doc={doc} fields={fields} />}
         </SettingsContent>
       );
     return (

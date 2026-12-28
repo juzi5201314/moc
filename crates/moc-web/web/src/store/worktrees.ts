@@ -1,0 +1,181 @@
+// 受管 Git Worktree 全局状态：列表、磁盘占用、CoW 探测、轻提醒与清理/重建/GC 动作。
+
+import { create } from "zustand";
+import { rpc } from "@/protocol/client";
+import type {
+  GitWorktreeStatus,
+  SessionInfo,
+  WorkspaceWorktreeCleanResult,
+  WorkspaceWorktreeGcResult,
+  WorkspaceWorktreeListResult,
+  WorkspaceWorktreePrepareActionResult,
+  WorkspaceWorktreeRecreateResult,
+  WorkspaceWorktreeRemoveResult,
+  WorktreeEntry,
+  WorktreePrepareDecision,
+  WorktreeWarnings,
+} from "@/protocol/types";
+import { useSessions } from "./sessions";
+
+export type WorktreesState = {
+  entries: WorktreeEntry[];
+  totalDiskBytes: number;
+  cowSupported: boolean | null;
+  fsLabel: string | null;
+  warnings: WorktreeWarnings | null;
+  loading: boolean;
+  error: string | null;
+  /** 最近一次按 scope 刷新时的 repo cwd（undefined 表示全局） */
+  lastCwd: string | undefined;
+  /** 草稿会话正在创建工作树时的状态标志 */
+  creatingDraft: boolean;
+
+  refresh: (cwd?: string, allRepos?: boolean) => Promise<WorkspaceWorktreeListResult | null>;
+  setCreatingDraft: (creating: boolean) => void;
+  cleanSessionWorktree: (
+    sessionId: string,
+    force?: boolean,
+    deleteUnmergedBranch?: boolean,
+  ) => Promise<WorkspaceWorktreeCleanResult>;
+  recreateSessionWorktree: (
+    sessionId: string,
+    switchToMain?: boolean,
+  ) => Promise<WorkspaceWorktreeRecreateResult>;
+  prepareAction: (
+    sessionId: string,
+    action: WorktreePrepareDecision,
+  ) => Promise<WorkspaceWorktreePrepareActionResult>;
+  removeWorktree: (
+    repoRoot: string,
+    worktreeId: string,
+    force?: boolean,
+    deleteUnmergedBranch?: boolean,
+  ) => Promise<WorkspaceWorktreeRemoveResult>;
+  runGc: (cwd?: string, allRepos?: boolean) => Promise<WorkspaceWorktreeGcResult>;
+};
+
+export const useWorktrees = create<WorktreesState>()((set, get) => ({
+  entries: [],
+  totalDiskBytes: 0,
+  cowSupported: null,
+  fsLabel: null,
+  warnings: null,
+  loading: false,
+  error: null,
+  lastCwd: undefined,
+  creatingDraft: false,
+
+  refresh: async (cwd, allRepos = false) => {
+    set({ loading: true, error: null, lastCwd: allRepos ? undefined : cwd });
+    try {
+      const result = await rpc.call<WorkspaceWorktreeListResult>("workspace/worktree_list", {
+        cwd: cwd || undefined,
+        all_repos: allRepos,
+      });
+      const worktrees = result.worktrees ?? [];
+      const warnings = result.warnings ?? null;
+      const totalDiskBytes =
+        warnings?.total_disk_bytes || worktrees.reduce((sum, entry) => sum + entry.disk_bytes, 0);
+      set({
+        entries: worktrees,
+        totalDiskBytes,
+        cowSupported: result.cow_supported ?? null,
+        fsLabel: result.fs_label ?? null,
+        warnings,
+        loading: false,
+      });
+      return result;
+    } catch (error) {
+      set({
+        loading: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  },
+
+  setCreatingDraft: (creating) => set({ creatingDraft: creating }),
+
+  cleanSessionWorktree: async (sessionId, force = false, deleteUnmergedBranch = false) => {
+    const result = await rpc.call<WorkspaceWorktreeCleanResult>("workspace/worktree_clean", {
+      session_id: sessionId,
+      force,
+      delete_unmerged_branch: deleteUnmergedBranch,
+    });
+    syncSessionInfo(result.session);
+    void get().refresh(get().lastCwd, get().lastCwd === undefined);
+    return result;
+  },
+
+  recreateSessionWorktree: async (sessionId, switchToMain = false) => {
+    const result = await rpc.call<WorkspaceWorktreeRecreateResult>("workspace/worktree_recreate", {
+      session_id: sessionId,
+      switch_to_main: switchToMain,
+    });
+    syncSessionInfo(result.session);
+    void get().refresh(get().lastCwd, get().lastCwd === undefined);
+    return result;
+  },
+
+  prepareAction: async (sessionId, action) => {
+    const result = await rpc.call<WorkspaceWorktreePrepareActionResult>(
+      "workspace/worktree_prepare_action",
+      { session_id: sessionId, action },
+    );
+    if (result.deleted) {
+      useSessions.getState().remove(sessionId);
+    } else if (result.session) {
+      syncSessionInfo(result.session);
+    }
+    void get().refresh(get().lastCwd, get().lastCwd === undefined);
+    return result;
+  },
+
+  removeWorktree: async (repoRoot, worktreeId, force = false, deleteUnmergedBranch = false) => {
+    const result = await rpc.call<WorkspaceWorktreeRemoveResult>("workspace/worktree_remove", {
+      repo_root: repoRoot,
+      worktree_id: worktreeId,
+      force,
+      delete_unmerged_branch: deleteUnmergedBranch,
+    });
+    void get().refresh(get().lastCwd, get().lastCwd === undefined);
+    void useSessions.getState().refresh();
+    return result;
+  },
+
+  runGc: async (cwd, allRepos = false) => {
+    const result = await rpc.call<WorkspaceWorktreeGcResult>("workspace/worktree_gc", {
+      cwd: cwd || undefined,
+      all_repos: allRepos,
+      dry_run: false,
+      include_unexpired_clean: true,
+    });
+    void get().refresh(cwd, allRepos);
+    void useSessions.getState().refresh();
+    return result;
+  },
+}));
+
+function syncSessionInfo(session: SessionInfo): void {
+  useSessions.getState().patch(session);
+}
+
+/** 统计工作树脏文件总数。 */
+export function dirtyFileCount(status: GitWorktreeStatus): number {
+  return status.staged + status.unstaged + status.untracked + status.conflicted;
+}
+
+/** 格式化磁盘字节数为简洁可读单位。 */
+export function formatWorktreeBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0
+    ? `${Math.round(value)} B`
+    : `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unit]}`;
+}

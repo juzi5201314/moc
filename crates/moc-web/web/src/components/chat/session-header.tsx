@@ -1,11 +1,13 @@
 // 会话顶栏：标题（双击/菜单重命名）+ 目录与分支面包屑 + 只读状态 + 检查面板与更多操作。
 
 import {
+  ArchiveIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CopyIcon,
   FolderIcon,
+  GitForkIcon,
   Loader2Icon,
   LockIcon,
   Minimize2Icon,
@@ -63,10 +65,11 @@ import {
 } from "@/store/lifecycle";
 import { selectSessionPanel, usePanel } from "@/store/panel";
 import { switchFocusedSubagent } from "@/store/panel-actions";
-import { workspaceName } from "@/store/sessions";
+import { workspaceKey, workspaceName } from "@/store/sessions";
 import { useSubscriptions } from "@/store/subscriptions";
 import { attentionCount, useTranscript } from "@/store/transcript";
 import { clearSubagentFocus, popSubagentFocus, useUi } from "@/store/ui";
+import { useWorktrees } from "@/store/worktrees";
 import { GitBranchPicker } from "./git-branch-picker";
 import { OverviewPanel } from "./overview-panel";
 
@@ -694,12 +697,52 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
         >
           <span className="flex min-w-0 items-center gap-1" title={meta.info.cwd}>
             <FolderIcon className="size-3.5 shrink-0" />
-            <span className="max-w-[160px] truncate">{workspaceName(meta.info.cwd)}</span>
+            <span className="max-w-[160px] truncate">{workspaceName(workspaceKey(meta.info))}</span>
           </span>
+          {meta.info.worktree && (
+            <HeaderTooltip
+              content={
+                <div className="flex flex-col gap-0.5 text-left">
+                  <span className="font-mono text-2xs">{meta.info.worktree.branch}</span>
+                  <span className="font-mono text-2xs opacity-75">
+                    {t("wt.base_ref", { branch: meta.info.worktree.base_branch })}
+                  </span>
+                  <span className="font-mono text-2xs opacity-75 break-all">
+                    {meta.info.worktree.path}
+                  </span>
+                </div>
+              }
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  useUi.getState().set({
+                    worktrees: { open: true, cwd: meta.info.worktree?.repo_root },
+                  })
+                }
+                className={cn(
+                  "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-2xs font-medium transition-colors",
+                  meta.info.worktree.status === "prepare_failed"
+                    ? "bg-warn/12 text-warn hover:bg-warn/20"
+                    : meta.info.worktree.status === "cleaned"
+                      ? "bg-accent text-muted-foreground hover:bg-accent/80"
+                      : "bg-brand/10 text-brand hover:bg-brand/15",
+                )}
+              >
+                <GitForkIcon className="size-3 shrink-0" />
+                <span>{t("wt.badge")}</span>
+              </button>
+            </HeaderTooltip>
+          )}
           <GitBranchPicker
             cwd={meta.info.cwd}
             variant="header"
-            disabled={meta.running || meta.readOnly}
+            disabled={
+              meta.running ||
+              meta.readOnly ||
+              meta.info.worktree?.status === "cleaned" ||
+              meta.info.worktree?.status === "prepare_failed"
+            }
             disabledReason={
               meta.running
                 ? t("git.disabled_running")
@@ -783,6 +826,40 @@ export function SessionHeader({ sessionId }: { sessionId: string }) {
               >
                 <CopyIcon />
                 {t("hd.copy_id")}
+              </DropdownMenuItem>
+              {meta.info.worktree?.managed &&
+                meta.info.worktree.status !== "cleaned" &&
+                meta.info.worktree.status !== "detached_main" && (
+                  <DropdownMenuItem
+                    disabled={meta.running}
+                    onSelect={() => {
+                      void useWorktrees
+                        .getState()
+                        .cleanSessionWorktree(sessionId, false, false)
+                        .then((res) => {
+                          useTranscript.getState().mutate(sessionId, (view) => {
+                            view.info = res.session;
+                          });
+                          toast.success(t("wt.cleaned_toast"));
+                        })
+                        .catch((error) =>
+                          toast.error(t("wt.action_failed", { error: errorText(error) })),
+                        );
+                    }}
+                  >
+                    <ArchiveIcon />
+                    {t("wt.clean_keep_session")}
+                  </DropdownMenuItem>
+                )}
+              <DropdownMenuItem
+                onSelect={() =>
+                  useUi.getState().set({
+                    worktrees: { open: true, cwd: workspaceKey(meta.info) },
+                  })
+                }
+              >
+                <GitForkIcon />
+                {t("wt.manage")}
               </DropdownMenuItem>
               {!meta.readOnly && (
                 <DropdownMenuItem

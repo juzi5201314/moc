@@ -55,7 +55,41 @@ pub(super) async fn run(
             });
             return Err(error);
         }
-        let cwd = PathBuf::from(&record.state.lock().await.session.cwd);
+        let (cwd, wt_status) = {
+            let state = record.state.lock().await;
+            (
+                PathBuf::from(&state.session.cwd),
+                state.session.worktree.as_ref().map(|w| w.status),
+            )
+        };
+        if let Some(status) = wt_status {
+            let blocked_msg = match status {
+                moc_protocol::SessionWorktreeStatus::PrepareFailed => {
+                    Some(t!("core.worktree.err_prepare_failed_block").into_owned())
+                }
+                moc_protocol::SessionWorktreeStatus::Cleaned => {
+                    Some(t!("core.worktree.err_cleaned_block").into_owned())
+                }
+                _ => None,
+            };
+            if let Some(message) = blocked_msg {
+                op.emit(SessionUpdate::OperationFinished {
+                    outcome: OperationOutcomeSummary {
+                        operation_id: op.operation_id.clone(),
+                        kind: OperationKind::Bash,
+                        phase: OperationPhase::Failed,
+                        prompt_id: None,
+                        finish_reason: None,
+                        error: Some(message.clone()),
+                        finished_at_ms: now_ms(),
+                    },
+                });
+                return Err(RpcError::new(
+                    moc_protocol::RpcErrorCode::InvalidRequest.code(),
+                    message,
+                ));
+            }
+        }
         let config = inner.project_config(&cwd).map_err(to_rpc)?;
         let call_id = format!("bash_{}", crate::ids::entry_id());
         op.emit(SessionUpdate::BashStarted {
@@ -73,6 +107,7 @@ pub(super) async fn run(
             .session_skills_async(&cwd, flags)
             .await
             .map_err(to_rpc)?;
+        let worktree_env = crate::worktree::hydrate::resolve_worktree_env(&cwd, &config);
         let outcome = crate::tools::bash::run_manual(
             params.command.command.clone(),
             cwd,
@@ -80,6 +115,7 @@ pub(super) async fn run(
             &record.state,
             &skills,
             &config.tools.bash,
+            worktree_env,
             &cancel,
         )
         .await

@@ -57,9 +57,11 @@ pub(super) async fn session_new(
         .map_err(to_rpc)?;
     let cwd = std::fs::canonicalize(&cwd)
         .map_err(|error| invalid_params(t!("core.err.cwd_invalid", error = error).into_owned()))?;
-    let config = core.inner.project_config(&cwd).map_err(to_rpc)?;
+    let source_config = core.inner.project_config(&cwd).map_err(to_rpc)?;
+
+    // 先完成参数校验再执行磁盘工作树创建，避免无效模型/引擎参数留下孤儿工作树。
     if let Some(flag) = flag_for_engine(params.engine)
-        && !config.feature_enabled(flag)
+        && !source_config.feature_enabled(flag)
     {
         return Err(invalid_params(
             t!(
@@ -74,11 +76,11 @@ pub(super) async fn session_new(
         ));
     }
     let model = match params.model.as_deref() {
-        Some(selector) => config.resolve_model(selector),
-        None => config.require_last_model(),
+        Some(selector) => source_config.resolve_model(selector),
+        None => source_config.require_last_model(),
     }
     .map_err(|error| {
-        let selectors: Vec<String> = config
+        let selectors: Vec<String> = source_config
             .available_models()
             .into_iter()
             .map(|model| model.selector)
@@ -89,7 +91,7 @@ pub(super) async fn session_new(
             "available_models": selectors,
         }))
     })?;
-    let permission = config.sandbox.default_mode;
+    let permission = source_config.sandbox.default_mode;
     if !core.inner.sandbox_support.supports(permission) {
         return Err(invalid_params(
             t!(
@@ -114,10 +116,47 @@ pub(super) async fn session_new(
             ));
         }
     }
+
+    let (cwd, config, worktree_meta) = if let Some(wt_spec) = params.worktree.as_ref() {
+        let created = crate::worktree::git_ops::create_worktree(&cwd, &source_config, wt_spec)
+            .await
+            .map_err(to_rpc)?;
+        let wt_config = core
+            .inner
+            .project_config(&created.path)
+            .unwrap_or_else(|_| Arc::clone(&source_config));
+        let hydrate_res = crate::worktree::hydrate::hydrate_worktree(
+            &created.repo_root,
+            &created.path,
+            &wt_config,
+            |_| {},
+        )
+        .await;
+        let (status, prepare_error) = match hydrate_res {
+            Ok(()) => (moc_protocol::SessionWorktreeStatus::Active, None),
+            Err(err) => (
+                moc_protocol::SessionWorktreeStatus::PrepareFailed,
+                Some(err.to_string()),
+            ),
+        };
+        let meta = moc_protocol::SessionWorktreeMeta {
+            id: created.id,
+            repo_root: created.repo_root.to_string_lossy().into_owned(),
+            path: created.path.to_string_lossy().into_owned(),
+            base_branch: created.base_branch,
+            branch: created.branch,
+            managed: true,
+            status,
+            prepare_error,
+        };
+        (created.path, wt_config, Some(meta))
+    } else {
+        (cwd, source_config, None)
+    };
     let mut info = core
         .inner
         .sessions
-        .create(
+        .create_with_worktree(
             &cwd,
             &model.selector,
             params.engine,
@@ -125,6 +164,7 @@ pub(super) async fn session_new(
             params.title.as_deref(),
             SessionOrigin::root(),
             config.session.compress,
+            worktree_meta,
         )
         .await
         .map_err(to_rpc)?;
@@ -1224,6 +1264,67 @@ pub(super) async fn session_delete(
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let state = record.state.lock().await.metadata();
+
+    // 若会话关联了受管工作树且为最后引用，先校验是否需要用户确认脏/未合并处置。
+    let worktree_to_remove = if !state.session.is_subagent()
+        && let Some(wt) = state.session.worktree.clone()
+        && wt.managed
+        && !matches!(
+            wt.status,
+            moc_protocol::SessionWorktreeStatus::Cleaned
+                | moc_protocol::SessionWorktreeStatus::DetachedMain
+        ) {
+        let others = crate::worktree::gc::referencing_sessions(
+            &core.inner,
+            &wt.id,
+            Some(&params.session_id),
+        )
+        .await
+        .map_err(to_rpc)?;
+        if !others.is_empty() {
+            // 仍有其他 fork 会话共享该工作树：仅删除本会话，绝不删目录。
+            None
+        } else {
+            match params.worktree_action {
+                moc_protocol::WorktreeDeleteAction::Keep => None,
+                moc_protocol::WorktreeDeleteAction::Default => {
+                    let repo_root = PathBuf::from(&wt.repo_root);
+                    let wt_path = PathBuf::from(&wt.path);
+                    let wt_state = crate::worktree::git_ops::inspect_worktree_state(
+                        &repo_root,
+                        &wt_path,
+                        &wt.base_branch,
+                        &wt.branch,
+                    )
+                    .await;
+                    let is_dirty =
+                        wt_state.status.has_changes() || wt_state.status.conflicted > 0;
+                    let has_unmerged = !wt_state.merged && wt_state.ahead > 0;
+                    if wt_state.exists && (is_dirty || has_unmerged) {
+                        return Err(RpcError::new(
+                            RpcErrorCode::InvalidRequest.code(),
+                            t!("core.worktree.err_dirty_or_unmerged").into_owned(),
+                        )
+                        .with_data(json!({
+                            "kind": "worktree_delete_confirm",
+                            "worktree_id": wt.id,
+                            "branch": wt_state.current_branch.as_deref().unwrap_or(&wt.branch),
+                            "base_branch": wt.base_branch,
+                            "status": wt_state.status,
+                            "ahead": wt_state.ahead,
+                            "merged": wt_state.merged,
+                        })));
+                    }
+                    Some((wt, false, false))
+                }
+                moc_protocol::WorktreeDeleteAction::ForceRemove => Some((wt, true, false)),
+                moc_protocol::WorktreeDeleteAction::ForceRemoveWithBranch => Some((wt, true, true)),
+            }
+        }
+    } else {
+        None
+    };
+
     if let Some(host) =
         plugin_events::host_for(&core.inner, std::path::Path::new(&state.session.cwd)).await
     {
@@ -1253,6 +1354,23 @@ pub(super) async fn session_delete(
         .lock()
         .remove_session(&params.session_id);
     core.inner.runtimes.lock().await.remove(&params.session_id);
+
+    if let Some((wt, force, delete_branch)) = worktree_to_remove {
+        let repo_root = PathBuf::from(&wt.repo_root);
+        let wt_path = PathBuf::from(&wt.path);
+        if let Err(err) = crate::worktree::git_ops::remove_worktree(
+            &repo_root,
+            &wt_path,
+            &wt.base_branch,
+            &wt.branch,
+            force,
+            delete_branch,
+        )
+        .await
+        {
+            tracing::warn!(worktree = %wt.id, %err, "删除会话后移除受管工作树失败");
+        }
+    }
     Ok(Empty {})
 }
 

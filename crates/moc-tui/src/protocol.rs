@@ -189,6 +189,19 @@ pub enum AppEvent {
         result: anyhow::Result<String>,
     },
     Sessions(Vec<moc_protocol::SessionInfo>),
+    WorktreesLoaded {
+        all_repos: bool,
+        result: anyhow::Result<moc_protocol::methods::WorkspaceWorktreeListResult>,
+    },
+    WorktreeSessionUpdated {
+        session: moc_protocol::SessionInfo,
+        notice: String,
+    },
+    WorktreeRolledBack {
+        deleted_session_id: String,
+    },
+    WorktreeGcCompleted(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeGcResult>),
+    WorktreeRemoved(anyhow::Result<moc_protocol::methods::WorkspaceWorktreeRemoveResult>),
     /// 历史展示页；`prepend=true` 时插入当前转写之前。
     HistoryPageLoaded {
         prepend: bool,

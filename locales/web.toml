@@ -8,6 +8,7 @@ export.param.path.placeholder = { zh = "例如 ./notes/session.md（留空使用
 export.param.path.default = { zh = "保存到默认路径并自动下载 Markdown", en = "Export to the default path and download Markdown" }
 session.desc = { zh = "查看当前会话身份、文件路径与分类存储大小", en = "Show current session identity, file path, and per-category storage size" }
 new.desc = { zh = "新建会话", en = "Start a new session" }
+worktree.desc = { zh = "打开受管 Git Worktree 管理面板", en = "Open the managed Git worktrees manager" }
 fork.desc = { zh = "从当前会话派生独立分支会话", en = "Fork the current session into a new independent branch" }
 fork.param.title.desc = { zh = "新分叉会话的自定义标题", en = "Custom title for the forked session" }
 fork.param.title.placeholder = { zh = "留空则在原标题后附加 (fork)", en = "Leave empty to derive from current title" }

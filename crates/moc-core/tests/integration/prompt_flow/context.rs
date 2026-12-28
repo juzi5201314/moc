@@ -81,6 +81,7 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("create session");
@@ -760,6 +761,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new tui session");
@@ -811,6 +813,7 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new webui session");
@@ -1296,6 +1299,7 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
             plan_active: false,
             grill: Default::default(),
             fast_mode: false,
+            worktree: None,
         })
         .await
         .expect("new session");

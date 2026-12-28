@@ -46,6 +46,7 @@ import { isSessionSyncing } from "./subscriptions";
 import { useTabs } from "./tabs";
 import { useTranscript } from "./transcript";
 import { dispatchPaused, useUi } from "./ui";
+import { useWorktrees } from "./worktrees";
 
 export type SendOptions = {
   mode?: PromptMode;
@@ -243,14 +244,29 @@ async function materialize(sessionId: string): Promise<string> {
     useTranscript
       .getState()
       .bySession[sessionId]?.blocks.filter((block) => block.kind === "note") ?? [];
-  const info = await newSession({
-    cwd: draft?.cwd,
-    model: draft?.model,
-    engine: draft?.engine,
-    plan: draft?.plan,
-    grill: draft?.grill,
-    fast: draft?.fast,
-  });
+  const worktreeSpec = draft?.worktree
+    ? {
+        base_branch: draft.worktree.baseBranch,
+        remote: draft.worktree.remote,
+        ...(draft.worktree.branch?.trim() ? { branch: draft.worktree.branch.trim() } : {}),
+        carry_dirty: draft.worktree.carryDirty,
+      }
+    : undefined;
+  if (worktreeSpec) useWorktrees.getState().setCreatingDraft(true);
+  let info: Awaited<ReturnType<typeof newSession>>;
+  try {
+    info = await newSession({
+      cwd: draft?.cwd,
+      model: draft?.model,
+      engine: draft?.engine,
+      plan: draft?.plan,
+      grill: draft?.grill,
+      fast: draft?.fast,
+      worktree: worktreeSpec,
+    });
+  } finally {
+    if (worktreeSpec) useWorktrees.getState().setCreatingDraft(false);
+  }
   // session/new 不带权限与自主程度参数：与核心返回值不同时在创建后补设。
   const tasks: Promise<void>[] = [];
   if (draft && draft.permission !== info.permission) {
@@ -328,11 +344,23 @@ export async function sendPrompt(
   try {
     target = await materialize(sessionId);
   } catch (error) {
+    if (submittedDraft) restoreDraftIfIdle(sessionId, submittedDraft);
     if (!isTransportClosed(error)) {
       useTranscript
         .getState()
         .localStatus(sessionId, "error", t("act.create_failed", { error: errorText(error) }));
     }
+    return;
+  }
+  // 工作树依赖复原或 setup 失败时，保留新建会话并恢复用户输入草稿，等待用户在横幅中选择忽略/重试/回滚。
+  if (useTranscript.getState().bySession[target]?.info.worktree?.status === "prepare_failed") {
+    const fallbackText = input
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    const draft =
+      submittedDraft ?? (fallbackText ? { text: fallbackText, images: [], files: [] } : undefined);
+    if (draft) restoreDraftIfIdle(target, draft);
+    ensureListed(target);
     return;
   }
 
@@ -486,6 +514,9 @@ export async function runBash(
     return;
   }
   ensureListed(target);
+  if (useTranscript.getState().bySession[target]?.info.worktree?.status === "prepare_failed") {
+    return;
+  }
   try {
     await rpc.call<BashResult>("session/bash", {
       session_id: target,

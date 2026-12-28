@@ -81,6 +81,7 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             plan_active,
                             grill: moc_protocol::GrillIntensity::Off,
                             fast_mode: false,
+                            worktree: None,
                         },
                     )
                     .await

@@ -97,6 +97,7 @@ fn load_and_lock_shapes() {
         agent_preset: None,
         delegation_depth: 0,
         cwd: "/tmp".into(),
+        worktree: None,
         created_at_ms: 1,
         engine: SessionEngine::Ptc,
         autonomy: SessionAutonomy::Unattended,

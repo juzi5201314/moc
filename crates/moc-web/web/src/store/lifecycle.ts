@@ -47,12 +47,14 @@ import type {
   SessionInfo,
   SessionLoadPageResult,
   SessionLoadResult,
+  SessionNewWorktreeSpec,
   SessionPermission,
   SessionSetModelResult,
   SessionSnapshot,
   SkillsCompactAction,
   SkillsCompactResult,
   SkillsCompactSnapshot,
+  WorktreeDeleteAction,
 } from "@/protocol/types";
 import { useBtw } from "./btw";
 import { useComposer } from "./composer";
@@ -64,7 +66,13 @@ import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
 import { runSessionCleanups } from "./session-cleanup";
 import { useSessionMeta } from "./session-meta";
-import { advanceStatusEpoch, type DraftSession, useSessions } from "./sessions";
+import {
+  advanceStatusEpoch,
+  type DraftSession,
+  type DraftWorktreeConfig,
+  useSessions,
+  workspaceKey,
+} from "./sessions";
 import {
   abortAttach,
   activeSubscriptions,
@@ -879,6 +887,7 @@ export type NewSessionOptions = {
   plan?: boolean;
   grill?: GrillIntensity;
   fast?: boolean;
+  worktree?: SessionNewWorktreeSpec;
 };
 
 export async function newSession(options: NewSessionOptions = {}): Promise<SessionInfo> {
@@ -889,6 +898,7 @@ export async function newSession(options: NewSessionOptions = {}): Promise<Sessi
     plan_active: options.plan ?? false,
     ...(options.plan && options.grill && options.grill !== "off" ? { grill: options.grill } : {}),
     fast_mode: options.fast ?? false,
+    ...(options.worktree ? { worktree: options.worktree } : {}),
   });
   // session/new 已取写租约；立即建立 `session/attach` 订阅，保证首条消息绝不丢事件。
   useSessions.getState().upsert(info);
@@ -941,9 +951,9 @@ export function createQuickSession(
   const config = useConnection.getState().config;
   const cwd =
     targetCwd ??
-    activeInfo?.cwd ??
+    (activeInfo ? workspaceKey(activeInfo) : undefined) ??
     workspaces[0] ??
-    list[0]?.cwd ??
+    (list[0] ? workspaceKey(list[0]) : undefined) ??
     config?.default_workspace ??
     config?.cwd ??
     "";
@@ -1009,15 +1019,22 @@ function applyInfo(info: SessionInfo): void {
   });
 }
 
-/** 欢迎页切换工作目录：只改草稿的 cwd，保留已选的模型、权限与输入，并预热新目录的 MCP 状态。 */
+/** 欢迎页切换工作目录：改草稿的 cwd 并清空旧仓库的 worktree 意图，保留已选模型、权限与输入。 */
 export function setDraftCwd(cwd: string): void {
-  patchDraft({ cwd }, { cwd });
+  patchDraft({ cwd, worktree: undefined }, { cwd });
   if (cwd) {
     void useMcp
       .getState()
       .refresh({ cwd })
       .catch(() => undefined);
   }
+}
+
+/** 欢迎页设置或清除草稿会话的「在新工作树中打开」意图。 */
+export function setDraftWorktree(worktree: DraftWorktreeConfig | undefined): void {
+  const draft = useSessions.getState().draftSession;
+  if (!draft) return;
+  useSessions.getState().setDraftSession({ ...draft, worktree });
 }
 
 /** 切换 plan 叠加态：草稿会话只改本地标记，真实会话走 `session/plan_mode`。 */
@@ -1430,8 +1447,14 @@ function finalizeDeleted(sessionIds: string[]): void {
     .catch(() => undefined);
 }
 
-export async function deleteSession(sessionId: string): Promise<void> {
-  await rpc.call("session/delete", { session_id: sessionId });
+export async function deleteSession(
+  sessionId: string,
+  worktreeAction?: WorktreeDeleteAction,
+): Promise<void> {
+  await rpc.call("session/delete", {
+    session_id: sessionId,
+    ...(worktreeAction ? { worktree_action: worktreeAction } : {}),
+  });
   finalizeDeleted([sessionId]);
 }
 
