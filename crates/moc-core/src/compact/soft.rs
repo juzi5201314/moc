@@ -137,7 +137,7 @@ pub(crate) async fn compact(
         .summary
         .as_ref()
         .map(|(_, summary)| digest::Evidence::without_sources(summary));
-    // 审批执行时计划仍是 Submitted，选中计划的 URI 已在 instructions 中，不能再提示待审。
+    // 批准后压缩时，选中计划的 URI 已在 instructions 中，不再提示其他计划待审。
     let pending_plan = if plan.is_none() {
         state.plans.iter().rev().find(|plan| {
             matches!(
@@ -149,11 +149,9 @@ pub(crate) async fn compact(
     } else {
         None
     };
-    let plan = plan.or_else(|| {
-        state
-            .executing_plan()
-            .map(|(plan, _)| plan.markdown.as_str())
-    });
+    let plan = plan
+        .or_else(|| state.executing_plan().map(|(plan, _)| plan))
+        .map(|plan| plan.markdown.as_str());
     let jobs = inner.runtime(&state.session.id).await.jobs.background();
     let evidence = digest::Evidence::for_checkpoint(state, session_counter);
     let kept_entry = visible().nth(start);

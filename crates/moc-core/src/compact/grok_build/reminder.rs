@@ -3,7 +3,7 @@
 //! 整体替换历史后只剩摘要，而 todos、后台任务、子代理和活动计划都是运行状态，既不在
 //! 摘要里也无法从 transcript 推导出来，必须在压缩时快照成一条 system reminder。
 
-use moc_protocol::methods::{AgentStatus, JobStatus, PlanStatus};
+use moc_protocol::methods::{AgentStatus, JobStatus, PlanInfo, PlanStatus};
 
 use crate::service::CoreInner;
 use crate::session::state::SessionState;
@@ -12,7 +12,11 @@ use crate::session::store::now_ms;
 use super::super::digest::TodoLines;
 
 /// 渲染整条提醒；所有分节都为空时返回 `None`，不注入空标签。
-pub(crate) async fn render(inner: &CoreInner, state: &SessionState) -> Option<String> {
+pub(crate) async fn render(
+    inner: &CoreInner,
+    state: &SessionState,
+    selected: Option<&PlanInfo>,
+) -> Option<String> {
     let mut sections = Vec::with_capacity(5);
     if let Some(section) = edited_files(state) {
         sections.push(section);
@@ -26,7 +30,7 @@ pub(crate) async fn render(inner: &CoreInner, state: &SessionState) -> Option<St
     if let Some(section) = running_agents(inner, state).await {
         sections.push(section);
     }
-    if let Some(section) = active_plan(state) {
+    if let Some(section) = active_plan(state, selected) {
         sections.push(section);
     }
     if sections.is_empty() {
@@ -133,12 +137,14 @@ async fn running_agents(inner: &CoreInner, state: &SessionState) -> Option<Strin
     ))
 }
 
-/// 新会话执行时源会话也有批准记录，只引用本会话实际执行或仍在评审的计划。
-fn active_plan(state: &SessionState) -> Option<String> {
-    let executing = state.executing_plan().map(|(plan, _)| &plan.plan_id);
-    let plan = state.plans.iter().rev().find(|plan| {
-        matches!(plan.status, PlanStatus::Submitted | PlanStatus::Revised)
-            || Some(&plan.plan_id) == executing
+/// 优先引用本次压缩后要执行的计划；不能把转到新会话执行的批准记录也算进来。
+fn active_plan(state: &SessionState, selected: Option<&PlanInfo>) -> Option<String> {
+    let plan = selected.or_else(|| {
+        let executing = state.executing_plan().map(|(plan, _)| &plan.plan_id);
+        state.plans.iter().rev().find(|plan| {
+            matches!(plan.status, PlanStatus::Submitted | PlanStatus::Revised)
+                || Some(&plan.plan_id) == executing
+        })
     })?;
     Some(format!(
         "## Active Plan\nRead {} for the full plan.",
@@ -159,7 +165,7 @@ pub(crate) fn restore_plan_reference(state: &SessionState, text: &mut String) {
         return;
     };
     text.truncate(prefix.len());
-    if let Some(reference) = active_plan(state) {
+    if let Some(reference) = active_plan(state, None) {
         text.push_str(&reference);
     }
     text.push_str(END);
@@ -169,7 +175,7 @@ pub(crate) fn restore_plan_reference(state: &SessionState, text: &mut String) {
 mod tests {
     use moc_llm::{ContentPart, Message, ToolCall};
     use moc_protocol::methods::{
-        PlanInfo, SessionEngine, SessionPermission, TodoItem, TodoPhase, TodoStatus,
+        SessionEngine, SessionPermission, TodoItem, TodoPhase, TodoStatus,
     };
 
     use super::*;
@@ -310,7 +316,11 @@ mod tests {
             initial.last_entry_id.clone(),
             2,
         ));
-        assert_eq!(active_plan(&initial), None, "源会话仅批准，不执行");
+        assert_eq!(active_plan(&initial, None), None, "源会话仅批准，不执行");
+        assert_eq!(
+            active_plan(&initial, Some(&initial.plans[0])).as_deref(),
+            Some("## Active Plan\nRead local://plan_b.md for the full plan.")
+        );
         for (source, text) in [
             (
                 UserInput::PlanExecution("plan_b".into()),
@@ -342,7 +352,7 @@ mod tests {
                 assert!(!replay.contains("计划全文"));
                 assert!(!replay.contains("<active-plan"));
             }
-            let reminder = active_plan(&state).unwrap();
+            let reminder = active_plan(&state, None).unwrap();
             assert!(reminder.contains(uri));
             assert!(!reminder.contains("计划全文"));
             let mut old = "<system-reminder>\n## Active Plan\n计划全文\n</system-reminder>".into();
@@ -381,10 +391,10 @@ mod tests {
         ]
         .into();
         assert_eq!(
-            active_plan(&state).as_deref(),
+            active_plan(&state, None).as_deref(),
             Some("## Active Plan\nRead local://plan_b.md for the full plan.")
         );
         std::sync::Arc::make_mut(&mut state.plans)[1].status = PlanStatus::Rejected;
-        assert_eq!(active_plan(&state), None);
+        assert_eq!(active_plan(&state, None), None);
     }
 }

@@ -166,8 +166,8 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
         state,
         messages,
         instructions,
+        plan,
         budget,
-        ..
     } = input;
     let summary_model = sampler.model;
     let inner = sampler.inner;
@@ -188,7 +188,7 @@ pub(crate) async fn compact(input: SoftInput<'_>) -> Result<CompactResult, CoreE
     let kept_entry = visible().nth(kept);
     let kept_index = kept_entry.map_or(state.transcript.len(), |(index, _)| index);
     let task = task_message(state, kept_index);
-    let reminder = reminder::render(inner, state).await;
+    let reminder = reminder::render(inner, state, plan).await;
     let counter = super::TokenCounter::for_model(session_model);
     let reminder_tokens = reminder
         .as_ref()

@@ -438,22 +438,6 @@ async fn approve_plan_body(
     let execution_model = config.resolve_model(&state.model).map_err(to_rpc)?;
 
     let auto_prompt = Some(plan_execution_prompt(&plan.path));
-    if params.action == PlanAction::ExecuteCompacted {
-        compact::manual(
-            inner,
-            op,
-            &params.session_id,
-            Some(&format!(
-                "The selected plan is {}. Preserve its URI, progress and key decisions. Do not copy the plan text.",
-                plan.path
-            )),
-            None,
-            Some(plan.markdown.as_str()),
-        )
-        .await
-        .map_err(to_rpc)?;
-    }
-
     if params.action == PlanAction::ExecuteNewSession {
         // 新会话引擎由评审界面选择，缺省继承源会话引擎；新会话不继承 plan 模式。
         // 新会话模型可单独指定，缺省继承源会话当前模型；解析失败在
@@ -542,7 +526,25 @@ async fn approve_plan_body(
         });
     }
 
-    set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
+    // 先通知各端移除待审标记；压缩失败或取消时恢复待审，保留计划模式以便重试。
+    let plan = set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Approved).await?;
+    if params.action == PlanAction::ExecuteCompacted
+        && let Err(error) = compact::manual(
+            inner,
+            op,
+            &params.session_id,
+            Some(&format!(
+                "The selected plan is {}. Preserve its URI, progress and key decisions. Do not copy the plan text.",
+                plan.path
+            )),
+            None,
+            Some(&plan),
+        )
+        .await
+    {
+        set_plan_status(inner, op, &params.session_id, &plan, PlanStatus::Submitted).await?;
+        return Err(to_rpc(error));
+    }
     // 批准 = 退出 plan 模式并在当前引擎上继续执行；引擎本身不变。
     let (old_grill, had_decisions) = {
         let state = record.state.lock().await;

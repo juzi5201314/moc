@@ -22,7 +22,7 @@ pub(crate) mod tail;
 
 use crate::service::operation::{ClientCapabilitySnapshot, OperationContext};
 use moc_llm::{ContentPart, Message, ToolDef};
-use moc_protocol::methods::{CompactResult, CompactStage, SessionEngine, SessionUpdate};
+use moc_protocol::methods::{CompactResult, CompactStage, PlanInfo, SessionEngine, SessionUpdate};
 
 use crate::config::{CompactionMethod, ResolvedConfig};
 use crate::error::CoreError;
@@ -896,7 +896,7 @@ pub(crate) async fn manual(
     session_id: &str,
     instructions: Option<&str>,
     model_selector: Option<&str>,
-    plan: Option<&str>,
+    plan: Option<&PlanInfo>,
 ) -> Result<CompactResult, CoreError> {
     Box::pin(compact(
         inner,
@@ -918,7 +918,7 @@ pub(crate) async fn compact(
     reason: CompactReason,
     instructions: Option<&str>,
     model_selector: Option<&str>,
-    plan: Option<&str>,
+    plan: Option<&PlanInfo>,
 ) -> Result<CompactReport, CoreError> {
     let record = inner.sessions.get(session_id).await?;
     let state = record.state.lock().await.clone();
@@ -1233,8 +1233,8 @@ pub(crate) struct SoftInput<'a> {
     /// 本次裁剪前交给摘要模型的有效上下文（指令消息已在 sampler 中）。
     pub messages: &'a [Message],
     pub instructions: Option<&'a str>,
-    /// 仅供本地提取步骤编号，禁止拼入摘要请求。审批执行时该计划尚未标为已批准。
-    pub plan: Option<&'a str>,
+    /// 已批准但尚未发出执行提示的计划。正文只用于本地提取步号，提醒只引用 URI。
+    pub plan: Option<&'a PlanInfo>,
     pub budget: CompactionBudget,
 }
 
