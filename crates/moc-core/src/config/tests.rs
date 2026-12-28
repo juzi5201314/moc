@@ -576,16 +576,8 @@ async fn model_concurrency_shares_total_but_isolates_backoff_and_recovery() {
     assert_ne!(slow.rate_key(), fast.rate_key());
     let gate = Arc::new(ProviderGate::default());
     let cancel = CancellationToken::new();
-    let acquire = |model| {
-        gate.acquire_model(
-            model,
-            RequestPriority::Subagent,
-            0,
-            Duration::ZERO,
-            &cancel,
-            |_| {},
-        )
-    };
+    let acquire =
+        |model| gate.acquire_model(model, RequestPriority::Subagent, 0, &cancel, None, |_| {});
     let mut a = acquire(&slow).await.unwrap();
     let mut queued_a = Box::pin(acquire(&low));
     assert!(futures_util::poll!(&mut queued_a).is_pending());

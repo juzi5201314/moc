@@ -420,18 +420,16 @@ impl CoreInner {
         priority: crate::concurrency::RequestPriority,
         estimated_tokens: u64,
         cancel: &tokio_util::sync::CancellationToken,
+        probe_deadline: Option<tokio::time::Instant>,
         mut on_wait: impl FnMut(crate::concurrency::GateWait),
     ) -> Result<crate::concurrency::ProviderPermit, CoreError> {
         let gate = self.provider_gate(&model.provider_id);
-        let pacing_cap = std::time::Duration::from_millis(250).min(
-            std::time::Duration::from_secs_f64(model.llm.retry.max_backoff_secs.max(0.001)),
-        );
         gate.acquire_model(
             model,
             priority,
             estimated_tokens,
-            pacing_cap,
             cancel,
+            probe_deadline,
             |wait| {
                 match wait {
                     crate::concurrency::GateWait::Cooldown(remaining) => {
@@ -476,7 +474,7 @@ impl CoreInner {
         estimated_tokens: u64,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<crate::concurrency::ProviderPermit, CoreError> {
-        self.provider_permit_with_notice(model, priority, estimated_tokens, cancel, |_| {})
+        self.provider_permit_with_notice(model, priority, estimated_tokens, cancel, None, |_| {})
             .await
     }
 
@@ -601,9 +599,10 @@ impl CoreInner {
         let base = self.config();
         let source = Arc::clone(&base);
         let cwd = key.to_owned();
-        let config = moc_shared::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
-            .await
-            .map_err(|error| CoreError::Config(error.to_string()))??;
+        let config =
+            moc_shared::task::spawn_blocking(move || source.for_project(cwd).map(Arc::new))
+                .await
+                .map_err(|error| CoreError::Config(error.to_string()))??;
         if cache {
             self.cache_project_config(key.to_owned(), &base, &config);
         }
@@ -1070,8 +1069,12 @@ impl CoreInner {
         let Ok(_change) = record.permission_change.try_lock() else {
             return false;
         };
-        let Ok(mut gate) = record.lease_gate.try_lock() else { return false };
-        if gate.disk.claim.is_some() || gate.interrupt.is_some() { return false; }
+        let Ok(mut gate) = record.lease_gate.try_lock() else {
+            return false;
+        };
+        if gate.disk.claim.is_some() || gate.interrupt.is_some() {
+            return false;
+        }
         // 拿到提示锁后二次校验，封死抢锁窗口内的并发附着、提交或交互。
         if self.operations.is_session_busy(session_id)
             || record.has_rewind_stash()
@@ -1116,7 +1119,9 @@ impl CoreInner {
             {
                 return false;
             }
-            let Ok(_closing) = self.operations.close_idle(session_id) else { return false };
+            let Ok(_closing) = self.operations.close_idle(session_id) else {
+                return false;
+            };
             self.unload_session_hub(session_id, false);
             self.sessions.unload_locked(session_id, record, &mut gate);
             self.context_views.lock().remove_session(session_id);
@@ -1535,7 +1540,6 @@ impl CoreInner {
         self.plugin_hosts.lock().await.remove(&key);
         self.project_plugins(&key).await
     }
-
 
     fn skill_discovery(&self) -> SkillDiscovery {
         SkillDiscovery {

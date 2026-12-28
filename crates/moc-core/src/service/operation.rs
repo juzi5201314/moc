@@ -42,6 +42,65 @@ pub(super) enum OperationAdmission {
     Btw { request_id: u64 },
 }
 
+/// 重跑输入不等于人工授权。一次人工操作及它恢复的后代共享同一份限流范围集合。
+#[derive(Clone, Default)]
+pub(crate) enum Recovery {
+    #[default]
+    Internal,
+    Manual {
+        seen: Arc<parking_lot::Mutex<std::collections::HashSet<crate::concurrency::RateKey>>>,
+        burst: bool,
+    },
+    Probe {
+        owner: String,
+        deadline: tokio::time::Instant,
+    },
+}
+
+impl Recovery {
+    pub(crate) fn manual() -> Self {
+        Self::Manual {
+            seen: Default::default(),
+            burst: false,
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Option<tokio::time::Instant> {
+        match self {
+            Self::Probe { deadline, .. } => Some(*deadline),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn for_children(&self, batch: bool) -> Self {
+        match self {
+            Self::Manual { seen, burst } => Self::Manual {
+                seen: seen.clone(),
+                burst: *burst || batch,
+            },
+            Self::Internal | Self::Probe { .. } => Self::Internal,
+        }
+    }
+
+    pub(crate) fn authorize(
+        &self,
+        inner: &super::CoreInner,
+        key: &crate::concurrency::RateKey,
+        burst: bool,
+    ) {
+        let Self::Manual { seen, burst: batch } = self else {
+            return;
+        };
+        let mut seen = seen.lock();
+        let gate = inner.provider_gate(&key.provider_id);
+        if seen.insert(key.clone()) {
+            gate.clear_recovery_block(&key.scope);
+        }
+        if burst || *batch {
+            gate.enable_burst_pacing(&key.scope, std::time::Duration::from_secs(10));
+        }
+    }
+}
 /// Core 内部操作执行上下文：完全解耦于发起连接的 `RequestContext` 与 `UpdateSink`。
 #[derive(Clone)]
 pub(crate) struct OperationContext {
@@ -50,6 +109,7 @@ pub(crate) struct OperationContext {
     pub cancel: CancellationToken,
     pub capabilities: ClientCapabilitySnapshot,
     pub events: Arc<SessionEventHub>,
+    pub(crate) recovery: Recovery,
     /// 仅 Fusion 搭档的真实工具活动投影到主会话，普通子代理不挂载。
     pub(crate) tool_display: Option<Arc<SessionEventHub>>,
     /// 本次提示为计划审查或自动修订时，向父会话同步进度摘要。
@@ -71,6 +131,7 @@ impl OperationContext {
             cancel,
             capabilities,
             events,
+            recovery: Recovery::Internal,
             tool_display: None,
             review: None,
             interaction_observer: None,
