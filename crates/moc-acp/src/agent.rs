@@ -255,6 +255,8 @@ impl<B: Backend> Bridge<B> {
         }
         let info = self
             .moc_call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: Some(req.cwd.to_string_lossy().into_owned()),
                 model: self.options().model.clone(),
                 title: None,

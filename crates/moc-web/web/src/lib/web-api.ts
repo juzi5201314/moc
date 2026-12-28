@@ -28,7 +28,7 @@ export type DoctorInfo = {
   os: string;
   arch: string;
   configHome: string;
-  sandbox: { runner: string | null; modes: string[]; homeOverlay: boolean };
+  sandbox: { runner: string | null; modes: string[]; homeOverlay: boolean; diagnostics: string[] };
   gitVersion: string | null;
   browser?: {
     enabled: boolean;

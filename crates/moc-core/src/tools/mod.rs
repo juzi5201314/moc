@@ -184,6 +184,7 @@ impl ToolOutcome {
             "E_TIMEOUT"
                 | "E_KILLED"
                 | "E_TOOL_PANIC"
+                | "E_SANDBOX_START_UNKNOWN"
                 | "E_ARTIFACT"
                 | "E_STATE_WRITE"
                 | "E_RESULT_READ"
@@ -299,6 +300,9 @@ pub struct ToolCtx {
     pub(crate) sandbox_grants: Arc<parking_lot::RwLock<SandboxGrants>>,
     /// 本次工具调用新获得的授权；父代理与子代理默认不继承。
     pub(crate) call_grants: SandboxGrants,
+    /// 一次调用独有，只有该调用批准的配置写入可以换发。
+    pub(crate) approval:
+        Option<Arc<parking_lot::RwLock<Arc<crate::service::permissions::LaunchPolicy>>>>,
     /// 会话级 scratch；创建失败时为 `None`，非 full 模式会报错。
     pub(crate) sandbox_scratch: Option<Arc<SandboxScratch>>,
 }
@@ -315,11 +319,22 @@ impl ToolCtx {
         }
     }
 
-    /// 读取当前项目最新的生效配置（热感知设置变更与持久化授权，缓存失效时回退到 prompt 启动快照）。
+    pub(crate) fn launch_policy(&self) -> Option<Arc<crate::service::permissions::LaunchPolicy>> {
+        self.approval.as_ref().map(|slot| slot.read().clone())
+    }
+
     pub(crate) fn live_config(&self) -> Arc<ResolvedConfig> {
-        self.core
-            .project_config(&self.cwd)
-            .unwrap_or_else(|_| Arc::clone(&self.config))
+        self.launch_policy()
+            .map_or_else(|| self.config.clone(), |ticket| ticket.config.clone())
+    }
+
+    pub(crate) fn checked(&self) -> Result<Self, ToolError> {
+        let ticket = crate::service::permissions::LaunchPolicy::capture(self)
+            .map_err(crate::service::permissions::unavailable)?;
+        let mut checked = self.clone();
+        checked.config = ticket.config.clone();
+        checked.approval = Some(Arc::new(parking_lot::RwLock::new(ticket)));
+        Ok(checked)
     }
 
     /// 用当前会话模式、最新配置、会话授权与本次调用授权构造沙盒策略。
@@ -335,6 +350,15 @@ impl ToolCtx {
             self.sandbox_scratch.clone(),
         );
         policy.overlay_home &= self.sandbox_support.home_overlay;
+        policy.launch_policy = self.launch_policy();
+        if self.permission == moc_protocol::SessionPermission::Landlock
+            || self
+                .sandbox_support
+                .hardened_modes
+                .contains(&self.permission)
+        {
+            policy.landlock_abi = self.sandbox_support.landlock_abi;
+        }
         if self.paths.compressed() {
             policy.inherit_read_denials(
                 &self.paths.transcript,

@@ -46,6 +46,7 @@ async fn working_and_restored_agents_follow_the_root_permission() {
         session_id: parent.clone(),
         permission,
         clear_grants: false,
+        policy_version: None,
     };
     h.client
         .call::<SessionSetPermission>(set_permission(SessionPermission::Yolo))

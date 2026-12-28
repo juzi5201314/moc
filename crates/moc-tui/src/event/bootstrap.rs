@@ -84,20 +84,37 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
         }
         let loaded = match &opts.resume {
             None => {
-                let info = crate::protocol::new_session(
-                    client,
-                    app.preferences.yolo,
-                    SessionNewParams {
-                        cwd: opts.cwd.clone(),
-                        model: opts.model.clone(),
-                        title: None,
-                        engine: opts.engine,
-                        plan_active: opts.plan,
-                        grill: moc_protocol::GrillIntensity::Off,
-                        fast_mode: false,
-                    },
-                )
-                .await?;
+                let options = client
+                    .call::<moc_protocol::SessionPermissionOptions>(
+                        moc_protocol::SessionPermissionOptionsParams {
+                            cwd: opts.cwd.clone(),
+                            session_id: None,
+                        },
+                    )
+                    .await?;
+                let default = options.default_mode;
+                let mut params = SessionNewParams {
+                    cwd: opts.cwd.clone(),
+                    model: opts.model.clone(),
+                    engine: opts.engine,
+                    plan_active: opts.plan,
+                    policy_version: Some(options.version.clone()),
+                    permission: Some(default),
+                    ..Default::default()
+                };
+                if options
+                    .modes
+                    .iter()
+                    .any(|item| item.mode == default && !item.available)
+                {
+                    app.choose_initial_permission(params, options);
+                    return Ok(None);
+                }
+                if default == moc_protocol::SessionPermission::Full && app.preferences.yolo {
+                    params.permission = Some(moc_protocol::SessionPermission::Yolo);
+                }
+                let info =
+                    crate::protocol::new_session(client, app.preferences.yolo, params).await?;
                 (info, Vec::new(), false, None)
             }
             Some(session_id) => {

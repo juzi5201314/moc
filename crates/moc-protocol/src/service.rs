@@ -49,23 +49,24 @@ use crate::methods::{
     ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult,
     SessionAttachParams, SessionAttachResult, SessionCancelParams, SessionCancelResult,
     SessionCompactParams, SessionContextContentParams, SessionContextParams,
-    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams, SessionForkParams,
-    SessionForkResult, SessionGoalParams,
-    SessionGoalResult, SessionInfo, SessionInteractionReplyParams, SessionInteractionReplyResult,
-    SessionListParams, SessionListResult, SessionLoadPageParams, SessionLoadPageResult,
-    SessionLoadParams, SessionLoadResult, SessionNewParams, SessionPlanApproveParams,
-    SessionPlanApproveResult, SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams,
-    SessionPlanReviseParams, SessionPlanReviseResult, SessionReaskParams, SessionRedoParams,
-    SessionRegenerateTitleParams, SessionRenameParams, SessionRetryParams, SessionRewindParams,
-    SessionSearchParams, SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
+    SessionContinuationHoldParams, SessionDeleteParams, SessionDetachParams,
+    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionForkParams,
+    SessionForkResult, SessionGoalParams, SessionGoalResult, SessionInfo,
+    SessionInteractionReplyParams, SessionInteractionReplyResult, SessionListParams,
+    SessionListResult, SessionLoadPageParams, SessionLoadPageResult, SessionLoadParams,
+    SessionLoadResult, SessionNewParams, SessionPermissionOptionsParams,
+    SessionPermissionOptionsResult, SessionPlanApproveParams, SessionPlanApproveResult,
+    SessionPlanDiffParams, SessionPlanDiffResult, SessionPlanModeParams, SessionPlanReviseParams,
+    SessionPlanReviseResult, SessionReaskParams, SessionRedoParams, SessionRegenerateTitleParams,
+    SessionRenameParams, SessionRetryParams, SessionRewindParams, SessionSearchParams,
+    SessionSearchResult, SessionSetAutonomyParams, SessionSetEngineParams,
     SessionSetFastModeParams, SessionSetGrillParams, SessionSetModelParams, SessionSetModelResult,
-    SessionDismissDegradationParams, SessionDismissDegradationResult,
     SessionSetPermissionParams, SessionUnloadParams, SessionUnlockParams, SessionUpdateMethod,
     SessionUpdateParams, SessionUsageParams, SessionUsageResult, UnsteerParams, UnsteerResult,
     WebSessionMetaDocument, WebSessionMetaGetParams, WebSessionMetaPatchParams, WebStateDocument,
-    WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams,
-    WorkspaceGitBranchResult, WorkspaceGitBranchesParams, WorkspaceGitBranchesResult,
-    WorkspaceGitSwitchParams, WorkspaceGitSwitchResult,
+    WebStateGetParams, WebStateSaveParams, WorkspaceGitBranchParams, WorkspaceGitBranchResult,
+    WorkspaceGitBranchesParams, WorkspaceGitBranchesResult, WorkspaceGitSwitchParams,
+    WorkspaceGitSwitchResult,
 };
 
 /// 协议读循环向 Core 申请长操作准入的结果。
@@ -878,6 +879,17 @@ pub trait AgentService: Send + Sync + 'static {
         ctx: RequestContext,
         params: SessionSetPermissionParams,
     ) -> ServiceFuture<'_, Result<SessionInfo, RpcError>>;
+
+    /// 查询当前目录生效的权限选项。
+    fn session_permission_options(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionPermissionOptionsParams,
+    ) -> ServiceFuture<'_, Result<SessionPermissionOptionsResult, RpcError>> {
+        Box::pin(std::future::ready(Err(RpcError::of(
+            crate::RpcErrorCode::NotSupported,
+        ))))
+    }
     /// 切换会话模型（按选择器）；被他人持锁时回 `SessionLocked`。
     ///
     /// 目标模型容不下当前上下文时按 [`SessionSetModelParams::overflow`] 处理。

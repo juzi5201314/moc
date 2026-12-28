@@ -20,8 +20,14 @@ async fn connect(core: &Arc<Core>, frontend: &str) -> (ClientHandle, ServerConne
 }
 
 async fn create(client: &ClientHandle, model: Option<&str>, plan_active: bool) -> SessionInfo {
+    let options = client
+        .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
     client
         .call::<SessionNew>(SessionNewParams {
+            permission: Some(options.default_mode),
+            policy_version: Some(options.version),
             cwd: None,
             model: model.map(str::to_owned),
             title: None,
@@ -72,8 +78,14 @@ async fn model_selection_is_shared_without_mode_resume_or_print_side_effects() {
     let (tui, tui_connection) = connect(&tui_core, "tui").await;
     let (print, print_connection) = connect(&tui_core, "print").await;
     assert_eq!(remembered(&web).await, None);
+    let options = web
+        .call::<moc_protocol::SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
     assert!(
         web.call::<SessionNew>(SessionNewParams {
+            permission: Some(options.default_mode),
+            policy_version: Some(options.version),
             cwd: None,
             model: None,
             title: None,

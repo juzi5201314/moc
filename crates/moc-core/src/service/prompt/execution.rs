@@ -1211,6 +1211,7 @@ pub(super) fn run_prompt_locked<'a>(
                 sandbox_support: inner.sandbox_support.clone(),
                 sandbox_grants: grants_owner.sandbox_grants(&epoch),
                 call_grants: crate::sandbox::SandboxGrants::default(),
+                approval: None,
                 sandbox_scratch: runtime.sandbox_scratch.clone(),
             };
             let batch = execute_tool_batch(&inner, &tool_ctx, &record, &calls, budget)

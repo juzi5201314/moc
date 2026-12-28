@@ -99,6 +99,8 @@ impl PlanHarness {
         let session = connection
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: None,
                 model: None,
                 title: None,
@@ -991,6 +993,8 @@ async fn plan_execution_load_does_not_switch_after_user_changes_session() {
         .connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: Some("手动切换的会话".into()),
@@ -1102,6 +1106,8 @@ async fn plan_review_continue_keeps_plan_mode_and_confirm_plan_reopens() {
         .connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

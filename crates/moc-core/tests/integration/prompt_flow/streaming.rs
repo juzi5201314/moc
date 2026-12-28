@@ -250,7 +250,7 @@ async fn next_request_retry_follows_committed_text_and_tool_execution() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -308,7 +308,7 @@ async fn connection_retry_is_visible_during_backoff_and_can_be_cancelled() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -551,7 +551,7 @@ async fn tool_preview_arrives_before_response_finishes() {
                 }],
                 mode: None,
                 enter_plan: false,
-            enter_goal: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,
@@ -675,6 +675,8 @@ async fn upstream_model_and_effort_rewrites_are_reported_over_rpc() {
 
     let session = client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

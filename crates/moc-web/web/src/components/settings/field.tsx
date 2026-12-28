@@ -1012,7 +1012,50 @@ export function FieldRow({
     const effectiveText = explicit !== undefined ? formatField(explicit, kind) : fallbackText;
     const isDefaultState = !overridden;
 
-    if (!browser && shouldUseSegmented(field, options)) {
+    if (field.path.join(".") === "sandbox.default_mode") {
+      const workspace = options.some((opt) => opt.value === "workspace");
+      const strict = options.some((opt) => opt.value === "workspace_only");
+      const inWorkspace = effectiveText === "workspace" || effectiveText === "workspace_only";
+      const writeMode = (mode: string) =>
+        void writeField(field.path, scope === "global" && mode === fallbackText ? undefined : mode);
+      const selected = effectiveText === "workspace_only" ? "workspace" : effectiveText;
+      const choices = options
+        .filter((opt) => opt.value !== "workspace_only" || !workspace)
+        .map((opt) => ({
+          value: opt.value === "workspace_only" ? "workspace" : opt.value,
+          label: opt.value === "workspace_only" ? t("perm.workspace") : choiceLabel(opt),
+        }));
+      editor = (
+        <div className="flex flex-col items-end gap-2">
+          <SegmentedControl
+            ariaLabel={field.label}
+            value={selected}
+            options={choices}
+            onChange={(mode) =>
+              writeMode(mode === "workspace" && !workspace ? "workspace_only" : mode)
+            }
+          />
+          {inWorkspace && (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              {t("perm.strict")}
+              <Switch
+                aria-label={t("perm.strict")}
+                size="sm"
+                checked={effectiveText === "workspace_only"}
+                disabled={!workspace || !strict}
+                onCheckedChange={(checked) => writeMode(checked ? "workspace_only" : "workspace")}
+              />
+              {(!workspace || !strict) && <span>{t("perm.locked")}</span>}
+            </div>
+          )}
+          {!options.some((opt) => opt.value === effectiveText) && (
+            <span className="text-xs text-warn">
+              {effectiveText} · {t("perm.refresh")}
+            </span>
+          )}
+        </div>
+      );
+    } else if (!browser && shouldUseSegmented(field, options)) {
       compactControl = true;
       editor = (
         <SegmentedControl

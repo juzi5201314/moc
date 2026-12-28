@@ -10,6 +10,7 @@ import type { SessionInfo, TodoItem } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
 import { useConnection } from "@/store/connection";
 import * as lifecycle from "@/store/lifecycle";
+import { invalidatePermissions, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { ComposerEditor } from "./composer-editor";
@@ -24,6 +25,7 @@ import {
 
 afterEach(() => {
   cleanup();
+  invalidatePermissions();
   vi.unstubAllGlobals();
   useConnection.setState({ server: null });
   useTranscript.getState().drop("todo-session");
@@ -63,12 +65,27 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
     });
   try {
     useSessions.setState({ draftSession: { ...draft, permission: "workspace" } });
+    usePermissions.setState({
+      byKey: {
+        "cwd:/repo": {
+          options: {
+            version: "policy",
+            default_mode: "full",
+            current: "workspace",
+            modes: (["full", "yolo", "workspace", "workspace_only", "landlock"] as const).map(
+              (mode) => ({ mode, available: true, protections: [] }),
+            ),
+          },
+        },
+      },
+    });
     const view = render(<SessionOptions sessionId="draft-session" />);
     const trigger = view.getByRole("button");
     const openMenu = () => fireEvent.keyDown(trigger, { key: "Enter" });
     openMenu();
     const full = view.getByRole("menuitem", { name: /Full access/ });
-    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.queryByRole("switch", { name: "YOLO" })).toBeNull();
+    expect(view.getByRole("switch").getAttribute("aria-checked")).toBe("false");
     fireEvent.click(full);
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     openMenu();
@@ -83,12 +100,17 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
     expect(setPermission).toHaveBeenLastCalledWith("draft-session", "full");
     expect(view.getByRole("switch").getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
-    fireEvent.click(view.getByRole("menuitem", { name: /^Workspace only/ }));
-    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace_only");
+    fireEvent.click(view.getByRole("menuitem", { name: /^Workspace/ }));
+    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace");
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     openMenu();
+    const strict = view.getByRole("switch");
+    fireEvent.click(strict);
+    expect(setPermission).toHaveBeenLastCalledWith("draft-session", "workspace_only");
+    expect(strict.getAttribute("aria-checked")).toBe("true");
     expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
-    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.getByRole("menuitem", { name: /Landlock/ })).toBeTruthy();
+    expect(view.queryByRole("switch", { name: "YOLO" })).toBeNull();
     fireEvent.keyDown(view.getByRole("menu"), { key: "Escape" });
   } finally {
     setPermission.mockRestore();
@@ -112,13 +134,16 @@ it("手动命令在非 full 权限下提示例外，普通文本和 full 模式�
         "yolo",
         "workspace",
         "workspace_only",
+        "landlock",
       ] as const) {
         for (const text of ["!echo ok", "!!echo ok", "ordinary", ""]) {
           view.rerender(<ShellModeNotice text={text} permission={permission} />);
           await waitFor(() => {
             expect(Boolean(view.queryByText(hint))).toBe(
               text.startsWith("!") &&
-                (permission === "workspace" || permission === "workspace_only"),
+                (permission === "workspace" ||
+                  permission === "workspace_only" ||
+                  permission === "landlock"),
             );
             if (!text.startsWith("!")) expect(view.container.textContent).toBe("");
           });

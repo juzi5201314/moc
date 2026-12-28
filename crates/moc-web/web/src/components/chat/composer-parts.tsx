@@ -66,6 +66,7 @@ import {
   togglePlanMode,
 } from "@/store/lifecycle";
 import { usePanel } from "@/store/panel";
+import { draftPermission, permissionOptions, usePermissionOptions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { SessionStatusPopover } from "./session-status-popover";
@@ -85,9 +86,9 @@ export function ShellModeNotice({
       <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5 text-xs font-medium text-warn">
         <TerminalIcon className="size-3.5 shrink-0" />
         <span>{exclude ? t("cb.bash_exclude") : t("cb.bash_include")}</span>
-        {(permission === "workspace" || permission === "workspace_only") && (
-          <span>{t("cb.bash_full_access")}</span>
-        )}
+        {(permission === "workspace" ||
+          permission === "workspace_only" ||
+          permission === "landlock") && <span>{t("cb.bash_full_access")}</span>}
       </div>
     </FoldPanel>
   );
@@ -588,30 +589,39 @@ const PERMISSIONS: {
     icon: ShieldCheckIcon,
   },
   {
-    id: "workspace_only",
-    label: "perm.workspace_only",
-    description: "perm.workspace_only_desc",
+    id: "landlock",
+    label: "perm.landlock",
+    description: "perm.landlock_desc",
     icon: LockIcon,
   },
 ];
 
-function FullAccessRow({
-  yolo,
+function AccessRow({
+  item,
+  checked,
+  disabledReason,
   onChange,
 }: {
-  yolo: boolean;
+  item: (typeof PERMISSIONS)[number];
+  checked: boolean;
+  disabledReason?: string;
   onChange: (enabled: boolean) => void;
 }) {
   const t = useT();
   const switchId = useId();
+  const full = item.id === "full";
+  const yolo = full && checked;
+  const description =
+    disabledReason ??
+    t(checked ? (full ? "perm.yolo_desc" : "perm.workspace_only_desc") : item.description);
   return (
     <div className="flex items-start gap-2.5 rounded-lg px-2 py-1.5 focus-within:bg-accent hover:bg-accent">
-      <ShieldAlertIcon
+      <item.icon
         className={cn("mt-0.5 size-4 shrink-0", yolo ? "text-warn" : "text-muted-foreground")}
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 text-ui">
-          {t("perm.full")}
+          {t(item.label)}
           <label
             htmlFor={switchId}
             className={cn(
@@ -619,7 +629,7 @@ function FullAccessRow({
               yolo ? "text-warn" : "text-muted-foreground",
             )}
           >
-            {t("perm.yolo")}
+            {t(full ? "perm.yolo" : "perm.strict")}
             <DropdownMenuItem
               asChild
               className="cursor-pointer rounded-full p-0.5"
@@ -629,16 +639,15 @@ function FullAccessRow({
                 id={switchId}
                 role="switch"
                 size="sm"
-                checked={yolo}
+                checked={checked}
+                disabled={Boolean(disabledReason)}
                 onCheckedChange={onChange}
-                aria-description={t("perm.yolo_desc")}
+                aria-description={description}
               />
             </DropdownMenuItem>
           </label>
         </div>
-        <div className="text-xs leading-4 text-text-tertiary">
-          {t(yolo ? "perm.yolo_desc" : "perm.full_desc")}
-        </div>
+        <div className="text-xs leading-4 text-text-tertiary">{description}</div>
       </div>
       <CheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
     </div>
@@ -656,10 +665,25 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
   const info = useTranscript((state) => state.metaBySession[sessionId]?.info);
   const draft = useSessions((state) => state.draftSession);
   const isDraft = sessionId === "draft-session";
-  const permission = (isDraft ? draft?.permission : info?.permission) ?? "full";
+  const cwd = isDraft ? draft?.cwd : info?.cwd;
+  const entry = usePermissionOptions(sessionId, cwd);
+  const options = entry?.options;
+  const permission =
+    (isDraft
+      ? draft && options
+        ? draftPermission(draft, options)
+        : draft?.permission
+      : info?.permission) ?? "full";
+  const mode = (id: SessionPermission) => options?.modes.find((option) => option.mode === id);
+  const strict = permission === "workspace_only";
+  const active = mode(permission);
+  const unavailable = entry?.error ?? active?.reason;
+  const normal = mode("workspace");
+  const restricted = mode("workspace_only");
   const yolo = permission === "yolo";
   const current =
-    PERMISSIONS.find((item) => item.id === (yolo ? "full" : permission)) ?? PERMISSIONS[0];
+    PERMISSIONS.find((item) => item.id === (yolo ? "full" : strict ? "workspace" : permission)) ??
+    PERMISSIONS[0];
   const engine = ENGINES.find((item) => item.id === info?.engine) ?? ENGINES[0];
   const autonomy = AUTONOMY.find((item) => item.id === info?.autonomy) ?? AUTONOMY[0];
   const Icon = current.icon;
@@ -668,7 +692,11 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
     void action.catch((error) => toast.error(t("sc.switch_failed", { error: errorText(error) })));
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open && !options) void permissionOptions(sessionId, cwd).catch(() => undefined);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -677,8 +705,8 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
           aria-label={yolo ? `${t("cp.options")} · ${t("perm.yolo")}` : t("cp.options")}
         >
           <Icon className={cn("size-3.5 shrink-0", yolo && "text-warn")} />
-          <span className={cn("truncate", yolo && "text-warn")}>
-            {t(yolo ? "perm.yolo" : current.label)}
+          <span className={cn("truncate", (yolo || unavailable) && "text-warn")}>
+            {t(yolo ? "perm.yolo" : strict ? "perm.workspace_only" : current.label)}
           </span>
           {autonomy.id !== "default" && (
             <span className="truncate text-text-tertiary">· {t(autonomy.label)}</span>
@@ -693,27 +721,58 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
         <DropdownMenuLabel className="px-2 py-1.5 text-2xs font-medium text-text-tertiary">
           {t("cp.perm_title")}
         </DropdownMenuLabel>
+        {unavailable && <p className="px-2 py-1 text-xs text-warn">{unavailable}</p>}
         <DropdownMenuGroup>
-          {PERMISSIONS.map((item) =>
-            item.id === "full" && current.id === "full" ? (
-              <FullAccessRow
-                key={item.id}
-                yolo={yolo}
-                onChange={(enabled) =>
-                  run(setSessionPermission(sessionId, enabled ? "yolo" : "full"))
-                }
-              />
-            ) : (
+          {PERMISSIONS.map((item) => {
+            const workspace = item.id === "workspace";
+            const selected = item.id === current.id;
+            const target =
+              workspace && !normal?.available && restricted?.available ? "workspace_only" : item.id;
+            const option = mode(target);
+            if (!selected && !option?.available) return null;
+            if (selected && (workspace || item.id === "full")) {
+              const next = workspace
+                ? strict
+                  ? normal
+                  : restricted
+                : mode(yolo ? "full" : "yolo");
+              return (
+                <AccessRow
+                  key={item.id}
+                  item={item}
+                  checked={workspace ? strict : yolo}
+                  disabledReason={next?.available ? undefined : (next?.reason ?? t("perm.refresh"))}
+                  onChange={(enabled) =>
+                    run(
+                      setSessionPermission(
+                        sessionId,
+                        workspace
+                          ? enabled
+                            ? "workspace_only"
+                            : "workspace"
+                          : enabled
+                            ? "yolo"
+                            : "full",
+                      ),
+                    )
+                  }
+                />
+              );
+            }
+            return (
               <OptionItem
                 key={item.id}
                 icon={<item.icon className="size-4" />}
                 label={t(item.label)}
-                description={t(item.description)}
-                selected={item.id === current.id}
-                onSelect={() => run(setSessionPermission(sessionId, item.id))}
+                description={t(
+                  target === "workspace_only" ? "perm.workspace_only_desc" : item.description,
+                )}
+                selected={selected}
+                disabled={!option?.available}
+                onSelect={() => run(setSessionPermission(sessionId, target))}
               />
-            ),
-          )}
+            );
+          })}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <OptionGroup title={t("cp.autonomy")} value={t(autonomy.label)}>

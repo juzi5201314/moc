@@ -172,8 +172,8 @@ pub use session::{
     CompactResult, CompactStage, ContextContentResult, ContextContentSection, ContextReadResult,
     ContextUsageResult, ContextUsageSection, DegradationNoticeInfo, FailureCategory, FailurePhase,
     GoalAction, GoalBlockReason, GoalPhase, GoalRoundMeta, GoalView, ModelSwitchOverflow,
-    ModelUsageSummary, PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SessionAutonomy,
-    SessionCompact, SessionCompactParams, SessionContext, SessionContextClose,
+    ModelUsageSummary, PromptFailure, ReminderItem, ReminderStamp, ResponseMeta, SandboxModeOption,
+    SessionAutonomy, SessionCompact, SessionCompactParams, SessionContext, SessionContextClose,
     SessionContextCloseParams, SessionContextContent, SessionContextContentParams,
     SessionContextParams, SessionContextRead, SessionContextReadParams, SessionDelete,
     SessionDeleteParams, SessionDismissDegradation, SessionDismissDegradationParams,
@@ -181,8 +181,9 @@ pub use session::{
     SessionForkResult, SessionGoal, SessionGoalParams, SessionGoalResult, SessionInfo, SessionList,
     SessionListParams, SessionListResult, SessionLoad, SessionLoadPage, SessionLoadPageParams,
     SessionLoadPageResult, SessionLoadParams, SessionLoadResult, SessionLockInfo,
-    SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPermission, SessionReask,
-    SessionReaskParams, SessionRedo, SessionRedoParams, SessionRegenerateTitle,
+    SessionModelOverflowAction, SessionNew, SessionNewParams, SessionPermission,
+    SessionPermissionOptions, SessionPermissionOptionsParams, SessionPermissionOptionsResult,
+    SessionReask, SessionReaskParams, SessionRedo, SessionRedoParams, SessionRegenerateTitle,
     SessionRegenerateTitleParams, SessionRename, SessionRenameParams, SessionRewind,
     SessionRewindParams, SessionSearch, SessionSearchHit, SessionSearchMatch, SessionSearchParams,
     SessionSearchResult, SessionSetAutonomy, SessionSetAutonomyParams, SessionSetEngine,
@@ -280,6 +281,10 @@ mod tests {
             (
                 <SessionSetPermission as Method>::NAME,
                 "session/set_permission",
+            ),
+            (
+                <SessionPermissionOptions as Method>::NAME,
+                "session/permission_options",
             ),
             (<SessionSetModel as Method>::NAME, "session/set_model"),
             (
@@ -420,6 +425,7 @@ mod tests {
         client::<SessionFork>();
         client::<SessionRedo>();
         client::<SessionSetPermission>();
+        client::<SessionPermissionOptions>();
         client::<SessionSetEngine>();
         client::<SessionSetAutonomy>();
         client::<SessionSetModel>();

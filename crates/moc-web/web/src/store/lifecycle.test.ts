@@ -60,6 +60,11 @@ import {
   syncEntryIds,
 } from "./lifecycle";
 import { useMcp } from "./mcp";
+import {
+  permissionOptions as fetchPermissions,
+  invalidatePermissions,
+  usePermissions,
+} from "./permissions";
 import { attachQueue } from "./queue";
 import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
 import { allSessions, useSessions } from "./sessions";
@@ -91,6 +96,7 @@ const previous: SessionInfo = {
 };
 
 afterEach(() => {
+  invalidatePermissions();
   resetSubscriptionsForTest();
   useSessions.setState({ list: [], extra: {}, draftSession: null, statuses: {} });
   useSessionMeta.setState({ orderByCwd: {}, recentWorkspaces: [] });
@@ -265,6 +271,72 @@ it("历史窗口回退先读原条目，恢复不在实时数组中的图片", a
   expect(useComposer.getState().drafts[previous.id].images[0].source).toEqual(source);
 });
 
+const permissionOptions = {
+  version: "test-policy",
+  default_mode: "full",
+  modes: ["full", "yolo", "workspace", "workspace_only", "landlock"].map((mode) => ({
+    mode,
+    available: true,
+    protections: [],
+  })),
+};
+
+it("草稿首发不接受服务端以 Full 替换所选的 Landlock", async () => {
+  prefsMock.update({ permission: "landlock" });
+  vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/permission_options") return permissionOptions;
+    if (method === "session/new") return previous;
+    return {};
+  });
+  const draft = createQuickSession();
+  await sendPrompt(draft.id, [{ type: "text", text: "保留草稿" }]);
+  expect(rpc.call).toHaveBeenCalledWith(
+    "session/new",
+    expect.objectContaining({
+      permission: "landlock",
+      policy_version: permissionOptions.version,
+    }),
+  );
+  expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
+  expect(useSessions.getState().draftSession?.permission).toBe("landlock");
+});
+
+it("不可用的默认权限和过期响应不能创建或启动蜂群", async () => {
+  const draft = createQuickSession("/project");
+  const options = {
+    ...permissionOptions,
+    default_mode: "workspace_only",
+    modes: permissionOptions.modes.map((item) => ({
+      ...item,
+      available: item.mode !== "workspace_only",
+    })),
+  };
+  vi.mocked(rpc.call).mockResolvedValueOnce(options);
+  await sendPrompt(draft.id, [{ type: "text", text: "只保留草稿" }], { swarm: true });
+  expect(rpc.call).not.toHaveBeenCalledWith("session/new", expect.anything());
+  await setSessionPermission(draft.id, "landlock");
+  vi.mocked(rpc.call).mockRejectedValueOnce(new Error("stale"));
+  await sendPrompt(draft.id, [{ type: "text", text: "明确选择后策略变化" }], { swarm: true });
+  expect(rpc.call).toHaveBeenCalledWith(
+    "session/new",
+    expect.objectContaining({ permission: "landlock", policy_version: options.version }),
+  );
+  expect(rpc.call).not.toHaveBeenCalledWith("swarm/start", expect.anything());
+  expect(rpc.call).not.toHaveBeenCalledWith("session/prompt", expect.anything());
+  expect(useSessions.getState().draftSession?.permission).toBe("landlock");
+});
+
+it("重连前的权限查询不能覆盖新连接的同目录结果", async () => {
+  const pending = Promise.withResolvers<typeof permissionOptions>();
+  vi.mocked(rpc.call).mockReturnValueOnce(pending.promise);
+  const stale = fetchPermissions("draft-session", "/repo");
+  invalidatePermissions();
+  vi.mocked(rpc.call).mockResolvedValueOnce({ ...permissionOptions, version: "current" });
+  await fetchPermissions("draft-session", "/repo");
+  pending.resolve(permissionOptions);
+  await expect(stale).rejects.toThrow();
+  expect(usePermissions.getState().byKey["cwd:/repo"].options?.version).toBe("current");
+});
 it("首次发送迁移保留图片；纯文本模型暂停队首，不丢图片或跳到下一条", async () => {
   useConnection.setState({
     config: {
@@ -280,6 +352,7 @@ it("首次发送迁移保留图片；纯文本模型暂停队首，不丢图片�
   };
   useComposer.getState().restore(draft.id, { text: "#1", images: [image], files: [] });
   vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/permission_options") return permissionOptions;
     if (method === "session/new") return previous;
     if (method === "session/history")
       return { type: "page", page: { entries: [], has_more: false } };
@@ -420,6 +493,7 @@ it("新草稿权限默认 full，记住上次切换，且未改动草稿会同�
   expect(useTranscript.getState().bySession["draft-session"].info.permission).toBe("workspace");
 
   // 在草稿主动切换权限后，持久化到偏好且不再被外来偏好更新覆盖。
+  vi.mocked(rpc.call).mockResolvedValueOnce(permissionOptions);
   await setSessionPermission("draft-session", "workspace_only");
   expect(prefsMock.state.set).toHaveBeenCalledWith({ permission: "workspace_only" });
   expect(useSessions.getState().draftSession?.permission).toBe("workspace_only");
@@ -428,6 +502,7 @@ it("新草稿权限默认 full，记住上次切换，且未改动草稿会同�
 
   // 在真实会话主动切换权限成功后记住该选择；clearGrants 不改记忆。
   useTranscript.getState().ensureView(previous);
+  vi.mocked(rpc.call).mockResolvedValueOnce(permissionOptions);
   vi.mocked(rpc.call).mockResolvedValueOnce({ ...previous, permission: "workspace" });
   await setSessionPermission(previous.id, "workspace");
   expect(prefsMock.state.permission).toBe("workspace");
@@ -498,6 +573,7 @@ it("回退首条消息隐藏空会话，重发后立即重新出现在侧栏且�
       listCalls += 1;
       return listCalls === 1 ? staleRefresh.promise : afterRefresh.promise;
     }
+    if (method === "session/permission_options") return Promise.resolve(permissionOptions);
     if (method === "session/set_permission") {
       return Promise.resolve({ ...rewoundInfo, permission: "workspace" });
     }

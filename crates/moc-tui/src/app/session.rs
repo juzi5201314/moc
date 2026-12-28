@@ -42,6 +42,9 @@ impl App {
     /// 会话范围的在飞记账（`inflight_prompts`/`inflight_session_ops`/`queue_views`）
     /// 按会话保留：切回仍在运行的会话时，「运行中」的判定与排队派发才正确。
     pub fn switch_session(&mut self, info: SessionInfo, blocks: Vec<Entry>) {
+        self.pending_permission = None;
+        self.permission_options = None;
+        self.permission_menu = None;
         if let Some(previous) = &self.session
             && previous.id != info.id
         {

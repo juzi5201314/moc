@@ -132,6 +132,15 @@ pub(super) async fn prepare(
         .await
         .map_err(to_rpc)?;
     let project_config = &project.config;
+    let initial_mode = inner
+        .sessions
+        .permission(&params.session_id)
+        .await
+        .map_err(to_rpc)?
+        .mode;
+    inner
+        .check_session_policy(&params.session_id, project_config, initial_mode)
+        .map_err(to_rpc)?;
     let model = project_config
         .resolve_model(&state_snapshot.model)
         .map_err(to_rpc)?

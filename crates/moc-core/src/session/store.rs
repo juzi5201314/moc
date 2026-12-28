@@ -806,6 +806,23 @@ impl SessionStore {
         .map_err(|error| CoreError::Session(error.to_string()))?
     }
 
+    /// 权限预览只回放会话摘要，不准备全文、索引、锁或可写副本。
+    pub(super) async fn permission_info(
+        &self,
+        paths: &SessionPaths,
+    ) -> Result<moc_protocol::SessionInfo, CoreError> {
+        let path = paths.transcript.clone();
+        moc_shared::task::spawn_blocking(move || {
+            read_session_info_sync(&path)?
+                .map(|(listing, _)| listing.info)
+                .ok_or_else(|| {
+                    CoreError::Session(moc_i18n::t!("core.err.session_id_mismatch").into_owned())
+                })
+        })
+        .await
+        .map_err(|e| CoreError::Session(e.to_string()))?
+    }
+
     pub async fn read_state(
         &self,
         paths: &SessionPaths,

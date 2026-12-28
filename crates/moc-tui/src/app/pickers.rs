@@ -305,9 +305,46 @@ impl App {
             .chain(std::iter::once(SessionPermission::Yolo))
     }
 
-    /// 打开就地权限菜单：高亮当前权限模式，候选来自平台探测下发的 `sandbox_modes`。
+    pub fn choose_initial_permission(
+        &mut self,
+        mut params: moc_protocol::SessionNewParams,
+        options: moc_protocol::SessionPermissionOptionsResult,
+    ) {
+        params.permission = Some(options.default_mode);
+        params.policy_version = Some(options.version.clone());
+        if let Some(reason) = options
+            .modes
+            .iter()
+            .find(|item| item.mode == options.default_mode)
+            .and_then(|item| item.reason.as_deref())
+        {
+            self.set_notice(t!("tui.menu.perm_choose", reason = reason));
+        }
+        self.install_permission_options(options);
+        self.pending_permission = Some(params);
+        self.open_permission_menu();
+    }
+    pub fn install_permission_options(
+        &mut self,
+        options: moc_protocol::SessionPermissionOptionsResult,
+    ) {
+        self.sandbox_modes = options
+            .modes
+            .iter()
+            .filter(|item| item.available && item.mode != SessionPermission::Yolo)
+            .map(|item| item.mode)
+            .collect();
+        self.permission_options = Some(options);
+    }
+
+    /// 严格读取与 YOLO 都是本行开关；保留不可用的当前值，避免误显示为 Full。
     pub fn open_permission_menu(&mut self) {
-        let Some(permission) = self.session.as_ref().map(|session| session.permission) else {
+        let Some(permission) = self
+            .session
+            .as_ref()
+            .map(|session| session.permission)
+            .or_else(|| self.pending_permission.as_ref()?.permission)
+        else {
             self.set_notice(t!("tui.common.no_session").into_owned());
             return;
         };
@@ -317,14 +354,39 @@ impl App {
         }
         self.completion = None;
         self.engine_menu = None;
-        let mut modes = self.sandbox_modes.clone();
+        let mut modes = vec![if permission == SessionPermission::Yolo {
+            permission
+        } else {
+            SessionPermission::Full
+        }];
+        let normal = self.sandbox_modes.contains(&SessionPermission::Workspace);
+        let strict = self
+            .sandbox_modes
+            .contains(&SessionPermission::WorkspaceOnly);
+        if normal
+            || strict
+            || matches!(
+                permission,
+                SessionPermission::Workspace | SessionPermission::WorkspaceOnly
+            )
+        {
+            modes.push(
+                if permission == SessionPermission::WorkspaceOnly || !normal && strict {
+                    SessionPermission::WorkspaceOnly
+                } else {
+                    SessionPermission::Workspace
+                },
+            );
+        }
+        if self.sandbox_modes.contains(&SessionPermission::Landlock)
+            || permission == SessionPermission::Landlock
+        {
+            modes.push(SessionPermission::Landlock);
+        }
         let selected = modes
             .iter()
-            .position(|mode| *mode == permission.sandbox_mode())
+            .position(|mode| *mode == permission)
             .unwrap_or(0);
-        if permission == SessionPermission::Yolo {
-            modes[selected] = permission;
-        }
         self.permission_menu = Some(PermissionMenu {
             selected,
             items: modes,

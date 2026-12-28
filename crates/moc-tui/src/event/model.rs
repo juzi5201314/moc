@@ -63,22 +63,51 @@ pub(super) fn request_session_model(
         let engine = app.startup_engine;
         let plan_active = app.startup_plan;
         let yolo = app.preferences.yolo;
+        app.permission_generation += 1;
+        let generation = app.permission_generation;
         moc_shared::task::spawn(async move {
-            match crate::protocol::new_session(
-                &client,
-                yolo,
-                SessionNewParams {
-                    cwd: Some(cwd),
-                    model: Some(selector),
-                    title: None,
-                    engine,
-                    plan_active,
-                    grill: moc_protocol::GrillIntensity::Off,
-                    fast_mode: false,
-                },
-            )
-            .await
+            let mut params = SessionNewParams {
+                cwd: Some(cwd),
+                model: Some(selector),
+                engine,
+                plan_active,
+                ..Default::default()
+            };
+            let query = moc_protocol::SessionPermissionOptionsParams {
+                cwd: params.cwd.clone(),
+                session_id: None,
+            };
+            let options = match client
+                .call::<moc_protocol::SessionPermissionOptions>(query)
+                .await
             {
+                Ok(options) => options,
+                Err(error) => {
+                    let _ = events.send(AppEvent::Notice(error.to_string()));
+                    return;
+                }
+            };
+            if options
+                .modes
+                .iter()
+                .any(|item| item.mode == options.default_mode && !item.available)
+            {
+                let _ = events.send(AppEvent::ChooseInitialPermission {
+                    generation,
+                    params,
+                    options,
+                });
+                return;
+            }
+            params.permission = Some(
+                if yolo && options.default_mode == moc_protocol::SessionPermission::Full {
+                    moc_protocol::SessionPermission::Yolo
+                } else {
+                    options.default_mode
+                },
+            );
+            params.policy_version = Some(options.version);
+            match crate::protocol::new_session(&client, yolo, params).await {
                 Ok(session) => {
                     let _ =
                         super::bootstrap::attach_and_notify(&client, &events, &session.id, false)

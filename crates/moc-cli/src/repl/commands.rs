@@ -38,11 +38,11 @@ use moc_protocol::methods::SessionCancelParams;
 use moc_protocol::methods::SessionCompact;
 use moc_protocol::methods::SessionCompactParams;
 use moc_protocol::methods::SessionEngine;
+use moc_protocol::methods::SessionFork;
+use moc_protocol::methods::SessionForkParams;
 use moc_protocol::methods::SessionGoal;
 use moc_protocol::methods::SessionGoalParams;
 use moc_protocol::methods::SessionInfo;
-use moc_protocol::methods::SessionFork;
-use moc_protocol::methods::SessionForkParams;
 use moc_protocol::methods::SessionList;
 use moc_protocol::methods::SessionListParams;
 use moc_protocol::methods::SessionModelOverflowAction;
@@ -209,8 +209,18 @@ pub(super) async fn run_command(
             _ => bail!("{}", t!("cli.cmd.usage_plugins")),
         },
         CommandId::New => {
+            let options = client
+                .call::<moc_protocol::SessionPermissionOptions>(
+                    moc_protocol::SessionPermissionOptionsParams {
+                        cwd: Some(session.cwd.clone()),
+                        session_id: None,
+                    },
+                )
+                .await?;
             *session = client
                 .call::<SessionNew>(SessionNewParams {
+                    permission: Some(options.default_mode),
+                    policy_version: Some(options.version),
                     cwd: Some(session.cwd.clone()),
                     model: None,
                     title: None,
@@ -294,13 +304,23 @@ pub(super) async fn run_command(
                 "yolo" => SessionPermission::Yolo,
                 "workspace" => SessionPermission::Workspace,
                 "workspace-only" | "workspace_only" => SessionPermission::WorkspaceOnly,
+                "landlock" => SessionPermission::Landlock,
                 "clear" => session.permission,
                 _ => bail!("{}", t!("cli.cmd.usage_permission")),
             };
+            let options = client
+                .call::<moc_protocol::SessionPermissionOptions>(
+                    moc_protocol::SessionPermissionOptionsParams {
+                        cwd: None,
+                        session_id: Some(session.id.clone()),
+                    },
+                )
+                .await?;
             *session = client
                 .call::<SessionSetPermission>(SessionSetPermissionParams {
                     session_id: session.id.clone(),
                     permission,
+                    policy_version: Some(options.version),
                     clear_grants: clear,
                 })
                 .await?;
@@ -489,9 +509,11 @@ pub(super) async fn run_command(
             {
                 let source = rest.trim();
                 let reply = client
-                    .call::<moc_protocol::ConfigManage>(moc_protocol::ConfigAction::RefreshPricing {
-                        source: (!source.is_empty()).then(|| source.to_owned()),
-                    })
+                    .call::<moc_protocol::ConfigManage>(
+                        moc_protocol::ConfigAction::RefreshPricing {
+                            source: (!source.is_empty()).then(|| source.to_owned()),
+                        },
+                    )
                     .await?;
                 if let moc_protocol::ConfigReply::PricingStatus(status) = reply {
                     print_pricing_status(&status, true);

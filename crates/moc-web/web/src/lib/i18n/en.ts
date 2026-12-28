@@ -353,7 +353,14 @@ export const en: Record<MsgKey, string> = {
   "perm.workspace": "Workspace",
   "perm.workspace_desc": "Reads host files; writes only to the workspace and temp directories.",
   "perm.workspace_only": "Workspace only",
-  "perm.workspace_only_desc": "Restricts reads and writes to the current workspace only.",
+  "perm.workspace_only_desc":
+    "Restricts external reads except runtime paths and authorized directories.",
+  "perm.landlock": "Landlock",
+  "perm.landlock_desc":
+    "Write protection only. Host files remain readable; network and HOME are shared.",
+  "perm.strict": "Restrict external reads",
+  "perm.locked": "Only this read scope is available here.",
+  "perm.refresh": "Permission options expired. Select a mode again.",
   "autonomy.default": "Default",
   "autonomy.default_desc": "Asks you when input is needed and lets you review plans.",
   "autonomy.dont_ask": "Don't ask",

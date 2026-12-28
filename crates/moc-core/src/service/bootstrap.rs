@@ -453,19 +453,21 @@ impl Core {
         settings: Option<toml::Value>,
     ) -> anyhow::Result<Arc<Self>> {
         crate::sandbox::register_detector();
-        let mut resolved = ResolvedConfig::load_with_settings(&config, settings)?;
+        #[cfg(target_os = "linux")]
+        let sandbox_support = {
+            let mut support = sandbox_support;
+            if !config
+                .ptc_worker
+                .as_ref()
+                .is_some_and(crate::PtcWorkerCommand::is_builtin)
+            {
+                support.worker_abi = 0;
+                support.failures.retain(|(key, _)| *key != "worker");
+            }
+            support
+        };
+        let mut resolved = ResolvedConfig::load_with_settings(&config, settings.clone())?;
         // 进程级语言初始化由前端入口（moc-cli）在启动 Core 后调用，避免库构造在并发测试中竞争全局 locale。
-        if resolved.sandbox.default_mode != moc_protocol::SessionPermission::Full
-            && !sandbox_support.supports(resolved.sandbox.default_mode)
-        {
-            anyhow::bail!(
-                "{}",
-                moc_i18n::t!(
-                    "core.err.sandbox_mode_unavailable",
-                    mode = resolved.sandbox.default_mode.as_str()
-                )
-            );
-        }
         if let Some(session_dir) = &config.session_dir {
             resolved.session.dir = session_dir.clone();
         }
@@ -483,8 +485,10 @@ impl Core {
         let inner = Arc::new(CoreInner {
             config: RwLock::new(resolved),
             boot: config.clone(),
+            injected_settings: settings,
             config_write: Mutex::new(()),
             config_epoch: tokio::sync::RwLock::new(()),
+            policy_epoch: RwLock::new(0),
             provider_gates: RwLock::new(HashMap::new()),
             client: config.client,
             model_observer: Default::default(),
@@ -939,7 +943,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::PluginRunCommandParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::PluginRunCommandResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::PluginRunCommandResult, RpcError>>
+        {
             unreachable!()
         }
 
@@ -1043,7 +1048,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionSetModelParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionSetModelResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionSetModelResult, RpcError>>
+        {
             unreachable!()
         }
 
@@ -1059,8 +1065,10 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionDismissDegradationParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionDismissDegradationResult, RpcError>>
-        {
+        ) -> ServiceFuture<
+            '_,
+            Result<moc_protocol::methods::SessionDismissDegradationResult, RpcError>,
+        > {
             unreachable!()
         }
 
@@ -1076,7 +1084,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanApproveParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanApproveResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanApproveResult, RpcError>>
+        {
             unreachable!()
         }
 
@@ -1084,7 +1093,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanReviseParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanReviseResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanReviseResult, RpcError>>
+        {
             unreachable!()
         }
 
@@ -1092,7 +1102,8 @@ mod tests {
             &self,
             _: RequestContext,
             _: moc_protocol::methods::SessionPlanDiffParams,
-        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanDiffResult, RpcError>> {
+        ) -> ServiceFuture<'_, Result<moc_protocol::methods::SessionPlanDiffResult, RpcError>>
+        {
             unreachable!()
         }
 

@@ -102,10 +102,19 @@ moc = { zh = "Moc", en = "Moc" }
 grok_build = { zh = "Grok Build", en = "Grok Build" }
 eocc = { zh = "EoCC", en = "EoCC" }
 
+[core.sandbox]
+workspace = { zh = "%{runner} · 禁网支持：%{offline} · HOME 写时复制：%{overlay}", en = "%{runner} · network isolation: %{offline} · HOME overlay: %{overlay}" }
+probe = { zh = "Landlock ABI %{abi} · 叠加加固：%{modes}", en = "Landlock ABI %{abi} · hardened workspaces: %{modes}" }
+sockets = { zh = "严格或禁网时限制域外 Unix Socket：%{sockets}", en = "External Unix sockets restricted in strict or offline mode: %{sockets}" }
+worker = { zh = "内置 Worker ABI %{abi} · 限制 %{blocked} · 域外 Unix Socket：%{sockets}", en = "Built-in Worker ABI %{abi} · restricts %{blocked} · external Unix sockets: %{sockets}" }
+none = { zh = "无", en = "none" }
+abstract = { zh = "仅抽象型，路径型未限制", en = "abstract only; pathname sockets unrestricted" }
+both = { zh = "抽象型与路径型", en = "abstract and pathname" }
 [core.config.opt.sandbox_mode]
 full = { zh = "Full", en = "Full" }
 workspace = { zh = "Workspace", en = "Workspace" }
-workspace_only = { zh = "Workspace only", en = "Workspace only" }
+workspace_only = { zh = "工作区 · 限制外部读取", en = "Workspace · restrict external reads" }
+landlock = { zh = "Landlock · 轻量写保护", en = "Landlock · write protection" }
 full_unsupported = { zh = "Full (No Sandbox)", en = "Full (No Sandbox)" }
 
 [core.config.opt.on_denied]
@@ -1120,7 +1129,7 @@ desc = { zh = "采样温度：越低越确定，越高越随机；通常与 top_
 desc = { zh = "核采样比例：仅从累计概率达到此值的候选中采样；通常与 temperature 二选一。", en = "Nucleus sampling: sample only from candidates up to this cumulative probability; usually chosen instead of temperature." }
 
 [core.params.store]
-desc = { zh = "控制上游是否保存请求与响应；Chat 默认 false，Responses 默认 true。", en = "Whether the upstream stores requests and responses; defaults to false on Chat and true on Responses." }
+desc = { zh = "是否让上游保存响应。OpenAI Chat 默认关闭，Responses 默认开启；通过 WebSocket 发送时默认关闭。", en = "Whether the upstream stores responses. Defaults to off for OpenAI Chat, on for Responses over HTTP, and off over WebSocket." }
 
 [core.params.metadata]
 desc = { zh = "附加键值元数据（最多 16 项，键 ≤ 64、值 ≤ 512 字符），勿填敏感信息。", en = "Extra key-value metadata (up to 16 entries, keys <= 64, values <= 512 chars); omit sensitive data." }
@@ -1135,7 +1144,7 @@ desc = { zh = "上游滥用检测标识（最长 128 字符），建议使用不
 desc = { zh = "处理速度与计费档位；会话开启 Fast Mode 时优先使用 fast。", en = "Processing speed and billing tier; session Fast Mode takes precedence with fast." }
 
 [core.params.parallel_tool_calls]
-desc = { zh = "允许单次请求并发调用多个工具；兼容开关关闭时不发送。", en = "Allow multiple tool calls per request; omitted when the compat switch is off." }
+desc = { zh = "默认允许模型一次返回多个工具调用。关闭 Compat 中的同名开关会省略此参数。", en = "Allows multiple tool calls per response by default. Turning off the matching Compat switch omits this parameter." }
 
 [core.params.prompt_cache_key]
 desc = { zh = "覆盖默认的会话缓存路由键，使相同前缀复用同一缓存。", en = "Override the default session cache key so identical prefixes share a cache route." }
@@ -1578,6 +1587,12 @@ sandbox_allowed_cmd_delete_verb = { zh = "sandbox.allowed_commands 前缀规则�
 sandbox_allowed_cmd_regex_invalid = { zh = "sandbox.allowed_commands 正则无效（%{pattern}）：%{error}", en = "Invalid regex in sandbox.allowed_commands (%{pattern}): %{error}" }
 sandbox_allowed_cmd_regex_broad = { zh = "sandbox.allowed_commands 正则范围过宽（不可匹配空串或 rm -rf /）：%{pattern}", en = "Regex in sandbox.allowed_commands is too broad (must not match empty string or rm -rf /): %{pattern}" }
 sandbox_mode_unavailable = { zh = "当前平台不支持 sandbox.default_mode=%{mode}；请改用 full 或配置沙盒 runner", en = "sandbox.default_mode=%{mode} is unavailable here; use full or configure a sandbox runner" }
+sandbox_policy_changed = { zh = "沙盒策略已变，请重新加载配置并刷新权限选项", en = "Sandbox policy changed. Reload configuration and refresh permission options." }
+sandbox_global_memory = { zh = "全局配置由嵌入方提供，不能通过文件修改", en = "Global settings are provided by the host and cannot be edited on disk." }
+sandbox_scope_alias = { zh = "项目配置和全局配置指向同一文件，无法只为项目保存授权", en = "Project and global settings share a file. A project-only grant cannot be saved." }
+sandbox_refresh_web = { zh = "缺少初始权限或策略版本，请刷新页面后重试", en = "Missing initial permission or policy version. Refresh the page and retry." }
+sandbox_conflict = { zh = "与 %{field} 冲突", en = "Incompatible with %{field}" }
+sandbox_missing = { zh = "当前环境不支持该隔离方式", en = "This isolation method is unavailable here" }
 yolo_not_sandbox_mode = { zh = "sandbox.default_mode 不接受 yolo。请在会话中选择 Full access 并打开 YOLO。", en = "sandbox.default_mode does not accept yolo. Select Full access in the session and turn on YOLO." }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
 permission_unsupported = { zh = "当前平台不支持 %{mode} 权限模式；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }

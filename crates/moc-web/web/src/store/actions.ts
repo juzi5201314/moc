@@ -23,14 +23,9 @@ import type {
 } from "@/protocol/types";
 import { type ComposerFile, type Draft, takeSubmittedDraft, useComposer } from "./composer";
 import { migrateDraftFiles } from "./files";
-import {
-  newSession,
-  openSession,
-  setSessionAutonomy,
-  setSessionPermission,
-  syncEntryIds,
-} from "./lifecycle";
+import { newSession, openSession, setSessionAutonomy, syncEntryIds } from "./lifecycle";
 import { usePanel } from "./panel";
+import { draftPermission, permissionOptions, requireAvailable } from "./permissions";
 import { useSessions } from "./sessions";
 import { isSessionSyncing } from "./subscriptions";
 import { useTabs } from "./tabs";
@@ -140,24 +135,31 @@ async function ownPrompt(
 async function materialize(sessionId: string): Promise<string> {
   if (sessionId !== "draft-session") return sessionId;
   const draft = useSessions.getState().draftSession;
+  if (!draft) throw new Error(t("perm.refresh"));
+  const options = await permissionOptions(sessionId, draft.cwd);
+  if (useSessions.getState().draftSession !== draft) throw new Error(t("perm.refresh"));
+  if (!draft.permissionTouched) requireAvailable(options, options.default_mode);
+  const permission = draftPermission(draft, options);
+  requireAvailable(options, permission);
   const localNotes =
     useTranscript
       .getState()
       .bySession[sessionId]?.blocks.filter((block) => block.kind === "note") ?? [];
-  const info = await newSession({
-    cwd: draft?.cwd,
-    model: draft?.model,
-    engine: draft?.engine,
-    plan: draft?.plan,
-    grill: draft?.grill,
-    fast: draft?.fast,
-  });
-  // session/new 不带权限与自主程度参数：与核心返回值不同时在创建后补设。
+  const info = await newSession(
+    {
+      permission,
+      policyVersion: options.version,
+      cwd: draft.cwd,
+      model: draft.model,
+      engine: draft.engine,
+      plan: draft.plan,
+      grill: draft.grill,
+      fast: draft.fast,
+    },
+    draft,
+  );
   const tasks: Promise<void>[] = [];
-  if (draft && draft.permission !== info.permission) {
-    tasks.push(setSessionPermission(info.id, draft.permission));
-  }
-  if (draft && draft.autonomy !== info.autonomy) {
+  if (draft.autonomy !== info.autonomy) {
     tasks.push(setSessionAutonomy(info.id, draft.autonomy));
   }
   for (const result of await Promise.allSettled(tasks)) {
@@ -230,6 +232,7 @@ export async function sendPrompt(
   try {
     target = await materialize(sessionId);
   } catch (error) {
+    if (submittedDraft) restoreDraftIfIdle(sessionId, submittedDraft);
     if (!isTransportClosed(error)) {
       useTranscript
         .getState()

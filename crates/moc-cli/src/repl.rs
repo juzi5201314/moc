@@ -303,10 +303,7 @@ fn make_core_config(args: &CliArgs) -> anyhow::Result<CoreConfig> {
             .session_dir
             .as_ref()
             .map(|path| absolute_path(path, &cwd)),
-        ptc_worker: Some(PtcWorkerCommand {
-            program: worker,
-            args: vec!["--ptc-worker".into()],
-        }),
+        ptc_worker: Some(PtcWorkerCommand::builtin(worker)),
         ..CoreConfig::default()
     })
 }
@@ -586,8 +583,18 @@ async fn run_repl(
             .max_by_key(|session| session.updated_at_ms)
             .ok_or_else(|| anyhow::anyhow!("{}", t!("cli.repl.no_resumable")))?
     } else {
+        let options = client
+            .call::<moc_protocol::SessionPermissionOptions>(
+                moc_protocol::SessionPermissionOptionsParams {
+                    cwd: Some(cwd.to_string_lossy().into_owned()),
+                    session_id: None,
+                },
+            )
+            .await?;
         client
             .call::<SessionNew>(SessionNewParams {
+                permission: Some(options.default_mode),
+                policy_version: Some(options.version),
                 cwd: Some(cwd.to_string_lossy().into_owned()),
                 model: args.model.clone(),
                 title: None,

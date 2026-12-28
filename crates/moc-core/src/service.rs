@@ -80,9 +80,9 @@ pub(crate) mod control;
 pub(crate) mod events;
 pub(crate) mod interactions;
 pub(crate) mod operation;
-pub(crate) mod queue;
 pub(crate) mod pause;
 mod plugin_support;
+pub(crate) mod queue;
 pub(crate) use plugin_support::emit_session_config_changed;
 pub(crate) use plugin_support::flush_plugin_notices;
 pub(crate) use plugin_support::plugin_context;
@@ -100,8 +100,11 @@ pub(crate) use errors::to_rpc;
 pub(crate) struct CoreInner {
     pub config: RwLock<Arc<ResolvedConfig>>,
     pub boot: CoreConfig,
+    pub injected_settings: Option<toml::Value>,
     pub config_write: Mutex<()>,
     pub config_epoch: tokio::sync::RwLock<()>,
+    /// 不跨 await；发布配置与实际创建受控进程时的共同提交点。
+    pub policy_epoch: RwLock<u64>,
     pub provider_gates: RwLock<HashMap<String, Arc<crate::concurrency::ProviderGate>>>,
     pub client: Client,
     model_observer: std::sync::OnceLock<observation::Observer>,
@@ -266,13 +269,13 @@ async fn usage_descendants(
             if orphans.contains(&child.info.id) || !seen.insert(child.info.id.clone()) {
                 continue;
             }
-            let source =
-                if child.info.agent_preset.as_deref() == Some(crate::agents::preset::SIDEKICK_PRESET)
-                {
-                    UsageSource::Sidekick
-                } else {
-                    UsageSource::Subagent
-                };
+            let source = if child.info.agent_preset.as_deref()
+                == Some(crate::agents::preset::SIDEKICK_PRESET)
+            {
+                UsageSource::Sidekick
+            } else {
+                UsageSource::Subagent
+            };
             queue.push_back(child.info.id.clone());
             found.push((source, child));
         }
@@ -288,6 +291,7 @@ mod git;
 pub(crate) use git::git_ignore_paths;
 mod inspect;
 mod mcp_api;
+pub(crate) mod permissions;
 mod plugin_api;
 mod resource_api;
 mod session_api;

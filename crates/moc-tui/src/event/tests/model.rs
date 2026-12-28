@@ -102,6 +102,8 @@ async fn model_picker_asks_before_compacting() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -265,10 +267,7 @@ async fn model_switch_confirmation_keeps_input_until_explicit_submit() {
     // 关掉卡片不会把压缩当作成功完成用户任务。
     handle_modal_key(&mut h.app, &h.connection, KeyModifiers::NONE, KeyCode::Esc);
     assert!(h.app.modal.is_none(), "Esc 关闭确认卡片");
-    assert!(
-        h.submit_message("压缩期间的消息"),
-        "压缩在飞时应保留输入"
-    );
+    assert!(h.submit_message("压缩期间的消息"), "压缩在飞时应保留输入");
     assert!(
         !h.transcript_contains("压缩期间的消息").await,
         "压缩结束前不应发送该消息"
@@ -284,9 +283,9 @@ async fn model_switch_confirmation_keeps_input_until_explicit_submit() {
             .is_none_or(|queue| queue.is_empty()),
         "压缩不能成为待发队列的前置任务"
     );
-    assert_eq!(h.app.prompt.text,"压缩期间的消息");
+    assert_eq!(h.app.prompt.text, "压缩期间的消息");
     assert!(!h.app.prompt_running && !h.transcript_contains("压缩期间的消息").await);
-    crate::queue::submit(&mut h.app,&h.connection,false);
+    crate::queue::submit(&mut h.app, &h.connection, false);
     assert!(h.app.prompt_running && h.app.inflight_prompts.contains(&h.session));
     let event = h
         .next_event(|event| matches!(event, AppEvent::PromptReturned { .. }))
@@ -326,9 +325,9 @@ async fn manual_compaction_keeps_input_without_unlocking_queue() {
     let event = h.settle().await;
     crate::interaction::handle_event(&mut h.app, &h.connection, event);
     assert_eq!(h.app.notice.as_deref(), Some("上下文压缩已完成。"));
-    assert_eq!(h.app.prompt.text,"压缩期间的消息");
+    assert_eq!(h.app.prompt.text, "压缩期间的消息");
     assert!(!h.app.prompt_running && !h.transcript_contains("压缩期间的消息").await);
-    crate::queue::submit(&mut h.app,&h.connection,false);
+    crate::queue::submit(&mut h.app, &h.connection, false);
     assert!(h.app.prompt_running && h.app.inflight_prompts.contains(&h.session));
     let event = h
         .next_event(|event| matches!(event, AppEvent::PromptReturned { .. }))
@@ -590,7 +589,12 @@ async fn model_uri_picker_inserts_selector_without_mutating_memory() {
     ));
 
     // 输入过滤关键词选中 test/b，展开思考等级下拉切到 off 后回车插回输入框。
-    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Char('b'));
+    handle_modal_key(
+        &mut app,
+        &connection,
+        KeyModifiers::NONE,
+        KeyCode::Char('b'),
+    );
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Tab);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Up);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
@@ -671,7 +675,12 @@ async fn compact_model_completion_and_picker_insert_selector_without_mutating_me
     ));
 
     // 在模型选择器里搜索 test/b、切思考等级到 off 后回车：插回纯 selector（无 model:// 前缀），不改记忆。
-    handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Char('b'));
+    handle_modal_key(
+        &mut app,
+        &connection,
+        KeyModifiers::NONE,
+        KeyCode::Char('b'),
+    );
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Tab);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Up);
     handle_modal_key(&mut app, &connection, KeyModifiers::NONE, KeyCode::Enter);
@@ -679,7 +688,10 @@ async fn compact_model_completion_and_picker_insert_selector_without_mutating_me
 
     assert!(app.modal.is_none());
     assert_eq!(app.prompt.text, "/compact test/b:off");
-    assert!(app.completion.is_none(), "完整 selector 落定后不残留补全菜单");
+    assert!(
+        app.completion.is_none(),
+        "完整 selector 落定后不残留补全菜单"
+    );
     assert_eq!(app.model_levels, before_levels);
     assert_eq!(
         app.session.as_ref().map(|s| s.model.clone()),

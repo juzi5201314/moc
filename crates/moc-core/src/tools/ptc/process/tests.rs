@@ -66,6 +66,29 @@ async fn pid(host: &PtcHost, config: &PtcConfig) -> u64 {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn kernel_launch_worker_ready_before_start_and_restart() {
+    let Some(support) = crate::sandbox::linux::kernel_test_support() else {
+        return;
+    };
+    if support.landlock_abi == 0 {
+        return;
+    }
+    assert_eq!(support.worker_abi, support.landlock_abi, "{support:?}");
+    let command = crate::PtcWorkerCommand::builtin(std::env::current_exe().unwrap());
+    for _ in 0..2 {
+        let host = PtcHost::new(command.clone());
+        let mut guest = host
+            .start(request("return 6 * 7;"), &PtcConfig::default())
+            .unwrap();
+        assert!(
+            matches!(step(&mut guest).await.unwrap().state, GuestState::Done { value } if value == 42)
+        );
+        host.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn shutdown_is_idempotent_when_callers_race() {
     let host = host();

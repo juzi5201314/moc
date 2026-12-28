@@ -524,6 +524,7 @@ const SANDBOX_CHOICES: { id: SessionPermission; desc: MsgKey }[] = [
   { id: "yolo", desc: "perm.yolo_desc" },
   { id: "workspace", desc: "perm.workspace_desc" },
   { id: "workspace_only", desc: "perm.workspace_only_desc" },
+  { id: "landlock", desc: "perm.landlock_desc" },
 ];
 
 const AUTONOMY_LABEL: Record<SessionAutonomy, MsgKey> = {
@@ -537,6 +538,7 @@ export const PERMISSION_LABEL: Record<SessionPermission, MsgKey> = {
   yolo: "perm.yolo",
   workspace: "perm.workspace",
   workspace_only: "perm.workspace_only",
+  landlock: "perm.landlock",
 };
 
 const GRILL_LABEL: Record<GrillIntensity, MsgKey> = {
@@ -595,6 +597,7 @@ export type CommandContext = {
   activeWork?: boolean;
   autonomy?: SessionAutonomy;
   permission?: SessionPermission;
+  permissionModes?: SessionPermission[];
   mcpServers?: McpServerInfo[];
   /** 输入框中除去当前斜杠触发片段外是否已有正文内容。 */
   hasDraftBody?: boolean;
@@ -1385,6 +1388,7 @@ export function resolveParamChoices(
   if (param.dynamic === "sandbox_mode") {
     const activePerm = ctx.permission ?? "full";
     for (const item of SANDBOX_CHOICES) {
+      if (ctx.permissionModes && !ctx.permissionModes.includes(item.id)) continue;
       result.push({
         value: item.id,
         label: item.id,

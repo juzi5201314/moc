@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use moc_shared::host::TuiHost;
 use moc_i18n::t;
 use moc_protocol::{
     ClientBuilder, ClientHandle, ClientInfo, RpcError, ServerConnection, ServerOptions,
@@ -17,6 +16,7 @@ use moc_protocol::{
         PermissionResult, SessionUpdateMethod, SessionUpdateParams,
     },
 };
+use moc_shared::host::TuiHost;
 use tokio::sync::mpsc::{Receiver, Sender, UnboundedSender, channel};
 
 /// 会话更新有界背压队列；旁路问答事件经 `SessionUpdate::BtwEvent` 下发。
@@ -258,6 +258,22 @@ pub enum AppEvent {
     Notice(String),
     /// 只在用户主动切换权限成功后更新偏好；恢复会话、清空授权不触发。
     RememberYolo(bool),
+    PermissionFailed {
+        generation: u64,
+        session: Option<String>,
+        error: String,
+    },
+    ChooseInitialPermission {
+        generation: u64,
+        params: moc_protocol::SessionNewParams,
+        options: moc_protocol::SessionPermissionOptionsResult,
+    },
+    PermissionOptions {
+        generation: u64,
+        session: Option<String>,
+        open: bool,
+        result: Result<moc_protocol::SessionPermissionOptionsResult, String>,
+    },
     /// 选择器加载失败。
     PickerError(String),
     /// git 分支就绪（statusline 异步刷新）。
@@ -302,7 +318,7 @@ pub struct EmbeddedConnection {
     /// 流式更新使用有界队列；队列满时阻塞协议读循环，向 core 传播背压。
     pub updates: Receiver<UiUpdate>,
     /// 当前平台可用的沙盒模式，由 core 探测后下发。
-    pub sandbox_modes: Vec<moc_protocol::SessionPermission>,
+    pub sandbox: moc_shared::sandbox::SandboxSupport,
     /// 内嵌宿主句柄（供 `/doctor` 等本机探测调用，无需 TUI 直接依赖重型 crate）。
     pub host: Arc<dyn TuiHost>,
     server_connection: ServerConnection,
@@ -321,19 +337,28 @@ impl EmbeddedConnection {
 pub(crate) async fn new_session(
     client: &ClientHandle,
     yolo: bool,
-    params: moc_protocol::SessionNewParams,
+    mut params: moc_protocol::SessionNewParams,
 ) -> Result<moc_protocol::SessionInfo, moc_protocol::RpcCallError> {
-    let info = client.call::<moc_protocol::SessionNew>(params).await?;
-    if !yolo || info.permission != moc_protocol::SessionPermission::Full {
-        return Ok(info);
+    use moc_protocol::SessionPermission::{Full, Yolo};
+    if params.policy_version.is_none() {
+        let opts = client
+            .call::<moc_protocol::SessionPermissionOptions>(
+                moc_protocol::SessionPermissionOptionsParams {
+                    cwd: params.cwd.clone(),
+                    session_id: None,
+                },
+            )
+            .await?;
+        params.policy_version = Some(opts.version);
+        params
+            .permission
+            .get_or_insert(if yolo && opts.default_mode == Full {
+                Yolo
+            } else {
+                opts.default_mode
+            });
     }
-    client
-        .call::<moc_protocol::SessionSetPermission>(moc_protocol::SessionSetPermissionParams {
-            session_id: info.id,
-            permission: moc_protocol::SessionPermission::Yolo,
-            clear_grants: false,
-        })
-        .await
+    client.call::<moc_protocol::SessionNew>(params).await
 }
 
 /// 建立内嵌连接并注册全部处理器。
@@ -342,7 +367,7 @@ pub async fn connect_embedded(
     events: UnboundedSender<AppEvent>,
 ) -> anyhow::Result<EmbeddedConnection> {
     let (update_tx, update_rx) = channel(256);
-    let sandbox_modes = core.sandbox_support().modes;
+    let sandbox = core.sandbox_support();
     let server = core.server(ServerOptions::default());
     let (frontend_side, server_connection) = server.connect(64 * 1024);
 
@@ -413,7 +438,7 @@ pub async fn connect_embedded(
         client,
         session_queue: handshake.capabilities.session_queue,
         updates: update_rx,
-        sandbox_modes,
+        sandbox,
         host: core,
         server_connection,
     })

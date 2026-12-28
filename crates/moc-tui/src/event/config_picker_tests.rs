@@ -451,6 +451,8 @@ async fn session_fusion_pair_applies_and_closes() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -569,6 +571,8 @@ async fn session_level_pick_applies_inline_and_stays_open() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -693,6 +697,8 @@ async fn fast_mode_row_only_for_fast_models_and_session_target() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

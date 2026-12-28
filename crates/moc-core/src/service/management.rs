@@ -18,6 +18,15 @@ use std::{
     sync::Arc,
 };
 
+impl CoreInner {
+    fn settings_source(&self) -> editor::Source<'_> {
+        editor::Source {
+            boot: &self.boot,
+            injected: self.injected_settings.as_ref(),
+        }
+    }
+}
+
 /// 一条已接受、但还没在安全边界写入会话的补充消息。
 pub(crate) struct PendingSteering {
     pub entry_id: String,
@@ -386,10 +395,10 @@ pub(super) async fn manage(
         ConfigAction::Read { scope, cwd } => {
             // 插件 activate 可能调用 config.set；先完成首次加载，再读取 revision 快照。
             let _ = inner.project_plugins(Path::new(&cwd)).await;
-            let boot = inner.boot.clone();
+            let source = Arc::clone(inner);
             let path = cwd.clone();
             let view = moc_shared::task::spawn_blocking(move || {
-                editor::inspect(&boot, scope, Path::new(&path))
+                editor::inspect(source.settings_source(), scope, Path::new(&path))
             })
             .await
             .map_err(|error| CoreError::Config(error.to_string()))??;
@@ -406,12 +415,12 @@ pub(super) async fn manage(
             let _write = inner.config_write.lock().await;
             // 仅当本次保存触及 `[plugins]` 段时才预加载插件宿主并校验；无关设置零插件开销。
             let maybe_plugins_changed = {
-                let boot = inner.boot.clone();
+                let source = Arc::clone(inner);
                 let path = cwd.clone();
                 let mut candidate = document.clone();
                 editor::remove_nulls(&mut candidate);
                 moc_shared::task::spawn_blocking(move || {
-                    editor::read_document(&boot, scope, Path::new(&path))
+                    editor::read_document(source.settings_source(), scope, Path::new(&path))
                         .map(|prev| prev.get("plugins") != candidate.get("plugins"))
                         .unwrap_or(true)
                 })
@@ -423,11 +432,11 @@ pub(super) async fn manage(
             } else {
                 None
             };
-            let boot = inner.boot.clone();
+            let source = Arc::clone(inner);
             let path = cwd.clone();
             let outcome = moc_shared::task::spawn_blocking(move || {
                 editor::save_with_view(
-                    &boot,
+                    source.settings_source(),
                     scope,
                     Path::new(&path),
                     document,
@@ -651,10 +660,10 @@ pub(super) async fn manage(
             }
 
             let view = if plugins_changed || language_changed {
-                let boot = inner.boot.clone();
+                let source = Arc::clone(inner);
                 let path = cwd.clone();
                 moc_shared::task::spawn_blocking(move || {
-                    editor::inspect(&boot, scope, Path::new(&path))
+                    editor::inspect(source.settings_source(), scope, Path::new(&path))
                 })
                 .await
                 .map_err(|error| CoreError::Config(error.to_string()))??
@@ -793,12 +802,19 @@ pub(crate) async fn persist_sandbox_rule(
     rule: &str,
 ) -> Result<(), CoreError> {
     let _write = inner.config_write.lock().await;
-    let boot = inner.boot.clone();
+    let source = Arc::clone(inner);
     let cwd_buf = cwd.to_path_buf();
     let rule = rule.to_owned();
     let resolved = moc_shared::task::spawn_blocking(
         move || -> Result<crate::config::ResolvedConfig, CoreError> {
-            let view = editor::inspect(&boot, scope, &cwd_buf)?;
+            if scope == ConfigScope::Project
+                && crate::config::policy::same_config(&source.config().home, &cwd_buf)
+            {
+                return Err(CoreError::Config(
+                    t!("core.err.sandbox_scope_alias").into_owned(),
+                ));
+            }
+            let view = editor::inspect(source.settings_source(), scope, &cwd_buf)?;
             let mut doc = if view.document.is_object() {
                 view.document
             } else {
@@ -809,6 +825,9 @@ pub(crate) async fn persist_sandbox_rule(
                 .and_then(|s| s.get(field))
                 .and_then(|v| v.as_array())
                 .or_else(|| {
+                    if scope != ConfigScope::Project {
+                        return None;
+                    }
                     view.effective
                         .get("sandbox")
                         .and_then(|s| s.get(field))
@@ -841,7 +860,13 @@ pub(crate) async fn persist_sandbox_rule(
                         next.into_iter().map(serde_json::Value::String).collect(),
                     ),
                 );
-            editor::save(&boot, scope, &cwd_buf, doc, &view.revision)
+            editor::save(
+                source.settings_source(),
+                scope,
+                &cwd_buf,
+                doc,
+                &view.revision,
+            )
         },
     )
     .await
@@ -858,11 +883,11 @@ async fn persist_pricing_alias(
     target: Option<String>,
 ) -> Result<Arc<crate::config::ResolvedConfig>, CoreError> {
     let _write = inner.config_write.lock().await;
-    let boot = inner.boot.clone();
+    let source = Arc::clone(inner);
     let cwd_buf = cwd.to_path_buf();
     let resolved = moc_shared::task::spawn_blocking(
         move || -> Result<crate::config::ResolvedConfig, CoreError> {
-            let view = editor::inspect(&boot, ConfigScope::Global, &cwd_buf)?;
+            let view = editor::inspect(source.settings_source(), ConfigScope::Global, &cwd_buf)?;
             let mut doc = if view.document.is_object() {
                 view.document
             } else {
@@ -909,7 +934,13 @@ async fn persist_pricing_alias(
                     }
                 }
             }
-            editor::save(&boot, ConfigScope::Global, &cwd_buf, doc, &view.revision)
+            editor::save(
+                source.settings_source(),
+                ConfigScope::Global,
+                &cwd_buf,
+                doc,
+                &view.revision,
+            )
         },
     )
     .await
@@ -1182,6 +1213,61 @@ mod tests {
         core.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn persist_sandbox_rule_keeps_injected_policy_and_never_upgrades_the_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = CoreConfig {
+            home: root.path().join(".moc"),
+            cwd: root.path().join("work"),
+            user_home: Some(root.path().to_owned()),
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&boot.home).unwrap();
+        std::fs::create_dir_all(&boot.cwd).unwrap();
+        let file = boot.home.join("config.toml");
+        std::fs::write(&file, "[unreadable").unwrap();
+        let core = Core::new_with_settings(
+            boot.clone(),
+            crate::sandbox::SandboxSupport::full_only(),
+            Some(toml::from_str("[sandbox]\nnetwork=false").unwrap()),
+        )
+        .unwrap();
+        let before = core.inner.project_config(&boot.cwd).unwrap();
+        core.inner.permission_options(&boot.cwd, None).unwrap();
+        persist_sandbox_rule(
+            &core.inner,
+            ConfigScope::Project,
+            &boot.cwd,
+            "allowed_commands",
+            "cargo test",
+        )
+        .await
+        .unwrap();
+        let after = core.inner.project_config(&boot.cwd).unwrap();
+        assert!(!after.sandbox.network);
+        assert!(before.policy.approved_change(
+            &after.policy,
+            ConfigScope::Project,
+            "allowed_commands",
+            "cargo test"
+        ));
+        core.inner.permission_options(&boot.cwd, None).unwrap();
+        for scope in [ConfigScope::Project, ConfigScope::Global] {
+            assert!(
+                persist_sandbox_rule(
+                    &core.inner,
+                    scope,
+                    root.path(),
+                    "allowed_commands",
+                    "cargo check"
+                )
+                .await
+                .is_err()
+            );
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "[unreadable");
+        core.shutdown().await;
+    }
     #[tokio::test]
     async fn persist_sandbox_rule_inherits_global_on_project_write_and_hot_reloads() {
         let root = tempfile::tempdir().unwrap();

@@ -15,11 +15,15 @@ use crate::config::{OnDenied, ResolvedSandboxConfig};
 use crate::shell::ShellChoice;
 use crate::tools::ToolError;
 
+mod options;
 pub(crate) mod rules;
 mod scratch;
+pub(crate) use options::option;
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{dispatch_launcher, register_launcher, restrict_worker};
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -154,7 +158,7 @@ impl SandboxGrants {
             .iter_mut()
             .find(|grant| grant.pattern == pattern)
         {
-            if mode.width() > existing.mode.width() {
+            if mode.covers(existing.mode) {
                 existing.mode = mode;
             }
             return;
@@ -179,7 +183,7 @@ impl SandboxGrants {
                 CommandPattern::ArgvPrefix(prefix) => matches_argv_prefix(command, prefix),
             })
             .map(|grant| grant.mode)
-            .max_by_key(|mode| mode.width())
+            .reduce(|a, b| if b.covers(a) { b } else { a })
     }
 }
 
@@ -187,8 +191,11 @@ impl SandboxGrants {
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxPolicy {
     pub mode: SessionPermission,
+    pub launch_policy: Option<Arc<crate::service::permissions::LaunchPolicy>>,
+    pub landlock_abi: u32,
     /// 只绑定模型的 Bash；手动命令由用户直接授权，不参加会话权限切换。
     pub launch_epoch: Option<Arc<crate::session::PermissionEpoch>>,
+    pub cancel: Option<tokio_util::sync::CancellationToken>,
     pub workspace: PathBuf,
     pub network: bool,
     pub on_denied: OnDenied,
@@ -203,25 +210,50 @@ pub(crate) struct SandboxPolicy {
     pub scratch: Option<Arc<SandboxScratch>>,
 }
 
+pub(crate) struct LaunchGuard<'a> {
+    _config: Option<parking_lot::RwLockReadGuard<'a, u64>>,
+    _permission: Option<parking_lot::RwLockReadGuard<'a, ()>>,
+}
+
 impl SandboxPolicy {
-    pub(crate) fn begin_launch(
-        &self,
-    ) -> Result<Option<parking_lot::RwLockReadGuard<'_, ()>>, ToolError> {
-        self.launch_epoch
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled())
+    }
+
+    pub(crate) fn begin_launch(&self) -> Result<LaunchGuard<'_>, ToolError> {
+        let config = self
+            .launch_policy
+            .as_ref()
+            .map(|policy| policy.begin(self.mode))
+            .transpose()?;
+        let permission = self
+            .launch_epoch
             .as_ref()
             .map(|epoch| {
                 epoch
                     .begin_launch()
                     .ok_or_else(ToolError::permission_changed)
             })
-            .transpose()
+            .transpose()?;
+        if self.cancelled() {
+            return Err(ToolError::permission_changed());
+        }
+        Ok(LaunchGuard {
+            _config: config,
+            _permission: permission,
+        })
     }
 
     /// 用户手动命令（`!`）的策略：输入本身即授权，固定按 full 执行。
     pub(crate) fn full(workspace: PathBuf) -> Self {
         Self {
+            launch_policy: None,
+            landlock_abi: 0,
             mode: SessionPermission::Full,
             launch_epoch: None,
+            cancel: None,
             workspace,
             network: true,
             on_denied: OnDenied::Ask,
@@ -246,8 +278,11 @@ impl SandboxPolicy {
         scratch: Option<Arc<SandboxScratch>>,
     ) -> Self {
         Self {
+            launch_policy: None,
+            landlock_abi: 0,
             mode: mode.sandbox_mode(),
             launch_epoch: None,
+            cancel: None,
             workspace,
             network: config.network,
             on_denied: config.on_denied,
@@ -312,7 +347,10 @@ impl SandboxPolicy {
                 self.outside_decision()
             };
         }
-        if self.mode == SessionPermission::Workspace {
+        if matches!(
+            self.mode,
+            SessionPermission::Workspace | SessionPermission::Landlock
+        ) {
             return Decision::Allow;
         }
         let allowed = self.read_roots().any(|root| within_root(&path, root))
@@ -428,6 +466,9 @@ pub(crate) fn denial_in(text: &str) -> bool {
 pub(crate) struct WrappedCommand {
     pub program: OsString,
     pub args: Vec<OsString>,
+    /// 仅 Linux 工作区将 Shell 参数与挂载选项分开，二者绝不拼接后再解析。
+    #[cfg(target_os = "linux")]
+    pub target: Vec<OsString>,
     pub envs: Vec<(OsString, OsString)>,
     pub scratch: Option<Arc<SandboxScratch>>,
     pub overlay_work: Option<TempDir>,
@@ -445,6 +486,8 @@ pub(crate) fn wrap_command(
         return Ok(WrappedCommand {
             program: program.into_os_string(),
             args,
+            #[cfg(target_os = "linux")]
+            target: Vec::new(),
             envs: Vec::new(),
             scratch: None,
             overlay_work: None,
@@ -474,7 +517,7 @@ pub(crate) fn wrap_command(
 mod tests {
     use super::*;
 
-    fn config() -> ResolvedSandboxConfig {
+    pub(super) fn config() -> ResolvedSandboxConfig {
         ResolvedSandboxConfig {
             default_mode: SessionPermission::Workspace,
             network: true,
@@ -704,11 +747,9 @@ mod tests {
     fn allowed_dirs_grant_read_write_while_deny_and_critical_still_win() {
         let mut cfg = config();
         cfg.default_mode = SessionPermission::WorkspaceOnly;
-        cfg.allowed_dirs = rules::parse_allowed_dirs(&[
-            "/tmp".into(),
-            "re:^/var/tmp/moc-[a-z0-9]+(/.*)?$".into(),
-        ])
-        .expect("合法允许目录");
+        cfg.allowed_dirs =
+            rules::parse_allowed_dirs(&["/tmp".into(), "re:^/var/tmp/moc-[a-z0-9]+(/.*)?$".into()])
+                .expect("合法允许目录");
         cfg.deny_write_paths = vec![PathBuf::from("/tmp/locked")];
 
         let policy = SandboxPolicy::new(
@@ -719,9 +760,18 @@ mod tests {
             &SandboxGrants::default(),
             Some(scratch()),
         );
-        assert_eq!(policy.check(Path::new("/tmp/a.txt"), Access::Read), Decision::Allow);
-        assert_eq!(policy.check(Path::new("/tmp/a.txt"), Access::Write), Decision::Allow);
-        assert_eq!(policy.check(Path::new("/var/tmp/moc-99/out.log"), Access::Write), Decision::Allow);
+        assert_eq!(
+            policy.check(Path::new("/tmp/a.txt"), Access::Read),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(Path::new("/tmp/a.txt"), Access::Write),
+            Decision::Allow
+        );
+        assert_eq!(
+            policy.check(Path::new("/var/tmp/moc-99/out.log"), Access::Write),
+            Decision::Allow
+        );
         assert_eq!(
             policy.check(Path::new("/tmp/locked/secret.txt"), Access::Write),
             Decision::Deny,

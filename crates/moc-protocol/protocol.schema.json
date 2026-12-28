@@ -3427,7 +3427,7 @@
       "oneOf": [
         {
           "const": "sandbox_mode",
-          "description": "会话执行权限（`full` / `yolo` / `workspace` / `workspace_only`）。",
+          "description": "会话执行权限（`full` / `yolo` / `workspace` / `workspace_only` / `landlock`）。",
           "type": "string"
         },
         {
@@ -9883,6 +9883,35 @@
         }
       ]
     },
+    "SandboxModeOption": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionPermission"
+        },
+        "protections": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "available",
+        "protections"
+      ],
+      "type": "object"
+    },
     "ServerCapabilities": {
       "additionalProperties": false,
       "description": "服务端能力。\n\n`session_locking = false` 的 core：`SessionInfo.lock` 恒为 `None`，\n`session/unlock` 返回 [`crate::RpcErrorCode::NotSupported`]。",
@@ -11493,10 +11522,28 @@
             "null"
           ]
         },
+        "permission": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionPermission"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "初始命令执行权限；未指定时按项目默认值。"
+        },
         "plan_active": {
           "default": false,
           "description": "新会话直接进入 plan 模式。",
           "type": "boolean"
+        },
+        "policy_version": {
+          "description": "来自同一目录的权限查询；Web 创建和切换时必填。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "title": {
           "description": "标题；`None` 由 core 生成（如取首条用户输入）。",
@@ -11612,8 +11659,58 @@
           "const": "workspace_only",
           "description": "工作区可写；工作区外的宿主路径不可读也不可写（运行时只读路径与会话 scratch 除外）。",
           "type": "string"
+        },
+        {
+          "const": "landlock",
+          "description": "Linux 文件写保护，不提供挂载视图或网络隔离。",
+          "type": "string"
         }
       ]
+    },
+    "SessionPermissionOptionsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SessionPermissionOptionsResult": {
+      "additionalProperties": false,
+      "properties": {
+        "current": {
+          "$ref": "#/$defs/SessionPermission"
+        },
+        "default_mode": {
+          "$ref": "#/$defs/SessionPermission"
+        },
+        "modes": {
+          "items": {
+            "$ref": "#/$defs/SandboxModeOption"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "current",
+        "default_mode",
+        "modes"
+      ],
+      "type": "object"
     },
     "SessionPlanApproveParams": {
       "additionalProperties": false,
@@ -12442,6 +12539,13 @@
         },
         "permission": {
           "$ref": "#/$defs/SessionPermission"
+        },
+        "policy_version": {
+          "description": "来自同一目录的权限查询；Web 创建和切换时必填。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "session_id": {
           "type": "string"
@@ -18571,6 +18675,15 @@
           "$ref": "#/$defs/SessionPauseResult"
         },
         "type": "SessionPause"
+      },
+      "session/permission_options": {
+        "params": {
+          "$ref": "#/$defs/SessionPermissionOptionsParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionPermissionOptionsResult"
+        },
+        "type": "SessionPermissionOptions"
       },
       "session/plan_approve": {
         "params": {

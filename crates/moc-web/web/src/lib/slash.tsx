@@ -60,6 +60,7 @@ import {
 } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePanel } from "@/store/panel";
+import { permissionKey, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
@@ -186,6 +187,12 @@ export function sessionCommandContext(sessionId: string): CommandContext {
     ),
     autonomy: isDraft ? (draft?.autonomy ?? info?.autonomy) : info?.autonomy,
     permission: isDraft ? (draft?.permission ?? info?.permission) : info?.permission,
+    permissionModes: usePermissions
+      .getState()
+      .byKey[permissionKey(sessionId, draft?.cwd)]?.options?.modes.filter(
+        (option) => option.available,
+      )
+      .map((option) => option.mode),
   };
 }
 

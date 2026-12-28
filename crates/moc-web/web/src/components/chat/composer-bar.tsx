@@ -145,6 +145,7 @@ import {
 } from "@/store/input-history";
 import { reacquire } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
+import { draftPermission as effectivePermission, usePermissionOptions } from "@/store/permissions";
 import { usePrefs } from "@/store/prefs";
 import {
   draftFromPrompt,
@@ -485,7 +486,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const info = useTranscript((state) => state.bySession[sessionId]?.info);
   const draftSession = useSessions((state) => state.draftSession);
-  const draftPermission = draftSession?.permission;
+  const permissionOptions = usePermissionOptions(
+    sessionId,
+    sessionId === "draft-session" ? draftSession?.cwd : info?.cwd,
+  )?.options;
+  const draftPermission =
+    draftSession && permissionOptions
+      ? effectivePermission(draftSession, permissionOptions)
+      : draftSession?.permission;
   const promptRunning = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
   const activeOperationId = useTranscript(
     (state) =>
@@ -674,6 +682,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       activeWork: promptRunning || activeAgents,
       autonomy: isDraft ? (draftSession?.autonomy ?? info?.autonomy) : info?.autonomy,
       permission: isDraft ? draftPermission : info?.permission,
+      permissionModes:
+        permissionOptions?.modes
+          .filter((option) => option.available)
+          .map((option) => option.mode) ?? [],
       mcpServers: mcpSnapshot?.servers,
     }),
     [
@@ -700,6 +712,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       info?.autonomy,
       info?.permission,
       draftPermission,
+      permissionOptions,
       mcpSnapshot?.servers,
     ],
   );

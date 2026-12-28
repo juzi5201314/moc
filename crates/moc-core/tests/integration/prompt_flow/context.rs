@@ -74,6 +74,8 @@ async fn hot_switch_persists_across_prompts_compaction_and_resume() {
 
     let session = client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -757,6 +759,8 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
     let (tui_client, tui_conn) = connect_as("tui").await;
     let tui_session = tui_client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -809,6 +813,8 @@ async fn web_widget_prompt_and_doc_follow_frontend_and_web_state() {
     let (web_client, web_conn) = connect_as("webui").await;
     let web_session = web_client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -1297,6 +1303,8 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
 
     let session = client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -1321,7 +1329,7 @@ async fn mcp_state_reminder_injects_only_on_change_not_steady_or_reconnect() {
                     input: vec![InputPart::Text { text }],
                     mode: None,
                     enter_plan: false,
-            enter_goal: false,
+                    enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,

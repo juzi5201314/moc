@@ -535,6 +535,16 @@ async fn run_forwarded_suggestion(
     if hooks && let Some(outcome) = apply_before_tool_hooks(ctx, name, &mut sub_args).await {
         return Ok(outcome);
     }
+    if name == "bash"
+        && let Err(error) = crate::tools::bash::validate_env(&sub_args)
+    {
+        return Ok(error.into_outcome());
+    }
+    let checked = match ctx.checked() {
+        Ok(checked) => checked,
+        Err(error) => return Ok(error.into_outcome()),
+    };
+    let ctx = &checked;
     let execution = match authorize(ctx, call_id, name, &sub_args).await? {
         Authorization::Allowed(execution) => execution,
         denied => return Ok(denied_outcome(denied)),
@@ -548,6 +558,9 @@ async fn run_forwarded_suggestion(
     }
     if ctx.permission_epoch.changed.is_cancelled() {
         return Ok(crate::tools::ToolError::permission_changed().into_outcome());
+    }
+    if let Err(error) = execution.validate() {
+        return Ok(error.into_outcome());
     }
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
@@ -792,7 +805,7 @@ fn stricter(
     mode: moc_protocol::SessionPermission,
     previous: moc_protocol::SessionPermission,
 ) -> bool {
-    mode.width() < previous.width()
+    previous.covers(mode) && !mode.covers(previous)
         || (previous == moc_protocol::SessionPermission::Yolo
             && mode == moc_protocol::SessionPermission::Full)
 }
@@ -992,8 +1005,11 @@ async fn execute_tool(
     let mut active = std::borrow::Cow::Borrowed(ctx);
     if ctx.permission_epoch.changed.is_cancelled() {
         refresh_permission(active.to_mut()).await?;
-        // 已排队的原生命令只收紧，不因放宽权限或开启 YOLO 自动升级。
-        if !ctx.nested && name == "bash" && stricter(ctx.permission, active.permission) {
+        if !active.permission.covers(ctx.permission) && !ctx.permission.covers(active.permission) {
+            return Ok(crate::tools::ToolError::permission_changed().into_outcome());
+        }
+        // 已排队的调用只收紧，嵌套调用也不能借切换放宽。
+        if stricter(ctx.permission, active.permission) {
             active.to_mut().permission = ctx.permission;
         }
     }
@@ -1035,6 +1051,16 @@ async fn run_authorized(
     if ctx.permission_epoch.changed.is_cancelled() {
         return Ok(None);
     }
+    if call.name == "bash"
+        && let Err(error) = crate::tools::bash::validate_env(args)
+    {
+        return Ok(Some(error.into_outcome()));
+    }
+    let checked = match ctx.checked() {
+        Ok(checked) => checked,
+        Err(error) => return Ok(Some(error.into_outcome())),
+    };
+    let ctx = &checked;
     let config = &ctx.config;
     let name = call.name.as_str();
     let mut args = std::borrow::Cow::Borrowed(args);
@@ -1162,6 +1188,9 @@ async fn run_authorized(
     if ctx.permission_epoch.changed.is_cancelled() {
         return Ok(None);
     }
+    if let Err(error) = execution.validate() {
+        return Ok(Some(error.into_outcome()));
+    }
     let mut execution_ctx = ctx.clone();
     execution_ctx.permission = execution.permission;
     execution_ctx.call_grants = execution.call_grants;
@@ -1258,7 +1287,10 @@ pub(crate) async fn execute_nested_tool(
     nested.delivery = None;
     nested.call_grants = crate::sandbox::SandboxGrants::default();
     // 一次性的 bash 升级只属于那次调用，不能泄漏给 PTC 嵌套工具。
-    nested.permission = ctx.permission_epoch.mode;
+    nested.approval = None;
+    if !ctx.permission_epoch.mode.covers(ctx.permission) {
+        nested.permission = ctx.permission_epoch.mode;
+    }
     execute_tool(
         inner,
         &nested,
@@ -1336,13 +1368,23 @@ enum Authorization {
 struct AllowedExecution {
     permission: moc_protocol::SessionPermission,
     call_grants: crate::sandbox::SandboxGrants,
+    policy: Option<std::sync::Arc<crate::service::permissions::LaunchPolicy>>,
 }
 
 impl AllowedExecution {
+    fn validate(&self) -> Result<(), crate::tools::ToolError> {
+        if let Some(policy) = &self.policy {
+            policy
+                .validate(self.permission)
+                .map_err(crate::service::permissions::unavailable)?;
+        }
+        Ok(())
+    }
     fn current(ctx: &ToolCtx) -> Self {
         Self {
             permission: ctx.permission,
             call_grants: crate::sandbox::SandboxGrants::default(),
+            policy: ctx.launch_policy(),
         }
     }
 }

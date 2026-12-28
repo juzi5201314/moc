@@ -314,7 +314,9 @@ fn walk(
 ) {
     // 动态插件配置由插件声明字段后补入；目录扫描阶段不猜测 api_key/provider 等语义。
     if path.first().is_some_and(|part| part == "plugins")
-        && path.get(1).is_some_and(|name| crate::model::is_plugin_key(name))
+        && path
+            .get(1)
+            .is_some_and(|name| crate::model::is_plugin_key(name))
     {
         return;
     }
@@ -336,21 +338,14 @@ fn walk(
         && path
             .first()
             .is_some_and(|root| root == "providers" || root == "defaults");
-    let is_pricing_aliases = path.len() == 3
-        && path[0] == "models"
-        && path[1] == "pricing"
-        && path[2] == "aliases";
+    let is_pricing_aliases =
+        path.len() == 3 && path[0] == "models" && path[1] == "pricing" && path[2] == "aliases";
     let object_editor = is_model_pricing
         || is_pricing_aliases
         || path.last().is_some_and(|key| {
             matches!(
                 key.as_str(),
-                "headers"
-                    | "env"
-                    | "extra_body"
-                    | "effort_map"
-                    | "toggle_extra"
-                    | "endpoint"
+                "headers" | "env" | "extra_body" | "effort_map" | "toggle_extra" | "endpoint"
             )
         });
     if let Value::Object(values) = value
@@ -563,7 +558,10 @@ fn walk(
             ("never", "core.config.opt.echo_reasoning.never"),
         ],
         "mode" if path.as_slice() == ["compaction", "shake", "target", "mode"] => &[
-            ("net_percent", "core.config.opt.shake_target_mode.net_percent"),
+            (
+                "net_percent",
+                "core.config.opt.shake_target_mode.net_percent",
+            ),
             ("percent", "core.config.opt.shake_target_mode.percent"),
             ("tokens", "core.config.opt.shake_target_mode.tokens"),
         ],
@@ -576,28 +574,15 @@ fn walk(
             ("grok_build", "core.config.opt.compaction_method.grok_build"),
             ("eocc", "core.config.opt.compaction_method.eocc"),
         ],
-        "default_mode" if path.first().is_some_and(|part| part == "sandbox") => {
-            let support = crate::sandbox::detect();
-            if support.supports(SessionPermission::Workspace)
-                && support.supports(SessionPermission::WorkspaceOnly)
-            {
-                &[
-                    ("full", "core.config.opt.sandbox_mode.full"),
-                    ("workspace", "core.config.opt.sandbox_mode.workspace"),
-                    (
-                        "workspace_only",
-                        "core.config.opt.sandbox_mode.workspace_only",
-                    ),
-                ]
-            } else if support.supports(SessionPermission::Workspace) {
-                &[
-                    ("full", "core.config.opt.sandbox_mode.full"),
-                    ("workspace", "core.config.opt.sandbox_mode.workspace"),
-                ]
-            } else {
-                &[("full", "core.config.opt.sandbox_mode.full_unsupported")]
-            }
-        }
+        "default_mode" if path.first().is_some_and(|part| part == "sandbox") => &[
+            ("full", "core.config.opt.sandbox_mode.full"),
+            ("workspace", "core.config.opt.sandbox_mode.workspace"),
+            (
+                "workspace_only",
+                "core.config.opt.sandbox_mode.workspace_only",
+            ),
+            ("landlock", "core.config.opt.sandbox_mode.landlock"),
+        ],
         "on_denied" if path.first().is_some_and(|part| part == "sandbox") => &[
             ("ask", "core.config.opt.on_denied.ask"),
             ("deny", "core.config.opt.on_denied.deny"),
@@ -617,6 +602,16 @@ fn walk(
         FieldKind::Choice(
             options
                 .iter()
+                .filter(|(value, _)| {
+                    if path.as_slice() != ["sandbox", "default_mode"] {
+                        return true;
+                    }
+                    let support = crate::sandbox::detect();
+                    support.modes.iter().any(|mode| match mode {
+                        SessionPermission::WorkspaceOnly => *value == "workspace_only",
+                        _ => mode.as_str() == *value,
+                    })
+                })
                 .map(|(value, label)| ChoiceOption::new(value, &t!(*label)))
                 .collect(),
         )

@@ -1368,6 +1368,13 @@ impl AgentService for Core {
         Box::pin(async move { session_api::session_unlock(self, _ctx, params).await })
     }
 
+    fn session_permission_options(
+        &self,
+        _ctx: RequestContext,
+        params: moc_protocol::SessionPermissionOptionsParams,
+    ) -> ServiceFuture<'_, Result<moc_protocol::SessionPermissionOptionsResult, RpcError>> {
+        Box::pin(async move { self.inner.query_permissions(params).await })
+    }
     fn session_set_permission(
         &self,
         ctx: RequestContext,

@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 70b6f2263c9b4667
+// schema sha256: 53ddbf92e0e938ff
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1173,6 +1173,13 @@ export type QueuePause =
  */
 export type Role = "System" | "Developer" | "User" | "Assistant" | "Tool" | "Custom";
 /**
+ * 会话命令执行权限。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPermission".
+ */
+export type SessionPermission = ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
+/**
  * 会话运行态的细分子阶段。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1332,13 +1339,6 @@ export type SessionWaitingKind = "permission" | "browser" | "ask" | "plan";
  * via the `definition` "SessionModelOverflowAction".
  */
 export type SessionModelOverflowAction = "switch" | "compact" | "ask";
-/**
- * 会话命令执行权限。
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SessionPermission".
- */
-export type SessionPermission = ("full" | "workspace") | "yolo" | "workspace_only";
 /**
  * 一条会话更新。
  *
@@ -6634,6 +6634,16 @@ export interface ResourceWriteResult {
   uri: string;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SandboxModeOption".
+ */
+export interface SandboxModeOption {
+  available: boolean;
+  mode: SessionPermission;
+  protections: string[];
+  reason?: string | null;
+}
+/**
  * 服务端能力。
  *
  * `session_locking = false` 的 core：`SessionInfo.lock` 恒为 `None`，
@@ -6878,9 +6888,9 @@ export interface SessionInfo {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -7324,9 +7334,9 @@ export interface SessionInfo1 {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -7734,9 +7744,9 @@ export interface SessionInfo2 {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -7781,9 +7791,17 @@ export interface SessionNewParams {
    */
   model?: string | null;
   /**
+   * 初始命令执行权限；未指定时按项目默认值。
+   */
+  permission?: SessionPermission | null;
+  /**
    * 新会话直接进入 plan 模式。
    */
   plan_active?: boolean;
+  /**
+   * 来自同一目录的权限查询；Web 创建和切换时必填。
+   */
+  policy_version?: string | null;
   /**
    * 标题；`None` 由 core 生成（如取首条用户输入）。
    */
@@ -7820,6 +7838,24 @@ export interface SessionPauseResult {
    * 休眠前被终止的后台命令任务数量。
    */
   terminated_jobs: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPermissionOptionsParams".
+ */
+export interface SessionPermissionOptionsParams {
+  cwd?: string | null;
+  session_id?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionPermissionOptionsResult".
+ */
+export interface SessionPermissionOptionsResult {
+  current: SessionPermission;
+  default_mode: SessionPermission;
+  modes: SandboxModeOption[];
+  version: string;
 }
 /**
  * 计划批准参数。
@@ -8265,9 +8301,9 @@ export interface SessionInfo3 {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -8469,9 +8505,9 @@ export interface SessionInfo4 {
    */
   pending_plans?: number;
   /**
-   * 当前命令执行权限。
+   * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * plan 模式是否激活；激活时本次各次提示按计划模式运行。
    */
@@ -8497,6 +8533,10 @@ export interface SessionSetPermissionParams {
    */
   clear_grants?: boolean;
   permission: SessionPermission;
+  /**
+   * 来自同一目录的权限查询；Web 创建和切换时必填。
+   */
+  policy_version?: string | null;
   session_id: string;
 }
 /**
@@ -10112,7 +10152,7 @@ export interface WebState {
   /**
    * 会话命令执行权限。
    */
-  permission?: ("full" | "workspace") | "yolo" | "workspace_only";
+  permission?: ("full" | "workspace") | "yolo" | "workspace_only" | "landlock";
   /**
    * 运行中互换 Enter 与 Ctrl+Enter：`true` 时 Enter 排队，Ctrl+Enter 按 `active_submit` 发送。
    */

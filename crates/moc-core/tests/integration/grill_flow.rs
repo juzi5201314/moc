@@ -79,6 +79,8 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
     let session = h
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -206,7 +208,11 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
 
     // 校验 3 轮发往上游模型的请求提醒内容：Balanced -> Deep -> Off 撤回。
     let requests = upstream.received_requests().await.expect("读取上游请求");
-    assert_eq!(requests.len(), 3, "应经过 3 轮模型请求（2 轮 ask + 1 轮收尾）");
+    assert_eq!(
+        requests.len(),
+        3,
+        "应经过 3 轮模型请求（2 轮 ask + 1 轮收尾）"
+    );
     let bodies: Vec<String> = requests
         .iter()
         .map(|req| String::from_utf8_lossy(&req.body).into_owned())
@@ -321,6 +327,8 @@ async fn grill_rejects_outside_plan_and_without_ask_capability() {
     let err_new = h_ask
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

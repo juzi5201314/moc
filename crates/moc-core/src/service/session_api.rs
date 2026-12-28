@@ -45,6 +45,13 @@ pub(super) async fn session_new(
     ctx: RequestContext,
     params: SessionNewParams,
 ) -> Result<SessionInfo, RpcError> {
+    if ctx.client().frontend == "webui"
+        && (params.permission.is_none() || params.policy_version.is_none())
+    {
+        return Err(invalid_params(
+            t!("core.err.sandbox_refresh_web").into_owned(),
+        ));
+    }
     let config = core.inner.config();
     let default_workspace = config.user_home.as_deref().map(default_workspace);
     let cwd = params
@@ -52,11 +59,26 @@ pub(super) async fn session_new(
         .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(|| config.cwd.clone());
+    let mut version = params.policy_version;
+    let creating = default_workspace.as_deref() == Some(&cwd)
+        && cwd
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if creating {
+        core.inner
+            .select_permission(&cwd, params.permission, version.as_deref())?;
+    }
     ensure_default_workspace(&cwd, default_workspace.as_deref())
         .map_err(CoreError::Io)
         .map_err(to_rpc)?;
     let cwd = std::fs::canonicalize(&cwd)
         .map_err(|error| invalid_params(t!("core.err.cwd_invalid", error = error).into_owned()))?;
+    if creating && let Some(previous) = version.as_deref() {
+        version = Some(core.inner.created_workspace_version(&cwd, previous)?);
+    }
+    let permission = core
+        .inner
+        .select_permission(&cwd, params.permission, version.as_deref())?;
     let config = core.inner.project_config(&cwd).map_err(to_rpc)?;
     if let Some(flag) = flag_for_engine(params.engine)
         && !config.feature_enabled(flag)
@@ -89,16 +111,9 @@ pub(super) async fn session_new(
             "available_models": selectors,
         }))
     })?;
-    let permission = config.sandbox.default_mode;
-    if !core.inner.sandbox_support.supports(permission) {
-        return Err(invalid_params(
-            t!(
-                "core.err.sandbox_mode_unavailable_short",
-                mode = permission.as_str()
-            )
-            .into_owned(),
-        ));
-    }
+    core.inner
+        .check_session_policy("", &config, permission)
+        .map_err(to_rpc)?;
     if params.grill.is_active() {
         if !params.plan_active {
             return Err(invalid_params(
@@ -114,6 +129,8 @@ pub(super) async fn session_new(
             ));
         }
     }
+    core.inner
+        .select_permission(&cwd, Some(permission), version.as_deref())?;
     let mut info = core
         .inner
         .sessions

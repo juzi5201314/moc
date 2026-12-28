@@ -217,19 +217,38 @@ struct Process {
 }
 
 impl Process {
-    fn spawn(command: &PtcWorkerCommand) -> Result<Self, ToolError> {
-        let mut child = tokio::process::Command::from(
-            crate::shell::ChildKind::Helper.command(&command.program),
-        )
-        .args(&command.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| worker_error(format!("failed to start PTC host: {error}")))?;
+    async fn spawn(command: &PtcWorkerCommand) -> Result<Self, ToolError> {
+        let custom = || {
+            let mut cmd = crate::shell::ChildKind::Helper.command(&command.program);
+            cmd.args(&command.args);
+            (cmd, None::<[u8; 6]>)
+        };
+        #[cfg(target_os = "linux")]
+        let (cmd, expected) = if command.is_builtin() {
+            crate::sandbox::linux::worker_command().map_err(|e| worker_error(e.to_string()))?
+        } else {
+            custom()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (cmd, expected) = custom();
+        let mut child = tokio::process::Command::from(cmd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| worker_error(format!("failed to start PTC host: {error}")))?;
         let mut stdin = child.stdin.take().expect("piped stdin");
-        let stdout = child.stdout.take().expect("piped stdout");
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        if let Some(expected) = expected {
+            let mut ready = [0; 6];
+            let received =
+                tokio::time::timeout(Duration::from_secs(5), stdout.read_exact(&mut ready)).await;
+            if !matches!(received, Ok(Ok(_))) || ready != expected {
+                let _ = child.kill().await;
+                return Err(worker_error("PTC worker failed Landlock readiness check"));
+            }
+        }
         let mut stderr = child.stderr.take().expect("piped stderr");
         let (input, mut writes) = mpsc::unbounded_channel::<Vec<u8>>();
         let writer = tokio::spawn(async move {
@@ -366,7 +385,7 @@ async fn manage(
                         continue;
                     }
                     if process.is_none() {
-                        match Process::spawn(&command) {
+                        match Process::spawn(&command).await {
                             Ok(child) => process = Some(child),
                             Err(error) => { let _ = steps.send(Err(error)); continue; }
                         }

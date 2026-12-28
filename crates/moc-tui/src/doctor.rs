@@ -104,6 +104,21 @@ pub fn report(app: &App, browser: &moc_protocol::methods::BrowserProbeResult) ->
         )
         .into_owned(),
     );
+    lines.extend(
+        app.sandbox_diagnostics
+            .iter()
+            .map(|detail| format!("  {detail}")),
+    );
+    if let Some(options) = &app.permission_options {
+        for item in &options.modes {
+            if let Some(reason) = &item.reason {
+                let detail = format!("  {}: {reason}", item.mode.as_str());
+                if !lines.contains(&detail) {
+                    lines.push(detail);
+                }
+            }
+        }
+    }
 
     match &browser.resolved {
         Some(resolved) => {

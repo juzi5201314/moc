@@ -64,7 +64,10 @@ pub(super) async fn check_bash_guard(
 
     let requests_full_escalation =
         args.get("sandbox_permissions").and_then(Value::as_str) == Some("full");
-    let os_sandboxed = !ctx.permission.is_unsandboxed() && !requests_full_escalation;
+    let os_sandboxed = matches!(
+        ctx.permission,
+        moc_protocol::SessionPermission::Workspace | moc_protocol::SessionPermission::WorkspaceOnly
+    ) && !requests_full_escalation;
     let extra_env = args
         .get("env")
         .filter(|_| !os_sandboxed)
@@ -527,6 +530,7 @@ pub(super) async fn request_paths(
             Ok(Authorization::Allowed(AllowedExecution {
                 permission: ctx.permission,
                 call_grants: grants,
+                policy: ctx.launch_policy(),
             }))
         }
         PermissionAnswer::Selected(option) => {
@@ -567,7 +571,7 @@ pub(super) async fn authorize_bash(
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
     // 非法或变窄的目标交给 bash 工具返回 E_BAD_PAYLOAD，不在授权层重复报错。
-    if target.width() <= ctx.permission.width() {
+    if ctx.permission.covers(target) || !ctx.permission.can_widen_to(target) {
         return Ok(Authorization::Allowed(AllowedExecution::current(ctx)));
     }
     let live_config = ctx.live_config();
@@ -582,25 +586,30 @@ pub(super) async fn authorize_bash(
             "sandbox.allow_unsandboxed=false: unsandboxed execution is disabled".into(),
         ));
     }
+    if let Some(check) = ctx.launch_policy() {
+        check.validate(target)?;
+    }
     let active_shell = crate::shell::resolve_configured(&live_config.tools.bash.shell)
         .ok()
         .map(|choice| choice.kind);
-    if live_config
-        .sandbox
-        .matches_allowed_command(command, active_shell)
+    if ctx.permission != moc_protocol::SessionPermission::Landlock
+        && live_config
+            .sandbox
+            .matches_allowed_command(command, active_shell)
         || ctx
             .sandbox_grants
             .read()
             .mode_for_command(command)
-            .is_some_and(|granted| granted.width() >= target.width())
+            .is_some_and(|granted| granted.covers(target))
     {
         return Ok(Authorization::Allowed(AllowedExecution {
             permission: target,
             call_grants: crate::sandbox::SandboxGrants::default(),
+            policy: ctx.launch_policy(),
         }));
     }
 
-    let planned = plan_bash_escalation_scopes(command);
+    let planned = plan_bash_escalation_scopes(command, ctx.permission, target);
     let scopes: Vec<_> = planned.iter().map(|item| item.scope.clone()).collect();
     let body = t!(
         "core.err.perm_bash_body",
@@ -650,6 +659,7 @@ pub(super) async fn authorize_bash(
             Ok(Authorization::Allowed(AllowedExecution {
                 permission: target,
                 call_grants: crate::sandbox::SandboxGrants::default(),
+                policy: ctx.launch_policy(),
             }))
         }
         PermissionAnswer::Selected(option) => {
@@ -667,6 +677,7 @@ pub(super) async fn authorize_bash(
                 Ok(Authorization::Allowed(AllowedExecution {
                     permission: target,
                     call_grants: crate::sandbox::SandboxGrants::default(),
+                    policy: ctx.launch_policy(),
                 }))
             } else {
                 Ok(Authorization::Denied)
@@ -702,8 +713,12 @@ async fn persist_approval(
     };
     let source = ctx.sessions.permission_source(&ctx.session_id).await?;
     let _change = source.permission_change.lock().await;
-    if !ctx.permission_epoch.changed.is_cancelled()
-        && let Err(error) = crate::service::management::persist_sandbox_rule(
+    if !ctx.permission_epoch.changed.is_cancelled() {
+        let check = ctx.launch_policy();
+        if let Some(check) = &check {
+            check.validate(ctx.permission)?;
+        }
+        match crate::service::management::persist_sandbox_rule(
             &ctx.core,
             persist.scope,
             &ctx.cwd,
@@ -711,8 +726,15 @@ async fn persist_approval(
             &persist.rule,
         )
         .await
-    {
-        tracing::warn!(%error, field = persist.field, rule = %persist.rule, "持久化放行规则失败");
+        {
+            Ok(()) => {
+                if let (Some(check), Some(slot)) = (check, &ctx.approval) {
+                    *slot.write() =
+                        check.after_save(ctx, persist.scope, persist.field, &persist.rule)?;
+                }
+            }
+            Err(error) => tracing::warn!(%error, field = persist.field, "持久化放行规则失败"),
+        }
     }
     Ok(())
 }

@@ -176,6 +176,10 @@ pub struct App {
     pub read_only: bool,
     /// 当前平台可用的沙盒模式；`/permission` 与设置页据此过滤。
     pub sandbox_modes: Vec<SessionPermission>,
+    pub sandbox_diagnostics: Vec<String>,
+    pub permission_options: Option<moc_protocol::SessionPermissionOptionsResult>,
+    pub permission_generation: u64,
+    pub pending_permission: Option<moc_protocol::SessionNewParams>,
     /// 可选模型集合（`config/get` 拉取，/model 菜单与 statusline 用）。
     pub models: Vec<ModelInfo>,
     pub recent_models: crate::model_history::RecentModels,
@@ -481,7 +485,7 @@ pub struct App {
     /// 已提交给 core、但还没在安全边界写入会话的补充消息，按会话隔离。
     pub steers: HashMap<String, std::collections::VecDeque<crate::queue::PendingSteer>>,
     /// 订阅事件可能先于补充请求的回执；操作和补充 ID 必须同时匹配。
-    pub resolved_steers: HashMap<String, std::collections::HashSet<(String,u64)>>,
+    pub resolved_steers: HashMap<String, std::collections::HashSet<(String, u64)>>,
     pub inflight_prompts: std::collections::HashSet<String>,
     pub queue_views: HashMap<String, crate::queue::View>,
     /// 本前端发起、会占住会话提示锁的操作（模型切换、手动压缩）在飞的会话。
@@ -619,6 +623,10 @@ impl App {
             fusion_defaults: None,
             read_only: false,
             sandbox_modes: vec![SessionPermission::Full],
+            sandbox_diagnostics: Vec::new(),
+            permission_options: None,
+            permission_generation: 0,
+            pending_permission: None,
             models: Vec::new(),
             recent_models: crate::model_history::RecentModels::default(),
             model_levels: std::collections::BTreeMap::new(),

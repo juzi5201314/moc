@@ -16,46 +16,45 @@ fn defaults_table() -> &'static toml::Value {
     })
 }
 
-fn read_optional_toml(path: &Path) -> Result<Option<toml::Value>, CoreError> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(path).map_err(|error| {
-        CoreError::Config(
-            t!(
-                "core.err.read_config",
-                path = path.display().to_string(),
-                error = error
-            )
-            .into_owned(),
-        )
-    })?;
-    parse(&text).map(Some)
+use super::policy::{
+    Layers, optional as read_optional_toml, overlays as read_overlays, same_config,
+};
+
+/// 嵌入方提供的全局值只供合并项目配置，禁止通过设置或永久授权把它写入磁盘。
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub(crate) boot: &'a CoreConfig,
+    pub(crate) injected: Option<&'a toml::Value>,
 }
 
-fn read_overlays(overlays: &[PathBuf]) -> Result<Vec<toml::Value>, CoreError> {
-    overlays
-        .iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(path).map_err(|error| {
-                CoreError::Config(
-                    t!(
-                        "core.err.read_config",
-                        path = path.display().to_string(),
-                        error = error
-                    )
-                    .into_owned(),
-                )
-            })?;
-            parse(&text)
-        })
-        .collect()
+impl<'a> From<&'a CoreConfig> for Source<'a> {
+    fn from(boot: &'a CoreConfig) -> Self {
+        Self {
+            boot,
+            injected: None,
+        }
+    }
+}
+
+impl Source<'_> {
+    fn target(self, scope: ConfigScope, cwd: &Path) -> Result<PathBuf, CoreError> {
+        let home = super::expand_home_path(&self.boot.home);
+        if self.injected.is_some() && (scope == ConfigScope::Global || same_config(&home, cwd)) {
+            return Err(CoreError::Config(
+                t!("core.err.sandbox_global_memory").into_owned(),
+            ));
+        }
+        Ok(path(&home, cwd, scope))
+    }
 }
 
 /// 读取目标范围配置文件并做旧字段归一化，不展开字段目录或合并其它层。
-pub fn read_document(boot: &CoreConfig, scope: ConfigScope, cwd: &Path) -> Result<Json, CoreError> {
-    let home = super::expand_home_path(&boot.home);
-    let target = path(&home, cwd, scope);
+pub fn read_document<'a>(
+    source: impl Into<Source<'a>>,
+    scope: ConfigScope,
+    cwd: &Path,
+) -> Result<Json, CoreError> {
+    let target = source.into().target(scope, cwd)?;
     let text = contents(&target)?;
     let mut document = parse(&text)?;
     super::selection::remove_legacy_roles(&mut document);
@@ -71,11 +70,7 @@ fn path(home: &Path, cwd: &Path, scope: ConfigScope) -> PathBuf {
 }
 
 pub(crate) fn contents(path: &Path) -> Result<String, CoreError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(error.into()),
-    }
+    Ok(super::policy::optional_text(path)?.unwrap_or_default())
 }
 
 pub(crate) fn revision(text: &str) -> String {
@@ -115,6 +110,7 @@ pub(crate) fn write_atomic(target: &Path, text: &str) -> Result<(), CoreError> {
 }
 
 struct MergedLayers {
+    policy: Layers,
     base: toml::Value,
     core_raw: toml::Value,
     effective: toml::Value,
@@ -124,12 +120,13 @@ struct MergedLayers {
 }
 
 fn build_layers(
-    boot: &CoreConfig,
+    source: Source<'_>,
     scope: ConfigScope,
     cwd: &Path,
     document: &toml::Value,
     need_inherited: bool,
 ) -> Result<MergedLayers, CoreError> {
+    let boot = source.boot;
     let home = super::expand_home_path(&boot.home);
     let defaults = defaults_table();
     let overlays = read_overlays(&boot.overlays)?;
@@ -138,9 +135,11 @@ fn build_layers(
         ConfigScope::Project => home.join("config.toml"),
     };
     // 在用户主目录打开设置时，Project 路径可能和 Global 指向同一个文件。
-    let same_file = other_path == path(&home, cwd, scope);
+    let same_file = same_config(&home, cwd);
     let other_raw = if same_file && scope == ConfigScope::Global {
         None
+    } else if let Some(global) = source.injected {
+        Some(global.clone())
     } else {
         read_optional_toml(&other_path)?
     };
@@ -165,6 +164,7 @@ fn build_layers(
     super::use_bash_rule_defaults(&mut base);
     match scope {
         ConfigScope::Global => merge_value(&mut base, document.clone()),
+        ConfigScope::Project if same_file => merge_value(&mut base, document.clone()),
         ConfigScope::Project => {
             if let Some(global) = &other_raw {
                 merge_value(&mut base, global.clone());
@@ -187,7 +187,9 @@ fn build_layers(
 
     let effective_matches_core = match scope {
         ConfigScope::Global => other_raw.is_none(),
-        ConfigScope::Project => document.as_table().is_some_and(toml::map::Map::is_empty),
+        ConfigScope::Project => {
+            same_file || document.as_table().is_some_and(toml::map::Map::is_empty)
+        }
     };
 
     let effective = if effective_matches_core {
@@ -224,6 +226,15 @@ fn build_layers(
     };
 
     Ok(MergedLayers {
+        policy: Layers::new(
+            source.injected.is_some(),
+            if scope == ConfigScope::Global || same_file {
+                Some(document)
+            } else {
+                other_raw.as_ref()
+            },
+            &overlays,
+        ),
         base,
         core_raw,
         effective,
@@ -234,6 +245,7 @@ fn build_layers(
 }
 
 fn build_view(
+    cwd: &Path,
     scope: ConfigScope,
     target: &Path,
     text: &str,
@@ -269,6 +281,28 @@ fn build_view(
         serde_json::to_value(effective).map_err(|error| CoreError::Config(error.to_string()))?;
     catalog::complete_view(&mut effective);
     let mut fields = catalog::fields(&effective);
+    if let Some(field) = fields
+        .iter_mut()
+        .find(|f| f.path.as_slice() == ["sandbox", "default_mode"])
+        && let moc_protocol::FieldKind::Choice(options) = &mut field.kind
+        && let Some(section) = effective.get("sandbox")
+        && let Ok(raw) = serde_json::from_value::<super::SandboxConfig>(section.clone())
+        && let Ok(config) = super::resolve_sandbox(&raw)
+    {
+        let support = moc_shared::sandbox::detect();
+        let limits = effective
+            .pointer("/tools/bash/limits/enabled")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        options.retain(|item| {
+            serde_json::from_value::<moc_protocol::SessionPermission>(Json::String(
+                item.value.clone(),
+            ))
+            .is_ok_and(|mode| {
+                crate::sandbox::option(&support, mode, cwd, &config, limits).available
+            })
+        });
+    }
     if scope == ConfigScope::Project {
         fields.retain(|field| !field.path.first().is_some_and(|key| key == "network"));
     }
@@ -288,19 +322,20 @@ fn build_view(
     })
 }
 
-pub fn inspect(
-    boot: &CoreConfig,
+pub fn inspect<'a>(
+    source: impl Into<Source<'a>>,
     scope: ConfigScope,
     cwd: &Path,
 ) -> Result<SettingsDocument, CoreError> {
-    let home = super::expand_home_path(&boot.home);
-    let target = path(&home, cwd, scope);
+    let source = source.into();
+    let target = source.target(scope, cwd)?;
     let text = contents(&target)?;
     let mut document = parse(&text)?;
     super::selection::remove_legacy_roles(&mut document);
     super::remove_deprecated_keys(&mut document);
-    let layers = build_layers(boot, scope, cwd, &document, true)?;
+    let layers = build_layers(source, scope, cwd, &document, true)?;
     build_view(
+        cwd,
         scope,
         &target,
         &text,
@@ -318,15 +353,15 @@ pub struct SaveOutcome {
     pub view: SettingsDocument,
 }
 
-pub fn save(
-    boot: &CoreConfig,
+pub fn save<'a>(
+    source: impl Into<Source<'a>>,
     scope: ConfigScope,
     cwd: &Path,
     document: Json,
     expected: &str,
 ) -> Result<ResolvedConfig, CoreError> {
     save_inner(
-        boot,
+        source.into(),
         scope,
         cwd,
         document,
@@ -338,15 +373,23 @@ pub fn save(
 }
 
 /// 原子保存配置、在文件锁内执行调用方附加校验，并直接基于内存合并层生成最新 [`SettingsDocument`]。
-pub fn save_with_view(
-    boot: &CoreConfig,
+pub fn save_with_view<'a>(
+    source: impl Into<Source<'a>>,
     scope: ConfigScope,
     cwd: &Path,
     document: Json,
     expected: &str,
     validate: impl FnOnce(&Path, &Json, &Json) -> Result<(), CoreError>,
 ) -> Result<SaveOutcome, CoreError> {
-    let outcome = save_inner(boot, scope, cwd, document, expected, true, validate)?;
+    let outcome = save_inner(
+        source.into(),
+        scope,
+        cwd,
+        document,
+        expected,
+        true,
+        validate,
+    )?;
     Ok(SaveOutcome {
         resolved: outcome.resolved,
         previous_document: outcome.previous_document,
@@ -363,7 +406,7 @@ struct SaveInnerOutcome {
 }
 
 fn save_inner(
-    boot: &CoreConfig,
+    source: Source<'_>,
     scope: ConfigScope,
     cwd: &Path,
     mut document: Json,
@@ -371,8 +414,9 @@ fn save_inner(
     with_view: bool,
     validate: impl FnOnce(&Path, &Json, &Json) -> Result<(), CoreError>,
 ) -> Result<SaveInnerOutcome, CoreError> {
+    let boot = source.boot;
     let home = super::expand_home_path(&boot.home);
-    let target = path(&home, cwd, scope);
+    let target = source.target(scope, cwd)?;
     let parent = target.parent().expect("配置文件父目录");
     std::fs::create_dir_all(parent)?;
     let _guard =
@@ -403,7 +447,7 @@ fn save_inner(
     let saved_document = serde_json::to_value(&round_tripped)
         .map_err(|error| CoreError::Config(error.to_string()))?;
 
-    let layers = build_layers(boot, scope, cwd, &round_tripped, with_view)?;
+    let layers = build_layers(source, scope, cwd, &round_tripped, with_view)?;
     if scope == ConfigScope::Global
         && previous_document.get("network") != saved_document.get("network")
     {
@@ -421,6 +465,7 @@ fn save_inner(
             cwd.to_owned(),
             user_home.clone(),
             boot.overlays.clone(),
+            layers.policy.clone(),
         )?;
     }
 
@@ -434,6 +479,7 @@ fn save_inner(
             boot_cwd,
             user_home,
             boot.overlays.clone(),
+            layers.policy.clone(),
         )?;
         super::validate_sandbox_boundaries(&resolved.sandbox, cwd)?;
         resolved
@@ -445,6 +491,7 @@ fn save_inner(
             cwd.to_owned(),
             user_home.clone(),
             boot.overlays.clone(),
+            layers.policy.clone(),
         )?;
         ResolvedConfig::from_merged(
             layers.core_raw,
@@ -453,6 +500,7 @@ fn save_inner(
             boot_cwd,
             user_home,
             boot.overlays.clone(),
+            layers.policy.clone(),
         )?
     };
     if let Some(directory) = &boot.session_dir {
@@ -461,6 +509,7 @@ fn save_inner(
     write_atomic(&target, &text)?;
     let view = if with_view {
         Some(build_view(
+            cwd,
             scope,
             &target,
             &text,

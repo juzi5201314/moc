@@ -39,8 +39,11 @@ pub(super) struct SessionGrants {
 impl SessionRuntime {
     pub(super) fn new(support: &crate::sandbox::SandboxSupport) -> Self {
         let scratch = support
-            .runner
-            .and_then(|_| crate::sandbox::SandboxScratch::new().ok())
+            .modes
+            .iter()
+            .any(|mode| !mode.is_unsandboxed())
+            .then(|| crate::sandbox::SandboxScratch::new().ok())
+            .flatten()
             .map(Arc::new);
         Self {
             swarm: Default::default(),
@@ -118,6 +121,7 @@ impl CoreInner {
     /// 与 `cache_project_config` 采用相同的锁序，避免新全局配置配上旧项目快照。
     pub(super) fn install_config(&self, mut config: Arc<ResolvedConfig>) {
         {
+            let mut generation = self.policy_epoch.write();
             let mut current = self.config.write();
             self.client.set_proxy(config.network.models.clone());
             if current.network.web_fetch == config.network.web_fetch {
@@ -125,6 +129,7 @@ impl CoreInner {
             }
             *current = config;
             self.project_configs.write().clear();
+            *generation += 1;
         }
         self.reset_provider_gates();
     }
@@ -582,9 +587,17 @@ impl CoreInner {
         config: &Arc<ResolvedConfig>,
     ) {
         // 读取期间保存了配置时，旧快照只供发起读取的一方使用。
+        let mut generation = self.policy_epoch.write();
         let current = self.config.read();
         if Arc::ptr_eq(&current, base) {
-            self.project_configs.write().insert(key, Arc::clone(config));
+            let mut cache = self.project_configs.write();
+            if cache
+                .get(&key)
+                .is_some_and(|old| old.policy != config.policy)
+            {
+                *generation += 1;
+            }
+            cache.insert(key, Arc::clone(config));
         }
     }
 

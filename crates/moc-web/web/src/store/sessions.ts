@@ -32,6 +32,8 @@ export type DraftSession = {
   permission: SessionPermission;
   /** 本草稿是否已被用户显式切过权限；未切过时随 web.toml 读回同步更新。 */
   permissionTouched?: boolean;
+  /** 已切换到另一个目录，之前的选择不能覆盖新项目的默认策略。 */
+  useProjectPermission?: boolean;
 };
 
 export type Workspace = {

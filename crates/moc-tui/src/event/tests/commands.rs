@@ -38,6 +38,8 @@ async fn compact_empty_session_settles_with_friendly_notice_without_model_calls(
         .connection
         .client
         .call::<moc_protocol::SessionNew>(moc_protocol::SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -418,6 +420,8 @@ async fn alt_m_cycles_the_session_engine() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -517,6 +521,8 @@ async fn engine_menu_switches_the_session_engine() {
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,

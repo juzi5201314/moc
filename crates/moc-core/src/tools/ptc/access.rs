@@ -42,7 +42,7 @@ impl ReadScope {
     }
 
     fn still_readable(&self, current: &SandboxPolicy) -> bool {
-        self.mode.width() <= current.mode.width()
+        current.mode.covers(self.mode)
             && self.workspace == current.workspace
             && current
                 .deny_read
@@ -57,6 +57,17 @@ impl ReadScope {
                 .iter()
                 .all(|old| current.allowed_dirs.iter().any(|rule| rule.raw() == old))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn replay_does_not_cross_incomparable_sandboxes() {
+    let mut policy = SandboxPolicy::full(PathBuf::from("/work"));
+    policy.mode = SessionPermission::Workspace;
+    let scope = ReadScope::capture(policy.clone());
+    policy.mode = SessionPermission::Landlock;
+    assert!(!scope.still_readable(&policy));
+    assert!(ReadScope::capture(policy.clone()).still_readable(&policy));
 }
 
 /// 只在转发或改参时另存实际调用；记录不是授权，不能装回当前会话。
@@ -120,9 +131,13 @@ pub(super) async fn permits(
     }
     let mut active = ctx.clone();
     active.nested = true;
-    active.permission = active.permission_epoch.mode;
+    if !active.permission_epoch.mode.covers(active.permission) {
+        active.permission = active.permission_epoch.mode;
+    }
     active.call_grants = Default::default();
-    active.config = active.live_config();
+    let Ok(active) = active.checked() else {
+        return false;
+    };
     if active.permission_epoch.changed.is_cancelled()
         || !permits_replay(&active, name, arguments).await
     {

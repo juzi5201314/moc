@@ -190,6 +190,7 @@ fn register_all(
     client::<SessionSetModel>(generator, client_map);
     client::<SessionSetEngine>(generator, client_map);
     client::<SessionSetPermission>(generator, client_map);
+    client::<SessionPermissionOptions>(generator, client_map);
     client::<SessionSetAutonomy>(generator, client_map);
     client::<SessionSetFastMode>(generator, client_map);
     client::<SessionDismissDegradation>(generator, client_map);

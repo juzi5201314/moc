@@ -5,13 +5,17 @@ use moc_protocol::methods::{SessionEngine, SessionSetPermission, SessionSetPermi
 
 fn all_modes() -> SandboxSupport {
     SandboxSupport {
-        runner: Some(SandboxRunner::Bubblewrap),
+        workspace_runner: Some(SandboxRunner::Bubblewrap),
+        offline_modes: vec![
+            SessionPermission::Workspace,
+            SessionPermission::WorkspaceOnly,
+        ],
         modes: vec![
             SessionPermission::Full,
             SessionPermission::Workspace,
             SessionPermission::WorkspaceOnly,
         ],
-        home_overlay: false,
+        ..SandboxSupport::full_only()
     }
 }
 
@@ -144,6 +148,7 @@ async fn switching_during_a_prompt_keeps_running_bash_and_sandboxes_the_next_cal
                         session_id: id.clone(),
                         permission: SessionPermission::Workspace,
                         clear_grants: false,
+                        policy_version: None,
                     })
                     .await
                     .unwrap();
@@ -224,6 +229,7 @@ async fn switching_to_yolo_cancels_pending_approval_without_running_the_command(
                             session_id: id.clone(),
                             permission: SessionPermission::Yolo,
                             clear_grants: false,
+                            policy_version: None,
                         })
                         .await
                         .unwrap();
@@ -303,6 +309,7 @@ async fn yolo_skips_bash_guard_and_full_restores_it() {
                 session_id: id.clone(),
                 permission,
                 clear_grants: false,
+                policy_version: None,
             })
             .await
             .unwrap();
@@ -363,6 +370,7 @@ async fn bash_guard_uses_the_requested_execution_mode_before_escalation() {
                 session_id: id.clone(),
                 permission,
                 clear_grants: false,
+                policy_version: None,
             })
             .await
             .unwrap();
@@ -404,6 +412,7 @@ async fn set_permission_accepts_only_supported_modes_and_clear_grants() {
             session_id: id.clone(),
             permission: SessionPermission::WorkspaceOnly,
             clear_grants: false,
+            policy_version: None,
         })
         .await
         .expect("workspace-only supported");
@@ -415,6 +424,7 @@ async fn set_permission_accepts_only_supported_modes_and_clear_grants() {
             session_id: id.clone(),
             permission: SessionPermission::Workspace,
             clear_grants: true,
+            policy_version: None,
         })
         .await
         .expect("clear grants while switching");
@@ -433,9 +443,182 @@ async fn set_permission_rejects_modes_without_a_runner() {
             session_id: id,
             permission: SessionPermission::Workspace,
             clear_grants: false,
+            policy_version: None,
         })
         .await
         .expect_err("full-only support must reject workspace");
     assert!(error.to_string().contains("可用模式"));
     harness.close().await;
+}
+
+#[tokio::test]
+async fn unavailable_initial_permission_never_creates_a_host_session() {
+    use moc_protocol::methods::{SessionNew, SessionNewParams};
+    let harness = harness_with(SandboxSupport::full_only()).await;
+    for permission in [
+        SessionPermission::WorkspaceOnly,
+        SessionPermission::Landlock,
+    ] {
+        let error = harness
+            .client
+            .call::<SessionNew>(SessionNewParams {
+                permission: Some(permission),
+                ..Default::default()
+            })
+            .await
+            .expect_err("不能用默认 Full 创建会话");
+        assert!(error.to_string().contains(permission.as_str()));
+    }
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn web_must_commit_initial_mode_and_version_together() {
+    use moc_protocol::{SessionNew, SessionNewParams, SessionPermissionOptions};
+    let h = Harness::for_frontend("webui", "http://127.0.0.1:1", "").await;
+    let options = h
+        .client
+        .call::<SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
+    let sessions = h.root.path().join("sessions");
+    let count = || std::fs::read_dir(&sessions).unwrap().count();
+    let before = count();
+    for (permission, policy_version) in [
+        (None, None),
+        (Some(SessionPermission::Full), None),
+        (None, Some(options.version.clone())),
+        (Some(SessionPermission::Full), Some("stale".to_owned())),
+    ] {
+        h.client
+            .call::<SessionNew>(SessionNewParams {
+                permission,
+                policy_version,
+                ..Default::default()
+            })
+            .await
+            .expect_err("过期页面不得创建默认 Full 会话");
+        assert_eq!(count(), before);
+    }
+    let session = h
+        .client
+        .call::<SessionNew>(SessionNewParams {
+            permission: Some(SessionPermission::Full),
+            policy_version: Some(options.version),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(session.permission, SessionPermission::Full);
+    crate::support::attach_control(&h.client, &session.id).await;
+    h.client
+        .call::<SessionSetPermission>(SessionSetPermissionParams {
+            session_id: session.id,
+            permission: SessionPermission::Yolo,
+            policy_version: None,
+            clear_grants: false,
+        })
+        .await
+        .expect_err("Web 切换权限也必须提交版本");
+    let workspace = h.root.path().join("userhome/MocProject");
+    let params = moc_protocol::SessionPermissionOptionsParams {
+        cwd: Some(workspace.display().to_string()),
+        session_id: None,
+    };
+    let options = h
+        .client
+        .call::<SessionPermissionOptions>(params.clone())
+        .await
+        .unwrap();
+    assert!(!workspace.exists());
+    h.client
+        .call::<SessionNew>(SessionNewParams {
+            cwd: params.cwd.clone(),
+            permission: Some(options.default_mode),
+            policy_version: Some(options.version),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(workspace.is_dir());
+    #[cfg(unix)]
+    {
+        std::fs::rename(&workspace, workspace.with_file_name("old")).unwrap();
+        std::fs::create_dir(&workspace).unwrap();
+        h.client
+            .call::<SessionPermissionOptions>(params)
+            .await
+            .expect_err("替换的工作区不沿用旧授权");
+    }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn policy_query_is_read_only_and_cached_sessions_detect_disk_changes() {
+    use moc_protocol::{
+        SessionNew, SessionNewParams, SessionPermissionOptions, SessionPermissionOptionsParams,
+    };
+    let mut support = all_modes();
+    support.modes.push(SessionPermission::Landlock);
+    support.landlock_abi = 7;
+    let h = harness_with(support).await;
+    let cwd = h.root.path().join("cold");
+    let config = cwd.join(".moc/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let marker = cwd.join("credential");
+    let policy = "[sandbox]\ndefault_mode='landlock'\nnetwork=true\n";
+    std::fs::write(
+        &config,
+        format!(
+            "{policy}[providers.test]\napi_key='!touch {}'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let params = SessionPermissionOptionsParams {
+        cwd: Some(cwd.display().to_string()),
+        session_id: None,
+    };
+    let options = h
+        .client
+        .call::<SessionPermissionOptions>(params.clone())
+        .await
+        .unwrap();
+    assert_eq!(options.default_mode, SessionPermission::Landlock);
+    assert!(!marker.exists());
+    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 1);
+    std::fs::write(&config, policy).unwrap();
+    let create = SessionNewParams {
+        cwd: params.cwd.clone(),
+        ..Default::default()
+    };
+    let created = h.client.call::<SessionNew>(create.clone()).await.unwrap();
+    assert_eq!(created.permission, SessionPermission::Landlock);
+    let mtime = config.metadata().unwrap().modified().unwrap();
+    std::fs::write(&config, policy.replace("true", "false")).unwrap();
+    std::fs::File::open(&config)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    h.client
+        .call::<SessionPermissionOptions>(params.clone())
+        .await
+        .expect_err("不能发布未重新加载的项目配置");
+    h.client
+        .call::<SessionNew>(create.clone())
+        .await
+        .expect_err("旧客户端也不能使用旧缓存");
+    std::fs::write(&config, policy).unwrap();
+    let global = h.root.path().join("home/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(&global, format!("{text}\n[sandbox]\nnetwork=false\n")).unwrap();
+    h.client
+        .call::<SessionPermissionOptions>(params)
+        .await
+        .expect_err("被项目覆盖的全局配置也必须复核");
+    h.client
+        .call::<SessionNew>(create)
+        .await
+        .expect_err("不能按已过期的全局配置执行");
+    h.close().await;
 }

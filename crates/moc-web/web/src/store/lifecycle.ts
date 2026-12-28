@@ -63,6 +63,7 @@ import { askCloseSessionFiles, dropSessionFiles, saveSessionFiles } from "./file
 import { readHistoryView } from "./history-view";
 import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
+import { invalidatePermissions, permissionOptions, requireAvailable } from "./permissions";
 import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
 import { attachQueue } from "./queue";
@@ -910,6 +911,8 @@ export async function releaseSession(sessionId: string): Promise<void> {
 }
 
 export type NewSessionOptions = {
+  permission: SessionPermission;
+  policyVersion: string;
   cwd?: string;
   model?: string;
   engine?: SessionEngine;
@@ -918,15 +921,33 @@ export type NewSessionOptions = {
   fast?: boolean;
 };
 
-export async function newSession(options: NewSessionOptions = {}): Promise<SessionInfo> {
-  const info = await rpc.call<SessionInfo>("session/new", {
-    cwd: options.cwd,
-    model: options.model,
-    engine: options.engine ?? "standard",
-    plan_active: options.plan ?? false,
-    ...(options.plan && options.grill && options.grill !== "off" ? { grill: options.grill } : {}),
-    fast_mode: options.fast ?? false,
-  });
+export async function newSession(
+  options: NewSessionOptions,
+  draft?: DraftSession,
+): Promise<SessionInfo> {
+  if (!options.policyVersion) throw new Error(t("perm.refresh"));
+  const info = await rpc
+    .call<SessionInfo>("session/new", {
+      permission: options.permission,
+      policy_version: options.policyVersion,
+      cwd: options.cwd,
+      model: options.model,
+      engine: options.engine ?? "standard",
+      plan_active: options.plan ?? false,
+      ...(options.plan && options.grill && options.grill !== "off" ? { grill: options.grill } : {}),
+      fast_mode: options.fast ?? false,
+    })
+    .catch((error: unknown) => {
+      invalidatePermissions();
+      throw error;
+    });
+  if (
+    info.permission !== options.permission ||
+    (draft && useSessions.getState().draftSession !== draft)
+  ) {
+    invalidatePermissions();
+    throw new Error(t("perm.refresh"));
+  }
   // session/new 已取写租约；立即建立 `session/attach` 订阅，保证首条消息绝不丢事件。
   useSessions.getState().upsert(info);
   const store = useTranscript.getState();
@@ -1046,9 +1067,10 @@ function applyInfo(info: SessionInfo): void {
   });
 }
 
-/** 欢迎页切换工作目录：只改草稿的 cwd，保留已选的模型、权限与输入，并预热新目录的 MCP 状态。 */
+/** 欢迎页切换工作目录：保留模型与输入，重新查询权限，并预热新目录的 MCP 状态。 */
 export function setDraftCwd(cwd: string): void {
-  patchDraft({ cwd }, { cwd });
+  patchDraft({ cwd, permissionTouched: false, useProjectPermission: true }, { cwd });
+  invalidatePermissions();
   if (cwd) {
     void useMcp
       .getState()
@@ -1121,18 +1143,32 @@ export async function setSessionPermission(
   permission: SessionPermission,
   clearGrants = false,
 ): Promise<void> {
+  const draft = sessionId === "draft-session" ? useSessions.getState().draftSession : null;
+  const options = await permissionOptions(sessionId, draft?.cwd);
+  requireAvailable(options, permission);
   if (sessionId === "draft-session") {
+    if (!draft || draft !== useSessions.getState().draftSession) throw new Error(t("perm.refresh"));
     patchDraft({ permission, permissionTouched: true }, { permission });
     if (usePrefs.getState().permission !== permission) {
       usePrefs.getState().set({ permission });
     }
     return;
   }
-  const info = await rpc.call<SessionInfo>("session/set_permission", {
-    session_id: sessionId,
-    permission,
-    clear_grants: clearGrants,
-  });
+  const info = await rpc
+    .call<SessionInfo>("session/set_permission", {
+      session_id: sessionId,
+      permission,
+      clear_grants: clearGrants,
+      policy_version: options.version,
+    })
+    .catch((error: unknown) => {
+      invalidatePermissions();
+      throw error;
+    });
+  if (info.permission !== permission) {
+    invalidatePermissions();
+    throw new Error(t("perm.refresh"));
+  }
   applyInfo(info);
   if (!clearGrants && usePrefs.getState().permission !== info.permission) {
     usePrefs.getState().set({ permission: info.permission });

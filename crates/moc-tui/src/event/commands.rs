@@ -184,9 +184,7 @@ pub(super) fn execute_command(app: &mut App, connection: &EmbeddedConnection, li
                 } else if spec.id == CommandId::Grill {
                     trimmed
                         .split_once(char::is_whitespace)
-                        .and_then(|(first, tail)| {
-                            GrillIntensity::parse(first).map(|_| tail.trim())
-                        })
+                        .and_then(|(first, tail)| GrillIntensity::parse(first).map(|_| tail.trim()))
                         .unwrap_or(trimmed)
                 } else {
                     trimmed
@@ -322,6 +320,8 @@ pub(super) fn dispatch_command(
                     &client,
                     yolo,
                     SessionNewParams {
+                        permission: None,
+                        policy_version: None,
                         cwd,
                         model: None,
                         title: None,
@@ -495,9 +495,11 @@ pub(super) fn dispatch_command(
             app.inflight_session_ops.insert(session_id.clone());
             moc_shared::task::spawn(async move {
                 let outcome = client
-                    .call::<moc_protocol::SessionShakeMedia>(moc_protocol::SessionShakeMediaParams {
-                        session_id: session_id.clone(),
-                    })
+                    .call::<moc_protocol::SessionShakeMedia>(
+                        moc_protocol::SessionShakeMediaParams {
+                            session_id: session_id.clone(),
+                        },
+                    )
                     .await;
                 let notice = outcome.as_ref().ok().map(|result| result.notice());
                 let _ = events.send(AppEvent::SessionControlSettled {
@@ -1235,6 +1237,30 @@ pub(super) fn set_autonomy(app: &mut App, connection: &EmbeddedConnection, rest:
     });
 }
 
+pub(super) fn refresh_permissions(app: &mut App, connection: &EmbeddedConnection, open: bool) {
+    app.permission_generation += 1;
+    let generation = app.permission_generation;
+    let session = app.session.as_ref().map(|s| s.id.clone());
+    let params = moc_protocol::SessionPermissionOptionsParams {
+        session_id: session.clone(),
+        cwd: session.is_none().then(|| app.startup_cwd.clone()),
+    };
+    let client = connection.client.clone();
+    let events = app.events.clone();
+    moc_shared::task::spawn(async move {
+        let result = client
+            .call::<moc_protocol::SessionPermissionOptions>(params)
+            .await
+            .map_err(|err| err.to_string());
+        let _ = events.send(AppEvent::PermissionOptions {
+            generation,
+            session,
+            open,
+            result,
+        });
+    });
+}
+
 pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, rest: &str) {
     let available = app
         .permission_choices()
@@ -1244,16 +1270,7 @@ pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, res
     let rest = rest.trim();
     let (permission, clear_grants) = match rest {
         "" => {
-            let current = app
-                .session
-                .as_ref()
-                .map(|session| session.permission.as_str())
-                .unwrap_or("none");
-            app.set_notice(t!(
-                "tui.cmd.perm_current_fmt",
-                current = current,
-                available = available
-            ));
+            refresh_permissions(app, connection, true);
             return;
         }
         "clear" => {
@@ -1265,6 +1282,7 @@ pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, res
         }
         "full" => (SessionPermission::Full, false),
         "yolo" => (SessionPermission::Yolo, false),
+        "landlock" => (SessionPermission::Landlock, false),
         "workspace" => (SessionPermission::Workspace, false),
         "workspace-only" | "workspace_only" => (SessionPermission::WorkspaceOnly, false),
         _ => {
@@ -1286,6 +1304,16 @@ pub(super) fn apply_permission(
     clear_grants: bool,
 ) {
     if !app.sandbox_modes.contains(&permission.sandbox_mode()) {
+        if let Some(reason) = app
+            .permission_options
+            .as_ref()
+            .and_then(|opts| opts.modes.iter().find(|item| item.mode == permission))
+            .and_then(|item| item.reason.clone())
+        {
+            app.set_notice(t!("tui.menu.perm_choose", reason = reason));
+            refresh_permissions(app, connection, true);
+            return;
+        }
         let available = app
             .permission_choices()
             .map(|mode| mode.as_str())
@@ -1298,19 +1326,79 @@ pub(super) fn apply_permission(
         ));
         return;
     }
+    let generation = app.permission_generation;
     let Some(session) = app.session.as_ref() else {
+        if let Some(mut params) = app.pending_permission.clone() {
+            params.permission = Some(permission);
+            params.policy_version = app
+                .permission_options
+                .as_ref()
+                .map(|opts| opts.version.clone());
+            let client = connection.client.clone();
+            let events = app.events.clone();
+            moc_shared::task::spawn(async move {
+                match crate::protocol::new_session(&client, false, params).await {
+                    Ok(info) => {
+                        let _ =
+                            super::bootstrap::attach_and_notify(&client, &events, &info.id, false)
+                                .await;
+                        let _ = events.send(AppEvent::Loaded(
+                            info,
+                            Vec::new(),
+                            false,
+                            None,
+                            Vec::new(),
+                            false,
+                            None,
+                        ));
+                    }
+                    Err(error) => {
+                        let _ = events.send(AppEvent::PermissionFailed {
+                            generation,
+                            session: None,
+                            error: error.to_string(),
+                        });
+                    }
+                }
+            });
+            return;
+        }
         app.set_notice(t!("tui.common.no_session"));
         return;
     };
     let client = connection.client.clone();
     let session_id = session.id.clone();
     let events = app.events.clone();
+    let version = app
+        .permission_options
+        .as_ref()
+        .map(|opts| opts.version.clone());
     moc_shared::task::spawn(async move {
+        let policy_version = if let Some(version) = version {
+            version
+        } else {
+            match client
+                .call::<moc_protocol::SessionPermissionOptions>(
+                    moc_protocol::SessionPermissionOptionsParams {
+                        session_id: Some(session_id.clone()),
+                        cwd: None,
+                    },
+                )
+                .await
+            {
+                Ok(options) => options.version,
+                Err(error) => {
+                    let _ = events.send(AppEvent::Notice(error.to_string()));
+                    return;
+                }
+            }
+        };
         match client
             .call::<SessionSetPermission>(SessionSetPermissionParams {
-                session_id,
+                session_id: session_id.clone(),
                 permission,
                 clear_grants,
+                policy_version: Some(policy_version),
             })
             .await
         {
@@ -1323,9 +1411,11 @@ pub(super) fn apply_permission(
                 ));
             }
             Err(error) => {
-                let _ = events.send(AppEvent::Notice(
-                    t!("tui.cmd.perm_failed_fmt", err = error.to_string()).into_owned(),
-                ));
+                let _ = events.send(AppEvent::PermissionFailed {
+                    generation,
+                    session: Some(session_id),
+                    error: t!("tui.cmd.perm_failed_fmt", err = error.to_string()).into_owned(),
+                });
             }
         }
     });

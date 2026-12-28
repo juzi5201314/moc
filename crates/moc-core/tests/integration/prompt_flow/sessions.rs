@@ -108,6 +108,8 @@ async fn plan_approval_defaults_to_current_session_model() {
     let session = harness
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -1008,7 +1010,10 @@ async fn auto_title_covers_swarm_goal_and_skips_generated_plan_prompt() {
         })
         .await
         .unwrap();
-    assert_eq!(h.load(&swarm_sid).await.session.title, "修复解析器并独立验收");
+    assert_eq!(
+        h.load(&swarm_sid).await.session.title,
+        "修复解析器并独立验收"
+    );
 
     // 3. `/goal <objective>` 起手应生成会话标题，且支持从 `GoalChange` 重生成。
     let goal_sid = h.session(SessionEngine::Standard).await;
@@ -1063,8 +1068,7 @@ async fn session_fork_rpc_handles_title_cut_and_busy_guard() {
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(text_stream("标准回复"), "text/event-stream"),
+            ResponseTemplate::new(200).set_body_raw(text_stream("标准回复"), "text/event-stream"),
         )
         .mount(&upstream)
         .await;

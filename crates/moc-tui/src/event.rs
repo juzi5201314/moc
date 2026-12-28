@@ -48,7 +48,8 @@ pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()>
         .context(t!("tui.err.connect_backend"))?;
 
     let mut app = App::new(theme, events.clone());
-    app.sandbox_modes = connection.sandbox_modes.clone();
+    app.sandbox_modes = connection.sandbox.modes.clone();
+    app.sandbox_diagnostics = connection.sandbox.diagnostics();
     // 终端能力（图形协议 + DEC 2026 同步输出）只探测一次：必须早于
     // 输入线程启动（探测要直接读 fd 0 的应答）
     let caps = crate::render::graphics::probe();
@@ -72,6 +73,9 @@ pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()>
     app.startup_plan = opts.plan;
     app.startup_pending = opts.initial_prompt.clone();
     bootstrap(&connection.client, &mut app, &opts).await;
+    if app.session.is_some() {
+        commands::refresh_permissions(&mut app, &connection, false);
+    }
     // 启动时把会话累计用量与当前工作区 MCP 状态拉回来，用户发消息前就能看到慢/失败的 MCP。
     refresh_usage(&mut app, &connection, false);
     refresh_mcp(&app, &connection, false);
@@ -317,6 +321,7 @@ async fn event_loop(
                             state.stale = true;
                         }
                         crate::interaction::handle_event(app, connection, event);
+                        commands::refresh_permissions(app, connection, false);
                     }
                     Some(AppEvent::PlanReview(result)) => {
                         apply_plan_review(app, connection, result)
@@ -565,6 +570,33 @@ async fn event_loop(
                         crate::refs::sync_prompt_atomic(app);
                     }
                     Some(AppEvent::Notice(message)) => app.set_notice(message),
+                    Some(AppEvent::ChooseInitialPermission { generation, params, options }) => {
+                        if app.session.is_none() && app.permission_generation == generation {
+                            app.choose_initial_permission(params, options);
+                        }
+                    }
+                    Some(AppEvent::PermissionFailed { generation, session, error }) => {
+                        if generation == app.permission_generation && session.as_ref() == app.session.as_ref().map(|s| &s.id) {
+                            app.permission_options = None;
+                            app.set_error_notice(error);
+                            commands::refresh_permissions(app, connection, true);
+                        }
+                    }
+                    Some(AppEvent::PermissionOptions { generation, session, open, result }) => {
+                        if app.permission_generation == generation && session.as_ref() == app.session.as_ref().map(|s| &s.id) {
+                            match result {
+                                Ok(options) => {
+                                    app.install_permission_options(options);
+                                    if open { app.open_permission_menu(); }
+                                }
+                                Err(error) => {
+                                    app.permission_options = None;
+                                    app.permission_menu = None;
+                                    app.set_error_notice(error);
+                                }
+                            }
+                        }
+                    }
                     Some(AppEvent::RememberYolo(enabled)) => {
                         if app.preferences.yolo != enabled {
                             app.preferences.yolo = enabled;
@@ -693,7 +725,10 @@ async fn event_loop(
                             pointer: None,
                         }));
                     }
-                    Some(event @ AppEvent::Loaded(..)) => apply_loaded(app, connection, event),
+                    Some(event @ AppEvent::Loaded(..)) => {
+                        apply_loaded(app, connection, event);
+                        commands::refresh_permissions(app, connection, false);
+                    }
                     Some(AppEvent::GitBranch(branch)) => {
                         app.git_branch = Some(branch);
                     }

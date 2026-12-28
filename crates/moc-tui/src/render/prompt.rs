@@ -390,6 +390,11 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
         .session
         .as_ref()
         .map(|session| session.permission)
+        .or_else(|| {
+            app.pending_permission
+                .as_ref()
+                .and_then(|params| params.permission)
+        })
         .unwrap_or_default();
     let permission = mode.as_str();
     let selecting = app.selection.is_some() && app.modal.is_none();
@@ -559,7 +564,16 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
     if no_session {
         app.model_tag_area = Rect::default();
         app.engine_area = Rect::default();
-        app.permission_tag_area = Rect::default();
+        app.permission_tag_area = if app.pending_permission.is_some() {
+            Rect {
+                x: perm_start,
+                y,
+                width: perm_cells,
+                height: 1,
+            }
+        } else {
+            Rect::default()
+        };
         return;
     }
     app.model_tag_area = Rect {

@@ -37,9 +37,10 @@ pub(crate) fn support() -> SandboxSupport {
         modes.push(SessionPermission::WorkspaceOnly);
     }
     SandboxSupport {
-        runner: Some(SandboxRunner::Seatbelt),
+        workspace_runner: Some(SandboxRunner::Seatbelt),
+        offline_modes: modes.clone(),
         modes,
-        home_overlay: false,
+        ..SandboxSupport::full_only()
     }
 }
 

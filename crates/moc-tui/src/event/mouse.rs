@@ -243,7 +243,7 @@ pub(super) fn handle_mouse_with_connection(
             return;
         }
         if app.modal.is_none() && app.permission_tag_area.contains(position.into()) {
-            app.open_permission_menu();
+            super::commands::refresh_permissions(app, connection, true);
             return;
         }
         // 图例仅提供排队和快捷键帮助，停止提示不响应点击。

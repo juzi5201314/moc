@@ -174,9 +174,15 @@ fn permission_menu_highlights_current_mode() {
     ];
     app.open_permission_menu();
     let menu = app.permission_menu.as_ref().expect("权限菜单应打开");
-    assert_eq!(menu.items, app.sandbox_modes);
+    assert_eq!(
+        menu.items,
+        [SessionPermission::Full, SessionPermission::Workspace]
+    );
     assert_eq!(menu.selected, 1, "默认高亮当前权限模式");
-    assert_eq!(menu.yolo_toggle(SessionPermission::Workspace, None), None);
+    assert_eq!(
+        menu.permission_toggle(SessionPermission::Workspace, None),
+        Some(SessionPermission::WorkspaceOnly)
+    );
     for (current, next) in [
         (SessionPermission::Full, SessionPermission::Yolo),
         (SessionPermission::Yolo, SessionPermission::Full),
@@ -185,12 +191,12 @@ fn permission_menu_highlights_current_mode() {
         app.open_permission_menu();
         let menu = app.permission_menu.as_mut().unwrap();
         menu.area = Rect::new(0, 0, 60, 5);
-        assert_eq!(menu.items.len(), 3);
+        assert_eq!(menu.items.len(), 2);
         assert_eq!(menu.items[menu.selected], current);
-        assert_eq!(menu.yolo_toggle(current, None), Some(next));
-        assert_eq!(menu.yolo_toggle(current, Some((5, 1))), None);
-        assert_eq!(menu.yolo_toggle(current, Some((11, 1))), Some(next));
-        assert_eq!(menu.yolo_toggle(current, Some((11, 2))), None);
+        assert_eq!(menu.permission_toggle(current, None), Some(next));
+        assert_eq!(menu.permission_toggle(current, Some((5, 1))), None);
+        assert_eq!(menu.permission_toggle(current, Some((11, 1))), Some(next));
+        assert_eq!(menu.permission_toggle(current, Some((11, 2))), None);
     }
 }
 

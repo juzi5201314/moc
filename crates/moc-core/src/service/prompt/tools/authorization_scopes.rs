@@ -401,14 +401,18 @@ fn plan_non_delete_danger_scopes(
     build_token_scopes(
         command,
         &tokens,
-        true,
+        false,
         || DangerousGrant::ExactCommand(command.trim_start().to_owned()),
         DangerousGrant::CommandPrefix,
     )
 }
 
 /// 规划普通 Bash 沙盒升级的授权范围（单段简单非删除命令支持逐 token 缩放与持久化）。
-pub(super) fn plan_bash_escalation_scopes(command: &str) -> Vec<PlannedScope<CommandPattern>> {
+pub(super) fn plan_bash_escalation_scopes(
+    command: &str,
+    source: moc_protocol::SessionPermission,
+    target: moc_protocol::SessionPermission,
+) -> Vec<PlannedScope<CommandPattern>> {
     let exact_grant = || CommandPattern::Exact(command.trim_start().to_owned());
     let Some(tokens) = simple_command_tokens(command) else {
         return vec![PlannedScope {
@@ -445,7 +449,10 @@ pub(super) fn plan_bash_escalation_scopes(command: &str) -> Vec<PlannedScope<Com
         }];
     }
 
-    let allow_persist = !guard::is_non_prefixable_danger_verb(&tokens[0].value);
+    // 旧的 allowed_commands 没有目标字段，不能用它记录有限授权。
+    let allow_persist = source != moc_protocol::SessionPermission::Landlock
+        && target == moc_protocol::SessionPermission::Full
+        && !guard::is_non_prefixable_danger_verb(&tokens[0].value);
     build_token_scopes(
         command,
         &tokens,
@@ -1077,7 +1084,16 @@ mod tests {
         );
 
         // 普通 bash 沙盒升级同样支持逐 token 与持久化，但屏蔽删除命令的动词通配
-        let esc = plan_bash_escalation_scopes("cargo test --workspace");
+        use moc_protocol::SessionPermission::{Full, Landlock, Workspace, WorkspaceOnly};
+        assert!(planned.iter().all(|p| p.persist.is_none()));
+        for (from, to) in [(WorkspaceOnly, Workspace), (Landlock, Full)] {
+            assert!(
+                plan_bash_escalation_scopes("cargo test --workspace", from, to)
+                    .iter()
+                    .all(|p| p.persist.is_none())
+            );
+        }
+        let esc = plan_bash_escalation_scopes("cargo test --workspace", Workspace, Full);
         let esc_session: Vec<_> = esc.iter().filter(|p| p.persist.is_none()).collect();
         assert_eq!(esc_session.len(), 3);
         assert_eq!(esc_session[1].scope.label, "Allow cargo test * for session");
@@ -1088,7 +1104,7 @@ mod tests {
                     && p.scope.persist_rule.as_deref() == Some("cargo test"))
         );
 
-        let del_esc = plan_bash_escalation_scopes("rm -r /tmp/foo");
+        let del_esc = plan_bash_escalation_scopes("rm -r /tmp/foo", Workspace, Full);
         assert_eq!(
             del_esc.len(),
             1,
@@ -1099,7 +1115,11 @@ mod tests {
     #[test]
     fn multibyte_command_prefix_preserves_quoted_source_and_highlights() {
         let command = "git -C '项目 🦀' status";
-        let scopes = plan_bash_escalation_scopes(command);
+        let scopes = plan_bash_escalation_scopes(
+            command,
+            moc_protocol::SessionPermission::Workspace,
+            moc_protocol::SessionPermission::Full,
+        );
         let prefix = scopes
             .iter()
             .find(|p| p.scope.id == "allow_session_prefix:3")

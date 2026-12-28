@@ -88,6 +88,8 @@ async fn app_with_core() -> (
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -206,6 +208,8 @@ impl SlowCompactionHarness {
         let session = connection
             .client
             .call::<SessionNew>(SessionNewParams {
+                permission: None,
+                policy_version: None,
                 cwd: None,
                 model: None,
                 title: None,
@@ -277,7 +281,9 @@ impl SlowCompactionHarness {
     fn submit_message(&mut self, text: &str) -> bool {
         self.app.prompt.insert_str_raw(text);
         crate::queue::submit(&mut self.app, &self.connection, false);
-        !self.app.prompt_running && !self.app.inflight_prompts.contains(&self.session) && self.app.prompt.text == text
+        !self.app.prompt_running
+            && !self.app.inflight_prompts.contains(&self.session)
+            && self.app.prompt.text == text
     }
 
     async fn transcript_contains(&self, needle: &str) -> bool {
@@ -376,6 +382,8 @@ async fn setup_test_app_keeping_root() -> (
     let session = connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: None,
@@ -574,6 +582,8 @@ async fn new_child(
     connection
         .client
         .call::<SessionNew>(SessionNewParams {
+            permission: None,
+            policy_version: None,
             cwd: None,
             model: None,
             title: Some(title.to_owned()),

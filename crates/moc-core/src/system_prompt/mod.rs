@@ -569,10 +569,13 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
             "Commands run directly on the host without filesystem isolation."
         }
         SessionPermission::Workspace => {
-            "Shell sees host read-only except workspace, session temp dirs, and extra paths; $HOME uses a Linux copy-on-write overlay when overlay_home=true, else read-only. File tools read host (except deny paths) and write only allowed roots."
+            "Shell sees the host read-only except the workspace, session temp dirs, writable extras and a copy-on-write HOME when enabled and supported. File tools may read host files except denied paths."
         }
         SessionPermission::WorkspaceOnly => {
             "Shell sees workspace, session temp dirs, synthetic $HOME, and read-only system runtime paths; host home and other host data are absent. File tools read only those roots and configured extras."
+        }
+        SessionPermission::Landlock => {
+            "Shell runs on the host with Landlock write protection. Host files remain readable; write only in the workspace, allowed roots and $TMPDIR. No private HOME or namespaces. File tools use workspace approvals."
         }
     };
     let network = if config.network || permission.is_unsandboxed() {
@@ -589,12 +592,19 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
     } else {
         "Out-of-bound access prompts the user (once or session)."
     };
-    let escalation = if permission.is_unsandboxed() {
-        ""
-    } else if config.allow_unsandboxed {
-        "On sandbox denial, retry once with `sandbox_permissions` (workspace|full) and `justification` for user approval."
-    } else {
-        "Escalation to full is disabled."
+    let escalation = match (permission, config.on_denied, config.allow_unsandboxed) {
+        (SessionPermission::Full | SessionPermission::Yolo, _, _)
+        | (_, crate::config::OnDenied::Deny, _) => "",
+        (SessionPermission::WorkspaceOnly, _, true) => {
+            "For access denials request the narrowest wider mode with sandbox_permissions (workspace|full) and justification."
+        }
+        (SessionPermission::WorkspaceOnly, _, false) => {
+            "For access denials only sandbox_permissions=workspace is available. Escalation to full is disabled."
+        }
+        (_, _, true) => {
+            "For access denials request sandbox_permissions=full with justification. Never escalate an unavailable sandbox."
+        }
+        (_, _, false) => "Escalation to full is disabled.",
     };
     format!(
         "Sandbox mode: {}. {filesystem} {network} {approval} {escalation}",

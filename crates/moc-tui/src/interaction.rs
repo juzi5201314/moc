@@ -74,6 +74,8 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                         &client,
                         yolo,
                         moc_protocol::SessionNewParams {
+                            permission: None,
+                            policy_version: None,
                             cwd: Some(cwd),
                             model: None,
                             title: None,

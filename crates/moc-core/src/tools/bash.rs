@@ -28,8 +28,8 @@ pub(crate) use guard::{
     DangerFinding, DangerousGrant, GuardContext, GuardVerdict, evaluate as guard_command,
 };
 mod process;
-pub(crate) use process::Process;
 pub(crate) use moc_bash_guard::syntax;
+pub(crate) use process::Process;
 pub(crate) mod urlfs;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -106,6 +106,24 @@ fn resolve_timeout(
     })
 }
 
+pub(crate) fn validate_env(args: &serde_json::Value) -> Result<(), ToolError> {
+    if let Some(env) = args.get("env").filter(|v| !v.is_null()) {
+        let valid = env.as_object().is_some_and(|values| {
+            values.iter().all(|(key, value)| {
+                !key.is_empty()
+                    && !key.contains(['=', '\0'])
+                    && value.as_str().is_some_and(|v| !v.contains('\0'))
+            })
+        });
+        if !valid {
+            return Err(ToolError::new(
+                "E_BAD_PAYLOAD",
+                "Invalid Bash environment key or value",
+            ));
+        }
+    }
+    Ok(())
+}
 fn validate_escalation(
     args: &BashArgs,
     current: moc_protocol::SessionPermission,
@@ -237,8 +255,7 @@ impl Tool for BashTool {
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
             let shell = crate::shell::resolve_configured(&ctx.config.tools.bash.shell)
                 .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))?;
-            let job_available =
-                ctx.config.tools.job.enabled && ctx.catalog.scope_permits("job");
+            let job_available = ctx.config.tools.job.enabled && ctx.catalog.scope_permits("job");
             if args.asynchronous && !job_available {
                 let message = if ctx.config.tools.job.enabled {
                     "job is unavailable in this role; cannot create a background task"
@@ -278,6 +295,7 @@ impl Tool for BashTool {
             let limits = ctx.config.tools.bash.limits.resolve();
             let mut policy = ctx.sandbox_policy();
             policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
+            policy.cancel = Some(ctx.cancel.clone());
             args.proxy = ctx.core.config().network.bash.clone();
             let process =
                 Process::spawn(args, shell, cwd, timeout, log.clone(), policy, limits).await?;
@@ -595,6 +613,21 @@ fn render_exit(status: i32, timed_out: bool, killed: bool, timeout: u64) -> Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reject_invalid_environment_before_approval_without_echoing_values() {
+        for (name, value) in [
+            ("", "hidden"),
+            ("a=b", "hidden"),
+            ("a\0b", "hidden"),
+            ("a", "hidden\0--bind"),
+        ] {
+            let args = serde_json::json!({"env": {(name): value}});
+            let error = super::validate_env(&args).unwrap_err();
+            assert_eq!(error.code, "E_BAD_PAYLOAD");
+            assert!(!error.to_string().contains("hidden"));
+        }
+        super::validate_env(&serde_json::json!({"env": {"A": "", "B": "--bind=a=b"}})).unwrap();
+    }
     use super::*;
 
     #[test]

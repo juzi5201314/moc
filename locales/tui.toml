@@ -1494,7 +1494,10 @@ engine_clm = { zh = "由模型自主管理工作上下文（实验特性）", en
 perm_full = { zh = "不设沙盒限制，可读写本机任意文件", en = "No sandbox limits; full read-write access" }
 perm_yolo = { zh = "跳过 Bash 安全检查和权限确认", en = "Skip Bash safety checks and permission prompts" }
 perm_workspace = { zh = "可读取本机文件，仅允许修改工作区与临时目录", en = "Reads host files; writes only to workspace and temp folders" }
-perm_workspace_only = { zh = "仅限访问当前工作区与临时目录，隔离最强", en = "Only workspace and temp dirs are visible; strongest isolation" }
+perm_workspace_only = { zh = "限制外部读取，保留系统运行路径和已授权的目录", en = "Restricts external reads except runtime paths and authorized directories" }
+perm_landlock = { zh = "轻量写保护；宿主文件可读，共用宿主网络和 HOME", en = "Write protection only; host files readable, shared network and HOME" }
+perm_choose = { zh = "当前权限不可用，请选择可用模式：%{reason}", en = "Choose an available permission mode: %{reason}" }
+perm_locked = { zh = "（当前环境只支持此状态）", en = " (only supported setting here)" }
 
 [tui.monitor]
 too_narrow = { zh = "终端宽度不足", en = "Terminal too narrow" }
