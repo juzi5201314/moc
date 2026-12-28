@@ -2510,7 +2510,7 @@ it("容器改宽后保留长回复的实测高度，图表撑高时下一轮继�
   }
 });
 
-it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读时不抢位置", async () => {
+function renderLiveThread() {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -2520,12 +2520,92 @@ it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读�
   view.blocks = [{ kind: "user", id: "u", text: "长任务", images: [], atMs: 1 }];
   useTranscript.setState({ bySession: { [info.id]: view } });
   const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+  const content = scroller?.firstElementChild;
+  if (!scroller || !content || !observers.has(content)) {
+    throw new Error("缺少滚动容器或内容高度观察器");
+  }
+  return { thread, scroller, content, observers, hidden, focused };
+}
+
+it("作答收起提问托盘后继续跟随工作流，输入区变高时也保持贴底", async () => {
+  const { thread, scroller, content, observers } = renderLiveThread();
   try {
-    const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
-    const content = scroller?.firstElementChild;
-    if (!scroller || !content || !observers.has(content)) {
-      throw new Error("缺少滚动容器或内容高度观察器");
-    }
+    let viewport = 360;
+    let height = 2600;
+    Object.defineProperties(scroller, {
+      clientHeight: { get: () => viewport },
+      scrollHeight: { get: () => height },
+    });
+    const resize = (target: Element, size: number) =>
+      act(() => {
+        observers.notify(target, [
+          {
+            target,
+            contentRect: { height: size },
+            borderBoxSize: [{ inlineSize: 768, blockSize: size }],
+          } as unknown as ResizeObserverEntry,
+        ]);
+      });
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(2240);
+    fireEvent.scroll(scroller);
+
+    // 作答后视口变高，浏览器把 scrollTop 夹到新底部，正文稍后才追加工具结果。
+    viewport = 600;
+    scroller.scrollTop = height - viewport;
+    fireEvent.scroll(scroller);
+    resize(scroller, viewport);
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    height += 300;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(height - viewport);
+
+    // 只有输入区或待发队列变高，正文不变，也要露出最后一行。
+    viewport = 450;
+    resize(scroller, viewport);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(height - viewport);
+
+    // 工作段折叠时 scroll 也可能晚于尺寸通知到达，仍处于底部就不应脱离跟随。
+    fireEvent.scroll(scroller);
+    height -= 300;
+    scroller.scrollTop = height - viewport;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    fireEvent.scroll(scroller);
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    height += 200;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(height - viewport);
+
+    // 上翻后即使视口变高到距底部只剩 30px，也不能抢走阅读位置。
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    fireEvent.scroll(scroller, { target: { scrollTop: 2170 } });
+    viewport = 600;
+    resize(scroller, viewport);
+    height += 200;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(2170);
+
+    // 用户滚回底部与下一段内容到达在同一帧。
+    fireEvent.scroll(scroller, { target: { scrollTop: height - viewport } });
+    height += 200;
+    resize(content, height);
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(height - viewport);
+  } finally {
+    thread.unmount();
+  }
+});
+
+it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读时不抢位置", async () => {
+  const { thread, scroller, content, observers, hidden, focused } = renderLiveThread();
+  try {
     let height = 2600;
     Object.defineProperties(scroller, {
       clientHeight: { value: 600 },
