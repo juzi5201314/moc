@@ -20,25 +20,33 @@ pub(crate) async fn mark_seen(
         .join(" ")
         .to_lowercase();
     let directory = root.join("web-cache").join("views");
-    tokio::fs::create_dir_all(&directory).await?;
-    for page in &mut response.results {
-        let key = format!("{}\0{query}", page.artifact.as_deref().expect("网页已归档"));
-        let path = directory.join(format!(
-            "{:032x}",
-            xxhash_rust::xxh3::xxh3_128(key.as_bytes())
-        ));
-        match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .await
-        {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                page.view_repeated = true
-            }
-            Err(error) => return Err(error),
-        }
+    const MAX_MARKERS: usize = 1024;
+    let keys: Vec<_> = response
+        .results
+        .iter()
+        .take(MAX_MARKERS)
+        .map(|page| {
+            let key = format!("{}\0{query}", page.artifact.as_deref().expect("网页已归档"));
+            format!("{:032x}", xxhash_rust::xxh3::xxh3_128(key.as_bytes()))
+        })
+        .collect();
+    let seen = moc_shared::task::spawn_blocking(move || -> std::io::Result<_> {
+        let cache = crate::cache::CacheDir::lock(&directory)?;
+        cache.retain_newest(MAX_MARKERS - keys.len(), 0, |name| {
+            super::documents::is_cache_key(name) && !keys.iter().any(|key| key == name)
+        })?;
+        keys.iter()
+            .map(|key| match std::fs::File::create_new(directory.join(key)) {
+                Ok(_) => Ok(false),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(true),
+                Err(error) => Err(error),
+            })
+            .collect::<std::io::Result<Vec<_>>>()
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+    for (page, seen) in response.results.iter_mut().zip(seen) {
+        page.view_repeated = seen;
     }
     Ok(())
 }

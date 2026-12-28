@@ -226,7 +226,7 @@ impl App {
         }
     }
 
-    /// 先按 `note_index` 快路径命中，前置块发生增删时按唯一 `layout_epoch` 兜底定位。
+    /// 先按 `note_index` 快路径命中，前置块发生增删时按唯一 `layout_epoch` 回退定位。
     fn transient_notice_index(&self, notice: &super::TransientNotice) -> Option<usize> {
         let matches = |entry: &Entry| {
             entry.layout_epoch == notice.layout_epoch

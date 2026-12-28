@@ -2903,6 +2903,8 @@ dependencies = [
  "http",
  "image",
  "libc",
+ "moc-env-types",
+ "moc-network",
  "moc-workspace-hack",
  "parking_lot",
  "reqwest",
@@ -2983,6 +2985,7 @@ dependencies = [
  "moc-i18n",
  "moc-llm",
  "moc-mcp",
+ "moc-network",
  "moc-plugin",
  "moc-protocol",
  "moc-ptc-protocol",
@@ -3032,9 +3035,11 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "image",
  "moc-i18n",
  "moc-llm-types",
+ "moc-network",
  "moc-workspace-hack",
  "reqwest",
  "rustls",
@@ -3043,6 +3048,7 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "wiremock",
  "xxhash-rust",
@@ -3069,6 +3075,7 @@ dependencies = [
  "globset",
  "http",
  "libc",
+ "moc-network",
  "moc-workspace-hack",
  "parking_lot",
  "reqwest",
@@ -3081,6 +3088,18 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "moc-network"
+version = "0.1.0"
+dependencies = [
+ "moc-workspace-hack",
+ "reqwest",
+ "rustls",
+ "tokio",
+ "tracing",
+ "wiremock",
 ]
 
 [[package]]
@@ -3218,6 +3237,7 @@ dependencies = [
  "moc-browser",
  "moc-i18n",
  "moc-llm",
+ "moc-network",
  "moc-protocol",
  "moc-shared",
  "moc-web-host",
@@ -3245,6 +3265,7 @@ version = "0.1.0"
 dependencies = [
  "moc-browser",
  "moc-llm",
+ "moc-network",
  "moc-protocol",
  "moc-shared",
  "moc-workspace-hack",

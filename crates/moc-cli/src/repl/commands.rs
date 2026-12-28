@@ -9,6 +9,7 @@ use super::display::render_goal;
 use super::interaction::approve_plan;
 use super::interaction::read_line;
 use super::interaction::send_prompt;
+use super::interaction::send_prompt_with_goal;
 use super::interaction::send_prompt_with_plan;
 use super::interaction::send_retry;
 use crate::commands::CommandId;
@@ -68,7 +69,6 @@ use std::io::Write;
 const fn is_supported_in_repl(id: CommandId) -> bool {
     match id {
         CommandId::Quit
-        | CommandId::Pause
         | CommandId::Cancel
         | CommandId::Help
         | CommandId::Features
@@ -165,26 +165,6 @@ pub(super) async fn run_command(
     }
     match spec.id {
         CommandId::Quit => return Ok(CommandResult::Quit),
-        CommandId::Pause => {
-            let result = client
-                .call::<moc_protocol::SessionPause>(moc_protocol::SessionPauseParams {
-                    session_id: session.id.clone(),
-                })
-                .await?;
-            let any =
-                result.paused_prompt || result.paused_agents > 0;
-            println!(
-                "{}",
-                if any {
-                    t!(
-                        "cli.cmd.paused",
-                        agents = result.paused_agents
-                    )
-                } else {
-                    t!("cli.cmd.nothing_to_pause")
-                }
-            );
-        }
         CommandId::Cancel => {
             let result = client
                 .call::<SessionCancel>(SessionCancelParams {
@@ -376,13 +356,18 @@ pub(super) async fn run_command(
                     },
                 },
             };
-            let result = client
-                .call::<SessionGoal>(SessionGoalParams {
-                    session_id: session.id.clone(),
-                    action,
-                })
-                .await?;
-            print!("{}", render_goal(result.goal.as_ref()));
+            if let GoalAction::Create { objective } = action {
+                send_prompt_with_goal(client, &session.id, format!("/goal {objective}"), None)
+                    .await?;
+            } else {
+                let result = client
+                    .call::<SessionGoal>(SessionGoalParams {
+                        session_id: session.id.clone(),
+                        action,
+                    })
+                    .await?;
+                print!("{}", render_goal(result.goal.as_ref()));
+            }
         }
         CommandId::Ask => {
             if argument.is_empty() {

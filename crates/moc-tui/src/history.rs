@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 
 /// 输入框保留的历史条数。
 pub(crate) const HISTORY_MAX: usize = 200;
-/// 启动时只读文件尾部这么多字节：历史无限追加，启动开销保持常数。
+/// 启动读最近 1 MiB，文件超过两倍窗口时原子收缩，避免每次追加都重写。
 const TAIL_BYTES: u64 = 1 << 20;
+const MAX_FILE_BYTES: u64 = 2 * TAIL_BYTES;
 /// 历史文件名，与 tui.toml / tui.log 同目录。
 const FILE_NAME: &str = "tui-history.jsonl";
 
@@ -165,7 +166,7 @@ impl Drop for Writer {
     }
 }
 
-/// 每种范围最多保留 200 个可召回条目，索引共享正文；完整日志仍按顺序追加。
+/// 每种范围最多保留 200 个可召回条目，索引共享正文。
 #[derive(Default)]
 pub struct InputHistory {
     path: Option<PathBuf>,
@@ -310,7 +311,9 @@ impl InputHistory {
 fn persist(path: Option<&Path>, task: &WriteTask) {
     let result = (|| -> std::io::Result<()> {
         let text = task.text.read()?;
-        if let Some(path) = path {
+        if let Some(path) = path
+            && text.len() as u64 <= TAIL_BYTES
+        {
             #[derive(Serialize)]
             struct BorrowedRecord<'a> {
                 text: &'a str,
@@ -321,7 +324,10 @@ fn persist(path: Option<&Path>, task: &WriteTask) {
                 cwd: &task.cwd,
             })?;
             line.push(b'\n');
-            append(path, &line)?;
+            // 超过窗口的单条记录重启后无法召回，只保留当前进程的完整句柄。
+            if line.len() as u64 <= TAIL_BYTES {
+                append(path, &line)?;
+            }
         }
         task.text.spill()
     })();
@@ -333,25 +339,17 @@ fn persist(path: Option<&Path>, task: &WriteTask) {
 /// 读文件尾部并按行解析；截断点落在行中间时丢掉那半行。
 fn read_tail(path: &Path) -> std::io::Result<Vec<Record>> {
     let mut file = std::fs::File::open(path)?;
-    let length = file.metadata()?.len();
-    let start = length.saturating_sub(TAIL_BYTES);
-    let mut skip_first = false;
-    if start > 0 {
-        // 回退一字节看截断点前是不是换行：是则首行完整，否则是半行。
-        file.seek(SeekFrom::Start(start - 1))?;
-        let mut previous = [0u8; 1];
-        file.read_exact(&mut previous)?;
-        skip_first = previous[0] != b'\n';
+    if file.metadata()?.len() > MAX_FILE_BYTES {
+        // 老版本留下的大文件不必等到首次输入才收缩；只读目录仍可召回。
+        match append(path, &[]) {
+            Ok(()) => file = std::fs::File::open(path)?,
+            Err(error) => tracing::warn!(%error, "收缩旧输入历史失败"),
+        }
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    let bytes = tail_bytes(&mut file)?;
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines();
-    if skip_first {
-        lines.next();
-    }
     let mut records = Vec::new();
-    for line in lines {
+    for line in text.lines() {
         if line.trim().is_empty() {
             continue;
         }
@@ -365,20 +363,62 @@ fn read_tail(path: &Path) -> std::io::Result<Vec<Record>> {
     Ok(records)
 }
 
-/// 追加一行；O_APPEND 保证多窗口并发写不会互相覆盖。
+fn tail_bytes(file: &mut std::fs::File) -> std::io::Result<Vec<u8>> {
+    let length = file.metadata()?.len();
+    let start = length.saturating_sub(TAIL_BYTES + 1);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((length - start) as usize);
+    file.take(length - start).read_to_end(&mut bytes)?;
+    if length > TAIL_BYTES {
+        // 多读一字节，恰好落在换行之后的完整首行也要保留。
+        let skip = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..skip);
+    }
+    Ok(bytes)
+}
+
+/// 固定锁文件不参与替换，让不同窗口的容量检查、收缩与追加串行。
 fn append(path: &Path, line: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true).read(true).write(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         // 历史里可能出现粘贴的密钥与私有路径，只给自己读写。
         options.mode(0o600);
     }
-    options.open(path)?.write_all(line)
+    let lock = options.open(path.with_extension("jsonl.lock"))?;
+    lock.lock()?;
+    let mut file = options.append(true).open(path)?;
+    if file.metadata()?.len().saturating_add(line.len() as u64) <= MAX_FILE_BYTES {
+        return file.write_all(line);
+    }
+    let tail = tail_bytes(&mut file)?;
+    drop(file);
+    // 跨进程锁保证同一时间只有一个替换文件；强制退出也只会留下这一份。
+    let dir = path.parent().expect("历史文件位于配置目录");
+    const PENDING: &str = ".tui-history.jsonl.tmp";
+    if let Err(e) = std::fs::remove_file(dir.join(PENDING))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
+    let mut replacement = tempfile::Builder::new()
+        .prefix(PENDING)
+        .rand_bytes(0)
+        .tempfile_in(dir)?;
+    if let Some(end) = tail.iter().rposition(|&b| b == b'\n') {
+        replacement.write_all(&tail[..=end])?;
+    }
+    replacement.write_all(line)?;
+    replacement.persist(path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -431,6 +471,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn compaction_keeps_whole_records_and_skips_oversized_pastes() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(FILE_NAME);
+        let mut old = std::fs::File::create(&path).unwrap();
+        old.set_len(MAX_FILE_BYTES + 1).unwrap();
+        old.seek(SeekFrom::End(0)).unwrap();
+        writeln!(old, "\n{{\"text\":\"保留\",\"cwd\":\"/p\"}}").unwrap();
+        drop(old);
+        let mut history = InputHistory::load(home.path());
+        assert!(path.metadata().unwrap().len() <= TAIL_BYTES);
+        history.record(&"x".repeat(TAIL_BYTES as usize), "/p");
+        assert_eq!(
+            history.handles(HistoryScope::Global, "")[0].len,
+            TAIL_BYTES as usize
+        );
+        let paste = "a".repeat(TAIL_BYTES as usize / 3);
+        for i in 0..8 {
+            history.record(&format!("{i}{paste}"), "/p");
+            assert!(path.metadata().unwrap().len() <= MAX_FILE_BYTES);
+        }
+        for line in std::fs::read_to_string(&path).unwrap().lines() {
+            serde_json::from_str::<Record>(line).unwrap();
+        }
+        let recent = InputHistory::load(home.path()).visible(HistoryScope::Global, "");
+        assert_eq!(recent, [format!("7{paste}"), format!("6{paste}")]);
+    }
     #[test]
     fn broken_lines_are_skipped() {
         let root = tempfile::tempdir().unwrap();

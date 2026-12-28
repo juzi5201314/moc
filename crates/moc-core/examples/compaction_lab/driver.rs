@@ -106,7 +106,7 @@ impl Events {
 }
 
 fn export_adoption(paths: &SessionPaths, dir: &Path, compact: &CompactResult) -> Result<()> {
-    // 纯 shake 可能沿用 soft 的方法名和摘要，但本轮没有评审候选。
+    // 纯 shake 保留原摘要方法名，不生成新的摘要评审候选。
     if compact.full && compact.method == "soft" {
         let id = compact.entry_id.as_deref().context("检查点缺少条目 ID")?;
         let adoption = Adoption::load(paths, id)?.context("未找到本轮的摘要采纳诊断")?;
@@ -320,6 +320,7 @@ impl Session<'_> {
             input: vec![InputPart::Text { text }],
             mode: (kind != Kind::Delivery).then_some(PromptMode::Ask),
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

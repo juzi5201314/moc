@@ -21,6 +21,94 @@ fn provider_config(api_key: &str) -> String {
 }
 
 #[test]
+fn network_is_global_and_overrides_are_resolved_before_inheritance() {
+    use moc_network::Route;
+    use moc_protocol::ConfigScope;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(".moc");
+    let project = root.path().join("project");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(project.join(".moc")).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        "[network]\ndefault='direct'\nbash='system'\nupdate='socks5h://localhost:1080'\n",
+    )
+    .unwrap();
+    let overlay = root.path().join("override.toml");
+    fs::write(
+        &overlay,
+        "[network]\ndefault='http://localhost:8888'\nmcp='direct'\n",
+    )
+    .unwrap();
+    let boot = core_config(&home, &project, vec![overlay]);
+    let global = ResolvedConfig::load(&boot).unwrap();
+    assert_eq!(
+        global.network.models,
+        Route::parse("http://localhost:8888", "").unwrap()
+    );
+    assert_eq!(global.network.web_fetch, global.network.default);
+    assert_eq!(global.network.bash, Route::default());
+    assert_eq!(global.network.mcp, Route::direct());
+    assert_eq!(network::update_route(&home).unwrap(), global.network.update);
+    assert_eq!(
+        global.for_project(root.path()).unwrap().network,
+        global.network
+    );
+    let view = editor::inspect(&boot, ConfigScope::Global, root.path()).unwrap();
+    assert!(
+        view.fields
+            .iter()
+            .any(|field| field.path == ["network", "default"])
+    );
+    let project_view = editor::inspect(&boot, ConfigScope::Project, &project).unwrap();
+    assert!(
+        !project_view
+            .fields
+            .iter()
+            .any(|field| field.path[0] == "network")
+    );
+    assert!(
+        editor::save(
+            &boot,
+            ConfigScope::Project,
+            &project,
+            serde_json::json!({"network":{"default":"direct"}}),
+            &project_view.revision
+        )
+        .is_err()
+    );
+    fs::write(
+        project.join(".moc/config.toml"),
+        "[network]\nmcp='system'\n",
+    )
+    .unwrap();
+    assert!(global.for_project(&project).is_err());
+}
+
+#[test]
+fn network_rejects_invalid_settings_without_printing_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = core_config(dir.path(), dir.path(), vec![]);
+    for setting in [
+        "default='inherit'",
+        "bash='http://user:private@host:80'",
+        "mcp='http://proxy/path'",
+        "no_proxy=['10.0.0.0/33']",
+        "no_proxy=['https://example.org']",
+    ] {
+        fs::write(
+            dir.path().join("config.toml"),
+            format!("[network]\n{setting}\n"),
+        )
+        .unwrap();
+        let error = ResolvedConfig::load(&config)
+            .err()
+            .expect("必须拒绝非法代理配置");
+        assert!(!error.to_string().contains("private"));
+    }
+}
+
+#[test]
 fn yolo_is_a_user_preference_not_a_project_sandbox_mode() {
     let config = SandboxConfig {
         default_mode: SessionPermission::Yolo,

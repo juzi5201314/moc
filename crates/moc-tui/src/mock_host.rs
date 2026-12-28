@@ -11,7 +11,8 @@ use moc_protocol::methods::{
     Empty, InitializeParams, InitializeResult, ModelInfo, PluginListParams, PluginListResult,
     PluginRunCommandParams, PluginRunCommandResult, PromptParams, PromptResult,
     SessionAttachParams, SessionAttachResult, SessionAttachSnapshotPayload, SessionCompactParams,
-    SessionContextContentParams, SessionContextParams, SessionDeleteParams, SessionGoalParams,
+    SessionContextContentParams, SessionContextParams, SessionDeleteParams,
+    SessionDismissDegradationParams, SessionDismissDegradationResult, SessionGoalParams,
     SessionGoalResult, SessionInfo, SessionListParams, SessionListResult, SessionLoadPageParams,
     SessionLoadPageResult, SessionLoadParams, SessionLoadResult, SessionNewParams,
     SessionPermission, SessionPlanApproveParams, SessionPlanApproveResult, SessionPlanDiffParams,
@@ -302,6 +303,14 @@ impl AgentService for MockAgentService {
         _ctx: RequestContext,
         _params: SessionDeleteParams,
     ) -> ServiceFuture<'_, Result<Empty, RpcError>> {
+        not_supported()
+    }
+
+    fn session_dismiss_degradation(
+        &self,
+        _ctx: RequestContext,
+        _params: SessionDismissDegradationParams,
+    ) -> ServiceFuture<'_, Result<SessionDismissDegradationResult, RpcError>> {
         not_supported()
     }
 

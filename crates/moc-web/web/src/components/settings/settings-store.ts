@@ -65,13 +65,13 @@ export function useSettingsScope(cwd: string, scope: ConfigScope) {
 }
 
 /** 标签切换不一定修改会话内容，设置弹窗和插件页都要单独订阅活动标签。 */
-export function useActiveSettings(open = true) {
+export function useActiveSettings(open = true, targetScope?: ConfigScope) {
   const active = useTabs((state) => state.active);
   const activeCwd = useTranscript((state) => state.bySession[active ?? ""]?.info.cwd);
   const coreCwd = useConnection((state) => state.config?.cwd);
   const cwd = activeCwd || coreCwd || "";
   const locale = useI18n((state) => state.locale);
-  const scope = useSettings((state) => state.scope);
+  const scope = useSettings((state) => targetScope ?? state.scope);
   const view = useSettingsScope(cwd, scope);
   useEffect(() => {
     void locale;
@@ -351,7 +351,7 @@ async function runFlight(slot: ScopeSync): Promise<void> {
   }
 }
 
-/** 同目录重开沿用已显示的文档，两个范围各自就绪即可编辑。 */
+/** 同目录重开继续使用已显示的文档，两个范围各自就绪即可编辑。 */
 export async function loadSettings(cwd: string): Promise<void> {
   const scopes = ["global", "project"] as const;
   if (useSettings.getState().cwd !== cwd) {

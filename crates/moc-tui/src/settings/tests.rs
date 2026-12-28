@@ -607,6 +607,35 @@ fn list_summaries_show_defaults_and_choices() {
 }
 
 #[test]
+fn network_tab_distinguishes_presets_urls_and_bypass_entries() {
+    let fields = moc_shared::catalog::fields(&json!({"network": {
+        "mcp": "inherit", "no_proxy": [], "default": "system"
+    }}));
+    assert_eq!(fields.len(), 3);
+    for (field, key) in fields.iter().zip(["default", "mcp", "no_proxy"]) {
+        assert_eq!(tab_of(&field.path), TABS[tab_index("network")]);
+        assert_eq!(field.path, ["network", key]);
+        let control = controls::control(field);
+        if key == "no_proxy" {
+            assert!(matches!(control, Control::List(_)));
+            continue;
+        }
+        let Control::Select(picks) = control else {
+            panic!("应可选择代理模式")
+        };
+        assert_eq!(picks.len(), if key == "default" { 3 } else { 4 });
+        assert_eq!(
+            controls::current_pick(&picks, &json!("direct")),
+            Some(picks.len() - 2)
+        );
+        assert_eq!(
+            controls::current_pick(&picks, &json!("http://local:1234")),
+            Some(picks.len() - 1)
+        );
+    }
+}
+
+#[test]
 fn advanced_group_collapses_by_default_and_expands_on_filter() {
     moc_i18n::set_locale("zh");
     let basic = ConfigField {

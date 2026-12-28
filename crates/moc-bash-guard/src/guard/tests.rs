@@ -2539,7 +2539,7 @@ rm -rf "$target""#;
         "函数内 local target=dist 返回后外层 target=/etc 仍须按 Critical 拦截"
     );
 
-    // 5. 安全不变量：空实参/缺省实参拼根触发 R2 硬拒；未调用函数兜底不漏报；递归调用不死循环不漏报
+    // 5. 安全不变量：空实参/缺省实参拼根触发 R2 硬拒；未调用函数扫描不漏报；递归调用不死循环不漏报
     for trap_fn in [
         r#"clean() { rm -rf "$1/"; }; clean """#,
         r#"clean() { rm -rf "$1/"; }; clean"#,

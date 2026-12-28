@@ -139,7 +139,7 @@ export function swarmAlertKeyOf(swarm?: SessionSwarmStatus | null): string | und
     return `swarm:pending:${pulse?.members ?? 0}`;
   }
   if (interrupted > 0) {
-    return `swarm:interrupted:${interrupted}${swarm.paused ? ":paused" : ""}`;
+    return `swarm:interrupted:${interrupted}`;
   }
   if (swarm.paused) {
     return "swarm:paused";
@@ -156,7 +156,7 @@ function isOutcomeDismissed(
 ): boolean {
   if (!dismissed?.outcome || !outcomeKey) return false;
   if (dismissed.outcome === outcomeKey) return true;
-  // 重启冷扫描回放的终态不含 operation_id；若之前运行期已消隐同类终态且时间戳未前进，沿用已读态避免旧提醒复现。
+  // 重启冷扫描回放的终态不含 operation_id；若之前运行期已消隐同类终态且时间戳未前进，保留已读态避免旧提醒复现。
   if (
     !outcome?.operation_id &&
     outcomeKind &&
@@ -377,11 +377,8 @@ export function resolveSessionStatus(input: ResolveSessionStatusInput): Resolved
   const outcomeKey = isRunning ? undefined : outcomeKeyOf(summary);
   const outcomeClassified =
     !isRunning && summary?.last_outcome ? classifyOutcome(summary.last_outcome, translate) : null;
-  const outcomeAtMs = Math.max(
-    summary?.last_outcome?.finished_at_ms ?? 0,
-    summary?.updated_at_ms ?? 0,
-    session.updated_at_ms ?? 0,
-  );
+  const outcomeAtMs =
+    summary?.last_outcome?.finished_at_ms ?? summary?.updated_at_ms ?? session.updated_at_ms ?? 0;
   const outcomeDismissed = isOutcomeDismissed(
     dismissedAlerts,
     summary?.last_outcome,

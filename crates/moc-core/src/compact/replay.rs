@@ -225,7 +225,7 @@ pub(super) fn group_completed<'a>(
     for id in state.transcript[index].message.content.tool_call_ids() {
         if !pending.insert(id)
             || state
-                .children_of(id)
+                .children_of(index, id)
                 .any(|c| c.status != ToolStatus::Completed)
         {
             return false;

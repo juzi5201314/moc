@@ -382,11 +382,16 @@ impl Default for BrowserToolConfig {
 
 impl BrowserToolConfig {
     /// 转换为 `moc-browser` 运行时配置，持久化 Profile 位于 `$MOC_HOME/browser-profile`。
-    pub fn to_runtime_config(&self, home: &std::path::Path) -> moc_browser::BrowserConfig {
+    pub fn to_runtime_config(
+        &self,
+        home: &std::path::Path,
+        proxy: &moc_network::Route,
+    ) -> moc_browser::BrowserConfig {
         moc_browser::BrowserConfig {
             enabled: self.enabled,
             executable: self.executable.clone(),
             cdp_url: self.cdp_url.clone(),
+            proxy: proxy.clone(),
             headless: self.headless,
             profile_mode: match self.profile_mode {
                 BrowserProfileMode::Persistent => moc_browser::ProfileMode::Persistent,

@@ -12,12 +12,15 @@ use moc_llm::Message;
 use moc_protocol::{RpcError, methods::PromptResult};
 use std::sync::Arc;
 
+mod attempt;
+pub(crate) mod degradation;
 mod failure;
 pub(crate) mod guard;
 mod input;
 pub(super) mod persistent;
 mod preview;
 pub(crate) use preview::script_calls;
+mod recovery;
 mod reminders;
 pub(crate) mod request;
 mod stream;
@@ -226,6 +229,7 @@ pub(crate) async fn run_retry(
         input: Vec::new(),
         mode: None,
         enter_plan: false,
+        enter_goal: false,
         grill: None,
         agent_message: None,
         goal_round: None,
@@ -256,17 +260,14 @@ struct TurnInputs {
     after_compaction: bool,
 }
 
-/// 在调用方持有的会话状态锁内生成 [`TurnInputs`]；持锁期间没有 await。
-///
-/// `fixed_tokens`（系统提示与工具定义）在整次提示运行内不变，由调用方在锁外预计算一次传入。
-fn turn_inputs(
+/// 请求与工具派发共用同一份可见历史口径。固定前缀已单独计量，派发时不必再复制它。
+fn measured_messages(
     state: &crate::session::state::SessionState,
     system: &[Message],
     model: &crate::ResolvedModel,
     fixed_tokens: u64,
-) -> TurnInputs {
+) -> (Vec<Message>, compact::ContextMeasurement) {
     let mut messages = model_messages(state, Some(system), Some(model));
-    // 浏览器子代理历史多步压缩：仅在发往模型的请求视图中折叠旧 ARIA 快照与旧内联截图，保留完整落盘历史。
     let browser_compacted = state.session.agent_preset.as_deref()
         == Some(crate::agents::preset::BROWSER_ROLE)
         && crate::tools::browser::compact_browser_messages(&mut messages[system.len()..]);
@@ -277,6 +278,40 @@ fn turn_inputs(
         Some(model),
         browser_compacted,
     );
+    (messages, measurement)
+}
+
+/// 此时 assistant 已提交。新实测锚点已经包含可回传的响应；旧锚点按尾部增量计入，不能再加一次。
+fn batch_measurement(
+    state: &crate::session::state::SessionState,
+    model: &crate::ResolvedModel,
+    fixed_tokens: u64,
+) -> compact::ContextMeasurement {
+    let browser =
+        state.session.agent_preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE);
+    compact::try_fast_anchored_measurement(
+        state,
+        fixed_tokens,
+        Some(model),
+        compact::TokenCounter::for_model(model),
+        browser,
+    )
+    .map_or_else(
+        || measured_messages(state, &[], model, fixed_tokens).1,
+        |(measured, _)| measured,
+    )
+}
+
+/// 在调用方持有的会话状态锁内生成 [`TurnInputs`]；持锁期间没有 await。
+///
+/// `fixed_tokens`（系统提示与工具定义）在整次提示运行内不变，由调用方在锁外预计算一次传入。
+fn turn_inputs(
+    state: &crate::session::state::SessionState,
+    system: &[Message],
+    model: &crate::ResolvedModel,
+    fixed_tokens: u64,
+) -> TurnInputs {
+    let (messages, measurement) = measured_messages(state, system, model, fixed_tokens);
     TurnInputs {
         messages,
         context_tokens: measurement.total_tokens,
@@ -361,11 +396,12 @@ pub(super) mod execution;
 mod skills;
 
 /// `/retry` 原地重放的一条工具调用。
+#[derive(Clone)]
 pub(super) struct ReplayCall {
+    pub owner: Arc<str>,
     pub call: moc_llm::ToolCall,
-    /// 阻塞 `sidekick` 已投递任务后因上游挂起暂停：重放时直接接续等待该 agent_id，
-    /// 不再重复投递消息。
-    pub resume_sidekick: Option<String>,
+    /// 首次调用及经证实未派发的调用没有等待对象。
+    pub wait: Option<crate::session::entries::ToolWait>,
 }
 
 /// `/retry` 对 transcript 尾部的处理结果。
@@ -374,8 +410,8 @@ enum RetryTrim {
     Nothing,
     /// 已剪掉被打断的半截回复（含它后面的记账条目）。
     Dropped,
-    /// 失败或挂起暂停的工具调用：占位结果已删，直接重放这批调用。
-    Replay(Vec<ReplayCall>),
+    /// 直到新批次即将派发，日志仍保留原调用的恢复证据。
+    Replay(retry::RetryTail),
 }
 
 /// 请求耗时警告：到时间只推一条通知，请求结束时取消计时器。

@@ -257,7 +257,7 @@ async fn fork_at_assistant_and_user_messages_handles_cut_boundaries_and_empty_fi
     let loaded_u2 = table.load(&at_u2.id, None).await.expect("加载 u2 分叉");
     assert_eq!(loaded_u2.entries.len(), 3);
 
-    // 3. 首条用户消息处分叉：空历史延迟落盘，仍驻留内存并可加载，且返回首条提问。
+    // 3. 首条用户消息处分叉：空历史延迟写入磁盘，仍驻留内存并可加载，且返回首条提问。
     let (at_u1, restored_u1) = table
         .fork(&source.id, Some(u1.id()), None, false)
         .await

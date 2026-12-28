@@ -197,7 +197,7 @@ impl AgentSupervisor {
         removed
     }
 
-    /// 批量移除指定会话树中的全部待恢复子代理（`/pause` 或会话删除时调用）。
+    /// 休眠或删除会话树时，批量移除其中的待恢复子代理。
     pub(crate) fn remove_sessions(&self, session_ids: &[String]) {
         if session_ids.is_empty() {
             return;
@@ -468,12 +468,12 @@ fn probe_delay(
         .max(cooldown)
 }
 
-/// 唤醒监督器放行的单个子代理（支持普通子代理与 sidekick）。
+/// 唤醒监督器放行的单个子代理（支持普通子代理、sidekick 与蜂群工蜂）。
 async fn wake_recovered_agent(inner: &Arc<CoreInner>, item: QueuedRecovery) {
     if inner.shutdown.is_cancelled() || inner.is_hibernating(&item.agent_id) {
         return;
     }
-    // 等待前一次 finish 退出，确保提示锁和注册表状态已更新。
+    // 等待前一次 finish（含蜂群 after_child）退出，确保提示锁、群锁与注册表状态已一致。
     inner.runtime(&item.agent_id).await.wait_agent_finish().await;
     let still_suspended = {
         let registry = inner.agents.lock().await;
@@ -487,6 +487,15 @@ async fn wake_recovered_agent(inner: &Arc<CoreInner>, item: QueuedRecovery) {
     let Ok(record) = inner.sessions.get(&item.agent_id).await else {
         return;
     };
+    let is_swarm = record.state.lock().await.swarm_member().is_some();
+    if is_swarm {
+        if let Err(error) =
+            crate::swarm::supervisor_wake(inner, &item.parent_id, &item.agent_id).await
+        {
+            tracing::warn!(agent_id = %item.agent_id, %error, "监督器自动唤醒蜂群工蜂失败");
+        }
+        return;
+    }
     let session = record.state.lock().await.session.clone();
     let Ok(prompt_lock) = record.try_prompt_lock() else {
         return;
@@ -507,6 +516,8 @@ async fn wake_recovered_agent(inner: &Arc<CoreInner>, item: QueuedRecovery) {
 
 /// 自动恢复安全阀触发：解除静默托管、持久化 `Escalated` 原因并唤醒等待者。
 async fn escalate_agent(inner: &Arc<CoreInner>, item: QueuedRecovery, quota_blocked: bool) {
+    // 等待前一次收尾（含蜂群 after_child）退出，防止与名册写入交错。
+    inner.runtime(&item.agent_id).await.wait_agent_finish().await;
     let detail = if quota_blocked {
         Some(
             item.detail
@@ -551,7 +562,7 @@ async fn escalate_agent(inner: &Arc<CoreInner>, item: QueuedRecovery, quota_bloc
         &item.parent_id,
         None,
         SessionUpdate::AgentStatusChanged {
-            agent_id: item.agent_id,
+            agent_id: item.agent_id.clone(),
             status: AgentStatus::Suspended,
             last_message,
             suspend_reason: Some(SuspendReasonKind::Escalated),
@@ -559,4 +570,19 @@ async fn escalate_agent(inner: &Arc<CoreInner>, item: QueuedRecovery, quota_bloc
             retry_at_ms: None,
         },
     );
+    let is_swarm = match inner.sessions.get(&item.agent_id).await {
+        Ok(record) => record.state.lock().await.swarm_member().is_some(),
+        Err(_) => false,
+    };
+    if is_swarm
+        && let Err(error) = crate::swarm::supervisor_escalate(
+            inner,
+            &item.parent_id,
+            &item.agent_id,
+            detail.as_deref(),
+        )
+        .await
+    {
+        tracing::warn!(agent_id = %item.agent_id, %error, "同步蜂群自动恢复升级状态失败");
+    }
 }

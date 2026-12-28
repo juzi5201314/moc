@@ -30,6 +30,7 @@ pub type WebImageRequest = Box<
 /// Web 前端依赖的核心宿主契约。
 pub trait WebHost: Send + Sync + 'static {
     fn config_home(&self) -> PathBuf;
+    fn terminal_proxy(&self) -> moc_network::Route;
     fn features(&self) -> moc_protocol::features::FeatureStates;
     fn sandbox_support(&self) -> SandboxSupport;
     fn browser_manager(&self) -> Arc<moc_browser::BrowserManager>;

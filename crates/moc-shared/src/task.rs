@@ -1,4 +1,4 @@
-//! 类型擦除的 Tokio 任务派发辅助：把跨工作区重复生成的 Tokio 任务 harness 收口到本 crate。
+//! 类型擦除的 Tokio 任务派发辅助：把跨工作区重复生成的 Tokio 任务 harness 集中到本 crate。
 //!
 //! 在 `dev`（`-O0`）下，每次直接调用 `tokio::spawn` / `tokio::task::spawn_blocking` 都会为
 //! 独立闭包类型在 `current_thread` / `multi_thread`（以及 debug 自动装箱分支）下重复实例化
@@ -20,7 +20,7 @@ pub type BoxUnitFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
 type BoxAny = Box<dyn Any + Send + 'static>;
 
-/// 统一收口返回 `()` 的异步任务派发，只在 `moc-shared` 内实例化一份 Tokio 任务 harness。
+/// 统一处理返回 `()` 的异步任务派发，只在 `moc-shared` 内实例化一份 Tokio 任务 harness。
 #[inline(never)]
 pub fn spawn_boxed(future: BoxUnitFuture) -> JoinHandle<()> {
     tokio::spawn(future)

@@ -109,7 +109,6 @@ pub async fn plan_mode(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = inner.effective_permission(info.permission);
     emit_plan_change(inner, &params.session_id, params.active);
     if !params.active {
         if old_grill.is_active() {
@@ -306,6 +305,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
                         enter_plan: false,
+                        enter_goal: false,
                         grill: None,
                         agent_message: None,
                         goal_round: None,
@@ -349,6 +349,7 @@ pub(crate) async fn run_plan_approve_with_lock(
                         input: vec![InputPart::Text { text: prompt_text }],
                         mode: None,
                         enter_plan: false,
+                        enter_goal: false,
                         grill: None,
                         agent_message: None,
                         goal_round: None,

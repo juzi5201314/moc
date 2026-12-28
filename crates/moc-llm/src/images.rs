@@ -934,7 +934,7 @@ fn hint_meta(hint: Option<&str>) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// 仅读文件头探测格式与宽高（不做全像素解码），供生图工具落盘与展示元信息复用。
+/// 仅读文件头探测格式与宽高（不做全像素解码），供生图工具保存与展示元信息复用。
 pub fn inspect_image_bytes(bytes: &[u8], mime_hint: Option<&str>) -> ImageBytesInfo {
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()

@@ -14,6 +14,7 @@ pub fn version() -> &'static str {
 }
 
 pub(crate) mod agents;
+mod cache;
 pub(crate) use moc_chart as chart;
 pub(crate) mod clm;
 pub mod compact;

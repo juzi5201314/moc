@@ -141,7 +141,9 @@ export function ModelEditor({
       "thinking_levels",
       "input",
       "fast_mode",
+      "websocket",
       "pricing",
+      "detect_degradation",
     ]);
     const extra: ConfigField[] = [];
     const runtime: ConfigField[] = [];
@@ -268,7 +270,9 @@ export function ModelEditor({
   const thinkingLevelsField = generalByKey.get("thinking_levels");
   const inputField = generalByKey.get("input");
   const fastModeField = generalByKey.get("fast_mode");
+  const websocketField = generalByKey.get("websocket");
   const pricingField = generalByKey.get("pricing");
+  const degradationField = generalByKey.get("detect_degradation");
 
   const imageGenFallback = imageGenField ? fieldValues(doc, imageGenField.path).fallback : false;
 
@@ -401,7 +405,8 @@ export function ModelEditor({
               inputField ||
               reasoningField ||
               thinkingLevelsField ||
-              fastModeField) && (
+              fastModeField ||
+              websocketField) && (
               <section className="space-y-1.5">
                 <h4 className="px-0.5 text-xs font-medium text-text-tertiary">
                   {t("sp.group_capabilities")}
@@ -446,6 +451,7 @@ export function ModelEditor({
                     </FoldPanel>
                   )}
                   {!imageGen && fastModeField && <FieldRow field={fastModeField} doc={doc} />}
+                  {!imageGen && websocketField && <FieldRow field={websocketField} doc={doc} />}
                 </div>
               </section>
             )}
@@ -471,6 +477,18 @@ export function ModelEditor({
                 </h4>
                 <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
                   <FieldRow field={pricingField} doc={doc} />
+                </div>
+              </section>
+            )}
+
+            {/* 4. 高度实验性检测 */}
+            {!imageGen && degradationField && (
+              <section className="space-y-1.5">
+                <h4 className="px-0.5 text-xs font-medium text-text-tertiary">
+                  {t("sp.group_experimental")}
+                </h4>
+                <div className="divide-y divide-border-subtle rounded-xl bg-card px-4 ring-1 ring-inset ring-border-subtle">
+                  <FieldRow field={degradationField} doc={doc} />
                 </div>
               </section>
             )}

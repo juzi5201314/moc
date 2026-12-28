@@ -295,7 +295,8 @@ fn runner() -> Option<&'static Runner> {
             crate::shell::find_in_path("systemd-run", std::env::var_os("PATH").as_deref())?
                 .canonicalize()
                 .ok()?;
-        let version = std::process::Command::new(&program)
+        let version = crate::shell::ChildKind::Shell
+            .command(&program)
             .arg("--version")
             .output()
             .ok()?;
@@ -322,7 +323,7 @@ fn runner() -> Option<&'static Runner> {
 fn probe(runner: &Runner) -> bool {
     use std::process::Stdio;
 
-    let mut command = std::process::Command::new(&runner.program);
+    let mut command = crate::shell::ChildKind::Shell.command(&runner.program);
     command.args([
         "--user",
         "--scope",

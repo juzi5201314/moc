@@ -149,6 +149,7 @@ impl PlanHarness {
                 }],
                 mode: None,
                 enter_plan: false,
+                enter_goal: false,
                 grill: None,
                 agent_message: None,
                 goal_round: None,

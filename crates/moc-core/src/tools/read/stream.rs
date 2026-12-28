@@ -1,6 +1,7 @@
 //! 普通页只保留展示窗口；行定位符绑定文件纪元、行号与原始字节区间。
-use super::{ReadArgs, map_read_error, page_cap, page_start, partial};
+use super::{ReadArgs, map_read_error, page_cap, page_start, partial, projection};
 use crate::hashline::SnapshotId;
+use crate::tools::output::{Page, PageGrant};
 use crate::tools::{ToolCtx, ToolError, ToolOutcome, ToolOutput};
 use std::fs::{File, Metadata};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -169,7 +170,17 @@ pub(super) fn chunk(
         Err(_) => return Err(partial::invalid_offset()),
     };
     let version = line_ref(epoch, number as u64, start, total);
-    partial::render(display, number, text, total, args, &version, cap, chunk)
+    partial::render(
+        display,
+        number,
+        text,
+        total,
+        args,
+        &version,
+        cap,
+        chunk,
+        ctx.delivery.as_deref(),
+    )
 }
 
 pub(super) fn page(
@@ -225,7 +236,10 @@ pub(super) fn page(
     } else {
         max_line.max(super::PLACEHOLDER_PREVIEW_BYTES)
     };
-    let (_, second_hash) = scan(file, epoch.size, |number, _, bytes, done| {
+    let header = output.len();
+    let mut first = None;
+    let mut before_long = None;
+    let (_, second_hash) = scan(file, epoch.size, |number, line_start, bytes, done| {
         let wanted = !full && number >= start && number - start < limit;
         if !anchored && !wanted {
             return number < start;
@@ -243,6 +257,18 @@ pub(super) fn page(
         }
         if wanted {
             let long = length.max(text.len()) > max_line;
+            if number == start && ctx.delivery.is_some() {
+                // 仅保留首行可能用于只读续读的前缀，不复制超长行或重新扫描文件。
+                let max = if long {
+                    super::PLACEHOLDER_PREVIEW_BYTES
+                } else {
+                    max_line
+                };
+                let stop = text.floor_char_boundary(max.min(config.chunk_bytes));
+                if let Ok(prefix) = std::str::from_utf8(&line[..stop.min(line.len())]) {
+                    first = Some((line_start, length, prefix.to_owned()));
+                }
+            }
             let rendered = if long {
                 super::preview(number + 1, &text, length.max(text.len()))
             } else if anchored || resource {
@@ -262,6 +288,9 @@ pub(super) fn page(
             {
                 full = true;
             } else {
+                if long && !omitted {
+                    before_long = Some(output.len());
+                }
                 if end > start {
                     output.push('\n');
                 }
@@ -288,6 +317,7 @@ pub(super) fn page(
     if total == 0 {
         output.push_str("(empty file)");
     }
+    let complete_end = before_long.unwrap_or(output.len());
     output.push_str(&super::page_footer(
         start + 1,
         end,
@@ -295,12 +325,14 @@ pub(super) fn page(
         args.limit,
         limit,
     ));
+    let notices = output.len();
     if !anchored && !resource {
         output.push_str(LARGE);
     }
     if invalid && !resource {
         output.push_str(INVALID);
     }
+    let notices_end = output.len();
     if omitted {
         output.push_str(LONG);
     }
@@ -314,20 +346,75 @@ pub(super) fn page(
         return Err(ToolError::new("E_CANCELLED", "Read cancelled"));
     }
     ctx.guard.charge_read(path, output.len(), config)?;
-    if anchored {
+    let snapshot = SnapshotId {
+        content_hash: raw_hash,
+        ..epoch
+    };
+    if !anchored {
+        ctx.anchors.invalidate(path);
+    }
+    if let Some(delivery) = &ctx.delivery {
+        let mut grant = anchored.then(|| PageGrant {
+            path: path.to_owned(),
+            epoch: snapshot,
+            lines: total,
+            digest: digest.digest(),
+            windows,
+        });
+        if let Some(grant) = &grant {
+            output.replace_range(display.len() + 2..display.len() + 6, &grant.tag());
+        }
+        let lines = projection::Lines {
+            header,
+            complete_end,
+            start,
+            total,
+        };
+        let projected = lines.project(
+            delivery.budget,
+            &output,
+            &output[notices..notices_end],
+            || {
+                let (pos, len, text) = first?;
+                let version = line_ref(epoch, start as u64 + 1, pos, len);
+                projection::first_chunk(
+                    delivery.budget,
+                    display,
+                    start + 1,
+                    &text,
+                    len,
+                    &version,
+                    limit > 1 && start + 1 < total,
+                )
+            },
+        );
+        let visible = projected
+            .filter(|(text, _)| text.len() <= cap)
+            .map(|(text, count)| {
+                if count == 0 {
+                    grant = None;
+                } else if let Some(grant) = &mut grant {
+                    // 投影只取首个长行之前的连续完整行。
+                    grant.windows.truncate(1);
+                    debug_assert!(grant.windows[0].end >= start + count);
+                    grant.windows[0].end = start + count;
+                }
+                text
+            });
+        delivery.stage(Page {
+            visible,
+            grants: grant.into_iter().collect(),
+        });
+    } else if anchored {
+        // 脚本中的后续编辑必须立即看到子调用的完整页。
         ctx.anchors.record_page(
             path.to_owned(),
-            SnapshotId {
-                content_hash: raw_hash,
-                ..epoch
-            },
+            snapshot,
             total,
             || digest.digest(),
             &windows,
             Some((&mut output, display.len() + 2)),
         );
-    } else {
-        ctx.anchors.invalidate(path);
     }
     Ok(ToolOutcome::success(ToolOutput::Verbatim(output)))
 }

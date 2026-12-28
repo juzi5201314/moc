@@ -152,6 +152,14 @@ fn provider_and_model_subtabs_separate_connection_compat_and_on_demand_params() 
     assert!(panel.rows.iter().any(|row| {
         matches!(&row.kind, RowKind::Field(index) if panel.fields[*index].path == ["providers", "p", "models", "m", "context_window"])
     }));
+    let websocket = ["providers", "p", "models", "m", "websocket"];
+    assert!(panel.rows.iter().any(|row| {
+        matches!(row.kind, RowKind::Field(index) if panel.fields[index].path == websocket)
+    }));
+    assert_eq!(
+        panel.value(&websocket.map(String::from)),
+        Some(&json!(false))
+    );
     assert!(
         !panel.rows.iter().any(|row| {
             matches!(&row.kind, RowKind::Field(index) if panel.fields[*index].path == ["providers", "p", "models", "m", "max_request_bytes"])
@@ -206,6 +214,13 @@ fn api_switch_replaces_stale_provider_fields_before_save_reply() {
         panel.filter = "effort".into();
         panel.rebuild();
         for provider in ["p", "q"] {
+            assert_eq!(
+                panel
+                    .fields
+                    .iter()
+                    .any(|field| field.path == ["providers", provider, "models", "m", "websocket"]),
+                provider == "p" && api == Some("openai_responses")
+            );
             let path = [
                 "providers",
                 provider,

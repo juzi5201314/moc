@@ -9,8 +9,6 @@ mod native;
 mod sites;
 pub(crate) mod view;
 
-use std::sync::LazyLock;
-
 use tokio_util::sync::CancellationToken;
 
 use crate::config::ResolvedWebFetch;
@@ -80,23 +78,25 @@ impl WebFetchError {
 /// 本地抓取入口：所有 URL 都走 `NativeFetcher`，站点 handler 在其内部完成。
 pub async fn extract_urls(
     config: &ResolvedWebFetch,
+    current: &crate::ResolvedConfig,
     request: &ExtractRequest,
     cancel: &CancellationToken,
     cache_dir: &std::path::Path,
 ) -> Result<ExtractResponse, WebFetchError> {
-    native::NativeFetcher::new(config, cache_dir)
+    let client = current
+        .fetch_pool
+        .get_or_init(|| client(&current.network.web_fetch));
+    native::NativeFetcher::new(config, cache_dir, client.clone())
         .extract(request, cancel)
         .await
 }
 
-/// 全部抓取请求共享的连接池；请求级超时由各请求自身设置。
-pub(crate) fn client() -> &'static reqwest::Client {
-    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-        moc_llm::ensure_tls_provider();
-        reqwest::Client::builder()
-            .user_agent(format!("moc/{}", crate::version()))
-            .build()
-            .expect("构建 reqwest 客户端失败")
-    });
-    &CLIENT
+/// 同一内核的全部网页请求共用连接池，出口变更后为新请求另建。
+fn client(route: &moc_network::Route) -> reqwest::Client {
+    moc_llm::ensure_tls_provider();
+    route
+        .client_builder()
+        .user_agent(format!("moc/{}", crate::version()))
+        .build()
+        .expect("构建 reqwest 客户端失败")
 }

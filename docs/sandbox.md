@@ -1,115 +1,89 @@
 # 沙盒与路径权限
 
-moc 提供三档沙盒模式：`full`、`workspace` 与 `workspace-only`。新会话默认使用 `full`（不限制路径与网络）。在对话中用 `/permission` 切换权限，或在设置页修改沙盒默认值。
+## 目的
 
-CPU 与内存上限属于另一套独立机制，不随沙盒模式变化，详见 [limits.md](limits.md)。
+`moc` 将执行控制拆为三层独立机制：
 
-> 你在输入框中亲手敲入的 `!` / `!!` 命令始终以 `full` 权限运行，不受当前会话沙盒限制；下表仅针对模型发起的工具调用。
+1. **OS 沙盒**：由操作系统强制限制模型发起的 Shell 文件系统与网络访问；
+2. **Bash 安全护栏**：拦截危险删除、语法陷阱与毁灭性命令规则；
+3. **命令资源限制**：独立控制单条命令的 CPU 与内存配额（不随沙盒变化，见 [命令资源限制与后台任务](limits.md)）。
+
+> **默认风险提示**
+>
+> - **新会话默认使用 `full` 模式**（不限制路径与网络，仅保留 Bash 危险命令检查）。处理陌生或不可信仓库前，建议用 `/permission` 切换到 `workspace` 或 `workspace-only`，或在配置中修改 `[sandbox].default_mode`。
+> - 你在输入框亲手敲入的 `!` / `!!` 命令始终以 `full` 权限运行，不受当前会话沙盒约束；下文仅针对模型发起的工具调用。
 
 ## 三档模式对比
 
+在对话中输入 `/permission`（或通过输入区权限菜单）随时切换，或在设置页修改默认值：
+
 | 模式 | Shell 文件系统 | Shell 网络 | 内置文件工具（`read`/`edit`/`write`） |
 |---|---|---|---|
-| `full` | 宿主机全部目录 | 与宿主机相同 | 无路径限制 |
-| `workspace` | 宿主机根目录只读；工作区、会话临时目录与额外授权路径可写；Linux 下 `$HOME` 为写时复制隔离层 | 由 `[sandbox].network` 控制 | 可读宿主机（除拒绝列表）；仅允许写入工作区与授权目录，越界时弹窗确认 |
-| `workspace-only` | 仅挂载只读系统运行路径、工作区、会话临时目录与空白 `$HOME`；宿主机真实 `$HOME` 不可见 | 由 `[sandbox].network` 控制 | 仅允许读写工作区与授权目录；访问宿主机 `$HOME` 或其他目录时弹窗确认 |
+| `full`（默认） | 宿主机全部目录 | 与宿主机相同 | 无路径限制 |
+| `workspace` | 宿主机根目录只读；工作区、会话临时目录与授权目录可写；Linux 下 `$HOME` 为写时复制隔离层 | 由 `[sandbox].network` 控制 | 可读宿主机（除拒绝列表）；仅允许写入工作区与授权目录，越界弹窗确认 |
+| `workspace-only` | 仅挂载只读系统运行路径、工作区、会话临时目录与空白 `$HOME`；宿主机真实 `$HOME` 不可见 | 由 `[sandbox].network` 控制 | 仅允许读写工作区与授权目录；访问宿主机 `$HOME` 或其他目录弹窗确认 |
 
-`workspace-only` 模式除工作区外，仅保留三类必要例外：
+`workspace-only` 仅保留三类必要例外：只读系统运行路径（如 Linux `/usr`、`/bin`、`/lib*`、`/etc` 等；macOS `/System`、`/Library`、`/usr` 等）、独立会话临时目录（会话结束后清理），以及配置或本会话显式放行的路径。
 
-1. **只读系统运行路径**：维持命令行程序正常运行所需的系统目录（如 Linux 的 `/usr`、`/bin`、`/lib*`、`/opt`、`/nix`、`/etc`、`/run/systemd/resolve`；macOS 的 `/System`、`/Library`、`/usr`、`/bin`、`/private/etc` 等）。
-2. **会话临时目录**：独立的 `/tmp`、`/var/tmp`、`XDG_CACHE_HOME`（`workspace-only` 下还包括合成的 `$HOME`），对宿主机不可见，会话结束后清理。
-3. **显式放行路径**：配置中的 `extra_read_paths` / `extra_write_paths` 以及你在本会话中临时批准的路径。
+## Full access 与 YOLO 模式
 
-## Full access 与 YOLO
+`full` 模式默认仍执行危险命令检查。选中 `Full access` 后，WebUI 右侧显示 **YOLO** 开关，TUI 在 `full` 行显示 `YOLO [ ]`（按空格切换），也可用 `/permission yolo` 开启、`/permission full` 关闭；切到任一工作区沙盒会自动关闭 YOLO。
 
-`Full access` 默认仍检查危险命令。选中它后，WebUI 在名称右侧显示 **YOLO** 开关；TUI 在权限菜单的 `full` 行显示 `YOLO [ ]`，点击开关或在该行按空格即可切换。也可以用 `/permission yolo` 开启、`/permission full` 关闭。切到任一工作区模式也会关闭 YOLO。
+- **高危副作用**：开启 YOLO 后，模型直接在宿主机运行命令，**跳过语法陷阱检查、危险删除确认与 `deny_patterns` 规则，也不弹执行权限确认**，误删文件或误执行破坏命令会直接生效。
+- **不变项**：YOLO 不改变 `/autonomy`（提问与计划审阅照常确认），也不跳过内置工具优先规则与 CPU/内存资源上限。
+- **持久化边界**：WebUI 将其记作新草稿默认权限；TUI 单独记住开关并仅在新会话默认 `full` 时生效。配置文件的 `sandbox.default_mode` 与命令的 `sandbox_permissions` 均不接受 `yolo`。
 
-开启后，模型直接在宿主机执行命令，**不检查语法陷阱、危险操作或 `deny_patterns`，也不弹执行权限确认**。误删文件等操作会直接生效。YOLO 不改变 `Autonomy`，提问和计划审批仍按原设置处理。内置工具优先和资源上限也不变。
+## 任务执行中切换权限
 
-会话保存当前权限，新建子代理继承父会话的权限。WebUI 将选择记作新草稿的默认权限；TUI 单独记住开关，只在新会话默认使用 `full` 时启用。恢复会话沿用该会话自己的权限。`sandbox.default_mode` 和命令的 `sandbox_permissions` 均不接受 `yolo`。
+运行中随时可在根会话切换 `/permission`，普通子代理、Fusion 搭档与蜂群成员自动同步：
 
-## Bash 什么时候会要求确认
+- **对已启动进程无效**：切换前已经启动的前台命令、后台任务与常驻服务会**保持原权限运行直到退出或被手动停止**（例如从 `full` 切到 `workspace` 不会收紧已运行的后台进程）。
+- **排队命令重检**：收紧权限时排队中的命令重新检查；放宽权限时已排队命令不自动提权。
+- **临时授权清空**：切换模式或执行 `/permission clear` 会撤销整棵代理树的本会话临时授权与待审确认，写入配置文件的永久规则不受影响。
 
-**删除工作区里的 `dist`、`build/cache` 等子目录，默认不需要确认。** 护栏按这次命令实际申请的权限判断，不按会话名称判断。`/autonomy` 不改变检查范围。
+## Bash 护栏与确认时机
 
-### `workspace` 与 `workspace-only`
+**删除工作区内的 `dist`、`build/cache` 等严格子目录默认免确认**；护栏按该命令实际申请的权限生效，`/autonomy` 不放宽检查。
 
-文件读写由操作系统限制。Bash 护栏不推断普通删除路径，不展开内联脚本，也不检查空变量拼根等路径语法陷阱。变量、临时目录和额外可写目录都按沙盒的实际权限处理。越界写入会失败，模型需要更高权限时另行申请。`workspace-only` 升级到 `workspace` 仍按这一规则执行。
+- **在 `workspace` / `workspace-only` 下**：读写边界由 OS 强制隔离，护栏不推断普通删除路径，但默认对**直接清空工作区根目录**（如在根目录执行 `rm -rf ./*`）要求确认，并保留关机、磁盘破坏、批量发信号等命令规则。如需保护 `.git` 等子目录，请配置 `deny_write_paths`。
+- **在 `full` 或临时申请 `full` 下**：执行完整检查：
+  - **语法陷阱直接报错**（`E_BASH_GUARD`）：如 `rm -rf "$target/"` 空变量拼根、PowerShell 双引号转义提前闭合。
+  - **按目标确认删除**：工作区、`allowed_dirs` 与已授权范围的严格子项免确认；删除工作区根、未授权目标或无法确定的目标要求确认；根目录、盘符根、家目录与顶层系统目录不可按会话放行。
+  - **内联脚本静态检查**：对 `node -e`、`deno eval`、`python -c` 等脚本按调用点静态求值，仅在所有目标均获准时免确认（解析超限按未知目标确认，不执行脚本）。
+- **关闭护栏与自定义规则**：`[tools.bash].safety_guard = false` 会关闭清空工作区、语法陷阱与删除目标检查，但 `deny_patterns` 仍生效；显式配置 `deny_patterns` 会整组替换默认规则并在沙盒内同样生效。`moc --print --allow-tools bash|all` 默认拦截危险命令，`--allow-dangerous` 可跳过确认但仍不跳过语法报错。
 
-工作区内容本来可写，所以默认会提醒**直接清空工作区根**的命令。例如在根目录执行 `rm -rf ./*` 会要求确认，在 `build/` 中执行同一条命令则不会。`rm -rf ./*.tmp`、引号里的字面量 `'*'` 和无法确定的目标都不算直接清空。此提醒不追踪脚本或变量；如需禁止写入 `.git` 等子目录，请显式设置 `deny_write_paths`。
+## 配置文件与持久化规则
 
-### `full` 与申请 `full`
-
-`full` 不隔离文件系统。即使此前允许过升级，本次命令仍会接受完整检查：
-
-- **语法陷阱直接报错**（`E_BASH_GUARD`）。例如 `rm -rf "$target/"` 在变量为空时会指向 `/`；PowerShell 双引号中的 `\"` 可能提前结束字符串，把 `\` 当成盘根参数。
-- **按目标确认删除**。工作区、`allowed_dirs` 和会话已授权范围内的子项不再确认。删除工作区根、未授权目标或无法确定的目标时要求确认。根目录、盘符根、家目录和顶层系统目录等高危目标不能按会话放行。沙盒的 `extra_write_paths` 不会自动成为 `full` 下的删除授权。
-- **内联脚本按调用点检查**。例如 `node -e`、`deno eval` 和 `python -c` 中的局部函数、循环、模板字符串与 f-string 会逐项求值。只有全部目标获准时才免确认。能确定临时目录的父级、但不知道随机目录名时，只按该父目录的子项授权。解析不完整或超出分析上限时按未知目标处理。护栏不运行脚本，也不读取脚本文件。
-
-### 独立命令规则
-
-`[tools.bash].safety_guard` 默认开启。关闭后不再检查清空工作区、语法陷阱和删除目标，`deny_patterns` 仍生效。沙盒内默认跳过删除、递归改权限和覆盖普通文件的路径规则，保留批量发信号、关机和磁盘操作等命令规则。显式配置 `deny_patterns` 会替换整组默认值，沙盒内也应用全部自定义规则。引号里的纯搜索文本和注释不算命令。
-
-`on_denied = "deny"` 或前端不支持交互时，需确认的操作会被拒绝。`moc --print --allow-tools bash|all` 默认拦截危险命令，`--allow-dangerous` 可跳过确认，不能跳过语法报错。YOLO 跳过整个危险命令护栏；内置工具优先、插件策略和资源限制不受影响。
-
-## 配置说明
+在 `~/.moc/config.toml` 或项目 `.moc/config.toml` 中配置：
 
 ```toml
 [sandbox]
 default_mode = "full"          # full | workspace | workspace_only
-network = true                 # 仅约束沙盒内的 Shell 命令
+network = true                 # 仅约束沙盒内 Shell 命令
 on_denied = "ask"              # ask（弹窗确认）| deny（直接拒绝）
 allow_unsandboxed = true       # 是否允许模型申请临时升级到 full
 overlay_home = true            # Linux：是否为 $HOME 启用写时复制隔离层
-allowed_dirs = []              # 视同工作目录默认允许的文件夹（支持 ~ 与 re: 正则）
+allowed_dirs = []              # 视同工作目录默认允许的目录（支持 ~ 与 re: 正则）
 allowed_commands = []          # 默认免确认放行的单段命令前缀或 re: 正则
 extra_read_paths = []          # 额外只读路径（加载时必须已存在）
 extra_write_paths = []         # 额外可写路径（真实写盘，加载时必须已存在）
-deny_read_paths = []           # 强制禁止读取（优先级最高）
-deny_write_paths = []          # 强制禁止写入（优先级最高）
+deny_read_paths = []           # 强制禁止读取（最高优先级）
+deny_write_paths = []          # 强制禁止写入（最高优先级）
 ```
 
-配置要点：
+配置规则要点：
 
-- **`allowed_dirs`（持久化允许文件夹）**：视同当前工作目录默认允许，同时覆盖内置文件工具读写、OS 沙盒挂载（已存在的静态目录自动读写挂载，暂未创建也可保存配置）及安全护栏（删除其**严格子项**免确认）。
-  - 禁止将 `/`、盘符根、`~`（家目录本身）或顶层系统目录加入允许列表。`full` 下，目录授权不包含删除目录本身，也不放行删除工作区根。
-  - 支持 `re:` 前缀单行正则，作用于文件工具与安全护栏（不映射为 OS 沙盒挂载点）。
-- **`allowed_commands`（持久化允许命令）**：自动放行匹配的沙盒升级与非毁灭性规则检查。普通前缀按 `argv` 逐项匹配，不接受裸删除或毁灭性动词；`re:` 正则仅匹配单段简单命令。命令授权不能绕过 `full` 的语法报错与高危目标确认。
-- **路径与优先级**：路径支持 `~`，展开后须为绝对路径；`extra_write_paths` 自动包含读取权限，`deny_*` 优先级高于一切允许规则（含 `allowed_dirs`）。`deny_read_paths` 与 `deny_write_paths` 不能直接屏蔽整个工作区，可单独屏蔽其子路径（Linux 下分别以空白只读遮蔽与只读挂载实现）。
-- **界面正则辅助**：WebUI `Settings → Sandbox` 提供规则管理与正则可视化（步骤流、正/反例合成、漏锚点/裸点号一键修复与实时试测）；TUI `/config → Sandbox` 在编辑规则弹窗内提供语法校验、步骤说明与样例预览。
-- **网络与升级开关**：`network = false` 仅禁用沙盒内 Shell 子进程的网络（不影响 `web_fetch` 或 MCP 工具）；`allow_unsandboxed = false` 禁止模型申请以 `full` 无沙盒运行，单个路径授权不受影响。
+- **`allowed_dirs`**：同时作用于内置文件工具、OS 沙盒挂载（静态已存在目录）与安全护栏（删除严格子项免确认）；禁止添加 `/`、盘符根、`~` 或顶层系统目录。`re:` 正则仅用于文件工具与护栏，不映射为 OS 挂载点。
+- **`allowed_commands`**：按 `argv` 逐项匹配或用 `re:` 匹配单段简单命令，不接受裸删除或毁灭性动词，也不能绕过 `full` 的语法报错与高危目标确认。
+- **优先级与正则辅助**：`deny_*` 优先级高于全部允许规则，不能直接屏蔽整个工作区但可屏蔽其子路径；`extra_write_paths` 自动含读权限。WebUI `Settings → Sandbox` 与 TUI `/config → Sandbox` 均内置正则语法校验与实时试测。
+- **审批弹窗快捷授权**：命令或路径越界时可选择「允许一次」「本会话临时允许（支持按参数前缀放宽）」「写入项目或全局配置永久允许」或「拒绝」。临时授权仅存内存，普通子代理与蜂群成员各自管理，Fusion 搭档与主代理共享；临时升级到 `full` 不会开启 YOLO。
 
-## 权限升级与临时放行
+## 平台差异、缓存与已知限制
 
-`workspace` 与 `workspace-only` 模式的命令会先在沙盒内执行。若因权限不足失败，模型可以附带理由申请一次更宽松的权限（例如从 `workspace-only` 升级到 `workspace`，或申请 `full`），届时弹窗供你选择：
-
-- **允许一次**；
-- **本会话临时允许**：允许精确命令，或对单段简单非删除命令按 AST `argv` 逐 token 放宽范围（如 `git push *`、`cargo *`；复合命令不放宽）。WebUI 支持代码段悬停预览与点击锁定或按钮 `▾` 下拉切换，TUI 用 `←`/`→` 切档；
-- **写入配置永久允许**：在 WebUI `▾` 下拉菜单底部（或 TUI 继续右切）可将当前锁定的安全目录或非删除命令前缀写入项目 `.moc/config.toml` 或全局 `~/.moc/config.toml` 的 `[sandbox]` 段并立即生效；
-- **拒绝**。
-
-路径越界同样提供「允许一次 / 本会话按目标或安全父目录允许 / 写入配置永久允许 / 拒绝」。会话级临时授权仅保存在当前会话内存中，切换权限模式或执行 `/permission clear` 即刻清空，且仅作用于当前会话而不传递给子代理。
-
-> 临时升级到 `workspace` 仍受沙盒隔离；临时升级到 `full` 只解除沙盒限制，不会开启 YOLO。
-
-## 包管理器缓存
-
-无需手动维护 `~/.cargo`、`~/.npm` 等缓存白名单：
-
-- **Linux `workspace`**：`$HOME` 默认以写时复制（overlayfs）挂载，包管理器可以正常写入缓存，改动落在会话临时目录，不污染宿主机 `$HOME`（关闭 `overlay_home` 后 `$HOME` 变为只读）。
-- **`workspace-only`**：`$HOME` 指向会话空白目录，允许联网时包管理器可正常下载，但每次新会话需重新拉取。
-- **macOS `workspace`**：系统不提供 overlayfs，真实 `$HOME` 为只读；如需持久化写入缓存，可将缓存目录加入 `extra_write_paths` 或切换为 `full`。
-
-## 平台支持
-
-- **Linux**：基于 `bwrap`（bubblewrap）隔离文件系统、命名空间与内核能力。
-- **macOS**：基于 `/usr/bin/sandbox-exec`；`workspace-only` 下文件内容不可读，但部分目录名仍可能可见。
-- **原生 Windows**：暂不提供操作系统级沙盒，可在 `full` 下切换 YOLO；WSL2 自动走 Linux 沙盒。
-- 沙盒程序或临时目录不可用时直接返回错误，绝不静默降级为无沙盒执行。
-
-## 边界说明
-
-- MCP 服务器、`web_fetch`、PTC 代码运行环境及配置/技能索引运行在主进程中，不受操作系统沙盒约束。
-- `workspace` 模式下宿主机 Unix Socket（如 Docker、SSH Agent）仍可读；若需更强隔离，请使用 `workspace-only`（该模式不挂载宿主机 `/run` 与 `/var`，仅保留 DNS 解析与临时目录）。
-- 在 `workspace-only` 下，若 `rustup` 等工具链安装在真实 `$HOME` 中，请改用 `workspace` 模式，或将工具链目录加入 `extra_read_paths` 并配置 `RUSTUP_HOME` / `CARGO_HOME`。该模式下 Shell 也无法直接读取会话内部的 `artifact://` 与 `local://` 文件，需通过 `read` 工具访问。
-- 目前暂不支持域名级网络白名单、Landlock、Windows ACL 与自动凭证遮罩。
+- **Linux**：基于 `bwrap`（bubblewrap）隔离。`workspace` 模式下 `$HOME` 默认挂载为写时复制层（`overlay_home = true`），包管理器缓存可正常写入但不污染宿主机——**副作用是会话结束后写入 `$HOME` 隔离层的缓存或文件会丢弃**。关闭 `overlay_home` 后 `$HOME` 变为只读。
+- **macOS**：基于 `/usr/bin/sandbox-exec`。无 overlayfs，`workspace` 下真实 `$HOME` 只读（需持久化写入包缓存可加 `extra_write_paths` 或切 `full`）；`workspace-only` 下宿主机文件内容不可读，但部分目录名仍可能可见。
+- **原生 Windows**：**暂不提供操作系统级沙盒**（可在 `full` 下使用 Bash 护栏或切换 YOLO）；WSL2 自动使用 Linux 沙盒。
+- **不静默降级**：沙盒程序或临时目录不可用时直接报错，绝不悄悄回退到无沙盒执行。
+- **不受沙盒约束的范围**：MCP 服务器、`web_fetch`、PTC 运行环境、配置/技能索引以及手动 `!`/`!!` 命令均运行在主进程中，不受 OS 沙盒约束；`network = false` 仅断沙盒内 Shell 网络。
+- **工具链与 Socket 注意**：`workspace` 下宿主机 Unix Socket（如 Docker、SSH Agent）仍可读，强隔离请用 `workspace-only`；但在 `workspace-only` 下，装在真实 `$HOME` 中的 `rustup`、`nvm` 等工具链默认不可见（需改用 `workspace`，或将其加入 `extra_read_paths` 并配置环境变量），且 Shell 无法直接访问 `artifact://` 与 `local://`，须经 `read` 工具读取。
+- **未实现项**：暂不支持域名级网络白名单、Landlock、Windows ACL 与自动凭证遮罩。

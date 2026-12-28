@@ -8,7 +8,8 @@ use crate::{
 use moc_i18n::t;
 use moc_protocol::{
     ConfigAction, ConfigReply, ConfigScope, ProtocolError, RequestContext, SteerParams,
-    SteerResult, UnsteerParams, UnsteerResult, UpdateSink, WebStateDocument, WebStateSaveParams,
+    SteerResult, UnsteerParams, UnsteerResult, UpdateSink, WebSessionMetaDocument,
+    WebSessionMetaPatchParams, WebSessionMetaUpdated, WebStateDocument, WebStateSaveParams,
     WebStateUpdated,
 };
 use std::{
@@ -69,7 +70,8 @@ pub(super) async fn steer(
         return Err(CoreError::Config(t!("core.err.message_empty").into_owned()));
     }
     super::prompt::request::validate_message_images(&inner.client, &message).await?;
-    super::prompt::request::grant_referenced_files(&message, &runtime.sandbox_grants);
+    let epoch = inner.sessions.permission(&params.session_id).await?;
+    super::prompt::request::grant_referenced_files(&message, &runtime.sandbox_grants(&epoch));
     if !runtime.steering.lock().await.accepting {
         return Ok(SteerResult {
             accepted: false,
@@ -86,7 +88,7 @@ pub(super) async fn steer(
             &snapshot.session.cwd,
             snapshot.engine,
             crate::service::mode::Mode::effective(snapshot.plan_active, None),
-            snapshot.permission,
+            epoch.mode,
             &snapshot.model,
             snapshot.session.is_subagent(),
         );
@@ -242,6 +244,85 @@ fn broadcast_web_state(inner: &Arc<CoreInner>, origin: u64, document: &WebStateD
     });
 }
 
+/// `web/session_meta`：读取 `config_home()/web-session-meta.json` 侧栏会话元数据文档。
+///
+/// 顺手把这条连接登记进 `web/session_meta_updated` 扇出表。
+pub(super) async fn web_session_meta(
+    inner: &CoreInner,
+    ctx: &RequestContext,
+) -> Result<WebSessionMetaDocument, CoreError> {
+    inner
+        .web_session_meta_sinks
+        .lock()
+        .insert(ctx.connection_id(), ctx.updates());
+    let home = inner.config().home.clone();
+    moc_shared::task::spawn_blocking(move || crate::config::web_session_meta::load(&home))
+        .await
+        .map_err(|error| CoreError::Config(error.to_string()))?
+}
+
+/// `web/session_meta_patch`：按增量补丁原子合并写回，仅在状态实际变化时向其余连接扇出。
+pub(super) async fn web_session_meta_patch(
+    inner: &Arc<CoreInner>,
+    ctx: &RequestContext,
+    params: WebSessionMetaPatchParams,
+) -> Result<WebSessionMetaDocument, CoreError> {
+    let home = inner.config().home.clone();
+    let (document, changed) =
+        moc_shared::task::spawn_blocking(move || crate::config::web_session_meta::patch(&home, params))
+            .await
+            .map_err(|error| CoreError::Config(error.to_string()))??;
+    if changed {
+        broadcast_web_session_meta(inner, Some(ctx.connection_id()), &document);
+    }
+    Ok(document)
+}
+
+/// 会话删除后在 Core 侧立即清理其侧栏元数据；文件未变更时零写入零广播。
+pub(super) async fn prune_deleted_session_meta(inner: &Arc<CoreInner>, session_id: &str) {
+    let home = inner.config().home.clone();
+    let id = session_id.to_owned();
+    let updated = moc_shared::task::spawn_blocking(move || {
+        crate::config::web_session_meta::remove_session(&home, &id)
+    })
+    .await;
+    match updated {
+        Ok(Ok(Some(document))) => broadcast_web_session_meta(inner, None, &document),
+        Ok(Ok(None)) => {}
+        Ok(Err(error)) => tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 失败"),
+        Err(error) => tracing::warn!(%session_id, %error, "删除会话时清理 web-session-meta 任务异常"),
+    }
+}
+
+fn broadcast_web_session_meta(
+    inner: &Arc<CoreInner>,
+    origin: Option<u64>,
+    document: &WebSessionMetaDocument,
+) {
+    let targets: Vec<(u64, UpdateSink)> = inner
+        .web_session_meta_sinks
+        .lock()
+        .iter()
+        .filter(|(id, _)| origin.is_none_or(|o| **id != o))
+        .map(|(id, sink)| (*id, sink.clone()))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    let document = document.clone();
+    moc_shared::task::spawn(async move {
+        for (id, sink) in targets {
+            if matches!(
+                sink.notify::<WebSessionMetaUpdated>(document.clone()).await,
+                Err(ProtocolError::ConnectionClosed)
+            ) {
+                inner.web_session_meta_sinks.lock().remove(&id);
+            }
+        }
+    });
+}
+
 pub(super) async fn manage(
     inner: &Arc<CoreInner>,
     ctx: RequestContext,
@@ -313,16 +394,19 @@ pub(super) async fn manage(
             // 按变更域差分决定哪些子系统需要热更新，避免改一个开关触发全量冷重启。
             let plugins_changed =
                 outcome.previous_document.get("plugins") != outcome.saved_document.get("plugins");
-            let mcp_changed =
-                outcome.previous_document.get("mcp") != outcome.saved_document.get("mcp");
-            let browser_changed = outcome
-                .previous_document
-                .get("tools")
-                .and_then(|value| value.get("browser"))
-                != outcome
-                    .saved_document
+            let previous_network = Arc::clone(&inner.config().network);
+            let mcp_route_changed = previous_network.mcp != outcome.resolved.network.mcp;
+            let mcp_changed = mcp_route_changed
+                || outcome.previous_document.get("mcp") != outcome.saved_document.get("mcp");
+            let browser_changed = previous_network.browser != outcome.resolved.network.browser
+                || outcome
+                    .previous_document
                     .get("tools")
-                    .and_then(|value| value.get("browser"));
+                    .and_then(|value| value.get("browser"))
+                    != outcome
+                        .saved_document
+                        .get("tools")
+                        .and_then(|value| value.get("browser"));
             let skills_changed =
                 outcome.previous_document.get("skills") != outcome.saved_document.get("skills");
             let context_files_changed = outcome.previous_document.get("context_files")
@@ -363,9 +447,7 @@ pub(super) async fn manage(
 
             if browser_changed {
                 let latest = inner.config();
-                inner
-                    .browser
-                    .set_default_config(latest.tools.browser.to_runtime_config(&latest.home));
+                inner.browser.set_default_config(latest.browser_config());
                 // 同步热更新活跃根会话的动态策略（deny_domains / idle_timeout_secs），
                 // 空闲 Chromium 进程回收放到后台，避免被浏览器启动锁拖慢配置保存。
                 let active_ids = inner.browser.active_session_ids().await;
@@ -380,10 +462,7 @@ pub(super) async fn manage(
                     };
                     inner
                         .browser
-                        .update_session_config(
-                            &sid,
-                            effective.tools.browser.to_runtime_config(&effective.home),
-                        )
+                        .update_session_config(&sid, effective.browser_config())
                         .await;
                 }
                 let browser = Arc::clone(&inner.browser);
@@ -398,6 +477,11 @@ pub(super) async fn manage(
                 && let Err(error) = effective.prune_removed_models(&previous)
             {
                 tracing::warn!(%error, "清理已删除的模型记忆失败");
+            }
+
+            if models_changed {
+                // 模型级实验开关变更即时生效：立刻按新配置复检当前已加载会话。
+                super::prompt::degradation::check_loaded_sessions(inner).await;
             }
 
             if skills_changed {
@@ -459,7 +543,7 @@ pub(super) async fn manage(
                         let had_error = errors.contains_key(&key);
                         let unchanged = match (&next, managers.get(&key)) {
                             (Ok(servers), Some(existing)) if !had_error => {
-                                existing.matches_configs(servers)
+                                !mcp_route_changed && existing.matches_configs(servers)
                             }
                             (Ok(servers), None) if !had_error => servers.is_empty(),
                             _ => false,
@@ -528,17 +612,19 @@ pub(super) async fn manage(
         ConfigAction::Models { id, mut provider } => {
             editor::remove_nulls(&mut provider);
             let cancel = ctx.cancel();
+            let config = inner.config();
             tokio::select! {
                 _ = cancel.cancelled() => Err(CoreError::Cancelled),
-                models = discovery::models(&id, provider) => models.map(ConfigReply::Models),
+                models = discovery::models(&id, provider, &config.network.models) => models.map(ConfigReply::Models),
             }
         }
         ConfigAction::TestProvider { id, mut provider } => {
             editor::remove_nulls(&mut provider);
             let cancel = ctx.cancel();
+            let config = inner.config();
             tokio::select! {
                 _ = cancel.cancelled() => Err(CoreError::Cancelled),
-                result = discovery::test_provider(&id, provider) => result.map(ConfigReply::ProviderTest),
+                result = discovery::test_provider(&id, provider, &config.network.models) => result.map(ConfigReply::ProviderTest),
             }
         }
         ConfigAction::ExecutableChoices { kind, refresh } => {
@@ -992,6 +1078,31 @@ mod tests {
             original.shutdown_token().is_cancelled(),
             "修改 MCP 配置后旧管理器必须关闭"
         );
+
+        // 只改全局出口也要替换继承它的 MCP 和 WebFetch，已保存的项目快照不得继续复用。
+        let previous = core.inner.project_config(&boot.cwd).unwrap();
+        let pool = Arc::clone(&core.inner.config().fetch_pool);
+        let mut view = editor::inspect(&boot, ConfigScope::Global, &boot.cwd).unwrap();
+        view.document["network"] = serde_json::json!({"default": "direct", "bash": "system"});
+        client
+            .call::<ConfigManage>(ConfigAction::Save {
+                scope: ConfigScope::Global,
+                cwd: boot.cwd.to_string_lossy().into_owned(),
+                document: view.document,
+                revision: view.revision,
+            })
+            .await
+            .unwrap();
+        let current = core.inner.project_config(&boot.cwd).unwrap();
+        assert_eq!(previous.network.default, moc_network::Route::default());
+        assert_eq!(current.network.web_fetch, moc_network::Route::direct());
+        assert_eq!(current.network.bash, previous.network.bash);
+        assert!(!Arc::ptr_eq(&pool, &core.inner.config().fetch_pool));
+        assert!(after_mcp_change.shutdown_token().is_cancelled());
+        assert!(!Arc::ptr_eq(
+            &after_mcp_change,
+            &core.inner.project_mcp(&boot.cwd).await.unwrap()
+        ));
 
         client.close().await;
         connection.close();

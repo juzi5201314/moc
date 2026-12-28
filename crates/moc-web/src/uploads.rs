@@ -3,6 +3,8 @@
 //! 按内容寻址去重：前端先算 SHA-256 用 `GET` 探测，已有同内容文件时直接复用、不再传输；
 //! `PUT` 边收边算摘要，与声明不符即拒绝，避免错误内容占住某个摘要槽位。
 
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use axum::Json;
@@ -14,6 +16,7 @@ use futures_util::StreamExt;
 use moc_i18n::t;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt;
 
 use crate::{AppState, origin_allowed};
@@ -37,6 +40,53 @@ pub struct Stored {
 }
 
 type Failure = (StatusCode, String);
+
+/// 普通附件和图片库都在同一文件系统暂存，锁随打开的文件句柄释放。
+pub(crate) fn temporary(root: &Path) -> io::Result<NamedTempFile> {
+    let dir = root.join(".moc-staging");
+    fs::create_dir_all(&dir)?;
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("上传暂存目录不能是符号链接"));
+    }
+    let file = tempfile::Builder::new().prefix("part-").tempfile_in(dir)?;
+    file.as_file().lock()?;
+    Ok(file)
+}
+
+pub(crate) fn reap_staging(root: &Path) {
+    let dir = root.join(".moc-staging");
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix("part-"))
+            .is_some_and(|id| id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|mtime| mtime.elapsed().unwrap_or_default().as_secs() >= 86_400)
+        {
+            remove_idle_file(&entry.path(), |_| true);
+        }
+    }
+}
+
+pub(crate) fn remove_idle_file(path: &Path, verify: impl FnOnce(&mut File) -> bool) {
+    if let Ok(mut file) = File::options().read(true).write(true).open(path)
+        && file.try_lock().is_ok()
+        && verify(&mut file)
+        && let Err(error) = fs::remove_file(path)
+    {
+        tracing::warn!(%error, path = %path.display(), "清理上传暂存文件失败");
+    }
+}
 
 /// `GET /uploads`：同内容文件已在本会话上传过时返回它，否则 404。
 pub async fn lookup(State(state): State<AppState>, Query(query): Query<UploadQuery>) -> Response {
@@ -153,14 +203,18 @@ async fn save(
     if let Some(stored) = existing(slot).await {
         return Ok(stored);
     }
-    let uploads = slot.parent().expect("槽位在 uploads 目录下").to_owned();
-    tokio::fs::create_dir_all(&uploads)
-        .await
-        .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
-    let staged = moc_shared::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(uploads))
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-        .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
+    let root = slot
+        .parent()
+        .and_then(Path::parent)
+        .expect("槽位在会话 uploads 目录下")
+        .to_owned();
+    let staged = moc_shared::task::spawn_blocking(move || {
+        reap_staging(&root);
+        temporary(&root)
+    })
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| bad("web.err.staging_create", error.to_string()))?;
     // TempPath 保持到发布完成；请求失败或取消时自动删除半成品。
     let (handle, temporary) = staged.into_parts();
     let mut file = tokio::fs::File::from_std(handle);
@@ -184,7 +238,7 @@ async fn save(
     file.sync_all()
         .await
         .map_err(|error| bad("web.err.write_failed", error.to_string()))?;
-    drop(file);
+    let handle = file.into_std().await;
     let actual: String = hasher
         .finalize()
         .iter()
@@ -196,15 +250,30 @@ async fn save(
             t!("web.err.upload_digest_mismatch").into_owned(),
         ));
     }
-    tokio::fs::create_dir_all(slot)
-        .await
-        .map_err(|error| bad("web.err.publish_failed", error.to_string()))?;
     let target = slot.join(name);
-    // 并发上传同一内容时后发布者覆盖同名文件，内容相同，无需互斥。
-    moc_shared::task::spawn_blocking(move || temporary.persist(&target).map(|()| target))
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-        .map_err(|error| bad("web.err.publish_failed", error.to_string()))?;
+    // 临时文件写完才拿发布锁。并发上传同一摘要但文件名不同时也只能占一个槽位。
+    moc_shared::task::spawn_blocking(move || -> io::Result<()> {
+        let _lease = handle;
+        let staging = temporary.parent().expect("暂存文件有父目录");
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(staging.join(".publish.lock"))?;
+        lock.lock()?;
+        let slot = target.parent().expect("附件有摘要槽位");
+        fs::create_dir_all(slot)?;
+        for entry in fs::read_dir(slot)? {
+            if entry?.file_type()?.is_file() {
+                return Ok(());
+            }
+        }
+        temporary.persist_noclobber(&target).map_err(|e| e.error)
+    })
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| bad("web.err.publish_failed", error.to_string()))?;
     existing(slot).await.ok_or_else(|| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -224,6 +293,26 @@ mod tests {
             .collect()
     }
 
+    #[tokio::test]
+    async fn concurrent_uploads_publish_one_name_and_preserve_active_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = temporary(dir.path()).unwrap();
+        live.as_file().set_modified(std::time::UNIX_EPOCH).unwrap();
+        let stale = dir.path().join(".moc-staging/part-123456");
+        File::create(&stale)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        let digest = sha(b"concurrent");
+        let slot = dir.path().join("uploads").join(&digest);
+        let (a, b) = tokio::join!(
+            save(&slot, &digest, "a", Body::from("concurrent"), 1024),
+            save(&slot, &digest, "b", Body::from("concurrent"), 1024),
+        );
+        assert_eq!(a.unwrap(), b.unwrap());
+        assert_eq!(fs::read_dir(slot).unwrap().count(), 1);
+        assert!(!stale.exists() && live.path().is_file());
+    }
     /// 同内容第二次上传复用首个文件（不论文件名）；摘要不符时拒绝且不留下文件。
     #[tokio::test]
     async fn uploads_dedupe_by_content_and_reject_digest_mismatch() {

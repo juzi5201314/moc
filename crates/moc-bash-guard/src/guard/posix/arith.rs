@@ -1536,7 +1536,7 @@ fn parse_base_n_u64(digits: &str, radix: u64) -> Option<u64> {
     Some(acc)
 }
 
-/// 当展开失败或语法解析失败时，按词法兜底提取可能发生赋值的目标变量名，防止保留旧安全值。
+/// 当展开失败或语法解析失败时，回退到词法扫描提取可能发生赋值的目标变量名，防止保留旧安全值。
 fn collect_fallback_written_targets(raw: &str, out: &mut Vec<String>) {
     collect_fallback_written_targets_inner(raw, out, 0);
 }

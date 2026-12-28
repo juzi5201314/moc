@@ -159,7 +159,6 @@ pub(super) async fn session_new(
             .await
             .map_err(to_rpc)?;
     }
-    info.permission = core.inner.effective_permission(info.permission);
     if let Some(host) = plugin_events::host_for(&core.inner, std::path::Path::new(&info.cwd)).await
     {
         let context = plugin_events::context_from_info(&info);
@@ -227,7 +226,11 @@ pub(super) async fn session_load(
         )
         .await
         .map_err(to_rpc)?;
-    result.session.permission = core.inner.effective_permission(result.session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut result.session)
+        .await
+        .map_err(to_rpc)?;
     if result.goal.is_some() {
         result.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
@@ -263,7 +266,11 @@ pub(super) async fn session_load_page(
         )
         .await
         .map_err(to_rpc)?;
-    result.session.permission = core.inner.effective_permission(result.session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut result.session)
+        .await
+        .map_err(to_rpc)?;
     if result.goal.is_some() {
         let record = core
             .inner
@@ -359,6 +366,7 @@ pub(super) async fn session_rewind(
         .await
         .map_err(to_rpc)?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
+    let change = record.permission_change.lock().await;
     let mut loaded = core
         .inner
         .sessions
@@ -370,6 +378,7 @@ pub(super) async fn session_rewind(
         )
         .await
         .map_err(to_rpc)?;
+    drop(change);
     let sync_res = sync_fusion_history_locked(core, &record, fusion_locks).await;
     emit_fusion_pending_if_changed(core, &params.session_id, &record, prev_pending).await;
     // 历史回退可能切回旧目标状态：统一摘除内存武装，由用户显式续跑或编辑。
@@ -392,7 +401,11 @@ pub(super) async fn session_rewind(
         .await
         .map_err(to_rpc)?;
     loaded.session.lock = None;
-    loaded.session.permission = core.inner.effective_permission(loaded.session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut loaded.session)
+        .await
+        .map_err(to_rpc)?;
     if loaded.goal.is_some() {
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
@@ -436,7 +449,6 @@ pub(super) async fn session_fork(
         .map_err(|error| write_lease_error(core, &info.id, &fork_record, error))?;
     core.inner.warm_mcp(Path::new(&info.cwd)).await;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
     Ok(SessionForkResult {
         session: info,
         restored_user,
@@ -507,7 +519,17 @@ async fn attach_snapshot(
         }
     };
     let runtime = core.inner.runtime(&params.session_id).await;
-    let hub = core.inner.session_hub(&params.session_id);
+    let source = core
+        .inner
+        .sessions
+        .permission_source(&params.session_id)
+        .await
+        .map_err(to_rpc)?;
+    let permission_root_id = if !Arc::ptr_eq(&source, &record) {
+        Some(source.state.lock().await.session.id.clone())
+    } else {
+        None
+    };
     if !read_only {
         let caps = core
             .inner
@@ -535,6 +557,11 @@ async fn attach_snapshot(
 
     // 原子冻结边界（严格遵守锁序 `record.state -> hub.state`）：
     // 只在锁内 O(1) 克隆 Arc 引用并注册新订阅，所有展开与 JSON 冻结全在锁外执行。
+    // 延迟至冻结前再创建 hub，避免在漫长 I/O 期间向并发 `session/list` 暴露空壳摘要。
+    let hub = core.inner.session_hub(&params.session_id);
+    if let Some(root_id) = permission_root_id {
+        let _ = hub.permission_root.set(root_id);
+    }
     let (
         mut session_info,
         lock_file_path,
@@ -546,8 +573,7 @@ async fn attach_snapshot(
         fusion_pending,
     ) = {
         let state = record.state.lock().await;
-        let mut info = state.session_info();
-        info.permission = core.inner.effective_permission(info.permission);
+        let info = state.session_info();
         let page_refs = params.include_history.then(|| {
             crate::session::SessionTable::freeze_page_refs(
                 &record,
@@ -556,6 +582,10 @@ async fn attach_snapshot(
                 runtime.goal_armed.is_armed(),
             )
         });
+        let cold_swarm = super::events::cold_swarm_status(
+            crate::session::root_swarm_status_for_sidecar(&record.paths.sidecar, &state),
+            false,
+        );
         let frozen_hub = hub.attach_and_freeze(
             ctx.connection_id(),
             effective_mode,
@@ -566,6 +596,8 @@ async fn attach_snapshot(
             Some(info.updated_at_ms),
             info.pending_plans,
             state.last_finish_reason.clone(),
+            state.last_finish_at_ms,
+            cold_swarm,
         );
         let has_prompt = state.prompt_sequence > 0;
         let prompt_suspended = state.review.as_ref().is_some_and(|cp| {
@@ -600,6 +632,8 @@ async fn attach_snapshot(
         )
     };
 
+    // 先订阅再读取根权限，避免子代理在附着期间错过权限变更通知。
+    session_info.permission = source.permission_snapshot().mode;
     let page_result = if let Some(refs) = frozen_page_refs {
         let refs = if unified {
             refs.display(&core.inner.sessions, Some(&agents))
@@ -626,7 +660,7 @@ async fn attach_snapshot(
         .await
         {
             Ok(Ok(mut page)) => {
-                page.session.permission = core.inner.effective_permission(page.session.permission);
+                page.session.permission = session_info.permission;
                 session_info = page.session.clone();
                 Some(Box::new(page))
             }
@@ -836,11 +870,13 @@ pub(super) async fn session_reask(
                     .lock_fusion_sidekicks(&inner, &record, &op.capabilities.frontend)
                     .await
                     .map_err(to_rpc)?;
+                let change = record.permission_change.lock().await;
                 let call = inner
                     .sessions
                     .prepare_reask(&params.session_id, &params.tool_call_id)
                     .await
                     .map_err(to_rpc)?;
+                drop(change);
                 // 截断完成立即同步并释放搭档锁，避免在交互问答期间长时间持有搭档提示锁。
                 let sync_res = sync_fusion_history_locked(&core_cloned, &record, fusion_locks).await;
                 emit_fusion_pending_if_changed(
@@ -893,7 +929,11 @@ pub(super) async fn session_reask(
                 .await
                 .map_err(to_rpc)?;
             loaded.session.lock = None;
-            loaded.session.permission = inner.effective_permission(loaded.session.permission);
+            inner
+                .sessions
+                .project_permission(&mut loaded.session)
+                .await
+                .map_err(to_rpc)?;
             inner
                 .runtime(&params.session_id)
                 .await
@@ -945,6 +985,7 @@ pub(super) async fn session_reask(
                             input: Vec::new(),
                             mode: None,
                             enter_plan: false,
+                            enter_goal: false,
                             grill: None,
                             agent_message: None,
                             goal_round: None,
@@ -1002,6 +1043,7 @@ pub(super) async fn session_redo(
         .await
         .map_err(to_rpc)?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
+    let change = record.permission_change.lock().await;
     let mut loaded = core
         .inner
         .sessions
@@ -1013,6 +1055,7 @@ pub(super) async fn session_redo(
         )
         .await
         .map_err(to_rpc)?;
+    drop(change);
     let sync_res = sync_fusion_history_locked(core, &record, fusion_locks).await;
     emit_fusion_pending_if_changed(core, &params.session_id, &record, prev_pending).await;
     core.inner
@@ -1032,7 +1075,11 @@ pub(super) async fn session_redo(
         .await
         .map_err(to_rpc)?;
     loaded.session.lock = None;
-    loaded.session.permission = core.inner.effective_permission(loaded.session.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut loaded.session)
+        .await
+        .map_err(to_rpc)?;
     if loaded.goal.is_some() {
         loaded.goal = goal_with_armed(&core.inner, &params.session_id, &record).await;
     }
@@ -1073,6 +1120,7 @@ pub(super) async fn session_unload(
     // unload_locked 要求调用方持有提示锁：进行中的提示会因运行时状态被移除而 panic 或写入失败，
     // 而且这里会先杀掉提示正在用的后台任务。和其它修改类 RPC 一样，拿不到锁就返回 SESSION_BUSY。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let _change = record.permission_change.lock().await;
     let runtime = core.inner.runtime(&params.session_id).await;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let state = record.state.lock().await.metadata();
@@ -1128,7 +1176,11 @@ pub(super) async fn session_rename(
         .await
         .map_err(to_rpc)?;
     info.lock = None;
-    info.permission = core.inner.effective_permission(info.permission);
+    core.inner
+        .sessions
+        .project_permission(&mut info)
+        .await
+        .map_err(to_rpc)?;
     Ok(info)
 }
 
@@ -1174,6 +1226,7 @@ pub(super) async fn session_delete(
         .await
         .map_err(to_rpc)?;
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
+    let _change = record.permission_change.lock().await;
     let runtime = core.inner.runtime(&params.session_id).await;
     core.inner
         .sessions
@@ -1211,6 +1264,7 @@ pub(super) async fn session_delete(
         .lock()
         .remove_session(&params.session_id);
     core.inner.runtimes.lock().await.remove(&params.session_id);
+    super::management::prune_deleted_session_meta(&core.inner, &params.session_id).await;
     Ok(Empty {})
 }
 
@@ -1234,6 +1288,7 @@ pub(super) async fn session_unlock(
         super::control::SessionAction::Unlock,
     )
     .await?;
+    let _change = record.permission_change.lock().await;
     if !core.inner.sessions.release_lease(&record)
         && let Some(info) = core.inner.sessions.lease_info(&params.session_id, &record)
     {

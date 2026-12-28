@@ -234,6 +234,7 @@ async fn disconnect_mid_stream_completes_and_persists_before_shutdown() {
                     }],
                     mode: None,
                     enter_plan: false,
+            enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -335,6 +336,7 @@ async fn reattach_mid_stream_recovers_live_operation_and_cross_connection_cancel
                     }],
                     mode: None,
                     enter_plan: false,
+            enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -466,6 +468,7 @@ async fn interaction_survives_disconnect_atomic_race_and_observe_rejected() {
                     }],
                     mode: None,
                     enter_plan: false,
+            enter_goal: false,
                     grill: None,
                     agent_message: None,
                     goal_round: None,
@@ -696,6 +699,7 @@ async fn slow_subscriber_lags_without_blocking_execution_or_healthy_sibling() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -852,6 +856,7 @@ async fn plan_approve_auto_execute_continues_after_initiator_disconnects() {
             }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,
@@ -943,6 +948,7 @@ async fn status_version_stays_monotonic_across_session_unload_and_reattach() {
         input: vec![InputPart::Text { text: text.into() }],
         mode: None,
         enter_plan: false,
+            enter_goal: false,
         grill: None,
         agent_message: None,
         goal_round: None,
@@ -1035,7 +1041,7 @@ async fn attach_with_include_side_data_bundles_and_degrades_gracefully() {
     assert!(serialized.get("plugins").is_none());
     assert!(serialized.get("mcp_status").is_none());
 
-    // 发送一轮对话使会话落盘，便于后续重启测试辅态失败降级。
+    // 发送一轮对话使会话持久化，便于后续重启测试辅态失败降级。
     client
         .handle
         .call::<SessionPrompt>(PromptParams {
@@ -1043,6 +1049,7 @@ async fn attach_with_include_side_data_bundles_and_degrades_gracefully() {
             input: vec![InputPart::Text { text: "你好".into() }],
             mode: None,
             enter_plan: false,
+            enter_goal: false,
             grill: None,
             agent_message: None,
             goal_round: None,

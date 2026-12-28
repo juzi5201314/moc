@@ -97,15 +97,17 @@ pub async fn run(args: UpdateArgs) -> Result<()> {
 
 impl Updater {
     fn new() -> Result<Self> {
+        let route = moc_core::config::network::update_route(&moc_core::CoreConfig::default().home)?;
         Self::with_api(
             format!("https://api.github.com/repos/{REPO}"),
             std::env::current_exe().context(t!("cli.update.no_exe").to_string())?,
+            route.client_builder(),
         )
     }
 
-    fn with_api(api_base: String, exe: PathBuf) -> Result<Self> {
+    fn with_api(api_base: String, exe: PathBuf, builder: reqwest::ClientBuilder) -> Result<Self> {
         moc_llm::ensure_tls_provider();
-        let client = reqwest::Client::builder()
+        let client = builder
             .user_agent(format!("moc-updater/{CURRENT_VERSION}"))
             .timeout(Duration::from_secs(300))
             .build()
@@ -327,13 +329,16 @@ impl Updater {
                 t!("cli.update.create_failed", path = tmp.display().to_string()).into_owned()
             })?;
         let result = (|| {
+            // 持锁到替换完成，清扫任务不能删除仍在写入的文件。
+            file.lock().with_context(|| {
+                t!("cli.update.write_failed", path = tmp.display().to_string()).into_owned()
+            })?;
             file.write_all(bytes).with_context(|| {
                 t!("cli.update.write_failed", path = tmp.display().to_string()).into_owned()
             })?;
             file.sync_all().with_context(|| {
                 t!("cli.update.write_failed", path = tmp.display().to_string()).into_owned()
             })?;
-            drop(file);
 
             #[cfg(unix)]
             {
@@ -350,32 +355,68 @@ impl Updater {
             replace_file(&tmp, &self.exe).context(t!("cli.update.replace_failed").to_string())?;
             Ok(())
         })();
+        drop(file);
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
         result
     }
 
-    #[cfg(windows)]
     fn cleanup_stale(&self) {
         let Some(dir) = self.exe.parent() else {
             return;
         };
-        let Some(name) = self.exe.file_name().and_then(|name| name.to_str()) else {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
-        let prefix = format!("{name}.old-");
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
+        let backup_prefix = self
+            .exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| format!("{name}.old-"));
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let temporary = name
+                .strip_prefix(".moc-update-")
+                .and_then(|s| s.split_once('-'))
+                .is_some_and(|(pid, stamp)| {
+                    valid_pid(pid) && stamp.len() == 19 && stamp.bytes().all(|b| b.is_ascii_digit())
+                });
+            // Windows 安装器用 GUID，内置更新器用 PID；没有可用的新程序时不能动回滚副本。
+            let backup = cfg!(windows)
+                && backup_prefix
+                    .as_deref()
+                    .and_then(|prefix| name.strip_prefix(prefix))
+                    .is_some_and(|s| {
+                        valid_pid(s) || (s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    })
+                && self.exe.symlink_metadata().is_ok_and(|m| m.is_file());
+            if !(temporary || backup) || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            if entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|mtime| {
+                    mtime.elapsed().unwrap_or_default() >= Duration::from_secs(86_400)
+                })
+                && let Ok(file) = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .open(entry.path())
+                && file.try_lock().is_ok()
+            {
+                let _ = std::fs::remove_file(entry.path());
             }
         }
     }
+}
 
-    #[cfg(not(windows))]
-    fn cleanup_stale(&self) {}
+fn valid_pid(value: &str) -> bool {
+    !value.starts_with('0')
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<u32>().is_ok()
 }
 
 #[cfg(unix)]
@@ -500,6 +541,42 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_only_removes_stale_unlocked_update_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("moc");
+        std::fs::write(&exe, b"installed").unwrap();
+        let updater = Updater::with_api(
+            String::new(),
+            exe.clone(),
+            reqwest::Client::builder().no_proxy(),
+        )
+        .unwrap();
+        let old = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+            path
+        };
+        let abandoned = old(".moc-update-123-1730000000000000000");
+        let pending = old(".moc-update-123-1730000000000000001");
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&pending)
+            .unwrap();
+        lock.lock().unwrap();
+        let recent = dir.path().join(".moc-update-123-1730000000000000002");
+        std::fs::write(&recent, []).unwrap();
+        let unrelated = old(".moc-update-123-notes");
+        let backup = old("moc.old-notes");
+        updater.cleanup_stale();
+        assert!(!abandoned.exists());
+        assert!(pending.exists() && recent.exists() && unrelated.exists() && backup.exists());
+        assert_eq!(std::fs::read(exe).unwrap(), b"installed");
+    }
+    #[test]
     fn parses_version_tags() {
         assert_eq!(parse_tag("v1.2.3"), Some(Version::new(1, 2, 3)));
         assert_eq!(parse_tag("1.2.3-rc.2"), Version::parse("1.2.3-rc.2").ok());
@@ -598,6 +675,7 @@ mod tests {
             let updater = Updater::with_api(
                 format!("{}/repos/test/moc", server.uri()),
                 PathBuf::from("unused"),
+                reqwest::Client::builder().no_proxy(),
             )
             .unwrap();
             assert_eq!(
@@ -691,8 +769,12 @@ mod tests {
             .mount(&server)
             .await;
 
-        let updater =
-            Updater::with_api(format!("{}/repos/test/moc", server.uri()), exe.clone()).unwrap();
+        let updater = Updater::with_api(
+            format!("{}/repos/test/moc", server.uri()),
+            exe.clone(),
+            reqwest::Client::builder().no_proxy(),
+        )
+        .unwrap();
         updater.execute(None, UpdateChannel::Stable).await.unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), payload);

@@ -729,7 +729,7 @@ describe("command-params 结构化参数引擎", () => {
       caret: "/plan ".length,
     });
 
-    // 4. 方案 A 分流：已有正文时 `/swarm`、`/plan`、`/goal`、`/model`、`/autonomy` 可用，`/new` 置灰；
+    // 4. 输入框含正文分流：已有正文时 `/swarm`、`/plan`、`/goal`、`/model`、`/autonomy` 可用，`/new` 置灰；
     //    `/swarm` 的无正文子分支（默认/off）在二级菜单置灰。
     const bodyEntries = buildCommandEntries(
       "重构代码 /",
@@ -770,7 +770,7 @@ describe("command-params 结构化参数引擎", () => {
       expect(stage2BeforeBody.items.find((i) => i.value === "pause")?.disabledReason).toBeTruthy();
     }
 
-    // 6. 从正文中间剥离只读命令 `/model` 时自动收敛多余空格，保持原正文连贯。
+    // 6. 从正文中间剥离只读命令 `/model` 时自动合并多余空格，保持原正文连贯。
     const midText = "重构 /mo 模块";
     const midTrigger = findSlashTrigger(midText, "重构 /mo".length, all);
     if (!midTrigger) throw new Error("expected mid trigger");
@@ -968,7 +968,7 @@ describe("command-params 结构化参数引擎", () => {
       ],
     };
 
-    // 不在窄二级菜单平铺模型列表，也不走阶段二平铺候选（由 composer-bar 的只读模型选择器承接）。
+    // 不在窄二级菜单平铺模型列表，也不走阶段二平铺候选（由 composer-bar 的只读模型选择器处理）。
     expect(buildSubmenuItems(compactCmd, BASE_CTX).flat).toEqual([]);
     expect(resolveStage2("/compact ", 9, [compactCmd], undefined, BASE_CTX)).toBeNull();
 

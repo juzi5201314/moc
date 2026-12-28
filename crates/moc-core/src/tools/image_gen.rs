@@ -2,7 +2,7 @@
 //!
 //! 仅在 `[models.roles].image_gen` 显式选定已启用的生图模型后对会话暴露；
 //! 复用 `moc_llm::Client::generate_images` 同时兼容 OpenAI Images API 与 Gemini 原生协议，
-//! 默认将高清原图落盘至 `artifact://images/`（Ask/Plan 只读模式亦可用），
+//! 默认将高清原图保存至 `artifact://images/`（Ask/Plan 只读模式亦可用），
 //! 指定 `output_path` 写入工作区时严格执行沙盒写权限检查。
 
 use std::path::{Path, PathBuf};
@@ -575,7 +575,7 @@ fn build_params(
             }
         }
     }
-    // 指定工作区落盘格式时尽量让 OpenAI 协议上游直接输出对应格式，减少扩展名不一致。
+    // 指定工作区输出格式时尽量让 OpenAI 协议上游直接输出对应格式，减少扩展名不一致。
     if protocol != Protocol::GeminiGenerateContent
         && params.output_format.is_none()
         && let Some(target) = output_path
@@ -900,7 +900,7 @@ fn build_workspace_output_path(
         Some("jpg" | "jpeg") if detected_ext == "jpg" => requested_ext.as_deref().unwrap_or("jpg"),
         Some("webp") if detected_ext == "webp" => "webp",
         Some("gif") if detected_ext == "gif" => "gif",
-        // 省略扩展名或上游返回了与请求扩展名不符的实际格式时，按真实格式落盘，避免坏图/打不开。
+        // 省略扩展名或上游返回了与请求扩展名不符的实际格式时，按真实格式保存，避免坏图/打不开。
         _ => detected_ext,
     };
     let filename = if total > 1 {
@@ -1325,6 +1325,7 @@ image_gen = true
                 .unwrap(),
         );
         let plugins = core.inner.project_plugins(&cwd).await.unwrap();
+        let epoch = core.inner.sessions.permission(&info.id).await.unwrap();
         let base_ctx = ToolCtx {
             session_id: info.id.clone(),
             prompt_id: "p_1".into(),
@@ -1351,18 +1352,24 @@ image_gen = true
             user_initiated: true,
             goal_round: None,
             nested: false,
+            delivery: None,
             cancel: cancel.clone(),
             guard: crate::service::prompt::guard::PromptGuard::new(cancel.child_token(), None),
             jobs: Arc::clone(&runtime.jobs),
+            execution_started: Arc::default(),
+            replay_dispatch: None,
             mcp: manager,
             skills: Arc::new(crate::skills::SkillIndex::default()),
             plugins,
             model: "oa/chat".into(),
             accepts_image: true,
             tool_call_id: "call_1".into(),
+            tool_owner: None,
+            resume_wait: None,
             loaded_skills: Arc::clone(&runtime.loaded_skills),
             sandbox_support: crate::sandbox::SandboxSupport::full_only(),
-            sandbox_grants: Arc::clone(&runtime.sandbox_grants),
+            sandbox_grants: runtime.sandbox_grants(&epoch),
+            permission_epoch: epoch,
             call_grants: crate::sandbox::SandboxGrants::default(),
             sandbox_scratch: runtime.sandbox_scratch.clone(),
         };

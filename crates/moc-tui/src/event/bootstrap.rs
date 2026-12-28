@@ -379,11 +379,12 @@ pub(super) fn refresh_git_branch(app: &App, cwd: &str) {
     let events = app.events.clone();
     let cwd = cwd.to_owned();
     moc_shared::task::spawn(async move {
-        let Ok(output) = tokio::process::Command::new("git")
-            .args(["rev-parse", "--abbrev-ref", "HEAD"])
-            .current_dir(&cwd)
-            .output()
-            .await
+        let Ok(output) =
+            tokio::process::Command::from(moc_shared::shell::ChildKind::Git.command("git"))
+                .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                .current_dir(&cwd)
+                .output()
+                .await
         else {
             return;
         };
