@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Popover, PopoverAnchor } from "@/components/ui/popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
-import { commandToken } from "@/lib/slash";
+import { commandToken, sessionCommandContext } from "@/lib/slash";
 import { createView } from "@/lib/transcript-model";
 import type { SessionInfo, TodoItem } from "@/protocol/types";
 import type { PendingItem } from "@/store/composer";
@@ -65,13 +65,13 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
       useSessions.setState({ draftSession: { ...draft, permission } });
     });
   try {
-    useSessions.setState({ draftSession: { ...draft, permission: "workspace" } });
+    useSessions.setState({ draftSession: draft });
     usePermissions.setState({
       byKey: {
         "cwd:/repo": {
           options: {
             version: "policy",
-            default_mode: "full",
+            default_mode: "workspace",
             current: "workspace",
             modes: (["full", "yolo", "workspace", "workspace_only", "landlock"] as const).map(
               (mode) => ({ mode, available: true, protections: [] }),
@@ -82,6 +82,8 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
     });
     const view = render(<SessionOptions sessionId="draft-session" />);
     const trigger = view.getByRole("button");
+    expect(trigger.textContent).toContain("Workspace");
+    expect(sessionCommandContext("draft-session").permission).toBe("workspace");
     const openMenu = () => fireEvent.keyDown(trigger, { key: "Enter" });
     openMenu();
     const full = view.getByRole("menuitem", { name: /Full access/ });
@@ -97,6 +99,7 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
     expect(setPermission).toHaveBeenLastCalledWith("draft-session", "yolo");
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(trigger.textContent).toContain("YOLO");
+    expect(sessionCommandContext("draft-session").permission).toBe("yolo");
     fireEvent.keyDown(toggle, { key: "Enter" });
     expect(setPermission).toHaveBeenLastCalledWith("draft-session", "full");
     expect(view.getByRole("switch").getAttribute("aria-checked")).toBe("false");

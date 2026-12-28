@@ -55,6 +55,7 @@ import {
   openSession,
   redo,
   rewind,
+  setDraftCwd,
   setSessionModel,
   setSessionPermission,
   syncEntryIds,
@@ -282,13 +283,13 @@ const permissionOptions = {
 };
 
 it("草稿首发不接受服务端以 Full 替换所选的 Landlock", async () => {
-  prefsMock.update({ permission: "landlock" });
   vi.mocked(rpc.call).mockImplementation(async (method) => {
     if (method === "session/permission_options") return permissionOptions;
     if (method === "session/new") return previous;
     return {};
   });
   const draft = createQuickSession();
+  await setSessionPermission(draft.id, "landlock");
   await sendPrompt(draft.id, [{ type: "text", text: "保留草稿" }]);
   expect(rpc.call).toHaveBeenCalledWith(
     "session/new",
@@ -481,47 +482,60 @@ it("草稿技能状态原位更新，结束后保留且后续失败不覆盖先�
   expect(useTabs.getState().active).toBe(draft.id);
 });
 
-it("新草稿权限默认 full，记住上次切换，且未改动草稿会同步延迟加载的偏好", async () => {
-  useConnection.setState({ config });
-  const initial = createQuickSession();
-  expect(initial.permission).toBe("full");
-  expect(useSessions.getState().draftSession?.permission).toBe("full");
-
-  // 模拟 web.toml 在首屏草稿创建之后读回：未主动改过的草稿自动同步。
-  prefsMock.update({ permission: "workspace" });
-  expect(useSessions.getState().draftSession?.permission).toBe("workspace");
-  expect(useTranscript.getState().bySession["draft-session"].info.permission).toBe("workspace");
-
-  // 在草稿主动切换权限后，持久化到偏好且不再被外来偏好更新覆盖。
-  vi.mocked(rpc.call).mockResolvedValueOnce(permissionOptions);
-  await setSessionPermission("draft-session", "workspace_only");
-  expect(prefsMock.state.set).toHaveBeenCalledWith({ permission: "workspace_only" });
-  expect(useSessions.getState().draftSession?.permission).toBe("workspace_only");
-  prefsMock.update({ permission: "full" });
-  expect(useSessions.getState().draftSession?.permission).toBe("workspace_only");
-
-  // 在真实会话主动切换权限成功后记住该选择；clearGrants 不改记忆。
+it("切换已有会话的权限不影响其他工作区新会话的首发", async () => {
   useTranscript.getState().ensureView(previous);
-  vi.mocked(rpc.call).mockResolvedValueOnce(permissionOptions);
-  vi.mocked(rpc.call).mockResolvedValueOnce({ ...previous, permission: "workspace" });
+  vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/permission_options") return permissionOptions;
+    if (method === "session/set_permission") return { ...previous, permission: "workspace" };
+    if (method === "session/new") return { ...previous, id: "new", cwd: "/other" };
+    return { jobs: [], plugins: [], agents: [], servers: [] };
+  });
   await setSessionPermission(previous.id, "workspace");
-  expect(prefsMock.state.permission).toBe("workspace");
-
-  vi.mocked(prefsMock.state.set).mockClear();
-  vi.mocked(rpc.call).mockResolvedValueOnce({ ...previous, permission: "workspace" });
+  expect(useTranscript.getState().bySession[previous.id].info.permission).toBe("workspace");
   await setSessionPermission(previous.id, "workspace", true);
+
+  const draft = createQuickSession("/other");
+  // 旧版 web.toml 在草稿创建后才读回，也不能覆盖该目录的配置。
+  prefsMock.update({ permission: "workspace" });
+  await sendPrompt(draft.id, [{ type: "text", text: "新会话" }]);
+  expect(rpc.call).toHaveBeenCalledWith("session/permission_options", { cwd: "/other" });
+  expect(rpc.call).toHaveBeenCalledWith(
+    "session/new",
+    expect.objectContaining({ cwd: "/other", permission: "full", policy_version: "test-policy" }),
+  );
+  expect(prefsMock.state.set).not.toHaveBeenCalled();
+  expect(useTranscript.getState().bySession[previous.id].info.permission).toBe("workspace");
+});
+
+it("草稿的手动权限只在本次有效，新建和切换目录都使用目标项目默认值", async () => {
+  prefsMock.update({ permission: "workspace" });
+  const draft = createQuickSession("/repo");
+  vi.mocked(rpc.call).mockResolvedValueOnce(permissionOptions);
+  await setSessionPermission(draft.id, "yolo");
+  setDraftCwd("/repo");
+  expect(useSessions.getState().draftSession?.permission).toBe("yolo");
+  createQuickSession("/repo");
+  expect(useSessions.getState().draftSession?.permission).toBeUndefined();
+  await setSessionPermission(draft.id, "landlock");
+  setDraftCwd("/project");
+  expect(useSessions.getState().draftSession?.permission).toBeUndefined();
+  expect(useTranscript.getState().bySession[draft.id].info.permission).toBeUndefined();
   expect(prefsMock.state.set).not.toHaveBeenCalled();
 
-  // 下次新建草稿复用上次记住的权限。
-  const next = createQuickSession();
-  expect(next.permission).toBe("workspace");
-  expect(useSessions.getState().draftSession?.permission).toBe("workspace");
-
-  await setSessionPermission("draft-session", "yolo");
-  expect(prefsMock.state.set).toHaveBeenCalledWith({ permission: "yolo" });
-  expect(createQuickSession().permission).toBe("yolo");
-  await setSessionPermission("draft-session", "full");
-  expect(createQuickSession().permission).toBe("full");
+  vi.mocked(rpc.call).mockImplementation(async (method) => {
+    if (method === "session/permission_options") {
+      return { ...permissionOptions, default_mode: "workspace_only" };
+    }
+    if (method === "session/new") {
+      return { ...previous, cwd: "/project", permission: "workspace_only" };
+    }
+    return { jobs: [], plugins: [], agents: [], servers: [] };
+  });
+  await sendPrompt(draft.id, [{ type: "text", text: "按项目配置启动" }]);
+  expect(rpc.call).toHaveBeenCalledWith(
+    "session/new",
+    expect.objectContaining({ cwd: "/project", permission: "workspace_only" }),
+  );
 });
 
 it("回退首条消息隐藏空会话，重发后立即重新出现在侧栏且不受旧刷新覆盖", async () => {

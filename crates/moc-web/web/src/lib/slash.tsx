@@ -60,7 +60,7 @@ import {
 } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePanel } from "@/store/panel";
-import { permissionKey, usePermissions } from "@/store/permissions";
+import { draftPermission, permissionKey, usePermissions } from "@/store/permissions";
 import { useSessions } from "@/store/sessions";
 import { useTranscript } from "@/store/transcript";
 import { openSettings, useUi } from "@/store/ui";
@@ -140,6 +140,7 @@ export function sessionCommandContext(sessionId: string): CommandContext {
   const view = useTranscript.getState().bySession[sessionId];
   const info = view?.info;
   const draft = isDraft ? useSessions.getState().draftSession : undefined;
+  const policy = usePermissions.getState().byKey[permissionKey(sessionId, draft?.cwd)]?.options;
   const swarm = view?.swarm;
   const swarmPresent = Boolean(swarm);
   const swarmActive = Boolean(swarm && swarm.phase !== "off");
@@ -186,13 +187,8 @@ export function sessionCommandContext(sessionId: string): CommandContext {
       view?.running || view?.mainOperationId || view?.activeOperationId || activeAgents,
     ),
     autonomy: isDraft ? (draft?.autonomy ?? info?.autonomy) : info?.autonomy,
-    permission: isDraft ? (draft?.permission ?? info?.permission) : info?.permission,
-    permissionModes: usePermissions
-      .getState()
-      .byKey[permissionKey(sessionId, draft?.cwd)]?.options?.modes.filter(
-        (option) => option.available,
-      )
-      .map((option) => option.mode),
+    permission: draft && policy ? draftPermission(draft, policy) : info?.permission,
+    permissionModes: policy?.modes.filter((option) => option.available).map((option) => option.mode),
   };
 }
 

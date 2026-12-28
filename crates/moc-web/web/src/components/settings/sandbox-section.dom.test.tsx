@@ -48,6 +48,42 @@ afterEach(() => {
   useI18n.setState({ locale: initialLocale });
 });
 
+it("默认模式用短标签分段显示，保留 Landlock 说明和工作区读取范围开关", () => {
+  const write = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const doc = makeDoc();
+  const path = ["sandbox", "default_mode"];
+  doc.fields = [
+    {
+      path,
+      tab: "sandbox",
+      advanced: false,
+      label: "Default Mode",
+      description: "新会话的初始隔离级别。",
+      kind: {
+        type: "choice",
+        options: [
+          { value: "full", label: "Full" },
+          { value: "workspace", label: "Workspace" },
+          { value: "workspace_only", label: "工作区 · 限制外部读取" },
+          { value: "landlock", label: "Landlock · 轻量写保护" },
+        ],
+      },
+    },
+  ];
+  const view = render(<SandboxSection doc={doc} fields={doc.fields} onlyMatched />);
+  expect(view.getByRole("button", { name: "Full", pressed: true })).toBeTruthy();
+  const landlock = view.getByRole("button", { name: "Landlock" });
+  expect(landlock.title).toBe("Landlock · 轻量写保护");
+  fireEvent.click(landlock);
+  expect(write).toHaveBeenCalledWith(path, "landlock");
+
+  doc.document = { sandbox: { default_mode: "workspace_only" } };
+  view.rerender(<SandboxSection doc={doc} fields={doc.fields} onlyMatched />);
+  expect(view.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+  fireEvent.click(view.getByRole("switch", { name: "限制外部读取", checked: true }));
+  expect(write).toHaveBeenCalledWith(path, "workspace");
+});
+
 it("支持添加允许目录、切换正则模式即时可视化、一键修复与实时试测", () => {
   const writeSpy = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
   const doc = makeDoc(["/tmp"], ["git push"]);

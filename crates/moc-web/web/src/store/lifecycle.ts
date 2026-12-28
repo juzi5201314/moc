@@ -1000,7 +1000,7 @@ export function createQuickSession(
       ? useTranscript.getState().bySession[activeId]?.info
       : undefined;
   const { list } = useSessions.getState();
-  const { workspaces, permission } = usePrefs.getState();
+  const { workspaces } = usePrefs.getState();
   const config = useConnection.getState().config;
   const cwd =
     targetCwd ??
@@ -1026,7 +1026,6 @@ export function createQuickSession(
     grill: "off",
     fast_mode: fast,
     engine_locked: false,
-    permission,
     created_at_ms: now,
     updated_at_ms: now,
   };
@@ -1038,7 +1037,6 @@ export function createQuickSession(
     plan: false,
     grill: "off",
     fast,
-    permission,
   });
   useTranscript.getState().drop(draftInfo.id);
   useTranscript.getState().ensureView(draftInfo);
@@ -1074,7 +1072,8 @@ function applyInfo(info: SessionInfo): void {
 
 /** 欢迎页切换工作目录：保留模型与输入，重新查询权限，并预热新目录的 MCP 状态。 */
 export function setDraftCwd(cwd: string): void {
-  patchDraft({ cwd, permissionTouched: false, useProjectPermission: true }, { cwd });
+  if (useSessions.getState().draftSession?.cwd === cwd) return;
+  patchDraft({ cwd, permission: undefined }, { cwd, permission: undefined });
   invalidatePermissions();
   if (cwd) {
     void useMcp
@@ -1175,10 +1174,7 @@ export async function setSessionPermission(
   requireAvailable(options, permission);
   if (sessionId === "draft-session") {
     if (!draft || draft !== useSessions.getState().draftSession) throw new Error(t("perm.refresh"));
-    patchDraft({ permission, permissionTouched: true }, { permission });
-    if (usePrefs.getState().permission !== permission) {
-      usePrefs.getState().set({ permission });
-    }
+    patchDraft({ permission }, { permission });
     return;
   }
   const info = await rpc
@@ -1197,9 +1193,6 @@ export async function setSessionPermission(
     throw new Error(t("perm.refresh"));
   }
   applyInfo(info);
-  if (!clearGrants && usePrefs.getState().permission !== info.permission) {
-    usePrefs.getState().set({ permission: info.permission });
-  }
 }
 
 /** 切换模型（selector 可带 `:level`）；返回 core 的容量检查结果供调用方提示。 */
@@ -1716,14 +1709,6 @@ useConnection.subscribe((state, previous) => {
     useTranscript.getState().mutate("draft-session", (view) => {
       view.info.model = state.config?.default_model ?? "";
     });
-  }
-});
-
-usePrefs.subscribe((state, previous) => {
-  if (state.permission === previous.permission) return;
-  const draft = useSessions.getState().draftSession;
-  if (draft && !draft.permissionTouched) {
-    patchDraft({ permission: state.permission }, { permission: state.permission });
   }
 });
 

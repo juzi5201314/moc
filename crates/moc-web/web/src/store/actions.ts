@@ -145,7 +145,6 @@ async function materialize(sessionId: string): Promise<string> {
   if (!draft) throw new Error(t("perm.refresh"));
   const options = await permissionOptions(sessionId, draft.cwd);
   if (useSessions.getState().draftSession !== draft) throw new Error(t("perm.refresh"));
-  if (!draft.permissionTouched) requireAvailable(options, options.default_mode);
   const permission = draftPermission(draft, options);
   requireAvailable(options, permission);
   const localNotes =

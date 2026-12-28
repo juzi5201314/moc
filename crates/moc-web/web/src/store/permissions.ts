@@ -71,16 +71,7 @@ export function usePermissionOptions(id: string, cwd?: string) {
 }
 
 export function draftPermission(value: DraftSession, options: Options): SessionPermission {
-  // 没有用户明确改选时，旧的宿主权限偏好不能替项目取消沙盒。
-  if (value.permissionTouched) return value.permission;
-  const project = options.modes.find((item) => item.mode === options.default_mode);
-  if (value.useProjectPermission || !project?.available) return options.default_mode;
-  if (
-    (value.permission === "full" || value.permission === "yolo") &&
-    options.default_mode !== "full"
-  )
-    return options.default_mode;
-  return value.permission;
+  return value.permission ?? options.default_mode;
 }
 
 export function requireAvailable(options: Options, mode: SessionPermission) {

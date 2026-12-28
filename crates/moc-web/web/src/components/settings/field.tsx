@@ -1013,6 +1013,7 @@ export function FieldRow({
     const isDefaultState = !overridden;
 
     if (field.path.join(".") === "sandbox.default_mode") {
+      compactControl = true;
       const workspace = options.some((opt) => opt.value === "workspace");
       const strict = options.some((opt) => opt.value === "workspace_only");
       const inWorkspace = effectiveText === "workspace" || effectiveText === "workspace_only";
@@ -1021,13 +1022,19 @@ export function FieldRow({
       const selected = effectiveText === "workspace_only" ? "workspace" : effectiveText;
       const choices = options
         .filter((opt) => opt.value !== "workspace_only" || !workspace)
-        .map((opt) => ({
-          value: opt.value === "workspace_only" ? "workspace" : opt.value,
-          label: opt.value === "workspace_only" ? t("perm.workspace") : choiceLabel(opt),
-        }));
+        .map((opt) => {
+          if (opt.value === "workspace_only") {
+            return { value: "workspace", label: t("perm.workspace"), title: opt.label };
+          }
+          if (opt.value === "landlock") {
+            return { value: opt.value, label: t("perm.landlock"), title: opt.label };
+          }
+          return { value: opt.value, label: choiceLabel(opt) };
+        });
       editor = (
-        <div className="flex flex-col items-end gap-2">
+        <div className="flex min-w-0 flex-col items-start gap-2 md:items-end">
           <SegmentedControl
+            className="flex-nowrap max-md:[&>button]:px-2"
             ariaLabel={field.label}
             value={selected}
             options={choices}
