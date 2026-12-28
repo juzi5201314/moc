@@ -133,7 +133,15 @@ pub fn handle_event(app: &mut App, connection: &EmbeddedConnection, event: AppEv
                             .reviews
                             .last()
                             .is_some_and(|r| r.summary.phase.running());
+                        let old = state.risk().cloned();
                         state.audits = data.reviews;
+                        if old.as_ref() != state.risk() {
+                            state.risk_confirm = None;
+                            state.supplement = None;
+                        }
+                        if state.needs_input() && state.audit_request == 1 {
+                            state.tab = crate::modal::PlanTab::Review;
+                        }
                         if previous.as_deref() != state.review_base() && state.diff_pair.is_none() {
                             crate::event::request_plan_diff(app, connection, id);
                         }

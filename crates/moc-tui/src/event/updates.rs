@@ -392,6 +392,9 @@ pub(super) fn apply_update_and_refresh(
                     || r.summary.round != review.round
             })
         }
+        (SessionUpdate::PlanUpdated { plan }, Some(Modal::Plan { state })) => {
+            state.plan_id == plan.plan_id
+        }
         _ => false,
     };
     let prompt_finished = matches!(&update, SessionUpdate::PromptFinished { .. });
@@ -469,7 +472,15 @@ pub(super) fn restore_review(app: &mut App, review: moc_protocol::PlanReviewSumm
                 conclusion: Box::new(conclusion),
             },
         );
-    } else if review.plan_id.is_none() || review.phase.running() {
+    } else if review.plan_id.is_none()
+        || review.phase.running()
+        || matches!(
+            review.phase,
+            moc_protocol::PlanReviewPhase::NeedsInput
+                | moc_protocol::PlanReviewPhase::Failed
+                | moc_protocol::PlanReviewPhase::Suspended
+        )
+    {
         apply_update(
             app,
             SessionUpdate::PlanReviewUpdated {
@@ -845,7 +856,14 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             if let Some(Modal::Plan { state }) = app.modal.as_mut()
                 && review.plan_id.as_ref() == Some(&state.plan_id)
             {
-                if !state.review_busy && review.phase.running() {
+                state.invalidate_review_actions();
+                if !state.review_busy && review.phase.running()
+                    || matches!(
+                        review.phase,
+                        moc_protocol::PlanReviewPhase::NeedsInput
+                            | moc_protocol::PlanReviewPhase::Failed
+                    )
+                {
                     state.review_model = None;
                     state.tab = crate::modal::PlanTab::Review;
                 }
@@ -861,6 +879,9 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                         summary: *review,
                         focus: None,
                         rounds: Vec::new(),
+                        action: None,
+                        recovery: None,
+                        can_resume: false,
                     });
                 }
             } else if review.impossible.is_none() && !review.phase.running() {
@@ -869,7 +890,11 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                         "{} · {} {}",
                         t!("tui.plan.tab_review"),
                         crate::modal::review_label(review.phase),
-                        review.detail
+                        if review.phase == moc_protocol::PlanReviewPhase::NeedsInput {
+                            t!("tui.plan.review_next").into_owned()
+                        } else {
+                            review.detail
+                        }
                     ),
                     NoteTone::Info,
                 );
@@ -897,6 +922,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             if let Some(Modal::Plan { state }) = app.modal.as_mut()
                 && state.plan_id == plan.plan_id
             {
+                state.invalidate_review_actions();
                 state.status = plan.status;
                 state.version = plan.version;
                 state.previous_plan_id = plan.previous_plan_id;

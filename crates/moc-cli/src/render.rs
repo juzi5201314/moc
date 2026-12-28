@@ -257,6 +257,9 @@ impl Renderer {
             SessionUpdate::PlanReviewUpdated { review } => {
                 if !review.phase.running() && review.impossible.is_none() {
                     let _ = writeln!(out, "[Plan · {:?}] {}", review.phase, review.detail);
+                    if review.phase == moc_protocol::PlanReviewPhase::NeedsInput {
+                        let _ = writeln!(out, "{}", t!("core.err.review_risk"));
+                    }
                 }
             }
             SessionUpdate::PlanImpossible { conclusion } => {

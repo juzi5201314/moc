@@ -1053,6 +1053,22 @@ review_focus = { zh = "审查重点", en = "Focus" }
 review_empty = { zh = "独立审查会核对用户需求和代码，自动修订并复核计划。按 Enter 开始，或按 f 输入审查重点。", en = "Check the plan against requirements and code, revise, and verify. Press Enter to start or f to set a focus." }
 review_start = { zh = "开始审查", en = "Start review" }
 review_cancel = { zh = "停止审查", en = "Stop review" }
+review_access = { zh = "审查与仲裁使用 Full（非 YOLO），可联网，运行 Bash 及已启用的 Fetch、MCP，可读写本机或远程数据。", en = "Review and arbitration use Full (not YOLO), networking, Bash and enabled Fetch and MCP tools. Local and remote data can be read or modified." }
+review_input = { zh = "需要补充信息", en = "Needs input" }
+review_next = { zh = "请在计划审查页按 Enter 补充材料，按 n 重新审查（另计用量），或按 r 返回计划修订或确认风险执行。", en = "In Review, press Enter to supply evidence, n for a separately billed review, or r to revise or accept risk and run." }
+review_continue = { zh = "补充并继续", en = "Supply and continue" }
+review_confirm = { zh = "仍有未核实的风险。按 Y 接受风险并按所选方式执行，Esc 取消。审查结论不变。", en = "Unverified risks remain. Press Y to accept risk and run as selected, or Esc to cancel. The verdict is unchanged." }
+review_confirm_short = { zh = "确认风险并执行", en = "Accept risk and run" }
+review_supply = { zh = "补充材料（Enter 提交，Esc 取消）", en = "Additional information (Enter submit, Esc cancel)" }
+check_pending = { zh = "待补证", en = "Pending evidence" }
+check_verified = { zh = "已核实", en = "Verified" }
+check_acceptance = { zh = "实施后验收", en = "Verify after implementation" }
+review_attempts = { zh = "已尝试", en = "Already tried" }
+review_legacy = { zh = "旧审查仍有验证限制，请重新审查。", en = "Legacy review has verification gaps. Start a new review." }
+review_child = { zh = "最后一轮从审查子会话恢复。", en = "Final round recovered from the review session." }
+review_unavailable = { zh = "最后一轮详情不可用，计数仅代表已核实的历史。请重新审查。", en = "Final round unavailable. Counts only cover verified history. Start a new review." }
+review_resume = { zh = "退出面板后用 /retry 恢复原审查；按 Enter 会另开审查并重新计费。", en = "Close this panel and use /retry to resume. Enter starts a separately billed review." }
+review_restart = { zh = "请查看失败原因并修订，或按 Enter 重新审查（另计用量）。", en = "Inspect the failure and revise, or press Enter for a separately billed review." }
 review_open = { zh = "待解决", en = "Open" }
 review_dismissed = { zh = "已排除", en = "Dismissed" }
 review_reviewing = { zh = "审查中", en = "Reviewing" }

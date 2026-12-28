@@ -352,6 +352,56 @@ async fn plan_review_tab_preserves_focus_and_locks_submitted_actions() {
 }
 
 #[tokio::test]
+async fn plan_review_needs_input_keeps_approval_separate_from_supplement() {
+    let mut h = PlanHarness::new().await;
+    h.write_and_review().await;
+    let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
+        panic!("缺少审阅弹窗")
+    };
+    state.tab = crate::modal::PlanTab::Review;
+    let token = moc_protocol::PlanReviewAction {
+        session_id: h.app.session.as_ref().unwrap().id.clone(),
+        plan_id: state.plan_id.clone(),
+        version: state.version,
+        review_id: "r".into(),
+        round: 3,
+        submission: "plan".into(),
+        checkpoint: "checkpoint".into(),
+    };
+    state.audits.push(serde_json::from_value(serde_json::json!({
+        "summary":{"plan_id":state.plan_id,"review_id":"r","model":"test","phase":"needs_input","round":3,"started_at_ms":0,"elapsed_ms":0,"tokens":0,"open":0,"resolved":10,"suggestions":0,"detail":"需用户材料"},
+        "action":token,"rounds":[]
+    })).unwrap());
+    h.key(KeyCode::Enter);
+    h.key(KeyCode::Char('证'));
+    let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(state.supplement.as_ref().unwrap().text, "证");
+    h.key(KeyCode::Esc);
+    h.key(KeyCode::Char('r'));
+    let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
+        unreachable!()
+    };
+    state.focus = crate::modal::PlanControl::Run;
+    h.key(KeyCode::Enter);
+    let Some(Modal::Plan { state }) = h.app.modal.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(state.risk_confirm.as_ref().unwrap().1, token);
+    assert!(!state.submitting);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(48, 18)).unwrap();
+    terminal
+        .draw(|f| render::draw(f, &mut h.app, &mut render::ScrollbackView::new()))
+        .unwrap();
+    h.key(KeyCode::Esc);
+    assert!(
+        matches!(&h.app.modal, Some(Modal::Plan{state}) if state.risk_confirm.is_none() && !state.submitting)
+    );
+    h.close().await;
+}
+
+#[tokio::test]
 async fn plan_review_preserves_model_and_loaded_history() {
     let mut h = PlanHarness::new().await;
     let plan = h.write_and_review().await;

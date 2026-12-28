@@ -606,8 +606,16 @@ pub(super) fn plan_lines(
             ("[ ]", t!("tui.plan.round")),
             ("r", t!("tui.hint.view_plan")),
             (
-                "enter",
-                if state.review_busy {
+                if state.risk_confirm.is_some() {
+                    "Y"
+                } else {
+                    "enter"
+                },
+                if state.risk_confirm.is_some() {
+                    t!("tui.plan.review_confirm_short")
+                } else if state.needs_input() {
+                    t!("tui.plan.review_continue")
+                } else if state.review_busy {
                     t!("tui.plan.review_cancel")
                 } else {
                     t!("tui.plan.review_start")
