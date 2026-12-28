@@ -355,7 +355,7 @@ function historyCursor(page: SessionLoadPageResult): string | undefined {
 
 function historyWindow(page: SessionLoadPageResult) {
   const count = page.chat?.earlier_turns;
-  const beforeId = historyCursor(page);
+  const beforeId = page.partial_user?.id ?? historyCursor(page);
   if (!count || !beforeId) return undefined;
   const outline = page.chat?.earlier_outline;
   return outline?.length ? { beforeId, count, outline } : { beforeId, count };
@@ -398,16 +398,18 @@ function applySnapshotToStores(
       view.historySnapshot = historySnapshot;
       view.loadingOlder = false;
       if (!keepHistory) {
+        const partial = page.partial_user;
+        view.partialUserId = partial?.id;
         view.blocks = entriesToBlocks(
-          page.entries,
+          partial ? [partial, ...page.entries] : page.entries,
           page.child_calls ?? [],
           "p0-",
           page.chat ?? undefined,
         );
-        view.diffs = historyDiffs(view.blocks);
+        view.diffs = historyDiffs(view.blocks, page.chat?.earlier_changes);
         view.olderFailed = false;
         view.historyWindow = historyWindow(page);
-        view.hasMore = page.has_more && !view.historyWindow;
+        view.hasMore = page.has_more && (!!partial || !view.historyWindow);
         view.beforeEntryId = first;
       }
       view.todos = page.todos ?? [];
@@ -668,7 +670,7 @@ export async function loadOlder(sessionId: string, stillNearTop?: () => boolean)
   if (!signal || !view?.hasMore || view.loadingOlder || !view.beforeEntryId) return;
   const { beforeEntryId, historySnapshot } = view;
   const head = view.blocks[0]?.kind;
-  const partial = head !== "user" && head !== "bash";
+  const partial = !!view.partialUserId || (head !== "user" && head !== "bash");
   const mutate = useTranscript.getState().mutate;
   mutate(sessionId, (draft) => {
     draft.loadingOlder = true;
@@ -741,17 +743,32 @@ function prependHistoryPages(sessionId: string, pages: SessionLoadPageResult[], 
     draft.olderFailed = failed;
     if (!oldest) return;
     // mutate 已提交待处理的流式增量；只读原始数组，避免遍历时为每个旧块创建 Immer 代理。
-    const { blocks, diffs, jobs } = useTranscript.getState().bySession[sessionId];
-    draft.blocks = joinHistoryPages(older, blocks, Object.values(jobs));
-    invalidateActiveToolIndex(draft);
-    const olderDiffs = historyDiffs(older);
-    if (olderDiffs.length) {
-      const ids = new Set(olderDiffs.map((record) => record.toolCallId));
-      draft.diffs = olderDiffs.concat(diffs.filter((record) => !ids.has(record.toolCallId)));
+    const { blocks, diffs, jobs, partialUserId } = useTranscript.getState().bySession[sessionId];
+    const cursor = historyCursor(oldest);
+    // 首屏已索引全部改动。补读只补正文，保留提问的块 ID、历史窗口和实时追加的改动。
+    if (partialUserId) {
+      const start =
+        blocks.findIndex((block) => block.kind === "user" && block.entryId === partialUserId) + 1;
+      const complete = cursor === partialUserId;
+      if (complete) older.shift();
+      const body = joinHistoryPages(older, blocks.slice(start), Object.values(jobs));
+      draft.blocks = blocks.slice(0, start).concat(body);
+      draft.hasMore = !complete;
+      if (complete) draft.partialUserId = undefined;
+    } else {
+      draft.blocks = joinHistoryPages(older, blocks, Object.values(jobs));
+      // 无轮次索引的记录仍按条目续读，跨页工具结果可能已在首屏出现。
+      const changes = historyDiffs(older);
+      if (changes.length) {
+        const known = new Set(diffs.map((record) => record.toolCallId));
+        const missing = changes.filter((record) => !known.has(record.toolCallId));
+        if (missing.length) draft.diffs = missing.concat(diffs);
+      }
+      draft.historyWindow = historyWindow(oldest);
+      draft.hasMore = oldest.has_more && !draft.historyWindow;
     }
-    draft.historyWindow = historyWindow(oldest);
-    draft.hasMore = oldest.has_more && !draft.historyWindow;
-    draft.beforeEntryId = historyCursor(oldest);
+    invalidateActiveToolIndex(draft);
+    draft.beforeEntryId = cursor;
   });
 }
 
@@ -797,6 +814,7 @@ export async function syncEntryIds(sessionId: string): Promise<void> {
           invalidateActiveToolIndex(view);
           view.historyWindow = { ...history, previousId: view.historyWindow?.beforeId };
           view.beforeEntryId = history.beforeId;
+          view.partialUserId = undefined;
           view.hasMore = false;
           view.historySnapshot = undefined;
         }

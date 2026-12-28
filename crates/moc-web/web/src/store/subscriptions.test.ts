@@ -382,6 +382,113 @@ describe("2.0 订阅同步与断线恢复", () => {
     });
   });
 
+  it("超长末轮首屏即有当前提问、旧轮索引和改动，补读只填提问与尾部之间的缺口", async () => {
+    const session = makeSession("split-turn");
+    const user = {
+      id: "u2",
+      at_ms: 2,
+      message: { role: "User" as const, content: [{ Text: "第二问" }] },
+    };
+    const files = [{ path: "src/old.rs", added: 8, removed: 3 }];
+    const result = makeAttachResult(session);
+    if (result.snapshot.type !== "inline") throw new Error("缺少内联快照");
+    result.snapshot.snapshot.history = {
+      session,
+      entries: [
+        { id: "tail", at_ms: 4, message: { role: "Assistant", content: [{ Text: "当前正文" }] } },
+      ],
+      has_more: true,
+      partial_user: user,
+      chat: {
+        earlier_turns: 1,
+        earlier_outline: [{ entry_id: "u1", turn_offset: 0, prompt: "第一问", at_ms: 1 }],
+        earlier_changes: [
+          {
+            tool_call_id: "edit",
+            name: "edit",
+            at_ms: 3,
+            files,
+            target: { kind: "entry_diff", id: "result" },
+          },
+        ],
+      },
+    };
+    const cursors: string[] = [];
+    vi.mocked(rpc.call).mockImplementation(async (method, params) => {
+      if (method === "session/attach") return result;
+      if (method !== "session/history") return { plugins: [], servers: [] };
+      cursors.push((params as { page: { before_entry_id: string } }).page.before_entry_id);
+      const entries =
+        cursors.length === 1
+          ? [
+              {
+                id: "middle",
+                at_ms: 3,
+                message: {
+                  role: "Assistant",
+                  content: [
+                    { Text: "中间正文" },
+                    { ToolCall: { id: "edit", name: "edit", arguments: "{}" } },
+                  ],
+                },
+              },
+              {
+                id: "result",
+                at_ms: 3,
+                message: {
+                  role: "Tool",
+                  content: [{ ToolResult: { tool_call_id: "edit", content: "ok" } }],
+                },
+                tool: {
+                  tool_call_id: "edit",
+                  status: "completed",
+                  diff: { truncated: true, files: [{ path: files[0].path, hunks: [] }] },
+                },
+              },
+            ]
+          : [user];
+      return {
+        type: "page",
+        page: { entries, has_more: true, chat: { entry_changes: { result: files } } },
+      };
+    });
+    const view = () => useTranscript.getState().bySession[session.id];
+    await openSession(session.id);
+    const { blocks, historyWindow, diffs } = view();
+    expect(historyWindow).toMatchObject({
+      beforeId: "u2",
+      count: 1,
+      outline: [{ entry_id: "u1" }],
+    });
+    expect(blocks[0]).toMatchObject({ kind: "user", entryId: "u2", text: "第二问" });
+    expect(diffs).toMatchObject([
+      {
+        historyDetail: { kind: "entry_diff", id: "result" },
+        diff: { files: [{ historyStat: files[0] }] },
+      },
+    ]);
+    expect(cursors).toEqual([]);
+    await loadOlder(session.id, () => false);
+    expect(view().hasMore).toBe(true);
+    expect(view().blocks.find((block) => block.kind === "tool")).toMatchObject({
+      toolCallId: "edit",
+      diff: { files: [{ historyStat: files[0] }] },
+    });
+    expect(view().historyWindow).toBe(historyWindow);
+    await loadOlder(session.id);
+    expect(cursors).toEqual(["tail", "middle"]);
+    expect(view().blocks[0]).toBe(blocks[0]);
+    expect(view().blocks.filter((b) => b.kind === "user")).toHaveLength(1);
+    expect(
+      view()
+        .blocks.filter((b) => b.kind === "text")
+        .map((b) => b.text),
+    ).toEqual(["中间正文", "当前正文"]);
+    expect(view().historyWindow).toBe(historyWindow);
+    expect(view().diffs).toBe(diffs);
+    expect(view().hasMore).toBe(false);
+  });
+
   it("切回未变化的会话保留已补齐的轮次，快照更新后以新历史为准", async () => {
     const session = makeSession("ses_long_turn");
     const other = makeSession("ses_other");

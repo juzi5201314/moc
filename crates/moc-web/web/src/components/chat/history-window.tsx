@@ -11,12 +11,7 @@ import {
 import { HistoryReadStatus } from "@/components/chat/history-content";
 import { ThreadViewport } from "@/components/chat/thread-window";
 import { PageHeights, prefetchRange, TURNS_PER_PAGE } from "@/lib/history-window";
-import {
-  entriesToBlocks,
-  historyDiffs,
-  reconcileJobBlocks,
-  type SessionView,
-} from "@/lib/transcript-model";
+import { entriesToBlocks, reconcileJobBlocks, type SessionView } from "@/lib/transcript-model";
 import { groupTurns, type Turn } from "@/lib/turn";
 import { historyLatency, readHistoryView, useHistoryView } from "@/store/history-view";
 import { FALLBACK_VIEWPORT_HEIGHT } from "@/store/thread-scroll";
@@ -39,39 +34,6 @@ const pageTarget = ({ beforeId, count }: HistoryIndex, page: number) => ({
   offset: page * TURNS_PER_PAGE,
   count: Math.min(TURNS_PER_PAGE, count - page * TURNS_PER_PAGE),
 });
-
-/** 历史正文离开视口就可释放，改动面板仍保留已读窗口的文件统计及补丁定位符。 */
-function indexChanges(
-  sessionId: string,
-  beforeId: string,
-  offset: number,
-  blocks: SessionView["blocks"],
-) {
-  const view = useTranscript.getState().bySession[sessionId];
-  if (view?.historyWindow?.beforeId !== beforeId) return;
-  let changes = historyDiffs(blocks);
-  if (changes.length === 0) return;
-  let index = 0;
-  let end = view.diffs.length;
-  while (index < end) {
-    const middle = Math.floor((index + end) / 2);
-    if ((view.diffs[middle].historyOffset ?? Infinity) < offset) index = middle + 1;
-    else end = middle;
-  }
-  if (view.diffs[index]?.historyOffset === offset) return;
-  if (view.diffs.at(-1)?.historyOffset === undefined && view.diffs.length) {
-    const known = new Set<string>();
-    for (let i = view.diffs.length - 1; i >= 0 && view.diffs[i].historyOffset === undefined; i--) {
-      known.add(view.diffs[i].toolCallId);
-    }
-    changes = changes.filter((change) => !known.has(change.toolCallId));
-    if (!changes.length) return;
-  }
-  for (const change of changes) change.historyOffset = offset;
-  useTranscript.getState().mutate(sessionId, (draft) => {
-    draft.diffs.splice(index, 0, ...changes);
-  });
-}
 
 function HistoryPage({
   sessionId,
@@ -98,9 +60,6 @@ function HistoryPage({
     return reconcileJobBlocks(items, Object.values(jobs ?? {}));
   }, [payload, jobs]);
   const turns = useMemo(() => blocks && groupTurns(blocks), [blocks]);
-  useEffect(() => {
-    if (blocks) indexChanges(sessionId, history.beforeId, target.offset, blocks);
-  }, [blocks, sessionId, history.beforeId, target.offset]);
   useLayoutEffect(() => {
     const node = content.current;
     if (!turns || !node) return;

@@ -358,7 +358,6 @@ type RewindableGeneration = {
 export type TranscriptFileDiff = ToolFileDiff & { historyStat?: HistoryFileStat };
 export type TranscriptDiff = Omit<ToolDiff, "files"> & { files: TranscriptFileDiff[] };
 export type ToolDiffRecord = {
-  historyOffset?: number;
   toolCallId: string;
   name: string;
   atMs: number;
@@ -373,6 +372,8 @@ export type SessionView = {
   blocks: Block[];
   hasMore: boolean;
   beforeEntryId?: string;
+  /** 已投影提问、仍须按 beforeEntryId 补齐中间活动的轮次。 */
+  partialUserId?: string;
   /** 首屏之前的完整历史，窗口内的正文不进入实时 blocks。 */
   historyWindow?: {
     beforeId: string;
@@ -990,7 +991,10 @@ export function reconcileJobBlocks(blocks: Block[], current: Iterable<JobInfo> =
  * 从历史块（含子调用）收集改动记录，与直播时 `tool_finished` 逐条推入 `view.diffs` 的内容一致；
  * 子调用先于父调用完成，按完成先后排列。刷新或重开会话后变更分页与状态条据此复原。
  */
-export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
+export function historyDiffs(
+  blocks: readonly Block[],
+  earlierChanges?: ChatHistoryPreview["earlier_changes"],
+): ToolDiffRecord[] {
   const records: ToolDiffRecord[] = [];
   const addSummary = (stats: HistoryFileStat[], record: Omit<ToolDiffRecord, "diff">) => {
     const files = stats.filter(({ path }) => !isSessionArtifactPath(path));
@@ -1033,10 +1037,8 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
       }
     }
   };
-  for (const block of blocks) {
-    if (block.kind === "tool") visit(block);
-    if (block.kind !== "history-work") continue;
-    for (const change of block.work.changes ?? []) {
+  const addChanges = (changes: HistoryWork["changes"]) => {
+    for (const change of changes ?? []) {
       const { target } = change;
       if (target.kind !== "entry_diff" && target.kind !== "child_diff") continue;
       addSummary(change.files, {
@@ -1046,6 +1048,11 @@ export function historyDiffs(blocks: readonly Block[]): ToolDiffRecord[] {
         historyDetail: target,
       });
     }
+  };
+  addChanges(earlierChanges);
+  for (const block of blocks) {
+    if (block.kind === "tool") visit(block);
+    if (block.kind === "history-work") addChanges(block.work.changes);
   }
   return records;
 }

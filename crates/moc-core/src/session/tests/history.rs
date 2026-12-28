@@ -149,6 +149,125 @@ async fn chat_preview_keeps_intermediate_text_until_a_normal_reply() {
 }
 
 #[tokio::test]
+async fn split_turn_indexes_the_prompt_and_changes_before_loading_older_entries() {
+    use moc_protocol::methods::{HistoryViewTarget, ToolDiff, ToolFileDiff};
+
+    let directory = tempfile::tempdir().unwrap();
+    let table = SessionTable::new(directory.path().join("sessions"), true);
+    let info = create_plugin_state_session(&table).await;
+    let diff = |path: &str| ToolDiff {
+        files: vec![ToolFileDiff {
+            path: path.into(),
+            hunks: vec![],
+        }],
+        truncated: false,
+    };
+    for id in ["old", "current"] {
+        table
+            .append_message(&info.id, Message::user_text(id), None, None)
+            .await
+            .unwrap();
+        table
+            .append_message(
+                &info.id,
+                Message {
+                    role: Role::Assistant,
+                    content: moc_llm::message_content![ContentPart::ToolCall(ToolCall::new(
+                        id, "execute", "{}"
+                    ))],
+                },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        if id == "current" {
+            table
+                .append(
+                    &info.id,
+                    EntryPayload::ChildTool {
+                        evidence: None,
+                        call: TranscriptChildCall {
+                            id: "child".into(),
+                            parent_tool_call_id: id.into(),
+                            name: "edit".into(),
+                            arguments: "{}".into(),
+                            result: String::new(),
+                            status: ToolStatus::Completed,
+                            duration_ms: None,
+                            diff: Some(diff("child.rs")),
+                            display: None,
+                        },
+                        review: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        table
+            .append_message(
+                &info.id,
+                Message::tool_result(id, "ok", false),
+                Some(ToolExecution {
+                    tool_call_id: id.into(),
+                    status: ToolStatus::Completed,
+                    duration_ms: None,
+                    diff: Some(diff(id)),
+                    display: None,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let options = |before_entry_id, max_entries| LoadPageOptions {
+        before_entry_id,
+        max_entries,
+        max_message_bytes: None,
+        redo_page: None,
+        plan_page: None,
+        full_messages: false,
+        chat_preview: true,
+    };
+    let page = table
+        .load_pages_with_options(&info.id, options(None, 1))
+        .await
+        .unwrap();
+    assert_eq!(page.entries.len(), 1);
+    let chat = page.chat.unwrap();
+    let user = page.partial_user.unwrap();
+    assert_eq!(user.message.text(), "current");
+    assert_eq!(chat.earlier_turns, 1);
+    assert_eq!(chat.earlier_outline[0].prompt, "old");
+    assert_eq!(chat.earlier_changes.len(), 2);
+    assert_eq!(chat.earlier_changes[0].tool_call_id, "old");
+    assert_eq!(chat.earlier_changes[1].files[0].path, "child.rs");
+    assert!(matches!(
+        chat.earlier_changes[1].target,
+        HistoryViewTarget::ChildDiff { .. }
+    ));
+    table
+        .history_view(
+            &info.id,
+            HistoryViewTarget::Turns {
+                before_id: user.id.clone(),
+                offset: 0,
+                count: 1,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
+    let older = table
+        .load_pages_with_options(&info.id, options(Some(page.entries[0].id.clone()), 128))
+        .await
+        .unwrap();
+    assert_eq!(older.entries.len(), 2, "只补本轮，不能重复读取已索引的旧轮");
+    assert_eq!(older.entries[0].id, user.id);
+    assert!(older.chat.unwrap().earlier_changes.is_empty());
+}
+
+#[tokio::test]
 async fn history_window_seeks_by_turn_and_keeps_tool_pairs_on_one_work_page() {
     use moc_protocol::methods::{HistoryView, HistoryViewTarget};
 

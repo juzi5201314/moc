@@ -649,6 +649,93 @@ it("同一游标只自动加载一次，手动加载不受限，预取用尽后�
   }
 });
 
+it("半轮首屏可从刻度直达两次提问，补读期间保持当前块位置而非整轮底部", async () => {
+  mockHistoryIntersection();
+  const store = useTranscript.getState();
+  store.ensureView(info);
+  store.mutate(info.id, (view) => {
+    view.historyWindow = {
+      beforeId: "second",
+      count: 1,
+      outline: [{ entry_id: "first", prompt: "第一问", at_ms: 1, turn_offset: 0 }],
+    };
+    view.hasMore = true;
+    view.partialUserId = "second";
+    view.beforeEntryId = "tail";
+    view.blocks = [
+      { kind: "user", id: "u", entryId: "second", text: "第二问", images: [], atMs: 2 },
+      { kind: "text", id: "tail", text: "当前段落" },
+    ];
+  });
+  const user = (id: string, text: string) => ({
+    id,
+    at_ms: 1,
+    message: { role: "User", content: [{ Text: text }] },
+  });
+  vi.spyOn(rpc, "call").mockImplementation(async (_method, params) => {
+    if ("target" in (params as object)) {
+      expect(params).toMatchObject({ target: { kind: "turns", before_id: "second", offset: 0 } });
+      return {
+        type: "view",
+        payload: { kind: "turns", entries: [user("first", "第一问")], chat: {} },
+      };
+    }
+    return {
+      type: "page",
+      page: {
+        has_more: true,
+        entries: [
+          user("second", "第二问"),
+          {
+            id: "middle",
+            at_ms: 3,
+            message: { role: "Assistant", content: [{ Text: "补回段落" }] },
+          },
+        ],
+      },
+    };
+  });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  const root = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
+  if (!root) throw new Error("缺少滚动容器");
+  try {
+    const ticks = thread.container.querySelectorAll("[data-rail-index]");
+    expect(ticks).toHaveLength(2);
+    await thread.findByText("第一问");
+    for (const [index, id] of ["first", "second"].entries()) {
+      fireEvent.click(ticks[index]);
+      expect(root.querySelector(`[data-turn-rail-key="entry:${id}"] .moc-jump-flash`)).toBeTruthy();
+    }
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    const row = thread.getByText("当前段落").closest<HTMLElement>("[data-index]");
+    if (!row) throw new Error("缺少续接轮");
+    let prefix = 600;
+    root.scrollTop = 1300;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const added = row.querySelector("[data-history-gap]") ? 0 : prefix;
+      if (this === row) return new DOMRect(0, 400 - root.scrollTop, 760, 3000 + added * 2);
+      if (this.hasAttribute("data-history-gap")) return new DOMRect(0, -500, 760, 28);
+      if (this.hasAttribute("data-thread-item") && this.textContent === "当前段落") {
+        return new DOMRect(0, 1280 + added - root.scrollTop, 760, 500);
+      }
+      return new DOMRect();
+    });
+    await act(async () => lifecycle.loadOlder(info.id));
+    expect(thread.getByText("补回段落")).toBeTruthy();
+    expect(root.scrollTop).toBe(1900);
+    prefix = 1100;
+    act(() => vi.advanceTimersToNextFrame());
+    expect(root.scrollTop).toBe(2400);
+    fireEvent.wheel(root, { deltaY: -100 });
+    root.scrollTop = 2300;
+    act(() => vi.advanceTimersToNextFrame());
+    expect(root.scrollTop).toBe(2300);
+  } finally {
+    thread.unmount();
+  }
+});
 it("拖到历史中段只取落点附近的窗口，往返命中缓存且不改写实时尾部", async () => {
   mockHistoryIntersection();
   const session = { ...info, id: "seek-window" };
@@ -3102,10 +3189,38 @@ it.each([
     });
     expect(scrollToCalls.at(-1)).toBe(offset + 110);
 
+    // 嵌套活动窗口下一帧才完成测量，不能只补偿第一次高度变化。
+    fireEvent.scroll(scroller);
+    act(() => vi.advanceTimersToNextFrame());
+    rowHeights.set("0", 1660);
+    await act(async () => {
+      rowObservers.notify(row1Before, [
+        {
+          target: row1Before,
+          borderBoxSize: [{ blockSize: 1660, inlineSize: 700 }],
+        } as unknown as ResizeObserverEntry,
+      ]);
+    });
+    expect(currentScrollTop).toBe(offset + 610);
+
+    // 主动滚动后新的流式内容向下生长，不再跟随上一次前插。
+    fireEvent.wheel(scroller, { deltaY: -120 });
+    currentScrollTop -= 120;
+    fireEvent.scroll(scroller);
+    rowHeights.set("0", 1760);
+    await act(async () => {
+      rowObservers.notify(row1Before, [
+        {
+          target: row1Before,
+          borderBoxSize: [{ blockSize: 1760, inlineSize: 700 }],
+        } as unknown as ResizeObserverEntry,
+      ]);
+    });
+    expect(currentScrollTop).toBe(offset + 490);
     thread.unmount();
     const saved = getThreadScroll(splitInfo.id, false);
     expect(saved?.anchorKey).toBe("turn:older-u0");
-    expect(saved?.measurements.find((item) => item.key === "turn:older-u0")?.size).toBe(1160);
+    expect(saved?.measurements.find((item) => item.key === "turn:older-u0")?.size).toBe(1760);
   } finally {
     thread.unmount();
     if (origOffsetHeight) {

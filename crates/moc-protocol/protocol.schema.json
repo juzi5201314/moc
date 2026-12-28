@@ -1966,6 +1966,13 @@
           "description": "条目 ID → 保留位置但省略了全文的内容块下标。",
           "type": "object"
         },
+        "earlier_changes": {
+          "description": "首屏正文之前的工具改动统计，补丁正文按 target 读取。",
+          "items": {
+            "$ref": "#/$defs/HistoryWorkChange"
+          },
+          "type": "array"
+        },
         "earlier_outline": {
           "description": "`earlier_turns` 内各用户消息轮的轻量导航索引（按时间正序），供侧边 Turn Rail 预览与跨页直达。",
           "items": {
@@ -1974,7 +1981,7 @@
           "type": "array"
         },
         "earlier_turns": {
-          "description": "页首恰好是轮次边界时，此前可随机读取的完整轮数。",
+          "description": "以 partial_user 或页首为边界，此前可随机读取的完整轮数。",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -11294,6 +11301,17 @@
         },
         "has_more": {
           "type": "boolean"
+        },
+        "partial_user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "对话首屏从半轮开始时单独投影的用户消息；续读仍以 entries 的首条记录为游标。"
         },
         "plans": {
           "items": {

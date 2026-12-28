@@ -682,6 +682,9 @@ pub struct SessionLoadPageParams {
 pub struct SessionLoadPageResult {
     pub session: SessionInfo,
     pub entries: Vec<TranscriptEntry>,
+    /// 对话首屏从半轮开始时单独投影的用户消息；续读仍以 entries 的首条记录为游标。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_user: Option<Box<TranscriptEntry>>,
     pub has_more: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<TodoPhase>,

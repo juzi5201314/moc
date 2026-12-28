@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 63a67cb53b84c8bb
+// schema sha256: 916a0b27ff75696d
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -3148,11 +3148,15 @@ export interface ChatHistoryPreview {
     [k: string]: number[];
   };
   /**
+   * 首屏正文之前的工具改动统计，补丁正文按 target 读取。
+   */
+  earlier_changes?: HistoryWorkChange[];
+  /**
    * `earlier_turns` 内各用户消息轮的轻量导航索引（按时间正序），供侧边 Turn Rail 预览与跨页直达。
    */
   earlier_outline?: HistoryTurnOutline[];
   /**
-   * 页首恰好是轮次边界时，此前可随机读取的完整轮数。
+   * 以 partial_user 或页首为边界，此前可随机读取的完整轮数。
    */
   earlier_turns?: number;
   /**
@@ -3208,6 +3212,17 @@ export interface HistoryFileStat {
   removed: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HistoryWorkChange".
+ */
+export interface HistoryWorkChange {
+  at_ms: number;
+  files: HistoryFileStat[];
+  name: string;
+  target: HistoryViewTarget;
+  tool_call_id: string;
+}
+/**
  * 历史轮次轻量导航条目：仅承载侧边刻度跳转与悬浮预览所需摘要，不含完整正文。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -3252,17 +3267,6 @@ export interface HistoryWork {
    * 后续各页相对 first_id 的条目偏移，不拆开调用与结果。
    */
   page_starts?: number[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "HistoryWorkChange".
- */
-export interface HistoryWorkChange {
-  at_ms: number;
-  files: HistoryFileStat[];
-  name: string;
-  target: HistoryViewTarget;
-  tool_call_id: string;
 }
 /**
  * 按完整结果统计的计数，口径与 web 工具摘要相同；零值省略。
@@ -6822,6 +6826,10 @@ export interface SessionLoadPageResult {
    */
   grill_decisions?: GrillDecision[];
   has_more: boolean;
+  /**
+   * 对话首屏从半轮开始时单独投影的用户消息；续读仍以 entries 的首条记录为游标。
+   */
+  partial_user?: TranscriptEntry | null;
   plans?: PlanInfo[];
   /**
    * 还有更早计划时，下一次请求使用的排他上界。

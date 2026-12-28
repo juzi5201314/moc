@@ -251,6 +251,7 @@ function WindowRows<T>({
           key={row.key}
           ref={mode === "window" ? virtualizer.measureElement : undefined}
           data-activity-index={row.index}
+          data-thread-item={`${scope}:${row.key}`}
           className={mode === "window" ? "absolute left-0 w-full" : "contents"}
           style={row.top === undefined ? undefined : { top: row.top }}
         >

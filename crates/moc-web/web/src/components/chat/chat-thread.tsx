@@ -53,6 +53,7 @@ import {
   toggleKeepingHeader,
   turnDiffTotal,
 } from "@/components/chat/activity";
+import { HistoryAnchor, settlePrepend } from "@/components/chat/history-anchor";
 import {
   FullHistoryText,
   FullHistoryTool,
@@ -348,6 +349,8 @@ export function ChatThread({
             readOnly: view.readOnly,
             running: view.running,
             hasMore: view.hasMore,
+            beforeEntryId: view.beforeEntryId,
+            partialUserId: view.partialUserId,
             historyWindow: view.historyWindow,
             loadingOlder: view.loadingOlder,
             liveStartedAt: view.live?.startedAt,
@@ -539,6 +542,8 @@ function turnContainsBlock(turn: Turn | undefined, blockId: string): boolean {
 /** ChatThread 选择器取出的视图子集；只含渲染行需要的字段。 */
 type RowsView = {
   hasMore: boolean;
+  beforeEntryId?: string;
+  partialUserId?: string;
   historyWindow?: SessionView["historyWindow"];
   loadingOlder: boolean;
   liveStartedAt?: number;
@@ -731,9 +736,9 @@ function TranscriptRows({
   const prevTurnIdsRef = useRef<readonly string[]>(turnIds);
   // 历史分页若把同一轮切在两页边界，前插旧页后首轮会因补齐前置块而换 id；
   // 保活该轮在本次挂载期内的虚拟行 key，避免虚拟器丢掉实测高度缓存并误触发大幅回跳；
-  // 同时标记本次跨页合并的行 key，让紧随其后的首帧顶部撑高（如补回 UserMessage 气泡）同步补偿 scrollTop。
+  // 无独立提问的续接轮按前插行高度补偿，直到嵌套列表测量稳定。
   const turnKeyAliasRef = useRef(new Map<string, string>());
-  const mergedPrependKeyRef = useRef<string | null>(null);
+  const mergedPrepend = useRef<{ key: string; resized: boolean; endGap?: number } | null>(null);
   const prevTurnIds = prevTurnIdsRef.current;
   const prevFirstTurnId = prevTurnIds[0];
   if (
@@ -751,17 +756,16 @@ function TranscriptRows({
     ) {
       const canonical = turnKeyAliasRef.current.get(prevFirstTurnId) ?? prevFirstTurnId;
       turnKeyAliasRef.current.set(candidateId, canonical);
-      mergedPrependKeyRef.current = `turn:${canonical}`;
+      mergedPrepend.current = { key: `turn:${canonical}`, resized: false };
     }
   }
   const prepending = view.loadingOlder || prevFirstTurnId !== firstTurnId;
   const useEndAnchor = anchorEnd && (prepending || !(smoothResize && isAtBottom));
   const gap = compact ? 20 : 32;
   // 加载入口一旦出现就保留留白，最后一页仅补齐首轮时也不会因入口消失而移动正文。
-  const [historyHeaderHeight, setHistoryHeaderHeight] = useState(() =>
-    view.hasMore ? 40 + gap : 0,
-  );
-  if (view.hasMore && historyHeaderHeight === 0) setHistoryHeaderHeight(40 + gap);
+  const topLoader = view.hasMore && !view.partialUserId;
+  const [historyHeaderHeight, setHistoryHeaderHeight] = useState(() => (topLoader ? 40 + gap : 0));
+  if (topLoader && historyHeaderHeight === 0) setHistoryHeaderHeight(40 + gap);
   const paddingStart = (compact ? 16 : 32) + historyHeaderHeight;
   const paddingEnd = compact ? 32 : 64;
   const rows = useMemo<Row[]>(() => {
@@ -831,12 +835,14 @@ function TranscriptRows({
   // 向上滚动期间，完全位于视口顶缘之上的已测行若发生异步尺寸变化（如 Mermaid、图片、Widget），
   // 仍须同步补偿 scrollTop。滚动容器关闭原生 overflow-anchor，由虚拟器统一维护位置；
   // 跨视口顶缘的行仍不补偿（保持展开/流式向下生长）。
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, delta, instance) => {
     const scrollOffset = instance.scrollOffset ?? 0;
     if (rows[item.index]?.kind === "history") return item.end <= scrollOffset;
-    if (mergedPrependKeyRef.current === String(item.key)) {
-      mergedPrependKeyRef.current = null;
-      return true;
+    if (mergedPrepend.current?.key === String(item.key)) {
+      const pending = mergedPrepend.current;
+      pending.endGap ??= item.end - scrollOffset;
+      pending.resized = true;
+      return item.end + delta >= pending.endGap;
     }
     if (!instance.itemSizeCache.has(item.key)) {
       return item.start < scrollOffset;
@@ -846,23 +852,35 @@ function TranscriptRows({
 
   useLayoutEffect(() => {
     prevTurnIdsRef.current = turnIds;
-    if (!mergedPrependKeyRef.current) return;
-    let inner: number | null = null;
-    // 浏览器单帧渲染顺序为 rAF -> Layout -> ResizeObserver，须延后到下一帧清理，
-    // 保证本帧 ResizeObserver 能消费合并标记，同时在高度未变时不残留到后续交互。
-    const outer = requestAnimationFrame(() => {
-      inner = requestAnimationFrame(() => {
-        mergedPrependKeyRef.current = null;
-      });
-    });
-    return () => {
-      cancelAnimationFrame(outer);
-      if (inner !== null) cancelAnimationFrame(inner);
-    };
-  }, [turnIds]);
+    const pending = mergedPrepend.current;
+    const root = scrollRef.current;
+    if (!pending || !root) return;
+    return settlePrepend(
+      root,
+      () => {
+        const resized = pending.resized;
+        pending.resized = false;
+        return resized;
+      },
+      () => {
+        if (mergedPrepend.current === pending) mergedPrepend.current = null;
+      },
+    );
+  }, [scrollRef, turnIds]);
 
   // 行高由 measureElement 逐行跟踪。容器改宽时调用 measure() 会清空实测值，列宽不变的行不会再上报。
   const totalSize = virtualizer.getTotalSize();
+  const virtualItems = virtualizer.getVirtualItems();
+  // 续接轮可能先缩成占位，浏览器夹紧 scrollTop 后单靠增量无法恢复原位。
+  useLayoutEffect(() => {
+    const pending = mergedPrepend.current;
+    if (pending?.endGap === undefined) return;
+    const item = virtualItems.find((row) => row.key === pending.key);
+    const root = viewport.scroller();
+    if (!item || !root) return;
+    const target = item.end - pending.endGap;
+    if (target >= 0 && Math.abs(target - root.scrollTop) > 1) viewport.adjust(target);
+  }, [virtualItems, viewport]);
 
   // 非贴底恢复：首帧直接同步落位到上次阅读偏移，并经由 stickState 忽略本次程序定位。
   useLayoutEffect(() => {
@@ -926,6 +944,11 @@ function TranscriptRows({
     });
   };
 
+  const prefetch = Math.max(1600, 2 * (virtualizer.scrollRect?.height ?? FALLBACK_VIEWPORT_HEIGHT));
+  const historyLoader = useMemo(
+    () => <HistoryLoader sessionId={sessionId} loading={view.loadingOlder} prefetch={prefetch} />,
+    [sessionId, view.loadingOlder, prefetch],
+  );
   const renderRow = (row: Row): ReactNode => {
     switch (row.kind) {
       case "history":
@@ -946,9 +969,15 @@ function TranscriptRows({
         return (
           <TurnView
             turnId={row.turnId}
-            first={row.index === 0 && !view.hasMore && !view.historyWindow}
+            first={row.index === 0 && !topLoader && !view.historyWindow}
             last={isLastDialogue}
             liveStartedAt={isLastDialogue ? view.liveStartedAt : undefined}
+            historyLoader={
+              view.partialUserId &&
+              getTurn(sessionId, row.turnId)?.user?.entryId === view.partialUserId
+                ? historyLoader
+                : null
+            }
             context={context}
           />
         );
@@ -1126,8 +1155,6 @@ function TranscriptRows({
   );
   const readHistoryMemory = useCallback(() => viewport.memory.history, [viewport.memory]);
 
-  const virtualItems = virtualizer.getVirtualItems();
-  const prefetch = Math.max(1600, 2 * (virtualizer.scrollRect?.height ?? FALLBACK_VIEWPORT_HEIGHT));
   const nearHistory = rows.length === 0 || virtualItems[0]?.start <= paddingStart + prefetch;
 
   return (
@@ -1139,37 +1166,40 @@ function TranscriptRows({
       >
         <ThreadViewport.Provider value={viewport}>
           <ChatReadingArea.Provider value={readingArea}>
-            <div style={{ height: totalSize, position: "relative" }}>
-              {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
-              {view.hasMore && nearHistory && (
-                <div
-                  className="absolute left-0 w-full"
-                  style={{ top: paddingStart - historyHeaderHeight }}
-                >
-                  <HistoryLoader
-                    sessionId={sessionId}
-                    loading={view.loadingOlder}
-                    prefetch={prefetch}
-                  />
-                </div>
-              )}
-              {/* 虚拟器只定位连续窗口的起点。轮次按文档流排布，换行或图表加载无需等测量就能推开下一轮。 */}
-              <div
-                className="absolute left-0 flex w-full flex-col"
-                style={{ top: virtualItems[0]?.start, gap }}
-              >
-                {virtualItems.map((item) => (
+            <HistoryAnchor
+              cursor={view.partialUserId ? view.beforeEntryId : undefined}
+              scroller={viewport.scroller}
+              atBottom={viewport.atBottom}
+              adjust={viewport.adjust}
+            >
+              <div style={{ height: totalSize, position: "relative" }}>
+                {/* 按预渲染区的像素距离提前挂载，实际预取由观察器在滚动锚定后触发。 */}
+                {topLoader && nearHistory && (
                   <div
-                    key={item.key}
-                    data-index={item.index}
-                    ref={virtualizer.measureElement}
-                    className="relative"
+                    className="absolute left-0 w-full"
+                    style={{ top: paddingStart - historyHeaderHeight }}
                   >
-                    {renderRow(rows[item.index])}
+                    {historyLoader}
                   </div>
-                ))}
+                )}
+                {/* 虚拟器只定位连续窗口的起点。轮次按文档流排布，换行或图表加载无需等测量就能推开下一轮。 */}
+                <div
+                  className="absolute left-0 flex w-full flex-col"
+                  style={{ top: virtualItems[0]?.start, gap }}
+                >
+                  {virtualItems.map((item) => (
+                    <div
+                      key={item.key}
+                      data-index={item.index}
+                      ref={virtualizer.measureElement}
+                      className="relative"
+                    >
+                      {renderRow(rows[item.index])}
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            </HistoryAnchor>
           </ChatReadingArea.Provider>
         </ThreadViewport.Provider>
       </ConversationContent>
@@ -1193,6 +1223,7 @@ type TurnProps = {
   first: boolean;
   last: boolean;
   liveStartedAt?: number;
+  historyLoader?: ReactNode;
   context: TurnContext;
 };
 
@@ -1206,6 +1237,7 @@ const TurnContent = memo(function TurnContent({
   first,
   last,
   liveStartedAt,
+  historyLoader,
   context,
 }: TurnProps & { turn: Turn }) {
   if (turn.note) {
@@ -1235,6 +1267,7 @@ const TurnContent = memo(function TurnContent({
         ) : (
           <UserMessage block={turn.user} requireConfirm={!isLastMessage} context={context} />
         ))}
+      {historyLoader}
       {(turn.segments.length > 0 ||
         turn.texts.length > 0 ||
         Boolean(turn.footer) ||
