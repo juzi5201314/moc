@@ -1,6 +1,7 @@
 //! 会话表、追加式 transcript，以及每个会话的提示互斥。
 
 mod archive;
+pub(crate) mod delivery;
 pub mod entries;
 mod history_cache;
 pub use moc_shared::lock;
@@ -100,6 +101,10 @@ pub struct SessionRecord {
     pub(crate) permission_change: Mutex<()>,
     pub(crate) skills_compacting: AtomicBool,
     append_lock: Mutex<()>,
+    /// 父报告收件与分支改写共用，永远不在此锁内等待提示锁。
+    pub(crate) delivery_lock: Mutex<()>,
+    /// 冷加载或子交付中断后才需要扫描直属子摘要；每次模型请求不遍历目录。
+    pub(crate) delivery_pending: AtomicBool,
     title_generation: std::sync::atomic::AtomicU64,
     active: AtomicBool,
     /// 曾打开写模式的会话拥有运行态，不能作为只读缓存自动回收。
@@ -135,7 +140,7 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
-    fn parent_id(&self) -> Option<&str> {
+    pub(crate) fn parent_id(&self) -> Option<&str> {
         let Entry::Header {
             parent_session_id, ..
         } = &self.header

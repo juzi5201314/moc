@@ -151,6 +151,7 @@ const ENTRY_VARIANTS: &[&str] = &[
     "reasoning_boundary",
     "media_boundary",
     "agent_yield",
+    "agent_delivery",
     "fusion_anchor",
     "fusion_pending",
     "fusion_handoff",
@@ -232,6 +233,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let swarm_wake = take_default(&mut map, "swarm_wake")?;
             let response = take_default(&mut map, "response")?;
             let user_input = take_default(&mut map, "user_input")?;
+            let turn = take_default(&mut map, "turn")?;
             let context_anchor = take_default(&mut map, "context_anchor")?;
             ensure_empty(
                 &map,
@@ -253,6 +255,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "swarm_wake",
                     "response",
                     "user_input",
+                    "turn",
                     "context_anchor",
                 ],
             )?;
@@ -274,6 +277,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 swarm_wake,
                 response,
                 user_input,
+                turn,
                 context_anchor,
             })
         }
@@ -473,6 +477,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let status = take_required(&mut map, "status")?;
             let version = take_default(&mut map, "version")?;
             let previous_plan_id = take_default(&mut map, "previous_plan_id")?;
+            let review = take_default(&mut map, "review")?;
             ensure_empty(
                 &map,
                 &[
@@ -486,6 +491,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "status",
                     "version",
                     "previous_plan_id",
+                    "review",
                 ],
             )?;
             Ok(Entry::Plan {
@@ -499,6 +505,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 status,
                 version,
                 previous_plan_id,
+                review,
             })
         }
         "plan_review" => {
@@ -530,12 +537,14 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
         }
         "child_tool" => {
             let call = take_required(&mut map, "call")?;
-            ensure_empty(&map, &["id", "parent_id", "at_ms", "call"])?;
+            let review = take_default(&mut map, "review")?;
+            ensure_empty(&map, &["id", "parent_id", "at_ms", "call", "review"])?;
             Ok(Entry::ChildTool {
                 id,
                 parent_id,
                 at_ms,
                 call,
+                review,
             })
         }
         "ptc_state" => {
@@ -621,9 +630,18 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let report = take_required(&mut map, "report")?;
             let result = take_default(&mut map, "result")?;
             let changes = take_default(&mut map, "changes")?;
+            let candidate = take_default(&mut map, "candidate")?;
             ensure_empty(
                 &map,
-                &["id", "parent_id", "at_ms", "report", "result", "changes"],
+                &[
+                    "id",
+                    "parent_id",
+                    "at_ms",
+                    "report",
+                    "result",
+                    "changes",
+                    "candidate",
+                ],
             )?;
             Ok(Entry::AgentYield {
                 id,
@@ -632,6 +650,22 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 report,
                 result,
                 changes,
+                candidate,
+            })
+        }
+        "agent_delivery" => {
+            let candidate = take_required(&mut map, "candidate")?;
+            let acknowledged = take_required(&mut map, "acknowledged")?;
+            ensure_empty(
+                &map,
+                &["id", "parent_id", "at_ms", "candidate", "acknowledged"],
+            )?;
+            Ok(Entry::AgentDelivery {
+                id,
+                parent_id,
+                at_ms,
+                candidate,
+                acknowledged,
             })
         }
         "fusion_anchor" => {

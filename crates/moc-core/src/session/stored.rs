@@ -10,6 +10,7 @@ pub enum StoredEntry {
         parent_id: Option<String>,
         entry: Arc<TranscriptEntry>,
         user_input: Option<UserInput>,
+        turn: Option<Box<super::entries::TurnCommit>>,
         context_anchor: Option<Box<PersistedContextAnchor>>,
         // 只有少数中断结果携带等待目标，避免扩大每条常驻日志记录。
         recovery: Option<Box<ToolRecovery>>,
@@ -23,12 +24,14 @@ impl StoredEntry {
             Entry::Message {
                 parent_id,
                 user_input,
+                turn,
                 context_anchor,
                 recovery,
                 ..
             } => Self::Message {
                 parent_id,
                 user_input,
+                turn,
                 context_anchor,
                 recovery: recovery.map(Box::new),
                 entry: projected.expect("消息已有共享投影"),
@@ -73,12 +76,19 @@ impl StoredEntry {
         }
     }
 
+    pub(crate) fn turn(&self) -> Option<&super::entries::TurnCommit> {
+        match self {
+            Self::Message { turn, .. } => turn.as_deref(),
+            Self::Other(_) => None,
+        }
+    }
     pub fn to_entry(&self) -> Entry {
         match self {
             Self::Message {
                 parent_id,
                 entry,
                 user_input,
+                turn,
                 context_anchor,
                 recovery,
             } => Entry::Message {
@@ -99,6 +109,7 @@ impl StoredEntry {
                 swarm_wake: entry.swarm_wake.clone(),
                 response: entry.response.clone(),
                 user_input: user_input.clone(),
+                turn: turn.clone(),
                 context_anchor: context_anchor.clone(),
             },
             Self::Other(entry) => (**entry).clone(),

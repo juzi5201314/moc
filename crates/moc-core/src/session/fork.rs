@@ -153,6 +153,7 @@ fn should_strip_on_fork(entry: &Entry) -> bool {
             | Entry::SwarmCommit { .. }
             | Entry::PlanReview { .. }
             | Entry::AgentYield { .. }
+            | Entry::AgentDelivery { .. }
             | Entry::FusionAnchor { .. }
             | Entry::FusionPending { .. }
             | Entry::FusionHandoff { .. }
@@ -519,6 +520,8 @@ impl SessionTable {
             skills_compacting: AtomicBool::new(false),
             title_generation: Default::default(),
             append_lock: Mutex::new(()),
+            delivery_lock: Mutex::new(()),
+            delivery_pending: AtomicBool::new(true),
             active: AtomicBool::new(true),
             pinned: AtomicBool::new(true),
             accessed: AtomicU64::new(now_ms()),

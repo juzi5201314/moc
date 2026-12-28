@@ -337,6 +337,7 @@ async fn session_lifecycle_persists_transcript_and_true_truncation() {
         .append(
             &info.id,
             EntryPayload::ChildTool {
+                review: None,
                 call: moc_protocol::TranscriptChildCall {
                     id: "child".into(),
                     parent_tool_call_id: "parent".into(),

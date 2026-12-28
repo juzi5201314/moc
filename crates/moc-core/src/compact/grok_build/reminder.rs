@@ -312,6 +312,7 @@ mod tests {
                 status: PlanStatus::Approved,
                 version: 1,
                 previous_plan_id: None,
+                review: None,
             },
             initial.last_entry_id.clone(),
             2,

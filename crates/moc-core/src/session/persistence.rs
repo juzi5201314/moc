@@ -171,12 +171,63 @@ impl SessionTable {
         session_id: &str,
         payload: EntryPayload,
     ) -> Result<Entry, CoreError> {
-        self.append_reserved(session_id, payload, None).await
+        self.append_reserved(session_id, payload, None, None).await
     }
 
-    async fn append_reserved(
-        &self, session_id: &str, payload: EntryPayload, reserved: Option<String>,
+    /// 回合约束、候选和收件确认随对应消息一起提交，不另开日志事务。
+    pub(crate) async fn append_turn(
+        &self,
+        session_id: &str,
+        payload: EntryPayload,
+        turn: super::entries::TurnCommit,
     ) -> Result<Entry, CoreError> {
+        self.append_reserved(session_id, payload, None, Some(turn))
+            .await
+    }
+    async fn append_reserved(
+        &self,
+        session_id: &str,
+        payload: EntryPayload,
+        reserved: Option<String>,
+        turn: Option<entries::TurnCommit>,
+    ) -> Result<Entry, CoreError> {
+        self.append_once(session_id, payload, reserved, turn)
+            .await?
+            .ok_or_else(|| CoreError::Session("重复的会话提交".into()))
+    }
+
+    pub(crate) async fn append_injected(
+        &self,
+        session_id: &str,
+        id: String,
+        message: Message,
+        agent: Option<moc_protocol::AgentMessageMeta>,
+    ) -> Result<Entry, CoreError> {
+        let payload = if agent.is_some() {
+            EntryPayload::Message {
+                message,
+                tool: None,
+                finish_reason: None,
+                agent,
+                goal: None,
+            }
+        } else {
+            EntryPayload::UserInput {
+                message,
+                source: entries::UserInput::Manual,
+            }
+        };
+        self.append_reserved(session_id, payload, Some(id), None)
+            .await
+    }
+
+    pub(crate) async fn append_once(
+        &self,
+        session_id: &str,
+        payload: EntryPayload,
+        reserved: Option<String>,
+        turn: Option<super::entries::TurnCommit>,
+    ) -> Result<Option<Entry>, CoreError> {
         let record = self.get(session_id).await?;
         let result_lease = self.locking
             && matches!(
@@ -212,6 +263,33 @@ impl SessionTable {
             };
             let entry = {
                 let state = record.state.lock().await;
+                if !state.delivery.should_write(&payload, turn.as_ref())? {
+                    return Ok(None);
+                }
+                if let EntryPayload::AgentResult { meta, .. } = &payload
+                    && record.orphaned_agents.lock().contains(&meta.agent_id)
+                {
+                    return Ok(None);
+                }
+                if matches!(
+                    turn.as_ref(),
+                    Some(
+                        entries::TurnCommit::Notifications { .. }
+                            | entries::TurnCommit::ReviewReminder { .. }
+                    )
+                ) && let EntryPayload::Reminder { message, .. } = &payload
+                    && let Some(context) = &state.clm_context
+                    && context.len()
+                        + 1
+                        + serde_json::to_string(message)
+                            .expect("模型消息必须可序列化")
+                            .len()
+                        > crate::clm::MAX_CONTEXT_BYTES
+                {
+                    return Err(CoreError::ContextOverflow(
+                        "CLM live context exceeded its byte limit".into(),
+                    ));
+                }
                 if let EntryPayload::SwarmCommit { commit } = &payload
                     && commit.previous != state.swarm.as_deref().map(|c| c.position)
                 {
@@ -222,6 +300,9 @@ impl SessionTable {
                 let mut entry = Entry::from_payload(payload, state.last_entry_id.clone(), now_ms());
                 if let (Some(reserved), Entry::Message { id, .. }) = (&reserved, &mut entry) {
                     id.clone_from(reserved);
+                }
+                if let Entry::Message { turn: slot, .. } = &mut entry {
+                    *slot = turn.map(Box::new);
                 }
                 entry
             };
@@ -237,7 +318,8 @@ impl SessionTable {
                 *file_slot = Some(file);
             }
             if let Some(file) = file_slot.as_ref() {
-                file.append_with_sync(&entry, None, reserved.is_some()).await?;
+                file.append_with_sync(&entry, None, reserved.is_some())
+                    .await?;
             }
             let freeze_old = {
                 let mut state = record.state.lock().await;
@@ -286,7 +368,7 @@ impl SessionTable {
                     stash.clear();
                 }
             }
-            Ok(entry)
+            Ok(Some(entry))
         })
         .await
         .map_err(|error| CoreError::Session(error.to_string()))?
@@ -320,8 +402,9 @@ impl SessionTable {
         tool: ToolExecution,
         finish_reason: Option<FinishReason>,
         recovery: Option<entries::ToolRecovery>,
+        turn: Option<entries::TurnCommit>,
     ) -> Result<Entry, CoreError> {
-        self.append(
+        self.append_reserved(
             session_id,
             EntryPayload::ToolMessage {
                 message,
@@ -329,6 +412,8 @@ impl SessionTable {
                 finish_reason,
                 recovery,
             },
+            None,
+            turn,
         )
         .await
     }
@@ -344,9 +429,19 @@ impl SessionTable {
     }
 
     pub(crate) async fn append_queued_input(
-        &self, session_id: &str, message: Message, source: entries::UserInput, entry_id: String,
+        &self,
+        session_id: &str,
+        message: Message,
+        source: entries::UserInput,
+        entry_id: String,
     ) -> Result<Entry, CoreError> {
-        self.append_reserved(session_id, EntryPayload::UserInput { message, source }, Some(entry_id)).await
+        self.append_reserved(
+            session_id,
+            EntryPayload::UserInput { message, source },
+            Some(entry_id),
+            None,
+        )
+        .await
     }
 
     /// 追加一次完整的模型响应 entry（带模型、正文段时间窗与可选的上游上下文锚点）。
@@ -357,8 +452,9 @@ impl SessionTable {
         finish_reason: FinishReason,
         meta: moc_protocol::ResponseMeta,
         context_anchor: Option<entries::PersistedContextAnchor>,
+        turn: Option<entries::TurnCommit>,
     ) -> Result<Entry, CoreError> {
-        self.append(
+        self.append_reserved(
             session_id,
             EntryPayload::Response {
                 message,
@@ -366,6 +462,8 @@ impl SessionTable {
                 meta,
                 context_anchor,
             },
+            None,
+            turn,
         )
         .await
     }
@@ -500,13 +598,18 @@ impl SessionTable {
         let commit_hook = self.commit_hook();
         // 与 append 一样，提交开始后不随调用方取消，避免磁盘与内存只更新一边。
         moc_shared::task::spawn_result(async move {
-            let mut gate = if matches!(reason, Some(
-                moc_protocol::HistoryResetReason::Rewind
-                | moc_protocol::HistoryResetReason::Redo
-                | moc_protocol::HistoryResetReason::Reask
-            )) {
+            let mut gate = if matches!(
+                reason,
+                Some(
+                    moc_protocol::HistoryResetReason::Rewind
+                        | moc_protocol::HistoryResetReason::Redo
+                        | moc_protocol::HistoryResetReason::Reask
+                )
+            ) {
                 Some(record.lease_gate.lock().await)
-            } else { None };
+            } else {
+                None
+            };
             let _append = record.append_lock.lock().await;
             if !record.active.load(Ordering::Acquire) {
                 return Err(CoreError::Session(
@@ -536,7 +639,11 @@ impl SessionTable {
                     gate.publish(&record, next, None).await?;
                     if let Some(hook) = &commit_hook {
                         let state = record.state.lock().await;
-                        hook(&session_id, &state, super::SessionCommitEvent::QueueChanged(gate.snapshot()));
+                        hook(
+                            &session_id,
+                            &state,
+                            super::SessionCommitEvent::QueueChanged(gate.snapshot()),
+                        );
                     }
                 }
             }

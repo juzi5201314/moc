@@ -853,7 +853,13 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
             display: None,
         };
         table
-            .append(&info.id, EntryPayload::ChildTool { call: call.clone() })
+            .append(
+                &info.id,
+                EntryPayload::ChildTool {
+                    call: call.clone(),
+                    review: None,
+                },
+            )
             .await
             .unwrap();
         children.push(call);
@@ -1112,7 +1118,10 @@ async fn earlier_outline_indexes_user_turns_and_skips_bash_preserving_offsets() 
 
     assert_eq!(chat.earlier_outline[0].turn_offset, 0);
     assert_eq!(chat.earlier_outline[0].entry_id, first_user.id());
-    assert_eq!(chat.earlier_outline[0].prompt, "排查一下 压缩摘要 为什么未采纳");
+    assert_eq!(
+        chat.earlier_outline[0].prompt,
+        "排查一下 压缩摘要 为什么未采纳"
+    );
     assert_eq!(
         chat.earlier_outline[0].reply,
         "排查结论 排查了 ses_848d7a67.jsonl.zst 的 原始记录，对照 HEAD 确认阈值命中。"

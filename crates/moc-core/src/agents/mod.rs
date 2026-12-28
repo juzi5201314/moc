@@ -27,14 +27,15 @@ use crate::error::CoreError;
 use crate::service::CoreInner;
 
 /// `yield` 交付物：报告文本 + 可选的结构化结果（按 `output_schema` 校验过）。
-#[derive(Debug, Clone)]
-pub(crate) struct Yielded {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Yielded {
     pub report: String,
     pub result: Option<serde_json::Value>,
 }
 
 pub(crate) struct AgentRuntime {
     pub info: AgentInfo,
+    pub operation_id: String,
     pub cancel: CancellationToken,
     /// 由 `stop_agent`、孤儿清理或显式取消置位；优先于休眠逻辑，确保人工停止写入为 `Stopped`。
     pub user_cancelled: bool,

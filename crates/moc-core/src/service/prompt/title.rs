@@ -2466,6 +2466,7 @@ mod tests {
                     error: None,
                 }),
                 user_input: Some(UserInput::Manual),
+                turn: None,
                 context_anchor: None,
                 recovery: None,
             })

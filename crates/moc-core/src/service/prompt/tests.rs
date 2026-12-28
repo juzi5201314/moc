@@ -4,8 +4,8 @@ use moc_llm::Role;
 use moc_llm::{ContentPart, ToolCall};
 
 use super::*;
-use crate::session::entries::EntryPayload;
 use crate::compact::replay::model_messages;
+use crate::session::entries::EntryPayload;
 
 fn message_entry(message: Message, finish_reason: Option<FinishReason>, at_ms: u64) -> Entry {
     Entry::from_payload(
@@ -276,6 +276,7 @@ fn seed_realistic_session(model_selector: &str) -> crate::session::state::Sessio
             swarm_wake: None,
             response: None,
             user_input: None,
+            turn: None,
             context_anchor: None,
         };
         parent = bash.id().to_owned();
@@ -371,6 +372,7 @@ fn bench_turn_inputs_20_turns() {
                 reasoning_tokens: None,
             }),
             user_input: None,
+            turn: None,
             context_anchor: Some(Box::new(crate::session::entries::PersistedContextAnchor {
                 model: crate::config::model::request_selector(&model.selector).to_owned(),
                 input_tokens: inputs.estimated_input_tokens,
@@ -511,6 +513,7 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
                 reasoning_tokens: None,
             }),
             user_input: None,
+            turn: None,
             context_anchor: Some(Box::new(crate::session::entries::PersistedContextAnchor {
                 model: crate::config::model::request_selector(&model_gpt.selector).to_owned(),
                 input_tokens: inputs.estimated_input_tokens + 120,
@@ -615,6 +618,7 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
                 reasoning_tokens: None,
             }),
             user_input: None,
+            turn: None,
             context_anchor: (step == 2).then(|| {
                 Box::new(crate::session::entries::PersistedContextAnchor {
                     model: crate::config::model::request_selector(&model_gpt.selector).to_owned(),

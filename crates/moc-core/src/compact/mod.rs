@@ -1609,6 +1609,7 @@ mod tests {
                 reasoning_tokens: Some(1_234),
             }),
             user_input: None,
+            turn: None,
             context_anchor: None,
         };
         let orig_msg = match &assistant {
@@ -1705,6 +1706,7 @@ mod tests {
             swarm_wake: None,
             response: None,
             user_input: None,
+            turn: None,
             context_anchor: None,
         };
         parent = bash.id().to_owned();
@@ -1865,6 +1867,7 @@ mod tests {
                 reasoning_tokens: None,
             }),
             user_input: None,
+            turn: None,
             context_anchor: Some(Box::new(crate::session::entries::PersistedContextAnchor {
                 model: "gpt-x".into(),
                 input_tokens: turn1_local + 40,
@@ -1918,6 +1921,7 @@ mod tests {
                 status: moc_protocol::methods::PlanStatus::Approved,
                 version: 1,
                 previous_plan_id: None,
+                review: None,
             },
             parent_for_plan,
             5,

@@ -338,6 +338,7 @@ pub struct SessionState {
     pub last_finish_at_ms: Option<u64>,
     /// 最近一次已持久化的子代理 `yield` 交付物；新一轮用户/代理输入写入时清零。
     pub last_yield: Option<PersistedYield>,
+    pub(crate) delivery: super::delivery::DeliveryState,
     /// 顶层 Fusion 同时只允许一个执行搭档。异步交接直到报告送达 Lead 才收回。
     pub pending_sidekick: Option<String>,
     /// 当前交接的持久状态与最新证据投影。模型切换不会丢弃它。
@@ -355,12 +356,7 @@ pub struct SessionState {
     pub last_entry_id: String,
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ReviewTurn {
-    pub draft: Option<PlanInfo>,
-    pub response: Option<String>,
-    pub impossible: Option<moc_protocol::PlanImpossibility>,
-}
+use super::entries::ReviewTurn;
 
 impl SessionState {
     pub(crate) fn count_tool_call_for_todo(&mut self) {
@@ -396,6 +392,33 @@ impl SessionState {
         self.pending_agent_result_notices.retain(keep);
     }
 
+    /// 只有显式开启的子输入是授权边界，不能把追加到收件箱或引导队列的消息当作新授权。
+    pub(crate) fn child_turn(&self) -> Option<(&str, bool, Option<u32>)> {
+        let mut consumed = 0u32;
+        for entry in self.entries.iter().rev() {
+            if let Some(super::entries::TurnCommit::Input { ask, max_turns }) = entry.turn() {
+                return Some((
+                    entry.id(),
+                    *ask,
+                    max_turns.map(|limit| limit.saturating_sub(consumed)),
+                ));
+            }
+            if entry
+                .message_entry()
+                .is_some_and(|entry| entry.message.role == moc_llm::Role::Assistant)
+            {
+                consumed = consumed.saturating_add(1);
+            }
+        }
+        None
+    }
+    pub(crate) fn transcript_mode(&self) -> crate::service::mode::Mode {
+        let ask = self.session.is_subagent() && self.child_turn().is_some_and(|(_, ask, _)| ask);
+        crate::service::mode::Mode::effective(
+            self.plan_active,
+            ask.then_some(moc_protocol::PromptMode::Ask),
+        )
+    }
     pub(crate) fn retired_actor(&self) -> bool {
         self.agent.as_ref().is_some_and(|meta| meta.retired_actor())
     }
@@ -638,6 +661,7 @@ impl SessionState {
             last_finish_reason: None,
             last_finish_at_ms: None,
             last_yield: None,
+            delivery: Default::default(),
             pending_sidekick: None,
             fusion_handoff: None,
             last_suspend: None,
@@ -768,6 +792,8 @@ impl SessionState {
             }
             Arc::new(projected)
         });
+        use super::entries::TurnCommit;
+        self.delivery.apply(&entry, self.entries.len());
         match &entry {
             Entry::Header { .. } => {}
             Entry::Message {
@@ -782,6 +808,7 @@ impl SessionState {
                 job_notice,
                 swarm_wake,
                 user_input,
+                turn,
                 ..
             } => {
                 if message.role == Role::Assistant {
@@ -832,8 +859,23 @@ impl SessionState {
                         self.last_finish_at_ms = Some(entry_at_ms);
                     }
                 }
-                if let Some(meta) = agent_result {
-                    if self.pending_sidekick.as_deref() != Some(&meta.agent_id)
+                if matches!(turn.as_deref(), Some(TurnCommit::Candidate { .. })) {
+                    self.last_finish_reason = None;
+                    self.last_finish_at_ms = None;
+                }
+                if matches!(
+                    turn.as_deref(),
+                    Some(TurnCommit::Notifications { .. } | TurnCommit::ReviewReminder { .. })
+                ) {
+                    if let Some(context) = self.clm_context.as_mut() {
+                        context.push('\n');
+                        context.push_str(
+                            &serde_json::to_string(message).expect("模型消息必须可序列化"),
+                        );
+                    }
+                } else if let Some(meta) = agent_result {
+                    if turn.is_none()
+                        && self.pending_sidekick.as_deref() != Some(&meta.agent_id)
                         && let Some(notice) = replay_agent_result_notice(meta, &message.text())
                     {
                         self.pending_agent_result_notices.push(notice);
@@ -1276,7 +1318,8 @@ impl SessionState {
                 outcome,
                 ..
             } => {
-                let request = ModelUsage::from_entry(*usage, *active_ms, *ttft_ms, outcome.as_ref());
+                let request =
+                    ModelUsage::from_entry(*usage, *active_ms, *ttft_ms, outcome.as_ref());
                 self.model_usage
                     .entry(model.clone())
                     .or_default()
@@ -1340,13 +1383,29 @@ impl SessionState {
                 report,
                 result,
                 changes,
+                candidate,
+                at_ms,
                 ..
             } => {
+                if candidate.is_some() {
+                    self.last_finish_reason = Some(FinishReason::Stop);
+                    self.last_finish_at_ms = Some(*at_ms);
+                }
                 self.last_yield = Some(PersistedYield {
                     report: report.clone(),
                     result: result.clone(),
                     changes: changes.clone(),
                 });
+            }
+            Entry::AgentDelivery {
+                acknowledged,
+                at_ms,
+                ..
+            } => {
+                if !acknowledged {
+                    self.last_finish_reason = Some(FinishReason::Stop);
+                    self.last_finish_at_ms = Some(*at_ms);
+                }
             }
             Entry::FusionAnchor { lead_entry_id, .. } => {
                 Arc::make_mut(&mut self.fusion_anchors)
@@ -1429,9 +1488,7 @@ impl SessionState {
                     }
                     projected = None;
                 } else {
-                    if dismissed
-                        && let Some(item) = projected.as_mut()
-                    {
+                    if dismissed && let Some(item) = projected.as_mut() {
                         let mut updated = (**item).clone();
                         if let Some(deg) = updated.degradation.as_mut() {
                             deg.dismissed = true;

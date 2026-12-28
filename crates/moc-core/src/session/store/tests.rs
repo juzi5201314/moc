@@ -366,6 +366,7 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
                 last_finish_reason: None,
                 last_finish_at_ms: None,
                 has_message: true,
+                pending_delivery: false,
                 suspend_reason: None,
                 usage: Default::default(),
                 swarm: None,
@@ -667,6 +668,7 @@ async fn listing_tracks_pending_plans_across_plan_lifecycle() {
         status,
         version,
         previous_plan_id: None,
+        review: None,
     };
 
     assert_eq!(append(plan("plan_1", PlanStatus::Draft, 0), 102).await, 0);
