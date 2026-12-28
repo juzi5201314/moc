@@ -1433,7 +1433,9 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     h.prompt(&id, "第一次读取").await;
     h.prompt(&id, "再次读取").await;
     // 自动压缩在 shake 腾出足够空间时直接结束，不等待摘要模型。
-    h.prompt(&id, "验证回放").await;
+    // 工具输出预算会预留安全余量，补足触发提示词以越过自动压缩阈值。
+    let trigger = format!("验证回放 {}", "补足上下文 ".repeat(400));
+    h.prompt(&id, &trigger).await;
     let updates = h.updates.lock().clone();
     assert!(
         updates.iter().any(|update| matches!(
@@ -1868,7 +1870,12 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     let trigger_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let trigger_flag = Arc::clone(&trigger_only);
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), format!("{}\n", "长输出".repeat(400)).repeat(40)).unwrap();
+    // 14 行（含标题共 15 行 < 16）避免触发 sparse 摘录。
+    let dense_line = (0..650)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    std::fs::write(file.path(), format!("{dense_line}\n").repeat(14)).unwrap();
     let path = file.path().to_owned();
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {
@@ -1882,17 +1889,14 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
                     .set_body_raw(text_stream("已触发"), "text/event-stream");
             }
             let step = round.fetch_add(1, Ordering::SeqCst);
-            let stream = if step % 2 == 0 {
-                tool_stream(vec![
-                    (
-                        "todos",
-                        "todo",
-                        json!({"op":"init","items":[format!("第{step}次任务"), "检查"]}),
-                    ),
-                    ("read", "read", json!({"path":path})),
-                ])
-            } else {
-                text_stream("完成")
+            let stream = match step % 3 {
+                0 => tool_stream(vec![(
+                    "todos",
+                    "todo",
+                    json!({"op":"init","items":[format!("第{}次任务", (step / 3) * 2), "检查"]}),
+                )]),
+                1 => tool_stream(vec![("read", "read", json!({"path":path}))]),
+                _ => text_stream("完成"),
             };
             ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
         })
@@ -1902,8 +1906,9 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
-         [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
+         mid_prompt=false\nthreshold={mode='tokens',value=20000}\n\
+         [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n\
+         target={mode='net_percent',value=40}\n",
     )
     .await;
     let id = h.session(SessionEngine::Standard).await;
@@ -1923,9 +1928,10 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
             assert!(result.full);
             assert_eq!(result.method, "soft");
         } else {
-            // 后续两轮通过阈值自动压缩触发纯 shake。
+            // 后续两轮通过阈值自动压缩触发纯 shake（补足触发提示词越过工具预算预留余量）。
             trigger_only.store(true, Ordering::SeqCst);
-            h.prompt(&id, "触发裁剪").await;
+            let trigger = format!("触发裁剪 {}", "补足上下文 ".repeat(350));
+            h.prompt(&id, &trigger).await;
             trigger_only.store(false, Ordering::SeqCst);
         }
         let paths = store.find(&id).await.unwrap().unwrap();
@@ -1993,7 +1999,7 @@ async fn shake_archives_the_full_pre_compaction_history() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         mid_prompt=false\nthreshold={mode='tokens',value=20000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -2029,7 +2035,8 @@ async fn shake_archives_the_full_pre_compaction_history() {
     );
     assert_eq!(upstream.received_requests().await.unwrap().len(), requests);
     std::fs::remove_file(paths.compaction()).unwrap();
-    h.prompt(&id, "触发裁剪").await;
+    let trigger = format!("触发裁剪 {}", "补足上下文 ".repeat(350));
+    h.prompt(&id, &trigger).await;
     let (method, full, tokens_before, tokens_after, stages) = support::transcript_entries(&h, &id)
         .await
         .into_iter()
