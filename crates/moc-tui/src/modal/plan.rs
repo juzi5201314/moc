@@ -45,6 +45,7 @@ impl PlanReviewState {
             tab,
             audits: Vec::new(),
             review_focus: None,
+            review_model: None,
             review_history: false,
             review_index: 0,
             review_busy: false,
@@ -158,19 +159,28 @@ impl PlanReviewState {
         }
         for (index, review) in self.audits.iter().rev().enumerate() {
             let s = &review.summary;
-            let cost = s
-                .cost_microusd
-                .map(|n| format!(" · ${:.4}", n as f64 / 1e6))
-                .unwrap_or_default();
+            let usage = if s.tokens > 0 {
+                let cost = s
+                    .cost_microusd
+                    .map(|n| format!(" · ${:.4}", n as f64 / 1e6))
+                    .unwrap_or_default();
+                format!("{} tokens{cost}", s.tokens)
+            } else if s.phase.running() {
+                t!("tui.plan.review_usage_pending").into_owned()
+            } else {
+                t!("tui.plan.review_usage_unknown").into_owned()
+            };
             let _ = writeln!(
                 text,
-                "### {} · {} · #{} · {}s · {} tokens{cost}\n",
+                "### {} · {} · #{} · {}s · {usage}\n",
                 review_label(s.phase),
                 s.model,
                 s.round,
                 s.elapsed_ms / 1000,
-                s.tokens
             );
+            if let Some(activity) = &s.activity {
+                let _ = writeln!(text, "{activity}\n");
+            }
             let _ = writeln!(
                 text,
                 "{} {} · {} {} · {} {}\n\n{}\n",

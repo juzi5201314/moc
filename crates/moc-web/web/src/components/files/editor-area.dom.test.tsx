@@ -6,6 +6,8 @@ import type { FileTarget } from "@/lib/file-target";
 import { clearRefInspectCache } from "@/lib/ref-inspect";
 import { rawFileUrl } from "@/lib/web-api";
 import { rpc } from "@/protocol/client";
+import type { ConfigGetResult } from "@/protocol/types";
+import { useConnection } from "@/store/connection";
 import { openFile, useFiles } from "@/store/files";
 import { usePanel } from "@/store/panel";
 import { useTranscript } from "@/store/transcript";
@@ -103,7 +105,7 @@ it("Markdown 预览按文档目录打开带标题的相对链接，页内重复�
   }
 });
 
-it("独立计划审查提交指定重点且不触发执行", async () => {
+it("独立计划审查提交本次模型和重点，不切换会话模型或执行计划", async () => {
   const plan = {
     plan_id: "plan-check",
     title: "检查",
@@ -113,6 +115,20 @@ it("独立计划审查提交指定重点且不触发执行", async () => {
     status: "submitted" as const,
   };
   const onAction = vi.fn();
+  const initialConnection = useConnection.getState();
+  const originalScroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  useConnection.setState({
+    config: { models: [{ id: "test/auditor", display_name: "Auditor" }] } as ConfigGetResult,
+  });
   const call = vi.spyOn(rpc, "call").mockResolvedValue({ reviews: [] });
   const view = render(
     <PlanReview
@@ -126,6 +142,8 @@ it("独立计划审查提交指定重点且不触发执行", async () => {
   );
   try {
     fireEvent.click(view.getByRole("button", { name: "Review" }));
+    fireEvent.click(view.getByRole("button", { name: "Review model" }));
+    fireEvent.click(await view.findByRole("option", { name: /auditor/i }));
     fireEvent.change(view.getByLabelText("Review focus (optional)"), {
       target: { value: "回滚风险" },
     });
@@ -135,12 +153,16 @@ it("独立计划审查提交指定重点且不触发执行", async () => {
         session_id: "review",
         plan_id: "plan-check",
         focus: "回滚风险",
+        model: "test/auditor",
       }),
     );
     expect(onAction).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     call.mockRestore();
+    useConnection.setState(initialConnection);
+    HTMLElement.prototype.scrollIntoView = originalScroll;
+    vi.unstubAllGlobals();
   }
 });
 

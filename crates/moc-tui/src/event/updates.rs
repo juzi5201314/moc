@@ -371,7 +371,16 @@ pub(super) fn apply_update_and_refresh(
         }
         _ => None,
     };
-    let review_update = matches!(&update, SessionUpdate::PlanReviewUpdated { .. });
+    // 工具和用量只刷新当前摘要；阶段或轮次变化才需要重新拉取整份历史。
+    let review_update = match (&update, app.modal.as_ref()) {
+        (SessionUpdate::PlanReviewUpdated { review }, Some(Modal::Plan { state })) => {
+            state.audits.last().is_none_or(|r| {
+                r.summary.review_id != review.review_id || r.summary.phase != review.phase
+                    || r.summary.round != review.round
+            })
+        }
+        _ => false,
+    };
     let prompt_finished = matches!(&update, SessionUpdate::PromptFinished { .. });
     // core 在用户主动切换模型时更新最近使用列表；重读配置让选择器的 Recent 分组跟上。
     let model_changed = matches!(&update, SessionUpdate::ModelChanged { .. });
@@ -825,10 +834,11 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             if let Some(Modal::Plan { state }) = app.modal.as_mut()
                 && review.plan_id.as_ref() == Some(&state.plan_id)
             {
-                state.review_busy = review.phase.running();
-                if state.review_busy {
+                if !state.review_busy && review.phase.running() {
+                    state.review_model = None;
                     state.tab = crate::modal::PlanTab::Review;
                 }
+                state.review_busy = review.phase.running();
                 if let Some(last) = state
                     .audits
                     .last_mut()
@@ -842,7 +852,7 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                         rounds: Vec::new(),
                     });
                 }
-            } else if review.impossible.is_none() {
+            } else if review.impossible.is_none() && !review.phase.running() {
                 app.push_note(
                     format!(
                         "{} · {} {}",

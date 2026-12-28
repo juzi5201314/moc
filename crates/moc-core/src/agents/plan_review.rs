@@ -1,10 +1,12 @@
-//! 专用角色不进预设表，不走通用代理的唤醒和投递路径。
-use crate::service::CoreInner;
-use crate::session::entries::{AgentSessionMeta, SessionOrigin};
-use moc_protocol::{AgentStatus, PlanImpossibility, SessionEngine, SessionInfo, SessionPermission};
+//! 审查者使用普通子代理的生命周期，但只接受审查驱动器派发的任务。
+use crate::service::{CoreInner, operation::OperationContext, prompt::review::Progress, to_rpc};
+use crate::session::entries::AgentSessionMeta;
+use moc_protocol::{PlanImpossibility, RpcError, SessionInfo};
 use serde_json::{Value, json};
-use std::path::Path;
-use tokio_util::sync::CancellationToken;
+use std::sync::Arc;
+use tokio::sync::oneshot;
+
+pub(crate) use super::spawn::resolve_model;
 
 pub(crate) const TOOLS: &[&str] = &["read", "grep", "find", "yield"];
 
@@ -55,37 +57,56 @@ pub(super) fn metadata() -> AgentSessionMeta {
 pub(crate) async fn create(
     inner: &CoreInner,
     parent_id: &str,
+    model: Option<String>,
 ) -> Result<SessionInfo, crate::CoreError> {
-    let parent = super::parent_snapshot(inner, parent_id).await?;
-    let config = inner.project_config(Path::new(&parent.session.cwd))?;
-    let (model, meta) =
-        super::spawn::resolve_profile(inner, &parent, &config, super::SpawnProfile::PlanReviewer)
-            .await?;
-    inner
-        .sessions
-        .create(
-            &parent.session.cwd,
-            &model,
-            SessionEngine::Standard,
-            SessionPermission::WorkspaceOnly,
-            Some(super::preset::PLAN_REVIEWER),
-            SessionOrigin::spawned(parent_id, 1, Some(meta)),
-            config.session.compress,
-        )
-        .await
-}
-
-pub(crate) async fn prepare(inner: &CoreInner, info: &SessionInfo, cancel: CancellationToken) {
-    super::spawn::prepare_agent(
+    let (session, _) = super::spawn::create_child(
         inner,
-        &super::info_from_session(info, AgentStatus::Running, None),
-        cancel,
+        parent_id,
+        Some(super::preset::PLAN_REVIEWER),
+        super::SpawnProfile::PlanReviewer { model },
     )
-    .await;
+    .await?;
+    Ok(session)
 }
 
-pub(crate) async fn collect(inner: &CoreInner, id: &str) -> Option<Value> {
-    inner.agents.lock().await.items.remove(id)?.yielded?.result
+pub(super) struct Handoff {
+    pub progress: Arc<Progress>,
+    pub finished: oneshot::Sender<Result<(), RpcError>>,
+}
+
+pub(crate) async fn run(
+    inner: &Arc<CoreInner>,
+    op: &OperationContext,
+    info: &SessionInfo,
+    task: String,
+    progress: Arc<Progress>,
+) -> Result<Option<Value>, RpcError> {
+    let record = inner.sessions.get(&info.id).await.map_err(to_rpc)?;
+    let lock = record.try_prompt_lock().map_err(to_rpc)?;
+    let (finished, done) = oneshot::channel();
+    super::lifecycle::activate_managed(
+        Arc::clone(inner),
+        op.capabilities.clone(),
+        info,
+        task,
+        op.cancel.child_token(),
+        super::Wakeup {
+            prompt_lock: Some(lock),
+            awaited: true,
+            review: Some(Handoff { progress, finished }),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(to_rpc)?;
+    // 即使取消也要等子会话收尾，以免下一轮与上次的写入、挂起或取消交错。
+    done.await
+        .map_err(|_| to_rpc(crate::CoreError::Cancelled))??;
+    let state = record.state.lock().await;
+    Ok(state
+        .last_yield
+        .as_ref()
+        .and_then(|delivery| delivery.result.clone()))
 }
 
 pub(crate) async fn permitted_path(ctx: &crate::tools::ToolCtx, name: &str, raw: &str) -> bool {

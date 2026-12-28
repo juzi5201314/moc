@@ -38,9 +38,9 @@ import { useT } from "@/lib/i18n";
 import { compactTokens, modelCost, modelName, sessionCost } from "@/lib/models";
 import {
   formatAgentStatusLabel,
+  isManagedSubagent,
   isSubagentRetryable,
   isSubagentStoppable,
-  isSwarmSubagent,
   sortSubagents,
   subagentStatusDot,
 } from "@/lib/subagents";
@@ -284,9 +284,9 @@ export function AgentsTab({ sessionId, onBack }: { sessionId: string; onBack?: (
       ) : (
         <ul className="space-y-px px-2 pb-3">
           {agents.map((agent) => {
-            const swarm = isSwarmSubagent(agent);
-            const canStop = !swarm && isSubagentStoppable(agent.status);
-            const canRetry = !swarm && isSubagentRetryable(agent.status);
+            const managed = isManagedSubagent(agent);
+            const canStop = !managed && isSubagentStoppable(agent.status);
+            const canRetry = !managed && isSubagentRetryable(agent.status);
             return (
               <li key={agent.id} className="group/agent relative">
                 <button

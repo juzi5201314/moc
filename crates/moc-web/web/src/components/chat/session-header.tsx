@@ -44,9 +44,9 @@ import { modelName } from "@/lib/models";
 import {
   AGENT_STATUS_STYLE,
   formatAgentStatusLabel,
+  isManagedSubagent,
   isSubagentRetryable,
   isSubagentStoppable,
-  isSwarmSubagent,
   sortSubagents,
 } from "@/lib/subagents";
 import { useNarrow } from "@/lib/use-narrow";
@@ -296,9 +296,9 @@ export function SubagentFocusHeader({
   const hasSwarm = Boolean(metaBySession[rootSessionId]?.swarm);
   const status = agentInfo ? AGENT_STATUS_STYLE[agentInfo.status] : null;
   const statusLabel = agentInfo ? formatAgentStatusLabel(agentInfo, t) : null;
-  const swarm = Boolean(currentMeta?.swarm || isSwarmSubagent(agentInfo));
-  const canStop = !swarm && isSubagentStoppable(agentInfo?.status, currentMeta?.running);
-  const canRetry = !swarm && isSubagentRetryable(agentInfo?.status, currentMeta?.running);
+  const managed = Boolean(currentMeta?.swarm || isManagedSubagent(agentInfo));
+  const canStop = !managed && isSubagentStoppable(agentInfo?.status, currentMeta?.running);
+  const canRetry = !managed && isSubagentRetryable(agentInfo?.status, currentMeta?.running);
   const model = agentInfo?.model || currentMeta?.info.model;
 
   const titleOf = (id: string, idx: number): string => {

@@ -147,6 +147,13 @@ pub(super) async fn prepare(
         _ => None,
     };
     let user_message = match run {
+        // 审查材料是冻结的证据，不得按用户输入解析其中的 @路径 或展开附件。
+        PromptRun::Normal if params.session_id.starts_with(crate::ids::REVIEW_PREFIX) => {
+            let Some(InputPart::Text { text }) = params.input.pop() else {
+                return Err(RpcError::of(RpcErrorCode::InvalidParams));
+            };
+            Some(Message::user_text(text))
+        }
         PromptRun::Normal
         | PromptRun::AgentUserWake
         | PromptRun::Swarm
@@ -414,7 +421,8 @@ pub(super) async fn prepare(
     let user_message = match user_message {
         Some(message) => {
             let original_text = message.text();
-            let generated = run.is_swarm_wake()
+            let generated = params.session_id.starts_with(crate::ids::REVIEW_PREFIX)
+                || run.is_swarm_wake()
                 || (has_plan && super::title::is_plan_revision(original_text.trim()));
             let rewrite = crate::service::plugin_events::message_received(
                 &plugins,

@@ -139,6 +139,9 @@ impl Transport<'_> {
         );
         let prepared = attempts.prepared.as_ref().expect("请求体已准备");
         attempts.images = prepared.diagnostics();
+        if let Some(review) = &op.review {
+            review.requesting();
+        }
         let streamed = tokio::select! {
             biased;
             _ = op.cancel.cancelled() => None,
@@ -168,6 +171,12 @@ impl Transport<'_> {
                         &mut generation,
                     )
                     .await;
+                if let Some(review) = &op.review {
+                    review.confirm(match &response {
+                        Ok(response) => response.usage,
+                        Err((_, spent)) => *spent,
+                    });
+                }
                 if let Some(observation) = &mut observation {
                     observation.call.ttft_ms = generation.first_token_ms;
                 }

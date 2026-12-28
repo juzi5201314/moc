@@ -1,7 +1,8 @@
 //! 计划审查占用主会话的提示锁，独立的只读子会话跨轮复用。
-use super::{PromptRun, execution::run_prompt_locked, failure::PromptError, guard::PromptGuard};
+mod progress;
+use super::{PromptRun, execution::run_prompt_locked, failure::PromptError};
 use crate::agents::plan_review as reviewer;
-use crate::service::{CoreInner, events::SessionEventHub, operation::OperationContext, to_rpc};
+use crate::service::{CoreInner, operation::OperationContext, to_rpc};
 use crate::session::entries::{Entry, EntryPayload, ReviewCheckpoint, UserInput};
 use crate::session::state::SessionState;
 use crate::session::store::now_ms;
@@ -9,9 +10,10 @@ use crate::session::stored::StoredEntry;
 use crate::session::{SessionRecord, SessionTable};
 use crate::system_prompt::reminder;
 use PlanReviewPhase as Phase;
-use moc_llm::{FinishReason, Message, Usage};
+use moc_llm::{FinishReason, Message};
 use moc_protocol::methods::*;
 use moc_protocol::{RequestContext, RpcError, RpcErrorCode};
+pub(crate) use progress::Progress;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -61,6 +63,7 @@ pub(crate) async fn begin(
     id: Option<String>,
     focus: Option<String>,
     planner: Option<PlanImpossibility>,
+    model: Option<String>,
 ) -> Result<PlanReviewSummary, crate::CoreError> {
     let phase = if planner.is_some() {
         Phase::CheckingImpossibility
@@ -75,7 +78,9 @@ pub(crate) async fn begin(
             base_plan_id: id.clone(),
             plan_id: id,
             phase,
-            model: String::new(),
+            model: model.unwrap_or_default(),
+            agent_id: None,
+            activity: None,
             round: 0,
             started_at_ms: now_ms(),
             elapsed_ms: 0,
@@ -110,7 +115,7 @@ pub(crate) async fn start(
         .operations
         .try_admit_main_internal(id.clone(), &inner.shutdown)?;
     let lock = record.try_prompt_lock().map_err(to_rpc)?;
-    {
+    let (cwd, parent_model) = {
         let state = record.state.lock().await;
         if !state.plan_active
             || state.session.is_subagent()
@@ -120,7 +125,17 @@ pub(crate) async fn start(
         {
             return Err(invalid("Review requires the current submitted plan."));
         }
-    }
+        (state.session.cwd.clone(), state.model.clone())
+    };
+    // 在创建审查记录前校验并解析本次模型；无效选择不占用计划或产生失败记录。
+    let config = inner.project_config(Path::new(&cwd)).map_err(to_rpc)?;
+    let selector = p
+        .model
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&config.roles.plan_reviewer);
+    let model = reviewer::resolve_model(&config, &parent_model, selector)
+        .map_err(|error| invalid(error.to_string()))?;
     inner
         .sessions
         .ensure_write_lease(&id, &record, &ctx.client().frontend)
@@ -141,6 +156,7 @@ pub(crate) async fn start(
         Some(p.plan_id),
         p.focus.filter(|s| !s.trim().is_empty()),
         None,
+        Some(model),
     )
     .await
     .map_err(to_rpc)?;
@@ -347,32 +363,6 @@ fn validate(
     Ok(())
 }
 
-fn charge(
-    inner: &CoreInner,
-    config: &crate::ResolvedConfig,
-    cp: &mut ReviewCheckpoint,
-    model: &str,
-    usage: Usage,
-) {
-    let s = &mut cp.summary;
-    s.tokens += usage
-        .total_tokens
-        .unwrap_or(usage.input_tokens + usage.output_tokens);
-    s.cost_microusd = s
-        .cost_microusd
-        .zip(inner.pricing.resolve_usage_selector(config, model))
-        .map(|(cost, price)| {
-            cost + (moc_shared::model::model_cost(
-                &price,
-                usage.input_tokens,
-                usage.cached_input_tokens.unwrap_or_default(),
-                usage.cache_creation_input_tokens.unwrap_or_default(),
-                usage.output_tokens,
-            ) * 1_000_000.)
-                .round() as u64
-        });
-}
-
 async fn ask_reviewer(
     inner: &Arc<CoreInner>,
     op: &OperationContext,
@@ -392,21 +382,19 @@ async fn ask_reviewer(
             .await
             .session_info()
     } else {
-        let info = reviewer::create(inner, &op.session_id).await?;
+        let model = (!cp.summary.model.is_empty()).then(|| cp.summary.model.clone());
+        let info = reviewer::create(inner, &op.session_id, model).await?;
         if !arbitration {
             cp.child = Some(info.id.clone());
-            cp.summary.model = info.model.clone();
-            save(&inner.sessions, op, cp).await?;
         }
         info
     };
+    if cp.summary.agent_id.as_deref() != Some(&info.id) {
+        cp.summary.agent_id = Some(info.id.clone());
+        cp.summary.model.clone_from(&info.model);
+        save(&inner.sessions, op, cp).await?;
+    }
     let record = inner.sessions.get(&info.id).await?;
-    let _lock = record.try_prompt_lock()?;
-    inner
-        .sessions
-        .ensure_write_lease(&info.id, &record, &op.capabilities.frontend)
-        .await?;
-    super::tools::repair_pending_calls(inner, &info.id, &record).await?;
     let dir = record.paths.plans();
     let goals = resource(&dir, "requirements", &requirements(state)).await?;
     let document = match plan {
@@ -425,43 +413,23 @@ async fn ask_reviewer(
         "open":prior.values().filter(|f| f.disposition == PlanDisposition::Open).collect::<Vec<_>>(),
         "previous":if cp.planner.is_some() { None } else { cp.round.as_ref() },"requirements":goals,"plan":document});
     let text = format!("{task}\nEvidence follows as JSON. Omit impossible unless proven.\n{data}");
-    inner
-        .sessions
-        .append_user_input(&info.id, Message::user_text(text), UserInput::Generated)
-        .await?;
-    let hub = SessionEventHub::new(info.id.clone(), 0, Arc::default(), Arc::new(|_| {}));
-    let child_op = OperationContext::new(
-        op.operation_id.clone(),
-        info.id.clone(),
-        op.cancel.child_token(),
-        op.capabilities.clone(),
-        hub,
-    );
-    let runtime = inner.runtime(&info.id).await;
-    *runtime.pending_suspend.lock() = None;
-    *runtime.guard.lock() = Some(PromptGuard::new(child_op.cancel.clone(), None));
-    reviewer::prepare(inner, &info, child_op.cancel.clone()).await;
-    let outcome = run_prompt_locked(
-        inner.clone(),
-        &child_op,
-        params(info.id.clone()),
-        record.clone(),
-        PromptRun::Wake,
-    )
-    .await;
-    *runtime.guard.lock() = None;
-    let result = reviewer::collect(inner, &info.id).await;
-    inner.sessions.release_lease(&record);
-    let outcome = outcome?;
-    if super::is_suspended_reason(Some(&outcome.finish_reason)) {
-        let parent = inner.runtime(&op.session_id).await;
-        *parent.pending_suspend.lock() = runtime.pending_suspend.lock().take();
-        return Err(invalid("Review suspended.").into());
-    }
-    let usage = outcome.usage;
     let config = inner.project_config(Path::new(&info.cwd))?;
-    charge(inner, &config, cp, &info.model, usage);
-    let result = result.ok_or_else(|| invalid("Review ended without a structured yield."))?;
+    let progress = Progress::new(inner, op, &cp.summary, &info.model, &config);
+    let result = reviewer::run(inner, op, &info, text, Arc::clone(&progress)).await;
+    progress.settle(&mut cp.summary);
+    if op.cancel.is_cancelled() {
+        return Err(invalid("Review cancelled.").into());
+    }
+    if let Some(meta) = inner
+        .runtime(&op.session_id)
+        .await
+        .pending_suspend
+        .lock()
+        .as_ref()
+    {
+        return Err(invalid(meta.detail.as_deref().unwrap_or("Review suspended.")).into());
+    }
+    let result = result?.ok_or_else(|| invalid("Review ended without a structured yield."))?;
     let report: Report = serde_json::from_value(result).map_err(|e| invalid(e.to_string()))?;
     validate(&report, prior, plan, arbitration)?;
     Ok(report)
@@ -523,10 +491,14 @@ async fn revise(
         .sessions
         .append_reminder(&op.session_id, message, vec![stamp])
         .await?;
+    let config = inner.project_config(Path::new(&state.session.cwd))?;
     record.state.lock().await.review_turn = Some(Default::default());
+    let progress = Progress::new(inner, op, &cp.summary, &state.model, &config);
+    let mut revision_op = op.clone();
+    revision_op.review = Some(Arc::clone(&progress));
     let result = run_prompt_locked(
         inner.clone(),
-        op,
+        &revision_op,
         params(op.session_id.clone()),
         record.clone(),
         PromptRun::Wake,
@@ -551,8 +523,8 @@ async fn revise(
             .await
             .map_err(|e| invalid(e.to_string()))?;
     }
-    let config = inner.project_config(Path::new(&state.session.cwd))?;
-    charge(inner, &config, cp, &state.model, result?.usage);
+    progress.settle(&mut cp.summary);
+    result?;
     if turn.response.is_none() && turn.impossible.is_none() {
         return Err(invalid("Planner ended without submitting a revision or a proof.").into());
     }
@@ -729,7 +701,7 @@ pub(super) async fn run(
             prompt_id: crate::ids::prompt_id(sequence),
             message: Message::default(),
             finish_reason: FinishReason::Stop,
-            usage: Usage::default(),
+            usage: Default::default(),
         }
     } else {
         run_prompt_locked(inner.clone(), op, params, record.clone(), run).await?
@@ -746,7 +718,10 @@ pub(super) async fn run(
     };
     let mut cp = (*current).clone();
     cp.operation.clone_from(&op.operation_id);
+    let elapsed = cp.summary.elapsed_ms;
+    let started = std::time::Instant::now();
     if let Err(error) = drive(inner, op, record, &mut cp).await {
+        cp.summary.elapsed_ms = elapsed + started.elapsed().as_millis() as u64;
         let runtime = inner.runtime(&op.session_id).await;
         cp.summary.phase =
             if inner.is_hibernating(&op.session_id) || runtime.pending_suspend.lock().is_some() {

@@ -570,6 +570,7 @@ impl Tool for ExitPlanTool {
                     id,
                     None,
                     Some(claim),
+                    None,
                 )
                 .await
                 .map_err(|e| ToolError::new("E_PLAN_WRITE", e.to_string()))?;
@@ -656,6 +657,7 @@ impl Tool for ExitPlanTool {
                     &ctx.sessions,
                     &ctx.op,
                     Some(submitted.plan_id),
+                    None,
                     None,
                     None,
                 )

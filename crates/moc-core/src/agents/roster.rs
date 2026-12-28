@@ -65,7 +65,11 @@ async fn load_peers(
     include_archived: bool,
 ) -> Result<Peers, CoreError> {
     let mut sessions = inner.sessions.peer_summaries(session_id).await?;
-    sessions.retain(|s| s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER));
+    // 审查者只对所属主会话的只读名册可见，不成为消息、唤醒或控制目标。
+    sessions.retain(|s| {
+        s.info.agent_preset.as_deref() != Some(super::preset::PLAN_REVIEWER)
+            || (include_archived && s.info.parent_session_id.as_deref() == Some(session_id))
+    });
     let caller = sessions
         .iter()
         .find(|summary| summary.info.id == session_id)

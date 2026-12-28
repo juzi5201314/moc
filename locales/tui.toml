@@ -1026,7 +1026,11 @@ annotation_empty = { zh = "批注正文不能为空。", en = "Annotation body c
 tab_diff = { zh = "Changes", en = "Changes" }
 tab_plan = { zh = "Plan", en = "Plan" }
 tab_review = { zh = "审查", en = "Review" }
-review_hint = { zh = "Enter 开始或停止 · f 指定重点 · h 展开历史 · [ ] 切换轮次 · g 定位 · d 差异", en = "Enter start/stop · f focus · h history · [ ] round · g jump · d diff" }
+review_hint = { zh = "Enter 开始或停止 · m 模型 · f 重点 · v 子代理 · h 历史 · [ ] 轮次 · g 定位 · d 差异", en = "Enter start/stop · m model · f focus · v reviewer · h history · [ ] round · g jump · d diff" }
+review_model = { zh = "审查模型", en = "Review model" }
+review_default = { zh = "角色默认", en = "Role default" }
+review_usage_pending = { zh = "等待上游返回用量", en = "Waiting for token usage" }
+review_usage_unknown = { zh = "未收到用量", en = "Usage unavailable" }
 review_focus = { zh = "审查重点", en = "Focus" }
 review_empty = { zh = "独立审查会核对用户需求和代码，自动修订并复核计划。按 Enter 开始，或按 f 输入审查重点。", en = "Check the plan against requirements and code, revise, and verify. Press Enter to start or f to set a focus." }
 review_start = { zh = "开始审查", en = "Start review" }

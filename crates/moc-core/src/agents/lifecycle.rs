@@ -196,6 +196,7 @@ pub(super) fn activate(
             emit_user,
             awaited,
             anchored,
+            review,
         } = wakeup;
         let record = inner.sessions.get(&agent_id).await?;
         let op_guard = inner
@@ -266,6 +267,7 @@ pub(super) fn activate(
             child_hub,
         );
         child_op.tool_display = tool_display;
+        child_op.review = review.as_ref().map(|turn| Arc::clone(&turn.progress));
         let task_inner = Arc::clone(&inner);
         let mut tasks = inner.agent_tasks.lock().await;
         // 回收已完成的任务和输出，免得 JoinSet 随会话时间无限增长。
@@ -311,6 +313,12 @@ pub(super) fn activate(
                 },
             )
             .await;
+            let completion = review.map(|turn| {
+                (
+                    turn.finished,
+                    result.as_ref().map(|_| ()).map_err(Clone::clone),
+                )
+            });
             let terminal = finish(
                 Arc::clone(&task_inner),
                 capabilities,
@@ -328,6 +336,10 @@ pub(super) fn activate(
                 tracing::warn!(%agent_id, %error, "蜂群成员收尾失败");
             }
             drop(finishing);
+            if let Some((finished, result)) = completion {
+                // 终态与结构化交付物均已落库，才允许父操作开始下一轮。
+                let _ = finished.send(result);
+            }
             if terminal {
                 task_inner.evict_excess_terminal_subagents(&agent_id).await;
             }
@@ -359,6 +371,7 @@ async fn finish(
         gate.wait().await;
     }
     let suspend_meta = inner.runtime(&agent_id).await.pending_suspend.lock().take();
+    let reviewing = agent_id.starts_with(crate::ids::REVIEW_PREFIX);
     let swarm = record.state.lock().await.swarm_member().is_some();
     let user_cancelled = {
         let registry = inner.agents.lock().await;
@@ -438,8 +451,13 @@ async fn finish(
                 .or_else(|| suspend_meta.as_ref().map(|meta| meta.reason));
             let mut auto_recovering = false;
             let mut retry_at_ms = None;
+            // 审查的恢复单位是父计划检查点，不能由子代理监督器单独续跑。
+            if reviewing {
+                *inner.runtime(&parent_id).await.pending_suspend.lock() = suspend_meta.clone();
+            }
 
-            if !hibernating
+            if !reviewing
+                && !hibernating
                 && !cancel.is_cancelled()
                 && let Some(meta) = suspend_meta.as_ref()
                 && matches!(
@@ -638,7 +656,8 @@ async fn finish(
             retry_at_ms: None,
         },
     );
-    if let Ok(parent) = parent_snapshot(&inner, &parent_id).await
+    if !reviewing
+        && let Ok(parent) = parent_snapshot(&inner, &parent_id).await
         && let Some(host) =
             crate::service::plugin_events::host_for(&inner, Path::new(&parent.session.cwd)).await
     {
@@ -742,19 +761,11 @@ pub(crate) async fn activate_swarm(
     retry: bool,
     lock: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<(), CoreError> {
-    let parent = session
-        .parent_session_id
-        .clone()
-        .ok_or_else(|| super::invalid("Missing swarm root"))?;
-    let info = info_from_session(session, AgentStatus::Queued, None);
     let cancel = inner.shutdown.child_token();
-    prepare_agent(&inner, &info, cancel.clone()).await;
-    inner.publish_session_update(&parent, None, SessionUpdate::AgentStarted { agent: info });
-    activate(
+    activate_managed(
         inner,
         caps,
-        parent,
-        session.id.clone(),
+        session,
         text,
         cancel,
         Wakeup {
@@ -766,6 +777,35 @@ pub(crate) async fn activate_swarm(
     )
     .await
 }
+
+/// 内核托管的子代理仍走普通的任务队列、流式事件、提示锁与交付流程。
+pub(super) async fn activate_managed(
+    inner: Arc<CoreInner>,
+    caps: ClientCapabilitySnapshot,
+    session: &SessionInfo,
+    text: String,
+    cancel: CancellationToken,
+    wakeup: Wakeup,
+) -> Result<(), CoreError> {
+    let parent = session
+        .parent_session_id
+        .clone()
+        .ok_or_else(|| super::invalid("Missing agent parent"))?;
+    let info = info_from_session(session, AgentStatus::Queued, None);
+    prepare_agent(&inner, &info, cancel.clone()).await;
+    inner.publish_session_update(&parent, None, SessionUpdate::AgentStarted { agent: info });
+    activate(
+        inner,
+        caps,
+        parent,
+        session.id.clone(),
+        text,
+        cancel,
+        wakeup,
+    )
+    .await
+}
+
 /// 失败/停止/挂起态的子代理不带新消息重跑一轮，重新绑定父会话的取消令牌。
 pub(crate) async fn retry_wakeup(
     inner: Arc<CoreInner>,
@@ -794,6 +834,7 @@ pub(crate) async fn retry_wakeup(
             emit_user: false,
             awaited,
             anchored: false,
+            review: None,
         },
     )
     .await

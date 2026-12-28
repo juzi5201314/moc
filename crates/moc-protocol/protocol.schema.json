@@ -7663,6 +7663,20 @@
     },
     "PlanReviewSummary": {
       "properties": {
+        "activity": {
+          "description": "运行中的工具、供应商排队或重试提示，不覆盖已提交的轮次结论。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "description": "本轮审查者或仲裁者的子会话，可用 observe 订阅。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "base_plan_id": {
           "type": [
             "string",
@@ -11101,6 +11115,13 @@
       "properties": {
         "focus": {
           "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "仅覆盖本次审查（含复核与仲裁），省略时使用 plan_reviewer 角色配置。",
           "type": [
             "string",
             "null"

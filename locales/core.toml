@@ -1718,6 +1718,8 @@ blocked_response_refusal = { zh = "模型拒绝了本次请求（未输出内容
 blocked_response_filter = { zh = "上游内容安全策略拦截了本次响应（未输出内容）%{detail}", en = "Upstream content filter blocked this response (no output)%{detail}" }
 blocked_response_detail = { zh = "：%{detail}", en = ": %{detail}" }
 slow_request_warn = { zh = "已等待模型响应 %{secs}s，请求仍在进行", en = "Waiting %{secs}s for model response; request continues" }
+review_requesting = { zh = "已发起模型请求，等待响应", en = "Model request started, waiting for a response" }
+review_receiving = { zh = "正在接收模型响应", en = "Receiving model response" }
 provider_cooldown_wait = { zh = "%{secs}s 后重试 · %{provider} 限流冷却中", en = "Retrying in %{secs}s · %{provider} rate-limit cooldown" }
 provider_concurrency_wait = { zh = "%{provider} 并发已达上限（%{in_flight}/%{limit}），正在排队", en = "%{provider} concurrency limit reached (%{in_flight}/%{limit}). Request queued." }
 provider_probing_wait = { zh = "%{provider} 正在探测限流是否解除，请求已排队", en = "%{provider} is probing recovery. Request queued." }

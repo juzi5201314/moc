@@ -433,8 +433,7 @@ fn plan_open_engine_menu(app: &mut App) {
 
 /// 模型芯片：停放计划审阅并打开模型选择器；选择器没开起来（如无模型）立即还原。
 ///
-/// `control` 区分两个模型芯片：`Model` 改会话模型，`NewModel` 只写回停放的
-/// 审阅状态 `execution_model`（新会话执行专用，不动当前会话）。
+/// 审查页的模型与新会话执行模型只写回停放的计划，不改变当前会话。
 pub(super) fn park_plan_for_model_picker(app: &mut App, control: PlanControl) {
     // 记住芯片矩形：选择器锚到审阅卡上的芯片位置而不是输入框图例。
     let anchor = app
@@ -446,7 +445,23 @@ pub(super) fn park_plan_for_model_picker(app: &mut App, control: PlanControl) {
         return;
     };
     app.parked_plan = Some(state);
-    if control == PlanControl::NewModel {
+    if control == PlanControl::Model
+        && app
+            .parked_plan
+            .as_ref()
+            .is_some_and(|s| s.tab == PlanTab::Review)
+    {
+        let current = app
+            .parked_plan
+            .as_ref()
+            .and_then(|s| s.review_model.clone())
+            .unwrap_or_default();
+        app.open_model_picker_for(
+            current,
+            &[("", t!("tui.plan.review_default").into_owned())],
+            crate::modal::ModelTarget::PlanReview,
+        );
+    } else if control == PlanControl::NewModel {
         // 缺省使用源会话当前模型；已选择时以所选值为当前项。
         let current = app
             .parked_plan
@@ -967,6 +982,14 @@ fn audit_key(
         .unwrap_or_default();
     match code {
         KeyCode::Char('r') | KeyCode::Esc => plan_switch_tab(app, PlanTab::Plan),
+        KeyCode::Char('m') if state.can_annotate() => {
+            park_plan_for_model_picker(app, PlanControl::Model)
+        }
+        KeyCode::Char('v') => {
+            if let Some(id) = state.audits.last().and_then(|r| r.summary.agent_id.clone()) {
+                super::agents::focus_agent(app, connection, id);
+            }
+        }
         KeyCode::Char('f') if state.can_annotate() => state.review_focus = Some(String::new()),
         KeyCode::Char('h') => {
             state.review_history = !state.review_history;
@@ -1042,6 +1065,7 @@ pub(super) fn request_audits(
     state.audit_request = state.audit_request.wrapping_add(1);
     let request = state.audit_request;
     let plan_id = state.plan_id.clone();
+    let model = state.review_model.clone();
     let client = connection.client.clone();
     let events = app.events.clone();
     moc_shared::task::spawn(async move {
@@ -1063,6 +1087,7 @@ pub(super) fn request_audits(
                                 session_id: session_id.clone(),
                                 plan_id: plan_id.clone(),
                                 focus,
+                                model,
                             },
                         )
                         .await?;

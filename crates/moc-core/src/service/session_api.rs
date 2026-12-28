@@ -762,6 +762,11 @@ async fn attach_snapshot(
             .map(|mut r| {
                 if frozen_hub.active_operation.is_none() && r.phase.running() {
                     r.phase = moc_protocol::PlanReviewPhase::Suspended;
+                } else if let Some(live) = &frozen_hub.live_review
+                    && live.review_id == r.review_id
+                    && r.phase.running()
+                {
+                    r.clone_from(live);
                 }
                 r
             })

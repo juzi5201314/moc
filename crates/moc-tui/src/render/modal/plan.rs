@@ -123,6 +123,24 @@ fn plan_buttons(state: &PlanReviewState) -> Vec<(PlanControl, Control)> {
 
 /// 动作区芯片：会话模型 / 新会话模型 / 新会话引擎。
 fn plan_chips(app: &App, state: &PlanReviewState) -> Vec<(PlanControl, Control)> {
+    if state.tab == PlanTab::Review {
+        let value = if state.review_busy {
+            state.audits.last().map(|r| r.summary.model.as_str())
+        } else {
+            state.review_model.as_deref()
+        };
+        return vec![(
+            PlanControl::Model,
+            Control::Chip(Chip {
+                caption: t!("tui.plan.review_model").into_owned(),
+                value: value
+                    .filter(|m| !m.is_empty())
+                    .map(crate::app::model_selector_label)
+                    .unwrap_or_else(|| t!("tui.plan.review_default").into_owned()),
+                focused: state.focus == PlanControl::Model,
+            }),
+        )];
+    }
     // 与输入框下边框图例同一个格式化函数，显示口径保持一致。
     let new_model = state
         .execution_model

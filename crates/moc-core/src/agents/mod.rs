@@ -245,7 +245,7 @@ fn info_from_session(
 #[derive(Debug)]
 pub(crate) enum SpawnProfile {
     FixedRole(String),
-    PlanReviewer,
+    PlanReviewer { model: Option<String> },
     Sidekick {
         model: String,
     },
@@ -278,6 +278,8 @@ struct Wakeup {
     awaited: bool,
     /// 调用方已在切换模型或预压缩前写入 `FusionAnchor`，`activate` 无需重复记录。
     anchored: bool,
+    /// 由计划审查驱动的回合，收尾完成后交回父操作。
+    review: Option<plan_review::Handoff>,
 }
 
 /// 会话与其注册表状态的组合。

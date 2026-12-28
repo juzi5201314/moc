@@ -365,8 +365,12 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
                     ("save", "plan", json!({"title":"方案","markdown":"正文"})),
                     ("submit", "exit_plan", json!({})),
                 ])
+            } else if index == 1 {
+                // 模型已完成一次带用量的工具调用，下一次请求仍未返回，审查尚未交付。
+                support::tool_stream(vec![("lookup", "find", json!({"glob":["*.rs"]}))])
+                    .replace("data: [DONE]", "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":6,\"total_tokens\":23}}\n\ndata: [DONE]")
             } else {
-                if index < 3 {
+                if index < 4 {
                     signal.notify_one();
                     response = response.set_delay(std::time::Duration::from_secs(3));
                 }
@@ -382,7 +386,12 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         })
         .mount(&upstream)
         .await;
-    let h = Harness::new(&upstream.uri(), "openai_chat", "").await;
+    let h = Harness::new(
+        &upstream.uri(),
+        "openai_chat",
+        "[providers.test.models.auditor]\ncontext_window=200000\nmax_output_tokens=4096",
+    )
+    .await;
     let id = h.session_plan(SessionEngine::Standard).await;
     h.prompt(&id, "写计划").await;
     let plan = h.load(&id).await.plans.pop().unwrap();
@@ -390,16 +399,30 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         session_id: id.clone(),
         plan_id: plan.plan_id.clone(),
         focus: Some("检查边界".into()),
+        model: Some("test/auditor:off".into()),
     };
+    assert!(
+        h.client
+            .call::<SessionPlanReview>(SessionPlanReviewParams {
+                model: Some("unknown/reviewer".into()),
+                ..request.clone()
+            })
+            .await
+            .is_err()
+    );
     let mut events = h.events.subscribe();
     let first = h
         .client
         .call::<SessionPlanReview>(request.clone())
         .await
         .unwrap();
+    assert_eq!(first.model, "test/auditor:off");
     tokio::time::timeout(std::time::Duration::from_secs(3), ready.notified())
         .await
         .unwrap();
+    let requests = upstream.received_requests().await.unwrap();
+    let first_review_call: serde_json::Value = requests[1].body_json().unwrap();
+    assert_eq!(first_review_call["model"], "auditor");
     assert!(
         h.client
             .call::<SessionPlanReview>(request.clone())
@@ -413,7 +436,95 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         })
         .await
         .unwrap();
-    assert!(agents.agents.is_empty());
+    assert_eq!(agents.agents.len(), 1);
+    let reviewer = &agents.agents[0];
+    assert_eq!(reviewer.preset.as_deref(), Some("plan-reviewer"));
+    assert_eq!(reviewer.status, AgentStatus::Running);
+    assert!(agents.roles.iter().all(|role| role.name != "plan-reviewer"));
+    assert!(h.updates.lock().iter().any(|event| matches!(event,
+        SessionUpdate::AgentStarted { agent } if agent.id == reviewer.id
+    )));
+    assert!(h.updates.lock().iter().any(|event| matches!(event,
+        SessionUpdate::PlanReviewUpdated { review } if review.review_id == first.review_id
+            && review.phase.running() && review.tokens == 23 && review.round == 0
+    )));
+    let current = h
+        .client
+        .call::<SessionPlanReviews>(SessionPlanReviewsParams {
+            session_id: id.clone(),
+            plan_id: Some(plan.plan_id.clone()),
+        })
+        .await
+        .unwrap()
+        .reviews
+        .pop()
+        .unwrap();
+    assert_eq!(current.summary.tokens, 23);
+    assert_eq!(current.summary.agent_id.as_ref(), Some(&reviewer.id));
+    let reconnect = support::attach_control(&h.client, &id).await;
+    let SessionAttachSnapshotPayload::Inline { snapshot } = reconnect.snapshot else {
+        panic!()
+    };
+    assert_eq!(snapshot.plan_reviews[0].tokens, 23);
+    assert_eq!(snapshot.agents[0].id, reviewer.id);
+    h.client
+        .call::<SessionDetach>(SessionDetachParams {
+            session_id: id.clone(),
+            subscription_id: reconnect.subscription_id,
+        })
+        .await
+        .unwrap();
+    assert!(
+        h.client
+            .call::<AgentMessage>(AgentMessageParams {
+                session_id: id.clone(),
+                target: reviewer.id.clone(),
+                message: "跳过核查".into(),
+                from_user: true,
+            })
+            .await
+            .is_err()
+    );
+    let observe = SessionAttachParams {
+        session_id: reviewer.id.clone(),
+        mode: SessionAttachMode::Observe,
+        include_history: true,
+        fallback_observe: false,
+        max_entries: None,
+        max_message_bytes: None,
+        redo_page: None,
+        plan_page: None,
+        full_messages: true,
+        chat_preview: false,
+        include_side_data: false,
+    };
+    assert!(
+        h.client
+            .call::<SessionAttach>(SessionAttachParams {
+                mode: SessionAttachMode::Control,
+                ..observe.clone()
+            })
+            .await
+            .is_err()
+    );
+    let attached = h.client.call::<SessionAttach>(observe).await.unwrap();
+    assert!(attached.read_only);
+    let SessionAttachSnapshotPayload::Inline { snapshot } = attached.snapshot else {
+        panic!()
+    };
+    assert!(snapshot.active_operation.is_some());
+    assert_eq!(snapshot.session.model, "test/auditor:off");
+    assert_eq!(
+        snapshot.session.permission,
+        SessionPermission::WorkspaceOnly
+    );
+    h.client
+        .call::<SessionDetach>(SessionDetachParams {
+            session_id: reviewer.id.clone(),
+            subscription_id: attached.subscription_id,
+        })
+        .await
+        .unwrap();
     let cancel = SessionPlanReviewCancelParams {
         session_id: id.clone(),
         review_id: first.review_id,
@@ -430,6 +541,9 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
     })
     .await
     .unwrap();
+    assert!(h.updates.lock().iter().any(|event| matches!(event,
+        SessionUpdate::AgentStatusChanged { agent_id, status: AgentStatus::Stopped, .. } if agent_id == &reviewer.id
+    )));
     let second = h.client.call::<SessionPlanReview>(request).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), ready.notified())
         .await
@@ -460,7 +574,10 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         .reviews;
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].summary.phase, PlanReviewPhase::Cancelled);
+    assert_eq!(history[0].summary.tokens, 23);
     assert_eq!(history[1].summary.phase, PlanReviewPhase::Suspended);
+    let resumed_agent = history[1].summary.agent_id.clone();
+    assert_ne!(history[0].summary.agent_id, resumed_agent);
     h.client
         .call::<SessionRetry>(SessionRetryParams {
             session_id: id.clone(),
@@ -475,6 +592,9 @@ async fn plan_review_manual_cancel_and_restart_resume_only_the_active_review() {
         .reviews;
     assert_eq!(history[1].summary.review_id, second.review_id);
     assert_eq!(history[1].summary.phase, PlanReviewPhase::Passed);
+    assert_eq!(history[1].summary.model, "test/auditor:off");
+    assert_eq!(history[1].summary.agent_id, resumed_agent);
+    assert_eq!(h.load(&id).await.session.model, "test/gpt-test:off");
     assert_eq!(h.load(&id).await.plans.len(), 1);
     h.close().await;
 }

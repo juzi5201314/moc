@@ -311,13 +311,36 @@ async fn plan_command_does_not_send_prompt_when_mode_change_fails() {
 async fn plan_review_tab_preserves_focus_and_locks_submitted_actions() {
     let mut h = PlanHarness::new().await;
     h.write_and_review().await;
-    for key in ['r', 'f', '测', '试'] {
+    h.key(KeyCode::Char('r'));
+    h.key(KeyCode::Char('m'));
+    let Some(Modal::Model {
+        entries,
+        picker,
+        target,
+        level,
+        ..
+    }) = h.app.modal.as_mut()
+    else {
+        panic!("审查页 m 应打开模型选择器");
+    };
+    assert!(matches!(target, crate::modal::ModelTarget::PlanReview));
+    picker.selected = entries
+        .iter()
+        .position(|e| e.selector == "test/executor")
+        .unwrap();
+    level.manual = Some("high".into());
+    h.key(KeyCode::Enter);
+    crate::event::restore_parked_plan(&mut h.app);
+    assert_eq!(h.app.session.as_ref().unwrap().model, "test/planner:off");
+    for key in ['f', '测', '试'] {
         h.key(KeyCode::Char(key));
     }
     let Some(Modal::Plan { state }) = h.app.modal.as_mut() else {
         panic!("未打开计划")
     };
     assert_eq!(state.tab, crate::modal::PlanTab::Review);
+    assert_eq!(state.review_model.as_deref(), Some("test/executor:high"));
+    assert_eq!(state.execution_model, None);
     assert_eq!(state.review_focus.as_deref(), Some("测试"));
     state.review_busy = true;
     assert!(!state.can_annotate());

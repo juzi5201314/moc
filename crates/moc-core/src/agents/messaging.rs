@@ -211,6 +211,7 @@ pub(super) async fn deliver_with_options(
                 cancel,
                 Wakeup {
                     agent: woken,
+                    review: None,
                     swarm_wake: None,
                     prompt_lock: Some(prompt_lock),
                     retry: false,

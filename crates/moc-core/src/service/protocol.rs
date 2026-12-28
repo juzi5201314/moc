@@ -97,7 +97,25 @@ impl AgentService for Core {
         if str_field(params, "session_id")
             .is_some_and(|id| id.starts_with(crate::ids::REVIEW_PREFIX))
         {
-            return Admission::Busy;
+            // 审查者允许前端跟随事件和翻阅历史，控制权始终归父操作。
+            return match method {
+                <moc_protocol::SessionAttach as Method>::NAME
+                    if str_field(params, "mode") == Some("observe") =>
+                {
+                    Admission::NotOperation
+                }
+                <moc_protocol::SessionLoad as Method>::NAME
+                    if params.and_then(|v| v.get("read_only")).and_then(Value::as_bool)
+                        == Some(true) =>
+                {
+                    Admission::NotOperation
+                }
+                <moc_protocol::SessionDetach as Method>::NAME
+                | <moc_protocol::SessionLoadPage as Method>::NAME
+                | <moc_protocol::SessionHistory as Method>::NAME
+                | <moc_protocol::SessionUsage as Method>::NAME => Admission::NotOperation,
+                _ => Admission::Busy,
+            };
         }
         if self.inner.shutdown.is_cancelled() {
             return Admission::NotOperation;
@@ -1591,6 +1609,15 @@ impl AgentService for Core {
                         review.summary.phase = moc_protocol::PlanReviewPhase::Suspended;
                     }
                 }
+            } else if let Some(last) = reviews.last_mut()
+                && last.summary.phase.running()
+                && let Some(live) = self
+                    .inner
+                    .session_hub_if_present(&p.session_id)
+                    .and_then(|hub| hub.live_review())
+                && last.summary.review_id == live.review_id
+            {
+                last.summary = *live;
             }
             Ok(moc_protocol::SessionPlanReviewsResult { reviews })
         })

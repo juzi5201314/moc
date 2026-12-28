@@ -93,6 +93,12 @@ pub struct PlanReviewSummary {
     pub plan_id: Option<String>,
     pub phase: PlanReviewPhase,
     pub model: String,
+    /// 本轮审查者或仲裁者的子会话，可用 observe 订阅。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// 运行中的工具、供应商排队或重试提示，不覆盖已提交的轮次结论。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
     pub round: u32,
     pub started_at_ms: u64,
     pub elapsed_ms: u64,
@@ -133,6 +139,9 @@ pub struct SessionPlanReviewParams {
     pub plan_id: String,
     #[serde(default)]
     pub focus: Option<String>,
+    /// 仅覆盖本次审查（含复核与仲裁），省略时使用 plan_reviewer 角色配置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

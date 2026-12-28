@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 70ff8358c3342d68
+// schema sha256: 648a45afc9df8e35
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -5823,6 +5823,14 @@ export interface PlanReviewRound {
  * via the `definition` "PlanReviewSummary".
  */
 export interface PlanReviewSummary {
+  /**
+   * 运行中的工具、供应商排队或重试提示，不覆盖已提交的轮次结论。
+   */
+  activity?: string | null;
+  /**
+   * 本轮审查者或仲裁者的子会话，可用 observe 订阅。
+   */
+  agent_id?: string | null;
   base_plan_id?: string | null;
   cost_microusd?: number | null;
   detail: string;
@@ -7689,6 +7697,10 @@ export interface SessionPlanReviewCancelParams {
  */
 export interface SessionPlanReviewParams {
   focus?: string | null;
+  /**
+   * 仅覆盖本次审查（含复核与仲裁），省略时使用 plan_reviewer 角色配置。
+   */
+  model?: string | null;
   plan_id: string;
   session_id: string;
 }

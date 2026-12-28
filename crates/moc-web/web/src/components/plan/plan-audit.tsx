@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { RoleModelPicker } from "@/components/chat/model-select-popover";
 import { DiffBody } from "@/components/panels/diff-file";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/lib/i18n";
+import { parseSelector } from "@/lib/models";
 import { rpc } from "@/protocol/client";
 import type {
   PlanInfo,
@@ -11,7 +13,9 @@ import type {
   SessionPlanDiffResult,
   SessionPlanReviewsResult,
 } from "@/protocol/types";
+import { selectModels, useConnection } from "@/store/connection";
 import { openFile } from "@/store/files";
+import { navigateToSubagent } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
 
 export function reviewRunning(review?: PlanReviewSummary) {
@@ -23,9 +27,10 @@ export function reviewRunning(review?: PlanReviewSummary) {
   );
 }
 
-function Stats({ summary }: { summary: PlanReviewSummary }) {
+function Stats({ sessionId, summary }: { sessionId: string; summary: PlanReviewSummary }) {
   const t = useT();
   const running = reviewRunning(summary);
+  const agentId = summary.agent_id;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!running) return;
@@ -38,13 +43,30 @@ function Stats({ summary }: { summary: PlanReviewSummary }) {
   return (
     <span className="text-xs text-muted-foreground tabular-nums">
       <strong className="text-foreground">{t(`pr.${summary.phase}`)}</strong>
-      {summary.model && ` · ${summary.model}`} · {Math.floor(elapsed / 1000)}s · {summary.tokens}{" "}
-      tokens
-      {summary.cost_microusd != null && ` · $${(summary.cost_microusd / 1e6).toFixed(4)}`}
+      {summary.model && ` · ${summary.model}`} · {Math.floor(elapsed / 1000)}s ·{" "}
+      {summary.tokens
+        ? `${summary.tokens} tokens`
+        : t(running ? "pr.usage_pending" : "pr.usage_unknown")}
+      {summary.tokens > 0 &&
+        summary.cost_microusd != null &&
+        ` · $${(summary.cost_microusd / 1e6).toFixed(4)}`}
       <span className="mt-1 block">
         {t("pr.round")} {summary.round} · {t("pr.open")} {summary.open} · {t("pr.settled")}{" "}
         {summary.resolved} · {t("pr.suggested")} {summary.suggestions}
       </span>
+      {running && summary.activity && <span className="mt-1 block">{summary.activity}</span>}
+      {agentId && (
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={(event) => {
+            event.preventDefault();
+            navigateToSubagent(sessionId, agentId);
+          }}
+        >
+          {t("pr.view_agent")}
+        </Button>
+      )}
     </span>
   );
 }
@@ -54,11 +76,14 @@ export function ReviewConclusion({ sessionId }: { sessionId: string }) {
   const summary = useTranscript((state) => state.bySession[sessionId]?.planReviews.at(-1));
   const readOnly = useTranscript((state) => state.bySession[sessionId]?.readOnly);
   const [error, setError] = useState("");
-  if (!summary || (summary.plan_id && !summary.impossible)) return null;
+  if (!summary) return null;
+  if (summary.plan_id && !summary.impossible) {
+    return reviewRunning(summary) ? <Stats sessionId={sessionId} summary={summary} /> : null;
+  }
   const conclusion = summary.impossible;
   return (
     <section className="my-3 space-y-2 rounded-lg border border-border-subtle p-3 text-sm whitespace-pre-wrap">
-      <Stats summary={summary} />
+      <Stats sessionId={sessionId} summary={summary} />
       {conclusion ? (
         <>
           <h4 className="font-medium">{conclusion.planner.goal}</h4>
@@ -168,6 +193,9 @@ export function PlanAudit({
 }) {
   const t = useT();
   const [focus, setFocus] = useState("");
+  const [model, setModel] = useState("");
+  const models = useConnection(selectModels);
+  const selected = parseSelector(model, models);
   const [history, setHistory] = useState<PlanReview[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -206,8 +234,10 @@ export function PlanAudit({
           session_id: sessionId,
           plan_id: plan.plan_id,
           focus: focus.trim() || undefined,
+          model: model || undefined,
         });
         setFocus("");
+        setModel("");
       }
     } catch (e) {
       setError(String(e));
@@ -221,13 +251,26 @@ export function PlanAudit({
       {plan.status === "submitted" && !readOnly && (
         <div className="flex flex-wrap items-center gap-2">
           {!running && (
-            <Input
-              className="min-w-40 flex-1"
-              aria-label={t("pr.focus")}
-              placeholder={t("pr.focus")}
-              value={focus}
-              onChange={(e) => setFocus(e.target.value)}
-            />
+            <>
+              <RoleModelPicker
+                ariaLabel={t("pr.model")}
+                className="w-auto max-w-full"
+                disabled={pending}
+                value={model}
+                displayLabel={selected.id || t("pr.model_default")}
+                displayLevel={selected.level}
+                specials={[{ value: "", label: t("pr.model_default") }]}
+                onChange={setModel}
+              />
+              <Input
+                className="min-w-40 flex-1"
+                aria-label={t("pr.focus")}
+                placeholder={t("pr.focus")}
+                value={focus}
+                disabled={pending}
+                onChange={(e) => setFocus(e.target.value)}
+              />
+            </>
           )}
           <Button
             size="sm"
@@ -244,7 +287,9 @@ export function PlanAudit({
           {error}
         </p>
       )}
-      {latest && history[0]?.summary.review_id !== latest.review_id && <Stats summary={latest} />}
+      {latest && history[0]?.summary.review_id !== latest.review_id && (
+        <Stats sessionId={sessionId} summary={latest} />
+      )}
       {history.map((review, index) => (
         <details
           key={review.summary.review_id}
@@ -253,6 +298,7 @@ export function PlanAudit({
         >
           <summary className="cursor-pointer">
             <Stats
+              sessionId={sessionId}
               summary={latest?.review_id === review.summary.review_id ? latest : review.summary}
             />
           </summary>

@@ -127,7 +127,12 @@ pub(crate) fn run_prompt_with_lock(
     } else {
         OperationKind::Prompt
     };
-    let _epoch = inner.config_epoch.read().await;
+    // 审查子回合由持有读锁的父操作同步等待；有维护写锁排队时再次读锁会互相等待。
+    let _epoch = if op_ctx.review.is_some() {
+        None
+    } else {
+        Some(inner.config_epoch.read().await)
+    };
     let started = Instant::now();
     let started_at_ms = now_ms();
     op_ctx.emit(SessionUpdate::OperationStarted {
@@ -430,7 +435,8 @@ pub(crate) fn run_prompt_with_lock(
         .map_err(to_rpc)?;
     // `afterPrompt` 在清理之后触发：失败、取消与循环终止的路径同样能被插件观察到。
     let plugin_state = record.state.lock().await.metadata();
-    if let Some(host) = crate::service::plugin_events::host_for(
+    if !session_id.starts_with(crate::ids::REVIEW_PREFIX)
+        && let Some(host) = crate::service::plugin_events::host_for(
         &inner,
         std::path::Path::new(&plugin_state.session.cwd),
     )

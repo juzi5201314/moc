@@ -26,7 +26,7 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-pub(super) fn resolve_model(
+pub(crate) fn resolve_model(
     config: &crate::ResolvedConfig,
     parent_model: &str,
     selector: &str,
@@ -82,7 +82,7 @@ pub(super) async fn prepare_agent(inner: &CoreInner, info: &AgentInfo, cancel: C
     );
 }
 
-pub(super) async fn resolve_profile(
+async fn resolve_profile(
     inner: &CoreInner,
     parent: &crate::session::state::SessionState,
     config: &crate::ResolvedConfig,
@@ -90,8 +90,8 @@ pub(super) async fn resolve_profile(
 ) -> Result<(String, crate::session::entries::AgentSessionMeta), CoreError> {
     use crate::session::entries::AgentSessionMeta;
     let (selector, meta) = match profile {
-        SpawnProfile::PlanReviewer => (
-            config.roles.plan_reviewer.clone(),
+        SpawnProfile::PlanReviewer { model } => (
+            model.unwrap_or_else(|| config.roles.plan_reviewer.clone()),
             super::plan_review::metadata(),
         ),
         SpawnProfile::FixedRole(name) => {
@@ -157,6 +157,58 @@ pub(super) async fn resolve_profile(
     Ok((resolve_model(config, &parent.model, &selector)?, meta))
 }
 
+/// 先创建子会话，便于内核托管的任务在激活前准备独立资源和检查点。
+pub(super) async fn create_child(
+    inner: &CoreInner,
+    session_id: &str,
+    title: Option<&str>,
+    profile: SpawnProfile,
+) -> Result<
+    (
+        moc_protocol::SessionInfo,
+        crate::session::state::SessionState,
+    ),
+    CoreError,
+> {
+    let parent = parent_snapshot(inner, session_id).await?;
+    let reviewer = matches!(profile, SpawnProfile::PlanReviewer { .. });
+    let permission = if reviewer {
+        moc_protocol::SessionPermission::WorkspaceOnly
+    } else {
+        inner.sessions.permission(session_id).await?.mode
+    };
+    if parent.swarm_role().is_some() {
+        return Err(invalid("Use the board to recruit swarm members."));
+    }
+    let config = inner.project_config(Path::new(&parent.session.cwd))?;
+    let depth = parent.session.delegation_depth + 1;
+    let max_depth = roles::max_depth_for(parent.session.agent_preset.as_deref(), &config);
+    if !reviewer && depth > max_depth {
+        return Err(invalid(format!(
+            "max delegation depth {max_depth} reached; cannot spawn subagents"
+        )));
+    }
+    let (model, agent_meta) = resolve_profile(inner, &parent, &config, profile).await?;
+    // 浏览器与独立审查只执行原生工具，不继承父会话的 PTC / CLM 引擎。
+    let child_engine = if reviewer || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE) {
+        moc_protocol::SessionEngine::Standard
+    } else {
+        parent.engine
+    };
+    let session = inner
+        .sessions
+        .create(
+            &parent.session.cwd,
+            &model,
+            child_engine,
+            permission,
+            title,
+            SessionOrigin::spawned(session_id.to_owned(), depth, Some(agent_meta)),
+            config.session.compress,
+        )
+        .await?;
+    Ok((session, parent))
+}
 
 pub(crate) async fn spawn(
     inner: Arc<CoreInner>,
@@ -175,38 +227,8 @@ pub(super) async fn spawn_with_awaited(
     awaited: bool,
 ) -> Result<AgentSpawnResult, CoreError> {
     let task = validate_text(&spec.task, "task")?;
-    let parent = parent_snapshot(&inner, &session_id).await?;
-    let permission = inner.sessions.permission(&session_id).await?.mode;
-    if parent.swarm_role().is_some() {
-        return Err(invalid("Use the board to recruit swarm members."));
-    }
-    let config = inner.project_config(Path::new(&parent.session.cwd))?;
-    let depth = parent.session.delegation_depth + 1;
-    let max_depth = roles::max_depth_for(parent.session.agent_preset.as_deref(), &config);
-    if depth > max_depth {
-        return Err(invalid(format!(
-            "max delegation depth {max_depth} reached; cannot spawn subagents"
-        )));
-    }
-    let (model, agent_meta) = resolve_profile(&inner, &parent, &config, spec.profile).await?;
-    // browser 子代理自身使用 `browser_run` 驱动 Playwright JS 沙盒，固定采用 Standard 引擎避免与 PTC `execute` 双重嵌套。
-    let child_engine = if agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE) {
-        moc_protocol::SessionEngine::Standard
-    } else {
-        parent.engine
-    };
-    let session = inner
-        .sessions
-        .create(
-            &parent.session.cwd,
-            &model,
-            child_engine,
-            permission,
-            spec.title.as_deref(),
-            SessionOrigin::spawned(session_id.clone(), depth, Some(agent_meta)),
-            config.session.compress,
-        )
-        .await?;
+    let (session, parent) =
+        create_child(&inner, &session_id, spec.title.as_deref(), spec.profile).await?;
     let record = inner.sessions.get(&session.id).await?;
     inner
         .sessions
@@ -254,7 +276,7 @@ pub(super) async fn spawn_with_awaited(
             &parent.session.cwd,
             parent.engine,
             crate::service::mode::Mode::effective(parent.plan_active, None),
-            permission,
+            session.permission,
             &parent.model,
             parent.session.is_subagent(),
         );

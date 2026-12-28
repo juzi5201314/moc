@@ -48,6 +48,8 @@ export function SubagentComposer({
   let blockedReason: string | null = null;
   if (swarm || agentInfo?.preset?.startsWith("swarm-")) {
     blockedReason = t("sw.via_coordinator");
+  } else if (agentInfo?.preset === "plan-reviewer") {
+    blockedReason = t("pr.managed");
   } else if (agentInfo?.status === "archived") {
     blockedReason = t("ag.msg_archived");
   } else if (parentReadOnly) {

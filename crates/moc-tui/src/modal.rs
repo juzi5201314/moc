@@ -262,6 +262,7 @@ pub struct PlanReviewState {
     pub tab: PlanTab,
     pub audits: Vec<moc_protocol::PlanReview>,
     pub review_focus: Option<String>,
+    pub review_model: Option<String>,
     pub review_history: bool,
     pub review_index: usize,
     pub review_busy: bool,
@@ -325,6 +326,8 @@ pub enum ModelTarget {
     CompactModel { replace_range: Range<usize> },
     /// 计划审阅「新会话模型」芯片：选中写回停放的审阅状态，不切换会话模型。
     PlanExecution,
+    /// 仅覆盖即将启动的一次独立审查。
+    PlanReview,
     /// `/config` 的模型角色字段：选中后写回该路径的配置值。
     Config {
         path: Vec<String>,
