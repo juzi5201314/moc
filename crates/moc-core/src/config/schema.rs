@@ -209,7 +209,7 @@ pub enum OnDenied {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SandboxConfig {
-    /// 新会话的默认模式；`full` 表示不隔离。
+    /// 新会话的初始权限，默认使用工作区沙盒。
     pub default_mode: SessionPermission,
     /// 沙盒内 bash 是否允许网络。关闭后 Linux 使用独立网络命名空间，macOS 拒绝所有网络。
     pub network: bool,
@@ -236,7 +236,7 @@ pub struct SandboxConfig {
 impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
-            default_mode: SessionPermission::Full,
+            default_mode: SessionPermission::Workspace,
             network: true,
             on_denied: OnDenied::Ask,
             allow_unsandboxed: true,

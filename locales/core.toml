@@ -114,7 +114,7 @@ both = { zh = "抽象型与路径型", en = "abstract and pathname" }
 full = { zh = "Full", en = "Full" }
 workspace = { zh = "Workspace", en = "Workspace" }
 workspace_only = { zh = "工作区 · 限制外部读取", en = "Workspace · restrict external reads" }
-landlock = { zh = "Landlock · 轻量写保护", en = "Landlock · write protection" }
+landlock = { zh = "Landlock", en = "Landlock" }
 full_unsupported = { zh = "Full (No Sandbox)", en = "Full (No Sandbox)" }
 
 [core.config.opt.on_denied]

@@ -31,6 +31,20 @@ async fn harness_with(support: SandboxSupport) -> Harness {
     .await
 }
 
+async fn full_session(harness: &Harness) -> String {
+    use moc_protocol::{SessionNew, SessionNewParams};
+    let session = harness
+        .client
+        .call::<SessionNew>(SessionNewParams {
+            permission: Some(SessionPermission::Full),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    crate::support::attach_control(&harness.client, &session.id).await;
+    session.id
+}
+
 #[tokio::test]
 async fn scans_distinguish_missing_roots_from_denied_paths_and_empty_results() {
     use crate::support;
@@ -136,7 +150,7 @@ async fn switching_during_a_prompt_keeps_running_bash_and_sandboxes_the_next_cal
         ("new", "bash", json!({"command":probe, "description":"检查普通进程隔离"})),
         ("pty", "bash", json!({"command":probe, "description":"检查伪终端隔离", "pty":true})),
     ])]).await;
-    let id = h.session(SessionEngine::Standard).await;
+    let id = full_session(&h).await;
     let mut events = h.events.subscribe();
     let switch = async {
         loop {
@@ -302,7 +316,7 @@ async fn yolo_skips_bash_guard_and_full_restores_it() {
         ],
     )
     .await;
-    let id = h.session(SessionEngine::Standard).await;
+    let id = full_session(&h).await;
     for permission in [SessionPermission::Yolo, SessionPermission::Full] {
         h.client
             .call::<SessionSetPermission>(SessionSetPermissionParams {
@@ -436,7 +450,7 @@ async fn set_permission_accepts_only_supported_modes_and_clear_grants() {
 #[tokio::test]
 async fn set_permission_rejects_modes_without_a_runner() {
     let harness = harness_with(SandboxSupport::full_only()).await;
-    let id = harness.session(SessionEngine::Standard).await;
+    let id = full_session(&harness).await;
     let error = harness
         .client
         .call::<SessionSetPermission>(SessionSetPermissionParams {
@@ -455,6 +469,12 @@ async fn set_permission_rejects_modes_without_a_runner() {
 async fn unavailable_initial_permission_never_creates_a_host_session() {
     use moc_protocol::methods::{SessionNew, SessionNewParams};
     let harness = harness_with(SandboxSupport::full_only()).await;
+    let error = harness
+        .client
+        .call::<SessionNew>(SessionNewParams::default())
+        .await
+        .expect_err("默认工作区模式不可用时不能自动切到 Full");
+    assert!(error.to_string().contains("workspace"));
     for permission in [
         SessionPermission::WorkspaceOnly,
         SessionPermission::Landlock,
@@ -466,7 +486,7 @@ async fn unavailable_initial_permission_never_creates_a_host_session() {
                 ..Default::default()
             })
             .await
-            .expect_err("不能用默认 Full 创建会话");
+            .expect_err("不能用 Full 代替不可用的权限模式");
         assert!(error.to_string().contains(permission.as_str()));
     }
     harness.close().await;
@@ -497,7 +517,7 @@ async fn web_must_commit_initial_mode_and_version_together() {
                 ..Default::default()
             })
             .await
-            .expect_err("过期页面不得创建默认 Full 会话");
+            .expect_err("过期页面不得创建会话");
         assert_eq!(count(), before);
     }
     let session = h

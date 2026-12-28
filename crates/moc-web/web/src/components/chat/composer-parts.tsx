@@ -701,12 +701,7 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
   const cwd = isDraft ? draft?.cwd : info?.cwd;
   const entry = usePermissionOptions(sessionId, cwd);
   const options = entry?.options;
-  const permission =
-    (isDraft
-      ? draft && options
-        ? draftPermission(draft, options)
-        : draft?.permission
-      : info?.permission) ?? "full";
+  const permission = isDraft ? draftPermission(draft, options) : (info?.permission ?? "full");
   const mode = (id: SessionPermission) => options?.modes.find((option) => option.mode === id);
   const strict = permission === "workspace_only";
   const active = mode(permission);

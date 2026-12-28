@@ -490,10 +490,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     sessionId,
     sessionId === "draft-session" ? draftSession?.cwd : info?.cwd,
   )?.options;
-  const draftPermission =
-    draftSession && permissionOptions
-      ? effectivePermission(draftSession, permissionOptions)
-      : draftSession?.permission;
+  const draftPermission = effectivePermission(draftSession, permissionOptions);
   const promptRunning = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
   const activeOperationId = useTranscript(
     (state) =>

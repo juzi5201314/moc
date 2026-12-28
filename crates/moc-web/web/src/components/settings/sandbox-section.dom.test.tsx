@@ -11,7 +11,7 @@ const initialLocale = useI18n.getState().locale;
 
 function makeDoc(allowedDirs: string[] = [], allowedCommands: string[] = []): SettingsDocument {
   const sandbox = {
-    default_mode: "full",
+    default_mode: "workspace",
     network: true,
     on_denied: "ask",
     allow_unsandboxed: true,
@@ -48,7 +48,7 @@ afterEach(() => {
   useI18n.setState({ locale: initialLocale });
 });
 
-it("默认模式用短标签分段显示，保留 Landlock 说明和工作区读取范围开关", () => {
+it("默认选中 Workspace，Landlock 只显示名称，工作区读取范围可切换", () => {
   const write = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
   const doc = makeDoc();
   const path = ["sandbox", "default_mode"];
@@ -65,15 +65,17 @@ it("默认模式用短标签分段显示，保留 Landlock 说明和工作区读
           { value: "full", label: "Full" },
           { value: "workspace", label: "Workspace" },
           { value: "workspace_only", label: "工作区 · 限制外部读取" },
-          { value: "landlock", label: "Landlock · 轻量写保护" },
+          { value: "landlock", label: "Landlock" },
         ],
       },
     },
   ];
   const view = render(<SandboxSection doc={doc} fields={doc.fields} onlyMatched />);
-  expect(view.getByRole("button", { name: "Full", pressed: true })).toBeTruthy();
+  expect(view.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Full" }));
+  expect(write).toHaveBeenCalledWith(path, "full");
   const landlock = view.getByRole("button", { name: "Landlock" });
-  expect(landlock.title).toBe("Landlock · 轻量写保护");
+  expect(landlock.hasAttribute("title")).toBe(false);
   fireEvent.click(landlock);
   expect(write).toHaveBeenCalledWith(path, "landlock");
 
@@ -81,7 +83,7 @@ it("默认模式用短标签分段显示，保留 Landlock 说明和工作区读
   view.rerender(<SandboxSection doc={doc} fields={doc.fields} onlyMatched />);
   expect(view.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
   fireEvent.click(view.getByRole("switch", { name: "限制外部读取", checked: true }));
-  expect(write).toHaveBeenCalledWith(path, "workspace");
+  expect(write).toHaveBeenLastCalledWith(path, undefined);
 });
 
 it("支持添加允许目录、切换正则模式即时可视化、一键修复与实时试测", () => {

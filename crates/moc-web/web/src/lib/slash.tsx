@@ -187,8 +187,10 @@ export function sessionCommandContext(sessionId: string): CommandContext {
       view?.running || view?.mainOperationId || view?.activeOperationId || activeAgents,
     ),
     autonomy: isDraft ? (draft?.autonomy ?? info?.autonomy) : info?.autonomy,
-    permission: draft && policy ? draftPermission(draft, policy) : info?.permission,
-    permissionModes: policy?.modes.filter((option) => option.available).map((option) => option.mode),
+    permission: isDraft ? draftPermission(draft, policy) : info?.permission,
+    permissionModes: policy?.modes
+      .filter((option) => option.available)
+      .map((option) => option.mode),
   };
 }
 

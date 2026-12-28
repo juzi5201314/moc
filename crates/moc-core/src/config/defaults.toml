@@ -79,7 +79,7 @@ monitor = "inherit"
 
 [sandbox]
 # 新会话默认模式：full（不隔离）、workspace（工作区可写、外部只读）、workspace_only（外部不可读写）
-default_mode = "full"
+default_mode = "workspace"
 # 仅约束沙盒内 bash；web_fetch/MCP 不受影响
 network = true
 # ask：越界时向用户申请；deny：直接拒绝

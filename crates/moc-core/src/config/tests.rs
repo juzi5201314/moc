@@ -109,6 +109,40 @@ fn network_rejects_invalid_settings_without_printing_credentials() {
 }
 
 #[test]
+fn sandbox_defaults_to_workspace_and_respects_explicit_modes() {
+    use moc_protocol::ConfigScope;
+
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(project.join(".moc")).unwrap();
+    let boot = core_config(root.path(), &project, vec![]);
+    let global = ResolvedConfig::load(&boot).unwrap();
+    let view = editor::inspect(&boot, ConfigScope::Global, &project).unwrap();
+    assert_eq!(view.defaults["sandbox"]["default_mode"], "workspace");
+    assert_eq!(
+        SandboxConfig::default().default_mode,
+        SessionPermission::Workspace
+    );
+    assert_eq!(global.sandbox.default_mode, SessionPermission::Workspace);
+
+    fs::write(
+        root.path().join("config.toml"),
+        "[sandbox]\ndefault_mode='full'\n",
+    )
+    .unwrap();
+    let global = ResolvedConfig::load(&boot).unwrap();
+    let inherited = global.for_project(&project).unwrap();
+    assert_eq!(inherited.sandbox.default_mode, SessionPermission::Full);
+    fs::write(
+        project.join(".moc/config.toml"),
+        "[sandbox]\ndefault_mode='workspace_only'\n",
+    )
+    .unwrap();
+    let local = global.for_project(&project).unwrap();
+    assert_eq!(local.sandbox.default_mode, SessionPermission::WorkspaceOnly);
+}
+
+#[test]
 fn yolo_is_a_user_preference_not_a_project_sandbox_mode() {
     let config = SandboxConfig {
         default_mode: SessionPermission::Yolo,

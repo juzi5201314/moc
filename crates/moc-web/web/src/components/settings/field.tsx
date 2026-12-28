@@ -1026,9 +1026,6 @@ export function FieldRow({
           if (opt.value === "workspace_only") {
             return { value: "workspace", label: t("perm.workspace"), title: opt.label };
           }
-          if (opt.value === "landlock") {
-            return { value: opt.value, label: t("perm.landlock"), title: opt.label };
-          }
           return { value: opt.value, label: choiceLabel(opt) };
         });
       editor = (

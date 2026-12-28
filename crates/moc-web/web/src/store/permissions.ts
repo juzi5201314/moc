@@ -70,8 +70,12 @@ export function usePermissionOptions(id: string, cwd?: string) {
   return entry;
 }
 
-export function draftPermission(value: DraftSession, options: Options): SessionPermission {
-  return value.permission ?? options.default_mode;
+export function draftPermission(
+  value: DraftSession | null | undefined,
+  options?: Options,
+): SessionPermission {
+  // 策略返回前按内置默认值展示；首次发送仍须取得当前目录的策略和版本。
+  return value?.permission ?? (options ? options.default_mode : "workspace");
 }
 
 export function requireAvailable(options: Options, mode: SessionPermission) {

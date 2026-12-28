@@ -66,6 +66,7 @@ it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发�
     });
   try {
     useSessions.setState({ draftSession: draft });
+    expect(sessionCommandContext("draft-session").permission).toBe("workspace");
     usePermissions.setState({
       byKey: {
         "cwd:/repo": {

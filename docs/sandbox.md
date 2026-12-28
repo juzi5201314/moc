@@ -10,7 +10,7 @@
 
 > **默认风险提示**
 >
-> - **新会话默认使用 `full` 模式**（不限制路径与网络，仅保留 Bash 危险命令检查）。处理陌生或不可信仓库前，建议用 `/permission` 切换到 `workspace` 或 `workspace-only`，或在配置中修改 `[sandbox].default_mode`。
+> - **新会话默认使用 `workspace` 模式**。在全局或项目配置中设置 `[sandbox].default_mode` 可更改默认值。当前环境不支持所选模式时，需手动选择可用模式。
 > - 你在输入框亲手敲入的 `!` / `!!` 命令始终以 `full` 权限运行，不受当前会话沙盒约束；下文仅针对模型发起的工具调用。
 
 ## 模式对比
@@ -19,8 +19,8 @@
 
 | 模式 | Shell 文件系统 | Shell 网络 | 内置文件工具（`read`/`edit`/`write`） |
 |---|---|---|---|
-| `full`（默认） | 宿主机全部目录 | 与宿主机相同 | 无路径限制 |
-| `workspace` | 宿主大部分路径只读；工作区、会话临时目录与授权目录可写；Linux 支持时可启用 `$HOME` 写时复制 | 由 `[sandbox].network` 控制 | 可读宿主机（除拒绝列表）；仅允许写入工作区与授权目录，越界弹窗确认 |
+| `full` | 宿主机全部目录 | 与宿主机相同 | 无路径限制 |
+| `workspace`（默认） | 宿主大部分路径只读；工作区、会话临时目录与授权目录可写；Linux 支持时可启用 `$HOME` 写时复制 | 由 `[sandbox].network` 控制 | 可读宿主机（除拒绝列表）；仅允许写入工作区与授权目录，越界弹窗确认 |
 | `workspace-only` | 仅挂载只读系统运行路径、工作区、会话临时目录与空白 `$HOME`；宿主机真实 `$HOME` 不可见 | 由 `[sandbox].network` 控制 | 仅允许读写工作区与授权目录；访问宿主机 `$HOME` 或其他目录弹窗确认 |
 | `landlock`（Linux） | 保留宿主视图，限制文件写入、截断及目录增删；允许工作区、会话临时目录和静态授权路径 | 与宿主机相同 | 按普通工作区规则审批 |
 
@@ -68,7 +68,7 @@
 
 ```toml
 [sandbox]
-default_mode = "full"          # full | workspace | workspace_only | landlock
+default_mode = "workspace"     # full | workspace | workspace_only | landlock
 network = true                 # 仅约束沙盒内 Shell 命令
 on_denied = "ask"              # ask（弹窗确认）| deny（直接拒绝）
 allow_unsandboxed = true       # 是否允许模型申请临时升级到 full
