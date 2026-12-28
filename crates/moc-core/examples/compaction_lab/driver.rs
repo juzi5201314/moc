@@ -187,6 +187,7 @@ impl Session<'_> {
                 response: None,
                 user_input: None,
                 context_anchor: None,
+                recovery: None,
             };
             file.append(&entry, None).await?;
             parent = id;

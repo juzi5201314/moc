@@ -282,7 +282,8 @@ fn read_summary_never_expands_but_errors_remain_visible() {
         diff: None,
     });
     app.tool_detail = DetailLevel::Brief;
-    let lines = render_entry(0, &app.blocks[0], &app, width).lines;
+    let idx = app.blocks.len() - 1;
+    let lines = render_entry(idx, &app.blocks[idx], &app, width).lines;
     let text = lines
         .iter()
         .flat_map(|line| line.spans.iter())
@@ -292,7 +293,7 @@ fn read_summary_never_expands_but_errors_remain_visible() {
         text.contains("读取失败：权限不足"),
         "失败原因必须可见：{text}"
     );
-    assert_eq!(estimate_entry_height_at(&app, 0, width), lines.len());
+    assert_eq!(estimate_entry_height_at(&app, idx, width), lines.len());
 }
 
 /// grep 始终只报计数和警告，不显示匹配正文。
@@ -376,7 +377,8 @@ fn grep_summary_reports_counts_and_warnings() {
         diff: None,
     });
     app.tool_detail = DetailLevel::Brief;
-    let lines = render_entry(0, &app.blocks[0], &app, width).lines;
+    let idx = app.blocks.len() - 1;
+    let lines = render_entry(idx, &app.blocks[idx], &app, width).lines;
     assert!(plain(&lines[0]).contains("alpha · 0 matches · 0 files · 5ms"));
     assert!(
         lines[0]
@@ -386,7 +388,7 @@ fn grep_summary_reports_counts_and_warnings() {
         "零匹配降为 gray：{:?}",
         lines[0].spans
     );
-    assert_eq!(estimate_entry_height_at(&app, 0, width), lines.len());
+    assert_eq!(estimate_entry_height_at(&app, idx, width), lines.len());
 }
 
 /// find 始终只报路径数和扫描警告。
@@ -472,7 +474,8 @@ fn find_summary_reports_file_count_and_warnings() {
         diff: None,
     });
     app.tool_detail = DetailLevel::Brief;
-    let lines = render_entry(0, &app.blocks[0], &app, width).lines;
+    let idx = app.blocks.len() - 1;
+    let lines = render_entry(idx, &app.blocks[idx], &app, width).lines;
     assert!(plain(&lines[0]).contains("**/*.rs · 0 files · 5ms"));
     assert!(
         lines[0]
@@ -482,7 +485,7 @@ fn find_summary_reports_file_count_and_warnings() {
         "零文件降为 gray：{:?}",
         lines[0].spans
     );
-    assert_eq!(estimate_entry_height_at(&app, 0, width), lines.len());
+    assert_eq!(estimate_entry_height_at(&app, idx, width), lines.len());
 }
 
 /// bash 简略档 = description 标题 + 单行命令 + 末尾 4 行输出。

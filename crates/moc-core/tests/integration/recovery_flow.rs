@@ -1433,7 +1433,9 @@ async fn shake_shrinks_repeated_reads_and_keeps_tool_history_replayable() {
     h.prompt(&id, "第一次读取").await;
     h.prompt(&id, "再次读取").await;
     // 自动压缩在 shake 腾出足够空间时直接结束，不等待摘要模型。
-    h.prompt(&id, "验证回放").await;
+    // 工具批次输出预算会为下一轮预留 headroom，这里由用户消息跨过阈值触发自动裁剪。
+    let trigger = format!("验证回放 {}", "补充背景 ".repeat(400));
+    h.prompt(&id, &trigger).await;
     let updates = h.updates.lock().clone();
     assert!(
         updates.iter().any(|update| matches!(
@@ -1865,10 +1867,18 @@ const PRUNABLE_MOC: &str = "[compaction]\nmethod='moc'\nthreshold={mode='tokens'
 async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
     let upstream = MockServer::builder().start().await;
     let round = AtomicUsize::new(0);
-    let trigger_only = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let trigger_only = Arc::new(AtomicUsize::new(0));
     let trigger_flag = Arc::clone(&trigger_only);
     let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), format!("{}\n", "长输出".repeat(400)).repeat(40)).unwrap();
+    std::fs::write(
+        file.path(),
+        format!(
+            "{}\n{}",
+            "短行".repeat(40),
+            format!("{}\n", "长输出".repeat(400)).repeat(13)
+        ),
+    )
+    .unwrap();
     let path = file.path().to_owned();
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {
@@ -1877,9 +1887,31 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
                 return ResponseTemplate::new(200)
                     .set_body_json(complete(&support::soft_checkpoint("归档验证")));
             }
-            if trigger_flag.load(Ordering::SeqCst) {
-                return ResponseTemplate::new(200)
-                    .set_body_raw(text_stream("已触发"), "text/event-stream");
+            match trigger_flag.load(Ordering::SeqCst) {
+                1 => {
+                    trigger_flag.store(2, Ordering::SeqCst);
+                    return ResponseTemplate::new(200).set_body_raw(
+                        tool_stream(vec![("read_fill", "read", json!({"path":path}))]),
+                        "text/event-stream",
+                    );
+                }
+                2 => {
+                    trigger_flag.store(3, Ordering::SeqCst);
+                    let calls: Vec<_> = (0..10)
+                        .map(|i| (format!("read_over_{i}"), "read", json!({"path":path})))
+                        .collect();
+                    let refs: Vec<_> = calls
+                        .iter()
+                        .map(|(id, name, args)| (id.as_str(), *name, args.clone()))
+                        .collect();
+                    return ResponseTemplate::new(200)
+                        .set_body_raw(tool_stream(refs), "text/event-stream");
+                }
+                3 => {
+                    return ResponseTemplate::new(200)
+                        .set_body_raw(text_stream("已触发"), "text/event-stream");
+                }
+                _ => {}
             }
             let step = round.fetch_add(1, Ordering::SeqCst);
             let stream = if step % 2 == 0 {
@@ -1902,7 +1934,7 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         mid_prompt=false\nthreshold={mode='tokens',value=24000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -1923,10 +1955,11 @@ async fn repeated_shake_replaces_runtime_after_soft_even_after_reload() {
             assert!(result.full);
             assert_eq!(result.method, "soft");
         } else {
-            // 后续两轮通过阈值自动压缩触发纯 shake。
-            trigger_only.store(true, Ordering::SeqCst);
+            // 后续两轮通过阈值自动压缩触发纯 shake（用可剪枝读取跨过工具输出预算预留的 headroom）。
+            trigger_only.store(1, Ordering::SeqCst);
+            h.prompt(&id, "填充上下文").await;
             h.prompt(&id, "触发裁剪").await;
-            trigger_only.store(false, Ordering::SeqCst);
+            trigger_only.store(0, Ordering::SeqCst);
         }
         let paths = store.find(&id).await.unwrap().unwrap();
         let entries = store.read_entries(&paths).await.unwrap();
@@ -1993,7 +2026,7 @@ async fn shake_archives_the_full_pre_compaction_history() {
         &upstream.uri(),
         "openai_chat",
         "[compaction]\nmethod='moc'\nkeep_recent_tokens=0\nprotect_recent_tool_tokens=0\n\
-         mid_prompt=false\nthreshold={mode='tokens',value=14000}\n\
+         mid_prompt=false\nthreshold={mode='tokens',value=20000}\n\
          [compaction.shake]\nsoft_trim_chars=100\nhead_chars=10\ntail_chars=10\n",
     )
     .await;
@@ -2029,7 +2062,8 @@ async fn shake_archives_the_full_pre_compaction_history() {
     );
     assert_eq!(upstream.received_requests().await.unwrap().len(), requests);
     std::fs::remove_file(paths.compaction()).unwrap();
-    h.prompt(&id, "触发裁剪").await;
+    let trigger = format!("触发裁剪 {}", "补充背景 ".repeat(400));
+    h.prompt(&id, &trigger).await;
     let (method, full, tokens_before, tokens_after, stages) = support::transcript_entries(&h, &id)
         .await
         .into_iter()
