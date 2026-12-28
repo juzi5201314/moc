@@ -195,6 +195,8 @@ fn runtime(root: &Path) -> Result<CoreConfig> {
     let cwd = root.join("work");
     let home = root.join("home");
     fs::create_dir(&cwd)?;
+    // Linux 沙盒需要打开禁写目标才能挂载只读遮罩。这里只创建实验临时目录。
+    fs::create_dir(cwd.join(".moc"))?;
     fs::create_dir(&home)?;
     Ok(CoreConfig {
         cwd,
