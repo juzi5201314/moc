@@ -12,7 +12,7 @@ import {
   InlineAnnotationCard,
   InlineAnnotationEditor,
 } from "@/components/plan/plan-annotation-thread";
-import { PlanAudit, reviewRunning } from "@/components/plan/plan-audit";
+import { PlanAudit } from "@/components/plan/plan-audit";
 import { PlanMarkdown } from "@/components/plan/plan-markdown";
 import {
   InlineFeedback,
@@ -20,6 +20,7 @@ import {
   PlanReviewHeader,
   type PlanViewTab,
 } from "@/components/plan/plan-review-bars";
+import { reviewRunning } from "@/components/plan/plan-review-status";
 import { PlanSourceView } from "@/components/plan/plan-source";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";

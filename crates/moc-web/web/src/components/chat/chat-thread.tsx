@@ -77,7 +77,7 @@ import { YieldCard } from "@/components/chat/yield-card";
 import { IconButton } from "@/components/common/icon-button";
 import { useDelayedFlag } from "@/components/common/motion";
 import { DiffStat, diffStats } from "@/components/panels/diff-file";
-import { ReviewConclusion, reviewRunning } from "@/components/plan/plan-audit";
+import { ReviewConclusion, reviewRunning } from "@/components/plan/plan-review-status";
 import { BeeSprite } from "@/components/swarm/bees";
 import {
   AlertDialog,
@@ -2525,6 +2525,7 @@ function PlanCard({
   const review = useTranscript((state) =>
     state.bySession[sessionId]?.planReviews.findLast((item) => item.plan_id === block.planId),
   );
+  const reviewing = reviewRunning(review);
   const draftCount = usePlanReview((state) => selectPlanDraftCount(state, sessionId, block.planId));
   const [busy, setBusy] = useState(false);
   const status = PLAN_STATUS_META[plan?.status ?? "draft"];
@@ -2550,10 +2551,11 @@ function PlanCard({
         <div className="flex items-center gap-1.5 text-xs text-text-tertiary">
           <span className="tabular-nums">v{plan?.version ?? block.version}</span>
           <span>·</span>
-          <span className={status.tone}>{t(status.label)}</span>
-          {review && (
-            <span>
-              · {t(`pr.${review.phase}`)} #{review.round}
+          <span className={cn("truncate", status.tone)}>{t(status.label)}</span>
+          {review && !reviewing && (
+            <span className="truncate">
+              · {t(`pr.${review.phase}`)}
+              {review.round > 0 && ` · ${t("pr.round_n", { n: review.round })}`}
             </span>
           )}
           {pending && draftCount > 0 && (
@@ -2566,11 +2568,11 @@ function PlanCard({
           )}
         </div>
       </div>
-      {(pending || plan?.status === "rejected") && (
+      {!reviewing && (pending || plan?.status === "rejected") && (
         <Button
           size="sm"
           variant={pending ? "ghost" : "success"}
-          disabled={busy || unavailable || reviewRunning(review)}
+          disabled={busy || unavailable}
           onClick={() => void toggleReview()}
           title={t(pending ? "pr.dismiss_hint" : "pr.restore_hint")}
         >

@@ -135,7 +135,7 @@ export function PlanReviewHeader({
 
   return (
     <>
-      <header className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle px-3">
+      <header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-border-subtle px-3 py-1">
         <div className="flex shrink-0 items-center gap-0.5">
           <TabButton active={tab === "plan"} onClick={() => onSelectTab("plan")}>
             {t("pr.tab_plan")}
