@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 /// 命令、树搜索和派生资源的输出可能来自多个路径。仅检查 cwd 或搜索根不能证明
 /// 原先可见的子项仍可读，所以一并核对当时的有效读取范围（包括一次性放行）。
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadScope {
     mode: SessionPermission,
@@ -60,7 +60,7 @@ impl ReadScope {
 }
 
 /// 只在转发或改参时另存实际调用；记录不是授权，不能装回当前会话。
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplayAccess {
     effective: Option<(String, Value)>,

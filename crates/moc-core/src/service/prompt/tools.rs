@@ -318,6 +318,26 @@ async fn commit_outcome_with_scope(
     };
     // EndTurn 工具（yield/exit_plan）的结果带上正常结束标记，供历史回放和重试判断。
     let finish_reason = (outcome.control == ToolControl::EndTurn).then_some(FinishReason::Stop);
+    let turn = if ctx.subagent
+        && finish_reason.is_some()
+        && !outcome.is_error
+        && status == ToolStatus::Completed
+    {
+        crate::agents::delivery::candidate(inner, &ctx.session_id, true, true).await?
+    } else if !outcome.is_error
+        && status == ToolStatus::Completed
+        && matches!(call.name.as_str(), "plan" | "exit_plan")
+    {
+        crate::tools::plan::review_commit(ctx, call).await?
+    } else if call.name == "execute"
+        && finish_reason.is_some()
+        && !outcome.is_error
+        && status == ToolStatus::Completed
+    {
+        crate::tools::ptc::review::exit_commit(ctx).await?
+    } else {
+        None
+    };
     let clear_ptc_journal = call.name == "execute"
         && recovery.is_none()
         && !outcome
@@ -341,6 +361,7 @@ async fn commit_outcome_with_scope(
             },
             finish_reason,
             recovery,
+            turn,
         )
         .await?;
     if clear_ptc_journal {
@@ -1446,6 +1467,7 @@ pub(super) async fn persist_tool_result_with_images(
             },
             None,
             recovery,
+            None,
         )
         .await
 }
@@ -1479,14 +1501,18 @@ pub(super) async fn repair_pending_calls(
         {
             match entry.message.role {
                 Role::Assistant => {
-                    pending.extend(
-                        entry
-                            .message
-                            .content
-                            .tool_call_ids()
-                            .filter(|id| !results.contains(id))
-                            .map(str::to_owned),
-                    );
+                    for call in entry
+                        .message
+                        .tool_calls()
+                        .filter(|call| !results.contains(call.id.as_str()))
+                    {
+                        let wait = if call.name == "execute" {
+                            crate::tools::ptc::review::interrupted(&state, &entry.id, &call.id)
+                        } else {
+                            None
+                        };
+                        pending.push((call.id.clone(), wait));
+                    }
                     break;
                 }
                 Role::User if entry.agent.is_none() && entry.agent_result.is_none() => break,
@@ -1496,9 +1522,18 @@ pub(super) async fn repair_pending_calls(
         }
         pending
     };
-    for id in pending {
-        let ToolOutput::Text(content) = unknown_outcome(&id).content else {
-            unreachable!("未知结果必须是文本");
+    for (id, wait) in pending {
+        use crate::session::entries::ToolRecovery;
+        let (content, recovery) = if let Some(wait) = wait {
+            (
+                "[E_SUSPENDED] Interrupted revision. Retry will verify recorded calls.".to_owned(),
+                ToolRecovery::Suspended { wait },
+            )
+        } else {
+            let ToolOutput::Text(content) = unknown_outcome(&id).content else {
+                unreachable!("未知结果必须是文本")
+            };
+            (content, ToolRecovery::OutcomeUnknown)
         };
         let repaired = persist_tool_result(
             inner,
@@ -1508,7 +1543,7 @@ pub(super) async fn repair_pending_calls(
             true,
             ToolStatus::Cancelled,
             0,
-            Some(crate::session::entries::ToolRecovery::OutcomeUnknown),
+            Some(recovery),
         )
         .await?;
         if let crate::session::entries::Entry::Message { message, .. } = repaired {
