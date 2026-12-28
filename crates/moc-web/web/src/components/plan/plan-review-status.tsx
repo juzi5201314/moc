@@ -1,20 +1,23 @@
 import { ArrowUpRightIcon, ChevronRightIcon, LoaderCircleIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { LiveFocusLabel } from "@/components/chat/live-focus-label";
 import { FoldPanel } from "@/components/common/motion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatTokens } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { formatModelLabel } from "@/lib/models";
-import { formatDuration } from "@/lib/turn";
+import { formatDuration, workParts } from "@/lib/turn";
 import { formatCost } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 import { useWindowAwareNow } from "@/lib/window-activity";
 import { rpc } from "@/protocol/client";
 import type { PlanReviewSummary } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
+import { watchReviewAgent } from "@/store/lifecycle";
 import { navigateToSubagent } from "@/store/panel-actions";
 import { useTranscript } from "@/store/transcript";
+import { useLastDialogueTurnId, useLiveFocus, useTurn } from "@/store/turns";
 
 export function reviewRunning(review?: PlanReviewSummary) {
   return (
@@ -36,6 +39,27 @@ function ReviewElapsed({ summary }: { summary: PlanReviewSummary }) {
       {formatDuration(elapsed)}
     </span>
   ) : null;
+}
+
+function ReviewActivity({ sessionId, observe }: { sessionId: string; observe: boolean }) {
+  const online = useConnection((state) => state.status === "online");
+  useEffect(() => {
+    if (observe && online) return watchReviewAgent(sessionId);
+  }, [sessionId, observe, online]);
+
+  const running = useTranscript((state) => state.bySession[sessionId]?.running);
+  const turnId = useLastDialogueTurnId(sessionId);
+  const turn = useTurn(sessionId, turnId ?? "");
+  const part = useMemo(
+    () => (running && turn && !turn.footer ? workParts(turn).at(-1) : undefined),
+    [running, turn],
+  );
+  const focus = useLiveFocus(sessionId, part);
+  return (
+    <p className="mt-1 text-ui text-muted-foreground" title={focus.text}>
+      <LiveFocusLabel focus={focus} />
+    </p>
+  );
 }
 
 function ReviewUsage({ summary, label }: { summary: PlanReviewSummary; label: string }) {
@@ -85,7 +109,9 @@ export function ReviewStatus({
   const [expanded, setExpanded] = useState(mode === "current");
   const models = useConnection(selectModels);
   const running = reviewRunning(summary);
-  const { phase, agent_id: agentId, activity, round, open, resolved, suggestions } = summary;
+  const { phase, agent_id: agentId, round, open, resolved, suggestions } = summary;
+  // 修订由主会话执行，此时 agent_id 仍可能指向上一轮审查者。
+  const actorId = phase === "revising" ? sessionId : agentId;
   const history = mode === "history";
   const model = formatModelLabel(summary.model, models);
   const showAgent = agentId && (!history || expanded);
@@ -170,7 +196,9 @@ export function ReviewStatus({
           </div>
         )}
         <div className={cn("col-span-full min-w-0", running && "pl-6")}>
-          {running && activity && <p className="mt-1 text-ui text-muted-foreground">{activity}</p>}
+          {running && actorId && !history && (
+            <ReviewActivity key={actorId} sessionId={actorId} observe={actorId !== sessionId} />
+          )}
           {(!history || expanded) &&
             (open > 0 || resolved > 0 || suggestions > 0 || summary.checks) && (
               <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">

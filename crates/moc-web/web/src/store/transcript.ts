@@ -499,6 +499,8 @@ export const useTranscript = create<TranscriptState>()(
       untrackSessionInteractions(sessionId);
       set(
         withBlockChanges((state: TranscriptState) => {
+          // 只读子会话脱离观察后不再接收结束事件，不能残留运行标记。
+          if (state.bySession[sessionId]?.info.parent_session_id) delete state.activity[sessionId];
           delete state.bySession[sessionId];
           delete state.permissions[sessionId];
           delete state.asks[sessionId];

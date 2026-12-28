@@ -156,6 +156,8 @@ function evictStaleTranscripts(keepSessionId: string): void {
 /** 已在加载/重同步中的会话：防止重复点击并发两次 attach。 */
 const opening = new Map<string, { signal: AbortSignal; task: Promise<void> }>();
 const closing = new Map<string, Promise<void>>();
+/** 仅由审查进度临时打开的只读会话，正文和面板共用一份订阅。 */
+const reviewObservers = new Map<string, number>();
 /** 最近发起的 skills/compact note 索引：`operation_id -> { sessionId, noteId }`。 */
 const skillsNoteByOp = new Map<string, { sessionId: string; noteId: string }>();
 let pendingLocalSkillsNote: { sessionId: string; noteId: string } | null = null;
@@ -189,6 +191,7 @@ export function detachInactiveSession(sessionId: string): void {
 
 /** 打开会话：加入标签并 attach；已有效订阅且未失步的只切换。若此前有未提交的空白新会话，自动丢弃。 */
 export function openSession(sessionId: string, options: OpenOptions = {}): Promise<void> {
+  reviewObservers.delete(sessionId);
   if (sessionId !== "draft-session") {
     useSessions.getState().setDraftSession(null);
     useTranscript.getState().drop("draft-session");
@@ -249,6 +252,37 @@ export function openSession(sessionId: string, options: OpenOptions = {}): Promi
 
 /** 仅按只读 `observe` 模式 attach 会话（不切换主舞台标签，供侧栏子代理标签使用）。 */
 export function loadReadOnlySession(sessionId: string): Promise<void> {
+  // 用户打开子代理后，订阅不再随审查进度行卸载。
+  reviewObservers.delete(sessionId);
+  return attachReadOnlySession(sessionId);
+}
+
+export function watchReviewAgent(sessionId: string) {
+  const count = reviewObservers.get(sessionId);
+  if (count === undefined && getSubscription(sessionId)) return;
+  reviewObservers.set(sessionId, (count ?? 0) + 1);
+  if (!count) void attachReadOnlySession(sessionId).catch(() => undefined);
+  return () => {
+    void releaseReviewAgent(sessionId);
+  };
+}
+
+async function releaseReviewAgent(sessionId: string) {
+  // 包括审查者收尾触发的重同步，避免迟到的快照重新挂上已结束的审查。
+  await opening.get(sessionId)?.task.catch(() => undefined);
+  const count = reviewObservers.get(sessionId);
+  if (!count) return;
+  if (count > 1) {
+    reviewObservers.set(sessionId, count - 1);
+    return;
+  }
+  reviewObservers.delete(sessionId);
+  detachSession(sessionId);
+  dropAuxiliarySessionStores(sessionId);
+  useTranscript.getState().drop(sessionId);
+}
+
+function attachReadOnlySession(sessionId: string): Promise<void> {
   const sub = getSubscription(sessionId);
   if (
     useTranscript.getState().bySession[sessionId] &&

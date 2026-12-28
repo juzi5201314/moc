@@ -1,8 +1,9 @@
 // 轮次派生索引：列表只订阅 ID 顺序，各行只接收自身变化，避免增量广播到全部历史行。
 // 键为前端 nextId 生成的唯一块 ID，不是历史日志里可能重复的 entryId。
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { resolveLiveFocus } from "@/lib/live-focus";
 import type { Block } from "@/lib/transcript-model";
-import { createTurnGrouper, type Turn, type TurnGrouper } from "@/lib/turn";
+import { createTurnGrouper, type Turn, type TurnGrouper, type TurnPart } from "@/lib/turn";
 import { type LiveTurnRailItem, sameLiveRailItem, summarizeLiveUserTurn } from "@/lib/turn-rail";
 import { useTranscript } from "./transcript";
 
@@ -229,6 +230,19 @@ export function useTurn(sessionId: string, turnId: string): Turn | undefined {
   return useSyncExternalStore(
     useCallback((notify) => subscribe(sessionId, turnId, notify), [sessionId, turnId]),
     useCallback(() => getIndex(sessionId)?.byId.get(turnId), [sessionId, turnId]),
+  );
+}
+
+/** 对话和审查共用当前工作段标题，重试、排队等状态取自实际执行会话。 */
+export function useLiveFocus(sessionId: string, part: TurnPart | undefined) {
+  const mcpConnecting = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
+  const retryWait = useTranscript((state) => state.bySession[sessionId]?.live?.retryWait);
+  const providerWait = useTranscript((state) => state.bySession[sessionId]?.live?.providerWait);
+  const blocks = part?.kind === "work" ? part.blocks : undefined;
+  const replying = part?.kind === "text";
+  return useMemo(
+    () => resolveLiveFocus(blocks ?? [], { mcpConnecting, replying, retryWait, providerWait }),
+    [blocks, mcpConnecting, replying, retryWait, providerWait],
   );
 }
 

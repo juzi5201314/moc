@@ -98,7 +98,6 @@ import { clockTime, formatDuration as formatElapsed } from "@/lib/format";
 import { TURNS_PER_PAGE } from "@/lib/history-window";
 import { t, useT } from "@/lib/i18n";
 import { imageSrc, messageImageTarget } from "@/lib/image-attachments";
-import { resolveLiveFocus } from "@/lib/live-focus";
 import { modelName } from "@/lib/models";
 import { PLAN_STATUS_META } from "@/lib/plan-annotation";
 import { isSubagentActive, subagentDurationMs } from "@/lib/subagents";
@@ -117,6 +116,7 @@ import {
   pinnedSegment,
   type Segment,
   type Turn,
+  type TurnPart,
   turnDelivery,
   type WorkRun,
   workDurationMs,
@@ -148,6 +148,7 @@ import { useTranscript } from "@/store/transcript";
 import {
   getTurn,
   useLastDialogueTurnId,
+  useLiveFocus,
   useLiveUserTurns,
   useTurn,
   useTurnIds,
@@ -1666,13 +1667,7 @@ function LiveWorkTitle({
   changes: { added: number; removed: number };
 }) {
   const now = useNow(true);
-  const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
-  const retryWait = useTranscript((state) => state.bySession[sessionId]?.live?.retryWait);
-  const providerWait = useTranscript((state) => state.bySession[sessionId]?.live?.providerWait);
-  const focus = useMemo(
-    () => resolveLiveFocus(run.blocks, { mcpConnecting: mcp, retryWait, providerWait }),
-    [run.blocks, mcp, retryWait, providerWait],
-  );
+  const focus = useLiveFocus(sessionId, run);
   const origin = run.startMs ?? startedAt;
   const elapsedMs = origin !== undefined ? Math.max(0, now - origin) : undefined;
   return (
@@ -1855,21 +1850,15 @@ function WorkFold({
 /** 尚无活跃工作块或正在流式输出正文时的轻量进行中状态行；计时刷新隔离在内部。 */
 function LiveStatusLine({
   sessionId,
-  replying,
+  part,
   startedAt,
 }: {
   sessionId: string;
-  replying: boolean;
+  part: TurnPart | undefined;
   startedAt?: number;
 }) {
   const now = useNow(true);
-  const mcp = useTranscript((state) => state.bySession[sessionId]?.live?.mcpConnecting);
-  const retryWait = useTranscript((state) => state.bySession[sessionId]?.live?.retryWait);
-  const providerWait = useTranscript((state) => state.bySession[sessionId]?.live?.providerWait);
-  const focus = useMemo(
-    () => resolveLiveFocus([], { mcpConnecting: mcp, replying, retryWait, providerWait }),
-    [mcp, replying, retryWait, providerWait],
-  );
+  const focus = useLiveFocus(sessionId, part);
   return (
     <div className="flex h-7 max-w-full items-center gap-1.5 text-ui text-muted-foreground">
       <LiveFocusLabel focus={focus} />
@@ -2195,11 +2184,7 @@ function AssistantTurn({
       />
 
       {live && !hasLiveWorkFold && (
-        <LiveStatusLine
-          sessionId={context.sessionId}
-          replying={lastPart?.kind === "text"}
-          startedAt={liveStartedAt}
-        />
+        <LiveStatusLine sessionId={context.sessionId} part={lastPart} startedAt={liveStartedAt} />
       )}
 
       {emptyReplyNotice && (

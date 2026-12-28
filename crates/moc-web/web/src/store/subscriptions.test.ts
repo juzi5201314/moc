@@ -44,7 +44,13 @@ import { ErrorCode, RpcError } from "@/protocol/errors";
 import { useBtw } from "./btw";
 import { useComposer } from "./composer";
 import { useConnection } from "./connection";
-import { loadOlder, openSession, resyncSession } from "./lifecycle";
+import {
+  loadOlder,
+  loadReadOnlySession,
+  openSession,
+  resyncSession,
+  watchReviewAgent,
+} from "./lifecycle";
 import { useQueue } from "./queue";
 import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
 import { groupWorkspaces, useSessions } from "./sessions";
@@ -300,6 +306,23 @@ describe("待发队列", () => {
 });
 
 describe("2.0 订阅同步与断线恢复", () => {
+  it("用户打开审查子代理后，卸载进度行不会断开共享的只读订阅", async () => {
+    const reviewer = { ...makeSession("reviewer"), parent_session_id: "parent" };
+    const attach = makeAttachResult(reviewer);
+    vi.mocked(rpc.call).mockImplementation(async (method) =>
+      method === "session/attach" ? attach : { jobs: [], plugins: [], agents: [], servers: [] },
+    );
+    const release = watchReviewAgent(reviewer.id);
+    await loadReadOnlySession(reviewer.id);
+    release?.();
+    await Promise.resolve();
+    expect(getSubscription(reviewer.id)).toEqual({
+      subscriptionId: attach.subscription_id,
+      mode: "observe",
+    });
+    expect(useTabs.getState().active).toBeNull();
+  });
+
   it("首次恢复时仅在会话已不存在时清除选择，断线保留恢复目标", async () => {
     const id = "ses_removed";
     useTabs.getState().add(id);
