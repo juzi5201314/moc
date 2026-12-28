@@ -54,41 +54,47 @@ export default defineConfig({
           label: '开始使用',
           items: [
             { label: '文档总览', slug: 'docs' },
-            { label: '发布、安装与自更新', slug: 'docs/release' },
+            { label: '快速上手', slug: 'docs/getting-started' },
           ],
         },
         {
-          label: '使用界面',
+          label: '双端界面',
           items: [
             { label: '终端界面（TUI）', slug: 'docs/tui' },
             { label: '浏览器界面（WebUI）', slug: 'docs/web' },
           ],
         },
         {
-          label: '模型与输入',
+          label: 'moc 独有工作流',
           items: [
-            { label: 'API 请求参数配置', slug: 'docs/api-parameters' },
             { label: 'Fusion 双模型分工', slug: 'docs/fusion' },
-            { label: '图片与音视频', slug: 'docs/images' },
-            { label: '上游错误与自动重试', slug: 'docs/http-errors' },
-          ],
-        },
-        {
-          label: '工作流与协作',
-          items: [
             { label: '独立计划审查', slug: 'docs/plan-review' },
-            { label: '蜂群协作', slug: 'docs/swarm' },
+            { label: '蜂群协作（/swarm）', slug: 'docs/swarm' },
             { label: '浏览器协作与侧栏', slug: 'docs/browser' },
           ],
         },
         {
-          label: '控制与扩展',
+          label: '控制、压缩与扩展',
           items: [
             { label: '沙盒与路径权限', slug: 'docs/sandbox' },
             { label: '命令资源限制与后台任务', slug: 'docs/limits' },
             { label: '上下文压缩', slug: 'docs/compaction' },
+            { label: '本地插件系统', slug: 'docs/plugins' },
+          ],
+        },
+        {
+          label: '模型接入与排错',
+          items: [
+            { label: 'API 请求参数与运行并发', slug: 'docs/api-parameters' },
+            { label: '图片与音视频输入', slug: 'docs/images' },
+            { label: '上游错误与自动重试', slug: 'docs/http-errors' },
+          ],
+        },
+        {
+          label: '维护、评测与边缘接入',
+          items: [
+            { label: '下载、通道与发布流程', slug: 'docs/release' },
             { label: '上下文压缩测评', slug: 'docs/compaction-lab' },
-            { label: '插件系统', slug: 'docs/plugins' },
             { label: 'ACP 协议服务（非主要目标）', slug: 'docs/acp' },
           ],
         },

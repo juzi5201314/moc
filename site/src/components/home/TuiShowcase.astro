@@ -1,48 +1,48 @@
 ---
 /**
  * 终端界面（TUI）交互预览：
- * 严格还原 crates/moc-tui/src/theme.rs 色板与 render/status.rs 五区结构。
+ * 还原 crates/moc-tui/src/theme.rs 色板与五区结构，兼顾桌面与 390px 窄屏可读性。
  */
 ---
 
 <div
-  class="moc-tui-surface overflow-hidden rounded-xl font-mono text-[12px] leading-[1.55] select-none sm:text-[12.5px]"
+  class="moc-tui-surface min-w-0 overflow-hidden rounded-xl font-mono text-[12px] leading-[1.55] select-none sm:text-[12.5px]"
   style="background: var(--tui-bg-base); color: var(--tui-text-primary); box-shadow: 0 0 0 1px var(--tui-border), var(--moc-elevation-dialog);"
 >
-  {/* 终端窗口顶 bar */}
+  {/* 终端窗口顶栏 */}
   <div
-    class="flex items-center justify-between px-3.5 py-2 text-[11px]"
+    class="flex items-center justify-between gap-2 px-3.5 py-2 text-[11px]"
     style="background: var(--tui-bg-dark); border-bottom: 1px solid var(--tui-border-subtle); color: var(--tui-gray);"
   >
-    <div class="flex items-center gap-1.5">
-      <span class="size-2.5 rounded-full bg-white/15"></span>
-      <span class="size-2.5 rounded-full bg-white/15"></span>
-      <span class="size-2.5 rounded-full bg-white/15"></span>
-      <span class="ml-2" style="color: var(--tui-gray-bright);">moc — zsh</span>
+    <div class="flex min-w-0 items-center gap-1.5">
+      <span class="size-2.5 shrink-0 rounded-full bg-white/15"></span>
+      <span class="size-2.5 shrink-0 rounded-full bg-white/15"></span>
+      <span class="size-2.5 shrink-0 rounded-full bg-white/15"></span>
+      <span class="ml-2 truncate" style="color: var(--tui-gray-bright);">moc — zsh</span>
     </div>
-    <span class="hidden sm:inline">truecolor · kitty keyboard</span>
+    <span class="hidden shrink-0 sm:inline">truecolor · kitty keyboard</span>
   </div>
 
   {/* 1. 顶部信息条：品牌 · 蜂群徽标 · Git 分支 · 工作目录 | 上下文进度 · 费用 */}
   <div
-    class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-[11.5px]"
+    class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-[11.5px] sm:px-4"
     style="background: var(--tui-bg-panel); border-bottom: 1px solid var(--tui-border-subtle);"
   >
-    <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
       <span class="font-semibold" style="color: var(--tui-text-primary);">moc</span>
-      <span class="font-semibold" style="color: var(--tui-running);">⬢ 蜂群 · 2/3 工作中</span>
-      <span class="hidden md:inline" style="color: var(--tui-gray);">#14  /swarm</span>
-      <span>
+      <span class="font-semibold" style="color: var(--tui-running);">⬢ 蜂群 · 2/3</span>
+      <span class="hidden md:inline" style="color: var(--tui-gray);">#14 /swarm</span>
+      <span class="truncate">
         <span style="color: var(--tui-border-active);">⎇ </span>
         <span style="color: var(--tui-success);">feat/sandbox-guard</span>
       </span>
       <span class="hidden sm:inline" style="color: var(--tui-gray);">~/project/moc</span>
     </div>
-    <div class="flex items-center gap-3 text-[11px]">
+    <div class="flex shrink-0 items-center gap-3 text-[11px]">
       <div class="flex items-center gap-1.5">
         <span style="color: var(--tui-gray);">ctx</span>
         <span
-          class="inline-flex h-1.5 w-14 overflow-hidden rounded-full"
+          class="inline-flex h-1.5 w-12 overflow-hidden rounded-full sm:w-14"
           style="background: var(--tui-bg-highlight);"
         >
           <span class="block h-full w-[42%]" style="background: var(--tui-user);"></span>
@@ -53,16 +53,28 @@
     </div>
   </div>
 
-  {/* 2. 对话转写区 + 右上角悬浮 Todo HUD */}
-  <div class="relative grid gap-4 p-4 lg:grid-cols-[1fr_230px]">
-    <div class="space-y-3.5 min-w-0">
+  {/* 移动端紧凑 Todo HUD 条，窄屏下同样能感知任务进度 */}
+  <div
+    class="flex items-center justify-between gap-2 px-3.5 py-1.5 text-[11px] lg:hidden"
+    style="background: var(--tui-bg-panel); border-bottom: 1px solid var(--tui-border-subtle);"
+  >
+    <div class="flex min-w-0 items-center gap-2">
+      <span style="color: var(--tui-running);">●</span>
+      <span class="truncate" style="color: var(--tui-text-secondary);">运行 moc-bash-guard 单测</span>
+    </div>
+    <span class="shrink-0" style="color: var(--tui-gray);">Todo 2/3</span>
+  </div>
+
+  {/* 2. 对话转写区 + 桌面端右上角悬浮 Todo HUD */}
+  <div class="relative grid gap-4 p-3.5 sm:p-4 lg:grid-cols-[minmax(0,1fr)_230px]">
+    <div class="min-w-0 space-y-3.5">
       {/* 用户消息 */}
-      <div class="flex items-start gap-2.5">
+      <div class="flex min-w-0 items-start gap-2.5">
         <span class="mt-0.5 shrink-0 font-semibold" style="color: var(--tui-user);">›</span>
-        <p class="m-0 leading-relaxed" style="color: var(--tui-text-primary);">
+        <p class="m-0 min-w-0 break-words leading-relaxed" style="color: var(--tui-text-primary);">
           检查
           <span
-            class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px]"
+            class="inline-flex max-w-full items-center break-all rounded px-1.5 py-0.5 text-[11px]"
             style="background: var(--tui-bg-highlight); color: var(--tui-tool);"
           >
             @crates/moc-bash-guard/src/lib.rs
@@ -79,24 +91,24 @@
       </div>
 
       {/* 工具调用与内联 Diff 卡片 */}
-      <div class="space-y-2">
-        <div class="flex flex-wrap items-center gap-2 text-[11.5px]">
+      <div class="min-w-0 space-y-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-2 text-[11.5px]">
           <span style="color: var(--tui-success);">✓</span>
           <span style="color: var(--tui-tool);">Read (3)</span>
-          <span style="color: var(--tui-gray);">
-            crates/moc-bash-guard/src/lib.rs, inline.rs, policy.rs
+          <span class="truncate" style="color: var(--tui-gray);">
+            lib.rs, inline.rs, policy.rs
           </span>
         </div>
 
         <div
-          class="overflow-hidden rounded-lg"
+          class="min-w-0 overflow-hidden rounded-lg"
           style="background: var(--tui-code-bg); border: 1px solid var(--tui-border-subtle);"
         >
           <div
-            class="flex items-center justify-between px-3 py-1.5 text-[11px]"
+            class="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px]"
             style="border-bottom: 1px solid var(--tui-border-subtle);"
           >
-            <div class="flex items-center gap-2 min-w-0">
+            <div class="flex min-w-0 items-center gap-2">
               <span style="color: var(--tui-success);">✓</span>
               <span style="color: var(--tui-tool);">Edit</span>
               <span class="truncate" style="color: var(--tui-text-secondary);">
@@ -108,41 +120,35 @@
               <span style="color: var(--tui-diff-del-fg);">−3</span>
             </div>
           </div>
-          <div class="overflow-x-auto px-3 py-2 text-[11.5px] leading-[1.6]">
-            <div class="px-1.5" style="color: var(--tui-gray);">@@ -84,6 +84,9 @@ pub fn inspect_inline(cmd: &amp;Command)</div>
-            <div class="px-1.5" style="background: var(--tui-diff-del-bg); color: var(--tui-diff-del-fg);">
-              -    if mode == SandboxMode::WorkspaceOnly &amp;&amp; cmd.has_redirect() {'{'}
-            </div>
-            <div class="px-1.5" style="background: var(--tui-diff-ins-bg); color: var(--tui-diff-ins-fg);">
-              +    if !mode.allows_write() &amp;&amp; (cmd.has_redirect() || cmd.spawns_subshell()) {'{'}
-            </div>
-            <div class="px-1.5" style="background: var(--tui-diff-ins-bg); color: var(--tui-diff-ins-fg);">
-              +        return Verdict::RequireApproval(Reason::InlineWriteAttempt);
-            </div>
-            <div class="px-1.5" style="color: var(--tui-text-secondary);">     {'}'}</div>
+          <div class="moc-code-scroll overflow-x-auto px-3 py-2 text-[11px] leading-[1.6] sm:text-[11.5px]">
+            <div class="whitespace-pre px-1.5" style="color: var(--tui-gray);">@@ -84,6 +84,9 @@ fn inspect_inline(cmd)</div>
+            <div class="whitespace-pre px-1.5" style="background: var(--tui-diff-del-bg); color: var(--tui-diff-del-fg);">-  if mode == WorkspaceOnly &amp;&amp; cmd.has_redirect() {'{'}</div>
+            <div class="whitespace-pre px-1.5" style="background: var(--tui-diff-ins-bg); color: var(--tui-diff-ins-fg);">+  if !mode.allows_write() &amp;&amp; cmd.writes_or_subshell() {'{'}</div>
+            <div class="whitespace-pre px-1.5" style="background: var(--tui-diff-ins-bg); color: var(--tui-diff-ins-fg);">+    return Verdict::Ask(Reason::InlineWrite);</div>
+            <div class="whitespace-pre px-1.5" style="color: var(--tui-text-secondary);">   {'}'}</div>
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2 text-[11.5px]">
+        <div class="flex min-w-0 flex-wrap items-center gap-2 text-[11.5px]">
           <span style="color: var(--tui-running);">⠋</span>
           <span style="color: var(--tui-tool);">Bash</span>
-          <span style="color: var(--tui-text-secondary);">cargo nextest run -p moc-bash-guard</span>
+          <span class="truncate" style="color: var(--tui-text-secondary);">cargo nextest run -p moc-bash-guard</span>
           <span style="color: var(--tui-gray);">· 1.4s</span>
         </div>
       </div>
 
       {/* 助手简洁回复 */}
-      <div class="flex items-start gap-2.5 pt-0.5">
+      <div class="flex min-w-0 items-start gap-2.5 pt-0.5">
         <span class="mt-0.5 shrink-0 font-semibold" style="color: var(--tui-assistant);">◆</span>
-        <p class="m-0 leading-relaxed" style="color: var(--tui-text-secondary);">
-          已拦截 <code style="color: var(--tui-text-primary);">workspace-only</code> 下的子 shell 写入绕过，正在核验 24 条规则回归用例。
+        <p class="m-0 min-w-0 break-words leading-relaxed" style="color: var(--tui-text-secondary);">
+          已补齐 <code style="color: var(--tui-text-primary);">workspace-only</code> 下的子 shell 写入拦截，正在核验 24 条回归用例。
         </p>
       </div>
     </div>
 
-    {/* 右上角悬浮 Todo HUD */}
+    {/* 桌面端右上角悬浮 Todo HUD */}
     <aside
-      class="h-fit rounded-lg p-3 text-[11.5px]"
+      class="hidden h-fit rounded-lg p-3 text-[11.5px] lg:block"
       style="background: var(--tui-bg-panel); border: 1px solid var(--tui-border);"
     >
       <div
@@ -159,7 +165,7 @@
         </li>
         <li class="flex items-start gap-2">
           <span style="color: var(--tui-success);">✓</span>
-          <span class="line-through" style="color: var(--tui-gray);">收紧只读模式子 shell 判定</span>
+          <span class="line-through" style="color: var(--tui-gray);">补齐只读模式子 shell 判定</span>
         </li>
         <li class="flex items-start gap-2">
           <span style="color: var(--tui-running);">●</span>
@@ -169,21 +175,21 @@
     </aside>
   </div>
 
-  {/* 3 & 4. 底部输入框（带斜杠命令胶囊、左右快捷键与模式） */}
-  <div class="px-4 pb-2.5">
+  {/* 3 & 4. 底部输入框 */}
+  <div class="px-3.5 pb-2.5 sm:px-4">
     <div
-      class="rounded-lg px-3 py-2"
+      class="min-w-0 rounded-lg px-3 py-2"
       style="background: var(--tui-bg-panel); border: 1px solid var(--tui-border-active);"
     >
-      <div class="flex items-center gap-2 text-[12px]">
+      <div class="flex min-w-0 items-center gap-2 text-[12px]">
         <span
-          class="rounded px-1.5 py-0.5 text-[11px] font-medium"
+          class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium"
           style="background: var(--tui-bg-highlight); color: var(--tui-success);"
         >
           /context
         </span>
-        <span style="color: var(--tui-gray);">输入需求、/命令、@路径 或 !执行本机命令</span>
-        <span class="inline-block h-3.5 w-1.5 animate-pulse" style="background: var(--tui-user);"></span>
+        <span class="truncate" style="color: var(--tui-gray);">输入需求、/命令、@路径 或 !本机命令</span>
+        <span class="inline-block h-3.5 w-1.5 shrink-0 animate-pulse" style="background: var(--tui-user);"></span>
       </div>
       <div
         class="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1.5 text-[10.5px]"
@@ -197,14 +203,14 @@
 
   {/* 5. 状态栏 */}
   <div
-    class="flex items-center justify-between px-4 py-1.5 text-[11px]"
+    class="flex items-center justify-between gap-2 px-3.5 py-1.5 text-[11px] sm:px-4"
     style="background: var(--tui-bg-dark); border-top: 1px solid var(--tui-border-subtle);"
   >
-    <div class="flex items-center gap-2">
+    <div class="flex min-w-0 items-center gap-2">
       <span style="color: var(--tui-running);">⠋ Working</span>
       <span class="hidden sm:inline" style="color: var(--tui-gray-dim);">|</span>
       <span class="hidden sm:inline" style="color: var(--tui-gray);">sandbox: workspace</span>
     </div>
-    <span style="color: var(--tui-gray-bright);">48.2k tokens · 94 tps</span>
+    <span class="shrink-0" style="color: var(--tui-gray-bright);">48.2k tokens · 94 tps</span>
   </div>
 </div>

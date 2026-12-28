@@ -1,18 +1,18 @@
 ---
 /**
- * 浏览器界面（WebUI）高保真预览：
- * 严格遵循 crates/moc-web/web/DESIGN.md：
- * 52px AppRail + 会话栏 + 主舞台（含灰托盘 Composer）+ 右侧多标签检查工作台，
- * 并实时随整站浅色 / 深色主题切换。
+ * 浏览器界面（WebUI）高保真可交互预览：
+ * 遵循 crates/moc-web/web/DESIGN.md：
+ * AppRail + 会话栏 + 主舞台（灰托盘 Composer）+ 右侧可切换多标签检查工作台（Diff / Browser / Swarm / Plan）。
+ * 随整站浅色 / 深色主题实时切换，并在桌面与移动端均无横向溢出。
  */
 import MocLogo from '../brand/MocLogo.astro';
 ---
 
 <div
-  class="overflow-hidden rounded-xl p-1.5 select-none"
+  class="min-w-0 overflow-hidden rounded-xl p-1.5 select-none"
   style="background: var(--moc-chrome); box-shadow: var(--moc-elevation-dialog);"
 >
-  <div class="grid min-h-[430px] gap-1.5 md:grid-cols-[44px_176px_1fr] xl:grid-cols-[44px_172px_1fr_320px]">
+  <div class="grid min-h-[440px] gap-1.5 md:grid-cols-[44px_168px_minmax(0,1fr)] xl:grid-cols-[44px_168px_minmax(0,1fr)_336px]">
     {/* 1. 最左侧常驻 AppRail */}
     <div
       class="hidden flex-col items-center justify-between py-2.5 md:flex"
@@ -22,17 +22,15 @@ import MocLogo from '../brand/MocLogo.astro';
         <div class="flex size-8 items-center justify-center" style="color: var(--moc-fg);">
           <MocLogo class="size-5" />
         </div>
-        {/* 会话（激活） */}
         <div
           class="flex size-8 items-center justify-center rounded-lg"
           style="background: var(--moc-brand-soft); color: var(--moc-brand);"
-          title="会话"
+          title="Sessions"
         >
           <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
           </svg>
         </div>
-        {/* Image Playground */}
         <div class="flex size-8 items-center justify-center rounded-lg" title="Image Playground">
           <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
             <rect width="18" height="18" x="3" y="3" rx="2" />
@@ -40,7 +38,6 @@ import MocLogo from '../brand/MocLogo.astro';
             <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
           </svg>
         </div>
-        {/* 插件 */}
         <div class="flex size-8 items-center justify-center rounded-lg" title="Plugins">
           <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M12 22v-5" />
@@ -61,23 +58,20 @@ import MocLogo from '../brand/MocLogo.astro';
 
     {/* 2. 会话侧栏 */}
     <div
-      class="hidden flex-col justify-between rounded-xl p-2.5 md:flex"
+      class="hidden min-w-0 flex-col justify-between rounded-xl p-2.5 md:flex"
       style="background: var(--moc-panel);"
     >
-      <div>
+      <div class="min-w-0">
         <div class="mb-2 flex items-center justify-between px-1.5 py-1 text-[12px]">
           <span class="font-medium" style="color: var(--moc-fg);">moc</span>
           <span class="text-[11px]" style="color: var(--moc-tertiary);">Ctrl+K</span>
         </div>
         <div class="space-y-1 text-[12px]">
-          <div
-            class="rounded-lg px-2 py-1.5"
-            style="background: var(--moc-accent);"
-          >
+          <div class="rounded-lg px-2 py-1.5" style="background: var(--moc-accent);">
             <div class="truncate font-medium" style="color: var(--moc-fg);">审阅压缩回放策略</div>
             <div class="mt-0.5 flex items-center gap-1.5 text-[11px]" style="color: var(--moc-tertiary);">
-              <span class="size-1.5 rounded-full" style="background: var(--moc-brand);"></span>
-              <span>刚刚 · Fusion</span>
+              <span class="size-1.5 shrink-0 rounded-full" style="background: var(--moc-brand);"></span>
+              <span class="truncate">刚刚 · Fusion</span>
             </div>
           </div>
           <div class="rounded-lg px-2 py-1.5">
@@ -85,35 +79,35 @@ import MocLogo from '../brand/MocLogo.astro';
             <div class="mt-0.5 text-[11px]" style="color: var(--moc-tertiary);">18 分钟前</div>
           </div>
           <div class="rounded-lg px-2 py-1.5">
-            <div class="truncate" style="color: var(--moc-muted-fg);">补充 ACP 协议说明</div>
+            <div class="truncate" style="color: var(--moc-muted-fg);">联调登录表单 iframe</div>
             <div class="mt-0.5 text-[11px]" style="color: var(--moc-tertiary);">昨天</div>
           </div>
         </div>
       </div>
 
       <div class="flex items-center gap-1.5 px-1.5 text-[11px]" style="color: var(--moc-tertiary);">
-        <span class="size-1.5 rounded-full" style="background: var(--moc-success);"></span>
-        <span>127.0.0.1:7432</span>
+        <span class="size-1.5 shrink-0 rounded-full" style="background: var(--moc-success);"></span>
+        <span class="truncate">127.0.0.1:7432</span>
       </div>
     </div>
 
     {/* 3. 中间内嵌主舞台 */}
     <div
-      class="flex flex-col justify-between rounded-xl p-4"
+      class="flex min-w-0 flex-col justify-between rounded-xl p-3.5 sm:p-4"
       style="background: var(--moc-bg);"
     >
       {/* 顶栏 */}
-      <div class="mb-3 flex items-center justify-between text-[12px]">
-        <div class="flex items-center gap-2 min-w-0">
+      <div class="mb-3 flex items-center justify-between gap-2 text-[12px]">
+        <div class="flex min-w-0 items-center gap-2">
           <span class="truncate font-medium" style="color: var(--moc-fg);">审阅压缩回放策略</span>
           <span
-            class="rounded-md px-1.5 py-0.5 text-[10.5px] font-medium"
+            class="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium"
             style="background: var(--moc-brand-soft); color: var(--moc-brand);"
           >
             Plan
           </span>
         </div>
-        <div class="flex items-center gap-2 text-[11px]" style="color: var(--moc-tertiary);">
+        <div class="flex shrink-0 items-center gap-2 text-[11px]" style="color: var(--moc-tertiary);">
           <span>Overview</span>
           <span>·</span>
           <span>Alt+R</span>
@@ -121,60 +115,60 @@ import MocLogo from '../brand/MocLogo.astro';
       </div>
 
       {/* 对话流 */}
-      <div class="my-auto space-y-3.5 text-[13px]">
+      <div class="my-auto min-w-0 space-y-3.5 text-[13px]">
         {/* 用户气泡 */}
         <div class="flex justify-end">
           <div
-            class="max-w-[88%] rounded-[18px] px-3.5 py-2 leading-relaxed"
+            class="max-w-[92%] break-words rounded-[18px] px-3.5 py-2 leading-relaxed sm:max-w-[88%]"
             style="background: var(--moc-bubble); color: var(--moc-fg);"
           >
             结合
             <span
-              class="mx-0.5 inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-[11px]"
+              class="mx-0.5 inline-flex max-w-full items-center break-all rounded-md px-1.5 py-0.5 font-mono text-[11px]"
               style="background: var(--moc-accent); color: var(--moc-fg);"
             >
               @crates/moc-core/src/compaction.rs
             </span>
-            起草一套分段回放与摘要采纳诊断方案。
+            起草分段归档回读与审查方案。
           </div>
         </div>
 
         {/* 过程折叠行 Worked X +N -M */}
-        <div class="space-y-1.5">
+        <div class="min-w-0 space-y-1.5">
           <div class="flex items-center gap-2 text-[12px]" style="color: var(--moc-tertiary);">
             <span>Worked 14s</span>
             <span class="font-mono text-[11px]" style="color: var(--moc-diff-add-fg);">+26</span>
             <span class="font-mono text-[11px]" style="color: var(--moc-diff-del-fg);">−8</span>
           </div>
           <div
-            class="space-y-1 pl-3 text-[12px]"
+            class="min-w-0 space-y-1 pl-3 text-[12px]"
             style="border-left: 1px solid var(--moc-border-subtle); color: var(--moc-tertiary);"
           >
-            <div>Read (4) <span class="opacity-75">compaction.rs, diagnostics.rs, replay.rs</span></div>
-            <div>Edit <span class="opacity-75">crates/moc-core/src/compaction.rs +26 −8</span></div>
+            <div class="truncate">Read (4) <span class="opacity-75">compaction.rs, archive.rs, replay.rs</span></div>
+            <div class="truncate">Edit <span class="opacity-75">crates/moc-core/src/compaction.rs +26 −8</span></div>
           </div>
         </div>
 
         {/* 助手正文 + 计划卡 */}
-        <div class="space-y-2.5">
-          <p class="m-0 text-[13px] leading-relaxed" style="color: var(--moc-fg);">
-            方案已更新至 v2：采纳诊断独立写入会话目录的 <code class="rounded px-1 py-0.5 text-[11.5px]" style="background: var(--moc-inline-code-bg);">compaction-diagnostics/</code>，上限 128 份，纯裁剪模式不生成额外记录。
+        <div class="min-w-0 space-y-2.5">
+          <p class="m-0 break-words text-[13px] leading-relaxed" style="color: var(--moc-fg);">
+            方案已更新至 v2：压缩前原文按段写入 <code class="rounded px-1 py-0.5 text-[11.5px]" style="background: var(--moc-inline-code-bg);">history://compaction/</code>，独立审查 1 轮已通过。
           </p>
 
           <div
             class="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5"
             style="background: var(--moc-code-bg);"
           >
-            <div>
-              <div class="text-[12.5px] font-medium" style="color: var(--moc-fg);">
-                上下文压缩回放与诊断方案 · v2
+            <div class="min-w-0">
+              <div class="truncate text-[12.5px] font-medium" style="color: var(--moc-fg);">
+                上下文压缩回放与归档方案 · v2
               </div>
               <div class="text-[11px]" style="color: var(--moc-tertiary);">
-                待审阅 · 独立审查 1 轮已通过
+                待审阅 · plan-reviewer 零 P0–P2 阻塞项
               </div>
             </div>
             <span
-              class="rounded-lg px-2.5 py-1 text-[11.5px] font-medium"
+              class="shrink-0 rounded-lg px-2.5 py-1 text-[11.5px] font-medium"
               style="background: var(--moc-primary); color: var(--moc-primary-fg);"
             >
               Review plan
@@ -185,7 +179,7 @@ import MocLogo from '../brand/MocLogo.astro';
 
       {/* 底部标志性「灰托盘 + 内嵌白卡」Composer */}
       <div
-        class="mt-4 rounded-[20px] p-1.5"
+        class="mt-4 min-w-0 rounded-[20px] p-1.5"
         style="background: var(--moc-composer-tray);"
       >
         <div
@@ -203,24 +197,23 @@ import MocLogo from '../brand/MocLogo.astro';
           class="rounded-[14px] px-3 py-2.5"
           style="background: var(--moc-card); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
         >
-          <div class="text-[12.5px]" style="color: var(--moc-tertiary);">
+          <div class="truncate text-[12.5px]" style="color: var(--moc-tertiary);">
             输入批注、/命令、@路径 或 $技能…
           </div>
           <div class="mt-2.5 flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 text-[11.5px]" style="color: var(--moc-muted-fg);">
+            <div class="flex min-w-0 items-center gap-2 text-[11.5px]" style="color: var(--moc-muted-fg);">
               <span
-                class="flex size-6 items-center justify-center rounded-md text-[13px]"
+                class="flex size-6 shrink-0 items-center justify-center rounded-md text-[13px]"
                 style="background: var(--moc-accent);"
               >
                 +
               </span>
-              <span class="rounded-md px-2 py-0.5" style="background: var(--moc-accent); color: var(--moc-fg);">
+              <span class="truncate rounded-md px-2 py-0.5" style="background: var(--moc-accent); color: var(--moc-fg);">
                 Fusion · high
               </span>
             </div>
 
-            <div class="flex items-center gap-2.5">
-              {/* 上下文环 */}
+            <div class="flex shrink-0 items-center gap-2.5">
               <svg class="size-4" viewBox="0 0 20 20" aria-hidden="true">
                 <circle cx="10" cy="10" r="7" fill="none" stroke="var(--moc-border-strong)" stroke-width="2" />
                 <circle
@@ -235,7 +228,7 @@ import MocLogo from '../brand/MocLogo.astro';
                   transform="rotate(-90 10 10)"
                 />
               </svg>
-              <span class="font-mono text-[11px]" style="color: var(--moc-tertiary);">94 tps</span>
+              <span class="hidden font-mono text-[11px] sm:inline" style="color: var(--moc-tertiary);">94 tps</span>
               <span
                 class="flex size-7 items-center justify-center rounded-full"
                 style="background: var(--moc-primary); color: var(--moc-primary-fg);"
@@ -251,30 +244,42 @@ import MocLogo from '../brand/MocLogo.astro';
       </div>
     </div>
 
-    {/* 4. 右侧多标签检查工作台 */}
+    {/* 4. 右侧可交互多标签检查工作台（桌面并排，窄屏落于下方同样可点） */}
     <div
-      class="hidden flex-col rounded-xl xl:flex"
+      class="flex min-w-0 flex-col rounded-xl"
       style="background: var(--moc-bg);"
     >
-      {/* 工作台标签栏 */}
+      {/* 工作台可点击标签栏 */}
       <div
         class="flex items-center gap-1 px-2.5 py-2 text-[11.5px]"
-        style="border-bottom: 1px solid var(--moc-border-subtle); color: var(--moc-muted-fg);"
+        style="border-bottom: 1px solid var(--moc-border-subtle);"
+        role="tablist"
+        aria-label="右侧检查工作台预览"
       >
-        <span
-          class="rounded-md px-2 py-1 font-medium"
-          style="background: var(--moc-accent); color: var(--moc-fg);"
-        >
-          Diff
-        </span>
-        <span class="rounded-md px-2 py-1">Terminal</span>
-        <span class="rounded-md px-2 py-1">Browser</span>
-        <span class="rounded-md px-2 py-1">Swarm</span>
+        {(
+          [
+            ['diff', 'Diff'],
+            ['browser', 'Browser'],
+            ['swarm', 'Swarm'],
+            ['plan', 'Review'],
+          ] as const
+        ).map(([id, label], idx) => (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            data-wb-tab={id}
+            data-active={idx === 0 ? 'true' : 'false'}
+            class="wb-tab cursor-pointer rounded-md border-0 px-2 py-1 text-[11.5px] font-medium transition-colors"
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      {/* Diff 内容 */}
-      <div class="flex-1 space-y-2.5 p-3 font-mono text-[11px] leading-[1.6]">
-        <div class="flex items-center justify-between">
+      {/* Tab 1: Diff */}
+      <div data-wb-panel="diff" class="flex-1 space-y-2.5 p-3 font-mono text-[11px] leading-[1.6]">
+        <div class="flex items-center justify-between gap-2">
           <span class="truncate font-medium" style="color: var(--moc-fg);">
             …/moc-core/src/compaction.rs
           </span>
@@ -284,38 +289,203 @@ import MocLogo from '../brand/MocLogo.astro';
           </span>
         </div>
 
-        <div
-          class="overflow-hidden rounded-lg p-2"
-          style="background: var(--moc-code-bg);"
-        >
-          <div class="px-1.5" style="color: var(--moc-tertiary);">@@ -142,5 +142,8 @@</div>
-          <div class="px-1.5" style="background: var(--moc-diff-delete); color: var(--moc-diff-del-fg);">
-            -  if mode == Method::Trim {'{'} emit_diag(); {'}'}
-          </div>
-          <div class="px-1.5" style="background: var(--moc-diff-insert); color: var(--moc-diff-add-fg);">
-            +  if mode != Method::Trim {'{'}
-          </div>
-          <div class="px-1.5" style="background: var(--moc-diff-insert); color: var(--moc-diff-add-fg);">
-            +    store.write_adoption(&amp;entry_id, diag)?;
-          </div>
-          <div class="px-1.5" style="background: var(--moc-diff-insert); color: var(--moc-diff-add-fg);">
-            +  {'}'}
-          </div>
+        <div class="moc-code-scroll overflow-x-auto rounded-lg p-2" style="background: var(--moc-code-bg);">
+          <div class="whitespace-pre px-1.5" style="color: var(--moc-tertiary);">@@ -142,5 +142,8 @@</div>
+          <div class="whitespace-pre px-1.5" style="background: var(--moc-diff-delete); color: var(--moc-diff-del-fg);">-  if mode == Method::Trim {'{'} drop_old(); {'}'}</div>
+          <div class="whitespace-pre px-1.5" style="background: var(--moc-diff-insert); color: var(--moc-diff-add-fg);">+  archive.write_segments(&amp;visible)?;</div>
+          <div class="whitespace-pre px-1.5" style="background: var(--moc-diff-insert); color: var(--moc-diff-add-fg);">+  archive.commit_index(&amp;entry_id)?;</div>
+          <div class="whitespace-pre px-1.5" style="background: var(--moc-diff-insert); color: var(--moc-diff-add-fg);">+  if mode != Method::Trim {'{'} summarize()?; {'}'}</div>
         </div>
 
         <div
-          class="rounded-lg p-2.5 font-sans text-[11.5px]"
+          class="space-y-1.5 rounded-lg p-2.5 font-sans text-[11.5px]"
           style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
         >
-          <div class="mb-1 flex items-center justify-between font-medium" style="color: var(--moc-fg);">
-            <span>Browser · 侧栏协作</span>
-            <span class="text-[10.5px]" style="color: var(--moc-brand);">Take over</span>
+          <div class="flex items-center justify-between">
+            <span class="font-medium" style="color: var(--moc-fg);">Changed files (2)</span>
+            <span class="text-[10.5px]" style="color: var(--moc-tertiary);">workspace</span>
           </div>
+          <div class="flex items-center justify-between font-mono text-[11px]" style="color: var(--moc-muted-fg);">
+            <span class="truncate">…/src/compaction.rs</span>
+            <span style="color: var(--moc-diff-add-fg);">+26 −8</span>
+          </div>
+          <div class="flex items-center justify-between font-mono text-[11px]" style="color: var(--moc-muted-fg);">
+            <span class="truncate">…/src/archive.rs</span>
+            <span style="color: var(--moc-diff-add-fg);">+14 −2</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Tab 2: Browser 侧栏协作 */}
+      <div data-wb-panel="browser" class="hidden flex-1 space-y-2.5 p-3 text-[11.5px]">
+        <div
+          class="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 font-mono text-[11px]"
+          style="background: var(--moc-code-bg); color: var(--moc-muted-fg);"
+        >
+          <span class="truncate">http://localhost:3000/settings</span>
+          <span class="shrink-0 text-[10px]" style="color: var(--moc-brand);">1280×800</span>
+        </div>
+
+        <div
+          class="relative space-y-2 rounded-lg p-3"
+          style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+        >
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="font-medium" style="color: var(--moc-fg);">共享 Chromium 画面</span>
+            <span
+              class="rounded px-1.5 py-0.5 text-[10px] font-medium"
+              style="background: var(--moc-brand-soft); color: var(--moc-brand);"
+            >
+              AI 操作中
+            </span>
+          </div>
+          <div class="space-y-1.5 rounded-md p-2 text-[11px]" style="background: var(--moc-card); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);">
+            <div style="color: var(--moc-muted-fg);">frameLocator('#auth-frame') → 填写表单</div>
+            <div class="flex items-center justify-between pt-1">
+              <span class="font-mono text-[10.5px]" style="color: var(--moc-tertiary);">ref f1.e4 · input[email]</span>
+              <span class="text-[10.5px] font-medium" style="color: var(--moc-brand);">拾取元素</span>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2 pt-1">
+            <span class="text-[11px]" style="color: var(--moc-tertiary);">需人工登录时可随时接管</span>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <span
+                class="rounded-md px-2 py-0.5 text-[11px] font-medium"
+                style="background: var(--moc-brand-soft); color: var(--moc-brand);"
+              >
+                Take over
+              </span>
+              <span
+                class="rounded-md px-2 py-0.5 text-[11px]"
+                style="background: var(--moc-accent); color: var(--moc-muted-fg);"
+              >
+                Stop
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="space-y-1 font-mono text-[10.5px]" style="color: var(--moc-tertiary);">
+          <div class="flex justify-between gap-2">
+            <span class="truncate">GET /api/providers</span>
+            <span style="color: var(--moc-success);">200 · 34ms</span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="truncate">POST /api/session/test</span>
+            <span style="color: var(--moc-success);">200 · 81ms</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Tab 3: Swarm 蜂群看板 */}
+      <div data-wb-panel="swarm" class="hidden flex-1 space-y-2.5 p-3 text-[11.5px]">
+        <div class="flex items-center justify-between">
+          <span class="font-medium" style="color: var(--moc-fg);">⬢ 蜂群 · 同工作区</span>
+          <span class="font-mono text-[11px]" style="color: var(--moc-brand);">2/3 工作中</span>
+        </div>
+
+        <div class="space-y-1.5">
+          {[
+            ['author-parser', 'working', '修改 src/parser.rs', 'var(--moc-brand)'],
+            ['reviewer-1', 'waiting', '待审 #14 边界用例', 'var(--moc-tertiary)'],
+            ['verify-tests', 'done', '24 passed · $0.06', 'var(--moc-success)'],
+          ].map(([name, state, note, dot]) => (
+            <div
+              class="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2"
+              style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+            >
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="size-1.5 shrink-0 rounded-full" style={`background: ${dot};`}></span>
+                  <span class="truncate font-mono text-[11px] font-medium" style="color: var(--moc-fg);">{name}</span>
+                </div>
+                <div class="mt-0.5 truncate text-[11px]" style="color: var(--moc-tertiary);">{note}</div>
+              </div>
+              <span class="shrink-0 font-mono text-[10.5px]" style="color: var(--moc-muted-fg);">{state}</span>
+            </div>
+          ))}
+        </div>
+
+        <div class="rounded-lg px-2.5 py-2 text-[11px]" style="background: var(--moc-code-bg); color: var(--moc-muted-fg);">
+          <span class="font-mono" style="color: var(--moc-fg);">#14</span> @reviewer-1 边界已补齐，请核对报错行号。
+        </div>
+      </div>
+
+      {/* Tab 4: Plan 独立计划审查 */}
+      <div data-wb-panel="plan" class="hidden flex-1 space-y-2.5 p-3 text-[11.5px]">
+        <div class="flex items-center justify-between">
+          <span class="font-medium" style="color: var(--moc-fg);">独立审查 · Round 1</span>
+          <span
+            class="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+            style="background: rgba(22, 163, 74, 0.12); color: var(--moc-success);"
+          >
+            已通过
+          </span>
+        </div>
+
+        <div
+          class="space-y-2 rounded-lg p-2.5"
+          style="background: var(--moc-panel); box-shadow: inset 0 0 0 1px var(--moc-border-subtle);"
+        >
           <div class="text-[11px]" style="color: var(--moc-tertiary);">
-            共享 Chromium 实例 · 跨帧操作与网络日志同步
+            只读独立会话（不继承主代理推理历史）
           </div>
+          <div class="space-y-1.5 text-[11.5px]">
+            <div class="flex items-start gap-2">
+              <span class="shrink-0 font-mono text-[10.5px] font-semibold" style="color: var(--moc-success);">P1</span>
+              <span style="color: var(--moc-muted-fg);">归档失败须中止裁剪 → 已在 v2 第 3 节补齐事务顺序</span>
+            </div>
+            <div class="flex items-start gap-2">
+              <span class="shrink-0 font-mono text-[10.5px] font-semibold" style="color: var(--moc-tertiary);">P3</span>
+              <span style="color: var(--moc-muted-fg);">补充段文件大小上限说明（可选建议）</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 pt-1 text-[11px]">
+          <span style="color: var(--moc-tertiary);">可切 Diff 对比 v1 → v2</span>
+          <span
+            class="rounded-md px-2.5 py-1 text-[11px] font-medium"
+            style="background: var(--moc-primary); color: var(--moc-primary-fg);"
+          >
+            Approve &amp; run
+          </span>
         </div>
       </div>
     </div>
   </div>
 </div>
+
+<style>
+  .wb-tab {
+    background: transparent;
+    color: var(--moc-muted-fg);
+  }
+
+  .wb-tab:hover {
+    color: var(--moc-fg);
+  }
+
+  .wb-tab[data-active='true'] {
+    background: var(--moc-accent);
+    color: var(--moc-fg);
+  }
+</style>
+
+<script>
+  const wbTabs = document.querySelectorAll<HTMLButtonElement>('[data-wb-tab]');
+  const wbPanels = document.querySelectorAll<HTMLElement>('[data-wb-panel]');
+  wbTabs.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.wbTab;
+      wbTabs.forEach((other) => {
+        const active = other === btn;
+        other.dataset.active = String(active);
+        other.setAttribute('aria-selected', String(active));
+      });
+      wbPanels.forEach((panel) => {
+        panel.classList.toggle('hidden', panel.dataset.wbPanel !== target);
+      });
+    });
+  });
+</script>

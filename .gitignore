@@ -11,6 +11,8 @@
 /site/src/content/docs/docs/
 /site/public/assets/
 /site/public/favicon.ico
+/site/public/install
+/site/public/install.ps1
 
 # Python 缓存（scripts/ 下的辅助脚本）
 __pycache__/

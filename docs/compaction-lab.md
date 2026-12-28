@@ -1,5 +1,7 @@
 # 上下文压缩测评
 
+> 本文面向研究或对比压缩策略的开发者与进阶用户，日常使用 `moc` 无需阅读。执行 `run` 与 `probe` 会向配置的上游模型发起真实请求并产生 API 费用。
+
 [`compaction_lab`](../crates/moc-core/examples/compaction_lab/) 比较同一工作进度下的完整原文和两种压缩结果。先看整题交付是否通过，再按阶段比较模型调用、用量和时延。压缩策略见[上下文压缩](compaction.md)。
 
 ## 运行对照
@@ -26,7 +28,7 @@ out="$HOME/compaction-$(date +%Y%m%d-%H%M%S)"
 | `candidate` | `eocc` 从头生成 3 份交接，每份独立交付 3 次 | 同上，按相同分组压缩 |
 
 - `--generations` 改变每个压缩组独立生成的份数；`--attempts` 改变每份交接的交付次数，含原文组。默认单场景共 21 次交付。一次交付可以发出多次模型请求。
-- `--baseline` 和 `--candidate` 可选 `moc`、`eocc`、`grok_build`。各组都关闭自动压缩和自动续写，在指定时点调用 `SessionCompact`，不附加压缩指令。实际阶段看 `compact.stages` 和 `full`：纯 `shake` 可以沿用上一轮摘要的 `method`。
+- `--baseline` 和 `--candidate` 可选 `moc`、`eocc`、`grok_build`。各组均关闭自动压缩和自动续写，在指定时点调用 `SessionCompact`（不附额外指令）。实际阶段看 `compact.stages` 和 `full`：纯 `shake` 保留上一轮摘要的 `method`。
 - `--case all` 执行所选场景集的全部题目。`--probes` 为每份快照额外各跑一次闭卷和回查，单独统计成本，不参与交付评分。
 
 ## 声明场景

@@ -7,10 +7,12 @@
 </p>
 
 <p align="center">
-  本地运行的 AI 编码助手，提供终端界面（TUI）、浏览器界面（WebUI）、编辑器协议（ACP）与命令行模式。
+  本地运行的 AI 编码助手，以终端界面（TUI）与浏览器界面（WebUI）为主要前端，另提供命令行批处理与 ACP 协议服务。
 </p>
 
 <p align="center">
+  <a href="https://moc.harnes.si/">官网</a> ·
+  <a href="https://moc.harnes.si/docs/">完整文档</a> ·
   <a href="https://github.com/juzi5201314/moc/releases"><img src="https://img.shields.io/github/v/release/juzi5201314/moc?include_prereleases&style=flat-square&label=release&color=3b82f6" alt="Release" /></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-555?style=flat-square" alt="Platform" />
 </p>
@@ -157,12 +159,15 @@ moc --print "总结近期改动"  # 非交互单次执行
 - 项目配置：工作目录下的 `.moc/config.toml`（自动覆盖全局配置；项目级 `.mcp.json` 需在全局配置中开启 `[mcp].project_config`）
 - 界面偏好与模型记录：`~/.moc/tui.toml`、`~/.moc/web.toml`、`~/.moc/model-selection.toml`
 
+在 TUI 的 `/config → Network` 或 WebUI 的 `Settings → Network` 设置[全局代理与组件例外](docs/http-errors.md#网络代理)。默认跟随系统代理，WSL 也会读取 Windows 用户代理。`[network]` 不接受项目覆盖。
+
 ## 文档
 
 | 分类 | 文档 |
 |---|---|
-| 使用界面 | [终端界面（TUI）](docs/tui.md) · [浏览器界面（WebUI）](docs/web.md) · [编辑器接入（ACP）](docs/acp.md) |
-| 模型与输入 | [API 请求参数](docs/api-parameters.md) · [Fusion 双模型分工](docs/fusion.md) · [图片与音视频](docs/images.md) · [上游错误与重试](docs/http-errors.md) |
-| 工作流与协作 | [独立计划审查](docs/plan-review.md) · [蜂群协作](docs/swarm.md) · [浏览器协作](docs/browser.md) |
-| 控制与扩展 | [沙盒与路径权限](docs/sandbox.md) · [命令资源限制](docs/limits.md) · [上下文压缩](docs/compaction.md) · [本地插件](docs/plugins.md) |
-| 发布与开发 | [安装、发布与自更新](docs/release.md) · [开发规范与架构（AGENTS.md）](AGENTS.md) |
+| 开始使用 | [快速上手](docs/getting-started.md) · [下载、通道与发布流程](docs/release.md) |
+| 双端界面 | [终端界面（TUI）](docs/tui.md) · [浏览器界面（WebUI）](docs/web.md) |
+| moc 独有工作流 | [Fusion 双模型分工](docs/fusion.md) · [独立计划审查](docs/plan-review.md) · [蜂群协作](docs/swarm.md) · [浏览器协作与侧栏](docs/browser.md) |
+| 控制、压缩与扩展 | [沙盒与路径权限](docs/sandbox.md) · [命令资源限制与后台任务](docs/limits.md) · [上下文压缩](docs/compaction.md) · [本地插件系统](docs/plugins.md) |
+| 模型接入与排错 | [API 请求参数与运行并发](docs/api-parameters.md) · [图片与音视频输入](docs/images.md) · [上游错误与自动重试](docs/http-errors.md) |
+| 维护、评测与边缘 | [上下文压缩测评](docs/compaction-lab.md) · [ACP 协议服务（非主要目标）](docs/acp.md) · [开发规范与架构（AGENTS.md）](AGENTS.md) |

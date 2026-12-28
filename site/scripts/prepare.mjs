@@ -20,22 +20,23 @@ const REPO_URL = 'https://github.com/juzi5201314/moc';
  * 未来新增其他语言目录时，可扩展为按 locale 分发。
  */
 const DOC_META = {
-  release: { sidebar: '发布、安装与自更新', order: 1 },
+  'getting-started': { sidebar: '快速上手', order: 1 },
   tui: { sidebar: '终端界面（TUI）', order: 2 },
   web: { sidebar: '浏览器界面（WebUI）', order: 3 },
-  'api-parameters': { sidebar: 'API 请求参数配置', order: 4 },
-  fusion: { sidebar: 'Fusion 双模型分工', order: 5 },
-  images: { sidebar: '图片与音视频', order: 6 },
-  'http-errors': { sidebar: '上游错误与自动重试', order: 7 },
-  'plan-review': { sidebar: '独立计划审查', order: 8 },
-  swarm: { sidebar: '蜂群协作', order: 9 },
-  browser: { sidebar: '浏览器协作与侧栏', order: 10 },
-  sandbox: { sidebar: '沙盒与路径权限', order: 11 },
-  limits: { sidebar: '命令资源限制与后台任务', order: 12 },
-  compaction: { sidebar: '上下文压缩', order: 13 },
-  'compaction-lab': { sidebar: '上下文压缩测评', order: 14 },
-  plugins: { sidebar: '插件系统', order: 15 },
-  acp: { sidebar: 'ACP 协议服务（非主要目标）', order: 16 },
+  fusion: { sidebar: 'Fusion 双模型分工', order: 4 },
+  'plan-review': { sidebar: '独立计划审查', order: 5 },
+  swarm: { sidebar: '蜂群协作（/swarm）', order: 6 },
+  browser: { sidebar: '浏览器协作与侧栏', order: 7 },
+  sandbox: { sidebar: '沙盒与路径权限', order: 8 },
+  limits: { sidebar: '命令资源限制与后台任务', order: 9 },
+  compaction: { sidebar: '上下文压缩', order: 10 },
+  plugins: { sidebar: '本地插件系统', order: 11 },
+  'api-parameters': { sidebar: 'API 请求参数与运行并发', order: 12 },
+  images: { sidebar: '图片与音视频输入', order: 13 },
+  'http-errors': { sidebar: '上游错误与自动重试', order: 14 },
+  release: { sidebar: '下载、通道与发布流程', order: 15 },
+  'compaction-lab': { sidebar: '上下文压缩测评', order: 16 },
+  acp: { sidebar: 'ACP 协议服务（非主要目标）', order: 17 },
 };
 
 /** 仅同步正式用户文档，跳过内部开发计划目录。 */
@@ -145,53 +146,44 @@ function escapeYaml(value) {
 function buildDocsOverview() {
   return `---
 title: 文档总览
-description: moc 终端界面、浏览器界面、模型参数、工作流协作、安全沙盒与扩展系统完整指南。
+description: moc 终端界面、浏览器界面、Fusion、独立计划审查、蜂群协作、沙盒与压缩使用指南。
 ---
 
-moc 是一款用 Rust 编写的本地 AI 编码助手，以终端界面（TUI）与浏览器界面（WebUI）为主要前端，另提供非交互批处理命令行（\`--print\`）。两端内嵌同一套 \`moc-core\` 内核，共享本地配置（\`~/.moc/\`）与会话历史。
+moc 是一款用 Rust 编写的本地 AI 编码助手，以终端界面（TUI）与浏览器界面（WebUI）为主要前端，另提供非交互批处理命令（\`--print\`）。两端内嵌同一套 \`moc-core\` 内核，共享本地配置（\`~/.moc/\`）与会话历史。
 
-## 安装与起步
+本站文档按「通用能力简述、独有机制详写、代价边界明示」组织：新用户建议直接从 [快速上手](/docs/getting-started/) 完成安装、供应商接入与首次对话。
 
-\`\`\`bash
-# Linux / macOS
-curl -fsSL https://moc.harnes.si/install | bash
-\`\`\`
+## 起步与界面
 
-\`\`\`powershell
-# Windows (PowerShell)
-irm https://moc.harnes.si/install.ps1 | iex
-\`\`\`
+- [快速上手](/docs/getting-started/) — 安装与自更新、配置模型供应商、命令行批处理、常见基础能力速览与安全边界
+- [终端界面（TUI）](/docs/tui/) — 布局、快捷键、原地回退/前滚、终端表格绘图、自定义状态栏与子代理恢复
+- [浏览器界面（WebUI）](/docs/web/) — 多工作区、右侧检查工作台、交互组件、矢量画板、图片框选批注与访问安全
 
-首次运行直接输入 \`moc\` 启动终端界面，或运行 \`moc web\` 在浏览器中打开工作台。更多安装选项、更新通道与多平台发布细节见 [发布、安装与自更新](/docs/release/)。
+## moc 独有工作流
 
-## 按主题浏览
+- [Fusion 双模型分工](/docs/fusion/) — Lead 主模型负责架构与验收，Sidekick 执行搭档分担边界清晰的子任务
+- [独立计划审查](/docs/plan-review/) — 用不继承主代理推理历史的只读会话按 P0–P3 审稿，支持僵持仲裁与不可实现目标复核
+- [蜂群协作（/swarm）](/docs/swarm/) — 在同一工作区组建多成员与有序消息板协作、互审与看板管理（含计费与无文件锁边界）
+- [浏览器协作与侧栏](/docs/browser/) — 共享本机 Chromium 实例、跨帧操作、元素拾取与随时人工接管（Take over）
 
-### 使用界面
+## 控制、压缩与扩展
 
-- [终端界面（TUI）](/docs/tui/) — 五区布局、快捷键、斜杠命令、鼠标交互与上下文面板
-- [浏览器界面（WebUI）](/docs/web/) — 多工作区、右侧检查工作台、交互组件、矢量画板与图片批注
+- [沙盒与路径权限](/docs/sandbox/) — \`full\` / \`workspace\` / \`workspace-only\` 三档隔离、YOLO 开关、Bash 护栏与持久化规则
+- [命令资源限制与后台任务](/docs/limits/) — 独立于沙盒的 CPU / 内存软硬限、后台任务调度与会话缓存清理
+- [上下文压缩](/docs/compaction/) — 压缩前原文归档回读、默认两阶段（本地裁剪 + 摘要）及三种算法对比
+- [本地插件系统](/docs/plugins/) — 零安装嵌入式 QuickJS 扩展工具、命令、钩子、提示词与固定子代理角色
 
-### 模型与输入
+## 模型接入与排错
 
-- [API 请求参数配置](/docs/api-parameters/) — OpenAI、Anthropic、Gemini 与 Vertex AI 协议参数及并发限流
-- [Fusion 双模型分工](/docs/fusion/) — Lead 主模型与 Sidekick 执行搭档协同工作
-- [图片、音视频发送与请求体诊断](/docs/images/) — 图片预处理、原生音视频输入与体积排查
-- [上游错误与自动重试](/docs/http-errors/) — 状态码说明、指数退避重试与故障恢复
+- [API 请求参数与运行并发](/docs/api-parameters/) — 四协议参数透传、跨会话并发上限、按模型隔离限流与 Responses WebSocket
+- [图片与音视频输入](/docs/images/) — 本地图片自动预处理、多图预算分配、原生音视频协议差异与 413 排查
+- [上游错误与自动重试](/docs/http-errors/) — 状态码识别、退避重试边界与生成中途断流清理
 
-### 工作流与协作
+## 维护、评测与边缘接入
 
-- [独立计划审查](/docs/plan-review/) — \`/plan\` 逐段批注、版本对比与独立 \`plan-reviewer\` 复核
-- [蜂群协作](/docs/swarm/) — \`/swarm\` 同工作区多成员分工、消息板互审与看板管理
-- [浏览器协作与侧栏](/docs/browser/) — 内置 Chromium 子代理、跨帧操作与实时人工接管
-
-### 控制与扩展
-
-- [沙盒与路径权限](/docs/sandbox/) — \`full\` / \`workspace\` / \`workspace-only\` 三档权限与放行规则
-- [命令资源限制与后台任务](/docs/limits/) — CPU 与内存上限、后台任务调度与会话存储维护
-- [上下文压缩](/docs/compaction/) — 三种压缩算法、历史归档读取与诊断机制
-- [上下文压缩测评](/docs/compaction-lab/) — 离线对照实验、缓存命中与时延评测
-- [插件系统](/docs/plugins/) — 本地 JavaScript（QuickJS）扩展工具、命令、钩子与子代理
-- [ACP 协议服务](/docs/acp/) — 面向外部编辑器的协议适配（非前端、非主要支持目标，仅尽量维持基础可用）
+- [下载、通道与发布流程](/docs/release/) — 四平台产物与版本通道细则，以及仓库维护者的自动构建与发布流程
+- [上下文压缩测评](/docs/compaction-lab/) — 面向压缩策略研究的离线/在线对照实验工具（日常使用无需阅读）
+- [ACP 协议服务](/docs/acp/) — 面向外部编辑器的协议适配服务（非前端、非主要支持目标，仅维持基础可用）
 `;
 }
 
@@ -245,6 +237,9 @@ function syncAssets() {
     [path.join(repoRoot, 'assets', 'icons', 'moc-icon-dark.png'), path.join(targetAssetsDir, 'moc-icon-dark.png')],
     [path.join(repoRoot, 'assets', 'icons', 'moc-icon-light.png'), path.join(targetAssetsDir, 'moc-icon-light.png')],
     [path.join(repoRoot, 'assets', 'icons', 'moc.ico'), path.join(siteRoot, 'public', 'favicon.ico')],
+    // 同步安装脚本到 public/ 供本地 dev 预览；生产构建后会由 copy-distribution.mjs 二次覆盖并逐字节校验
+    [path.join(repoRoot, 'distribution', 'install'), path.join(siteRoot, 'public', 'install')],
+    [path.join(repoRoot, 'distribution', 'install.ps1'), path.join(siteRoot, 'public', 'install.ps1')],
   ];
 
   for (const [src, dest] of assetPairs) {
@@ -257,4 +252,4 @@ function syncAssets() {
 
 const docCount = syncDocs();
 syncAssets();
-console.log(`[prepare] 已同步 ${docCount} 篇文档与 6 份视觉资产到 site/`);
+console.log(`[prepare] 已同步 ${docCount} 篇文档、6 份视觉资产与安装脚本到 site/`);

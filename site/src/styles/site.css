@@ -16,6 +16,7 @@
     background-color: var(--moc-bg);
     color: var(--moc-fg);
     line-height: 1.6;
+    overflow-x: clip;
   }
 
   ::selection {
@@ -27,6 +28,34 @@
   kbd {
     font-family: var(--moc-font-mono);
   }
+
+  /* 静态几何原则：鼠标点击不留默认焦点框，键盘导航保留清晰品牌聚焦环 */
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--moc-brand);
+    outline-offset: 2px;
+  }
+}
+
+/* 极克制的 Hero 背景细点阵，呼应品牌暗色视觉底纹且保持安静不抢内容 */
+.moc-hero-grid {
+  background-image: radial-gradient(circle, var(--moc-border-strong) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 76% 62% at 50% 28%, #000 18%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 76% 62% at 50% 28%, #000 18%, transparent 82%);
+}
+
+/* 隐藏粗重原生横向滚动条，保持移动端与窄容器命令条整洁 */
+.moc-code-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.moc-code-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 /* 遵循 DESIGN.md：静态几何、发丝轮廓、悬停仅微调底色或文字色 */
@@ -68,19 +97,6 @@
 .moc-btn-ghost:hover {
   color: var(--moc-fg);
   background-color: var(--moc-surface-hover);
-}
-
-/* 深浅色原生 Banner 切换 */
-.moc-banner-dark {
-  display: none;
-}
-
-:root[data-theme='dark'] .moc-banner-light {
-  display: none;
-}
-
-:root[data-theme='dark'] .moc-banner-dark {
-  display: block;
 }
 
 /* 主题切换图标同步 */

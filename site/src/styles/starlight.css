@@ -27,9 +27,12 @@
   --sl-color-hairline-light: rgba(255, 255, 255, 0.08);
   --sl-color-hairline-shade: rgba(255, 255, 255, 0.08);
 
-  --sl-color-accent-low: rgba(109, 151, 255, 0.16);
+  /* accent-low 必须保持不透明深色，否则 Starlight 的 --sl-color-text-invert 会退化为低对比半透明 */
+  --sl-color-accent-low: #162447;
   --sl-color-accent: #6d97ff;
   --sl-color-accent-high: #9ab7ff;
+  --sl-color-text-accent: #6d97ff;
+  --sl-color-text-invert: #141414;
 }
 
 :root[data-theme='light'] {
@@ -50,12 +53,44 @@
   --sl-color-hairline-light: rgba(0, 0, 0, 0.08);
   --sl-color-hairline-shade: rgba(0, 0, 0, 0.08);
 
-  --sl-color-accent-low: rgba(59, 111, 245, 0.1);
+  --sl-color-accent-low: #e9f0ff;
   --sl-color-accent: #3b6ff5;
   --sl-color-accent-high: #2654cc;
+  --sl-color-text-accent: #3b6ff5;
+  --sl-color-text-invert: #ffffff;
 }
 
-/* 轻微收拢正文排版与代码块质感，呼应 DESIGN.md */
+/* 遵循 DESIGN.md：侧栏激活态使用 10% 品牌淡底 + 品牌色文字，浅深双色均清晰克制 */
+.sidebar-content a {
+  border-radius: 0.375rem;
+  transition:
+    color var(--moc-motion-fast) var(--moc-ease-standard),
+    background-color var(--moc-motion-fast) var(--moc-ease-standard);
+}
+
+.sidebar-content a:hover {
+  background-color: var(--moc-surface-hover);
+}
+
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  background-color: var(--moc-brand-soft);
+  color: var(--moc-brand);
+  font-weight: 500;
+}
+
+/* 鼠标点击不显示默认粗焦点框，保留键盘 Tab 可访问聚焦环 */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--moc-brand);
+  outline-offset: 2px;
+}
+
+/* 收拢正文排版、引用块、表格与浅色代码块对比度 */
 .sl-markdown-content {
   line-height: 1.72;
 }
@@ -63,8 +98,45 @@
 .sl-markdown-content code:not(pre code) {
   border-radius: 4px;
   padding-inline: 0.35em;
+  font-size: 0.875em;
+}
+
+.sl-markdown-content blockquote {
+  border-inline-start: 2px solid var(--moc-border-strong);
+  background: var(--moc-panel);
+  border-radius: 0 0.5rem 0.5rem 0;
+  padding: 0.75rem 1rem;
+  color: var(--moc-muted-fg);
+}
+
+.sl-markdown-content blockquote strong {
+  color: var(--moc-fg);
 }
 
 .sl-markdown-content table {
   border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.sl-markdown-content th,
+.sl-markdown-content td {
+  border-color: var(--moc-border);
+}
+
+/* 提升浅色模式下 Expressive Code 边框与复制按钮可见性 */
+:root[data-theme='light'] .expressive-code .frame {
+  box-shadow: inset 0 0 0 1px var(--moc-border);
+  border-radius: 0.625rem;
+  overflow: hidden;
+}
+
+:root[data-theme='light'] .expressive-code .copy button {
+  color: var(--moc-muted-fg);
+  border-color: var(--moc-border-strong);
+  background: var(--moc-card);
+}
+
+:root[data-theme='light'] .expressive-code .copy button:hover {
+  color: var(--moc-fg);
+  border-color: var(--moc-fg);
 }

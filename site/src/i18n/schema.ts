@@ -1,18 +1,27 @@
-export interface InstallTab {
+export interface QuickInstallTab {
   id: 'unix' | 'windows' | 'update';
   label: string;
   command: string;
-  secondaryLabel?: string;
-  secondaryCommand?: string;
-  hint: string;
+  sourceNote: string;
 }
 
 export interface FeatureItem {
   tag: string;
   title: string;
-  description: string;
+  summary: string;
+  caveat: string;
   docSlug: string;
   docLabel: string;
+  secondarySlug?: string;
+  secondaryLabel?: string;
+}
+
+export interface QuickstartStep {
+  step: string;
+  title: string;
+  description: string;
+  code?: string;
+  note?: string;
 }
 
 export interface DocGroup {
@@ -31,9 +40,9 @@ export interface SiteDictionary {
     ogTitle: string;
   };
   nav: {
-    features: string;
     interfaces: string;
-    install: string;
+    features: string;
+    quickstart: string;
     docs: string;
     github: string;
     themeToggle: string;
@@ -41,7 +50,6 @@ export interface SiteDictionary {
   };
   hero: {
     eyebrow: string;
-    tagline: string;
     headline: string;
     description: string;
     primaryCta: string;
@@ -50,29 +58,36 @@ export interface SiteDictionary {
     copy: string;
     copied: string;
     platformNote: string;
+    installTabs: QuickInstallTab[];
   };
   showcase: {
     eyebrow: string;
     title: string;
     subtitle: string;
     tabs: {
-      tui: { label: string; command: string; caption: string };
-      web: { label: string; command: string; caption: string };
+      tui: { label: string; command: string; caption: string; docLabel: string };
+      web: { label: string; command: string; caption: string; docLabel: string };
     };
   };
-  install: {
-    eyebrow: string;
-    title: string;
-    subtitle: string;
-    tabs: InstallTab[];
-    releaseLink: string;
-    githubReleasesLink: string;
+  baseline: {
+    label: string;
+    items: string[];
   };
   features: {
     eyebrow: string;
     title: string;
     subtitle: string;
+    caveatPrefix: string;
     items: FeatureItem[];
+  };
+  quickstart: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    steps: QuickstartStep[];
+    guideLink: string;
+    releaseLink: string;
+    githubReleasesLink: string;
   };
   docsDirectory: {
     eyebrow: string;
@@ -83,6 +98,7 @@ export interface SiteDictionary {
   };
   footer: {
     tagline: string;
+    gettingStarted: string;
     docs: string;
     installUnix: string;
     installWindows: string;
