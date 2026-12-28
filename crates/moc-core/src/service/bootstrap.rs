@@ -410,7 +410,7 @@ impl Core {
             crate::agents::roles::descriptions_for(
                 &self.inner,
                 &config,
-                &plugins,
+                Some(&plugins),
                 metadata.session.agent_preset.as_deref(),
             ),
         );

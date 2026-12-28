@@ -554,15 +554,68 @@ impl ToolScope {
         documentation::deferred(name) && self.permits("read") && self.permits("execute")
     }
 
+    /// 只描述固定入口；具体调用仍须经过模式、参数和执行授权检查。
+    fn route(
+        &self,
+        tool: &dyn Tool,
+        engine: SessionEngine,
+        ask_supported: bool,
+        config: &ResolvedConfig,
+    ) -> Option<catalog::Route> {
+        use catalog::Route;
+        let name = tool.name();
+        if !self.permits(name)
+            || !crate::service::mode::tool_enabled(name, tool.origin(), ask_supported, config)
+        {
+            return None;
+        }
+        let deferred = tool.origin() == ToolOrigin::Mcp || self.defers(name);
+        if !deferred && tool.declared_in(engine) {
+            return Some(Route::Direct);
+        }
+        if name == "execute"
+            || !self.permits("execute")
+            || !tool.declared_in(crate::service::mode::nested_engine(engine))
+        {
+            return None;
+        }
+        Some(if deferred {
+            Route::Discover
+        } else {
+            Route::Hosted
+        })
+    }
+
     // 角色权限由会话快照决定，不随本轮执行模式变化。
     fn write_without_read(&self) -> bool {
         !self.permits("read") && self.permits("write")
     }
 
+    fn description<'a>(&self, tool: &'a dyn Tool) -> std::borrow::Cow<'a, str> {
+        if tool.name() == "read" && (!self.permits("edit") || !self.permits("execute")) {
+            let mut text = String::from(
+                "Read files, images or directories. Use query for JSON/JSONL; page large files.",
+            );
+            if self.plan_reviewer {
+                text.push_str(" Read only workspace evidence and supplied local:// plans.");
+            } else {
+                text.push_str(" Read internal resources by URI.");
+            }
+            if self.permits("edit") {
+                text.push_str(" Complete local lines include [path#TAG] and N│text for edit.");
+            }
+            return text.into();
+        }
+        if tool.name() == "grep" && !self.permits("edit") {
+            return "Search workspace content with one regex or multiple literals. Use structuredContent.reads for exact read ranges; skip pages files, offset resumes one file.".into();
+        }
+        tool.description().into()
+    }
+
     pub(crate) fn define(&self, tool: &dyn Tool) -> ToolDef {
         let mut definition = tool.def();
-        if definition.description.is_none() {
-            definition.description = Some(tool.description().to_owned());
+        if definition.description.is_none() || matches!(tool.name(), "read" | "grep") {
+            definition.description = Some(self.description(tool).into_owned());
         }
         if tool.name() == "swarm"
             && let Some(role) = self.swarm
@@ -660,16 +713,9 @@ impl ToolRegistry {
         self.builtins
             .iter()
             .chain(extra.iter())
-            .filter(|tool| scope.permits(tool.name()))
             .filter(|tool| {
-                tool.declared_in(engine)
-                    && !scope.defers(tool.name())
-                    && crate::service::mode::tool_enabled(
-                        tool.name(),
-                        tool.origin(),
-                        ask_supported,
-                        config,
-                    )
+                scope.route(tool.as_ref(), engine, ask_supported, config)
+                    == Some(catalog::Route::Direct)
             })
             .map(|tool| scope.define(tool.as_ref()))
             .collect()

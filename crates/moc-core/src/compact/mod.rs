@@ -13,6 +13,7 @@ mod guard;
 pub mod images;
 mod input;
 pub mod replay;
+pub(crate) mod projection;
 pub(crate) mod sample;
 pub mod shake;
 pub mod soft;
@@ -489,54 +490,56 @@ pub(crate) async fn model_context(
         skill_flags.swarm = state.swarm_role();
     }
     let project = inner.prompt_project(&state.session.id, cwd).await?;
-    let skills = inner.prompt_skills(&project, skill_flags).await?;
-    let summary = inner.mcp_summary(&project).await?;
-    let plugins = inner.project_plugins(cwd).await?;
-    let tool_scope = crate::tools::ToolScope::for_session(
-        state,
+    let metadata = state.metadata();
+    let reviewing = state.session.id.starts_with(crate::ids::REVIEW_PREFIX);
+    let skills = if reviewing {
+        std::sync::Arc::new(crate::skills::SkillIndex::empty())
+    } else {
+        inner.prompt_skills(&project, skill_flags).await?
+    };
+    let plugins = if reviewing {
+        None
+    } else {
+        Some(inner.project_plugins(cwd).await?)
+    };
+    let prompt_tools = crate::service::prompt::prefix::PromptTools::new(
+        inner,
         config,
-        crate::agents::roles::descriptions_for(
-            inner,
-            config,
-            &plugins,
-            state.session.agent_preset.as_deref(),
-        ),
-    );
-    let ask_supported = inner.ask_available_for_caps(&effective_caps, state.session.autonomy);
-    let tool_declarations = inner
-        .tool_declarations(state.engine, &project, ask_supported, tool_scope.clone())
-        .await?;
+        &metadata,
+        plugins.as_deref(),
+        crate::service::prompt::persistent::CodexTurn::new(model),
+        inner.prompt_mcp(&project).await?,
+        inner.ask_available_for_caps(&effective_caps, state.session.autonomy),
+    )?;
     let context_files = project.context_files().await?;
-    let plugin_prompt = plugins
-        .prompt_text(&crate::service::plugin_context(state, &model.selector))
-        .await;
-    // 子代理的身份与任务块在普通请求里进系统提示；压缩请求必须复用同一段前缀。
+    let plugin_prompt = match plugins {
+        Some(host) => {
+            host.prompt_text(&crate::service::plugin_context(state, &model.selector))
+                .await
+        }
+        None => String::new(),
+    };
     let subagent = crate::agents::subagent_prompt(inner, &state.session.id).await;
-    let web_render = inner.effective_web_render_options(&effective_caps, state.session.is_subagent());
-    let prompt = crate::system_prompt::build(
+    let prompt = crate::system_prompt::compose(prompt_tools.pieces(
+        inner,
         config,
         model,
-        cwd,
+        &metadata,
+        &effective_caps,
         &context_files.files,
         &skills,
-        &summary,
-        &tool_declarations,
         &plugin_prompt,
         subagent.as_ref().map(|prompt| prompt.block.as_str()),
-        &effective_caps.frontend,
-        web_render,
-    );
+    ));
     let system = prompt.messages;
-    let plugins = inner.plugin_tools(cwd).await;
-    let tools = inner
-        .tools
-        .definitions(state.engine, ask_supported, config, tool_scope, &plugins);
-    let messages = replay::model_messages(state, None, Some(model));
+    let tools = prompt_tools.definitions;
+    let view = projection::ModelView::project(state, model, &[], None);
     let counter = TokenCounter::for_model(model);
     let fixed_tokens = counter
         .messages_tokens(&system)
         .saturating_add(counter.tools_tokens(&tools));
-    let tokens = context_tokens(state, &messages, fixed_tokens, Some(model));
+    let tokens = view.measure(fixed_tokens).total_tokens;
+    let messages = view.messages;
     Ok(ModelContext {
         system,
         static_prefix: prompt.static_prefix,
@@ -639,6 +642,7 @@ fn anchored_total_tokens(
 /// - 存在匹配当前目标模型的有效上游锚点时，以 `input_tokens + replayed_output_tokens` 为真值基准，
 ///   仅对锚点之后的尾部消息、`fixed_delta`（系统提示/工具 schema 变化）与 `shake` 锚点前裁剪量做在线校准增量；
 /// - 仅当无锚点、模型不匹配、或上游返回明显异常的极小假值（本地估算 ≥2048 且上游不足估算 1/4）时退回本地估算。
+#[cfg(test)]
 pub(crate) fn context_measurement(
     state: &crate::session::state::SessionState,
     history_messages: &[Message],
@@ -647,23 +651,6 @@ pub(crate) fn context_measurement(
 ) -> ContextMeasurement {
     let browser_compacted =
         state.session.agent_preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE);
-    context_measurement_inner(
-        state,
-        history_messages,
-        fixed_tokens,
-        model,
-        browser_compacted,
-    )
-}
-
-/// 提示执行轮次专用测算入口：由调用方传入 `browser_compacted`，未折叠浏览器旧视图且锚点有效时走 O(tail) 短路。
-pub(crate) fn context_measurement_for_turn(
-    state: &crate::session::state::SessionState,
-    history_messages: &[Message],
-    fixed_tokens: u64,
-    model: Option<&crate::ResolvedModel>,
-    browser_compacted: bool,
-) -> ContextMeasurement {
     context_measurement_inner(
         state,
         history_messages,
@@ -755,14 +742,6 @@ pub(crate) fn context_measurement_from_local(
     }
 }
 
-pub(crate) fn context_tokens(
-    state: &crate::session::state::SessionState,
-    history_messages: &[Message],
-    fixed_tokens: u64,
-    model: Option<&crate::ResolvedModel>,
-) -> u64 {
-    context_measurement(state, history_messages, fixed_tokens, model).total_tokens
-}
 
 /// 压缩触发线：只按模型上下文窗口计算，不扣除输出上限；上游报溢出时仍由自动压缩恢复。
 pub fn threshold(config: &ResolvedConfig, context_window: u64) -> u64 {
@@ -1027,24 +1006,15 @@ pub(crate) async fn compact_turn(
 ) -> Result<CompactReport, CoreError> {
     let record = sampler.inner.sessions.get(sampler.session_id).await?;
     let state = record.state.lock().await.clone();
-    let rebuilt;
-    let messages = match messages {
-        Some(all) => {
-            debug_assert!(all.starts_with(sampler.skeleton.system));
-            &all[sampler.skeleton.system.len()..]
-        }
-        None => {
-            rebuilt = replay::model_messages(&state, None, Some(sampler.model));
-            &rebuilt
-        }
-    };
+    let messages =
+        projection::turn_history(&state, sampler.model, sampler.skeleton.system, messages);
     run(
         SoftInput {
             sampler,
             session_model: sampler.model,
             op,
             state: &state,
-            messages,
+            messages: &messages,
             instructions: None,
             plan: None,
             budget: CompactionBudget::new(tokens, fixed_tokens),

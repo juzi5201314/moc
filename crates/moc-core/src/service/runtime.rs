@@ -9,14 +9,13 @@ use super::plugin_persistence;
 use super::prompt;
 use crate::config::ResolvedConfig;
 use crate::error::CoreError;
-use crate::service::plugin_tools_of;
 use crate::system_prompt::context_files::{
     ContextFile, ContextFilesReport, ProjectPaths, load_project_context_files,
 };
 use crate::tools::JobManager;
 use moc_protocol::RequestContext;
 use moc_protocol::methods::{
-    SessionAutonomy, SessionEngine, SessionStatusSummary, SessionUpdate, SkillsCompactSnapshot,
+    SessionAutonomy, SessionStatusSummary, SessionUpdate, SkillsCompactSnapshot,
 };
 use parking_lot::RwLock;
 use std::collections::{HashMap, HashSet};
@@ -49,6 +48,7 @@ impl SessionRuntime {
             jobs: Arc::new(JobManager::new()),
             responses: Default::default(),
             context_files: Default::default(),
+            plugin_prompt: Default::default(),
             reminders: tokio::sync::Mutex::new(
                 crate::system_prompt::reminder::ReminderState::default(),
             ),
@@ -126,17 +126,6 @@ impl CoreInner {
             self.project_configs.write().clear();
         }
         self.reset_provider_gates();
-    }
-
-    /// 一次性解析当前请求对应的 WebUI 渲染与提示词增强选项（仅顶层 WebUI 会话生效，子代理与非 WebUI 均关闭）。
-    pub(crate) fn web_render_options(
-        &self,
-        ctx: &RequestContext,
-        subagent: bool,
-    ) -> crate::system_prompt::WebRenderOptions {
-        let caps =
-            self.capability_snapshot_for_connection(ctx.connection_id(), &ctx.client().frontend);
-        self.effective_web_render_options(&caps, subagent)
     }
 
     pub(crate) fn effective_web_render_options(
@@ -783,7 +772,7 @@ impl CoreInner {
         self.mcp_manager(&key, true, None).await
     }
 
-    pub(super) async fn prompt_mcp(
+    pub(crate) async fn prompt_mcp(
         &self,
         project: &PromptProject,
     ) -> Result<Arc<moc_mcp::McpManager>, CoreError> {
@@ -1479,38 +1468,14 @@ impl CoreInner {
         });
     }
 
-    pub(crate) async fn mcp_summary(&self, project: &PromptProject) -> Result<String, CoreError> {
-        let config = &project.config;
-        let manager = self.prompt_mcp(project).await?;
-        let snapshot = manager.snapshot().await;
-        let plugins = self.plugin_tools(&config.cwd).await;
-        let catalog = self
-            .tools
-            .catalog(&snapshot, manager, plugins, crate::tools::ToolScope::top())
-            .map_err(|err| CoreError::Tool(err.to_string()))?;
-        Ok(catalog.summary())
-    }
-
-    /// 渲染角色目录与 PTC 工具声明；压缩、预览和实际请求使用相同的会话权限快照。
-    pub(crate) async fn tool_declarations(
+    /// 检查只读已加载且指纹仍有效的声明，不启动宿主或求值插件模块。
+    pub(super) async fn cached_plugins(
         &self,
-        engine: SessionEngine,
-        project: &PromptProject,
-        ask_supported: bool,
-        scope: crate::tools::ToolScope,
-    ) -> Result<String, CoreError> {
-        let config = &project.config;
-        let manager = self.prompt_mcp(project).await?;
-        let snapshot = manager.snapshot().await;
-        let plugins = self.plugin_tools(&config.cwd).await;
-        let catalog = self
-            .tools
-            .catalog(&snapshot, manager, plugins, scope)
-            .map_err(|err| CoreError::Tool(err.to_string()))?;
-        Ok(
-            crate::tools::declarations::render_signatures(&catalog, engine, ask_supported, config)
-                .unwrap_or_default(),
-        )
+        config: &ResolvedConfig,
+    ) -> Option<Arc<moc_plugin::PluginHost>> {
+        let host = self.plugin_hosts.lock().await.get(&config.cwd).cloned()?;
+        let stamp = moc_plugin::fingerprint(&config.cwd, &config.home, &config.plugins.settings());
+        (host.stamp() == stamp).then_some(host)
     }
 
     /// 获取该项目的插件宿主：没有就发现并加载，目录内容变了就重建。
@@ -1566,16 +1531,6 @@ impl CoreInner {
         self.project_plugins(&key).await
     }
 
-    /// 该项目的插件工具；插件宿主不可用时退化成空列表。
-    pub(crate) async fn plugin_tools(&self, cwd: &Path) -> Vec<Arc<dyn crate::tools::Tool>> {
-        match self.project_plugins(cwd).await {
-            Ok(host) => plugin_tools_of(&host),
-            Err(error) => {
-                tracing::warn!(%error, "插件宿主不可用，按无插件继续");
-                Vec::new()
-            }
-        }
-    }
 
     fn skill_discovery(&self) -> SkillDiscovery {
         SkillDiscovery {

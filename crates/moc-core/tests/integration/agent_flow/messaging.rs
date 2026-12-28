@@ -244,6 +244,15 @@ async fn injected_message_during_closing_window_is_answered() {
         .await
         .expect("收尾窗口投递");
     assert_eq!(receipt.receipts[0].outcome, AgentMessageOutcome::Injected);
+    for _ in 0..2 {
+        harness
+            .client
+            .call::<moc_protocol::SessionContext>(moc_protocol::SessionContextParams {
+                session_id: child_id.clone(),
+            })
+            .await
+            .expect("检查不能取走待投递的代理消息");
+    }
     gate.open();
 
     let waited = wait_children(&harness, &parent_id, Some(vec![child_id]), Some(10)).await;
@@ -251,11 +260,13 @@ async fn injected_message_during_closing_window_is_answered() {
 
     // 子代理必须再发一次请求把注入消息答掉：消息进入后续请求的上下文。
     let requests = upstream.received_requests().await.expect("上游请求");
-    let answered = requests
+    let delivered = requests
         .iter()
         .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
-        .any(|body| is_subagent_request(&body) && body.to_string().contains("PARENT_LATE"));
-    assert!(answered, "注入消息必须进入子代理的模型请求");
+        .filter(is_subagent_request)
+        .map(|body| body["messages"].to_string().matches("PARENT_LATE").count())
+        .sum::<usize>();
+    assert_eq!(delivered, 1, "注入消息必须且只能进入一次后续请求");
     harness.close().await;
 }
 

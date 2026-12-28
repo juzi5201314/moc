@@ -29,7 +29,6 @@ use crate::service::operation::OperationContext;
 use crate::service::to_rpc;
 use crate::session::entries::FailurePhase;
 use crate::session::store::now_ms;
-use crate::system_prompt::build;
 use crate::system_prompt::reminder;
 use crate::tools::ToolCtx;
 use moc_i18n::t;
@@ -184,13 +183,8 @@ pub(super) fn run_prompt_locked<'a>(
             servers: Vec::new(),
         });
     }
-    let mcp_snapshot = mcp.snapshot().await;
     // 加载期失败的插件只有在宿主建好后才有通知：先把积压送达模型与前端。
     flush_plugin_notices(&plugins, &record.state, &inner, &params.session_id).await;
-    let mut plugin_tools = crate::service::plugin_tools_of(&plugins);
-    if let Some(turn) = codex {
-        turn.register(&mut plugin_tools);
-    }
     let subagent = state_snapshot.session.is_subagent();
     let partner = crate::agents::roles::is_sidekick(state_snapshot.session.agent_preset.as_deref());
     let grants_owner = if partner && let Some(parent) = &state_snapshot.session.parent_session_id {
@@ -203,41 +197,23 @@ pub(super) fn run_prompt_locked<'a>(
         .await;
     let mut skill_flags = inner.builtin_skill_flags_for_caps(&effective_caps, subagent);
     skill_flags.swarm = state_snapshot.swarm;
-    let tool_scope = crate::tools::ToolScope::for_metadata(
-        &state_snapshot,
+    let ask_supported =
+        inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
+    let prompt_tools = super::prefix::PromptTools::new(
+        &inner,
         &project_config,
-        crate::agents::roles::descriptions_for(
-            &inner,
-            &project_config,
-            &plugins,
-            state_snapshot.session.agent_preset.as_deref(),
-        ),
-    );
-    let catalog = Arc::new(
-        inner
-            .tools
-            .catalog(
-                &mcp_snapshot,
-                Arc::clone(&mcp),
-                plugin_tools.clone(),
-                tool_scope.clone(),
-            )
-            .map_err(|error| crate::CoreError::Tool(error.to_string()))?,
-    );
+        &state_snapshot,
+        Some(&plugins),
+        codex,
+        Arc::clone(&mcp),
+        ask_supported,
+    )?;
+    let catalog = Arc::clone(&prompt_tools.catalog);
     let skills = if reviewing {
         Arc::new(crate::skills::SkillIndex::empty())
     } else {
         inner.prompt_skills(&project, skill_flags).await?
     };
-    let ask_supported =
-        inner.ask_available_for_caps(&effective_caps, state_snapshot.session.autonomy);
-    let tools_available = inner.tools.definitions(
-        engine,
-        ask_supported,
-        &project_config,
-        tool_scope,
-        &plugin_tools,
-    );
     let mut last_message = Message::default();
     // 只在 break 前赋值；循环没有别的出口，所以不需要初值。
     let mut final_reason: FinishReason;
@@ -248,16 +224,6 @@ pub(super) fn run_prompt_locked<'a>(
     let mut cycle_redirect = None;
     // 思维链重复时先纠偏再重试；只有反复命中才按循环终止。
     let mut thinking_redirects = 0usize;
-    let summary = catalog.summary();
-    // 声明与工具表用同一份快照渲染，保证提示里的签名和实际可调用的集合一致。
-    // 只有内置签名进系统提示；MCP 索引随服务器刷新，走下面的尾部提醒。
-    let tool_declarations = crate::tools::declarations::render_signatures(
-        &catalog,
-        engine,
-        ask_supported,
-        &project_config,
-    )
-    .unwrap_or_default();
     // 目录在每轮请求前同步 MCP 状态、工具集及配置重载；变化时通过尾部提醒告知模型，不改写系统前缀。
     let mut catalog_rev = catalog.revision();
     let mut mcp_index = crate::tools::declarations::render_mcp_index(
@@ -280,20 +246,21 @@ pub(super) fn run_prompt_locked<'a>(
     }
     let subagent_prompt = crate::agents::subagent_prompt(&inner, &params.session_id).await;
     let plugin_prompt = plugins.prompt_text(&plugin_context).await;
-    let web_render = inner.effective_web_render_options(&effective_caps, subagent);
-    let system = build(
+    *runtime.plugin_prompt.lock() =
+        super::prefix::PluginPrompt::capture(&plugins, &plugin_context, &plugin_prompt);
+    let system = crate::system_prompt::compose(prompt_tools.pieces(
+        &inner,
         &project_config,
         &model,
-        &cwd,
+        &state_snapshot,
+        &effective_caps,
         &context_files.files,
         &skills,
-        &summary,
-        &tool_declarations,
         &plugin_prompt,
         subagent_prompt.as_ref().map(|prompt| prompt.block.as_str()),
-        &effective_caps.frontend,
-        web_render,
-    );
+    ));
+    let tools_available = prompt_tools.definitions;
+    let surface = prompt_tools.surface;
     // 代理列表随兄弟代理的状态变化，放在尾部提醒里，免得每次变化都让系统前缀缓存失效。
     let roster = subagent_prompt.map(|prompt| prompt.roster);
     // 系统提示与工具定义在整次提示运行内不变，在锁外预计算一次固定 token 开销。
@@ -440,8 +407,7 @@ pub(super) fn run_prompt_locked<'a>(
                     session_id: &params.session_id,
                     prompt_id: &prompt_id,
                     project_config: &project_config,
-                    tools_available: &tools_available,
-                    catalog: &catalog,
+                    surface: &surface,
                     engine,
                     mode,
                     permission,

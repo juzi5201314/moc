@@ -367,7 +367,7 @@ pub(crate) struct MessageSource {
 }
 
 /// 检查窗口按构造来源标记消息；发送路径传 None，不额外分配标记。
-pub(crate) fn model_messages_traced(
+pub(super) fn model_messages_traced(
     state: &SessionState,
     system: Option<&[Message]>,
     model: Option<&crate::ResolvedModel>,

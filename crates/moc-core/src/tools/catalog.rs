@@ -16,6 +16,80 @@ use serde_json::{Value, json};
 use super::{Tier, Tool, ToolError, ToolOrigin, ToolRegistry};
 use crate::{config::ResolvedConfig, service::mode, service::mode::Mode};
 
+/// 声明入口与执行授权分开：直接调用、仅宿主调用、先发现再通过宿主调用。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Route {
+    Direct,
+    Hosted,
+    Discover,
+}
+
+impl Route {
+    fn engine(self, engine: SessionEngine) -> SessionEngine {
+        match self {
+            Self::Direct => engine,
+            Self::Hosted | Self::Discover => mode::nested_engine(engine),
+        }
+    }
+}
+
+/// 固定工具面不包含在线 MCP 工具，也不随临时模式重排。
+pub(crate) struct Surface {
+    pub engine: SessionEngine,
+    pub tools: Vec<(Arc<dyn Tool>, Route)>,
+    pub workspace_and_plans_only: bool,
+}
+
+impl Surface {
+    pub fn new(
+        tools: &[Arc<dyn Tool>],
+        scope: &super::ToolScope,
+        engine: SessionEngine,
+        ask_supported: bool,
+        config: &ResolvedConfig,
+    ) -> Self {
+        let tools = tools
+            .iter()
+            .filter(|tool| tool.origin() != ToolOrigin::Mcp)
+            .filter_map(|tool| {
+                let route = scope.route(tool.as_ref(), engine, ask_supported, config)?;
+                Some((Arc::clone(tool), route))
+            })
+            .collect();
+        Self {
+            engine,
+            tools,
+            workspace_and_plans_only: scope.plan_reviewer,
+        }
+    }
+
+    pub fn route(&self, name: &str) -> Option<Route> {
+        self.tools
+            .iter()
+            .find(|(tool, _)| tool.name() == name)
+            .map(|(_, route)| *route)
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.route(name).is_some()
+    }
+
+    pub fn readable_docs(&self) -> bool {
+        !self.workspace_and_plans_only && self.has("read")
+    }
+
+    pub fn allows_in(&self, name: &str, mode: Mode) -> bool {
+        self.tools.iter().any(|(tool, route)| {
+            tool.name() == name && tool.permitted_in(route.engine(self.engine), mode)
+        })
+    }
+
+    pub fn in_mode(mut self, mode: Mode) -> Self {
+        self.tools
+            .retain(|(tool, route)| tool.permitted_in(route.engine(self.engine), mode));
+        self
+    }
+}
 /// MCP 服务器文本的信任声明，随服务器列表一起放进系统提示。
 ///
 /// 服务器名、工具描述和服务器自带的指令都来自 MCP 服务器，moc 无法验证，
@@ -374,35 +448,36 @@ impl ToolCatalog {
         ask_supported: bool,
         config: &ResolvedConfig,
     ) -> std::vec::IntoIter<Arc<dyn Tool>> {
-        let nested = mode::nested_engine(engine);
-        self.declared(engine, ask_supported, config)
-            .filter(|tool| tool.permitted_in(nested, mode))
-            .collect::<Vec<_>>()
-            .into_iter()
-    }
-
-    /// PTC 常驻声明不随 ask/plan 改变；包括只允许特定模式执行的插件。
-    pub(super) fn declared(
-        &self,
-        engine: SessionEngine,
-        ask_supported: bool,
-        config: &ResolvedConfig,
-    ) -> std::vec::IntoIter<Arc<dyn Tool>> {
         self.absorb_pending();
-        let engine = mode::nested_engine(engine);
-        let state = self.state.read();
-        state
+        self.state
+            .read()
             .tools
             .iter()
             .filter(|tool| {
-                self.scope.permits(tool.name())
-                    && tool.name() != "execute"
-                    && tool.declared_in(engine)
-                    && mode::tool_enabled(tool.name(), tool.origin(), ask_supported, config)
+                tool.name() != "execute"
+                    && self
+                        .scope
+                        .route(tool.as_ref(), engine, ask_supported, config)
+                        .is_some_and(|route| tool.permitted_in(route.engine(engine), mode))
             })
             .cloned()
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    pub(crate) fn surface(
+        &self,
+        engine: SessionEngine,
+        ask_supported: bool,
+        config: &ResolvedConfig,
+    ) -> Surface {
+        Surface::new(
+            &self.state.read().tools,
+            &self.scope,
+            engine,
+            ask_supported,
+            config,
+        )
     }
 
     pub fn servers(
@@ -412,6 +487,9 @@ impl ToolCatalog {
         ask_supported: bool,
         config: &ResolvedConfig,
     ) -> Value {
+        if !self.scope.permits("execute") {
+            return Value::Array(Vec::new());
+        }
         let mut counts = BTreeMap::<String, usize>::new();
         for tool in self.visible(engine, mode, ask_supported, config) {
             if let Some(server) = tool.mcp_server() {
@@ -470,6 +548,9 @@ impl ToolCatalog {
     }
 
     pub fn summary(&self) -> String {
+        if !self.scope.permits("execute") {
+            return String::new();
+        }
         let state = self.state.read();
         if state.servers.is_empty() {
             return String::new();
@@ -485,7 +566,11 @@ impl ToolCatalog {
             ));
         }
         lines.push("</mcp-servers>".into());
-        lines.push("Discover tools through execute with catalog.search(); read tool://mcp/<server> for server instructions.".into());
+        lines.push(if self.scope.permits("read") {
+            "Discover tools through execute with catalog.search(); read tool://mcp/<server> for server instructions.".into()
+        } else {
+            "Discover tools through execute with catalog.search().".into()
+        });
         lines.push(MCP_TRUST_NOTICE.into());
         lines.join("\n")
     }
@@ -548,7 +633,7 @@ impl ToolCatalog {
         }
         let total = found.len();
         let items: Vec<_> = found.into_iter().skip(offset).take(limit).map(|tool| {
-            let description: String = tool.description().chars().take(256).collect();
+            let description: String = self.scope.description(tool.as_ref()).chars().take(256).collect();
             json!({"name":tool.name(), "description":description, "server":tool.mcp_server(), "readOnly":tool.tier()==Tier::Read})
         }).collect();
         let next = offset.saturating_add(items.len());
@@ -572,8 +657,9 @@ impl ToolCatalog {
                     format!("tool `{name}` does not exist or is not visible in the current mode"),
                 )
             })?;
+        let def = self.definition(tool.as_ref());
         Ok(
-            json!({"name":name,"description":tool.description(),"server":tool.mcp_server(),"inputSchema":self.definition(tool.as_ref()).parameters,"outputSchema":tool.output_schema(),"readOnly":tool.tier()==Tier::Read}),
+            json!({"name":name,"description":def.description,"server":tool.mcp_server(),"inputSchema":def.parameters,"outputSchema":tool.output_schema(),"readOnly":tool.tier()==Tier::Read}),
         )
     }
 }
@@ -602,6 +688,113 @@ mod tests {
     use super::*;
     use crate::tools::plugin::PluginTool;
     use moc_plugin::{ModeMask, ToolDecl};
+    use crate::tools::{ToolScope, documentation::ToolDocumentation};
+
+    #[test]
+    fn role_surface_matches_native_hosted_and_discoverable_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(
+            ResolvedConfig::load(&crate::CoreConfig {
+                cwd: dir.path().to_owned(),
+                home: dir.path().join("home"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let registry = ToolRegistry::new();
+        let roles = crate::agents::PresetRegistry::with_builtins();
+        let inspect = |scope: ToolScope, engine| {
+            let native = registry.definitions(engine, true, &config, scope.clone(), &[]);
+            let catalog = Arc::new(
+                registry
+                    .catalog(
+                        &McpSnapshot::default(),
+                        McpManager::new(Vec::new(), tokio_util::sync::CancellationToken::new()),
+                        vec![],
+                        scope,
+                    )
+                    .unwrap(),
+            );
+            let surface = catalog.surface(engine, true, &config);
+            for (tool, route) in &surface.tools {
+                assert_eq!(
+                    native.iter().any(|d| d.name == tool.name()),
+                    *route == Route::Direct,
+                    "{}",
+                    tool.name()
+                );
+            }
+            let docs = ToolDocumentation {
+                catalog,
+                config: config.clone(),
+                engine,
+                mode: Mode::Default,
+                ask_supported: true,
+            };
+            (surface, docs, native)
+        };
+        for engine in [SessionEngine::Standard, SessionEngine::Ptc] {
+            let (surface, mut docs, native) = inspect(ToolScope::top(), engine);
+            assert_eq!(surface.route("web_fetch"), Some(Route::Discover));
+            assert_eq!(
+                surface.route("read"),
+                Some(if engine == SessionEngine::Ptc {
+                    Route::Hosted
+                } else {
+                    Route::Direct
+                })
+            );
+            if engine == SessionEngine::Ptc {
+                assert_eq!(native.len(), 1);
+                assert_eq!(native[0].name, "execute");
+            }
+            assert!(
+                docs.read("tool://execute")
+                    .unwrap()
+                    .contains("catalog.search")
+            );
+            assert!(docs.read("tool://web").unwrap().contains("web_fetch"));
+            assert!(docs.read("tool://create_goal").is_ok());
+            docs.mode = Mode::Plan;
+            assert!(docs.read("tool://create_goal").is_err());
+            assert!(docs.read("tool://get_goal").is_ok());
+        }
+        let mut reviewer = ToolScope::top();
+        reviewer.subagent = true;
+        reviewer.plan_reviewer = true;
+        let (_, docs, native) = inspect(reviewer, SessionEngine::Standard);
+        assert_eq!(
+            native.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            crate::agents::plan_review::TOOLS
+        );
+        assert!(docs.topics().next().is_none());
+        assert!(docs.read("tool://execute").is_err());
+        assert!(docs.read("tool://read").is_err());
+
+        for role in ["browser", "explorer"] {
+            let mut scope = ToolScope::top();
+            scope.subagent = true;
+            scope.control_agents = false;
+            scope.policy = Some(roles.get(role).unwrap().tools.clone());
+            let (surface, docs, _) = inspect(scope, SessionEngine::Standard);
+            assert!(docs.read("tool://edit").is_err());
+            assert!(docs.read("tool://spawn_agent").is_err());
+            assert!(surface.has("yield"));
+            assert_eq!(surface.has("bash"), role == "explorer");
+            if role == "browser" {
+                assert!(
+                    docs.read("tool://browser_run")
+                        .unwrap()
+                        .contains("Call directly")
+                );
+                assert!(docs.read("tool://execute").is_err());
+                assert!(docs.topics().next().is_none());
+            } else {
+                assert!(docs.read("tool://execute").is_ok());
+                assert!(!docs.read("tool://agents").unwrap().contains("spawn_agent"));
+            }
+        }
+    }
 
     #[test]
     fn mcp_discovery_preserves_pagination_instructions_and_permissions() {

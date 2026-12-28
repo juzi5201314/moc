@@ -124,47 +124,61 @@ pub(super) async fn browser_host_facts_summary(
 /// 仅完整保留最近 `BROWSER_COMPACT_KEEP_RECENT` 步的 ARIA 快照正文与内联截图，
 /// 更早步骤的 `<untrusted_page_content>` 折叠为单行摘要并剥离旧内联 Base64 图片（保留 artifact URI）。
 pub(crate) fn compact_browser_messages(messages: &mut [moc_llm::Message]) -> bool {
-    let mut positions: Vec<(usize, usize)> = Vec::new();
-    for (mi, msg) in messages.iter().enumerate() {
-        for (pi, part) in msg.content.iter().enumerate() {
-            if let moc_llm::ContentPart::ToolResult(res) = part
-                && (res.content.contains("<untrusted_page_content>") || !res.images.is_empty())
-            {
-                positions.push((mi, pi));
+    use moc_llm::{ContentPart, ToolResult};
+    fn relevant(part: &ContentPart) -> bool {
+        matches!(part, ContentPart::ToolResult(result)
+            if !result.images.is_empty() || result.content.contains("<untrusted_page_content>"))
+    }
+
+    fn compact_result(result: &ToolResult) -> ContentPart {
+        let mut content = strip_untrusted_snapshot_blocks(&result.content);
+        let count = result.images.len();
+        if count > 0 && !content.contains("(older inline screenshot") {
+            content.push_str(&format!(
+                "\n[older inline screenshot(s) ({count}) omitted to save context; artifact URIs above remain readable via `read`]"
+            ));
+        }
+        ContentPart::ToolResult(ToolResult {
+            tool_call_id: result.tool_call_id.clone(),
+            content,
+            is_error: result.is_error,
+            images: Vec::new(),
+        })
+    }
+    let mut keep = BROWSER_COMPACT_KEEP_RECENT;
+    let mut folded = false;
+    for message in messages.iter_mut().rev() {
+        if message.content.tool_result_ids().next().is_none() {
+            continue;
+        }
+        // 同一条消息可含多项结果。只重建跨过保留边界的正文，不克隆即将丢弃的图片。
+        let projected = message.content.with_parts(|parts| {
+            let boundary = parts.iter().rposition(|part| {
+                if !relevant(part) {
+                    return false;
+                }
+                if keep == 0 {
+                    return true;
+                }
+                keep -= 1;
+                false
+            })?;
+            let mut output = Vec::with_capacity(parts.len());
+            for part in &parts[..=boundary] {
+                output.push(match part {
+                    ContentPart::ToolResult(result) if relevant(part) => compact_result(result),
+                    _ => part.clone(),
+                });
             }
+            output.extend_from_slice(&parts[boundary + 1..]);
+            Some(output)
+        });
+        if let Some(parts) = projected {
+            message.content = parts.into();
+            folded = true;
         }
     }
-    if positions.len() <= BROWSER_COMPACT_KEEP_RECENT {
-        return false;
-    }
-    let compact_count = positions.len() - BROWSER_COMPACT_KEEP_RECENT;
-    let mut by_message: std::collections::BTreeMap<usize, Vec<usize>> =
-        std::collections::BTreeMap::new();
-    for &(mi, pi) in &positions[..compact_count] {
-        by_message.entry(mi).or_default().push(pi);
-    }
-    for (mi, part_indices) in by_message {
-        let mut parts: Vec<moc_llm::ContentPart> =
-            messages[mi].content.with_parts(|slice| slice.to_vec());
-        for pi in part_indices {
-            if let Some(moc_llm::ContentPart::ToolResult(res)) = parts.get_mut(pi) {
-                if res.content.contains("<untrusted_page_content>") {
-                    res.content = strip_untrusted_snapshot_blocks(&res.content);
-                }
-                if !res.images.is_empty() {
-                    let count = res.images.len();
-                    res.images.clear();
-                    if !res.content.contains("(older inline screenshot") {
-                        res.content.push_str(&format!(
-                            "\n[older inline screenshot(s) ({count}) omitted to save context; artifact URIs above remain readable via `read`]"
-                        ));
-                    }
-                }
-            }
-        }
-        messages[mi].content = parts.into();
-    }
-    true
+    folded
 }
 
 fn strip_untrusted_snapshot_blocks(text: &str) -> String {
@@ -1614,7 +1628,14 @@ mod tests {
             .into(),
         };
         let mut msgs = vec![make_msg(1), make_msg(2), make_msg(3), make_msg(4)];
-        compact_browser_messages(&mut msgs);
+        let mut batch = moc_llm::Message {
+            role: moc_llm::Role::Tool,
+            content: msgs.iter().flat_map(|m| m.content.iter().cloned()).collect::<Vec<_>>().into(),
+        };
+        assert!(compact_browser_messages(&mut msgs));
+        assert!(compact_browser_messages(std::slice::from_mut(&mut batch)));
+        assert!(batch.tool_results().eq(msgs.iter().flat_map(moc_llm::Message::tool_results)));
+        assert!(!compact_browser_messages(&mut msgs));
 
         // 第 1、2 步被折叠并清除旧内联图片，但保留页面标题与 artifact URI
         for older in &msgs[..2] {

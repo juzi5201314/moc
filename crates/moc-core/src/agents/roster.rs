@@ -277,7 +277,7 @@ pub(crate) async fn list(
         roles::descriptions_for(
             inner,
             &config,
-            &plugins,
+            Some(&plugins),
             state.session.agent_preset.as_deref(),
         ),
     );

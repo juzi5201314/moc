@@ -337,7 +337,8 @@ pub(crate) async fn compact(
     }
     let writes = super::tail::projected_writes(&snapshot, true);
     snapshot.set_projected_writes(writes);
-    let replayed = super::replay::model_messages(&snapshot, None, Some(session_model));
+    let replayed =
+        super::projection::ModelView::project(&snapshot, session_model, &[], None).messages;
     let tokens_after = fixed_tokens.saturating_add(super::cached_messages_tokens_with(
         &snapshot,
         &replayed,

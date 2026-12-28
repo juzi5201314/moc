@@ -177,6 +177,18 @@ async fn browser_report_and_yield_follow_the_session_contract() {
             .find(is_subagent_request)
             .unwrap();
         assert_eq!(tool_names(&body).contains(&"report"), enabled);
+        let system = body["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("browser_run") && system.contains("yield"));
+        for absent in [
+            "QuickJS",
+            "tool://execute",
+            "shell:",
+            "edit for anchored changes",
+            "job op=",
+            "load with `skill`",
+        ] {
+            assert!(!system.contains(absent), "浏览器不应收到 {absent}");
+        }
         let params = &body["tools"]
             .as_array()
             .unwrap()
@@ -240,6 +252,10 @@ async fn explorer_role_preserves_reconnaissance_tools() {
         .find(|body| is_subagent_request(body) && body.to_string().contains("EXPLORE_TASK"))
         .expect("子代理请求已记录");
     let tools = tool_names(&child);
+    let system = child["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("QuickJS") && system.contains("bash only"));
+    assert!(!system.contains("edit for anchored changes"));
+    assert!(!system.contains("workspace edits are permitted"));
     for denied in [
         "edit",
         "write",

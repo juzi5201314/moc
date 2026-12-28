@@ -328,6 +328,19 @@ async fn plan_review_revises_in_isolation_and_accepts_only_independent_proofs() 
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["find", "grep", "read", "yield"]);
+    let instructions = first["messages"][0]["content"].as_str().unwrap();
+    assert!(instructions.contains("Use yield with result"));
+    for absent in [
+        "edit for anchored changes",
+        "write for new",
+        "bash only",
+        "QuickJS",
+        "tool://execute",
+        "job op=",
+        "workspace edits are permitted",
+    ] {
+        assert!(!instructions.contains(absent), "审查角色不应收到 {absent}");
+    }
     assert!(String::from_utf8_lossy(&requests[3].body).contains("缺少验证"));
     assert!(!String::from_utf8_lossy(&requests[5].body).contains("零和一不同"));
     h.close().await;
@@ -1059,6 +1072,14 @@ async fn changing_the_mode_injects_only_the_mode_entry() {
         })
         .await
         .expect("进入 plan 叠加态");
+    for _ in 0..2 {
+        h.client
+            .call::<moc_protocol::SessionContext>(moc_protocol::SessionContextParams {
+                session_id: id.clone(),
+            })
+            .await
+            .expect("检查不投递或消费模式提醒");
+    }
     h.prompt(&id, "第二问").await;
     h.client
         .call::<SessionPlanMode>(SessionPlanModeParams {
@@ -1130,6 +1151,41 @@ async fn changing_the_mode_injects_only_the_mode_entry() {
     assert!(
         last_reminder.contains("execution mode no longer applies"),
         "退出 plan 后必须更正旧的只读模式提醒：{last_reminder}"
+    );
+    h.client
+        .call::<SessionPrompt>(PromptParams {
+            session_id: id.clone(),
+            input: vec![InputPart::Text {
+                text: "只读检查".into(),
+            }],
+            mode: Some(PromptMode::Ask),
+            enter_plan: false,
+            enter_goal: false,
+            grill: None,
+            agent_message: None,
+            goal_round: None,
+            max_turns: None,
+        })
+        .await
+        .unwrap();
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    let first: serde_json::Value = requests[0].body_json().unwrap();
+    for request in &requests[1..] {
+        let current: serde_json::Value = request.body_json().unwrap();
+        assert_eq!(current["messages"][0], first["messages"][0]);
+        assert_eq!(
+            current["tools"], first["tools"],
+            "临时模式不改动工具定义或顺序"
+        );
+    }
+    let ask: serde_json::Value = requests[3].body_json().unwrap();
+    assert_eq!(
+        ask["messages"]
+            .to_string()
+            .matches("Ask mode applies")
+            .count(),
+        1
     );
     h.close().await;
 }

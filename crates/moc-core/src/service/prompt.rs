@@ -1,6 +1,5 @@
 use crate::{
     compact,
-    compact::replay::model_messages,
     service::{
         CoreInner,
         operation::{OperationContext, OperationGuard},
@@ -17,7 +16,8 @@ pub(crate) mod degradation;
 mod failure;
 pub(crate) mod guard;
 mod input;
-pub(super) mod persistent;
+pub(crate) mod persistent;
+pub(crate) mod prefix;
 mod preview;
 pub(crate) use preview::script_calls;
 mod recovery;
@@ -260,44 +260,14 @@ struct TurnInputs {
     after_compaction: bool,
 }
 
-/// 请求与工具派发共用同一份可见历史口径。固定前缀已单独计量，派发时不必再复制它。
-fn measured_messages(
-    state: &crate::session::state::SessionState,
-    system: &[Message],
-    model: &crate::ResolvedModel,
-    fixed_tokens: u64,
-) -> (Vec<Message>, compact::ContextMeasurement) {
-    let mut messages = model_messages(state, Some(system), Some(model));
-    let browser_compacted = state.session.agent_preset.as_deref()
-        == Some(crate::agents::preset::BROWSER_ROLE)
-        && crate::tools::browser::compact_browser_messages(&mut messages[system.len()..]);
-    let measurement = compact::context_measurement_for_turn(
-        state,
-        &messages[system.len()..],
-        fixed_tokens,
-        Some(model),
-        browser_compacted,
-    );
-    (messages, measurement)
-}
-
 /// 此时 assistant 已提交。新实测锚点已经包含可回传的响应；旧锚点按尾部增量计入，不能再加一次。
 fn batch_measurement(
     state: &crate::session::state::SessionState,
     model: &crate::ResolvedModel,
     fixed_tokens: u64,
 ) -> compact::ContextMeasurement {
-    let browser =
-        state.session.agent_preset.as_deref() == Some(crate::agents::preset::BROWSER_ROLE);
-    compact::try_fast_anchored_measurement(
-        state,
-        fixed_tokens,
-        Some(model),
-        compact::TokenCounter::for_model(model),
-        browser,
-    )
-    .map_or_else(
-        || measured_messages(state, &[], model, fixed_tokens).1,
+    compact::projection::try_measure(state, model, fixed_tokens).map_or_else(
+        || compact::projection::ModelView::project(state, model, &[], None).measure(fixed_tokens),
         |(measured, _)| measured,
     )
 }
@@ -311,9 +281,10 @@ fn turn_inputs(
     model: &crate::ResolvedModel,
     fixed_tokens: u64,
 ) -> TurnInputs {
-    let (messages, measurement) = measured_messages(state, system, model, fixed_tokens);
+    let view = compact::projection::ModelView::project(state, model, system, None);
+    let measurement = view.measure(fixed_tokens);
     TurnInputs {
-        messages,
+        messages: view.messages,
         context_tokens: measurement.total_tokens,
         fixed_tokens,
         estimated_input_tokens: measurement.local_total_tokens,

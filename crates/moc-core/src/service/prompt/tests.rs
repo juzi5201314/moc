@@ -5,6 +5,7 @@ use moc_llm::{ContentPart, ToolCall};
 
 use super::*;
 use crate::session::entries::EntryPayload;
+use crate::compact::replay::model_messages;
 
 fn message_entry(message: Message, finish_reason: Option<FinishReason>, at_ms: u64) -> Entry {
     Entry::from_payload(
@@ -591,7 +592,7 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
                 role: Role::Assistant,
                 content: moc_llm::message_content![ContentPart::ToolCall(ToolCall {
                     id: call_id.clone(),
-                    name: "browser".into(),
+                    name: "browser_run".into(),
                     arguments: "{}".into(),
                 })],
             },
@@ -628,12 +629,20 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
         browser_state.apply_entry(req);
 
         let snap = format!(
-            "step {step} <untrusted_page_content>\n{}\n</untrusted_page_content>",
+            "step {step} <untrusted_page_content>\n{}\n</untrusted_page_content>\nartifact://browser/shot_{step}.png",
             "aria-node button link text ".repeat(120)
         );
         let res = Entry::from_payload(
             EntryPayload::Message {
-                message: Message::tool_result(call_id, snap, false),
+                message: Message::tool_result_with_images(
+                    call_id,
+                    snap,
+                    false,
+                    vec![moc_llm::ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: "AAAA".into(),
+                    }],
+                ),
                 tool: None,
                 finish_reason: None,
                 agent: None,
@@ -652,4 +661,72 @@ fn turn_inputs_parity_across_anchored_unanchored_model_switch_and_browser_preset
     assert_eq!(browser_inputs.fixed_tokens, exp_fixed);
     assert_eq!(browser_inputs.context_tokens, exp_ctx);
     assert_eq!(browser_inputs.estimated_input_tokens, exp_local);
+
+    let mut sources = Vec::new();
+    let view = compact::projection::ModelView::project(
+        &browser_state,
+        &model_gpt,
+        &system,
+        Some(&mut sources),
+    );
+    assert!(view.folded);
+    let (per_message, history, measured) = view.breakdown(fixed_gpt);
+    assert!(measured.anchored);
+    assert_ne!(measured.total_tokens, measured.local_total_tokens);
+    assert!(compact::projection::try_measure(&browser_state, &model_gpt, fixed_gpt).is_none());
+    assert_eq!(per_message.iter().sum::<u64>(), history);
+    assert_eq!(history + fixed_gpt, browser_inputs.estimated_input_tokens);
+    assert_eq!(measured.total_tokens, browser_inputs.context_tokens);
+    assert_eq!(
+        measured,
+        batch_measurement(&browser_state, &model_gpt, fixed_gpt)
+    );
+    let inspected = view.messages;
+    let rebuilt = compact::projection::turn_history(&browser_state, &model_gpt, &system, None);
+    let borrowed = compact::projection::turn_history(
+        &browser_state,
+        &model_gpt,
+        &system,
+        Some(&browser_inputs.messages),
+    );
+    assert!(matches!(borrowed, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(borrowed, rebuilt);
+    let sent = &browser_inputs.messages[system.len()..];
+    assert_eq!(per_message.len(), sent.len());
+    assert_eq!(sent.iter().flat_map(Message::tool_results).count(), 4);
+    assert!(browser_inputs.messages.starts_with(&system));
+    let images = |messages: &[Message]| {
+        messages
+            .iter()
+            .flat_map(Message::tool_results)
+            .map(|r| r.images.len())
+            .sum::<usize>()
+    };
+    assert_eq!(
+        (images(sent), images(&inspected), images(&rebuilt)),
+        (2, 2, 2)
+    );
+    assert_eq!(inspected, browser_inputs.messages);
+    assert_eq!(rebuilt, sent);
+    assert_eq!(sources.len(), inspected.len());
+    for (step, result) in sent.iter().flat_map(Message::tool_results).enumerate() {
+        assert_eq!(result.images.is_empty(), step < 2);
+        assert_eq!(
+            result.content.contains("older ARIA snapshot compacted"),
+            step < 2
+        );
+        assert!(
+            result
+                .content
+                .contains(&format!("artifact://browser/shot_{step}.png"))
+        );
+        let index = step * 2 + 1;
+        let source = &sources[system.len() + index];
+        let original = &browser_state.transcript[index];
+        assert!(source.origin == compact::replay::ContextOrigin::Tool);
+        assert!(source.label.ends_with(&original.id));
+        let raw = original.message.tool_results().next().unwrap();
+        assert_eq!(raw.images.len(), 1);
+        assert!(raw.content.contains("<untrusted_page_content>"));
+    }
 }

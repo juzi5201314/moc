@@ -17,22 +17,6 @@ use std::sync::Arc;
 /// 停滞提醒中最多直接列出的未完成项数量；既覆盖绝大多数清单，也避免超大清单膨胀上下文。
 const MAX_TODO_REMINDER_ITEMS: usize = 12;
 
-fn todo_reachable(
-    tools_available: &[moc_llm::ToolDef],
-    catalog: &crate::tools::catalog::ToolCatalog,
-    engine: moc_protocol::SessionEngine,
-    mode: crate::service::mode::Mode,
-) -> bool {
-    if tools_available.iter().any(|def| def.name == "todo") {
-        return true;
-    }
-    tools_available.iter().any(|def| def.name == "execute")
-        && catalog.scope_permits("todo")
-        && catalog.get("todo").is_some_and(|tool| {
-            tool.permitted_in(crate::service::mode::nested_engine(engine), mode)
-        })
-}
-
 fn format_todo_stall(phases: &[moc_protocol::TodoPhase], open_items: usize) -> String {
     debug_assert!(open_items > 0);
     let mut open: Vec<(moc_protocol::TodoStatus, &str)> = Vec::with_capacity(open_items);
@@ -105,8 +89,7 @@ pub(super) struct Scope<'a> {
     pub(super) session_id: &'a str,
     pub(super) prompt_id: &'a String,
     pub(super) project_config: &'a crate::ResolvedConfig,
-    pub(super) tools_available: &'a [moc_llm::ToolDef],
-    pub(super) catalog: &'a crate::tools::catalog::ToolCatalog,
+    pub(super) surface: &'a crate::tools::catalog::Surface,
     pub(super) engine: moc_protocol::SessionEngine,
     pub(super) mode: crate::service::mode::Mode,
     pub(super) permission: moc_protocol::SessionPermission,
@@ -127,8 +110,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
         session_id,
         prompt_id,
         project_config,
-        tools_available,
-        catalog,
+        surface,
         engine,
         mode,
         permission,
@@ -144,7 +126,7 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     if todo.enabled
         && todo.reminders
         && mode != crate::service::mode::Mode::Plan
-        && todo_reachable(tools_available, catalog, engine, mode)
+        && surface.allows_in("todo", mode)
     {
         let mut state = record.state.lock().await;
         if let Some(open_items) = state.take_todo_reminder(todo) {
@@ -157,18 +139,33 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
             });
         }
     }
-    candidates.push(Reminder::durable(
-        reminder::key::ENGINE,
-        engine_reminder(engine),
-    ));
+    let can_write = surface.has("write") || surface.has("edit");
+    let engine_text = match engine {
+        moc_protocol::SessionEngine::Standard if !can_write =>
+            "Standard engine is active: call only this role's native tools directly. Workspace edits are unavailable.".into(),
+        moc_protocol::SessionEngine::Ptc if !surface.has("execute") =>
+            "PTC engine is active. This role has no callable tools.".into(),
+        _ => engine_reminder(engine),
+    };
+    candidates.push(Reminder::durable(reminder::key::ENGINE, engine_text));
     // 模式提醒独立成条目：plan 进出与 ask 到期都会改写或撤掉它。
-    match mode_reminder(mode) {
+    let mode_text = match mode {
+        crate::service::mode::Mode::Ask if !can_write => {
+            Some("Ask mode applies to this prompt only: the workspace is read-only.".into())
+        }
+        crate::service::mode::Mode::Plan if !surface.has("plan") => {
+            Some("Plan mode is active: the workspace is read-only.".into())
+        }
+        _ => mode_reminder(mode),
+    };
+    match mode_text {
         Some(text) => {
             candidates.push(Reminder::durable(reminder::key::MODE, text));
         }
         None => candidates.push(Reminder::retract(
             reminder::key::MODE,
-            "The earlier execution mode no longer applies: the workspace is writable under the current engine.",
+            if can_write { "The earlier execution mode no longer applies: the workspace is writable under the current engine." }
+            else { "The earlier execution mode no longer applies. Role restrictions still apply." },
         )),
     }
     // Grill 强度每轮从最新会话状态实时读取，支持用户在待答或推理期间热切换并在下一轮即时生效。
@@ -191,7 +188,14 @@ pub(super) async fn prepare(scope: Scope<'_>) -> Result<Vec<Reminder>, RpcError>
     }
     candidates.push(Reminder::durable(
         reminder::key::SANDBOX,
-        sandbox_contract(permission, &project_config.sandbox),
+        if surface.has("bash") {
+            sandbox_contract(permission, &project_config.sandbox)
+        } else {
+            format!(
+                "Sandbox mode: {}. Respect file access restrictions; never bypass denials.",
+                permission.as_str()
+            )
+        },
     ));
     match &roster {
         Some(roster) => {
@@ -355,7 +359,6 @@ mod tests {
     use crate::service::mode::Mode;
     use crate::tools::catalog::ToolCatalog;
     use crate::tools::{ToolRegistry, ToolScope};
-    use moc_llm::ToolDef;
     use moc_mcp::{McpManager, McpSnapshot};
     use moc_protocol::{SessionEngine, TodoItem, TodoPhase, TodoStatus};
 
@@ -410,35 +413,21 @@ mod tests {
 
     #[test]
     fn todo_reachable_supports_ptc_and_respects_scope_policy() {
-        let top = catalog_with(ToolScope::top());
-        let ptc_tools = vec![ToolDef::new("execute", serde_json::json!({}))];
-        assert!(todo_reachable(
-            &ptc_tools,
-            &top,
-            SessionEngine::Ptc,
-            Mode::Default
-        ));
-        assert!(todo_reachable(
-            &ptc_tools,
-            &top,
-            SessionEngine::Ptc,
-            Mode::Ask
-        ));
-        assert!(!todo_reachable(
-            &[],
-            &top,
-            SessionEngine::Ptc,
-            Mode::Default
-        ));
-
-        let mut denied_scope = ToolScope::top();
-        denied_scope.policy = Some(ToolPolicy::Deny(["todo".to_owned()].into()));
-        let denied = catalog_with(denied_scope);
-        assert!(!todo_reachable(
-            &ptc_tools,
-            &denied,
-            SessionEngine::Ptc,
-            Mode::Default
-        ));
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::ResolvedConfig::load(&crate::CoreConfig {
+            cwd: root.path().to_owned(),
+            home: root.path().join("home"),
+            ..Default::default()
+        })
+        .unwrap();
+        let top = catalog_with(ToolScope::top()).surface(SessionEngine::Ptc, true, &config);
+        assert!(top.allows_in("todo", Mode::Default));
+        assert!(top.allows_in("todo", Mode::Ask));
+        for denied in ["execute", "todo"] {
+            let mut scope = ToolScope::top();
+            scope.policy = Some(ToolPolicy::Deny([denied.to_owned()].into()));
+            let surface = catalog_with(scope).surface(SessionEngine::Ptc, true, &config);
+            assert!(!surface.allows_in("todo", Mode::Default));
+        }
     }
 }
