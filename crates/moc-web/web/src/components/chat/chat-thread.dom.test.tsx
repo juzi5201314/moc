@@ -2406,24 +2406,58 @@ it.each([
 });
 
 function mockThreadResize() {
-  const observers = new Map<Element, ResizeObserverCallback>();
+  // 同一 DOM 元素会被 StickToBottom、TurnRail 等多个 ResizeObserver 同时观察，须按实例保存全部回调。
+  const entries = new Map<
+    Element,
+    Set<{ observer: ResizeObserver; callback: ResizeObserverCallback }>
+  >();
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      callback: ResizeObserverCallback;
+      private readonly targets = new Set<Element>();
+      private readonly record: { observer: ResizeObserver; callback: ResizeObserverCallback };
       constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
+        this.record = { observer: this as unknown as ResizeObserver, callback };
       }
       observe(target: Element) {
-        observers.set(target, this.callback);
+        this.targets.add(target);
+        let set = entries.get(target);
+        if (!set) {
+          set = new Set();
+          entries.set(target, set);
+        }
+        set.add(this.record);
       }
       unobserve(target: Element) {
-        observers.delete(target);
+        this.targets.delete(target);
+        const set = entries.get(target);
+        if (!set) return;
+        set.delete(this.record);
+        if (set.size === 0) entries.delete(target);
       }
-      disconnect() {}
+      disconnect() {
+        for (const target of this.targets) {
+          const set = entries.get(target);
+          if (!set) continue;
+          set.delete(this.record);
+          if (set.size === 0) entries.delete(target);
+        }
+        this.targets.clear();
+      }
     },
   );
-  return observers;
+  return {
+    has(target: Element) {
+      return (entries.get(target)?.size ?? 0) > 0;
+    },
+    notify(target: Element, list: ResizeObserverEntry[]) {
+      const set = entries.get(target);
+      if (!set) return;
+      for (const { observer, callback } of [...set]) {
+        callback(list, observer);
+      }
+    },
+  };
 }
 
 it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读时不抢位置", async () => {
@@ -2439,8 +2473,9 @@ it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读�
   try {
     const scroller = thread.container.querySelector<HTMLElement>('[role="log"] > .overflow-auto');
     const content = scroller?.firstElementChild;
-    const resize = content && observers.get(content);
-    if (!scroller || !resize) throw new Error("缺少滚动容器或内容高度观察器");
+    if (!scroller || !content || !observers.has(content)) {
+      throw new Error("缺少滚动容器或内容高度观察器");
+    }
     let height = 2600;
     Object.defineProperties(scroller, {
       clientHeight: { value: 600 },
@@ -2449,7 +2484,7 @@ it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读�
     scroller.style.overflow = "auto";
     const measure = () =>
       act(() => {
-        resize([{ contentRect: { height } } as ResizeObserverEntry], {} as ResizeObserver);
+        observers.notify(content, [{ contentRect: { height } } as ResizeObserverEntry]);
       });
     measure();
     await act(() => vi.advanceTimersByTimeAsync(600));
@@ -2763,7 +2798,7 @@ it.each([
   [false, 0],
 ] as const)("向上滚动补偿行高变化并保留跨页续接轮，后续页=%s，偏移=%s", async (hasMore, offset) => {
   vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
-  const rowCallbacks = mockThreadResize();
+  const rowObservers = mockThreadResize();
   vi.stubGlobal(
     "IntersectionObserver",
     class {
@@ -2843,18 +2878,14 @@ it.each([
     expect(row1Before).not.toBeNull();
     if (!row1Before) throw new Error("missing row 1");
     rowHeights.set("0", 1050);
-    const cb1 = rowCallbacks.get(row1Before);
-    expect(cb1).toBeDefined();
+    expect(rowObservers.has(row1Before)).toBe(true);
     await act(async () => {
-      cb1?.(
-        [
-          {
-            target: row1Before,
-            borderBoxSize: [{ blockSize: 1050, inlineSize: 700 }],
-          } as unknown as ResizeObserverEntry,
-        ],
-        {} as ResizeObserver,
-      );
+      rowObservers.notify(row1Before, [
+        {
+          target: row1Before,
+          borderBoxSize: [{ blockSize: 1050, inlineSize: 700 }],
+        } as unknown as ResizeObserverEntry,
+      ]);
     });
     expect(scrollToCalls.at(-1)).toBe(1750);
 
@@ -2880,15 +2911,12 @@ it.each([
     act(() => vi.advanceTimersToNextFrame());
     rowHeights.set("0", 1160);
     await act(async () => {
-      cb1?.(
-        [
-          {
-            target: row1Before,
-            borderBoxSize: [{ blockSize: 1160, inlineSize: 700 }],
-          } as unknown as ResizeObserverEntry,
-        ],
-        {} as ResizeObserver,
-      );
+      rowObservers.notify(row1Before, [
+        {
+          target: row1Before,
+          borderBoxSize: [{ blockSize: 1160, inlineSize: 700 }],
+        } as unknown as ResizeObserverEntry,
+      ]);
     });
     expect(scrollToCalls.at(-1)).toBe(offset + 110);
 
