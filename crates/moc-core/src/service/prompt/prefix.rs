@@ -33,6 +33,10 @@ impl PromptTools {
         mcp: Arc<moc_mcp::McpManager>,
         ask_supported: bool,
     ) -> Result<Self, CoreError> {
+        let ask_supported = ask_supported && !state.review_revision;
+        let plugins = plugins.filter(|_| {
+            state.session.agent_preset.as_deref() != Some(crate::agents::preset::PLAN_REVIEWER)
+        });
         let roles = crate::agents::roles::descriptions_for(
             inner,
             config,

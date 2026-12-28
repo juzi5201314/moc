@@ -438,6 +438,8 @@ pub trait Tool: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ToolScope {
     plan_reviewer: bool,
+    evidence_reviewer: bool,
+    review_revision: bool,
     pub(crate) swarm: Option<crate::swarm::Role>,
     /// 是否允许创建、停止和等待子代理（委托深度未满时才可用）。
     pub control_agents: bool,
@@ -460,6 +462,8 @@ impl ToolScope {
     pub fn top() -> Self {
         Self {
             plan_reviewer: false,
+            evidence_reviewer: false,
+            review_revision: false,
             control_agents: true,
             swarm: None,
             subagent: false,
@@ -493,6 +497,8 @@ impl ToolScope {
             swarm: state.swarm,
             plan_reviewer: state.session.agent_preset.as_deref()
                 == Some(crate::agents::preset::PLAN_REVIEWER),
+            evidence_reviewer: state.evidence_reviewer,
+            review_revision: state.review_revision,
             control_agents: state.swarm.is_none()
                 && crate::agents::roles::can_control_agents(
                     state.session.delegation_depth,
@@ -510,8 +516,25 @@ impl ToolScope {
         }
     }
 
+    fn permits_tool(&self, tool: &dyn Tool) -> bool {
+        match tool.origin() {
+            ToolOrigin::Mcp if self.plan_reviewer => self.evidence_reviewer,
+            ToolOrigin::Plugin if self.plan_reviewer => false,
+            _ => self.permits(tool.name()),
+        }
+    }
     pub(crate) fn permits(&self, name: &str) -> bool {
-        if self.plan_reviewer && !crate::agents::plan_review::TOOLS.contains(&name) {
+        if self.review_revision && name == "ask" {
+            return false;
+        }
+        if self.plan_reviewer
+            && !(if self.evidence_reviewer {
+                crate::agents::plan_review::EVIDENCE_TOOLS
+            } else {
+                crate::agents::plan_review::TOOLS
+            })
+            .contains(&name)
+        {
             return false;
         }
         if let Some(role) = self.swarm {
@@ -564,7 +587,7 @@ impl ToolScope {
     ) -> Option<catalog::Route> {
         use catalog::Route;
         let name = tool.name();
-        if !self.permits(name)
+        if !self.permits_tool(tool)
             || !crate::service::mode::tool_enabled(name, tool.origin(), ask_supported, config)
         {
             return None;
@@ -596,7 +619,9 @@ impl ToolScope {
             let mut text = String::from(
                 "Read files, images or directories. Use query for JSON/JSONL; page large files.",
             );
-            if self.plan_reviewer {
+            if self.evidence_reviewer {
+                text.push_str(" Read supplied local:// plans, tool:// documentation and this session's artifact://outputs/ snapshots.");
+            } else if self.plan_reviewer {
                 text.push_str(" Read only workspace evidence and supplied local:// plans.");
             } else {
                 text.push_str(" Read internal resources by URI.");
@@ -623,7 +648,16 @@ impl ToolScope {
             role.define(&mut definition);
         }
         if tool.name() == "bash" {
-            definition.description = Some(bash::description_for(self.bash_shell.as_ref()));
+            if self.evidence_reviewer {
+                definition.description = Some("Run a foreground evidence probe. Do not change files or services; prefer native read tools. No background jobs or interactive approvals.".into());
+                if let Some(properties) = definition.parameters["properties"].as_object_mut() {
+                    for key in ["async", "lifecycle", "sandbox_permissions", "justification"] {
+                        properties.remove(key);
+                    }
+                }
+            } else {
+                definition.description = Some(bash::description_for(self.bash_shell.as_ref()));
+            }
         }
         if tool.name() == "yield"
             && let Some(schema) = &self.yield_schema

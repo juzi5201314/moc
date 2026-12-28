@@ -97,7 +97,10 @@ async fn user_is_reachable(
     state: &Arc<tokio::sync::Mutex<SessionState>>,
     ask_supported: bool,
 ) -> bool {
-    ask_supported && state.lock().await.session.autonomy < moc_protocol::SessionAutonomy::DontAsk
+    let state = state.lock().await;
+    ask_supported
+        && state.session.agent_preset.as_deref() != Some(crate::agents::preset::PLAN_REVIEWER)
+        && state.session.autonomy < moc_protocol::SessionAutonomy::DontAsk
 }
 
 /// 表单模式：每个 schema 字段一道题，收齐后按声明类型转换回 content。

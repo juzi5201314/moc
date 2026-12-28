@@ -59,7 +59,7 @@ impl Surface {
         Self {
             engine,
             tools,
-            workspace_and_plans_only: scope.plan_reviewer,
+            workspace_and_plans_only: scope.plan_reviewer && !scope.evidence_reviewer,
         }
     }
 
@@ -416,6 +416,15 @@ impl ToolCatalog {
     pub(crate) fn scope_permits(&self, name: &str) -> bool {
         self.scope.permits(name)
     }
+    pub(crate) fn permits_tool(&self, tool: &dyn super::Tool) -> bool {
+        self.scope.permits_tool(tool)
+    }
+    pub(crate) fn evidence_reviewer(&self) -> bool {
+        self.scope.evidence_reviewer
+    }
+    pub(crate) fn review_revision(&self) -> bool {
+        self.scope.review_revision
+    }
 
     pub(crate) fn role_instructions(&self) -> String {
         if !self.scope.control_agents
@@ -687,8 +696,8 @@ fn status_error(status: &ServerStatus) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::tools::plugin::PluginTool;
-    use moc_plugin::{ModeMask, ToolDecl};
     use crate::tools::{ToolScope, documentation::ToolDocumentation};
+    use moc_plugin::{ModeMask, ToolDecl};
 
     #[test]
     fn role_surface_matches_native_hosted_and_discoverable_tools() {

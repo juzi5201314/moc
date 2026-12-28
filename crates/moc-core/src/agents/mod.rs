@@ -248,7 +248,10 @@ fn info_from_session(
 #[derive(Debug)]
 pub(crate) enum SpawnProfile {
     FixedRole(String),
-    PlanReviewer { model: Option<String> },
+    PlanReviewer {
+        model: Option<String>,
+        contract: crate::session::entries::ReviewContract,
+    },
     Sidekick {
         model: String,
     },

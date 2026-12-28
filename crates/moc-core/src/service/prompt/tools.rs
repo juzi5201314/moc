@@ -838,7 +838,7 @@ async fn checked_tool(
     }
     // 统一发现与执行授权：原生调用与 execute（PTC）嵌套调用共用同一份 ToolScope 门禁，
     // 防止主会话或其他角色直接经 execute 绕过展示白名单调用受限工具（如 browser_*）。
-    if !ctx.catalog.scope_permits(name) {
+    if !ctx.catalog.permits_tool(tool.as_ref()) {
         if crate::tools::browser::BROWSER_TOOLS.contains(&name) {
             return Err(ToolOutcome::failure(
                 "E_TOOL_DISABLED",
@@ -857,11 +857,12 @@ async fn checked_tool(
         ));
     }
     if ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX)
+        && tool.origin() != crate::tools::ToolOrigin::Mcp
         && !crate::agents::plan_review::permitted_path(ctx, name, arguments).await
     {
         return Err(ToolOutcome::failure(
             "E_ACCESS",
-            "Only workspace files and the supplied review resources are available.",
+            "Reviewers may only inspect permitted evidence, run foreground probes and yield directly.",
         ));
     }
     if !tool.permitted_in(ctx.execution_engine(), ctx.mode) {

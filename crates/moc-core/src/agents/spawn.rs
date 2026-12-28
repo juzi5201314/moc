@@ -40,9 +40,9 @@ async fn resolve_profile(
 ) -> Result<(String, crate::session::entries::AgentSessionMeta), CoreError> {
     use crate::session::entries::AgentSessionMeta;
     let (selector, meta) = match profile {
-        SpawnProfile::PlanReviewer { model } => (
+        SpawnProfile::PlanReviewer { model, contract } => (
             model.unwrap_or_else(|| config.roles.plan_reviewer.clone()),
-            super::plan_review::metadata(),
+            super::plan_review::metadata(contract),
         ),
         SpawnProfile::FixedRole(name) => {
             if parent
@@ -122,7 +122,16 @@ pub(super) async fn create_child(
 > {
     let parent = parent_snapshot(inner, session_id).await?;
     let reviewer = matches!(profile, SpawnProfile::PlanReviewer { .. });
-    let permission = if reviewer {
+    let permission = if matches!(
+        profile,
+        SpawnProfile::PlanReviewer {
+            contract: crate::session::entries::ReviewContract::Evidence,
+            ..
+        }
+    ) {
+        // TODO：接入独立只读沙盒；当前取证使用 Full，保留危险命令护栏，不继承 YOLO。
+        moc_protocol::SessionPermission::Full
+    } else if reviewer {
         moc_protocol::SessionPermission::WorkspaceOnly
     } else {
         inner.sessions.permission(session_id).await?.mode
@@ -139,7 +148,7 @@ pub(super) async fn create_child(
         )));
     }
     let (model, agent_meta) = resolve_profile(inner, &parent, &config, profile).await?;
-    // 浏览器与独立审查只执行原生工具，不继承父会话的 PTC / CLM 引擎。
+    // 浏览器与独立审查不继承父会话的 PTC / CLM 引擎。
     let child_engine = if reviewer || agent_meta.preset.as_deref() == Some(preset::BROWSER_ROLE) {
         moc_protocol::SessionEngine::Standard
     } else {

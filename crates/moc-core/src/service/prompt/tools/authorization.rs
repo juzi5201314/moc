@@ -99,6 +99,12 @@ pub(super) async fn check_bash_guard(
             }
             Ok(GuardVerdict::Confirm(finding)) => finding,
         };
+        if ctx.catalog.evidence_reviewer() {
+            return Ok(Some(ToolOutcome::failure(
+                "E_DENIED",
+                "This probe requires confirmation, unavailable in review. Use another evidence source.",
+            )));
+        }
         let Some(tool_call_id) = tool_call_id else {
             return Ok(Some(denied_outcome(Authorization::Denied)));
         };

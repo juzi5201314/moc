@@ -189,6 +189,8 @@ pub(crate) struct SessionMetadata {
     pub has_history: bool,
     pub tool_policy: Option<crate::agents::ToolPolicy>,
     pub yield_schema: Option<Arc<serde_json::Value>>,
+    pub evidence_reviewer: bool,
+    pub review_revision: bool,
     pub swarm: Option<crate::swarm::Role>,
 }
 
@@ -532,6 +534,14 @@ impl SessionState {
             .map_or(0, |idx| idx + 1)
     }
 
+    pub(crate) fn review_revision(&self) -> bool {
+        self.review_turn.is_some()
+            && self.review.as_ref().is_some_and(|cp| {
+                cp.contract == super::entries::ReviewContract::Evidence
+                    && cp.step == moc_protocol::PlanReviewPhase::Revising
+                    && cp.handoff.is_some()
+            })
+    }
     pub(crate) fn metadata(&self) -> SessionMetadata {
         SessionMetadata {
             session: self.session.clone(),
@@ -543,6 +553,8 @@ impl SessionState {
             prompt_sequence: self.prompt_sequence,
             has_history: !self.transcript.is_empty(),
             swarm: self.swarm_role(),
+            evidence_reviewer: crate::agents::plan_review::tracked(self.agent.as_ref()),
+            review_revision: self.review_revision(),
             tool_policy: self
                 .agent
                 .as_ref()
