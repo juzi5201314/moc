@@ -562,7 +562,8 @@ it("虚拟轮次以布局偏移定位，展开过程中的工具标题在正文�
     const header = toggle.parentElement;
     if (!header) throw new Error("缺少工具标题行");
     const row = header.closest<HTMLElement>("[data-index]");
-    expect(row?.style.top).toBe("32px");
+    expect(row?.parentElement?.style.top).toBe("32px");
+    expect(row?.parentElement?.style.transform).toBe("");
     expect(row?.style.transform).toBe("");
     expect(header.classList.contains("sticky")).toBe(true);
     expect(header.parentElement?.firstElementChild).toBe(header);
@@ -2460,6 +2461,55 @@ function mockThreadResize() {
   };
 }
 
+it("容器改宽后保留长回复的实测高度，图表撑高时下一轮继续下移", () => {
+  vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+  const observers = mockThreadResize();
+  const view = createView(info);
+  view.blocks = [
+    { kind: "user", id: "u1", text: "第一轮", images: [], atMs: 1 },
+    { kind: "text", id: "a1", text: "长回复" },
+    { kind: "user", id: "u2", text: "第二轮", images: [], atMs: 2 },
+  ];
+  useTranscript.setState({ bySession: { [info.id]: view } });
+  const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
+  try {
+    const scroller = thread.container.querySelector('[role="log"] > .overflow-auto');
+    const first = thread.getByText("第一轮").closest<HTMLElement>("[data-index]");
+    const next = thread.getByText("第二轮").closest<HTMLElement>("[data-index]");
+    if (!scroller || !first || !next) throw new Error("缺少滚动容器或虚拟行");
+    const resize = (target: Element, width: number, height: number) =>
+      act(() => {
+        observers.notify(target, [
+          {
+            target,
+            contentRect: { width, height },
+            borderBoxSize: [{ inlineSize: width, blockSize: height }],
+          } as unknown as ResizeObserverEntry,
+        ]);
+      });
+    const stack = first.parentElement;
+    expect(next.previousElementSibling).toBe(first);
+    expect(stack?.classList.contains("flex-col")).toBe(true);
+    expect(stack?.style.gap).toBe("32px");
+    expect(first.classList.contains("absolute")).toBe(false);
+    expect(next.classList.contains("absolute")).toBe(false);
+
+    // 侧栏收起后容器变宽，但正文仍在最大列宽，浏览器不会再次通知行高。
+    resize(first, 768, 1200);
+    resize(next, 768, 300);
+    const expectHeight = (firstHeight: number) =>
+      expect(stack?.parentElement?.style.height).toBe(`${32 + firstHeight + 32 + 300 + 64}px`);
+    expectHeight(1200);
+    resize(scroller, 1280, 640);
+    act(() => vi.advanceTimersToNextFrame());
+    expectHeight(1200);
+    resize(first, 768, 1800);
+    expectHeight(1800);
+  } finally {
+    thread.unmount();
+  }
+});
+
 it("前台平滑跟随，切回页面和重同步时立即贴底，向上阅读时不抢位置", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -2992,8 +3042,10 @@ it.each([true, false])("快速上滚触顶后前插历史仍锚定原正文，�
       });
     }
     const originalRow = thread.getByText("提问 0").closest<HTMLElement>("[data-index]");
-    if (!originalRow) throw new Error("缺少正文行");
-    const before = Number.parseFloat(originalRow.style.top) - scroller.scrollTop;
+    const stack = originalRow?.parentElement;
+    if (!stack || !originalRow) throw new Error("缺少正文行");
+    expect(stack.firstElementChild).toBe(originalRow);
+    const before = Number.parseFloat(stack.style.top) - scroller.scrollTop;
     await act(async () => {
       useTranscript.getState().mutate(pageInfo.id, (draft) => {
         draft.hasMore = hasMore;
@@ -3004,7 +3056,15 @@ it.each([true, false])("快速上滚触顶后前插历史仍锚定原正文，�
         ];
       });
     });
-    const after = Number.parseFloat(originalRow.style.top) - scroller.scrollTop;
+    // jsdom 不计算 flex 偏移，按新前插行的实测高度和轮间距还原原正文的位置。
+    const olderRow = thread.getByText("旧提问").closest<HTMLElement>("[data-index]");
+    if (!olderRow) throw new Error("缺少前插行");
+    expect(originalRow.previousElementSibling).toBe(olderRow);
+    const after =
+      Number.parseFloat(stack.style.top) +
+      olderRow.offsetHeight +
+      Number.parseFloat(stack.style.gap) -
+      scroller.scrollTop;
     expect(after).toBe(before);
     if (hasMore) expect(scroller.scrollTop).toBeGreaterThan(200);
   } finally {

@@ -850,30 +850,8 @@ function TranscriptRows({
     };
   }, [turnIds]);
 
+  // 行高由 measureElement 逐行跟踪。容器改宽时调用 measure() 会清空实测值，列宽不变的行不会再上报。
   const totalSize = virtualizer.getTotalSize();
-
-  // 容器宽度变化（如旋转屏幕或缩放视口）后强制重测虚拟行高度，防止行间出现短暂纵向重叠。
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    let lastWidth = Math.round(el.clientWidth);
-    let frame: number | null = null;
-    const observer = new ResizeObserver((entries) => {
-      const nextWidth = Math.round(entries[0]?.contentRect.width ?? el.clientWidth);
-      if (nextWidth === lastWidth) return;
-      lastWidth = nextWidth;
-      if (frame !== null) return;
-      frame = requestAnimationFrame(() => {
-        frame = null;
-        virtualizer.measure();
-      });
-    });
-    observer.observe(el);
-    return () => {
-      if (frame !== null) cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [scrollRef, virtualizer]);
 
   // 非贴底恢复：首帧直接同步落位到上次阅读偏移，并经由 stickState 忽略本次程序定位。
   useLayoutEffect(() => {
@@ -1146,17 +1124,22 @@ function TranscriptRows({
                 />
               </div>
             )}
-            {virtualItems.map((item) => (
-              <div
-                key={item.key}
-                data-index={item.index}
-                ref={virtualizer.measureElement}
-                className="absolute left-0 w-full"
-                style={{ top: item.start }}
-              >
-                {renderRow(rows[item.index])}
-              </div>
-            ))}
+            {/* 虚拟器只定位连续窗口的起点。轮次按文档流排布，换行或图表加载无需等测量就能推开下一轮。 */}
+            <div
+              className="absolute left-0 flex w-full flex-col"
+              style={{ top: virtualItems[0]?.start, gap }}
+            >
+              {virtualItems.map((item) => (
+                <div
+                  key={item.key}
+                  data-index={item.index}
+                  ref={virtualizer.measureElement}
+                  className="relative"
+                >
+                  {renderRow(rows[item.index])}
+                </div>
+              ))}
+            </div>
           </div>
         </ThreadViewport.Provider>
       </ConversationContent>
