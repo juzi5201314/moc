@@ -39,8 +39,14 @@ impl SessionTable {
         if title.is_empty() {
             return Err(CoreError::Session(t!("core.err.title_empty").into_owned()));
         }
-        self.append(session_id, EntryPayload::TitleChange { title })
-            .await
+        self.append(
+            session_id,
+            EntryPayload::TitleChange {
+                title,
+                provisional: false,
+            },
+        )
+        .await
     }
 
     /// 记录会话引擎的变更。

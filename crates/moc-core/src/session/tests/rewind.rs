@@ -164,7 +164,8 @@ async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
                     generation: 0,
                     tip: None,
                 },
-                "旧任务标题"
+                "旧任务标题",
+                false,
             )
             .await
             .unwrap()
@@ -180,7 +181,8 @@ async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
                     tip: None,
                     generation: 0,
                 },
-                "新任务标题"
+                "新任务标题",
+                false,
             )
             .await
             .unwrap()
@@ -204,7 +206,7 @@ async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
     assert_eq!(rewound.session.title, "新任务标题");
     assert!(
         table
-            .apply_generated_title(record.clone(), &info.id, snapshot, "已回退内容")
+            .apply_generated_title(record.clone(), &info.id, snapshot, "已回退内容", false)
             .await
             .unwrap()
             .is_none()
@@ -218,14 +220,14 @@ async fn rewind_rejects_late_title_for_replaced_prompt_with_same_local_title() {
     let (_, latest, _) = record.begin_title_regeneration().await;
     assert!(
         table
-            .apply_generated_title(record.clone(), &info.id, automatic, "过期自动标题")
+            .apply_generated_title(record.clone(), &info.id, automatic, "过期自动标题", false)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         table
-            .apply_generated_title(record, &info.id, latest, "手动重生成标题")
+            .apply_generated_title(record, &info.id, latest, "手动重生成标题", false)
             .await
             .unwrap()
             .is_some()

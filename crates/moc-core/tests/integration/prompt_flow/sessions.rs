@@ -495,7 +495,7 @@ async fn truncated_context_files_emit_guard_notice_once_per_load() {
 }
 
 /// 两阶段会话标题生成：首条含图片（含纯图片与先图后换行正文）、指定语言注入模型提示词、
-/// 非多模态标题模型遇纯图回退 `[image]`、以及用户手动 `/rename` 竞态保护。
+/// 非多模态标题模型收到 `[image]` 占位、弱首轮补命名与用户手动 `/rename` 竞态保护。
 #[tokio::test]
 async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
     use serde_json::{Value, json};
@@ -519,9 +519,11 @@ async fn auto_title_supports_image_prompts_model_language_and_rename_guard() {
                 captured.lock().push(body.clone());
                 let reply = if body["model"] == "titler-vision" {
                     "\"截图布局错位排查\"."
+                } else if body["messages"][1]["content"] == "[image]" {
+                    "[image]"
                 } else if body["messages"][1]["content"]
                     .as_str()
-                    .is_some_and(|text| text.contains(r#""source_message":"hi""#))
+                    .is_some_and(|text| text.contains(r#""source_message":"写一句问候语""#))
                 {
                     "问候"
                 } else {
@@ -669,7 +671,7 @@ input=['text']\n";
     );
     h.close().await;
 
-    // 场景 2：纯文本标题模型遇到纯图片首条消息 → 不调用标题模型，直接保留 `[image]`（不再回退 New session）。
+    // 场景 2：纯文本标题模型遇纯图只接收占位，不暴露 URL 或图像数据。
     title_requests.lock().clear();
     let h2 = Harness::with_roles(
         &upstream.uri(),
@@ -698,14 +700,19 @@ input=['text']\n";
         })
         .await
         .expect("纯图提示成功");
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while title_requests.lock().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("纯图应向文本标题模型发送占位");
     assert_eq!(h2.load(&id2).await.session.title, "[image]");
-    assert!(
-        title_requests.lock().is_empty(),
-        "纯文本标题模型遇纯图不应发起标题请求"
-    );
+    let reqs = std::mem::take(&mut *title_requests.lock());
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["messages"][1]["content"], "[image]");
 
-    // 场景 3：先图后换行再写字 → 不再因 lines().next() 空行回退 New session，且只把正文喂给文本标题模型。
+    // 场景 3：文本模型收到正文和图片占位；换成视觉模型后从历史恢复预览。
     let id3 = h2.session(SessionEngine::Standard).await;
     h2.client
         .call::<SessionPrompt>(PromptParams {
@@ -743,11 +750,33 @@ input=['text']\n";
     }
     let reqs = title_requests.lock().clone();
     assert_eq!(reqs.len(), 1);
+    let text = reqs[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains("帮我修复标题截断问题") && text.contains("[image]"));
+    assert!(!text.contains("shot.png"));
+    set_title_role(&h2, "test/titler-vision").await;
+    h2.client
+        .call::<moc_protocol::SessionRegenerateTitle>(moc_protocol::SessionRegenerateTitleParams {
+            session_id: id3.clone(),
+        })
+        .await
+        .unwrap();
+    let reqs = title_requests.lock().clone();
+    let parts = reqs.last().unwrap()["messages"][1]["content"]
+        .as_array()
+        .unwrap();
+    assert_eq!(parts.len(), 2);
     assert!(
-        reqs[0]["messages"][1]["content"].is_string(),
-        "图文消息有正文时只传文字，不传 base64/URL 图片：{:?}",
-        reqs[0]["messages"][1]
+        parts[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("帮我修复标题截断问题")
     );
+    assert_eq!(
+        parts[1]["image_url"]["url"],
+        "https://example.invalid/shot.png"
+    );
+    assert_eq!(parts[1]["image_url"]["detail"], "low");
+    set_title_role(&h2, "test/titler-text").await;
 
     // 场景 4：后台标题慢返回期间用户手动 /rename，异步返回不得覆盖用户标题。
     title_delay_ms.store(250, std::sync::atomic::Ordering::Release);
@@ -783,10 +812,15 @@ input=['text']\n";
     }
     assert_eq!(title_requests.lock()[0]["model"], "vision-main");
 
-    // 回退首条消息后原会话恢复自动命名，改写后的首条消息应触发新的模型请求。
+    // 弱首轮只显示临时标题，下一次明确输入补生成一次，之后不随主题反复变化。
+    title_requests.lock().clear();
     let id6 = h2.session(SessionEngine::Standard).await;
     let initial_title = h2.load(&id6).await.session.title;
     h2.prompt(&id6, "hi").await;
+    h2.prompt(&id6, "继续").await;
+    assert_eq!(h2.load(&id6).await.session.title, "hi");
+    assert!(title_requests.lock().is_empty());
+    h2.prompt(&id6, "写一句问候语").await;
     let original = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let loaded = h2.load(&id6).await;
@@ -798,6 +832,11 @@ input=['text']\n";
     })
     .await
     .expect("首条消息的模型标题应已写入");
+    h2.prompt(&id6, "改成日语").await;
+    assert_eq!(title_requests.lock().len(), 1);
+    assert_eq!(h2.load(&id6).await.session.title, "问候");
+
+    // 回退首条消息后，改写后的输入应重新触发命名。
     let rewound = h2
         .client
         .call::<moc_protocol::SessionRewind>(moc_protocol::SessionRewindParams {
@@ -819,6 +858,20 @@ input=['text']\n";
     })
     .await
     .expect("改写后的首条消息应生成新标题");
+
+    let locked = h2.session(SessionEngine::Standard).await;
+    h2.prompt(&locked, "看看这个").await;
+    h2.client
+        .call::<moc_protocol::SessionRename>(moc_protocol::SessionRenameParams {
+            session_id: locked.clone(),
+            title: initial_title.clone(),
+        })
+        .await
+        .unwrap();
+    let before = title_requests.lock().len();
+    h2.prompt(&locked, "对比两套缓存实现").await;
+    assert_eq!(h2.load(&locked).await.session.title, initial_title);
+    assert_eq!(title_requests.lock().len(), before);
 
     // 场景 6：主请求仍在等待，标题请求使用完整历史内的两次手动输入，避开助手回复。
     let id7 = h2.session(SessionEngine::Standard).await;

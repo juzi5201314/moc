@@ -161,9 +161,10 @@ fn rank(key: &str) -> usize {
         "logs_days" => 2,
         // 子代理与角色
         "explore" => 0,
-        "plan_reviewer" => 3,
         "title" => 1,
-        "browser" => 2,
+        "title_fallback_to_main" => 2,
+        "browser" => 3,
+        "plan_reviewer" => 4,
         "max_depth" => 1,
         "auto_resume_window_secs" => 2,
         // 浏览器工具
@@ -696,6 +697,20 @@ fn describe_at(stem: &str) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn title_fallback_switch_follows_title_model() {
+        let fields = fields(&json!({"models": {"roles": {
+            "title": "inherit", "browser": "inherit", "explore": "inherit",
+            "title_fallback_to_main": false, "plan_reviewer": "inherit", "image_gen": "none"
+        }}}));
+        let index = fields
+            .iter()
+            .position(|f| f.path == ["models", "roles", "title"])
+            .unwrap();
+        let fallback = &fields[index + 1];
+        assert_eq!(fallback.path, ["models", "roles", "title_fallback_to_main"]);
+        assert!(matches!(fallback.kind, FieldKind::Bool));
+    }
     fn choice_options(value: &Value, key: &str) -> Vec<String> {
         let fields = fields(value);
         let field = fields

@@ -184,6 +184,10 @@ desc = { zh = "监控成员的模型与思考等级（inherit 跟随协调者）
 label = { zh = "Session Title", en = "Session Title" }
 desc = { zh = "自动生成会话标题的模型。", en = "Model used for automatic session titles." }
 
+[core.config.fields.models_roles_title_fallback_to_main]
+label = { zh = "Title Fallback", en = "Title Fallback" }
+desc = { zh = "标题模型重试后仍失败时，改用当前会话的主模型生成标题。", en = "Use the session’s main model if the title model still fails after retries." }
+
 [core.config.fields.models_roles_plan_reviewer]
 label = { zh = "plan-reviewer", en = "plan-reviewer" }
 desc = { zh = "独立计划审查与争议裁决所用的模型，默认继承主模型。", en = "Model for independent plan review and arbitration. Inherits the lead model by default." }

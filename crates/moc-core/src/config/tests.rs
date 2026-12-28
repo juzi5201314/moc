@@ -1274,6 +1274,7 @@ fn title_role_and_language_resolution() {
     let boot = core_config(&home, dir.path(), Vec::new());
     let cfg = ResolvedConfig::load(&boot).unwrap();
     assert_eq!(cfg.roles.title, "inherit");
+    assert!(!cfg.roles.title_fallback_to_main);
     assert_eq!(cfg.session.title_language, "auto");
     let inherited = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
     assert_eq!(inherited.id, "p/main");
@@ -1296,16 +1297,32 @@ fn title_role_and_language_resolution() {
     let explicit_bare = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
     assert_eq!(explicit_bare.id, "p/fast");
     assert_eq!(explicit_bare.thinking_level, ThinkingLevel::Off);
+    assert!(
+        cfg.resolve_title_fallback("p/main:high", &explicit_bare)
+            .unwrap()
+            .is_none()
+    );
 
     fs::write(
         home.join("config.toml"),
-        format!("[models.roles]\ntitle='p/fast:low'\n{provider}"),
+        format!("[models.roles]\ntitle='p/fast:low'\ntitle_fallback_to_main=true\n{provider}"),
     )
     .unwrap();
     let cfg = ResolvedConfig::load(&boot).unwrap();
     let explicit_level = cfg.resolve_title_model("p/main:high").unwrap().unwrap();
     assert_eq!(explicit_level.id, "p/fast");
     assert_eq!(explicit_level.thinking_level, ThinkingLevel::Low);
+    let fallback = cfg
+        .resolve_title_fallback("fusion:p/main:high+p/fast:low", &explicit_level)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fallback.id, "p/main");
+    assert_eq!(fallback.thinking_level, ThinkingLevel::Off);
+    assert!(
+        cfg.resolve_title_fallback("p/fast:high", &explicit_level)
+            .unwrap()
+            .is_none()
+    );
 
     // local 模式返回 None；非法控制字符语言被拒绝。
     fs::write(

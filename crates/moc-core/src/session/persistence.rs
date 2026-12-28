@@ -95,6 +95,7 @@ impl SessionTable {
         session_id: &str,
         snapshot: TitleSnapshot,
         new_title: &str,
+        provisional: bool,
     ) -> Result<Option<Entry>, CoreError> {
         let title = super::sanitize_title(new_title);
         if title.is_empty() {
@@ -120,12 +121,12 @@ impl SessionTable {
                             .get(index)
                             .is_none_or(|entry| entry.id() != id)
                     })
-                    || state.session.title == title
+                    || (state.session.title == title && state.title_provisional == provisional)
                 {
                     return Ok(None);
                 }
                 Entry::from_payload(
-                    EntryPayload::TitleChange { title },
+                    EntryPayload::TitleChange { title, provisional },
                     state.last_entry_id.clone(),
                     now_ms(),
                 )

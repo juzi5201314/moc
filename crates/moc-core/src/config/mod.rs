@@ -241,6 +241,26 @@ impl ResolvedConfig {
         )
     }
 
+    /// 仅在专用标题模型失败后解析，继承主模型的规则与 `title = "inherit"` 一致。
+    pub(crate) fn resolve_title_fallback(
+        &self,
+        session_selector: &str,
+        primary: &ResolvedModel,
+    ) -> Result<Option<ResolvedModel>, CoreError> {
+        if !self.roles.title_fallback_to_main
+            || matches!(self.roles.title.as_str(), ROLE_INHERIT | ROLE_LOCAL)
+        {
+            return Ok(None);
+        }
+        let main = resolve_title_model(
+            &self.providers,
+            &self.fusion,
+            ROLE_INHERIT,
+            session_selector,
+        )?;
+        Ok(main.filter(|model| model.id != primary.id && model.capabilities.text))
+    }
+
     /// 每次从共享文件读取，保证不同前端进程能看到最新选择。
     pub fn last_model(&self) -> Result<Option<ResolvedModel>, CoreError> {
         Ok(selection::load(&self.home)?.and_then(|selector| self.resolve_model(&selector).ok()))

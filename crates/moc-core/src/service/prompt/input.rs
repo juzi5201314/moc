@@ -117,7 +117,7 @@ pub(super) async fn prepare(
         };
         (
             state.metadata(),
-            crate::session::persistence::TitleSnapshot::new(record, &state, false),
+            super::title::auto_snapshot(record, &state),
             !state.plans.is_empty(),
             plan_execution,
         )
@@ -446,13 +446,12 @@ pub(super) async fn prepare(
                 goal_objective = Some(crate::goal::strip_command_prefix(&message.text()).to_owned());
             }
             // 在 `/skill:` 展开之前提取标题原料，避免展开后的 `<system-reminder>` 污染标题。
-            if super::title::is_default_title(&state_snapshot.session.title)
+            if title_snapshot.is_some()
                 && !generated
                 && plan_execution.is_none()
                 && !(has_plan && is_plan_execution_text(original_text.trim()))
                 && goal_meta.is_none()
                 && agent_meta.is_none()
-                && !state_snapshot.session.is_subagent()
                 && !matches!(run, PromptRun::SwarmWake(_))
             {
                 let mut input =
@@ -624,7 +623,7 @@ pub(super) async fn prepare(
                 .map_err(to_rpc)?;
             state_snapshot.swarm = record.state.lock().await.swarm_role();
         }
-        if let Some(title_input) = title_input {
+        if let (Some(title_input), Some(title_snapshot)) = (title_input, title_snapshot) {
             super::title::apply_and_spawn(
                 inner,
                 &op.capabilities.frontend,

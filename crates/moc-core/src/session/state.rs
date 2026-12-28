@@ -236,6 +236,7 @@ pub struct SessionState {
     pub session: SessionInfo,
     /// 最新标题变更的日志条目 ID，从历史回放重建。
     pub(super) title_entry_id: Option<String>,
+    pub(crate) title_provisional: bool,
     pub entries: Arc<Vec<super::stored::StoredEntry>>,
     pub transcript: Arc<Vec<Arc<TranscriptEntry>>>,
     /// 切回单模型后，旧的 Fusion 操作仍需按同一展示规则回放。
@@ -575,6 +576,7 @@ impl SessionState {
         let mut state = Self {
             session,
             title_entry_id: None,
+            title_provisional: false,
             entries: Arc::new(Vec::new()),
             transcript: Arc::new(Vec::new()),
             has_fusion: crate::config::model::is_fusion_selector(model),
@@ -1112,9 +1114,15 @@ impl SessionState {
                     }
                 }
             }
-            Entry::TitleChange { id, title, .. } => {
+            Entry::TitleChange {
+                id,
+                title,
+                provisional,
+                ..
+            } => {
                 self.session.title.clone_from(title);
                 self.title_entry_id = Some(id.clone());
+                self.title_provisional = *provisional;
             }
             Entry::Todos { phases, .. } => {
                 if self.todos != *phases {

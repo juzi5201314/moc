@@ -370,11 +370,12 @@ impl Entry {
                 at_ms,
                 enabled,
             },
-            EntryPayload::TitleChange { title } => Self::TitleChange {
+            EntryPayload::TitleChange { title, provisional } => Self::TitleChange {
                 id,
                 parent_id,
                 at_ms,
                 title,
+                provisional,
             },
             EntryPayload::Todos { phases } => Self::Todos {
                 id,

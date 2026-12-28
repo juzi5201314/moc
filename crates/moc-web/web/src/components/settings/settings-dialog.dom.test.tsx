@@ -897,6 +897,50 @@ it("Swarm 按类型显示继承的角色，跨角色选择保存引用并排除�
   }
 });
 
+it("Roles 在标题模型下方显示主模型回退开关并保存布尔值", () => {
+  const restore = stubModelPicker();
+  const save = vi.spyOn(settingsStore, "writeField").mockResolvedValue(true);
+  const path = ["models", "roles", "title_fallback_to_main"];
+  const defaults = { models: { roles: { title: "inherit", title_fallback_to_main: false } } };
+  const global: SettingsDocument = {
+    ...doc,
+    defaults,
+    inherited: defaults,
+    effective: defaults,
+    fields: [
+      {
+        tab: "Models",
+        path: ["models", "roles", "title"],
+        label: "Session Title",
+        description: "",
+        kind: { type: "text" },
+        advanced: false,
+      },
+      {
+        tab: "Models",
+        path,
+        label: "Title Fallback",
+        description: "",
+        kind: { type: "bool" },
+        advanced: false,
+      },
+    ],
+  };
+  useSettings.setState({ docs: { global }, scope: "global" });
+  useUi.setState({ settings: { open: true, section: "roles" } });
+  try {
+    const view = openDialog();
+    const picker = view.getByRole("button", { name: "Session Title" });
+    const toggle = view.getByRole("switch", { name: "Title Fallback" });
+    expect(picker.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(save).toHaveBeenCalledWith(path, true);
+  } finally {
+    save.mockRestore();
+    restore();
+  }
+});
 it("Browser 与 Roles 同步模型，校验浏览器路径时切换范围不串写", async () => {
   const restore = stubModelPicker();
   const browserDoc: SettingsDocument = {

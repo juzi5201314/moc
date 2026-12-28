@@ -357,6 +357,9 @@ pub enum Entry {
         parent_id: Option<String>,
         at_ms: u64,
         title: String,
+        /// 首条输入尚无主题，后续明确请求可替换这个临时标题。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        provisional: bool,
     },
     /// Todo 清单快照。
     Todos {
@@ -639,6 +642,7 @@ pub enum EntryPayload {
     },
     TitleChange {
         title: String,
+        provisional: bool,
     },
     Todos {
         phases: Vec<TodoPhase>,

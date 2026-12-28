@@ -816,9 +816,13 @@ export function RolesSection({ doc }: { doc: SettingsDocument }) {
             {t("ss.roles_subagents")}
           </h3>
           <Card>
-            {subagents.map((field) => (
-              <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
-            ))}
+            {subagents.map((field) =>
+              field.kind.type === "bool" ? (
+                <FieldRow key={field.path.join(".")} field={field} doc={doc} />
+              ) : (
+                <ModelSelectorRow key={field.path.join(".")} field={field} doc={doc} />
+              ),
+            )}
           </Card>
         </section>
       )}

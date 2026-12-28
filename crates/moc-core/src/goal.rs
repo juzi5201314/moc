@@ -333,15 +333,8 @@ pub(crate) async fn apply_action(
     {
         let title_target = {
             let state = record.state.lock().await;
-            (!state.session.is_subagent()
-                && crate::service::prompt::title::is_default_title(&state.session.title))
-            .then(|| {
-                (
-                    crate::session::persistence::TitleSnapshot::new(&record, &state, false),
-                    state.model.clone(),
-                    state.session.cwd.clone(),
-                )
-            })
+            crate::service::prompt::title::auto_snapshot(&record, &state)
+                .map(|snapshot| (snapshot, state.model.clone(), state.session.cwd.clone()))
         };
         if let Some((snapshot, session_model, cwd)) = title_target {
             let project_config = inner

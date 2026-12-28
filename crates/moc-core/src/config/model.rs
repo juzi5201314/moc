@@ -124,6 +124,7 @@ pub struct ModelRoles {
     pub plan_reviewer: String,
     pub explore: String,
     pub title: String,
+    pub title_fallback_to_main: bool,
     pub browser: String,
     pub image_gen: String,
 }
@@ -134,6 +135,7 @@ impl Default for ModelRoles {
             explore: ROLE_INHERIT.into(),
             plan_reviewer: ROLE_INHERIT.into(),
             title: ROLE_INHERIT.into(),
+            title_fallback_to_main: false,
             browser: ROLE_INHERIT.into(),
             image_gen: ROLE_NONE.into(),
         }

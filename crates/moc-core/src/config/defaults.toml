@@ -33,6 +33,8 @@ recent = 5
 [models.roles]
 explore = "inherit"
 title = "inherit"
+# 标题模型重试后仍失败时，改用当前会话的主模型生成标题
+title_fallback_to_main = false
 browser = "inherit"
 plan_reviewer = "inherit"
 image_gen = "none"
