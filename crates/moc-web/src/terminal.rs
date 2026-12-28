@@ -68,6 +68,24 @@ impl Default for Terminals {
 }
 
 impl Terminals {
+    pub(super) fn live_count(&self) -> usize {
+        self.inner
+            .lock()
+            .expect("终端表锁")
+            .items
+            .values()
+            .filter(|(terminal, _)| terminal.state.lock().expect("终端状态锁").exit.is_none())
+            .count()
+    }
+
+    pub(super) fn shutdown(&self) {
+        let items = std::mem::take(&mut self.inner.lock().expect("终端表锁").items);
+        for (terminal, _) in items.into_values() {
+            if terminal.state.lock().expect("终端状态锁").exit.is_none() {
+                terminal.kill();
+            }
+        }
+    }
     fn reap_stale_exited(&self) {
         let now = Instant::now();
         let mut inner = self.inner.lock().expect("终端表锁");

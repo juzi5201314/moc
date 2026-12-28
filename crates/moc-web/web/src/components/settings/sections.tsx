@@ -60,6 +60,7 @@ import {
 } from "@/store/prefs";
 import { allSessions, useSessions } from "@/store/sessions";
 import { useTabs } from "@/store/tabs";
+import { updateLabel, useUpdates } from "@/store/updates";
 import { FieldRow, fieldValues, isFieldOverridden, SettingRow } from "./field";
 import { FontPicker } from "./font-picker";
 import { SegmentedControl } from "./settings-controls";
@@ -479,11 +480,55 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               server ? `${server.server.name} ${server.server.version}` : t("sd.not_connected")
             }
           />
+          <UpdateSettings />
           <InfoRow label={t("ss.protocol")} value={server?.protocol_version ?? "—"} />
           <InfoRow label={t("ss.cwd")} value={cwd ?? "—"} mono />
         </Card>
       </section>
     </div>
+  );
+}
+
+function UpdateSettings() {
+  const t = useT();
+  const { status, act, connected, pending, setOpen } = useUpdates();
+  if (!status) return null;
+  if (status.phase === "unavailable")
+    return <InfoRow label={t("up.title")} value={t("up.unavailable")} />;
+  const label = updateLabel(status);
+  return (
+    <>
+      <SettingRow label={t("up.auto")} description={t("up.auto_hint")} compactControl>
+        <Switch
+          aria-label={t("up.auto")}
+          checked={status.autoCheck}
+          disabled={!connected || !!pending}
+          onCheckedChange={(enabled) => void act({ action: "auto_check", enabled })}
+        />
+      </SettingRow>
+      <SettingRow label={t("up.title")} compactControl>
+        <div className="flex flex-wrap justify-end gap-1">
+          {label && (
+            <Button variant="link" size="xs" onClick={() => setOpen(true)}>
+              {label}
+            </Button>
+          )}
+          {(!label || status.phase === "available" || status.phase === "failed") && (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={!connected || !!pending || status.phase === "checking"}
+              onClick={() => {
+                setOpen(true);
+                void act({ action: "check" });
+              }}
+            >
+              {t(status.phase === "checking" ? "up.checking" : "up.check")}
+            </Button>
+          )}
+        </div>
+      </SettingRow>
+    </>
   );
 }
 

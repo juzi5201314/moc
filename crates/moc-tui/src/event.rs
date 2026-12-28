@@ -33,6 +33,8 @@ pub struct TuiOptions {
     pub initial_prompt: Option<String>,
     /// 启动覆盖显示档位；工具的 Full 按简略处理，`None` 用偏好设置。
     pub detail: Option<DetailLevel>,
+    /// 来自启动器的产品更新状态，非交互前端不订阅。
+    pub updates: Option<tokio::sync::watch::Receiver<moc_shared::update::UpdateStatus>>,
 }
 
 /// 运行 TUI 直到退出。
@@ -93,6 +95,28 @@ pub async fn run(core: Arc<dyn TuiHost>, opts: TuiOptions) -> anyhow::Result<()>
         crate::queue::submit(&mut app, &connection, false);
     }
 
+    if let Some(mut updates) = opts.updates {
+        let events = events.clone();
+        moc_shared::task::spawn(async move {
+            let mut notified = None;
+            loop {
+                {
+                    let status = updates.borrow_and_update();
+                    if let Some(tag) = &status.target
+                        && notified.as_ref() != Some(tag)
+                    {
+                        notified = Some(tag.clone());
+                        let _ = events.send(AppEvent::Notice(
+                            t!("tui.event.new_version", tag = tag.as_str()).into_owned(),
+                        ));
+                    }
+                }
+                if updates.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let mut input = InputThread::spawn(app.win32_input);
     let result = event_loop(
         &mut guard,

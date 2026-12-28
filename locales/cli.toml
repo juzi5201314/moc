@@ -28,6 +28,13 @@ create_failed = { zh = "无法创建 %{path}", en = "Failed to create %{path}" }
 write_failed = { zh = "无法写入 %{path}", en = "Failed to write %{path}" }
 chmod_failed = { zh = "无法设置 %{path} 的权限", en = "Failed to set permissions on %{path}" }
 replace_failed = { zh = "无法替换 moc 可执行文件", en = "Failed to replace the moc executable" }
+install_busy = { zh = "另一个进程正在更新 moc，请稍后重试", en = "Another process is updating moc. Please try again later." }
+install_changed = { zh = "磁盘上的 moc 已更换，请先重启", en = "The moc executable has changed. Restart moc first." }
+install_access = { zh = "无法写入安装目录，请检查权限或文件占用", en = "Cannot write to the install directory. Check permissions and file locks." }
+rollback_failed = { zh = "安装失败且无法还原，旧版保存在 %{path}", en = "Installation and rollback failed. The previous executable is at %{path}" }
+download_size = { zh = "下载文件大小异常", en = "Unexpected download size" }
+invalid_release = { zh = "目标版本已变更，请重新检查更新", en = "Release changed. Check for updates again." }
+restart_failed = { zh = "无法重启 moc，请手动重新启动", en = "Could not restart moc. Please start it manually." }
 unsupported_self_update = { zh = "当前平台不支持自更新", en = "Self-update is not supported on this platform" }
 bad_tag = { zh = "无法解析版本号 %{tag}", en = "Cannot parse version %{tag}" }
 bad_current = { zh = "当前版本号无效", en = "Current version is invalid" }

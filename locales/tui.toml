@@ -1344,6 +1344,7 @@ no_exit_code = { zh = "no exit code", en = "no exit code" }
 exit_fmt = { zh = "exit %{code}", en = "exit %{code}" }
 
 [tui.event]
+new_version = { zh = "发现 moc 新版本 %{tag}，运行 moc update 即可更新", en = "moc %{tag} is available. Run moc update to install it." }
 unattended_approved = { zh = "无人值守模式：已自动批准计划并开始压缩执行。", en = "Unattended: plan auto-approved (compact & run)." }
 compacted_fmt = { zh = "已压缩：%{chain}", en = "Compacted: %{chain}" }
 compacted_with_model_fmt = { zh = "已压缩（%{model}）：%{chain}", en = "Compacted (%{model}): %{chain}" }

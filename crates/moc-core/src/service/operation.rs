@@ -189,6 +189,7 @@ struct ActiveSkillsOp {
 
 #[derive(Default)]
 struct RegistryInner {
+    restarting: bool,
     closing: std::collections::HashSet<String>,
     last_main: HashMap<String, String>,
     main_ops: HashMap<String, ActiveMainOp>,
@@ -215,9 +216,28 @@ impl Drop for Closing<'_> {
 }
 
 impl OperationRegistry {
+    /// 与所有操作的准入共用一把锁，防止检查空闲后从另一个标签页抢入提示。
+    pub(super) fn restart_activity(&self, reserve: bool) -> usize {
+        let mut inner = self.inner.lock();
+        let active = inner.main_ops.len()
+            + inner.btw_ops.values().map(HashMap::len).sum::<usize>()
+            + usize::from(
+                inner
+                    .skills_op
+                    .as_ref()
+                    .is_some_and(|op| op.session_id.is_none()),
+            )
+            + inner.closing.len()
+            + usize::from(inner.restarting);
+        if reserve && active == 0 {
+            inner.restarting = true;
+        }
+        active
+    }
     pub(crate) fn close_idle<'a>(&'a self, sid: &'a str) -> Result<Closing<'a>, RpcError> {
         let mut inner = self.inner.lock();
-        if inner.main_ops.contains_key(sid)
+        if inner.restarting
+            || inner.main_ops.contains_key(sid)
             || inner.btw_ops.get(sid).is_some_and(|ops| !ops.is_empty())
             || !inner.closing.insert(sid.to_owned())
         {
@@ -327,7 +347,8 @@ impl OperationRegistry {
             return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
         let mut inner = self.inner.lock();
-        if shutdown.is_cancelled()
+        if inner.restarting
+            || shutdown.is_cancelled()
             || predecessor.is_some_and(|id| {
                 inner
                     .last_main
@@ -454,7 +475,7 @@ impl OperationRegistry {
             return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
         let mut inner = self.inner.lock();
-        if inner.closing.contains(&session_id) {
+        if inner.restarting || inner.closing.contains(&session_id) {
             return Err(RpcError::of(RpcErrorCode::SessionBusy));
         }
         let bucket = inner.btw_ops.entry(session_id.clone()).or_default();
@@ -507,7 +528,7 @@ impl OperationRegistry {
             return Err(RpcError::of(RpcErrorCode::RequestCancelled));
         }
         let mut inner = self.inner.lock();
-        if inner.skills_op.is_some() {
+        if inner.restarting || inner.skills_op.is_some() {
             return Err(RpcError::of(RpcErrorCode::SessionBusy));
         }
         if let Some(sid) = session_id.as_deref()
@@ -802,4 +823,42 @@ impl OperationRegistry {
             self.slot_changed(sid, None);
         }
     }
+}
+
+#[test]
+fn update_restart_reservation_blocks_all_new_operations_only_when_idle() {
+    let operations = Arc::new(OperationRegistry::default());
+    let shutdown = CancellationToken::new();
+    let main = operations
+        .try_admit_main_internal("first".into(), &shutdown)
+        .unwrap();
+    assert_eq!(operations.restart_activity(true), 1);
+    let btw = operations
+        .try_admit_btw_internal("second".into(), 1, &shutdown)
+        .unwrap();
+    drop(main);
+    assert_eq!(operations.restart_activity(true), 1);
+    drop(btw);
+    assert_eq!(operations.restart_activity(false), 0);
+    let skills = operations
+        .try_admit_skills_internal(None, &shutdown)
+        .unwrap();
+    assert_eq!(operations.restart_activity(true), 1);
+    drop(skills);
+    assert_eq!(operations.restart_activity(true), 0);
+    assert!(
+        operations
+            .try_admit_main_internal("first".into(), &shutdown)
+            .is_err()
+    );
+    assert!(
+        operations
+            .try_admit_btw_internal("second".into(), 1, &shutdown)
+            .is_err()
+    );
+    assert!(
+        operations
+            .try_admit_skills_internal(None, &shutdown)
+            .is_err()
+    );
 }

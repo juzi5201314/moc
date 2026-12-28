@@ -84,6 +84,7 @@ export default defineConfig({
     proxy: {
       "/ws": { target: "ws://127.0.0.1:7432", ws: true },
       "/pty": { target: "ws://127.0.0.1:7432", ws: true },
+      "/updates": { target: "http://127.0.0.1:7432", ws: true },
       "/browser/": { target: "ws://127.0.0.1:7432", ws: true },
       "/auth": "http://127.0.0.1:7432",
       "/commands.json": "http://127.0.0.1:7432",

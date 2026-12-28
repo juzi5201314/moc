@@ -119,6 +119,21 @@ impl moc_web_host::WebHost for Core {
         Core::server(self, options).into_handle()
     }
 
+    fn restart_activity(
+        &self,
+        confirmed_jobs: Option<usize>,
+    ) -> moc_shared::host::BoxFuture<'_, (usize, usize)> {
+        Box::pin(async move {
+            let runtimes = self.inner.runtimes.lock().await;
+            let jobs = runtimes
+                .values()
+                .map(|rt| rt.jobs.running_count())
+                .sum::<usize>();
+            let reserve = confirmed_jobs.is_some_and(|n| jobs <= n);
+            (self.inner.operations.restart_activity(reserve), jobs)
+        })
+    }
+
     fn session_uploads_dir<'a>(
         &'a self,
         session_id: &'a str,

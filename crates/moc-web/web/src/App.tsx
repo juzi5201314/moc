@@ -30,6 +30,7 @@ import { selectSessionPanel, usePanel } from "@/store/panel";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
 import { popSubagentFocus, useUi } from "@/store/ui";
+import { connectUpdates, useUpdates } from "@/store/updates";
 import "@/store/browser";
 import "@/store/composer-persist";
 import "@/store/connection";
@@ -64,6 +65,7 @@ const FeaturesDialog = lazy(() =>
 const DoctorDialog = lazy(() =>
   import("@/components/dialogs/doctor-dialog").then((m) => ({ default: m.DoctorDialog })),
 );
+const UpdateDialog = lazy(() => import("@/components/dialogs/update-dialog"));
 const MonitorDialog = lazy(() =>
   import("@/components/dialogs/monitor-dialog").then((m) => ({ default: m.MonitorDialog })),
 );
@@ -128,6 +130,7 @@ export function App() {
   const quickOpen = useUi((state) => state.quickOpen);
   const featuresOpen = useUi((state) => state.features);
   const doctorOpen = useUi((state) => state.doctor);
+  const updateOpen = useUpdates((state) => state.open);
   const monitorOpen = useUi((state) => state.monitor);
   const contextDialogOpen = useUi((state) => state.contextDialog !== null);
   const settingsOpen = useUi((state) => state.settings.open);
@@ -156,6 +159,8 @@ export function App() {
     rpc.connect();
     return () => rpc.dispose();
   }, []);
+
+  useEffect(connectUpdates, []);
 
   useEffect(() => {
     if (!active && needsDraft) createQuickSession(undefined, "init");
@@ -347,6 +352,9 @@ export function App() {
                 {(Settings) => <Settings />}
               </SettingsContent>
             </SettingsFrame>
+          </LazyModal>
+          <LazyModal active={updateOpen}>
+            <UpdateDialog />
           </LazyModal>
           <SessionAlertSyncHost />
           <SketchModalHost />

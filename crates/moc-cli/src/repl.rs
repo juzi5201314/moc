@@ -40,7 +40,7 @@ pub async fn run(
     args: CliArgs,
     frontend: crate::Frontend,
     web_log_path: Option<PathBuf>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<crate::restart::Restart>> {
     // json / stream-json 约定 stdout 始终可解析：提示前的任何失败（配置、
     // 会话建立、stdin 为空等）也落一行错误汇总；CliExit 的结果对象已在
     // finish_print 输出过，不重复。
@@ -59,7 +59,7 @@ async fn run_inner(
     args: CliArgs,
     frontend: crate::Frontend,
     web_log_path: Option<PathBuf>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<crate::restart::Restart>> {
     if frontend == crate::Frontend::Acp {
         validate_acp_args(&args)?;
     }
@@ -71,7 +71,7 @@ async fn run_inner(
                 model.selector, model.display_name, model.context_window
             );
         }
-        return Ok(());
+        return Ok(None);
     }
     let core = Core::new(config).context(t!("cli.repl.core_init_failed").to_string())?;
     // 每个 CLI 进程只启动一个内核。平台辅助命令没有会话上下文，启动时再取最新全局策略。
@@ -99,7 +99,7 @@ async fn run_inner(
         result = run_frontend(Arc::clone(&core), args, frontend, web_log_path) => result,
         signal = termination_signal() => {
             eprintln!("{}", t!("cli.repl.signal_exit", signal = signal));
-            Ok(())
+            Ok(None)
         }
     };
     core.shutdown().await;
@@ -156,7 +156,7 @@ async fn run_frontend(
     args: CliArgs,
     frontend: crate::Frontend,
     web_log_path: Option<PathBuf>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<crate::restart::Restart>> {
     if frontend == crate::Frontend::Acp {
         #[cfg(feature = "acp")]
         {
@@ -168,7 +168,8 @@ async fn run_frontend(
                     plan: args.plan,
                 },
             )
-            .await;
+            .await
+            .map(|()| None);
         }
         #[cfg(not(feature = "acp"))]
         {
@@ -179,25 +180,42 @@ async fn run_frontend(
     if frontend == crate::Frontend::Web {
         #[cfg(feature = "web")]
         {
+            let mut args = args;
+            let generated = args.token == Some(None);
+            if std::env::args_os()
+                .nth(1)
+                .is_some_and(|arg| arg == crate::restart::ENTRY)
+            {
+                crate::restart::restore(&mut args, std::io::stdin().lock())?;
+            }
             let token = args
                 .token
                 .map(|value| value.unwrap_or_else(moc_web::generate_token));
+            // Linux 替换后 current_exe 可能带 (deleted)，必须在启动时就记下原路径。
+            let exe = std::env::current_exe()?;
+            let updates = crate::update::Service::start(core.config_home(), exe.clone());
             let (port, fallback) = match args.port {
                 Some(port) => (port, false),
                 None => (moc_web::DEFAULT_PORT, true),
             };
             let open_browser = !args.no_open;
-            return moc_web::run(
+            let port = moc_web::run(
                 core,
                 moc_web::WebOptions {
                     port,
                     fallback,
-                    token,
+                    token: token.clone(),
                     open_browser,
                     log_path: web_log_path,
                 },
+                Arc::new(updates),
             )
-            .await;
+            .await?;
+            return Ok(Some(crate::restart::Restart {
+                exe,
+                port,
+                generated_token: token.filter(|_| generated),
+            }));
         }
         #[cfg(not(feature = "web"))]
         {
@@ -208,9 +226,13 @@ async fn run_frontend(
     let _ = web_log_path;
     #[cfg(feature = "tui")]
     if use_tui(&args) {
-        return moc_tui::run(core, tui_options(&args)).await;
+        use moc_shared::update::UpdateService;
+        let updates = crate::update::Service::start(core.config_home(), std::env::current_exe()?);
+        let mut opts = tui_options(&args);
+        opts.updates = Some(updates.subscribe());
+        return moc_tui::run(core, opts).await.map(|()| None);
     }
-    run_embedded(core, args).await
+    run_embedded(core, args).await.map(|()| None)
 }
 
 /// 等 SIGTERM / SIGHUP 到来，返回信号名（清理由调用方负责）。
@@ -278,6 +300,7 @@ fn tui_options(args: &CliArgs) -> moc_tui::TuiOptions {
         resume,
         initial_prompt: args.prompt.clone(),
         detail: args.detail.map(Into::into),
+        updates: None,
     }
 }
 

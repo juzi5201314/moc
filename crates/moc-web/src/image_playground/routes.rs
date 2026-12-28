@@ -2233,6 +2233,10 @@ impl Drop for FlightGuard {
 }
 
 impl ImagePlaygroundService {
+    pub(crate) fn active_count(&self) -> usize {
+        self.flights.lock().expect("flights lock").len()
+    }
+
     pub(crate) fn register_flight(&self, session_id: &str) -> FlightGuard {
         let flight_id = self.next_flight_id.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancellationToken::new();

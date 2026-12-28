@@ -35,6 +35,9 @@ pub trait WebHost: Send + Sync + 'static {
     fn sandbox_support(&self) -> SandboxSupport;
     fn browser_manager(&self) -> Arc<moc_browser::BrowserManager>;
     fn server(&self, options: ServerOptions) -> CoreServerHandle;
+    /// 查询所有会话的（活动操作、运行中作业）数量。传入已确认的作业数时，
+    /// 若空闲且没有新增作业，在同一次判定内封住后续操作准入。
+    fn restart_activity(&self, confirmed_jobs: Option<usize>) -> BoxFuture<'_, (usize, usize)>;
     fn session_uploads_dir<'a>(
         &'a self,
         session_id: &'a str,

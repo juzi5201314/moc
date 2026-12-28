@@ -31,6 +31,7 @@ import {
 import { toast } from "sonner";
 import { IconButton } from "@/components/common/icon-button";
 import { FOLD_HEIGHT_LIMIT, FoldPanel } from "@/components/common/motion";
+import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -81,6 +82,7 @@ import { groupWorkspaces, pinTodoSessions, useSessions } from "@/store/sessions"
 import { useTabs } from "@/store/tabs";
 import { useSessionCompacting, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
+import { updateLabel, useUpdates } from "@/store/updates";
 import { SEARCH_VISIBLE_SESSIONS, SessionPagingRow } from "./session-paging";
 
 /** 每个工作区默认展示的会话数；更多的按段折叠在「More」后面。 */
@@ -178,6 +180,25 @@ export function ConnectionBadge() {
         {connectionTip(status, handshakeError, everOnline, server)}
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+function UpdateLink() {
+  useT();
+  const status = useUpdates((s) => s.status);
+  const label = status && updateLabel(status);
+  if (!label) return null;
+  return (
+    <Button
+      size="xs"
+      variant="link"
+      className="min-w-0 shrink"
+      title={label}
+      aria-haspopup="dialog"
+      onClick={() => useUpdates.getState().setOpen(true)}
+    >
+      <span className="truncate">{label}</span>
+    </Button>
   );
 }
 
@@ -870,8 +891,9 @@ export function WorkspaceSidebar() {
         )}
       </div>
 
-      <div className="flex h-12 shrink-0 items-center pr-2.5 pl-5">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 pr-2.5 pl-5">
         <ConnectionBadge />
+        <UpdateLink />
       </div>
     </nav>
   );

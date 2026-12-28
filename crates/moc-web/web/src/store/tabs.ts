@@ -6,6 +6,22 @@ import { routeOf } from "@/lib/route";
 const LAST_SESSION_KEY = "moc-web-last-session";
 const LEGACY_TABS_KEY = "moc-web-tabs";
 const DRAFT = "draft-session";
+const UPDATE_SESSION_KEY = "moc-web-update-session";
+
+/** 更新会同时刷新多个页面，每页的活动会话只交给本页的下一次加载。 */
+export function rememberUpdateSession() {
+  sessionStorage.setItem(UPDATE_SESSION_KEY, useTabs.getState().active ?? DRAFT);
+}
+
+function takeUpdateSession() {
+  try {
+    const id = sessionStorage.getItem(UPDATE_SESSION_KEY);
+    if (id) sessionStorage.removeItem(UPDATE_SESSION_KEY);
+    return id;
+  } catch {
+    return null;
+  }
+}
 
 function lastSession(): string | null {
   try {
@@ -25,8 +41,7 @@ function lastSession(): string | null {
   }
 }
 
-function loadTabs() {
-  const id = lastSession();
+function loadTabs(id = lastSession()) {
   return id && id !== DRAFT ? { open: [id], active: id } : { open: [], active: null };
 }
 
@@ -42,8 +57,9 @@ export type TabsState = {
 };
 
 export const useTabs = create<TabsState>()((set, get) => {
-  const initial = loadTabs();
-  let restoring = initial.active !== null;
+  const previous = takeUpdateSession();
+  const initial = loadTabs(previous ?? lastSession());
+  let restoring = !previous && initial.active !== null;
   const select = (id: string) => {
     restoring = false;
     localStorage.setItem(LAST_SESSION_KEY, id);

@@ -89,7 +89,7 @@ fn main() -> anyhow::Result<()> {
     }
     // 其余参数保持平铺；`moc web` / `moc acp` 只剥掉位置上的子命令名。
     let frontend = match argv.get(1).map(String::as_str) {
-        Some("web") => Some(moc_cli::Frontend::Web),
+        Some("web" | moc_cli::restart::ENTRY) => Some(moc_cli::Frontend::Web),
         Some("acp") => Some(moc_cli::Frontend::Acp),
         _ => None,
     };
@@ -112,6 +112,7 @@ fn main() -> anyhow::Result<()> {
             }
             Err(error)
         }
-        ok => ok,
+        Ok(Some(restart)) => restart.launch(),
+        Ok(None) => Ok(()),
     }
 }

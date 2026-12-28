@@ -17,6 +17,7 @@ mod fonts;
 mod fsraw;
 mod image_playground;
 mod terminal;
+mod updates;
 mod uploads;
 mod widget_host;
 
@@ -60,8 +61,12 @@ pub struct WebOptions {
     pub log_path: Option<std::path::PathBuf>,
 }
 
-/// 启动 Web 前端，直到进程退出。
-pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<()> {
+/// 启动 Web 前端。仅在用户确认重启后正常返回实际监听端口（包括随机端口）。
+pub async fn run(
+    core: Arc<dyn WebHost>,
+    options: WebOptions,
+    service: Arc<dyn moc_shared::update::UpdateService>,
+) -> anyhow::Result<u16> {
     let (listener, fell_back) = listen(options.port, options.fallback)
         .await
         .with_context(|| t!("web.err.bind_failed", port = options.port).into_owned())?;
@@ -76,10 +81,17 @@ pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<
 
     let server = core.server(bridge::options());
     let activity = Arc::new(tokio::sync::Notify::new());
+    let restart = tokio_util::sync::CancellationToken::new();
+    let terminals = terminal::Terminals::default();
     let state = AppState {
         core,
-        server,
-        terminals: terminal::Terminals::default(),
+        server: server.clone(),
+        updates: updates::Updates {
+            service,
+            restart: restart.clone(),
+            writes: Arc::default(),
+        },
+        terminals: terminals.clone(),
         fonts: fonts::FontStore::default(),
         image_playground: image_playground::ImagePlaygroundService::default(),
         activity: Arc::clone(&activity),
@@ -112,10 +124,17 @@ pub async fn run(core: Arc<dyn WebHost>, options: WebOptions) -> anyhow::Result<
         }
     }
     println!("{}", t!("web.err.stop_hint"));
-    let result = axum::serve(listener, routes(state, options.token.map(Arc::from))).await;
+    let serving = axum::serve(listener, routes(state, options.token.map(Arc::from)))
+        .with_graceful_shutdown(restart.clone().cancelled_owned());
+    // 先让重启请求收到响应。长时间占用的 HTTP 流不能阻止端口交接。
+    tokio::select! {
+        result = std::future::IntoFuture::into_future(serving) => result?,
+        _ = async { restart.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(2)).await; } => {}
+    }
     reclaim_task.abort();
-    result?;
-    Ok(())
+    server.shutdown();
+    terminals.shutdown();
+    Ok(addr.port())
 }
 
 /// 空闲时归还 ELF 只读文件页（`.text`/`.rodata`，含内嵌前端归档与未用词表），
@@ -166,6 +185,7 @@ struct AppState {
     fonts: fonts::FontStore,
     /// Image Playground 并发与取消协调器。
     pub(crate) image_playground: image_playground::ImagePlaygroundService,
+    updates: updates::Updates,
     /// 收到非监控轮询请求时唤醒空闲页回收计时器。
     activity: Arc<tokio::sync::Notify>,
 }
@@ -183,6 +203,9 @@ fn routes(state: AppState, token: Option<Arc<str>>) -> Router {
     // 敏感接口统一在升级 WebSocket、读取请求体之前检查访问权限。
     let app = Router::new()
         .route("/ws", get(ws_handler))
+        .route("/updates/ws", get(updates::subscribe))
+        .route("/updates/notes", get(updates::notes))
+        .route("/updates", post(updates::act))
         .route("/features.json", get(api::features))
         .route("/doctor.json", get(api::doctor))
         .route("/reports.json", get(api::reports))
@@ -243,6 +266,18 @@ async fn track_activity(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
+    let _guard =
+        if request.method() != axum::http::Method::GET && request.uri().path() != "/updates" {
+            let Ok(guard) = state.updates.writes.try_read() else {
+                return StatusCode::CONFLICT.into_response();
+            };
+            if state.updates.restart.is_cancelled() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            Some(guard)
+        } else {
+            None
+        };
     if request.uri().path() != "/procstats.json" {
         state.activity.notify_one();
     }
