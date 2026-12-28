@@ -108,6 +108,7 @@ async fn new_session_methods_are_dispatched_to_core() {
             execution_engine: None,
             execution_model: None,
             auto_execute: true,
+            accept_risk: None,
         })
         .await
         .expect_err("脚本 core 不实现计划批准");

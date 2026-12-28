@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 34a05850769432c3
+// schema sha256: 70b6f2263c9b4667
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1021,9 +1021,24 @@ export type PlanAction =
   | "restore";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheckScope".
+ */
+export type PlanCheckScope = "fact" | "implementation";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheckStatus".
+ */
+export type PlanCheckStatus = "pending" | "verified" | "dismissed" | "acceptance" | "needs_input";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanDisposition".
  */
 export type PlanDisposition = "open" | "resolved" | "dismissed" | "suggested";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanEvidenceKind".
+ */
+export type PlanEvidenceKind = "source" | "probe" | "change" | "external";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanSeverity".
@@ -1047,6 +1062,11 @@ export type PlanStatus =
   | "superseded";
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewRecovery".
+ */
+export type PlanReviewRecovery = "legacy_limitations" | "from_child" | "unavailable";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "PlanReviewPhase".
  */
 export type PlanReviewPhase =
@@ -1055,6 +1075,7 @@ export type PlanReviewPhase =
   | "verifying"
   | "arbitrating"
   | "checking_impossibility"
+  | "needs_input"
   | "passed"
   | "impossible"
   | "cancelled"
@@ -5777,6 +5798,15 @@ export interface PingResult {
   server_time_ms: number;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanAcceptance".
+ */
+export interface PlanAcceptance {
+  expected: string;
+  line: number;
+  step: string;
+}
+/**
  * 一条计划批注。
  *
  * 批注锚定在某个计划版本的行区间上：`body` 是用户写的整段正文，允许在其中
@@ -5807,6 +5837,46 @@ export interface PlanAnnotation {
    * 锚定区间起始行（1-based，含）。
    */
   start_line: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheck".
+ */
+export interface PlanCheck {
+  acceptance?: PlanAcceptance | null;
+  basis: string;
+  claim: string;
+  id: string;
+  impact: string;
+  /**
+   * 复核时提出外部依赖，只有仲裁者能将其确认为用户阻塞。
+   */
+  question?: string | null;
+  scope: PlanCheckScope;
+  source?: string | null;
+  status: PlanCheckStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanCheckCounts".
+ */
+export interface PlanCheckCounts {
+  acceptance: number;
+  dismissed: number;
+  needs_input: number;
+  pending: number;
+  verified: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanEvidence".
+ */
+export interface PlanEvidence {
+  alternative?: string | null;
+  id: string;
+  kind: PlanEvidenceKind;
+  method: string;
+  result: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5887,9 +5957,30 @@ export interface PlanPageParams {
  * via the `definition` "PlanReview".
  */
 export interface PlanReview {
+  action?: PlanReviewAction | null;
+  /**
+   * 仅当原交接仍可继续时显示恢复入口；终止裁决和旧验证失败必须重审。
+   */
+  can_resume?: boolean;
   focus?: string | null;
+  recovery?: PlanReviewRecovery | null;
   rounds: PlanReviewRound[];
   summary: PlanReviewSummary;
+}
+/**
+ * 在用户打开确认时冻结；即使同版计划被拒绝再恢复，原操作也会失效。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewAction".
+ */
+export interface PlanReviewAction {
+  checkpoint: string;
+  plan_id: string;
+  review_id: string;
+  round: number;
+  session_id: string;
+  submission: string;
+  version: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5897,12 +5988,23 @@ export interface PlanReview {
  */
 export interface PlanReviewRound {
   arbitration: boolean;
+  checks?: PlanCheck[];
+  evidence?: PlanEvidence[];
   findings: PlanFinding[];
   limitations: string[];
   plan_id?: string | null;
   response?: string | null;
   round: number;
   summary: string;
+  supplement?: PlanReviewInput | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewInput".
+ */
+export interface PlanReviewInput {
+  ids: string[];
+  text: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5918,6 +6020,7 @@ export interface PlanReviewSummary {
    */
   agent_id?: string | null;
   base_plan_id?: string | null;
+  checks?: PlanCheckCounts | null;
   cost_microusd?: number | null;
   detail: string;
   elapsed_ms: number;
@@ -5932,6 +6035,14 @@ export interface PlanReviewSummary {
   started_at_ms: number;
   suggestions: number;
   tokens: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PlanReviewSupplement".
+ */
+export interface PlanReviewSupplement {
+  action: PlanReviewAction;
+  text: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -7717,6 +7828,10 @@ export interface SessionPauseResult {
  * via the `definition` "SessionPlanApproveParams".
  */
 export interface SessionPlanApproveParams {
+  /**
+   * 用户明确确认当前审查中尚未核实的风险；与是否自动发出执行提示无关。
+   */
+  accept_risk?: PlanReviewAction | null;
   action: PlanAction;
   /**
    * 批准产生执行提示时由 Core 直接在目标会话启动执行操作；默认 `true`。
@@ -7842,6 +7957,7 @@ export interface SessionPlanReviewParams {
   model?: string | null;
   plan_id: string;
   session_id: string;
+  supplement?: PlanReviewSupplement | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

@@ -7327,6 +7327,28 @@
       ],
       "type": "object"
     },
+    "PlanAcceptance": {
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "step",
+        "expected"
+      ],
+      "type": "object"
+    },
     "PlanAction": {
       "description": "用户对计划的处理动作。",
       "oneOf": [
@@ -7383,12 +7405,160 @@
       ],
       "type": "object"
     },
+    "PlanCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanAcceptance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "basis": {
+          "type": "string"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "impact": {
+          "type": "string"
+        },
+        "question": {
+          "description": "复核时提出外部依赖，只有仲裁者能将其确认为用户阻塞。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/PlanCheckScope"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/PlanCheckStatus"
+        }
+      },
+      "required": [
+        "id",
+        "scope",
+        "claim",
+        "impact",
+        "status",
+        "basis"
+      ],
+      "type": "object"
+    },
+    "PlanCheckCounts": {
+      "properties": {
+        "acceptance": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dismissed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needs_input": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pending",
+        "verified",
+        "dismissed",
+        "acceptance",
+        "needs_input"
+      ],
+      "type": "object"
+    },
+    "PlanCheckScope": {
+      "enum": [
+        "fact",
+        "implementation"
+      ],
+      "type": "string"
+    },
+    "PlanCheckStatus": {
+      "enum": [
+        "pending",
+        "verified",
+        "dismissed",
+        "acceptance",
+        "needs_input"
+      ],
+      "type": "string"
+    },
     "PlanDisposition": {
       "enum": [
         "open",
         "resolved",
         "dismissed",
         "suggested"
+      ],
+      "type": "string"
+    },
+    "PlanEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "alternative": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PlanEvidenceKind"
+        },
+        "method": {
+          "type": "string"
+        },
+        "result": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "method",
+        "result"
+      ],
+      "type": "object"
+    },
+    "PlanEvidenceKind": {
+      "enum": [
+        "source",
+        "probe",
+        "change",
+        "external"
       ],
       "type": "string"
     },
@@ -7577,10 +7747,34 @@
     },
     "PlanReview": {
       "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "can_resume": {
+          "description": "仅当原交接仍可继续时显示恢复入口；终止裁决和旧验证失败必须重审。",
+          "type": "boolean"
+        },
         "focus": {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "recovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewRecovery"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "rounds": {
@@ -7599,6 +7793,65 @@
       ],
       "type": "object"
     },
+    "PlanReviewAction": {
+      "additionalProperties": false,
+      "description": "在用户打开确认时冻结；即使同版计划被拒绝再恢复，原操作也会失效。",
+      "properties": {
+        "checkpoint": {
+          "type": "string"
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "review_id": {
+          "type": "string"
+        },
+        "round": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "submission": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_id",
+        "plan_id",
+        "version",
+        "submission",
+        "checkpoint",
+        "review_id",
+        "round"
+      ],
+      "type": "object"
+    },
+    "PlanReviewInput": {
+      "properties": {
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ids",
+        "text"
+      ],
+      "type": "object"
+    },
     "PlanReviewPhase": {
       "enum": [
         "reviewing",
@@ -7606,6 +7859,7 @@
         "verifying",
         "arbitrating",
         "checking_impossibility",
+        "needs_input",
         "passed",
         "impossible",
         "cancelled",
@@ -7614,10 +7868,30 @@
       ],
       "type": "string"
     },
+    "PlanReviewRecovery": {
+      "enum": [
+        "legacy_limitations",
+        "from_child",
+        "unavailable"
+      ],
+      "type": "string"
+    },
     "PlanReviewRound": {
       "properties": {
         "arbitration": {
           "type": "boolean"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/PlanCheck"
+          },
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/PlanEvidence"
+          },
+          "type": "array"
         },
         "findings": {
           "items": {
@@ -7650,6 +7924,16 @@
         },
         "summary": {
           "type": "string"
+        },
+        "supplement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -7681,6 +7965,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "checks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanCheckCounts"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "cost_microusd": {
@@ -7767,6 +8061,22 @@
         "resolved",
         "suggestions",
         "detail"
+      ],
+      "type": "object"
+    },
+    "PlanReviewSupplement": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PlanReviewAction"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "text"
       ],
       "type": "object"
     },
@@ -11309,6 +11619,17 @@
       "additionalProperties": false,
       "description": "计划批准参数。",
       "properties": {
+        "accept_risk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "用户明确确认当前审查中尚未核实的风险；与是否自动发出执行提示无关。"
+        },
         "action": {
           "$ref": "#/$defs/PlanAction"
         },
@@ -11495,6 +11816,16 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "supplement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReviewSupplement"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
