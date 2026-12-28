@@ -219,6 +219,15 @@ pub trait AgentService: Send + Sync + 'static {
         ready_ok(Empty {})
     }
 
+    /// 读取或修改持久队列。旧服务端不支持，不能退回客户端自动重发。
+    fn session_queue(
+        &self,
+        _ctx: RequestContext,
+        _params: crate::SessionQueueParams,
+    ) -> ServiceFuture<'_, Result<crate::SessionQueueResult, RpcError>> {
+        not_supported()
+    }
+
     /// 提交待处理交互的结构化结算（ask / 权限确认）。
     fn session_interaction_reply(
         &self,

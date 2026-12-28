@@ -851,6 +851,24 @@ thinking = { zh = "Thinking", en = "Thinking" }
 sep = { zh = " · ", en = " · " }
 
 [tui.queue]
+saving = { zh = "正在保存待发消息…", en = "Saving queued message…" }
+unsupported = { zh = "当前 Core 不支持持久队列，输入已保留。", en = "This Core does not support durable queues. Your input was kept." }
+unsynced = { zh = "尚未确认前置任务，已保留输入，请核对后再提交。", en = "Waiting for task identity. Check your draft before submitting again." }
+unknown = { zh = "发送结果未确认，请核对历史和队列后再决定是否取回草稿。", en = "Delivery unknown. Check history and the queue before retrieving the draft." }
+draft = { zh = "草稿 · ", en = "Draft · " }
+unconfirmed = { zh = "未确认 · ", en = "Unconfirmed · " }
+send_now = { zh = "立即发送", en = "Send now" }
+invalid = { zh = "无法无损取回这条消息，原项已保留。", en = "Cannot restore the complete draft. The queued item was kept." }
+recovered = { zh = "已取回草稿，未自动发送。", en = "Draft recovered. Nothing was sent." }
+missing = { zh = "暂停：未恢复临时命令", en = "Paused: shell command not restored" }
+interrupted = { zh = "暂停：请恢复原任务", en = "Paused: resume the original task" }
+failed = { zh = "暂停：前置任务失败", en = "Paused: previous task failed" }
+review = { zh = "暂停：等待计划执行", en = "Paused: awaiting plan execution" }
+impossible = { zh = "暂停：目标不可实现，未执行计划", en = "Paused: impossible goal, plan not executed" }
+invalid_input = { zh = "暂停：请检查输入或附件", en = "Paused: check input or attachments" }
+unverified = { zh = "暂停：无法确认前置任务", en = "Paused: preceding task unverified" }
+storage = { zh = "暂停：请检查队列存储", en = "Paused: check queue storage" }
+submitting = { zh = "正在提交", en = "Submitting" }
 skills_busy = { zh = "正在维护 skills 摘要，完成或取消后才能发送消息。", en = "Skills summary maintenance is running; messages can be sent once it finishes or is cancelled." }
 read_only = { zh = "当前会话只读：另一个 moc 进程正在写入，关闭后即可操作。", en = "Session is read-only: another moc process holds the edit lock; close it to continue." }
 no_images = { zh = "bash 命令不支持附带图片，请先移除图片。", en = "Bash commands do not support images; remove them first." }

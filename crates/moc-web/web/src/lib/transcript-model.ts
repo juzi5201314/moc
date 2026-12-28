@@ -386,6 +386,9 @@ export type SessionView = {
   running: boolean;
   /** Core 当前正在执行的主操作 ID（用于跨连接定向 `session/cancel`）。 */
   activeOperationId: string | null;
+  /** Core 主槽直到原子交接或明确释放前一直有效。 */
+  mainOperationId?: string | null;
+  submittingEntryId?: string | null;
   activeOperationKind: OperationKind | null;
   live: LiveTurn | null;
   /** 最近结束的 generation；只由 prompt_rewound 消费。 */
@@ -436,6 +439,7 @@ export function createView(info: SessionInfo): SessionView {
     olderFailed: false,
     running: false,
     activeOperationId: null,
+    mainOperationId: null,
     activeOperationKind: null,
     live: null,
     rewindable: null,
@@ -2282,7 +2286,11 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       view.activeOperationId = null;
       view.activeOperationKind = null;
       break;
+    case "main_slot_changed":
+      view.mainOperationId = update.operation_id ?? null;
+      break;
     case "operation_started":
+      view.mainOperationId = update.operation_id;
       view.running = true;
       view.activeOperationId = update.operation_id;
       view.activeOperationKind = update.kind;
@@ -2318,6 +2326,9 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
       }
       break;
     }
+    case "queue_changed":
+      view.submittingEntryId = update.queue.submitting_entry_id;
+      break;
     case "user_message_committed": {
       if (!isPlainUserEntry(update.entry)) break;
       const already = view.blocks.some(
@@ -2329,9 +2340,13 @@ export function applyUpdate(view: SessionView, update: SessionUpdate, now = Date
         (block): block is Extract<Block, { kind: "user" }> => block.kind === "user",
       );
       if (!userBlock) break;
-      // 优先回填本端乐观插入的未绑定用户块，避免双份渲染。
+      // 队列项没有本地乐观块；即使正文完全相同也必须保留两个条目。
       let bound = false;
-      for (let index = view.blocks.length - 1; index >= 0; index -= 1) {
+      for (
+        let index = view.blocks.length - 1;
+        index >= 0 && view.submittingEntryId !== update.entry.id;
+        index -= 1
+      ) {
         const block = view.blocks[index];
         if (block.kind === "footer") break;
         if (block.kind !== "user") continue;

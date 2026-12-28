@@ -78,6 +78,13 @@ pub struct PromptState {
     pub cursor: usize,
     pastes: Vec<PasteChip>,
     pub images: Vec<ImageChip>,
+    /// 取回的独立提示不能再次解释为命令、Shell 或 Steer。
+    pub independent: bool,
+    pub mode: Option<moc_protocol::PromptMode>,
+    /// 已从队列取回的独立草稿，直到明确提交或清空才删除磁盘副本。
+    pub(crate) recovery: Option<std::path::PathBuf>,
+    // 远端附件的文件路径、精度及图片源不一定能由本地剪贴板芯片表示。
+    references: Vec<(String, InputPart)>,
     /// 已提交消息引用过的图片 chip：历史里的 `[image#N]` 召回时靠它还原。
     /// 以历史正文指纹为键，跨进程载入的同号占位不会错绑到别的图片；
     /// 进程级内存数据，不持久化；重启后载入的旧条目占位仅显示为 `[图片]`。
@@ -106,8 +113,34 @@ impl PromptState {
         }
     }
 
+    pub fn from_queue(prompt: &moc_protocol::QueuePrompt) -> Option<Self> {
+        let mut draft = Self {
+            independent: true,
+            mode: prompt.mode,
+            ..Self::default()
+        };
+        for part in &prompt.input {
+            let label = match part {
+                InputPart::Text { text } => {
+                    draft.text.push_str(text);
+                    continue;
+                }
+                InputPart::File { name, .. } => format!("file:{name}"),
+                InputPart::Image { .. } => "image".to_owned(),
+            };
+            let marker = format!("[{label}#{}]", draft.chip_id());
+            draft.text.push_str(&marker);
+            draft.references.push((marker, part.clone()));
+        }
+        draft.cursor = draft.text.len();
+        (draft.preview_parts() == prompt.input).then_some(draft)
+    }
+
     /// 检查展开后的首字符，不复制长粘贴正文，避免 `!!` 被送入 steering。
     pub fn is_bash_command(&self) -> bool {
+        if self.independent {
+            return false;
+        }
         if self.text.starts_with('!') {
             return true;
         }
@@ -134,6 +167,10 @@ impl PromptState {
             cursor: std::mem::take(&mut self.cursor),
             pastes: std::mem::take(&mut self.pastes),
             images: std::mem::take(&mut self.images),
+            independent: std::mem::take(&mut self.independent),
+            mode: self.mode.take(),
+            recovery: self.recovery.take(),
+            references: std::mem::take(&mut self.references),
             next_chip_id: self.next_chip_id,
             history_disabled: self.history_disabled,
             ..Default::default()
@@ -167,6 +204,9 @@ impl PromptState {
             cursor: self.cursor,
             pastes: self.pastes.clone(),
             images: self.images.clone(),
+            independent: self.independent,
+            mode: self.mode,
+            references: self.references.clone(),
             next_chip_id: self.next_chip_id,
             history_disabled: true,
             ..Default::default()
@@ -719,7 +759,7 @@ impl PromptState {
 
     /// 记入历史，返回本次需要持久化的正文。关闭时不展开粘贴，也不存档图片。
     fn record_history(&mut self) -> Option<String> {
-        if self.history_disabled {
+        if self.history_disabled || self.independent {
             return None;
         }
         let text = self.expanded_text();
@@ -801,6 +841,7 @@ impl PromptState {
     /// 构造发送的 `InputPart` 序列：文本按图片占位切分。
     pub fn build_input_parts(&mut self) -> Vec<InputPart> {
         self.record_history();
+        let references = std::mem::take(&mut self.references);
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
         self.break_history_browse();
@@ -848,7 +889,37 @@ impl PromptState {
         }
         self.images.clear();
         self.pastes.clear();
-        parts
+        if references.is_empty() {
+            return parts;
+        }
+        // 先沿用原有粘贴和新图片拆分，再按出现顺序恢复远端附件。
+        let mut result = Vec::new();
+        for part in parts {
+            let InputPart::Text { text } = part else {
+                result.push(part);
+                continue;
+            };
+            let mut rest = text.as_str();
+            while let Some((pos, marker, part)) = references
+                .iter()
+                .filter_map(|(m, p)| rest.find(m).map(|pos| (pos, m, p)))
+                .min_by_key(|(pos, ..)| *pos)
+            {
+                if pos > 0 {
+                    result.push(InputPart::Text {
+                        text: rest[..pos].to_owned(),
+                    });
+                }
+                result.push(part.clone());
+                rest = &rest[pos + marker.len()..];
+            }
+            if !rest.is_empty() {
+                result.push(InputPart::Text {
+                    text: rest.to_owned(),
+                });
+            }
+        }
+        result
     }
 
     /// 清空全部输入（双 Esc）。
@@ -857,6 +928,12 @@ impl PromptState {
         self.cursor = 0;
         self.pastes.clear();
         self.images.clear();
+        self.references.clear();
+        self.independent = false;
+        self.mode = None;
+        if let Some(path) = self.recovery.take() {
+            let _ = std::fs::remove_file(path);
+        }
         self.break_history_browse();
     }
 
@@ -932,6 +1009,33 @@ pub(crate) fn edit_input(
 mod tests {
     use super::PromptState;
 
+    #[test]
+    fn queue_retrieval_preserves_web_attachments_and_ask_even_for_shell_text() {
+        use moc_protocol::{ImageDetail, ImageSource, InputPart, PromptMode, QueuePrompt};
+        let prompt = QueuePrompt {
+            mode: Some(PromptMode::Ask),
+            input: vec![
+                InputPart::Text {
+                    text: "!!echo #示例 ".into(),
+                },
+                InputPart::File {
+                    path: "/tmp/uploads/abc.txt".into(),
+                    name: "示例".into(),
+                },
+                InputPart::Text {
+                    text: "\n图：".into(),
+                },
+                InputPart::Image {
+                    source: ImageSource::Url("https://example.com/image.png".into()),
+                    detail: Some(ImageDetail::High),
+                },
+            ],
+        };
+        let mut draft = PromptState::from_queue(&prompt).unwrap();
+        assert!(!draft.is_bash_command());
+        assert_eq!(draft.mode, prompt.mode);
+        assert_eq!(draft.build_input_parts(), prompt.input);
+    }
     #[test]
     fn large_pastes_preserve_original_text_and_do_not_expand_nested_markers() {
         let mut prompt = PromptState::default();

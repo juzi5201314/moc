@@ -1,3 +1,4 @@
+import { enqueue } from "@/store/queue";
 // Composer 斜杠命令：内置命令元数据来自后端注册表（/commands.json，
 // 存 useConnection.commands），插件命令经 plugin/list 并入（同名时内置优先）。
 // 命令只在整条输入以 `/名字` 开头时生效；不认识的 `/xxx` 按普通提示发送。
@@ -163,7 +164,7 @@ export function sessionCommandContext(sessionId: string): CommandContext {
   );
   return {
     isDraft,
-    promptRunning: Boolean(view?.running),
+    promptRunning: Boolean(view?.running || view?.mainOperationId || view?.activeOperationId),
     skillsWorking: Boolean(useUi.getState().skillsWorking),
     readOnly: Boolean(view?.readOnly),
     swarmActive,
@@ -180,7 +181,9 @@ export function sessionCommandContext(sessionId: string): CommandContext {
     goalResumable,
     fusionPending: Boolean(view?.fusionPending),
     engineLocked: Boolean(info?.engine_locked),
-    activeWork: Boolean(view?.running || activeAgents),
+    activeWork: Boolean(
+      view?.running || view?.mainOperationId || view?.activeOperationId || activeAgents,
+    ),
     autonomy: isDraft ? (draft?.autonomy ?? info?.autonomy) : info?.autonomy,
     permission: isDraft ? (draft?.permission ?? info?.permission) : info?.permission,
   };
@@ -446,6 +449,16 @@ export function runSlash(
   // 就地触发的只读/切换类命令（preserveDraft）保留原草稿与附件不动。
   // 校验失败和旁路问答不进入主输入历史。
   if (command.name !== "btw") options?.onSubmit?.(text);
+  const target = view?.mainOperationId ?? view?.activeOperationId;
+  if (command.name === "ask" && (view?.running || target)) {
+    void enqueue(
+      sessionId,
+      target,
+      { input: toInput(invocation.promptText, sendingImages, sendingFiles), mode: "ask" },
+      options?.preserveDraft ? undefined : composer.drafts[sessionId],
+    );
+    return true;
+  }
   if (!options?.preserveDraft) {
     if (attachments) {
       composer.restore(sessionId, attachments.keepDraft);
@@ -643,22 +656,11 @@ export function runSlash(
       break;
     }
     case "ask":
-      if (view?.running) {
-        composer.pushPending(sessionId, {
-          key: crypto.randomUUID(),
-          kind: "queue",
-          text: invocation.promptText,
-          images: sendingImages,
-          files: sendingFiles,
-          mode: "ask",
-        });
-      } else {
-        if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
-        void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
-          mode: "ask",
-          ...uploadOpts,
-        });
-      }
+      if (attachments) stashSubmittedDraft(sessionId, attachments.sentDraft);
+      void sendPrompt(sessionId, toInput(invocation.promptText, sendingImages, sendingFiles), {
+        mode: "ask",
+        ...uploadOpts,
+      });
       break;
     case "retry":
       void retrySession(sessionId);

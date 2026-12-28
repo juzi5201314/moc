@@ -306,6 +306,7 @@ async fn event_loop(
                     }
                     Some(event @ (AppEvent::SettingsResponse {..} | AppEvent::BrowserTested {..} | AppEvent::ConfigurationLoaded(_)
                         | AppEvent::PromptReturned {..} | AppEvent::SteerReturned {..}
+                        | AppEvent::Queue(_)
                         | AppEvent::UnsteerReturned { .. }
                         | AppEvent::PlanApproval(_) | AppEvent::PlanExecutionLoaded { .. }
                         | AppEvent::PlanRevised(_) | AppEvent::PlanDiff(_) | AppEvent::PlanAudits(..)
@@ -579,6 +580,7 @@ async fn event_loop(
                     Some(AppEvent::SessionAttached {
                         session_id,
                         subscription_id,
+                        main_operation_id, queue,
                         pending_interactions,
                         recoverable,
                         swarm,
@@ -587,6 +589,7 @@ async fn event_loop(
                         last_review,
                         fusion_pending,
                     }) => {
+                        crate::queue::attached(app, connection, &session_id, queue, main_operation_id);
                         if let Some(old_sub) = app
                             .attached_sessions
                             .insert(session_id.clone(), subscription_id.clone())
@@ -747,7 +750,6 @@ fn apply_loaded(app: &mut App, connection: &EmbeddedConnection, event: AppEvent)
         app.prompt.insert_str_raw(&text);
         crate::queue::submit(app, connection, false);
     }
-    crate::queue::dispatch(app, connection);
     // 切会话后清场旧缓存并补查草稿里的引用 token。
     crate::refs::request_inspection(app, connection);
 }

@@ -186,7 +186,7 @@ impl Harness {
         Self::build_for(root, core, frontend).await
     }
 
-    async fn build_for(root: tempfile::TempDir, core: Arc<Core>, frontend: &str) -> Self {
+    pub(super) async fn build_for(root: tempfile::TempDir, core: Arc<Core>, frontend: &str) -> Self {
         let server = core.server(moc_protocol::ServerOptions::default());
         let (server_side, client_side) = transport::duplex(65536);
         let connection = server.spawn(server_side);

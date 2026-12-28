@@ -224,10 +224,11 @@ pub(crate) async fn run_retry(
             ));
         }
     }
+    let mode = super::queue::retry(&inner, &record, &op_ctx).await?;
     let params = moc_protocol::methods::PromptParams {
         session_id,
         input: Vec::new(),
-        mode: None,
+        mode,
         enter_plan: false,
         enter_goal: false,
         grill: None,

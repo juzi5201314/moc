@@ -112,7 +112,7 @@ import type {
   ResourceCandidate,
   SteerResult,
 } from "@/protocol/types";
-import { dispatchNext, retrySession, runBash, sendPrompt } from "@/store/actions";
+import { retrySession, runBash, sendPrompt } from "@/store/actions";
 import {
   buildAskResult,
   defaultAskHighlight,
@@ -146,6 +146,16 @@ import {
 import { reacquire } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
+import {
+  draftFromPrompt,
+  enqueue,
+  manage,
+  move,
+  promptParts,
+  steeringAccepted,
+  supported,
+  useQueue,
+} from "@/store/queue";
 import { useSessions } from "@/store/sessions";
 import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
@@ -477,14 +487,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const draftPermission = draftSession?.permission;
   const promptRunning = useTranscript((state) => Boolean(state.bySession[sessionId]?.running));
   const activeOperationId = useTranscript(
-    (state) => state.bySession[sessionId]?.activeOperationId ?? null,
+    (state) =>
+      state.bySession[sessionId]?.mainOperationId ??
+      state.bySession[sessionId]?.activeOperationId ??
+      null,
   );
   const connStatus = useConnection((state) => state.status);
   const everOnline = useConnection((state) => state.everOnline);
   const syncing = useSubscriptions((state) => Boolean(state.syncing[sessionId]));
   const blockedBySync = syncing || (everOnline && connStatus !== "online");
   const skillsWorking = useUi((state) => state.skillsWorking !== null);
-  const running = promptRunning || skillsWorking;
+  const running = promptRunning || Boolean(activeOperationId) || skillsWorking;
+  const queueState = useQueue((state) => state[sessionId]);
   const readOnly = useTranscript((state) => Boolean(state.bySession[sessionId]?.readOnly));
   const recoverable = useTranscript((state) => state.bySession[sessionId]?.recoverable ?? null);
   const swarmRecovery = useTranscript((state) => recoverableSwarm(state.bySession[sessionId]));
@@ -530,7 +544,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     [textPastes],
   );
   const isDraft = sessionId === "draft-session";
-  const bashMode = !askExpanded && text.startsWith("!");
+  const bashMode = !askExpanded && !draft?.prompt && text.startsWith("!");
   const model = parseSelector(leadSelector(info?.model ?? ""), models).model;
   // 目录尚未加载时交给 core 校验；已知模型未声明图片能力时按纯文本处理。
   const acceptsImages = !model || Boolean(model.inputs?.includes("image"));
@@ -689,13 +703,13 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     ],
   );
   const slashTrigger = useMemo(() => {
-    if (askExpanded) return null;
+    if (askExpanded || draft?.prompt) return null;
     // 外部直接改 store（测试、粘贴恢复）时 cursor 可能还没收到选区回调，
     // 若整串仍是纯头部 `/token` 则按 text.length 对齐，否则严格以实际光标位置为准。
     const effectiveCursor =
       /^\/[\p{L}\p{N}_-]*$/u.test(text) && cursor === 0 ? text.length : cursor;
     return findSlashTrigger(text, effectiveCursor, commands);
-  }, [askExpanded, text, cursor, commands]);
+  }, [askExpanded, draft?.prompt, text, cursor, commands]);
   const commandMenuCtx = useMemo<CommandContext>(
     () => (slashTrigger?.hasBody ? { ...commandCtx, hasDraftBody: true } : commandCtx),
     [commandCtx, slashTrigger?.hasBody],
@@ -709,10 +723,20 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
 
   const parsedCommand = useMemo(
     () =>
-      askExpanded || bashMode
+      askExpanded || bashMode || draft?.prompt
         ? null
         : parseCommandChip(text, commands, commandCtx, typingAt, features, hasAttachments),
-    [askExpanded, bashMode, text, commands, commandCtx, typingAt, features, hasAttachments],
+    [
+      askExpanded,
+      bashMode,
+      draft?.prompt,
+      text,
+      commands,
+      commandCtx,
+      typingAt,
+      features,
+      hasAttachments,
+    ],
   );
   const command = parsedCommand ? { start: parsedCommand.start, end: parsedCommand.end } : null;
   const fileNames = useMemo(() => files.map((file) => file.name), [files]);
@@ -922,6 +946,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const stage2 = useMemo(() => {
     if (
       askExpanded ||
+      draft?.prompt ||
       chipEditorOpen ||
       commandEntries.length > 0 ||
       activeResourceSuggestions.length > 0 ||
@@ -950,6 +975,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     return resolved;
   }, [
     askExpanded,
+    draft?.prompt,
     chipEditorOpen,
     text,
     commandEntries.length,
@@ -967,6 +993,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const compactModelTarget = useMemo(() => {
     if (
       askExpanded ||
+      draft?.prompt ||
       chipEditorOpen ||
       commandEntries.length > 0 ||
       dismissedAt === text ||
@@ -978,6 +1005,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     return matchCompactModelOverlay(text, cursor, models);
   }, [
     askExpanded,
+    draft?.prompt,
     chipEditorOpen,
     commandEntries.length,
     dismissedAt,
@@ -1128,24 +1156,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   useEffect(() => {
     if (focusCount > 0) editorRef.current?.focus();
   }, [focusCount]);
-
-  // 插队被 core 吸收后从待发区移除。
-  useEffect(
-    () =>
-      rpc.on("session/update", ({ session_id: updated, update }) => {
-        if (updated !== sessionId || update.type !== "steering_applied") return;
-        const item = useComposer
-          .getState()
-          .pending[sessionId]?.find(
-            (entry) =>
-              entry.kind === "steer" &&
-              (entry.steerId === update.id ||
-                (entry.steerId === undefined && entry.text === update.text)),
-          );
-        if (item) useComposer.getState().removePending(sessionId, item.key);
-      }),
-    [sessionId],
-  );
 
   const setText = (value: string, caret?: number, targetKey = draftKey) => {
     if (value !== text) {
@@ -1670,6 +1680,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     !reading &&
     !blockedBySync &&
     !skillsWorking &&
+    !queueState?.saving &&
     !files.some((file) => file.uploading || (running && !file.path));
 
   /** 运行中的投递方式：`queue` 排队，`active` 按「运行中回车」补充或中断；`alternate` 即 Ctrl+Enter。 */
@@ -1678,9 +1689,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     mode: "queue" | "active" = alternate !== queueOnEnter ? "queue" : "active",
   ) => {
     if (!canSend) return;
+    if ((running || draft?.prompt) && !acceptsImages && images.length) {
+      toast.warning(t("cb.images_retained"));
+      return;
+    }
     const outgoing = splitDraftImages({ text, images, files, pastes }, acceptsImages);
     if (outgoing.keep.images.length > 0) toast.warning(t("cb.images_retained"));
-    const trimmed = expandPastes(outgoing.send.text.trim(), pastes);
+    const trimmed = expandPastes(
+      draft?.prompt ? outgoing.send.text : outgoing.send.text.trim(),
+      pastes,
+    );
     const sendingImages = outgoing.send.images;
     if (!trimmed && sendingImages.length === 0 && files.length === 0) return;
     const rememberSubmitted = () => {
@@ -1712,9 +1730,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     }
     // `.` 独占整条输入时是 /retry 的快捷写法：转写成命令，走同一套门控。
     const dispatch = trimmed === "." ? "/retry" : trimmed;
-    const invocation = resolveCommandInvocation(dispatch, commands, commandCtx, features, {
-      hasAttachments: attached,
-    });
+    const invocation =
+      !draft?.prompt &&
+      resolveCommandInvocation(dispatch, commands, commandCtx, features, {
+        hasAttachments: attached,
+      });
     if (invocation) {
       // 必填命令参数留空直接回车（且无其他门控/语法错误）：保留草稿，点亮内联参数提示条上的必填提示。
       if (
@@ -1752,62 +1772,80 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     }
 
     rememberSubmitted();
-    const input = toInput(trimmed, sendingImages, files);
-    useComposer.getState().restore(sessionId, outgoing.keep);
+    const input = draft?.prompt
+      ? promptParts(draft, trimmed)
+      : toInput(trimmed, sendingImages, files);
     if (!running) {
+      useComposer.getState().restore(sessionId, outgoing.keep);
       const uploads = files.filter((file) => !file.path);
-      const sentDraft = { text, images, files, pastes };
+      const sentDraft = draft ?? { text, images, files, pastes };
       stashSubmittedDraft(sessionId, sentDraft);
       void sendPrompt(sessionId, input, {
+        mode: draft?.prompt?.mode,
         ...(uploads.length > 0 ? { uploads: { files: uploads, draft: sentDraft } } : {}),
       });
       return;
     }
 
-    const queue = mode === "queue" || runningEnter === "interrupt";
+    if (!activeOperationId) {
+      toast(t("q.unsynced"));
+      return;
+    }
+    if (mode === "queue" || runningEnter === "interrupt" || draft?.prompt) {
+      void enqueue(
+        sessionId,
+        activeOperationId,
+        { input, mode: draft?.prompt?.mode },
+        draft,
+        mode === "active" && runningEnter === "interrupt",
+      );
+      return;
+    }
+    if (!supported(sessionId)) return;
+    useComposer.getState().restore(sessionId, outgoing.keep);
     const item: PendingItem = {
       key: nanoid(),
-      kind: queue ? "queue" : "steer",
+      kind: "steer",
+      targetOperationId: activeOperationId,
       text: trimmed,
       images: sendingImages,
       files,
     };
     useComposer.getState().pushPending(sessionId, item);
-    if (queue) {
-      dispatchNext(sessionId);
-      if (mode === "active") {
-        void rpc
-          .call("session/cancel", {
-            session_id: sessionId,
-            ...(activeOperationId ? { operation_id: activeOperationId } : {}),
-          })
-          .catch((error) => toast.error(t("cb.interrupt_failed", { error: errorText(error) })));
-      }
-      return;
-    }
     void rpc
-      .call<SteerResult>("session/steer", { session_id: sessionId, input })
+      .call<SteerResult>("session/steer", {
+        session_id: sessionId,
+        input,
+        target_operation_id: activeOperationId,
+      })
       .then((result) => {
         const composer = useComposer.getState();
         if (!result.accepted) {
-          composer.updatePending(sessionId, item.key, { kind: "queue" });
-          dispatchNext(sessionId);
-          toast(t("cb.steer_queued"));
+          void enqueue(sessionId, activeOperationId, { input }).then((saved) => {
+            if (saved) {
+              composer.removePending(sessionId, item.key);
+              if (saved === true) toast(t("cb.steer_queued"));
+            } else
+              composer.updatePending(sessionId, item.key, {
+                kind: "queue",
+                local: "draft",
+                recovered: draftFromPrompt({ input }),
+              });
+          });
         } else {
           useSessions.getState().bumpSession(sessionId);
           if (result.id != null) {
-            composer.updatePending(sessionId, item.key, { steerId: result.id });
+            steeringAccepted(sessionId, item, result.id);
           }
         }
       })
       .catch((error) => {
         const composer = useComposer.getState();
-        if (composer.pending[sessionId]?.some((entry) => entry.key === item.key)) {
-          composer.removePending(sessionId, item.key);
-          const current = composer.drafts[sessionId];
-          if (current === outgoing.keep)
-            composer.restore(sessionId, { text, images, files, pastes });
-        }
+        composer.updatePending(sessionId, item.key, {
+          kind: "queue",
+          local: "unknown",
+          recovered: draftFromPrompt({ input }),
+        });
         toast.error(t("cb.steer_failed", { error: errorText(error) }));
       });
   };
@@ -1827,56 +1865,16 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       .catch((error) => toast.error(t("cb.stop_failed", { error: errorText(error) })));
   };
 
-  /** 队列项取回草稿编辑：`/ask` 项保留前缀（重发仍走只读模式）；
-   * 草稿非空时把待发内容追加进草稿一起编辑，不把未确认的草稿换进队列自动发出。 */
   const editPending = (item: PendingItem) => {
-    const composer = useComposer.getState();
-    const current = composer.drafts[sessionId] ?? { text: "", images: [], files: [] };
-    // 斜杠 / ! 命令草稿不是普通消息：合并后回车会执行命令并吞掉待发正文，直接阻止取回
-    if (current.text.startsWith("/") || current.text.startsWith("!")) {
-      toast(t("q.edit_command_draft"));
-      return;
-    }
-    composer.removePending(sessionId, item.key);
-    const absorbed = absorbRefs(current, {
-      text: item.mode === "ask" ? `/ask ${item.text}` : item.text,
-      images: item.images,
-      files: item.files,
-    });
-    composer.restore(sessionId, {
-      ...absorbed,
-      text: current.text.trim() ? `${current.text}\n${absorbed.text}` : absorbed.text,
-    });
-    editorRef.current?.focus();
+    void manage(sessionId, item, "edit").then(() => editorRef.current?.focus());
   };
-
-  /** 立即发送：空闲时直接发；运行中移到队首并中断当前轮，轮到后由 dispatchNext 发出。 */
   const sendPendingNow = (item: PendingItem) => {
-    const composer = useComposer.getState();
-    const outgoing = splitDraftImages(item, acceptsImages);
-    if (outgoing.keep.images.length > 0) {
-      retainDraftImages(sessionId, outgoing.keep.images);
-      toast.warning(t("cb.images_retained"));
-    }
-    composer.removePending(sessionId, item.key);
-    if (!outgoing.send.text && outgoing.send.images.length === 0 && item.files.length === 0) return;
-    composer.pushPending(sessionId, { ...item, ...outgoing.send, kind: "queue" }, true);
-    if (!running) {
-      dispatchNext(sessionId);
-      return;
-    }
-    if (blockedBySync) return;
-    void rpc
-      .call("session/cancel", {
-        session_id: sessionId,
-        ...(activeOperationId ? { operation_id: activeOperationId } : {}),
-      })
-      .catch((error) => toast.error(t("cb.interrupt_failed", { error: errorText(error) })));
+    void manage(sessionId, item, "send_now");
   };
 
   const removePending = async (item: PendingItem) => {
     if (item.kind === "queue") {
-      useComposer.getState().removePending(sessionId, item.key);
+      await manage(sessionId, item, "remove");
       return;
     }
     if (item.steerId === undefined) return;
@@ -1884,6 +1882,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       const result = await rpc.call<{ removed: boolean }>("session/unsteer", {
         session_id: sessionId,
         id: item.steerId,
+        target_operation_id: item.targetOperationId,
       });
       if (result.removed) useComposer.getState().removePending(sessionId, item.key);
       else toast(t("cb.unsteer_late"));
@@ -2423,6 +2422,26 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
               </div>
             )}
           </FoldPanel>
+          {!inline &&
+            !askExpanded &&
+            (draft?.prompt?.mode ||
+              queueState?.saving ||
+              queueState?.unknown ||
+              queueState?.queue?.paused ||
+              queueState?.queue?.submitting) && (
+              <div className="px-4 py-1 text-ui text-muted-foreground" role="status">
+                {draft?.prompt?.mode === "ask" && "Ask · "}
+                {queueState?.saving
+                  ? t("q.saving")
+                  : queueState?.unknown
+                    ? t("q.unknown")
+                    : queueState?.queue?.paused
+                      ? t(`q.${queueState.queue.paused}`)
+                      : queueState?.queue?.submitting
+                        ? t("q.submitting")
+                        : t("q.readonly")}
+              </div>
+            )}
           <FoldPanel open={!inline && !askExpanded && pending.length > 0}>
             {displayPending && (
               <div className="pb-1.5">
@@ -2431,9 +2450,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                   onRemove={(item) => void removePending(item)}
                   onEdit={editPending}
                   onSendNow={sendPendingNow}
-                  onMove={(key, toIndex) =>
-                    useComposer.getState().movePending(sessionId, key, toIndex)
-                  }
+                  onMove={(key, toIndex) => move(sessionId, key, toIndex)}
                 />
               </div>
             )}

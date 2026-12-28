@@ -228,6 +228,7 @@ pub(crate) async fn run_plan_approve_with_lock(
     let mut result = match approve_result {
         Ok(res) => res,
         Err(error) => {
+            super::queue::failed(&inner, &record, &op).await;
             op.emit(SessionUpdate::OperationFinished {
                 outcome: OperationOutcomeSummary {
                     operation_id: op.operation_id.clone(),
@@ -283,12 +284,14 @@ pub(crate) async fn run_plan_approve_with_lock(
             .effective_session_capabilities(&source_session_id, &op.capabilities)
             .await;
         if target_sid == source_session_id {
-            if let Ok(next_guard) = inner.operations.handoff_main_op(
+            if let Ok(next_guard) = inner.operations.handoff_checked(
                 target_sid.clone(),
                 &mut guard,
                 &inner.shutdown,
+                false,
             ) {
                 let next_op_id = next_guard.operation_id.clone();
+                super::queue::execution(&inner, &record, &op, &next_op_id, &plan_id).await?;
                 let next_op = OperationContext::new(
                     next_op_id.clone(),
                     target_sid.clone(),
@@ -317,8 +320,11 @@ pub(crate) async fn run_plan_approve_with_lock(
                 )
                 .await;
                 result.started_operation_id = Some(next_op_id);
+            } else {
+                super::queue::failed(&inner, &record, &op).await;
             }
         } else if let Ok(fork_record) = inner.sessions.get(&target_sid).await {
+            super::queue::failed(&inner, &record, &op).await;
             let _ = inner
                 .sessions
                 .ensure_write_lease(&target_sid, &fork_record, &effective_caps.frontend)
@@ -363,6 +369,8 @@ pub(crate) async fn run_plan_approve_with_lock(
                 result.started_operation_id = Some(next_op_id);
             }
         }
+    } else {
+        super::queue::failed(&inner, &record, &op).await;
     }
 
     Ok(result)

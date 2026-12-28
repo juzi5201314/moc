@@ -287,7 +287,13 @@ pub(super) fn handle_key(
             return;
         }
         Some("queue") => {
-            crate::queue::submit(app, connection, true);
+            if !app.prompt.independent
+                && app.prompt_text().split_whitespace().next() == Some("/ask")
+            {
+                commit_prompt(app, connection);
+            } else {
+                crate::queue::submit(app, connection, true);
+            }
             return;
         }
         Some("queue_edit") => {
@@ -438,7 +444,10 @@ pub(super) fn handle_key(
             cycle_focused_agent(app, connection, 1);
         }
         (KeyCode::Char('g' | 'G'), KeyModifiers::ALT)
-            if app.session.as_ref().is_some_and(|session| session.plan_active) =>
+            if app
+                .session
+                .as_ref()
+                .is_some_and(|session| session.plan_active) =>
         {
             super::commands::cycle_grill_live(app, connection);
         }
@@ -573,10 +582,11 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
         app.set_notice(t!("tui.event.skills_compacting").into_owned());
         return;
     }
-    if accept_completion(app, Some(connection), true) {
+    if app.prompt.independent {
+        crate::queue::submit(app, connection, false);
         return;
     }
-    if crate::btw::submit(app, connection) {
+    if accept_completion(app, Some(connection), true) || crate::btw::submit(app, connection) {
         return;
     }
     let trimmed_text = app.prompt_text().trim_start();

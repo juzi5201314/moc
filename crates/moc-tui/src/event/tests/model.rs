@@ -220,9 +220,9 @@ async fn model_picker_asks_before_compacting() {
     core.shutdown().await;
 }
 
-/// 压缩在飞时发出的消息排队等待，切换收尾后打到新模型，而不是撞出 `-32011`。
+/// 切换模型的压缩不是提示，不产生队列授权；保留输入，确认后打到新模型。
 #[tokio::test]
-async fn model_switch_confirmation_queues_messages_until_switch_settles() {
+async fn model_switch_confirmation_keeps_input_until_explicit_submit() {
     let mut h = SlowCompactionHarness::new().await;
     h.app.open_model_picker();
     let Some(Modal::Model {
@@ -262,12 +262,12 @@ async fn model_switch_confirmation_queues_messages_until_switch_settles() {
         "切换压缩在飞时应标记会话忙"
     );
 
-    // 关掉卡片再发消息：会话仍忙，消息必须留在队列里。
+    // 关掉卡片不会把压缩当作成功完成用户任务。
     handle_modal_key(&mut h.app, &h.connection, KeyModifiers::NONE, KeyCode::Esc);
     assert!(h.app.modal.is_none(), "Esc 关闭确认卡片");
     assert!(
         h.submit_message("压缩期间的消息"),
-        "压缩在飞时消息应排队而不是报错"
+        "压缩在飞时应保留输入"
     );
     assert!(
         !h.transcript_contains("压缩期间的消息").await,
@@ -282,8 +282,11 @@ async fn model_switch_confirmation_queues_messages_until_switch_settles() {
             .queues
             .get(&h.session)
             .is_none_or(|queue| queue.is_empty()),
-        "收尾后应立即派发队列"
+        "压缩不能成为待发队列的前置任务"
     );
+    assert_eq!(h.app.prompt.text,"压缩期间的消息");
+    assert!(!h.app.prompt_running && !h.transcript_contains("压缩期间的消息").await);
+    crate::queue::submit(&mut h.app,&h.connection,false);
     assert!(h.app.prompt_running && h.app.inflight_prompts.contains(&h.session));
     let event = h
         .next_event(|event| matches!(event, AppEvent::PromptReturned { .. }))
@@ -300,14 +303,14 @@ async fn model_switch_confirmation_queues_messages_until_switch_settles() {
                 && body["stream"] == true
                 && body.to_string().contains("压缩期间的消息")
         }),
-        "排队消息应打到切换后的模型"
+        "确认发送后应使用切换后的模型"
     );
     h.shutdown().await;
 }
 
-/// `/compact` 在飞时同样让消息排队，压缩收尾后再派发。
+/// 手动压缩不触发提示队列，压缩完成后由用户确认发送。
 #[tokio::test]
-async fn manual_compaction_queues_messages_until_settled() {
+async fn manual_compaction_keeps_input_without_unlocking_queue() {
     let mut h = SlowCompactionHarness::new().await;
     execute_command(&mut h.app, &h.connection, "/compact".into());
     assert!(
@@ -316,13 +319,16 @@ async fn manual_compaction_queues_messages_until_settled() {
     );
     assert!(
         h.submit_message("压缩期间的消息"),
-        "手动压缩在飞时消息应排队而不是报错"
+        "手动压缩在飞时应保留输入"
     );
 
     h.gate.open();
     let event = h.settle().await;
     crate::interaction::handle_event(&mut h.app, &h.connection, event);
     assert_eq!(h.app.notice.as_deref(), Some("上下文压缩已完成。"));
+    assert_eq!(h.app.prompt.text,"压缩期间的消息");
+    assert!(!h.app.prompt_running && !h.transcript_contains("压缩期间的消息").await);
+    crate::queue::submit(&mut h.app,&h.connection,false);
     assert!(h.app.prompt_running && h.app.inflight_prompts.contains(&h.session));
     let event = h
         .next_event(|event| matches!(event, AppEvent::PromptReturned { .. }))

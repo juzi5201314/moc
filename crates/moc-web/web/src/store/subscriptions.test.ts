@@ -45,6 +45,7 @@ import { useBtw } from "./btw";
 import { useComposer } from "./composer";
 import { useConnection } from "./connection";
 import { loadOlder, openSession, resyncSession } from "./lifecycle";
+import { useQueue } from "./queue";
 import { RECENT_WORKSPACES_KEY, SESSION_ORDER_KEY, useSessionMeta } from "./session-meta";
 import { groupWorkspaces, useSessions } from "./sessions";
 import {
@@ -84,6 +85,7 @@ function makeAttachResult(
     seq?: number;
     pendingText?: string;
     compacting?: boolean;
+    queue?: import("@/protocol/types").QueueSnapshot;
     pendingInteractions?: PendingInteraction[];
     skillsCompact?: SkillsCompactSnapshot;
   } = {},
@@ -99,6 +101,7 @@ function makeAttachResult(
       snapshot: {
         session,
         read_only: false,
+        queue: opts.queue,
         history: {
           session,
           entries: [],
@@ -161,6 +164,7 @@ afterEach(() => {
   useBtw.setState({ threads: {} });
   useConnection.setState({ config: null, status: "offline", everOnline: false });
   useComposer.setState({ pending: {}, drafts: {} });
+  useQueue.setState({}, true);
   useUi.setState({ skillsWorking: null, compactingSessions: {} });
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -170,25 +174,29 @@ describe("待发队列", () => {
   const session = makeSession("ses_queue");
   const other = makeSession("ses_other");
   const id = session.id;
-  function enqueue(text: string) {
-    const composer = useComposer.getState();
-    composer.pushPending(id, { kind: "queue", key: text, text, images: [], files: [] });
-  }
+  const firstItem = { item_id: "one", shell: false };
+  const secondItem = { item_id: "two", shell: false };
+  const queue = { version: 1, items: [firstItem] };
   const sent = () =>
     vi
       .mocked(rpc.call)
       .mock.calls.flatMap(([method, params]) => (method === "session/prompt" ? [params] : []));
 
-  async function openRunningSession(prompt?: Promise<void>) {
+  async function openRunningSession() {
     let first = true;
     vi.mocked(rpc.call).mockImplementation(async (method, params) => {
       if (method === "session/attach") {
         if ((params as { session_id: string }).session_id !== id) return makeAttachResult(other);
-        if (!first) return makeAttachResult(session, { subscriptionId: "new", seq: 20 });
+        if (!first)
+          return makeAttachResult(session, {
+            subscriptionId: "new",
+            seq: 20,
+            queue: { ...queue, version: 2, paused: "interrupted" },
+          });
         first = false;
-        return makeAttachResult(session, { pendingText: "" });
+        return makeAttachResult(session, { pendingText: "", queue });
       }
-      if (method === "session/prompt") return prompt;
+      if (method === "session/queue") return { queue, previews: ["完成后提交"] };
       if (method === "session/list") return { sessions: [session, other] };
       if (method === "session/history") return { type: "page", page: { entries: [] } };
       if (method === "config/get") return { models: [], agents: [], cwd: "/tmp" };
@@ -196,22 +204,28 @@ describe("待发队列", () => {
     });
     useConnection.setState({ status: "online", everOnline: true });
     await openSession(id);
-    enqueue("完成后提交");
+    await vi.waitFor(() => expect(useComposer.getState().pending[id]?.[0].text).toBe("完成后提交"));
   }
 
-  it.each([false, true])("重连恢复为空闲后续发（后台：%s）", async (background) => {
-    await openRunningSession();
-    if (background) await openSession(other.id);
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => [] }));
-    for (const listener of rpcState.status) listener("offline");
-    for (const listener of rpcState.status) listener("online");
-    for (const listener of rpcState.ready) listener();
-    expect(sent()).toEqual([]);
-    await vi.waitFor(() => expect(useTranscript.getState().bySession[id].running).toBe(false));
-    expect(sent()).toEqual([{ session_id: id, input: [{ type: "text", text: "完成后提交" }] }]);
-    expect(useComposer.getState().pending[id]).toEqual([]);
-    expect(useTabs.getState().active).toBe(background ? other.id : id);
-  });
+  it.each([false, true])(
+    "重连恢复为空闲不重放，只展示 Core 暂停的队列（后台：%s）",
+    async (background) => {
+      await openRunningSession();
+      if (background) await openSession(other.id);
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => [] }));
+      for (const listener of rpcState.status) listener("offline");
+      for (const listener of rpcState.status) listener("online");
+      for (const listener of rpcState.ready) listener();
+      expect(sent()).toEqual([]);
+      if (!background) {
+        await vi.waitFor(() => expect(useQueue.getState()[id].queue?.paused).toBe("interrupted"));
+        expect(useTranscript.getState().bySession[id].running).toBe(false);
+      }
+      expect(sent()).toEqual([]);
+      expect(useComposer.getState().pending[id]).toHaveLength(1);
+      expect(useTabs.getState().active).toBe(background ? other.id : id);
+    },
+  );
 
   function push(seq: number, update: SessionUpdateParams["update"]) {
     rpcState.handlers.get("session/update")?.({
@@ -246,43 +260,42 @@ describe("待发队列", () => {
     });
   }
 
-  it("切走后继续接收收尾事件，主操作释放前不发，排空后释放后台订阅", async () => {
+  it("切走后无需为本地队列保活，迟到的事件不能触发补发", async () => {
     await openRunningSession();
     await openSession(other.id);
-    expect(getSubscription(id)?.subscriptionId).toBe(`sub_${id}`);
+    await vi.waitFor(() => expect(getSubscription(id)).toBeNull());
     finishPrompt();
     await Promise.resolve();
     expect(useComposer.getState().pending[id]).toHaveLength(1);
     finishOperation(12);
-    await vi.waitFor(() => expect(getSubscription(id)).toBeNull());
-    expect(sent()).toEqual([{ session_id: id, input: [{ type: "text", text: "完成后提交" }] }]);
+    expect(sent()).toEqual([]);
     expect(useTabs.getState().active).toBe(other.id);
   });
 
-  it("快照已包含 prompt_finished 时，收到同一主操作的结束事件即可续发", async () => {
+  it("主操作结束不清空提交目标，只有明确主槽释放才算空闲", async () => {
     await openRunningSession();
     finishOperation(11);
     expect(useTranscript.getState().bySession[id]).toMatchObject({ running: false, live: null });
-    await vi.waitFor(() => expect(sent()).toHaveLength(1));
+    expect(useTranscript.getState().bySession[id].mainOperationId).toBe("op_live");
+    push(12, { type: "main_slot_changed", operation_id: null });
+    expect(useTranscript.getState().bySession[id].mainOperationId).toBeNull();
+    expect(sent()).toEqual([]);
   });
 
-  it("同批收到提示和主操作结束时只发队首，等在途请求返回再发下一条", async () => {
-    const first = Promise.withResolvers<void>();
-    await openRunningSession(first.promise);
-    enqueue("再检查一次");
+  it("连续结束只更新运行态，按版本投影领取和出队，旧列表不能回滚", async () => {
+    await openRunningSession();
+    const items = [firstItem, secondItem];
+    push(11, { type: "queue_changed", queue: { version: 2, items } });
     finishPrompt();
     finishOperation(12);
-    try {
-      await Promise.resolve();
-      expect(useComposer.getState().pending[id].map((item) => item.text)).toEqual(["再检查一次"]);
-    } finally {
-      first.resolve();
-    }
-    await vi.waitFor(() => expect(sent()).toHaveLength(2));
-    expect(sent()).toEqual([
-      { session_id: id, input: [{ type: "text", text: "完成后提交" }] },
-      { session_id: id, input: [{ type: "text", text: "再检查一次" }] },
-    ]);
+    push(13, { type: "queue_changed", queue: { version: 3, items, submitting: "one" } });
+    expect(useComposer.getState().pending[id][0].locked).toBe(true);
+    push(14, { type: "main_slot_changed", operation_id: "op_next" });
+    push(15, { type: "queue_changed", queue: { version: 4, items: [secondItem] } });
+    await Promise.resolve();
+    expect(useComposer.getState().pending[id].map((p) => p.key)).toEqual(["two"]);
+    expect(useTranscript.getState().bySession[id].mainOperationId).toBe("op_next");
+    expect(sent()).toEqual([]);
   });
 });
 

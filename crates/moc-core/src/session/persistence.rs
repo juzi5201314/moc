@@ -171,6 +171,12 @@ impl SessionTable {
         session_id: &str,
         payload: EntryPayload,
     ) -> Result<Entry, CoreError> {
+        self.append_reserved(session_id, payload, None).await
+    }
+
+    async fn append_reserved(
+        &self, session_id: &str, payload: EntryPayload, reserved: Option<String>,
+    ) -> Result<Entry, CoreError> {
         let record = self.get(session_id).await?;
         let result_lease = self.locking
             && matches!(
@@ -213,7 +219,11 @@ impl SessionTable {
                         moc_i18n::t!("core.swarm.stale").into_owned(),
                     ));
                 }
-                Entry::from_payload(payload, state.last_entry_id.clone(), now_ms())
+                let mut entry = Entry::from_payload(payload, state.last_entry_id.clone(), now_ms());
+                if let (Some(reserved), Entry::Message { id, .. }) = (&reserved, &mut entry) {
+                    id.clone_from(reserved);
+                }
+                entry
             };
             let mut file_slot = record.file.lock().await;
             if file_slot.is_none()
@@ -227,7 +237,7 @@ impl SessionTable {
                 *file_slot = Some(file);
             }
             if let Some(file) = file_slot.as_ref() {
-                file.append(&entry, None).await?;
+                file.append_with_sync(&entry, None, reserved.is_some()).await?;
             }
             let freeze_old = {
                 let mut state = record.state.lock().await;
@@ -331,6 +341,12 @@ impl SessionTable {
     ) -> Result<Entry, CoreError> {
         self.append(session_id, EntryPayload::UserInput { message, source })
             .await
+    }
+
+    pub(crate) async fn append_queued_input(
+        &self, session_id: &str, message: Message, source: entries::UserInput, entry_id: String,
+    ) -> Result<Entry, CoreError> {
+        self.append_reserved(session_id, EntryPayload::UserInput { message, source }, Some(entry_id)).await
     }
 
     /// 追加一次完整的模型响应 entry（带模型、正文段时间窗与可选的上游上下文锚点）。
@@ -484,6 +500,13 @@ impl SessionTable {
         let commit_hook = self.commit_hook();
         // 与 append 一样，提交开始后不随调用方取消，避免磁盘与内存只更新一边。
         moc_shared::task::spawn_result(async move {
+            let mut gate = if matches!(reason, Some(
+                moc_protocol::HistoryResetReason::Rewind
+                | moc_protocol::HistoryResetReason::Redo
+                | moc_protocol::HistoryResetReason::Reask
+            )) {
+                Some(record.lease_gate.lock().await)
+            } else { None };
             let _append = record.append_lock.lock().await;
             if !record.active.load(Ordering::Acquire) {
                 return Err(CoreError::Session(
@@ -501,6 +524,21 @@ impl SessionTable {
                 return Err(CoreError::Session(
                     "重写 transcript 的会话 ID 不匹配".into(),
                 ));
+            }
+            // 先验证改写能成功，再撤销旧任务授权；即使刚好在改写中崩溃也不能错误续发。
+            if let Some(gate) = gate.as_mut() {
+                gate.completed = None;
+                gate.current = None;
+                if gate.disk.waiting.is_some() {
+                    let mut next = gate.disk.clone();
+                    next.waiting = None;
+                    next.pause(moc_protocol::QueuePause::Unverified);
+                    gate.publish(&record, next, None).await?;
+                    if let Some(hook) = &commit_hook {
+                        let state = record.state.lock().await;
+                        hook(&session_id, &state, super::SessionCommitEvent::QueueChanged(gate.snapshot()));
+                    }
+                }
             }
             let mut file_slot = record.file.lock().await;
             if file_slot.is_none() {

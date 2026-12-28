@@ -155,7 +155,7 @@ impl App {
                 label.push_str(session.grill.as_str());
             }
         }
-        if self.transient_mode.is_some() {
+        if self.transient_mode.is_some() || self.prompt.mode.is_some() {
             label.push_str("+ask");
         }
         match session.autonomy {

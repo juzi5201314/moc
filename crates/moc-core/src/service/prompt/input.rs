@@ -573,11 +573,7 @@ pub(super) async fn prepare(
                     };
                     // 顺序严格为 [UserInput, GoalChange]，保证 rewind/fork 锚定在该用户消息时
                     // 会连同本次创建的活跃目标一并回退或排除。
-                    let entry = inner
-                        .sessions
-                        .append_user_input(&params.session_id, user_message.clone(), user_input)
-                        .await
-                        .map_err(to_rpc)?;
+                    let entry = crate::service::queue::append_input(inner, record, op, user_message.clone(), user_input, params.mode).await?;
                     user_entry_id = Some(entry.id().to_owned());
                     let goal_id = snapshot.id.clone();
                     inner
@@ -601,11 +597,11 @@ pub(super) async fn prepare(
                     op.emit(SessionUpdate::GoalChanged { goal: current });
                 } else {
                     let plan_execution = matches!(user_input, UserInput::PlanExecution(_));
-                    let entry = inner
-                        .sessions
-                        .append_user_input(&params.session_id, user_message.clone(), user_input)
-                        .await
-                        .map_err(to_rpc)?;
+                    let entry = if *run == PromptRun::Normal && !state_snapshot.session.is_subagent() {
+                        crate::service::queue::append_input(inner, record, op, user_message.clone(), user_input, params.mode).await?
+                    } else {
+                        inner.sessions.append_user_input(&params.session_id, user_message.clone(), user_input).await.map_err(to_rpc)?
+                    };
                     user_entry_id = (!plan_execution).then(|| entry.id().to_owned());
                     if *run == PromptRun::AgentUserWake {
                         op.emit(SessionUpdate::SteeringApplied {

@@ -80,6 +80,7 @@ pub(crate) mod control;
 pub(crate) mod events;
 pub(crate) mod interactions;
 pub(crate) mod operation;
+pub(crate) mod queue;
 pub(crate) mod pause;
 mod plugin_support;
 pub(crate) use plugin_support::emit_session_config_changed;

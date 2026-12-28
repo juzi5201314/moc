@@ -65,6 +65,7 @@ import { useMcp } from "./mcp";
 import { usePanel } from "./panel";
 import { dropSessionPlanDrafts } from "./plan-review";
 import { usePrefs } from "./prefs";
+import { attachQueue } from "./queue";
 import { runSessionCleanups } from "./session-cleanup";
 import { useSessionMeta } from "./session-meta";
 import { advanceStatusEpoch, type DraftSession, useSessions } from "./sessions";
@@ -178,10 +179,10 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** 后台主会话有待发项时仍需接收收尾事件；排空后再解除订阅。 */
+/** 后台会话无需前端在线，Core 仍负责派发已确认队列。 */
 export function detachInactiveSession(sessionId: string): void {
   if (useTabs.getState().active === sessionId) return;
-  if (useComposer.getState().pending[sessionId]?.length) return;
+  if (useComposer.getState().pending[sessionId]?.some((item) => item.kind === "steer")) return;
   const view = useTranscript.getState().bySession[sessionId];
   if (view && !view.info.parent_session_id) detachSession(sessionId);
 }
@@ -391,6 +392,9 @@ function applySnapshotToStores(
     view.agents = nextAgents;
     setRecoverableWork(view, snapshot.active_operation ? null : (snapshot.recoverable ?? null));
     hydrateLiveOperation(view, snapshot.active_operation);
+    view.mainOperationId =
+      snapshot.main_operation_id ?? snapshot.active_operation?.operation_id ?? null;
+    view.submittingEntryId = snapshot.queue?.submitting_entry_id;
     if (!snapshot.active_operation) {
       hydrateLastOutcome(view, snapshot.last_outcome);
     }
@@ -430,6 +434,7 @@ function applySnapshotToStores(
   });
 
   hydratePendingInteractions(sessionId, snapshot.pending_interactions ?? []);
+  attachQueue(sessionId, snapshot.read_only ? null : snapshot.queue);
   useBtw.getState().hydrate(sessionId, snapshot.btw_turns ?? []);
   if (snapshot.skills_compact) {
     applySkillsSnapshot(snapshot.skills_compact);
@@ -1657,10 +1662,13 @@ clientListeners.ready.add(() => {
     if (active && active !== "draft-session") {
       toResync.add(active);
     }
-    // 重连后恢复只读观察和有待发项的后台会话，不能只等下一次切回。
+    // 恢复只读观察与需接收当轮回执的 Steer。
     for (const { sessionId, mode } of activeSubscriptions()) {
       if (sessionId === "draft-session" || !useTranscript.getState().bySession[sessionId]) continue;
-      if (mode === "observe" || useComposer.getState().pending[sessionId]?.length) {
+      if (
+        mode === "observe" ||
+        useComposer.getState().pending[sessionId]?.some((item) => item.kind === "steer")
+      ) {
         toResync.add(sessionId);
       }
     }

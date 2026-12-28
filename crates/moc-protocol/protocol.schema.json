@@ -8484,6 +8484,365 @@
         }
       ]
     },
+    "QueueAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "prompt": {
+              "$ref": "#/$defs/QueuePrompt"
+            },
+            "target_operation_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "enqueue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "target_operation_id",
+            "prompt"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "仅供内嵌 Core 的 TUI 使用。磁盘中只有顺序占位，不写命令正文。",
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/BashCommand"
+            },
+            "target_operation_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "shell",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "target_operation_id",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "未给出 before 时移到队尾。",
+          "properties": {
+            "before": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "item_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "move",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "target_operation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "send_now",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "prompt": {
+              "$ref": "#/$defs/QueuePrompt"
+            },
+            "target_operation_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "interrupt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "target_operation_id",
+            "prompt"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QueueChange": {
+      "enum": [
+        "enqueue",
+        "shell",
+        "remove",
+        "move",
+        "send_now",
+        "interrupt"
+      ],
+      "type": "string"
+    },
+    "QueueCommand": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "receipt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/QueueAction"
+            },
+            "expected_version": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "write",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "expected_version",
+            "action"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QueueItem": {
+      "properties": {
+        "item_id": {
+          "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PromptMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shell": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "item_id",
+        "shell"
+      ],
+      "type": "object"
+    },
+    "QueuePause": {
+      "enum": [
+        "interrupted",
+        "failed",
+        "unverified",
+        "review",
+        "impossible",
+        "missing_shell",
+        "invalid_input",
+        "storage"
+      ],
+      "type": "string"
+    },
+    "QueuePrompt": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "items": {
+            "$ref": "#/$defs/InputPart"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PromptMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "QueueReceipt": {
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/QueueChange"
+        },
+        "entry_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "request_id",
+        "change",
+        "item_id",
+        "version"
+      ],
+      "type": "object"
+    },
+    "QueueSnapshot": {
+      "description": "可广播的轻量投影，不包含正文、附件或请求回执。",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/QueueItem"
+          },
+          "type": "array"
+        },
+        "paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueuePause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "submitting": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submitting_entry_id": {
+          "description": "已领取提示的预留用户条目，允许前端只按 ID 识别提交事件。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "items"
+      ],
+      "type": "object"
+    },
     "ReasoningBlock": {
       "description": "思维链块。",
       "oneOf": [
@@ -9231,6 +9590,10 @@
         "session_locking": {
           "default": false,
           "description": "是否实现跨进程会话锁语义。",
+          "type": "boolean"
+        },
+        "session_queue": {
+          "description": "支持按前置任务派发的持久队列。",
           "type": "boolean"
         }
       },
@@ -11233,6 +11596,61 @@
       ],
       "type": "object"
     },
+    "SessionQueueParams": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/QueueCommand"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "command"
+      ],
+      "type": "object"
+    },
+    "SessionQueueResult": {
+      "properties": {
+        "previews": {
+          "description": "仅列举时返回，与 items 一一对应。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueuePrompt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "queue": {
+          "$ref": "#/$defs/QueueSnapshot"
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueueReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "未命中不代表请求未曾到达。"
+        }
+      },
+      "required": [
+        "queue"
+      ],
+      "type": "object"
+    },
     "SessionReaskParams": {
       "additionalProperties": false,
       "description": "`session/reask` 的参数。",
@@ -11812,6 +12230,13 @@
             }
           ]
         },
+        "main_operation_id": {
+          "description": "与流式输出分离。生成结束后，收尾和交接期间仍有主操作。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mcp_status": {
           "anyOf": [
             {
@@ -11843,6 +12268,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueueSnapshot"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "read_only": {
@@ -13787,6 +14222,41 @@
           "type": "object"
         },
         {
+          "description": "主操作槽取得、原子交接或真正释放。",
+          "properties": {
+            "operation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "main_slot_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "queue": {
+              "$ref": "#/$defs/QueueSnapshot"
+            },
+            "type": {
+              "const": "queue_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "queue"
+          ],
+          "type": "object"
+        },
+        {
           "description": "用户消息已提交落库（多端在线观察者据此同步另一端发出的输入，发起端按 `entry.id` 合并）。",
           "properties": {
             "entry": {
@@ -14358,10 +14828,14 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "target_operation_id": {
+          "type": "string"
         }
       },
       "required": [
         "session_id",
+        "target_operation_id",
         "input"
       ],
       "type": "object"
@@ -16297,10 +16771,14 @@
         },
         "session_id": {
           "type": "string"
+        },
+        "target_operation_id": {
+          "type": "string"
         }
       },
       "required": [
         "session_id",
+        "target_operation_id",
         "id"
       ],
       "type": "object"
@@ -17834,6 +18312,15 @@
           "$ref": "#/$defs/PromptResult"
         },
         "type": "SessionPrompt"
+      },
+      "session/queue": {
+        "params": {
+          "$ref": "#/$defs/SessionQueueParams"
+        },
+        "result": {
+          "$ref": "#/$defs/SessionQueueResult"
+        },
+        "type": "SessionQueue"
       },
       "session/reask": {
         "params": {

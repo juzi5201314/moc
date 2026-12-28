@@ -140,11 +140,6 @@ export function clearSubagentFocus(rootSessionId: string): void {
   popSubagentFocus(rootSessionId, -1);
 }
 
-/** 有模态浮层打开时暂停队列派发（设置）。 */
-export function dispatchPaused(state: UiState): boolean {
-  return state.settings.open || state.skillsWorking !== null;
-}
-
 export function requestComposerFocus(): void {
   useUi.setState((state) => ({ focusComposer: state.focusComposer + 1 }));
 }

@@ -1509,6 +1509,9 @@ same_page = { zh = "模型服务重复返回同一页，已停止获取", en = "
 session_lock_write = { zh = "写入会话锁失败：%{error}", en = "Failed to write session lock: %{error}" }
 lease_released = { zh = "SESSION_LOCKED: 子代理结果提交前父会话已失去编辑权", en = "SESSION_LOCKED: parent session lost edit lock before subagent result submission" }
 title_lease_released = { zh = "SESSION_LOCKED: 标题更新前会话已失去编辑权", en = "SESSION_LOCKED: session lost edit lock before title update" }
+queue_full = { zh = "待发队列已满或消息过大（最多 50 条，共 64 MiB）", en = "Queue full or message too large (up to 50 messages, 64 MiB total)" }
+queue_conflict = { zh = "队列或前置任务已变化，请核对后再操作", en = "The queue or preceding task changed. Check it before trying again." }
+queue_storage = { zh = "待发队列存储异常，请重新打开会话核对", en = "Queue storage failed. Reopen the session to check the queue." }
 plans_cursor = { zh = "计划数量超出分页范围", en = "Plan count exceeds pagination range" }
 title_empty = { zh = "INVALID_PARAMS: 标题不能为空", en = "INVALID_PARAMS: title must not be empty" }
 rewind_tool_call = { zh = "INVALID_PARAMS: 工具调用不存在：%{id}", en = "INVALID_PARAMS: tool call not found: %{id}" }

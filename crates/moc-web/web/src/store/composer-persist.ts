@@ -1,5 +1,5 @@
 // 输入框草稿的持久化协调器：将 useComposer.drafts 与本地 IndexedDB、页面生命周期及跨标签页广播连接。
-// 不持久化 pending（待发队列），避免刷新或重启后在用户不知情的情况下自动重发旧消息。
+// 待发队列由 Core 管理，本地只保存不可自动派发的请求核对副本。
 
 import { nanoid } from "nanoid";
 import { toast } from "sonner";
@@ -7,6 +7,7 @@ import {
   createIndexedDbDraftBackend,
   DRAFT_SESSION_KEY,
   DraftStorage,
+  draftRevision,
   sanitizeDraftForStorage,
 } from "@/lib/draft-storage";
 import { t } from "@/lib/i18n";
@@ -27,6 +28,7 @@ export type DraftWarnKind = "files" | "attachments" | "quota";
 
 type BroadcastMessage =
   | { type: "deleted"; keys: string[]; senderId: string }
+  | { type: "staged"; key: string; revisions: string[]; senderId: string }
   | { type: "updated"; key: string; updatedAt: number; senderId: string };
 
 type ChannelLike = {
@@ -59,6 +61,12 @@ export type ComposerPersistenceOptions = {
 export type ComposerPersistenceController = {
   ready: Promise<void>;
   flush: () => Promise<void>;
+  stage: (
+    key: string,
+    source: Draft | undefined,
+    write: (previousRevision?: string) => Promise<void>,
+  ) => Promise<void>;
+  replaceLocal: (key: string, draft: Draft) => void;
   sweepExpired: () => Promise<string[]>;
   pruneSessions: (liveSessionIds: ReadonlySet<string>) => Promise<string[]>;
   dispose: () => void;
@@ -109,6 +117,7 @@ export function createComposerPersistence(
 
   const senderId = nanoid();
   const pendingWrites = new Map<string, PendingWrite>();
+  const persisted = new Map<string, string>();
   const lastWarningByKey = new Map<string, DraftWarnKind>();
   const touchedBeforeHydrate = new Set<string>();
   const inflightOps = new Set<Promise<unknown>>();
@@ -157,6 +166,8 @@ export function createComposerPersistence(
     return track(
       storage.save(key, draft).then((result) => {
         if (disposed) return;
+        if (result.status === "saved" || result.status === "degraded")
+          persisted.set(key, draftRevision(draft));
         if (result.status === "saved") {
           lastWarningByKey.delete(key);
           broadcast({ type: "updated", key, updatedAt: result.updatedAt, senderId });
@@ -304,6 +315,20 @@ export function createComposerPersistence(
     const msg = event.data as Partial<BroadcastMessage> | null;
     if (!msg || typeof msg !== "object" || msg.senderId === senderId) return;
 
+    if (msg.type === "staged" && msg.key && Array.isArray(msg.revisions)) {
+      const key = msg.key;
+      const current = useComposer.getState().drafts[key];
+      if (current && msg.revisions.includes(draftRevision(current))) {
+        cancelPending(key);
+        persisted.delete(key);
+        applyExternalDraftPatch((drafts) => {
+          const next = { ...drafts };
+          delete next[key];
+          return next;
+        });
+      }
+      return;
+    }
     if (msg.type === "deleted" && Array.isArray(msg.keys)) {
       const keys = msg.keys.filter(
         (key): key is string => typeof key === "string" && !pendingWrites.has(key),
@@ -334,6 +359,7 @@ export function createComposerPersistence(
           if (disposed || !record || pendingWrites.has(targetKey) || getActiveKey() === targetKey) {
             return;
           }
+          persisted.set(targetKey, draftRevision(record.draft));
           applyExternalDraftPatch((current) => ({
             ...current,
             [targetKey]: record.draft,
@@ -380,6 +406,7 @@ export function createComposerPersistence(
             if (sanitizeDraftForStorage(record.key, draftBeforePreview(current[record.key])))
               continue;
             next[record.key] = record.draft;
+            persisted.set(record.key, draftRevision(record.draft));
             changed = true;
           }
           return changed ? next : null;
@@ -406,7 +433,39 @@ export function createComposerPersistence(
     }
   };
 
-  return { ready, flush, sweepExpired, pruneSessions, dispose };
+  const stage: ComposerPersistenceController["stage"] = async (key, source, write) => {
+    await ready;
+    if (source && pendingWrites.get(key)?.draft === source) cancelPending(key);
+    await Promise.all([...inflightOps]);
+    const previous =
+      source && useComposer.getState().drafts[key] === source ? persisted.get(key) : undefined;
+    try {
+      await write(previous);
+      if (source) {
+        if (previous === persisted.get(key)) persisted.delete(key);
+        broadcast({
+          type: "staged",
+          key,
+          revisions: previous ? [draftRevision(source), previous] : [draftRevision(source)],
+          senderId,
+        });
+      }
+    } catch (error) {
+      if (source && useComposer.getState().drafts[key] === source) scheduleSave(key, source, true);
+      throw error;
+    }
+    storage.forgetFromIndex([key]);
+  };
+  const replaceLocal = (key: string, draft: Draft) => {
+    applyingExternal = true;
+    if (sanitizeDraftForStorage(key, draft)) persisted.set(key, draftRevision(draft));
+    try {
+      useComposer.getState().restore(key, draft);
+    } finally {
+      applyingExternal = false;
+    }
+  };
+  return { ready, flush, stage, replaceLocal, sweepExpired, pruneSessions, dispose };
 }
 
 let activeController: ComposerPersistenceController | null = null;

@@ -20,8 +20,10 @@ use std::{
 
 /// 一条已接受、但还没在安全边界写入会话的补充消息。
 pub(crate) struct PendingSteering {
+    pub entry_id: String,
     /// 当前提示内单调递增的 ID；前端用它撤回。
     pub id: u64,
+    pub operation_id: String,
     pub message: moc_llm::Message,
 }
 
@@ -34,7 +36,7 @@ pub(crate) struct AppliedSteering {
 
 #[derive(Default)]
 pub(crate) struct Steering {
-    pub accepting: bool,
+    pub accepting: Option<String>,
     pub next_id: u64,
     pub messages: VecDeque<PendingSteering>,
     /// 补充消息入队时唤醒 `wait_agent`，让它立刻返回。
@@ -58,6 +60,9 @@ pub(super) async fn steer(
     let config = inner.project_config(Path::new(&snapshot.session.cwd))?;
     let model = config.resolve_model(&snapshot.model)?;
     let runtime = inner.runtime(&params.session_id).await;
+    if runtime.steering.lock().await.accepting.as_deref() != Some(&params.target_operation_id) {
+        return Ok(SteerResult { accepted: false, id: None });
+    }
     let message = super::prompt::request::project_input(
         params.input,
         model.capabilities,
@@ -71,13 +76,6 @@ pub(super) async fn steer(
     }
     super::prompt::request::validate_message_images(&inner.client, &message).await?;
     let epoch = inner.sessions.permission(&params.session_id).await?;
-    super::prompt::request::grant_referenced_files(&message, &runtime.sandbox_grants(&epoch));
-    if !runtime.steering.lock().await.accepting {
-        return Ok(SteerResult {
-            accepted: false,
-            id: None,
-        });
-    }
     // 补充消息也走 `messageReceived`：与普通输入共享同一套改写语义。
     let mut message = message;
     if let Some(host) =
@@ -114,7 +112,7 @@ pub(super) async fn steer(
         }
     }
     let mut steering = runtime.steering.lock().await;
-    if !steering.accepting {
+    if steering.accepting.as_deref() != Some(&params.target_operation_id) {
         return Ok(SteerResult {
             accepted: false,
             id: None,
@@ -122,7 +120,7 @@ pub(super) async fn steer(
     }
     steering.next_id += 1;
     let id = steering.next_id;
-    steering.messages.push_back(PendingSteering { id, message });
+    steering.messages.push_back(PendingSteering { entry_id: crate::ids::entry_id(), id, message, operation_id: params.target_operation_id });
     steering.notify.notify_waiters();
     Ok(SteerResult {
         accepted: true,
@@ -140,7 +138,7 @@ pub(super) async fn unsteer(
     let Some(index) = steering
         .messages
         .iter()
-        .position(|entry| entry.id == params.id)
+        .position(|entry| entry.id == params.id && entry.operation_id == params.target_operation_id)
     else {
         return Ok(UnsteerResult { removed: false });
     };
@@ -153,27 +151,43 @@ pub(super) async fn unsteer(
 pub(super) async fn drain_steering(
     inner: &CoreInner,
     session: &str,
+    operation_id: &str,
     closing: bool,
 ) -> Result<Vec<AppliedSteering>, CoreError> {
     let runtime = inner.runtime(session).await;
     let pending = {
         let mut steering = runtime.steering.lock().await;
-        if closing {
-            steering.accepting = false;
+        if closing && steering.accepting.as_deref() == Some(operation_id) {
+            steering.accepting = None;
         }
-        std::mem::take(&mut steering.messages)
+        let mut pending = Vec::new();
+        for entry in std::mem::take(&mut steering.messages) {
+            if entry.operation_id == operation_id {
+                pending.push(entry);
+            } else {
+                steering.messages.push_back(entry);
+            }
+        }
+        pending
     };
     let mut applied = Vec::with_capacity(pending.len());
     for entry in pending {
         let text = entry.message.text();
         let appended = inner
             .sessions
-            .append_user_input(
+            .append_queued_input(
                 session,
-                entry.message,
+                entry.message.clone(),
                 crate::session::entries::UserInput::Manual,
+                entry.entry_id,
             )
             .await?;
+        if let Some(queue)=super::queue::checkpoint(&inner.sessions,session,operation_id,|task|task.last_steer=Some(appended.id().to_owned())).await?
+            && let Some(hub)=inner.session_hub_if_present(session) {
+            hub.publish(None,moc_protocol::SessionUpdate::QueueChanged{queue});
+        }
+        let epoch = inner.sessions.permission(session).await?;
+        super::prompt::request::grant_referenced_files(&entry.message, &runtime.sandbox_grants(&epoch));
         applied.push(AppliedSteering {
             id: entry.id,
             text,

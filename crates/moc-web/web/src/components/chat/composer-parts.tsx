@@ -468,9 +468,9 @@ export function PendingList({
       <FoldPanel open={!collapsed}>
         <ul className="max-h-48 space-y-0.5 overflow-y-auto">
           {items.map((item) => {
-            const locked = item.kind === "steer" && item.steerId === undefined;
+            const locked = item.locked || (item.kind === "steer" && item.steerId === undefined);
             const queued = item.kind === "queue";
-            const canDrag = queued && queueCount > 1;
+            const canDrag = queued && !item.local && !locked && queueCount > 1;
             const kind =
               PENDING_KIND[item.kind === "steer" ? "steer" : item.mode === "ask" ? "ask" : "queue"];
             return (
@@ -514,6 +514,7 @@ export function PendingList({
                   </TooltipContent>
                 </Tooltip>
                 <span className="min-w-0 flex-1 truncate">
+                  {item.local && (item.local === "unknown" ? t("q.unconfirmed") : t("q.draft"))}
                   {item.text ||
                     item.images.find((image) => image.comment)?.comment?.text ||
                     t("q.image")}
@@ -524,7 +525,7 @@ export function PendingList({
                   )}
                 </span>
                 <span className="flex shrink-0 items-center gap-px opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-                  {queued && (
+                  {queued && !locked && !item.shell && (
                     <>
                       <IconButton
                         size="xs"
@@ -534,14 +535,16 @@ export function PendingList({
                       >
                         <PencilIcon className="size-4" />
                       </IconButton>
-                      <IconButton
-                        size="xs"
-                        side="top"
-                        label={t("q.send_now")}
-                        onClick={() => onSendNow(item)}
-                      >
-                        <CornerDownLeftIcon className="size-4" />
-                      </IconButton>
+                      {!item.local && (
+                        <IconButton
+                          size="xs"
+                          side="top"
+                          label={t("q.send_now")}
+                          onClick={() => onSendNow(item)}
+                        >
+                          <CornerDownLeftIcon className="size-4" />
+                        </IconButton>
+                      )}
                     </>
                   )}
                   {/* 移除固定在最右：补充项没有前两个按钮时，同一列不会换成「立即发送」 */}

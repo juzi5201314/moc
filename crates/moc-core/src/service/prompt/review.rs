@@ -51,6 +51,7 @@ async fn save(
             },
         )
         .await?;
+    crate::service::queue::plan_checkpoint(sessions,op,cp.summary.plan_id.as_deref(),Some(&cp.summary.review_id)).await?;
     op.emit(SessionUpdate::PlanReviewUpdated {
         review: Box::new(cp.summary.clone()),
     });

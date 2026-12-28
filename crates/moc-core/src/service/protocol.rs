@@ -229,6 +229,7 @@ impl AgentService for Core {
                 permission_requests: true,
                 session_locking: self.inner.sessions.locking_enabled(),
                 ask_requests: true,
+                session_queue: self.inner.sessions.locking_enabled(),
             },
             tips: crate::tips::tips(),
         })
@@ -331,6 +332,11 @@ impl AgentService for Core {
         }
         Ok(SessionCancelResult { cancelled })
         })
+    }
+
+    fn session_queue(&self, ctx: RequestContext, params: moc_protocol::SessionQueueParams)
+        -> ServiceFuture<'_, Result<moc_protocol::SessionQueueResult, RpcError>> {
+        Box::pin(super::queue::handle(self.inner.clone(), ctx, params))
     }
 
     fn session_continuation_hold(

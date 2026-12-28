@@ -756,6 +756,10 @@ async fn attach_snapshot(
         (None, None, None)
     };
     let snapshot = SessionSnapshot {
+        main_operation_id: core.inner.operations.active_main_operation_id(&params.session_id),
+        queue: if core.inner.sessions.locking_enabled() && !read_only {
+            Some(record.lease_gate.lock().await.snapshot())
+        } else { None },
         plan_reviews: plan_reviews
             .iter()
             .cloned()
@@ -1126,6 +1130,9 @@ pub(super) async fn session_unload(
     // 而且这里会先杀掉提示正在用的后台任务。和其它修改类 RPC 一样，拿不到锁就返回 SESSION_BUSY。
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let _change = record.permission_change.lock().await;
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
+    core.inner.sessions.check_record(&params.session_id, &record).map_err(to_rpc)?;
     let runtime = core.inner.runtime(&params.session_id).await;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
     let state = record.state.lock().await.metadata();
@@ -1151,7 +1158,7 @@ pub(super) async fn session_unload(
     core.inner.sessions.cache_record_listing(&record).await;
     core.inner
         .sessions
-        .unload_locked(&params.session_id, &record);
+        .unload_locked(&params.session_id, &record, &mut gate);
     core.inner
         .context_views
         .lock()
@@ -1232,10 +1239,12 @@ pub(super) async fn session_delete(
         .map_err(to_rpc)?;
     let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let _change = record.permission_change.lock().await;
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
     let runtime = core.inner.runtime(&params.session_id).await;
     core.inner
         .sessions
-        .ensure_storage_lease(&params.session_id, &record, "moc-core")
+        .acquire_locked(&params.session_id, &record, "moc-core", &mut gate)
         .await
         .map_err(|error| write_lease_error(core, &params.session_id, &record, error))?;
     crate::swarm::stop_runtime(&core.inner, &params.session_id).await;
@@ -1261,7 +1270,7 @@ pub(super) async fn session_delete(
     core.inner.unload_session_hub(&params.session_id, true);
     core.inner
         .sessions
-        .delete_locked(&params.session_id, &record)
+        .delete_locked(&params.session_id, &record, &mut gate)
         .await
         .map_err(to_rpc)?;
     core.inner
@@ -1275,12 +1284,13 @@ pub(super) async fn session_delete(
 
 pub(super) async fn session_unlock(
     core: &Core,
-    _ctx: RequestContext,
+    ctx: RequestContext,
     params: SessionUnlockParams,
 ) -> Result<Empty, RpcError> {
     if !core.inner.sessions.locking_enabled() {
         return Err(RpcError::of(RpcErrorCode::NotSupported));
     }
+    core.inner.ensure_control_allowed(ctx.connection_id(), &params.session_id)?;
     let record = core
         .inner
         .sessions
@@ -1293,8 +1303,12 @@ pub(super) async fn session_unlock(
         super::control::SessionAction::Unlock,
     )
     .await?;
+    let _prompt = record.try_prompt_lock().map_err(to_rpc)?;
     let _change = record.permission_change.lock().await;
-    if !core.inner.sessions.release_lease(&record)
+    let _closing = core.inner.operations.close_idle(&params.session_id)?;
+    let mut gate = record.lease_gate.lock().await;
+    core.inner.sessions.check_record(&params.session_id, &record).map_err(to_rpc)?;
+    if !core.inner.sessions.release_locked(&record, &mut gate)
         && let Some(info) = core.inner.sessions.lease_info(&params.session_id, &record)
     {
         return Err(RpcError::new(

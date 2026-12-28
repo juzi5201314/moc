@@ -49,6 +49,7 @@ async fn handshake_and_config() {
             permission_requests: true,
             session_locking: true,
             ask_requests: true,
+            session_queue: false,
         }
     );
     assert!(

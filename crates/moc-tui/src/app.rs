@@ -480,23 +480,16 @@ pub struct App {
     pub queues: HashMap<String, std::collections::VecDeque<crate::queue::QueuedPrompt>>,
     /// 已提交给 core、但还没在安全边界写入会话的补充消息，按会话隔离。
     pub steers: HashMap<String, std::collections::VecDeque<crate::queue::PendingSteer>>,
-    /// 已收到 `SteeringApplied` 的 core ID；用于处理事件先于 RPC 响应的竞态。
-    pub resolved_steers: HashMap<String, std::collections::HashSet<u64>>,
+    /// 订阅事件可能先于补充请求的回执；操作和补充 ID 必须同时匹配。
+    pub resolved_steers: HashMap<String, std::collections::HashSet<(String,u64)>>,
     pub inflight_prompts: std::collections::HashSet<String>,
-    /// 本前端正在发出的队列项（用于保持 `session/continuation_hold` 直至该轮返回且队列清空，避免并发 RPC 乱序）。
-    pub inflight_queued: std::collections::HashSet<String>,
-    /// 已向 core 声明自动续跑让位（`session/continuation_hold`）的会话。
-    pub continuation_held: std::collections::HashSet<String>,
+    pub queue_views: HashMap<String, crate::queue::View>,
     /// 本前端发起、会占住会话提示锁的操作（模型切换、手动压缩）在飞的会话。
-    ///
-    /// 期间队列不派发：core 用提示锁拒绝并发提示，抢跑只会把用户刚发出的消息变成
-    /// `SessionBusy` 报错；等操作收尾的事件到达再继续派发。
     pub inflight_session_ops: std::collections::HashSet<String>,
     pub next_queue_id: u64,
     pub queue_hits: Vec<(u64, Rect, Rect)>,
     pub queue_area: Rect,
     pub queue_offset: usize,
-    pub interrupt_pending: std::collections::HashSet<String>,
     pub prompt_stash: Option<PromptState>,
 
     /// 工具调用 ID 到批次 ID 的暂存映射，批次开始事件先于各个工具开始事件。
@@ -787,14 +780,12 @@ impl App {
             steers: HashMap::new(),
             resolved_steers: HashMap::new(),
             inflight_prompts: std::collections::HashSet::new(),
-            inflight_queued: std::collections::HashSet::new(),
-            continuation_held: std::collections::HashSet::new(),
+            queue_views: HashMap::new(),
             inflight_session_ops: std::collections::HashSet::new(),
             next_queue_id: 0,
             queue_hits: Vec::new(),
             queue_area: Rect::default(),
             queue_offset: 0,
-            interrupt_pending: std::collections::HashSet::new(),
             prompt_stash: None,
             tool_batches: HashMap::new(),
             tool_indices: HashMap::new(),

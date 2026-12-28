@@ -687,16 +687,17 @@ impl CoreInner {
         let task = async move {
             let session_id = params.session_id.clone();
             let result = prompt::run_prompt_with_lock(
-                task_inner,
-                op_ctx,
+                task_inner.clone(),
+                op_ctx.clone(),
                 guard,
                 params,
-                record,
+                record.clone(),
                 prompt_lock,
                 run,
             )
             .await;
             if let Err(error) = result {
+                super::queue::failed(&task_inner, &record, &op_ctx).await;
                 tracing::warn!(session_id = %session_id, %error, "后台续跑提示执行失败");
             }
         };
@@ -1069,6 +1070,8 @@ impl CoreInner {
         let Ok(_change) = record.permission_change.try_lock() else {
             return false;
         };
+        let Ok(mut gate) = record.lease_gate.try_lock() else { return false };
+        if gate.disk.claim.is_some() || gate.interrupt.is_some() { return false; }
         // 拿到提示锁后二次校验，封死抢锁窗口内的并发附着、提交或交互。
         if self.operations.is_session_busy(session_id)
             || record.has_rewind_stash()
@@ -1113,8 +1116,9 @@ impl CoreInner {
             {
                 return false;
             }
+            let Ok(_closing) = self.operations.close_idle(session_id) else { return false };
             self.unload_session_hub(session_id, false);
-            self.sessions.unload_locked(session_id, record);
+            self.sessions.unload_locked(session_id, record, &mut gate);
             self.context_views.lock().remove_session(session_id);
             runtimes.remove(session_id)
         };

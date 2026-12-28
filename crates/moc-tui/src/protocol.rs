@@ -31,6 +31,7 @@ pub enum UiUpdate {
 pub enum AppEvent {
     /// 长消息后台布局完成，唤醒下一帧读取其结果。
     LayoutReady,
+    Queue(Box<crate::queue::Reply>),
     Swarm(Box<crate::event::swarm::Reply>),
     SkillsCompacted(anyhow::Result<moc_protocol::SkillsCompactResult>),
     SkillsProgress(moc_protocol::SkillsCompactSnapshot),
@@ -38,6 +39,8 @@ pub enum AppEvent {
     SessionAttached {
         session_id: String,
         subscription_id: String,
+        main_operation_id: Option<String>,
+        queue: Option<moc_protocol::QueueSnapshot>,
         pending_interactions: Vec<moc_protocol::PendingInteraction>,
         recoverable: Option<moc_protocol::methods::RecoverableWorkSummary>,
         swarm: Option<moc_protocol::methods::SwarmSummary>,
@@ -295,6 +298,7 @@ pub enum ClipboardPayload {
 /// 一条内嵌连接。
 pub struct EmbeddedConnection {
     pub client: ClientHandle,
+    pub session_queue: bool,
     /// 流式更新使用有界队列；队列满时阻塞协议读循环，向 core 传播背压。
     pub updates: Receiver<UiUpdate>,
     /// 当前平台可用的沙盒模式，由 core 探测后下发。
@@ -407,6 +411,7 @@ pub async fn connect_embedded(
     );
     Ok(EmbeddedConnection {
         client,
+        session_queue: handshake.capabilities.session_queue,
         updates: update_rx,
         sandbox_modes,
         host: core,

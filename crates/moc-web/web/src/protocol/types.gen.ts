@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 648a45afc9df8e35
+// schema sha256: 34a05850769432c3
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1071,6 +1071,80 @@ export type PlanReviewPhase =
  */
 export type PromptMode = "ask";
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueAction".
+ */
+export type QueueAction =
+  | {
+      prompt: QueuePrompt;
+      target_operation_id: string;
+      type: "enqueue";
+    }
+  | {
+      command: BashCommand;
+      target_operation_id: string;
+      type: "shell";
+    }
+  | {
+      item_id: string;
+      type: "remove";
+    }
+  | {
+      before?: string | null;
+      item_id: string;
+      type: "move";
+    }
+  | {
+      item_id: string;
+      target_operation_id?: string | null;
+      type: "send_now";
+    }
+  | {
+      prompt: QueuePrompt;
+      target_operation_id: string;
+      type: "interrupt";
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueChange".
+ */
+export type QueueChange = "enqueue" | "shell" | "remove" | "move" | "send_now" | "interrupt";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueCommand".
+ */
+export type QueueCommand =
+  | {
+      type: "list";
+    }
+  | {
+      item_id: string;
+      type: "get";
+    }
+  | {
+      request_id: string;
+      type: "receipt";
+    }
+  | {
+      action: QueueAction;
+      expected_version: number;
+      request_id: string;
+      type: "write";
+    };
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueuePause".
+ */
+export type QueuePause =
+  | "interrupted"
+  | "failed"
+  | "unverified"
+  | "review"
+  | "impossible"
+  | "missing_shell"
+  | "invalid_input"
+  | "storage";
+/**
  * 消息角色。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -1827,6 +1901,14 @@ export type SessionUpdate =
   | {
       outcome: OperationOutcomeSummary;
       type: "operation_finished";
+    }
+  | {
+      operation_id?: string | null;
+      type: "main_slot_changed";
+    }
+  | {
+      queue: QueueSnapshot;
+      type: "queue_changed";
     }
   | {
       entry: TranscriptEntry;
@@ -4927,6 +5009,10 @@ export interface ServerCapabilities {
    * 是否实现跨进程会话锁语义。
    */
   session_locking?: boolean;
+  /**
+   * 支持按前置任务派发的持久队列。
+   */
+  session_queue?: boolean;
 }
 /**
  * 服务端自报家门。
@@ -6109,6 +6195,50 @@ export interface Usage2 {
   total_tokens?: number | null;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueuePrompt".
+ */
+export interface QueuePrompt {
+  input: InputPart[];
+  mode?: PromptMode | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueItem".
+ */
+export interface QueueItem {
+  item_id: string;
+  mode?: PromptMode | null;
+  shell: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueReceipt".
+ */
+export interface QueueReceipt {
+  change: QueueChange;
+  entry_id?: string | null;
+  item_id: string;
+  request_id: string;
+  version: number;
+}
+/**
+ * 可广播的轻量投影，不包含正文、附件或请求回执。
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QueueSnapshot".
+ */
+export interface QueueSnapshot {
+  items: QueueItem[];
+  paused?: QueuePause | null;
+  submitting?: string | null;
+  /**
+   * 已领取提示的预留用户条目，允许前端只按 ID 识别提交事件。
+   */
+  submitting_entry_id?: string | null;
+  version: number;
+}
+/**
  * 会话挂起或中断后尚未完成的可恢复工作摘要（供前端提示一键继续）。
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -6414,6 +6544,10 @@ export interface ServerCapabilities1 {
    * 是否实现跨进程会话锁语义。
    */
   session_locking?: boolean;
+  /**
+   * 支持按前置任务派发的持久队列。
+   */
+  session_queue?: boolean;
 }
 /**
  * 服务端自报家门。
@@ -6503,6 +6637,10 @@ export interface SessionSnapshot {
   jobs?: JobInfo[];
   last_outcome?: OperationOutcomeSummary | null;
   /**
+   * 与流式输出分离。生成结束后，收尾和交接期间仍有主操作。
+   */
+  main_operation_id?: string | null;
+  /**
    * 附带采集的 MCP 运行态快照（仅在 `include_side_data` 为真且采集成功时返回）。
    */
   mcp_status?: McpStatusSnapshot | null;
@@ -6512,6 +6650,7 @@ export interface SessionSnapshot {
    * 附带采集的项目插件列表（仅在 `include_side_data` 为真且采集成功时返回）。
    */
   plugins?: PluginInfo[] | null;
+  queue?: QueueSnapshot | null;
   read_only: boolean;
   /**
    * 挂起/中断后的可恢复工作摘要；无可恢复项或当前仍在运行时为 `None`。
@@ -7765,6 +7904,30 @@ export interface SessionPlanReviseResult {
    */
   prompt: string;
   session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionQueueParams".
+ */
+export interface SessionQueueParams {
+  command: QueueCommand;
+  session_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionQueueResult".
+ */
+export interface SessionQueueResult {
+  /**
+   * 仅列举时返回，与 items 一一对应。
+   */
+  previews?: string[];
+  prompt?: QueuePrompt | null;
+  queue: QueueSnapshot;
+  /**
+   * 未命中不代表请求未曾到达。
+   */
+  receipt?: QueueReceipt | null;
 }
 /**
  * `session/reask` 的参数。
@@ -9119,6 +9282,14 @@ export interface SessionUpdateParams {
         type: "operation_finished";
       }
     | {
+        operation_id?: string | null;
+        type: "main_slot_changed";
+      }
+    | {
+        queue: QueueSnapshot;
+        type: "queue_changed";
+      }
+    | {
         entry: TranscriptEntry;
         type: "user_message_committed";
       }
@@ -9340,6 +9511,7 @@ export interface SkillsListResult {
 export interface SteerParams {
   input: InputPart[];
   session_id: string;
+  target_operation_id: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -9599,6 +9771,7 @@ export interface ToolDef {
 export interface UnsteerParams {
   id: number;
   session_id: string;
+  target_operation_id: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

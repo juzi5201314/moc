@@ -127,6 +127,7 @@ define_routes![
     (ClientUpdateCapabilities, ClientUpdateCapabilities, handle_client_update_capabilities, client_update_capabilities),
     (SessionDetach, SessionDetach, handle_session_detach, session_detach),
     (SessionContinuationHold, SessionContinuationHold, handle_session_continuation_hold, session_continuation_hold),
+    (SessionQueue, SessionQueue, handle_session_queue, session_queue),
     (SessionInteractionReply, SessionInteractionReply, handle_session_interaction_reply, session_interaction_reply),
     (SkillsList, SkillsList, handle_skills_list, skills_list),
     (SkillsCompact, SkillsCompact, handle_skills_compact, skills_compact),

@@ -178,7 +178,11 @@ pub(crate) fn run_prompt_with_lock(
     let runtime = inner.runtime(&session_id).await;
     *runtime.pending_suspend.lock() = None;
     inner.user_cancelled_sessions.write().remove(&session_id);
-    runtime.steering.lock().await.accepting = true;
+    {
+        let mut steering = runtime.steering.lock().await;
+        steering.messages.clear();
+        steering.accepting = Some(op_ctx.operation_id.clone());
+    }
     runtime.agent_inbox.lock().await.accepting = true;
     let (parent_id, partner) = {
         let state = record.state.lock().await;
@@ -373,7 +377,7 @@ pub(crate) fn run_prompt_with_lock(
             }
         }
     }
-    runtime.steering.lock().await.accepting = false;
+    runtime.steering.lock().await.accepting = None;
     repair_pending_calls(&inner, &session_id, &record)
         .await
         .map_err(to_rpc)?;
@@ -419,7 +423,7 @@ pub(crate) fn run_prompt_with_lock(
             mark_pre_start_error(error.rpc)
         }
     });
-    for entry in super::super::management::drain_steering(&inner, &session_id, true)
+    for entry in super::super::management::drain_steering(&inner, &session_id, &op_ctx.operation_id, true)
         .await
         .map_err(to_rpc)?
     {
@@ -523,8 +527,9 @@ pub(crate) fn run_prompt_with_lock(
 
     // 固定优先级原子续跑（不释放 prompt_lock 与主操作槽，避免空闲窗口被外部插队）：
     // 1. Unattended 待审计划自动批准与执行
-    // 2. 后台任务完成唤醒
-    // 3. 目标自动续跑
+    // 2. 已有完成证明的队首
+    // 3. 后台任务完成唤醒
+    // 4. 目标自动续跑
     let is_subagent = plugin_state.session.is_subagent();
     let effective_caps = inner
         .effective_session_capabilities(&session_id, &op_ctx.capabilities)
@@ -551,6 +556,11 @@ pub(crate) fn run_prompt_with_lock(
     }
 
     // 优先级 1：Unattended 自动批准最新待审计划并原子衔接执行。
+    // 恢复审查会合成 Stop；只有真实启动的生成轮才有普通提示完成证明。
+    let normal_stop = result.is_ok() && !op_ctx.cancel.is_cancelled()
+        && !inner.shutdown.is_cancelled() && !hold_fusion
+        && matches!(finish_reason, FinishReason::Stop | FinishReason::StopSequence);
+    let queue_success=normal_stop && sequence_after!=sequence_before;
     if finished_normally
         && !is_subagent
         && plugin_state.session.autonomy == SessionAutonomy::Unattended
@@ -572,10 +582,7 @@ pub(crate) fn run_prompt_with_lock(
                 .map(|plan| plan.plan_id.clone())
         };
         if let Some(plan_id) = submitted_plan_id
-            && let Ok(next_guard) =
-                inner
-                    .operations
-                    .handoff_main_op(session_id.clone(), &mut op_guard, &inner.shutdown)
+            && let Some(next_guard) = crate::service::queue::approval(&inner, &record, &op_ctx, &mut op_guard, &plan_id, normal_stop).await?
         {
             let next_op = OperationContext::new(
                 next_guard.operation_id.clone(),
@@ -612,7 +619,13 @@ pub(crate) fn run_prompt_with_lock(
         }
     }
 
-    // 优先级 2：后台任务完成唤醒。
+    // 先领取已验证前置任务的队首，不能让后台唤醒或 Goal 抢占这次交接。
+    let Some(prompt_lock) = crate::service::queue::finish(&inner, &record, &op_ctx, &mut op_guard,
+        prompt_lock, queue_success, effective_caps.clone()).await? else {
+        return result;
+    };
+
+    // 后台任务完成唤醒。
     if finished_normally
         && !is_subagent
         && runtime.jobs.wants_wake()

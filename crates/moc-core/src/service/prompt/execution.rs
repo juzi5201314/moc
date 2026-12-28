@@ -367,7 +367,7 @@ pub(super) fn run_prompt_locked<'a>(
                 model_turns += 1;
                 let first_turn = model_turns == 1;
                 for entry in
-                    super::super::management::drain_steering(&inner, &params.session_id, false)
+                    super::super::management::drain_steering(&inner, &params.session_id, &op.operation_id, false)
                         .await?
                 {
                     op.emit(SessionUpdate::SteeringApplied {
@@ -1019,7 +1019,7 @@ pub(super) fn run_prompt_locked<'a>(
                         if !crate::agents::close_inbox_if_empty(&inner, &params.session_id).await {
                             continue 'turns;
                         }
-                        steering.accepting = false;
+                        steering.accepting = None;
                     }
                     break 'turns;
                 }

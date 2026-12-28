@@ -151,8 +151,7 @@ pub(super) fn enqueue_interaction(
                     })
                     .await;
             });
-        }
-        // 通过按 request_id 去重的入口接管：实时事件已弹时自动忽略，attach 恢复时补弹防死锁。
+        } // 通过按 request_id 去重的入口接管：实时事件已弹时自动忽略，attach 恢复时补弹防死锁。
     }
 }
 
@@ -185,6 +184,23 @@ pub(super) fn apply_update_and_refresh(
         .session
         .as_ref()
         .is_some_and(|session| session.id == session_id);
+    match &update {
+        SessionUpdate::MainSlotChanged { operation_id } => {
+            app.queue_views.entry(session_id).or_default().operation = operation_id.clone();
+            return;
+        }
+        SessionUpdate::QueueChanged { queue } => {
+            crate::queue::changed(app, connection, &session_id, queue.clone());
+            return;
+        }
+        SessionUpdate::OperationStarted { operation_id, .. } => {
+            app.queue_views
+                .entry(session_id.clone())
+                .or_default()
+                .operation = Some(operation_id.clone());
+        }
+        _ => {}
+    }
     if let SessionUpdate::SwarmChanged { summary } = &update {
         if is_current {
             super::swarm::changed(app, connection, summary.clone());
@@ -242,8 +258,6 @@ pub(super) fn apply_update_and_refresh(
         );
         if is_current {
             refresh_context(app, connection);
-            // pending 清空后才能安全启动下一条提示，保证用户块先于新提示落地。
-            crate::queue::dispatch(app, connection);
         }
         return;
     }
@@ -276,7 +290,6 @@ pub(super) fn apply_update_and_refresh(
             }
             if matches!(&update, SessionUpdate::PromptFinished { .. }) {
                 app.inflight_prompts.remove(&session_id);
-                app.interrupt_pending.remove(&session_id);
             }
             return;
         }
@@ -284,7 +297,6 @@ pub(super) fn apply_update_and_refresh(
         // 只按在飞记账收尾。
         if matches!(&update, SessionUpdate::PromptFinished { .. }) {
             app.inflight_prompts.remove(&session_id);
-            app.interrupt_pending.remove(&session_id);
         }
         return;
     }
@@ -375,7 +387,8 @@ pub(super) fn apply_update_and_refresh(
     let review_update = match (&update, app.modal.as_ref()) {
         (SessionUpdate::PlanReviewUpdated { review }, Some(Modal::Plan { state })) => {
             state.audits.last().is_none_or(|r| {
-                r.summary.review_id != review.review_id || r.summary.phase != review.phase
+                r.summary.review_id != review.review_id
+                    || r.summary.phase != review.phase
                     || r.summary.round != review.round
             })
         }
@@ -396,8 +409,6 @@ pub(super) fn apply_update_and_refresh(
     }
     if prompt_finished {
         app.inflight_prompts.remove(&session_id);
-        app.interrupt_pending.remove(&session_id);
-        crate::queue::dispatch(app, connection);
     }
     if model_changed {
         crate::interaction::reload_configuration(app, connection);
@@ -997,8 +1008,11 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
                 let text = crate::transcript_restore::format_degradation_note(&notice);
                 app.upsert_degradation_note(&notice.wave_id, text);
                 app.set_warning(
-                    t!("tui.event.degradation_warn", summary = notice.summary.as_str())
-                        .into_owned(),
+                    t!(
+                        "tui.event.degradation_warn",
+                        summary = notice.summary.as_str()
+                    )
+                    .into_owned(),
                 );
             }
         }
@@ -1062,7 +1076,9 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
         SessionUpdate::OperationFinished { outcome } => {
             apply_failed_outcome_note(app, &outcome);
         }
-        SessionUpdate::HistoryReset { .. }
+        SessionUpdate::MainSlotChanged { .. }
+        | SessionUpdate::QueueChanged { .. }
+        | SessionUpdate::HistoryReset { .. }
         | SessionUpdate::InteractionRequested { .. }
         | SessionUpdate::InteractionResolved { .. }
         | SessionUpdate::BtwEvent { .. }
@@ -1073,20 +1089,21 @@ pub(super) fn apply_update(app: &mut App, update: SessionUpdate) {
             }
             let session_id = app.session.as_ref().map(|s| s.id.as_str()).unwrap_or("");
             let text = entry.message.text();
-            // 若该消息属于当前待确认的 steering，交给紧随其后的 `SteeringApplied` 处理，不提前落块。
-            if app.steers.get(session_id).is_some_and(|queue| {
-                queue.iter().any(|p| {
-                    p.display_text == text || (text.is_empty() && p.display_text.is_empty())
-                })
-            }) {
-                return;
-            }
-            let already_optimistic = app
-                .blocks
-                .iter()
-                .rev()
-                .take_while(|e| !matches!(e.block, Block::Assistant { .. } | Block::Tool(_)))
-                .any(|e| matches!(&e.block, Block::User { text: existing } if existing == &text));
+            let queued = app
+                .queue_views
+                .get(session_id)
+                .and_then(|v| v.snapshot.submitting_entry_id.as_deref())
+                == Some(entry.id.as_str());
+            // 已提交补充同样按历史条目 ID 去重，不能用同文匹配在飞请求。
+            let already_optimistic = !queued
+                && app
+                    .blocks
+                    .iter()
+                    .rev()
+                    .take_while(|e| !matches!(e.block, Block::Assistant { .. } | Block::Tool(_)))
+                    .any(
+                        |e| matches!(&e.block, Block::User { text: existing } if existing == &text),
+                    );
             app.seen_user_entries.insert(entry.id.clone());
             if !already_optimistic {
                 for block in crate::transcript_restore::blocks_from_entries(&[*entry]) {
@@ -1176,7 +1193,12 @@ pub(super) fn apply_failed_outcome_note(
     {
         return;
     }
-    let Some(message) = outcome.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(message) = outcome
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return;
     };
     let already_notified = app

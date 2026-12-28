@@ -96,6 +96,9 @@ pub struct ServerCapabilities {
     /// 是否会向前端发起 [`crate::methods::ask::AskParams`]。
     #[serde(default)]
     pub ask_requests: bool,
+    /// 支持按前置任务派发的持久队列。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_queue: bool,
 }
 
 /// `ping` 的结果。
@@ -203,6 +206,7 @@ mod tests {
                 permission_requests: true,
                 session_locking: true,
                 ask_requests: false,
+                session_queue: false,
             },
             tips: vec!["`/retry` 接着生成".into()],
         };

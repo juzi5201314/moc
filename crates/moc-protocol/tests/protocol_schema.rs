@@ -122,6 +122,7 @@ fn register_all(
     client::<SessionAttach>(generator, client_map);
     client::<SessionDetach>(generator, client_map);
     client::<SessionContinuationHold>(generator, client_map);
+    client::<SessionQueue>(generator, client_map);
     client::<SessionInteractionReply>(generator, client_map);
     server_notification::<SessionSubscriptionLagged>(generator, server_ntf);
     server_notification::<SessionStatusUpdated>(generator, server_ntf);

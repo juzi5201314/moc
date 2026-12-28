@@ -534,6 +534,7 @@ impl Core {
             pricing,
             pricing_sync_started: std::sync::atomic::AtomicBool::new(false),
         });
+        let _ = inner.operations.core.set(Arc::downgrade(&inner));
         inner.ensure_maintenance();
         let weak_inner = Arc::downgrade(&inner);
         inner
@@ -603,6 +604,9 @@ impl Core {
                             // 和 HistoryReset 在同一提交点排序，避免已回退的标题通知迟到。
                             hub.publish(None, SessionUpdate::TitleChanged { title });
                         }
+                    }
+                    crate::session::SessionCommitEvent::QueueChanged(queue) => {
+                        hub.publish(None, SessionUpdate::QueueChanged { queue });
                     }
                     crate::session::SessionCommitEvent::Rewritten(Some(reason)) => {
                         hub.publish(active_op, SessionUpdate::HistoryReset { reason });

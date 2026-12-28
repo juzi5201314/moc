@@ -39,7 +39,7 @@ impl App {
     ///
     /// 前端同时只呈现一个会话：上一个会话的提示计时、取消标记、临时模式、用量与
     /// todo 都在此收尾，否则队列不再派发、状态栏与停止键都停留在上一会话。
-    /// 会话范围的在飞记账（`inflight_prompts`/`inflight_session_ops`/`interrupt_pending`）
+    /// 会话范围的在飞记账（`inflight_prompts`/`inflight_session_ops`/`queue_views`）
     /// 按会话保留：切回仍在运行的会话时，「运行中」的判定与排队派发才正确。
     pub fn switch_session(&mut self, info: SessionInfo, blocks: Vec<Entry>) {
         if let Some(previous) = &self.session

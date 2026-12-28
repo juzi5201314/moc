@@ -48,7 +48,6 @@ pub(super) fn handle_modal_key(
         return;
     }
     let mut actions = Actions::default();
-    let plan_review_open = matches!(app.modal, Some(Modal::Plan { .. }));
     // 键盘接管：丢掉悬停坐标，不与选中高亮抢视觉（模型选择器在其分支内自处理）。
     match app.modal.as_mut() {
         Some(
@@ -163,8 +162,5 @@ pub(super) fn handle_modal_key(
     if close {
         app.set_modal(None);
         app.show_next_pending_modal();
-        if !plan_review_open {
-            crate::queue::dispatch(app, connection);
-        }
     }
 }

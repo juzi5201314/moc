@@ -637,6 +637,8 @@ impl Tool for ExitPlanTool {
                 )
                 .await
                 .map_err(|error| ToolError::new("E_PLAN_WRITE", error.to_string()))?;
+            crate::service::queue::plan_checkpoint(&ctx.sessions,&ctx.op,Some(&submitted.plan_id),None).await
+                .map_err(|error|ToolError::new("E_PLAN_WRITE",error.to_string()))?;
             if let Some(mut previous) = previous {
                 previous.status = PlanStatus::Superseded;
                 ctx.sessions
