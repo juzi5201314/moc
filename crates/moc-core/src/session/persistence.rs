@@ -395,6 +395,7 @@ impl SessionTable {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn append_tool_result(
         &self,
         session_id: &str,
@@ -402,6 +403,7 @@ impl SessionTable {
         tool: ToolExecution,
         finish_reason: Option<FinishReason>,
         recovery: Option<entries::ToolRecovery>,
+        evidence: Option<Box<entries::ToolEvidence>>,
         turn: Option<entries::TurnCommit>,
     ) -> Result<Entry, CoreError> {
         self.append_reserved(
@@ -411,6 +413,7 @@ impl SessionTable {
                 tool,
                 finish_reason,
                 recovery,
+                evidence,
             },
             None,
             turn,

@@ -89,6 +89,8 @@ pub struct ToolOutcome {
     /// 文件变更的结构化 diff。只在 `edit`/`write` 成功时给出，经
     /// `SessionUpdate::ToolFinished` 原样交给前端渲染。
     pub diff: Option<moc_protocol::methods::ToolDiff>,
+    /// 只随对应结果落盘，不投影给插件、脚本或前端。
+    pub(crate) evidence: Option<Box<crate::session::entries::ToolEvidence>>,
 }
 
 impl ToolOutcome {
@@ -102,6 +104,7 @@ impl ToolOutcome {
             control: ToolControl::Continue,
             status: None,
             diff: None,
+            evidence: None,
         }
     }
 
@@ -115,6 +118,7 @@ impl ToolOutcome {
             control: ToolControl::Continue,
             status: None,
             diff: None,
+            evidence: None,
         }
     }
 
@@ -128,6 +132,7 @@ impl ToolOutcome {
             control: ToolControl::EndTurn,
             status: None,
             diff: None,
+            evidence: None,
         }
     }
 
@@ -144,6 +149,7 @@ impl ToolOutcome {
             control: ToolControl::SuspendTurn { wait },
             status: Some(moc_protocol::methods::ToolStatus::Cancelled),
             diff: None,
+            evidence: None,
         }
     }
 
@@ -200,6 +206,7 @@ pub struct ToolError {
     pub code: &'static str,
     pub message: String,
     hint: String,
+    evidence: Option<Box<crate::session::entries::ToolEvidence>>,
 }
 
 impl ToolError {
@@ -208,6 +215,7 @@ impl ToolError {
             code,
             message: message.into(),
             hint: String::new(),
+            evidence: None,
         }
     }
 
@@ -233,6 +241,7 @@ impl ToolError {
             control: ToolControl::Continue,
             status: (self.code == "E_CANCELLED").then_some(moc_protocol::ToolStatus::Cancelled),
             diff: None,
+            evidence: self.evidence,
         }
     }
 }

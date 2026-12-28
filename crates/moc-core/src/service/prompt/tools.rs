@@ -361,6 +361,7 @@ async fn commit_outcome_with_scope(
             },
             finish_reason,
             recovery,
+            outcome.evidence,
             turn,
         )
         .await?;
@@ -770,6 +771,7 @@ async fn forward_to_builtins(
     }
     content.push_str(&notice);
     Ok(ToolOutcome {
+        evidence: None,
         content: ToolOutput::Verbatim(content),
         is_error: any_error,
         structured_content: None,
@@ -932,10 +934,12 @@ async fn checked_tool(
         inner.ask_available_for_caps(&caps, ctx.state.lock().await.session.autonomy),
         config,
     ) {
-        return Err(ToolOutcome::failure(
-            "E_TOOL_DISABLED",
-            "This tool is disabled",
-        ));
+        let mut outcome = ToolOutcome::failure("E_TOOL_DISABLED", "This tool is disabled");
+        if name == "ask" && !caps.ask_requests {
+            // 前端能力门禁早于 run_ask；仍沿用原有禁用错误和权限检查。
+            outcome.evidence = crate::tools::ask::unavailable(arguments);
+        }
+        return Err(outcome);
     }
     Ok(tool)
 }
@@ -1420,6 +1424,7 @@ pub(super) async fn persist_tool_result(
         status,
         duration_ms,
         recovery,
+        None,
     )
     .await
 }
@@ -1484,6 +1489,7 @@ pub(super) async fn persist_tool_result_with_images(
     status: ToolStatus,
     duration_ms: u64,
     recovery: Option<crate::session::entries::ToolRecovery>,
+    evidence: Option<Box<crate::session::entries::ToolEvidence>>,
 ) -> Result<crate::session::entries::Entry, CoreError> {
     sanitize_tool_images(&inner.client, &mut content, None, &mut images).await;
     inner
@@ -1509,6 +1515,7 @@ pub(super) async fn persist_tool_result_with_images(
             },
             None,
             recovery,
+            evidence,
             None,
         )
         .await

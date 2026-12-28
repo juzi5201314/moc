@@ -2469,6 +2469,7 @@ mod tests {
                 turn: None,
                 context_anchor: None,
                 recovery: None,
+                evidence: None,
             })
             .collect();
         let (local_title, history) = collect_history(&entries).expect("超长历史应采样而非报错");

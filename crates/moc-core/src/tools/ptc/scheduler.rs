@@ -312,6 +312,7 @@ async fn perform(ctx: &ToolCtx, request: HostRequest, cancelled: Option<&str>) -
                 &ctx.session_id,
                 EntryPayload::ChildTool {
                     review,
+                    evidence: outcome.evidence.take(),
                     call: TranscriptChildCall {
                         id: call_id.clone(),
                         parent_tool_call_id: ctx.tool_call_id.clone(),

@@ -226,7 +226,7 @@ pub(super) fn group_completed<'a>(
         if !pending.insert(id)
             || state
                 .children_of(index, id)
-                .any(|c| c.status != ToolStatus::Completed)
+                .any(|(_, c)| c.status != ToolStatus::Completed)
         {
             return false;
         }

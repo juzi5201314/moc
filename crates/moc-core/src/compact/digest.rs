@@ -4,12 +4,10 @@
 //! 参考；模型连续生成不合格 checkpoint 时用作回退，防止上下文在压缩中严重丢失。
 
 use std::collections::BTreeSet;
-use std::collections::HashMap;
 use std::collections::HashSet;
 
 use moc_llm::{ContentPart, Message, Role};
 use moc_protocol::methods::TodoStatus;
-use serde_json::Value;
 
 use crate::session::state::SessionState;
 
@@ -34,6 +32,8 @@ pub(crate) struct TodoLines {
     pub cancelled: usize,
 }
 
+mod answers;
+pub(super) use answers::{AskAnswer, AskHistory};
 mod evidence;
 pub(super) use evidence::{Evidence, finished_jobs, receipts};
 
@@ -235,159 +235,6 @@ pub(crate) fn decisions(history: &[Message], previous: Option<&str>) -> Vec<Deci
         let _ = scan_text(previous, DecisionSource::Checkpoint);
     }
     out
-}
-
-/// 一次 ask 问答：用户亲手给出的决定。
-///
-/// ask 的答复很短，却是用户意图的直接载体：摘要漏掉它，继任模型只能按猜测行事，
-/// 甚至把已经问过的问题再问一遍。单独抽出来交给校验强制保留。
-pub(crate) struct AskAnswer {
-    /// 完整题目只作内部去重键；不能用展示截断后的相同前缀认定为同一题。
-    question_key: String,
-    /// 问题原文（截断、单行化后）。
-    pub question: String,
-    /// 用户的答案原文（截断、单行化后）。
-    pub answer: String,
-    /// 该答案之后没有新的真实用户指令；旧摘要或更早答案只作为待核对证据。
-    pub enforceable: bool,
-}
-
-/// 参与保留的问答条数上限；超出时优先保留最近的。
-const MAX_ASK_PAIRS: usize = 12;
-/// must-preserve 要求模型把用户决定记成 `- asked: … → …`；下次压缩按同一标记回收。
-const ASKED_MARKER: &str = "asked:";
-
-/// 从被丢弃的历史里抽取 ask 问答对；`previous` 里已沉淀的旧决定按标记回收。
-pub(crate) fn ask_answers(history: &[Message], previous: Option<&str>) -> Vec<AskAnswer> {
-    let mut out: Vec<AskAnswer> = Vec::new();
-    if let Some(previous) = previous {
-        for line in previous.lines() {
-            let line = line.trim().trim_start_matches(['-', '*', ' ']);
-            if !line
-                .get(..ASKED_MARKER.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(ASKED_MARKER))
-            {
-                continue;
-            }
-            if let Some((question, answer)) = line[ASKED_MARKER.len()..].split_once('→') {
-                push_answer(&mut out, question, answer, false);
-            }
-        }
-    }
-    // ask 调用与结果按调用 id 配对：参数里是题目，结果里是答案。
-    let mut questions: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for message in history {
-        if message.content.tool_call_ids().next().is_none() {
-            continue;
-        }
-        message.content.with_parts(|parts| {
-            for part in parts {
-                let ContentPart::ToolCall(call) = part else {
-                    continue;
-                };
-                if call.name != "ask" {
-                    continue;
-                }
-                let Ok(arguments) = call.arguments_json() else {
-                    continue;
-                };
-                let pairs: Vec<(String, String)> = arguments
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .map(|questions| {
-                        questions
-                            .iter()
-                            .filter_map(|question| {
-                                Some((
-                                    question.get("id")?.as_str()?.to_owned(),
-                                    question.get("question")?.as_str()?.to_owned(),
-                                ))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                questions.insert(call.id.clone(), pairs);
-            }
-        });
-    }
-    if questions.is_empty() {
-        return out;
-    }
-    let latest_user = history
-        .iter()
-        .rposition(|message| message.role == Role::User && !is_injected_context(message));
-    for (index, message) in history.iter().enumerate() {
-        if !message
-            .content
-            .tool_result_ids()
-            .any(|id| questions.contains_key(id))
-        {
-            continue;
-        }
-        message.content.with_parts(|parts| {
-            for part in parts {
-                let ContentPart::ToolResult(result) = part else {
-                    continue;
-                };
-                if result.is_error {
-                    continue;
-                }
-                let Some(asks) = questions.get(result.tool_call_id.as_str()) else {
-                    continue;
-                };
-                let enforceable = latest_user.is_none_or(|user| index > user);
-                if asks.len() == 1 {
-                    push_answer(&mut out, &asks[0].1, &result.content, enforceable);
-                    continue;
-                }
-                // 多题结果一行一个 `题号: 答案`（见 tools/ask.rs 的输出格式）。
-                for line in result.content.lines() {
-                    for (id, question) in asks {
-                        if let Some(answer) = line.strip_prefix(&format!("{id}: ")) {
-                            push_answer(&mut out, question, answer, enforceable);
-                        }
-                    }
-                }
-            }
-        });
-    }
-    out
-}
-
-/// 规范化一条问答并去重入库；不是用户亲手作答的内容直接丢弃。
-fn push_answer(out: &mut Vec<AskAnswer>, question: &str, answer: &str, enforceable: bool) {
-    let question = single_line(question);
-    let answer = single_line(answer);
-    if question.is_empty() || !is_user_answer(&answer) {
-        return;
-    }
-    // 冷路径最多十二项，线性替换保持时间顺序，无需第二份哈希索引。
-    debug_assert!(out.len() <= MAX_ASK_PAIRS);
-    if let Some(index) = out.iter().position(|pair| pair.question_key == question) {
-        out.remove(index);
-    }
-    if out.len() == MAX_ASK_PAIRS {
-        out.remove(0);
-    }
-    out.push(AskAnswer {
-        question: truncate(&question, MAX_DECISION_CHARS),
-        question_key: question,
-        answer: truncate(&answer, MAX_DECISION_CHARS),
-        enforceable,
-    });
-}
-
-/// 折行会破坏 `- asked: … → …` 的行格式，空白统一压成单空格。
-fn single_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// 自动代答和未作答的结果不是用户的决定；这些串与 `tools/ask.rs` 的输出一致。
-fn is_user_answer(answer: &str) -> bool {
-    !answer.is_empty()
-        && answer != "The user did not answer."
-        && !answer.contains("not involved")
-        && !answer.contains("unavailable")
 }
 
 /// 决策行里的名字：优先含大写的词（Redis、LRU），其次是小写标识符（lru）。
@@ -745,6 +592,7 @@ pub(crate) fn fallback_checkpoint(
     history: &[Message],
     previous: Option<&str>,
     plan: Option<&str>,
+    evidence: &Evidence,
 ) -> String {
     let mut requests: Vec<String> = history
         .iter()
@@ -761,7 +609,6 @@ pub(crate) fn fallback_checkpoint(
         .filter(|message| message.role == Role::Assistant)
         .map(Message::text)
         .find(|text| !text.trim().is_empty());
-    let evidence = Evidence::collect(state);
     let files = &evidence.files;
     let commands = evidence.commands();
     let todos = todo_lines(state);
@@ -773,7 +620,7 @@ pub(crate) fn fallback_checkpoint(
         activity.push('\n');
     }
     if let Some(text) = &last_assistant {
-        activity.push_str("- Last assistant state: ");
+        activity.push_str("- Last assistant report (unverified; receipts take precedence): ");
         activity.push_str(&truncate(text.trim(), MAX_ACTIVITY_CHARS));
         activity.push('\n');
     }
@@ -794,19 +641,12 @@ pub(crate) fn fallback_checkpoint(
     let policies = decisions(history, previous);
     let steps = plan_steps(history, previous, plan);
     let mut preserved = String::new();
-    let answers = ask_answers(history, previous);
-    if !policies.is_empty() || !answers.is_empty() {
+    if !policies.is_empty() {
         preserved.push_str("\n## Decisions and Rejected Options\n");
         for decision in &policies {
             preserved.push_str("- ");
             preserved.push_str(&decision.clause);
             preserved.push('\n');
-        }
-        for answer in answers {
-            preserved.push_str(&format!(
-                "- asked: {} → {}\n",
-                answer.question, answer.answer
-            ));
         }
     }
     if !steps.is_empty() {
@@ -882,3 +722,5 @@ fn truncate(text: &str, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::ask_history;

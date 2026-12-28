@@ -284,6 +284,29 @@ async fn grill_live_switch_breadcrumbs_dont_ask_bypass_and_plan_exit_reset() {
     assert_eq!(loaded.grill_decisions[2].topic, "Deploy");
     assert_eq!(loaded.grill_decisions[2].value, "Binary");
 
+    // 展示短签会更新，但历史中只能有一条用户实际提交的原话。
+    use moc_core::session::entries::{AskSource, Entry, ToolEvidence};
+    let entries = crate::support::transcript_entries(&h, &sid).await;
+    let custom: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Message {
+                evidence: Some(fact),
+                ..
+            } => match fact.as_ref() {
+                ToolEvidence::Ask(records) => records.iter().find(|r| r.id == "q_auth"),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(custom.len(), 1);
+    assert_eq!(custom[0].source, AskSource::User);
+    assert_eq!(
+        custom[0].custom.as_deref(),
+        Some("Please integrate our enterprise SSO OAuth2 gateway with SAML fallback.")
+    );
+
     // 重新打开 Quick 后退出 Plan：必须同步归零 grill = Off 并清空持久化面包屑。
     let reactivated = h
         .client

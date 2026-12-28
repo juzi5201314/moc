@@ -155,6 +155,7 @@ impl Tool for WriteTool {
             ctx.anchors.invalidate(&path);
             let lines = content.lines().count();
             Ok(ToolOutcome {
+                evidence: None,
                 content: format!(
                     "Wrote {display} ({lines} lines, {} bytes){notes}",
                     content.len()

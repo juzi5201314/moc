@@ -15,10 +15,12 @@ pub(super) fn state_cache_bytes(state: &SessionState) -> usize {
                 turn,
                 context_anchor,
                 recovery,
+                evidence,
             } => {
                 let mut size = message_storage_bytes(&entry.message)
                     .saturating_add(entry.id.len())
                     .saturating_add(parent_id.as_ref().map_or(0, String::len))
+                    .saturating_add(evidence.as_ref().map_or(0, serialized_bytes))
                     .saturating_add(entry.error.as_ref().map_or(0, String::len));
                 if let Some(turn) = turn {
                     size = size.saturating_add(serialized_bytes(turn));
@@ -179,7 +181,12 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
                     .saturating_add(item.quote.len())
                     .saturating_add(48)
             }),
-        Entry::ChildTool { call, review, .. } => call
+        Entry::ChildTool {
+            call,
+            review,
+            evidence,
+            ..
+        } => call
             .name
             .len()
             .saturating_add(call.arguments.len())
@@ -187,6 +194,7 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
             .saturating_add(call.display.as_ref().map_or(0, String::len))
             .saturating_add(call.diff.as_ref().map_or(0, tool_diff_bytes))
             .saturating_add(review.as_ref().map_or(0, serialized_bytes))
+            .saturating_add(evidence.as_ref().map_or(0, serialized_bytes))
             .saturating_add(96),
         Entry::PtcState { change, .. } => match change {
             super::entries::PtcStateChange::Put { key, value } => key

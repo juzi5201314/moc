@@ -89,6 +89,7 @@ pub(crate) async fn finish_reask(
         }),
         started.elapsed().as_millis() as u64,
         None,
+        outcome.evidence,
     )
     .await
     .map(|_| ())

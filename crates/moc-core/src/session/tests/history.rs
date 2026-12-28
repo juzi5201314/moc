@@ -856,6 +856,7 @@ async fn load_page_projects_large_messages_and_keeps_cursor_order() {
             .append(
                 &info.id,
                 EntryPayload::ChildTool {
+                    evidence: None,
                     call: call.clone(),
                     review: None,
                 },

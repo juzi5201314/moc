@@ -40,6 +40,7 @@ pub(super) fn denied_outcome(authorization: Authorization) -> ToolOutcome {
         Authorization::Allowed(_) => unreachable!("denied_outcome 不处理允许结果"),
     };
     ToolOutcome {
+        evidence: None,
         content: format!("[{code}] {message}").into(),
         is_error: true,
         structured_content: None,

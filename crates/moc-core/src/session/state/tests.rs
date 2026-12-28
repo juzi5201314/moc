@@ -168,6 +168,7 @@ fn out_of_order_tool_results_project_in_call_order() {
     for (index, parent) in ["call_a", "call_b", "call_a"].into_iter().enumerate() {
         partial.apply_entry(Entry::from_payload(
             EntryPayload::ChildTool {
+                evidence: None,
                 review: None,
                 call: moc_protocol::TranscriptChildCall {
                     id: format!("child_{index}"),

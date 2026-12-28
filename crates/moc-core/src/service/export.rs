@@ -586,6 +586,7 @@ mod tests {
             ),
         ] {
             append(EntryPayload::ChildTool {
+                evidence: None,
                 review: None,
                 call: TranscriptChildCall {
                     id: id.into(),

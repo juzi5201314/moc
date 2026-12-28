@@ -111,6 +111,7 @@ impl Tool for EditTool {
                 ));
             }
             Ok(ToolOutcome {
+                evidence: None,
                 content: content.into(),
                 is_error: false,
                 structured_content: None,
@@ -432,6 +433,7 @@ pub(crate) fn error_outcome(
         );
     }
     ToolOutcome {
+        evidence: None,
         // 回显已在行数与字节预算内裁切，不能再截断已登记为可编辑的正文。
         content: super::ToolOutput::Verbatim(content),
         is_error: true,

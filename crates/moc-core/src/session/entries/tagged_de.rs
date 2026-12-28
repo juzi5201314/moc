@@ -222,6 +222,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
             let message = take_required(&mut map, "message")?;
             let tool = take_default(&mut map, "tool")?;
             let recovery = take_default(&mut map, "recovery")?;
+            let evidence = take_default(&mut map, "evidence")?;
             let finish_reason = take_default(&mut map, "finish_reason")?;
             let failure = take_default(&mut map, "failure")?;
             let bash = take_default(&mut map, "bash")?;
@@ -244,6 +245,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                     "message",
                     "tool",
                     "recovery",
+                    "evidence",
                     "finish_reason",
                     "failure",
                     "bash",
@@ -266,6 +268,7 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
                 message,
                 tool,
                 recovery,
+                evidence,
                 finish_reason,
                 failure,
                 bash,
@@ -538,13 +541,18 @@ fn deserialize_entry(tag: &str, mut map: Map<String, Value>) -> serde_json::Resu
         "child_tool" => {
             let call = take_required(&mut map, "call")?;
             let review = take_default(&mut map, "review")?;
-            ensure_empty(&map, &["id", "parent_id", "at_ms", "call", "review"])?;
+            let evidence = take_default(&mut map, "evidence")?;
+            ensure_empty(
+                &map,
+                &["id", "parent_id", "at_ms", "call", "review", "evidence"],
+            )?;
             Ok(Entry::ChildTool {
                 id,
                 parent_id,
                 at_ms,
                 call,
                 review,
+                evidence,
             })
         }
         "ptc_state" => {
@@ -841,6 +849,7 @@ mod tests {
     fn tool_recovery_metadata_round_trips_and_old_messages_default_to_none() {
         let entry = Entry::from_payload(
             EntryPayload::ToolMessage {
+                evidence: None,
                 message: moc_llm::Message::tool_result("call_1", "unknown", true),
                 tool: ToolExecution {
                     tool_call_id: "call_1".into(),
@@ -866,7 +875,11 @@ mod tests {
         value.as_object_mut().unwrap().remove("recovery");
         assert!(matches!(
             serde_json::from_value::<Entry>(value).unwrap(),
-            Entry::Message { recovery: None, .. }
+            Entry::Message {
+                recovery: None,
+                evidence: None,
+                ..
+            }
         ));
     }
 }

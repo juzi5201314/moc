@@ -428,6 +428,7 @@ async fn terminal_results_include_recorded_file_changes() {
                 .append(
                     &child.id,
                     EntryPayload::ChildTool {
+                        evidence: None,
                         review: None,
                         call: TranscriptChildCall {
                             id: "nested_edit".into(),

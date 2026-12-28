@@ -7,6 +7,8 @@ use moc_protocol::methods::{
 };
 use serde::{Deserialize, Serialize};
 
+mod evidence;
+pub use evidence::{AskRecord, AskSource, ToolEvidence};
 mod recovery;
 pub use recovery::{FusionWait, ToolRecovery, ToolWait};
 pub(crate) use recovery::{NOT_EXECUTED, SUSPENDED_SIDEKICK_PREFIX, SUSPENDED_WAIT};
@@ -252,6 +254,8 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recovery: Option<ToolRecovery>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Box<ToolEvidence>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         finish_reason: Option<FinishReason>,
         /// 仅供历史诊断，不投影进模型消息；旧会话没有该字段。
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -467,6 +471,8 @@ pub enum Entry {
         call: moc_protocol::methods::session::TranscriptChildCall,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review: Option<Box<ReviewChild>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Box<ToolEvidence>>,
     },
     PtcState {
         id: String,
@@ -615,6 +621,7 @@ pub enum EntryPayload {
         tool: ToolExecution,
         finish_reason: Option<FinishReason>,
         recovery: Option<ToolRecovery>,
+        evidence: Option<Box<ToolEvidence>>,
     },
     UserInput {
         message: Message,
@@ -739,6 +746,7 @@ pub enum EntryPayload {
     ChildTool {
         call: moc_protocol::methods::session::TranscriptChildCall,
         review: Option<Box<ReviewChild>>,
+        evidence: Option<Box<ToolEvidence>>,
     },
     PtcState {
         parent_tool_call_id: String,

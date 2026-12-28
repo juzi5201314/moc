@@ -1,5 +1,6 @@
 //! soft 压缩的 checkpoint 校验：退化回复被拒收、按缺口重试、失败时确定性回退。
 
+mod decisions;
 mod diagnostics;
 use crate::support;
 

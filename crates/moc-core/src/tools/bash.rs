@@ -512,6 +512,10 @@ fn exit_outcome(
         suffix,
     });
     outcome.is_error = result.timed_out || result.killed || code != Some(0);
+    if !result.timed_out && !result.killed {
+        outcome.evidence =
+            code.map(|code| Box::new(crate::session::entries::ToolEvidence::BashExit(code)));
+    }
     if result.killed && !result.timed_out {
         outcome.status = Some(moc_protocol::ToolStatus::Cancelled);
     }

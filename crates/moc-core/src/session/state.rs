@@ -280,8 +280,9 @@ pub struct SessionState {
     plan_execution: Option<(usize, usize)>,
     pub child_calls: Arc<Vec<moc_protocol::methods::session::TranscriptChildCall>>,
     pub(super) child_calls_by_parent: Arc<std::collections::HashMap<String, Vec<usize>>>,
-    /// 与 child_calls 同下标；assistant 不参与结果重排，回退、分叉时随日志重建。
-    child_owners: Arc<Vec<Option<usize>>>,
+    /// 与 child_calls 同下标：(所属 assistant 的 transcript 位置，子结果日志位置)。
+    /// 取消后接续可原位更新展示，但证据要指向实际提交的结果。
+    child_owners: Arc<Vec<(Option<usize>, usize)>>,
     /// 仅索引当前 assistant 的取消回执。恢复时更新展示位置，原始审计日志仍逐条保留。
     cancelled_children: HashMap<String, usize>,
     pub ptc_state: BTreeMap<String, Arc<serde_json::Value>>,
@@ -508,6 +509,10 @@ impl SessionState {
         }
     }
 
+    /// 同批工具结果可能按调用顺序展示；回查证据和比较先后时使用原始日志顺序。
+    pub(crate) fn log_index(&self, index: usize) -> usize {
+        self.transcript_log_indices[index]
+    }
     /// 当前可见历史在 `log_entries()` 中的最早下标；没有可见消息时返回 `None`。
     pub(crate) fn visible_log_start(&self) -> Option<usize> {
         let start = crate::compact::replay::visible_history_start(self);
@@ -1289,7 +1294,7 @@ impl SessionState {
                 let replaced = self.cancelled_children.remove(&call.id).filter(|&index| {
                     let old = &self.child_calls[index];
                     owner.is_some()
-                        && self.child_owners[index] == owner
+                        && self.child_owners[index].0 == owner
                         && old.parent_tool_call_id == call.parent_tool_call_id
                         && old.name == call.name
                         && old.arguments == call.arguments
@@ -1300,8 +1305,9 @@ impl SessionState {
                 }
                 if let Some(index) = replaced {
                     Arc::make_mut(&mut self.child_calls)[index] = call.clone();
+                    Arc::make_mut(&mut self.child_owners)[index].1 = self.entries.len();
                 } else {
-                    Arc::make_mut(&mut self.child_owners).push(owner);
+                    Arc::make_mut(&mut self.child_owners).push((owner, self.entries.len()));
                     Arc::make_mut(&mut self.child_calls_by_parent)
                         .entry(call.parent_tool_call_id.clone())
                         .or_default()
@@ -1801,15 +1807,15 @@ impl SessionState {
         &self,
         owner: usize,
         parent: &str,
-    ) -> impl DoubleEndedIterator<Item = &moc_protocol::TranscriptChildCall> {
+    ) -> impl DoubleEndedIterator<Item = (usize, &moc_protocol::TranscriptChildCall)> {
         self.child_calls_by_parent
             .get(parent)
             .into_iter()
             .flatten()
-            .filter(move |&&index| self.child_owners[index] == Some(owner))
+            .filter(move |&&index| self.child_owners[index].0 == Some(owner))
             .map(|&index| {
                 debug_assert!(index < self.child_calls.len());
-                &self.child_calls[index]
+                (self.child_owners[index].1, &self.child_calls[index])
             })
     }
     #[cfg(test)]
