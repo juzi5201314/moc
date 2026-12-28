@@ -172,8 +172,17 @@ impl LlmError {
     }
 
     pub(crate) fn with_inference_url(self, cfg: &crate::LlmConfig, url: &str) -> Self {
+        self.with_request_url(RequestStage::Inference, cfg, url)
+    }
+
+    pub(crate) fn with_request_url(
+        self,
+        stage: RequestStage,
+        cfg: &crate::LlmConfig,
+        url: &str,
+    ) -> Self {
         match reqwest::Url::parse(url) {
-            Ok(url) => self.with_context(RequestStage::Inference.context(cfg, &url)),
+            Ok(url) => self.with_context(stage.context(cfg, &url)),
             Err(_) => self,
         }
     }
@@ -484,7 +493,9 @@ impl ApiError {
         {
             use RequestStage::*;
             let hint = match request.stage {
-                Inference | WebSocket => return status::explanation(self.status, self.kind),
+                Inference | WebSocket | VideoRead => {
+                    return status::explanation(self.status, self.kind);
+                }
                 VideoUpload => t!("llm.request.video_hint"),
                 AudioUpload | StartUpload => t!("llm.request.files_hint"),
                 FinishUpload | FileStatus => t!("llm.request.file_status_hint"),

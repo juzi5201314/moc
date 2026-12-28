@@ -46,12 +46,18 @@ max_request_bytes = 2097152 # 整份请求上限 2 MiB（含文本、工具定�
 
 | API 协议 | 支持范围与传输方式 |
 |---|---|
-| `openai_responses` | 视频经 Files API 上传（`input_video_reference` + `video_read`）；小音频走 `input_audio.audio_url`，大音频走文件 ID（音频上限 100 MiB）。上传文件的保留期限由上游决定。 |
+| `openai_responses` | 视频经 Files API 上传后单独分析；小音频走 `input_audio.audio_url`，大音频走文件 ID（音频上限 100 MiB）。上传文件的保留期限由上游决定。 |
 | `gemini_generate_content` | 短片与音频优先内联；Base64 总量超 16 MiB 或请求预算一半时，经 Gemini Files API 上传并发送 `fileData`（**Vertex AI 仅支持预算内内联**） |
 | `openai_chat` | 仅支持预算内的 MP3、WAV 音频 |
 | `anthropic_messages` | **不支持音视频原文**，仅发送路径 |
 
 识别扩展名：视频 `MP4 / M4V / MOV / WebM / MPEG / MPG / AVI`；音频 `MP3 / WAV / M4A / OGG / OGA / FLAC / AAC`。本地单文件上限 512 MiB。
+
+### Responses 视频分析
+
+每个视频单独发起一次非流式 `POST /v1/responses`，使用同一模型，只带该视频的 `input_video_reference`、同条消息的提问和服务端 `video_read` 工具。主会话在附件位置接收分析文本，仍可使用 WebSocket、流式输出和其他工具。分析需要额外时间和模型用量，网关须同时支持文件上传与非流式 `video_read`。
+
+进程内复用相同视频、提问、模型和请求凭据的分析结果，最长 23 小时。分析失败会在主会话发送前报错；重试时可复用已上传的文件。
 
 ### 音视频副作用与注意事项
 

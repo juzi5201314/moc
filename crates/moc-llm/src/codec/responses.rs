@@ -27,6 +27,30 @@ pub(crate) mod websocket;
 /// 加密思维链条目的 include 值；`store:false` / ZDR 下回传必需。
 const ENCRYPTED_REASONING_INCLUDE: &str = "reasoning.encrypted_content";
 
+/// 视频桥接只接受单个用户输入和服务端读取工具，不能混入主会话的工具和扩展字段。
+pub(crate) fn encode_video_read(
+    cfg: &LlmConfig,
+    req: &ChatRequest,
+    file_id: &str,
+    prompt: &str,
+) -> Result<EncodedRequest, LlmError> {
+    EncodedRequest {
+        url: cfg.endpoint_url(),
+        headers: common_headers(cfg, req).into_vec(),
+        body: json!({
+            "model": cfg.model,
+            "stream": false,
+            "store": false,
+            "tools": [{"type":"video_read", "execution":"server"}],
+            "input": [{"role":"user", "content":[
+                {"type":"input_video_reference", "execution":"server", "file_id":file_id},
+                {"type":"input_text", "text":prompt}
+            ]}]
+        }),
+    }
+    .into_wire("Responses")
+}
+
 /// 编码请求。
 #[cfg(test)]
 pub(crate) fn encode(
@@ -91,28 +115,16 @@ pub(super) fn encode_inspected(
             body.insert("tool_choice".into(), choice);
         }
     }
-    let video = req.messages.iter().any(|m| {
-        m.content.has_media()
-            && m.content.with_parts(|parts| {
-                parts
-                    .iter()
-                    .any(|p| matches!(p, ContentPart::Media(media) if media.is_video()))
-            })
-    });
     if persistent {
         body.remove("truncation");
     }
-    if native || video {
+    if native {
         let tools = body
             .entry("tools")
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .ok_or_else(|| LlmError::Encode(t!("llm.err.persistent_tools").into_owned()))?;
-        if video {
-            tools.retain(|tool| tool["type"] != "video_read");
-            tools.push(json!({"type":"video_read", "execution":"server"}));
-        }
-        if native && !tools.iter().any(|tool| tool["type"] == "clock") {
+        if !tools.iter().any(|tool| tool["type"] == "clock") {
             tools.push(json!({"type": "clock"}));
         }
     }
