@@ -18,6 +18,7 @@ import { type Draft, type PendingItem, toInput, useComposer } from "./composer";
 import { initComposerPersistence } from "./composer-persist";
 import { useConnection } from "./connection";
 import { isSessionSyncing } from "./subscriptions";
+import { requestThreadFollow } from "./thread-scroll";
 import { useTranscript } from "./transcript";
 
 type View = { queue?: QueueSnapshot; saving?: boolean; unknown?: boolean };
@@ -290,6 +291,8 @@ async function write(sid: string, action: QueueAction, { source, draft, edit }: 
       await settle(marker, Boolean(draft && !edit));
       return "retained";
     }
+    // 直接排队或中断带有源草稿；补充被拒后自动转排队不能再次拉走阅读位置。
+    if (source || action.type === "send_now") requestThreadFollow(sid);
     try {
       const result = await call(sid, {
         type: "write",

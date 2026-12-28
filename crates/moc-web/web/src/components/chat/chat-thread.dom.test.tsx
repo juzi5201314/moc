@@ -2510,13 +2510,13 @@ it("容器改宽后保留长回复的实测高度，图表撑高时下一轮继�
   }
 });
 
-function renderLiveThread() {
+function renderLiveThread(running = true) {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const observers = mockThreadResize();
   const view = createView(info);
-  view.running = true;
+  view.running = running;
   view.blocks = [{ kind: "user", id: "u", text: "长任务", images: [], atMs: 1 }];
   useTranscript.setState({ bySession: { [info.id]: view } });
   const thread = render(<ChatThread sessionId={info.id} />, { wrapper: TooltipProvider });
@@ -2527,6 +2527,58 @@ function renderLiveThread() {
   }
   return { thread, scroller, content, observers, hidden, focused };
 }
+
+it("上翻时主动发送立即回到最新并跟随回复，再次上翻后不受回执和自动提示影响", async () => {
+  const { thread, scroller, content, observers } = renderLiveThread(false);
+  const response = Promise.withResolvers<unknown>();
+  vi.spyOn(rpc, "call").mockImplementation(async (method) => {
+    if (method === "session/prompt") return response.promise;
+    if (method === "session/history")
+      return { type: "page", page: { entries: [], has_more: false } };
+    return { sessions: [] };
+  });
+  try {
+    let height = 2600;
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 600 },
+      scrollHeight: { get: () => height },
+    });
+    const measure = () =>
+      act(() => observers.notify(content, [{ contentRect: { height } } as ResizeObserverEntry]));
+    const readHistory = () => {
+      fireEvent.wheel(scroller, { deltaY: -120 });
+      fireEvent.scroll(scroller, { target: { scrollTop: 350 } });
+    };
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    fireEvent.scroll(scroller);
+    readHistory();
+    await act(async () => {
+      void actions.sendPrompt(info.id, [{ type: "text", text: "新消息" }]);
+    });
+    expect(thread.getByText("新消息")).toBeTruthy();
+    expect(scroller.scrollTop).toBe(2000);
+
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    height += 500;
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(2500);
+
+    readHistory();
+    await act(async () => response.resolve({}));
+    await act(() =>
+      actions.sendPrompt(info.id, [{ type: "text", text: "自动执行计划" }], { automatic: true }),
+    );
+    height += 500;
+    measure();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(scroller.scrollTop).toBe(350);
+  } finally {
+    response.resolve({});
+    thread.unmount();
+  }
+});
 
 it("作答收起提问托盘后继续跟随工作流，输入区变高时也保持贴底", async () => {
   const { thread, scroller, content, observers } = renderLiveThread();

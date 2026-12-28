@@ -356,6 +356,11 @@ function useStickToBottom(options: StickToBottomOptions): StickToBottomContext {
     (rawOptions: ScrollToBottomOptions = {}): Promise<boolean> => {
       const opts = normalizeScrollOptions(rawOptions);
       if (!opts.preserveScrollPosition) {
+        // 主动回到底部优先于上一条上翻事件尚未完成的判断。
+        if (scrollCheckTimerRef.current !== undefined) {
+          clearTimeout(scrollCheckTimerRef.current);
+          scrollCheckTimerRef.current = undefined;
+        }
         setEscapedFromLock(false);
         setIsAtBottom(true);
       }

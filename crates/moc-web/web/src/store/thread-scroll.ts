@@ -36,6 +36,8 @@ export type ThreadWindowMemory = {
   history?: { beforeId: string; heights: PageHeights };
   values: Map<string, boolean | string>;
   sizes: Map<string, number>;
+  /** 仅在对应视口挂载期间接收本端发送请求。 */
+  followLatest?: () => void;
 };
 const windows = new Map<string, ThreadWindowMemory>();
 
@@ -68,6 +70,14 @@ export function resetThreadWindows(sessionId: string): void {
 
 function slotKey(sessionId: string, compact: boolean): string {
   return `${sessionId}:${compact ? "compact" : "full"}`;
+}
+
+/** 本端主动发送时恢复对应视口的跟随；未挂载时让下次进入直接显示末尾。 */
+export function requestThreadFollow(sessionId: string, compact = false): void {
+  const key = slotKey(sessionId, compact);
+  const snapshot = snapshots.get(key);
+  if (snapshot && !snapshot.atBottom) snapshots.set(key, { ...snapshot, atBottom: true });
+  windows.get(key)?.followLatest?.();
 }
 
 export function getThreadScroll(

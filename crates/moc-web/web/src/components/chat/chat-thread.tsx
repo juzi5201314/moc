@@ -701,7 +701,14 @@ function TranscriptRows({
   reducedMotion: boolean;
 }) {
   const stick = useStickToBottomContext();
-  const { contentRef, scrollRef, stopScroll, state: stickState, isAtBottom } = stick;
+  const {
+    contentRef,
+    scrollRef,
+    scrollToBottom,
+    stopScroll,
+    state: stickState,
+    isAtBottom,
+  } = stick;
   const viewport = useMemo(
     () => ({
       scroller: () => scrollRef.current,
@@ -992,6 +999,16 @@ function TranscriptRows({
   );
   const cancelJumpRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelJumpRef.current?.(), []);
+  useLayoutEffect(() => {
+    const { memory } = viewport;
+    memory.followLatest = () => {
+      cancelJumpRef.current?.();
+      void scrollToBottom("instant");
+    };
+    return () => {
+      memory.followLatest = undefined;
+    };
+  }, [viewport, scrollToBottom]);
   const jumpToRailItem = useCallback(
     (item: TurnRailItem) => {
       cancelJumpRef.current?.();

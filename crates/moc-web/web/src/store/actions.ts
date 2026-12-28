@@ -32,6 +32,7 @@ import { usePanel } from "./panel";
 import { useSessions } from "./sessions";
 import { isSessionSyncing } from "./subscriptions";
 import { useTabs } from "./tabs";
+import { requestThreadFollow } from "./thread-scroll";
 import { useTranscript } from "./transcript";
 import { useUi } from "./ui";
 
@@ -266,7 +267,10 @@ export async function sendPrompt(
     localUserId = useTranscript.getState().localUser(target, text, images, attachments);
   }
   ensureListed(target);
-  if (!options.automatic) useSessions.getState().bumpSession(target);
+  if (!options.automatic) {
+    requestThreadFollow(target);
+    useSessions.getState().bumpSession(target);
+  }
   await ownPrompt(target, async (reportError) => {
     if (options.swarm) usePanel.getState().openTab(target, { kind: "swarm" }, { preview: false });
     try {

@@ -159,6 +159,7 @@ import {
 import { useSessions } from "@/store/sessions";
 import { openSketch } from "@/store/sketch";
 import { useSubscriptions } from "@/store/subscriptions";
+import { requestThreadFollow } from "@/store/thread-scroll";
 import { resolveAsk, useTranscript } from "@/store/transcript";
 import { useUi } from "@/store/ui";
 import { AddContextMenu } from "./add-context-menu";
@@ -1812,6 +1813,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       files,
     };
     useComposer.getState().pushPending(sessionId, item);
+    requestThreadFollow(sessionId);
     void rpc
       .call<SteerResult>("session/steer", {
         session_id: sessionId,
