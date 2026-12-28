@@ -299,10 +299,12 @@ impl App {
 
     /// 命令行可直接选择 YOLO，图例菜单只在当前 Full 一行显示开关。
     pub fn permission_choices(&self) -> impl Iterator<Item = SessionPermission> + '_ {
-        self.sandbox_modes
-            .iter()
-            .copied()
-            .chain(std::iter::once(SessionPermission::Yolo))
+        self.sandbox_modes.iter().copied().chain(
+            self.permission_options
+                .as_ref()
+                .filter(|options| options.available(SessionPermission::Yolo))
+                .map(|_| SessionPermission::Yolo),
+        )
     }
 
     pub fn choose_initial_permission(
@@ -312,13 +314,16 @@ impl App {
     ) {
         params.permission = Some(options.default_mode);
         params.policy_version = Some(options.version.clone());
-        if let Some(reason) = options
-            .modes
-            .iter()
-            .find(|item| item.mode == options.default_mode)
-            .and_then(|item| item.reason.as_deref())
-        {
-            self.set_notice(t!("tui.menu.perm_choose", reason = reason));
+        if !options.available(options.default_mode) {
+            let reason = options
+                .modes
+                .iter()
+                .find(|item| item.mode == options.default_mode)
+                .and_then(|item| item.reason.as_deref());
+            self.set_notice(match reason {
+                Some(reason) => t!("tui.menu.perm_choose", reason = reason),
+                None => t!("core.err.permission_unavailable"),
+            });
         }
         self.install_permission_options(options);
         self.pending_permission = Some(params);
@@ -337,7 +342,7 @@ impl App {
         self.permission_options = Some(options);
     }
 
-    /// 严格读取与 YOLO 都是本行开关；保留不可用的当前值，避免误显示为 Full。
+    /// 只显示服务端确认可用的模式，严格读取与 YOLO 都是本行开关。
     pub fn open_permission_menu(&mut self) {
         let Some(permission) = self
             .session
@@ -354,34 +359,34 @@ impl App {
         }
         self.completion = None;
         self.engine_menu = None;
-        let mut modes = vec![if permission == SessionPermission::Yolo {
-            permission
-        } else {
-            SessionPermission::Full
-        }];
+        let mut modes = Vec::new();
+        if self.sandbox_modes.contains(&SessionPermission::Full) {
+            modes.push(if permission == SessionPermission::Yolo {
+                permission
+            } else {
+                SessionPermission::Full
+            });
+        }
         let normal = self.sandbox_modes.contains(&SessionPermission::Workspace);
         let strict = self
             .sandbox_modes
             .contains(&SessionPermission::WorkspaceOnly);
-        if normal
-            || strict
-            || matches!(
-                permission,
-                SessionPermission::Workspace | SessionPermission::WorkspaceOnly
-            )
-        {
+        if normal || strict {
             modes.push(
-                if permission == SessionPermission::WorkspaceOnly || !normal && strict {
+                if strict && (permission == SessionPermission::WorkspaceOnly || !normal) {
                     SessionPermission::WorkspaceOnly
                 } else {
                     SessionPermission::Workspace
                 },
             );
         }
-        if self.sandbox_modes.contains(&SessionPermission::Landlock)
-            || permission == SessionPermission::Landlock
-        {
+        #[cfg(target_os = "linux")]
+        if self.sandbox_modes.contains(&SessionPermission::Landlock) {
             modes.push(SessionPermission::Landlock);
+        }
+        if modes.is_empty() {
+            self.set_notice(t!("tui.event.no_perm_modes"));
+            return;
         }
         let selected = modes
             .iter()

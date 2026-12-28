@@ -15,7 +15,7 @@ pub(crate) struct Invocation {
 impl JobManager {
     pub(crate) fn invocation(&self, ctx: &ToolCtx, args: &Value) -> Option<Invocation> {
         let cwd = resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str)).ok()?;
-        let shell = crate::shell::resolve_configured(&ctx.live_config().tools.bash.shell).ok()?;
+        let shell = ctx.command_shell().ok()?;
         let inputs = self.hasher.hash_one((
             cwd,
             shell.program,

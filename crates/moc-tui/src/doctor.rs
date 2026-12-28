@@ -110,6 +110,9 @@ pub fn report(app: &App, browser: &moc_protocol::methods::BrowserProbeResult) ->
             .map(|detail| format!("  {detail}")),
     );
     if let Some(options) = &app.permission_options {
+        if !options.available(options.current) {
+            lines.push(t!("core.err.permission_unavailable").into_owned());
+        }
         for item in &options.modes {
             if let Some(reason) = &item.reason {
                 let detail = format!("  {}: {reason}", item.mode.as_str());

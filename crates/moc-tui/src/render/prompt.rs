@@ -404,8 +404,13 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
                 .as_ref()
                 .and_then(|params| params.permission)
         })
-        .unwrap_or_default();
-    let permission = mode.as_str();
+        .filter(|mode| moc_shared::sandbox::HOST_MODES.contains(mode))
+        .filter(|mode| {
+            app.permission_options
+                .as_ref()
+                .is_none_or(|opts| opts.available(*mode))
+        });
+    let permission = mode.map_or("—", |mode| mode.as_str());
     let selecting = app.selection.is_some() && app.modal.is_none();
     let copy_feedback = app.modal.is_none()
         && app
@@ -480,7 +485,7 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
             (labels::SEP, theme.border),
             (
                 permission,
-                if mode == moc_protocol::SessionPermission::Yolo {
+                if mode == Some(moc_protocol::SessionPermission::Yolo) {
                     theme.accent_warning
                 } else {
                     theme.accent_model
@@ -539,7 +544,7 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
         }
         end_x = x;
     }
-    if app.prompt_text().starts_with('!') && !mode.is_unsandboxed() {
+    if app.prompt_text().starts_with('!') && mode.is_some_and(|mode| !mode.is_unsandboxed()) {
         let note = t!("tui.prompt.manual_full_access");
         let has_left = end_x > area.x + 3;
         let nx = end_x + if has_left { cell_width(labels::SEP) } else { 0 };

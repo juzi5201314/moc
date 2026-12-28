@@ -3,7 +3,13 @@
 use super::group::GRACEFUL_STOP_TIMEOUT;
 use super::{BashArgs, JobLog, ProcessExit, ProcessGroup, ToolError};
 use crate::limits::BashLimits;
-use crate::sandbox::{SandboxPolicy, WrappedCommand, wrap_command};
+#[cfg(unix)]
+use crate::sandbox::WrappedCommand;
+#[cfg(target_os = "linux")]
+use crate::sandbox::linux::Launch;
+#[cfg(any(target_os = "macos", windows))]
+use crate::sandbox::native::Launch;
+use crate::sandbox::{SandboxPolicy, wrap_command};
 use futures_util::future::BoxFuture;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
@@ -25,6 +31,9 @@ pub(crate) struct Process {
     pub started_at: std::time::Instant,
     pub completion: BoxFuture<'static, Result<ProcessExit, ToolError>>,
 }
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod native_tests;
 
 impl Process {
     #[allow(clippy::too_many_arguments)]
@@ -91,10 +100,16 @@ impl Process {
         drain_grace: Duration,
         graceful_stop_timeout: Duration,
     ) -> Result<Self, ToolError> {
-        if policy.mode != moc_protocol::SessionPermission::Full && cfg!(not(unix)) {
+        #[cfg(any(target_os = "macos", windows))]
+        if !policy.mode.is_unsandboxed()
+            && args.pty.unwrap_or(false)
+            && !crate::sandbox::detect()
+                .pty_modes
+                .contains(&(policy.mode, policy.network))
+        {
             return Err(ToolError::new(
                 "E_SANDBOX_UNAVAILABLE",
-                "sandboxed permissions require a Unix sandbox runner",
+                "Workspace terminal unavailable. Use a non-interactive command without PTY.",
             ));
         }
         if args.pty.unwrap_or(false) {
@@ -151,42 +166,41 @@ impl Process {
     ) -> Result<Self, ToolError> {
         let mut wrapped = wrap_command(shell, &args.command, &cwd, &policy)?;
         let keepalive = (wrapped.scratch.take(), wrapped.overlay_work.take());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let mut sandbox = None;
-        let mut command =
-            if policy.mode == moc_protocol::SessionPermission::Full || !cfg!(target_os = "linux") {
-                let (program, argv) = crate::limits::wrap(wrapped.program, wrapped.args, limits);
-                let mut command = Command::new(program);
-                args.proxy.apply(command.as_std_mut());
-                #[cfg(windows)]
-                if let Some(path) = shell.bash_tool_path() {
-                    command.env("PATH", path);
-                }
-                command
-                    .current_dir(&cwd)
-                    .args(argv)
-                    .envs(args.env.unwrap_or_default())
-                    .envs(wrapped.envs)
-                    .env_remove("BASH_ENV")
-                    .env_remove("ENV");
-                command
-            } else {
-                #[cfg(target_os = "linux")]
-                {
-                    let (command, setup) = crate::sandbox::linux::Launch::prepare(
-                        wrapped,
-                        &cwd,
-                        &policy,
-                        limits,
-                        &args.proxy,
-                        args.env.as_ref(),
-                    )?;
-                    sandbox = Some(setup);
-                    Command::from(command)
-                }
-                #[cfg(not(target_os = "linux"))]
-                unreachable!()
-            };
+        let mut command = if policy.mode.is_unsandboxed() {
+            let (program, argv) = crate::limits::wrap(wrapped.program, wrapped.args, limits);
+            let mut command = Command::new(program);
+            args.proxy.apply(command.as_std_mut());
+            #[cfg(windows)]
+            if let Some(path) = shell.bash_tool_path() {
+                command.env("PATH", path);
+            }
+            command
+                .current_dir(&cwd)
+                .args(argv)
+                .envs(args.env.unwrap_or_default())
+                .envs(wrapped.envs)
+                .env_remove("BASH_ENV")
+                .env_remove("ENV");
+            command
+        } else {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            {
+                let (command, setup) = Launch::prepare(
+                    wrapped,
+                    &cwd,
+                    &policy,
+                    limits,
+                    &args.proxy,
+                    args.env.as_ref(),
+                )?;
+                sandbox = Some(setup);
+                Command::from(command)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+            unreachable!()
+        };
         command
             .stdin(if args.stdin.is_some() {
                 Stdio::piped()
@@ -212,7 +226,7 @@ impl Process {
         #[cfg(not(target_os = "linux"))]
         let child = command.spawn();
         let mut child = child.map_err(|error| {
-            let code = if cfg!(target_os = "linux") && !policy.mode.is_unsandboxed() {
+            let code = if !policy.mode.is_unsandboxed() {
                 "E_SANDBOX_UNAVAILABLE"
             } else {
                 "E_BASH_SPAWN"
@@ -233,12 +247,29 @@ impl Process {
         }
         #[cfg(unix)]
         let group = ProcessGroup::new(pid)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(target_os = "macos")]
+        if sandbox.is_some()
+            && let Err(error) = group.track_descendants()
+        {
+            let _ = child.start_kill();
+            let _ = tokio::runtime::Handle::current().block_on(child.wait());
+            return Err(error);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(mut setup) = sandbox
-            && let Err(error) = setup.confirm(&policy, cancel)
+            && let Err(error) = setup.confirm(
+                &policy,
+                cancel,
+                #[cfg(any(target_os = "macos", windows))]
+                pid,
+            )
         {
             let _ = group.kill_force();
             let _ = tokio::runtime::Handle::current().block_on(child.wait());
+            #[cfg(target_os = "macos")]
+            if let Err(cleanup) = group.finish_descendants() {
+                tracing::error!(%cleanup, "启动中断后未能确认工作区进程退出");
+            }
             return Err(error);
         }
         let completion_group = group.clone();
@@ -289,6 +320,8 @@ impl Process {
                     return Err(ToolError::new("E_BASH_WAIT", error.to_string()));
                 }
             };
+            #[cfg(target_os = "macos")]
+            let cleanup = completion_group.clone();
             let mut completion_group = Some(completion_group);
             if let Some(group) = completion_group.as_ref() {
                 if group.is_graceful() {
@@ -303,6 +336,10 @@ impl Process {
                     completion_group.take();
                 }
             }
+            #[cfg(target_os = "macos")]
+            tokio::task::spawn_blocking(move || cleanup.finish_descendants())
+                .await
+                .map_err(|e| ToolError::new("E_BASH_KILL", e.to_string()))??;
             match tokio::time::timeout(drain_grace, &mut reader).await {
                 Ok(joined) => joined
                     .map_err(|error| ToolError::new("E_BASH_LOG", error.to_string()))?
@@ -402,7 +439,7 @@ impl Process {
 /// portable_pty 的 spawn_command 会关闭非标准 FD。只在需要交接 FD 时直接打开同一对 PTY 的从端。
 #[cfg(target_os = "linux")]
 fn attach_pty(command: &mut std::process::Command, master: Option<i32>) -> std::io::Result<()> {
-    use std::os::{fd::FromRawFd, unix::process::CommandExt};
+    use std::os::fd::FromRawFd;
     let master = master.ok_or_else(|| std::io::Error::other("missing PTY fd"))?;
     // TIOCGPTPEER 返回新描述符，避免通过不稳定的 /dev/pts 路径重新查找。
     let fd = unsafe {
@@ -416,6 +453,30 @@ fn attach_pty(command: &mut std::process::Command, master: Option<i32>) -> std::
         return Err(std::io::Error::last_os_error());
     }
     let slave = unsafe { std::fs::File::from_raw_fd(fd) };
+    configure_terminal(command, slave)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn attach_pty(
+    command: &mut std::process::Command,
+    slave: Option<PathBuf>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = slave.ok_or_else(|| std::io::Error::other("missing PTY slave"))?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW)
+        .open(path)?;
+    configure_terminal(command, file)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn configure_terminal(
+    command: &mut std::process::Command,
+    slave: std::fs::File,
+) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
     command
         .stdin(slave.try_clone()?)
         .stdout(slave.try_clone()?)
@@ -423,7 +484,7 @@ fn attach_pty(command: &mut std::process::Command, master: Option<i32>) -> std::
     // fork 后仅执行异步信号安全的会话/终端操作，0 已经指向从端。
     unsafe {
         command.pre_exec(|| {
-            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -447,14 +508,14 @@ fn run_pty(
     started: tokio::sync::oneshot::Sender<(Option<u32>, ProcessGroup)>,
 ) -> std::io::Result<ProcessExit> {
     // 先校验环境与挂载。无效的请求不应占用终端，或被宿主 openpty 错误掩盖。
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let prepared = if policy.mode.is_unsandboxed() {
         None
     } else {
         let wrapped =
             wrap_command(&shell, &args.command, &cwd, &policy).map_err(std::io::Error::other)?;
         Some(
-            crate::sandbox::linux::Launch::prepare(
+            Launch::prepare(
                 wrapped,
                 &cwd,
                 &policy,
@@ -483,19 +544,20 @@ fn run_pty(
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     let shell = &shell;
     let user_env = args.env.clone().unwrap_or_default();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let mut sandbox = None;
     #[cfg(unix)]
     let mut _pty_keepalive = None;
     #[cfg(windows)]
     let group = ProcessGroup::new_windows(limits).map_err(std::io::Error::other)?;
-    let mut child: Box<dyn portable_pty::Child + Send + Sync> = if cfg!(target_os = "linux")
-        && !policy.mode.is_unsandboxed()
-    {
-        #[cfg(target_os = "linux")]
+    let mut child: Box<dyn portable_pty::Child + Send + Sync> = if !policy.mode.is_unsandboxed() {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let (mut command, setup) = prepared.expect("受限 PTY 已校验启动参数");
+            #[cfg(target_os = "linux")]
             attach_pty(&mut command, pair.master.as_raw_fd())?;
+            #[cfg(target_os = "macos")]
+            attach_pty(&mut command, pair.master.tty_name())?;
             sandbox = Some(setup);
             let _launch = policy.begin_launch().map_err(std::io::Error::other)?;
             if cancel.is_cancelled() {
@@ -505,7 +567,20 @@ fn run_pty(
                 std::io::Error::other(ToolError::new("E_SANDBOX_UNAVAILABLE", error.to_string()))
             })?)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            let (command, setup) = prepared.expect("受限 PTY 已校验启动参数");
+            let builder = crate::sandbox::windows::terminal(&command);
+            sandbox = Some(setup);
+            let _launch = policy.begin_launch().map_err(std::io::Error::other)?;
+            if cancel.is_cancelled() {
+                return Err(std::io::Error::other(ToolError::permission_changed()));
+            }
+            pair.slave
+                .spawn_command(builder)
+                .map_err(|e| std::io::Error::other(e.to_string()))?
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         unreachable!()
     } else {
         #[cfg(unix)]
@@ -584,13 +659,30 @@ fn run_pty(
     }
     #[cfg(unix)]
     let group = ProcessGroup::new(pid).map_err(|error| std::io::Error::other(error.to_string()))?;
+    #[cfg(target_os = "macos")]
+    if sandbox.is_some()
+        && let Err(error) = group.track_descendants()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(std::io::Error::other(error));
+    }
     drop(pair.slave);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Some(setup) = sandbox.as_mut()
-        && let Err(error) = setup.confirm(&policy, &cancel)
+        && let Err(error) = setup.confirm(
+            &policy,
+            &cancel,
+            #[cfg(any(target_os = "macos", windows))]
+            pid,
+        )
     {
         let _ = group.kill_force();
         let _ = child.wait();
+        #[cfg(target_os = "macos")]
+        if let Err(cleanup) = group.finish_descendants() {
+            tracing::error!(%cleanup, "启动中断后未能确认工作区终端退出");
+        }
         return Err(std::io::Error::other(error));
     }
     #[cfg(windows)]
@@ -603,7 +695,11 @@ fn run_pty(
     #[cfg(unix)]
     let input = args.stdin.unwrap_or_default().into_bytes();
     #[cfg(windows)]
-    let input = crate::shell::pty_input(shell, &args.command, args.stdin.as_deref());
+    let input = if policy.mode.is_unsandboxed() {
+        crate::shell::pty_input(shell, &args.command, args.stdin.as_deref())
+    } else {
+        args.stdin.unwrap_or_default().into_bytes()
+    };
     let writer_thread = std::thread::spawn(move || writer.write_all(&input));
     let began = std::time::Instant::now();
     let _ = started.send((pid, group.clone()));
@@ -655,6 +751,8 @@ fn run_pty(
             .wait_graceful_exit_blocking(graceful_stop_timeout, &cancel)
             .map_err(std::io::Error::other)?;
     }
+    #[cfg(target_os = "macos")]
+    group.finish_descendants().map_err(std::io::Error::other)?;
     // 读写共用一个排空期限；无人读取 stdin 时，写线程也可能一直阻塞。
     let drain_deadline = std::time::Instant::now() + drain_grace;
     while !reader_thread.is_finished() || !writer_thread.is_finished() {
@@ -706,6 +804,10 @@ mod unix_tests {
     #[cfg(target_os = "linux")]
     mod linux {
         include!("linux_tests.rs");
+    }
+    #[cfg(target_os = "macos")]
+    mod macos {
+        include!("process/macos_tests.rs");
     }
 
     fn bash_args(command: &str) -> BashArgs {

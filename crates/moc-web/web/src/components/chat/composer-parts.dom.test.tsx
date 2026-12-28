@@ -51,6 +51,43 @@ it("命令范围只认开头的已知命令、别名和插件命令", () => {
   }
 });
 
+it("当前权限不在服务端候选中时不显示旧平台名称或误选 Full", () => {
+  useSessions.setState({
+    draftSession: {
+      cwd: "/foreign",
+      engine: "standard",
+      autonomy: "default",
+      plan: false,
+      fast: false,
+    },
+  });
+  usePermissions.setState({
+    byKey: {
+      "cwd:/foreign": {
+        options: {
+          version: "foreign",
+          current: "landlock",
+          default_mode: "landlock",
+          modes: [{ mode: "full", available: true, protections: [] }],
+        },
+      },
+    },
+  });
+  try {
+    const view = render(<SessionOptions sessionId="draft-session" />);
+    const trigger = view.getByRole("button");
+    expect(trigger.textContent).not.toMatch(/Landlock|Full access/);
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect(view.queryByText("Landlock")).toBeNull();
+    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.getByRole("menuitem", { name: /Full access/ })).toBeTruthy();
+  } finally {
+    act(() => {
+      usePermissions.setState({ byKey: {} });
+      useSessions.setState({ draftSession: null });
+    });
+  }
+});
 it("仅选中 Full access 时显示 YOLO，切换不收起菜单，也不触发整行选择", async () => {
   const draft = {
     cwd: "/repo",

@@ -349,6 +349,7 @@ export const zh = {
   "perm.strict": "限制外部读取",
   "perm.locked": "当前环境只支持此读取范围。",
   "perm.refresh": "权限选项已失效，请重新选择。",
+  "perm.unavailable": "当前权限不可用，请重新选择。",
   "autonomy.default": "Default",
   "autonomy.default_desc": "需要决策时向你询问，计划交由你审阅确认。",
   "autonomy.dont_ask": "Don't ask",

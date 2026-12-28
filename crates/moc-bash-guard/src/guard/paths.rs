@@ -974,12 +974,7 @@ pub fn map_literal_segment_spans(
 /// - `dynamic`: 词法层已知该词含未静态解析的变量或命令替换。
 /// - `workspace`: 会话工作区根目录。
 /// - `cwd`: 当前 bash 调用的有效工作目录。
-pub fn classify_target(
-    raw: &str,
-    dynamic: bool,
-    workspace: &Path,
-    cwd: &Path,
-) -> TargetRisk {
+pub fn classify_target(raw: &str, dynamic: bool, workspace: &Path, cwd: &Path) -> TargetRisk {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return TargetRisk::Dynamic;
@@ -1207,7 +1202,13 @@ fn is_drive_root_str(s: &str) -> bool {
 }
 
 fn parse_absolute(raw: &str) -> Option<NormalizedPath> {
-    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let unc;
+    let raw = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        unc = format!(r"\\{rest}");
+        &unc
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(raw)
+    };
     let bytes = raw.as_bytes();
 
     // Windows 盘符路径：`C:`、`C:\foo`、`C:/foo`

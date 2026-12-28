@@ -492,7 +492,11 @@ async fn unavailable_initial_permission_never_creates_a_host_session() {
             })
             .await
             .expect_err("不能用 Full 代替不可用的权限模式");
-        assert!(error.to_string().contains(permission.as_str()));
+        if cfg!(target_os = "linux") || permission != SessionPermission::Landlock {
+            assert!(error.to_string().contains(permission.as_str()));
+        } else {
+            assert!(!error.to_string().contains("landlock"));
+        }
     }
     harness.close().await;
 }
@@ -578,6 +582,40 @@ async fn web_must_commit_initial_mode_and_version_together() {
     h.close().await;
 }
 
+#[cfg(not(target_os = "linux"))]
+#[tokio::test]
+async fn foreign_default_is_preserved_but_not_selectable() {
+    use moc_protocol::{SessionNew, SessionNewParams, SessionPermissionOptions};
+    let h = Harness::with_sandbox_support(
+        "http://127.0.0.1:1",
+        "openai_chat",
+        "test/gpt-test:off",
+        "test/gpt-test:off",
+        "[sandbox]\ndefault_mode='landlock'",
+        all_modes(),
+    )
+    .await;
+    let options = h
+        .client
+        .call::<SessionPermissionOptions>(Default::default())
+        .await
+        .unwrap();
+    assert_eq!(options.current, SessionPermission::Landlock);
+    assert!(!options.modes.iter().any(|m| m.mode == options.current));
+    for permission in [None, Some(options.current)] {
+        h.client
+            .call::<SessionNew>(SessionNewParams {
+                permission,
+                ..Default::default()
+            })
+            .await
+            .expect_err("跨平台配置不能隐式放行");
+    }
+    full_session(&h).await;
+    h.close().await;
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn policy_query_is_read_only_and_cached_sessions_detect_disk_changes() {
     use moc_protocol::{

@@ -361,6 +361,7 @@ export const en: Record<MsgKey, string> = {
   "perm.strict": "Restrict external reads",
   "perm.locked": "Only this read scope is available here.",
   "perm.refresh": "Permission options expired. Select a mode again.",
+  "perm.unavailable": "Current permission unavailable. Choose another mode.",
   "autonomy.default": "Default",
   "autonomy.default_desc": "Asks you when input is needed and lets you review plans.",
   "autonomy.dont_ask": "Don't ask",

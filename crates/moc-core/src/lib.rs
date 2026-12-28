@@ -95,7 +95,11 @@ impl PtcWorkerCommand {
         #[cfg(not(target_os = "linux"))]
         Self {
             program,
-            args: vec!["--ptc-worker".into()],
+            args: vec![
+                "--ptc-worker".into(),
+                #[cfg(any(target_os = "macos", windows))]
+                "--builtin".into(),
+            ],
         }
     }
 
@@ -103,6 +107,11 @@ impl PtcWorkerCommand {
     pub(crate) fn is_builtin(&self) -> bool {
         self.program == std::path::Path::new("/proc/self/exe")
             && self.args == ["--ptc-worker", "--builtin"]
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn is_builtin(&self) -> bool {
+        self.args == ["--ptc-worker", "--builtin"]
     }
 }
 

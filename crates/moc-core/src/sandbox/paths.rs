@@ -1,8 +1,7 @@
 //! 路径权限的公共部分。挂载别名和私有目录只在后端生成，不参与宿主文件授权。
-use super::{
-    Access, Decision, SandboxPolicy, is_within, resolve_access_path, runtime_read_roots,
-    within_root,
-};
+#[cfg(not(windows))]
+use super::runtime_read_roots;
+use super::{Access, Decision, SandboxPolicy, is_within, resolve_access_path, within_root};
 use moc_protocol::SessionPermission as Mode;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -42,7 +41,21 @@ impl Directory {
                 inode: meta.ino().to_string(),
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let resolved = super::windows::landing(path).ok()?;
+            let (device, inode, kind) = super::windows::identity(&resolved).ok()?;
+            if !kind.is_dir() || resolved.parent().is_none() {
+                return None;
+            }
+            Some(Self {
+                path: path.into(),
+                resolved,
+                device: device.to_string(),
+                inode: inode.to_string(),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = path;
             None
@@ -167,6 +180,10 @@ impl SandboxPolicy {
         let Some(path) = resolve_access_path(path) else {
             return self.outside_decision();
         };
+        #[cfg(windows)]
+        if super::windows::landing(&path).is_err() {
+            return Decision::Deny;
+        }
         if self.denied(&path, access) {
             return Decision::Deny;
         }
@@ -174,12 +191,15 @@ impl SandboxPolicy {
         if is_within(&path, &self.workspace) {
             return Decision::Allow;
         }
-        if access == Access::Read
-            && (self.mode != Mode::WorkspaceOnly
-                || runtime_read_roots()
-                    .iter()
-                    .any(|root| within_root(&path, Path::new(root))))
-        {
+        #[cfg(windows)]
+        let host_read = self.mode != Mode::WorkspaceOnly && super::windows::fixed(&path)
+            || super::windows::runtime_read(&path);
+        #[cfg(not(windows))]
+        let host_read = self.mode != Mode::WorkspaceOnly
+            || runtime_read_roots()
+                .iter()
+                .any(|root| within_root(&path, Path::new(root)));
+        if access == Access::Read && host_read {
             return Decision::Allow;
         }
         if !shell

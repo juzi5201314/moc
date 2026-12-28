@@ -188,9 +188,8 @@ export function sessionCommandContext(sessionId: string): CommandContext {
     ),
     autonomy: isDraft ? (draft?.autonomy ?? info?.autonomy) : info?.autonomy,
     permission: isDraft ? draftPermission(draft, policy) : info?.permission,
-    permissionModes: policy?.modes
-      .filter((option) => option.available)
-      .map((option) => option.mode),
+    permissionModes:
+      policy?.modes.filter((option) => option.available).map((option) => option.mode) ?? [],
   };
 }
 
@@ -642,7 +641,11 @@ export function runSlash(
     case "permission": {
       if (!permissionAction) break;
       if (permissionAction.kind === "show") {
-        const current = ctx.permission ?? "full";
+        const current = ctx.permission;
+        if (!current || !ctx.permissionModes?.includes(current)) {
+          toast(t("perm.unavailable"));
+          break;
+        }
         toast(
           t("slash.perm_current", {
             label: t(PERMISSION_LABEL[current]),

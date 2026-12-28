@@ -54,7 +54,7 @@ export function permissionOptions(id: string, cwd?: string, refresh = false): Pr
         publish({ error: String(error) });
       throw error;
     });
-  publish({ pending, options: current?.options });
+  publish({ pending });
   return pending;
 }
 
@@ -80,5 +80,5 @@ export function draftPermission(
 
 export function requireAvailable(options: Options, mode: SessionPermission) {
   const item = options.modes.find((item) => item.mode === mode);
-  if (!item?.available) throw new Error(item?.reason ?? t("perm.refresh"));
+  if (!item?.available) throw new Error(item?.reason ?? t("perm.unavailable"));
 }

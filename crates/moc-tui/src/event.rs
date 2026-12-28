@@ -617,7 +617,9 @@ async fn event_loop(
                         if app.permission_generation == generation && session.as_ref() == app.session.as_ref().map(|s| &s.id) {
                             match result {
                                 Ok(options) => {
+                                    let unavailable = !options.available(options.current);
                                     app.install_permission_options(options);
+                                    if unavailable { app.set_notice(t!("core.err.permission_unavailable")); }
                                     if open { app.open_permission_menu(); }
                                 }
                                 Err(error) => {

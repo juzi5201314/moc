@@ -1,7 +1,7 @@
 //! 会话沙盒的模式、路径策略、会话授权与跨平台 runner 选择。
 //!
 //! 这里只做“允许/询问/拒绝”的决策与命令包装；具体的内核 profile 在
-//! `linux` / `macos` 子模块里生成。内置文件工具与 bash 共用同一份策略，
+//! 各平台子模块里生成。内置文件工具与 bash 共用同一份策略，
 //! 避免两边边界漂移。
 
 use std::ffi::OsString;
@@ -30,6 +30,20 @@ pub(crate) mod linux;
 pub use linux::{dispatch_launcher, register_launcher, restrict_worker};
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) mod native;
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(any(target_os = "macos", windows))]
+pub use native::{dispatch_launcher, register_launcher};
+
+#[cfg(any(target_os = "macos", windows))]
+pub fn worker_ready() -> std::io::Result<()> {
+    use std::io::Write;
+    let mut output = std::io::stdout().lock();
+    output.write_all(&native::worker::READY)?;
+    output.flush()
+}
 
 pub(crate) use moc_bash_guard::rules::{
     command_head_name, matches_argv_prefix, simple_command_tokens,
@@ -57,11 +71,11 @@ fn detect_uncached() -> SandboxSupport {
     {
         linux::support()
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
-        macos::support()
+        native::support()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         SandboxSupport::full_only()
     }
@@ -257,7 +271,18 @@ impl SandboxPolicy {
                     .ok_or_else(ToolError::permission_changed)
             })
             .transpose()?;
-        if self.cancelled() || self.shell.iter().any(|grant| !grant.directory.active()) {
+        #[cfg(any(target_os = "macos", windows))]
+        if self
+            .scratch
+            .as_ref()
+            .is_some_and(|scratch| !scratch.active())
+        {
+            return Err(ToolError::permission_changed());
+        }
+        if self.cancelled()
+            || self.shell.iter().any(|grant| !grant.directory.active())
+            || self.remembered.iter().any(|dir| !dir.active())
+        {
             return Err(ToolError::permission_changed());
         }
         Ok(LaunchGuard {
@@ -420,6 +445,7 @@ pub(crate) fn denial_marker(text: &str) -> Option<&'static str> {
         "operation not permitted",
         "permission denied",
         "network is unreachable",
+        "access is denied",
     ];
     let text = text.to_ascii_lowercase();
     MARKERS.iter().copied().find(|marker| text.contains(marker))
@@ -467,10 +493,13 @@ pub(crate) fn wrap_command(
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = cwd;
-        macos::wrap(shell, command, policy)
+        macos::wrap(shell, command, cwd, policy)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        windows::wrap(shell, command, cwd, policy)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (shell, command, cwd);
         Err(ToolError::new(

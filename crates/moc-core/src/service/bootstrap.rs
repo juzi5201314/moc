@@ -489,7 +489,7 @@ impl Core {
         settings: Option<toml::Value>,
     ) -> anyhow::Result<Arc<Self>> {
         crate::sandbox::register_detector();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let sandbox_support = {
             let mut support = sandbox_support;
             if !config
@@ -498,6 +498,7 @@ impl Core {
                 .is_some_and(crate::PtcWorkerCommand::is_builtin)
             {
                 support.worker_abi = 0;
+                support.worker = moc_shared::sandbox::WorkerIsolation::Unchecked;
                 support.failures.retain(|(key, _)| *key != "worker");
             }
             support

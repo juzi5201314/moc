@@ -127,7 +127,7 @@ impl Layers {
 #[derive(Clone, Debug, PartialEq)]
 struct Binding {
     path: PathBuf,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     identity: Option<(u64, u64, fs::FileType)>,
 }
 
@@ -140,9 +140,11 @@ impl Binding {
                 .ok()
                 .map(|m| (m.dev(), m.ino(), m.file_type()))
         };
+        #[cfg(windows)]
+        let identity = crate::sandbox::windows::identity(path).ok();
         Self {
             path: path.to_owned(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             identity,
         }
     }
@@ -163,6 +165,8 @@ impl From<&str> for Approval {
 pub(crate) struct PolicySnapshot {
     layers: Layers,
     workspace: Binding,
+    #[cfg(windows)]
+    shell: Option<Binding>,
     paths: [Vec<Binding>; 4],
     mounts: Vec<Binding>,
     grants: (Vec<String>, Vec<String>),
@@ -173,6 +177,10 @@ pub(crate) struct PolicySnapshot {
 impl PolicySnapshot {
     /// 缓存只固定配置和显式绑定；自动目录及可失效批准在每次签发启动凭据时重新解析。
     pub(crate) fn same_settings(&self, other: &Self) -> bool {
+        #[cfg(windows)]
+        if self.shell != other.shell {
+            return false;
+        }
         self.layers == other.layers
             && self.workspace == other.workspace
             && self.paths == other.paths
@@ -193,6 +201,10 @@ impl PolicySnapshot {
         rule: impl Into<Approval>,
     ) -> bool {
         if self.workspace != next.workspace || self.paths != next.paths || self.host != next.host {
+            return false;
+        }
+        #[cfg(windows)]
+        if self.shell != next.shell {
             return false;
         }
         let mut layers = self.layers.clone();
@@ -291,6 +303,7 @@ impl PolicySnapshot {
         cwd: &Path,
         config: &ResolvedSandboxConfig,
         raw: &super::SandboxConfig,
+        #[cfg(windows)] configured_shell: &str,
     ) -> Self {
         Self {
             grants: (raw.allowed_dirs.clone(), raw.allowed_commands.clone()),
@@ -302,6 +315,10 @@ impl PolicySnapshot {
                 .collect(),
             layers,
             workspace: Binding::new(&cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned())),
+            #[cfg(windows)]
+            shell: crate::sandbox::windows::resolve(configured_shell)
+                .ok()
+                .map(|shell| Binding::new(&shell.program)),
             paths: [
                 &config.extra_read_paths,
                 &config.extra_write_paths,
@@ -319,7 +336,7 @@ impl PolicySnapshot {
 
     /// 默认工作区允许在无副作用预览与首次创建之间从不存在变成实际的目录。
     pub(crate) fn before_creation(self) -> Self {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             Self {
                 workspace: Binding {
@@ -329,7 +346,7 @@ impl PolicySnapshot {
                 ..self
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             self
         }
@@ -401,7 +418,21 @@ impl ResolvedConfig {
         })?;
         let sandbox = super::resolve_sandbox(&config)?;
         super::validate_sandbox_boundaries(&sandbox, cwd)?;
-        let snapshot = PolicySnapshot::new(layers, cwd, &sandbox, &config);
+        #[cfg(windows)]
+        let shell = raw
+            .get("tools")
+            .and_then(|t| t.get("bash"))
+            .and_then(|b| b.get("shell"))
+            .and_then(Value::as_str)
+            .unwrap_or("auto");
+        let snapshot = PolicySnapshot::new(
+            layers,
+            cwd,
+            &sandbox,
+            &config,
+            #[cfg(windows)]
+            shell,
+        );
         Ok((sandbox, snapshot, limits))
     }
 }
@@ -453,7 +484,14 @@ mod tests {
             }
             let cfg = merged["sandbox"].clone().try_into().unwrap();
             let sandbox = super::super::resolve_sandbox(&cfg).unwrap();
-            PolicySnapshot::new(layers, Path::new("/"), &sandbox, &cfg)
+            PolicySnapshot::new(
+                layers,
+                Path::new("/"),
+                &sandbox,
+                &cfg,
+                #[cfg(windows)]
+                "auto",
+            )
         };
         let initial = snapshot(None);
         let allowed = "[sandbox]\nallowed_commands=['cargo check','cargo test']";

@@ -1164,6 +1164,14 @@ pub struct SessionPermissionOptionsResult {
     pub modes: Vec<SandboxModeOption>,
 }
 
+impl SessionPermissionOptionsResult {
+    pub fn available(&self, mode: SessionPermission) -> bool {
+        self.modes
+            .iter()
+            .any(|item| item.mode == mode && item.available)
+    }
+}
+
 impl Method for SessionPermissionOptions {
     const NAME: &'static str = "session/permission_options";
     type Params = SessionPermissionOptionsParams;

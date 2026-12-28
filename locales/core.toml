@@ -103,7 +103,11 @@ grok_build = { zh = "Grok Build", en = "Grok Build" }
 eocc = { zh = "EoCC", en = "EoCC" }
 
 [core.sandbox]
-workspace = { zh = "%{runner} · 禁网支持：%{offline} · HOME 写时复制：%{overlay}", en = "%{runner} · network isolation: %{offline} · HOME overlay: %{overlay}" }
+workspace = { zh = "工作区写保护 · 支持禁网：%{offline}", en = "Workspace write protection · network isolation: %{offline}" }
+overlay = { zh = "HOME 写时复制：%{overlay}", en = "HOME overlay: %{overlay}" }
+worker_legacy = { zh = "系统缺少进程隔离，内置 Worker 仅使用 QuickJS 限制", en = "Process isolation unavailable on this system; built-in Worker uses QuickJS restrictions only" }
+worker_isolated = { zh = "内置 Worker：隔离文件、网络和子进程", en = "Built-in Worker: file, network and subprocess isolation" }
+worker_failed = { zh = "内置 Worker 隔离校验失败，已阻止调用", en = "Built-in Worker isolation check failed; execution is blocked" }
 probe = { zh = "Landlock ABI %{abi} · 文件写保护：%{modes}", en = "Landlock ABI %{abi} · file write filtering: %{modes}" }
 sharing = { zh = "共享宿主临时目录：%{tmp} · 开发工具路径：%{tools}（严格模式只读入口）", en = "Shared host temp: %{tmp} · tool paths: %{tools} (read-only entries in strict mode)" }
 inactive = { zh = "只读批准已失效：%{path}", en = "Inactive read approval: %{path}" }
@@ -409,11 +413,11 @@ desc = { zh = "Linux 普通工作区可选。共享目录写回宿主，HOME 其
 
 [core.config.fields.sandbox_share_host_tmp]
 label = { zh = "共享宿主临时目录", en = "Share host temp" }
-desc = { zh = "所有受限模式都可读写宿主 /tmp 和有效的 TMPDIR，文件跨会话保留。", en = "All restricted modes can read and write host /tmp and valid TMPDIR. Files persist across sessions." }
+desc = { zh = "允许受限命令读写已识别的宿主临时目录，文件跨会话保留。", en = "Let restricted commands read and write recognized host temporary directories. Files persist across sessions." }
 
 [core.config.fields.sandbox_share_tool_paths]
 label = { zh = "共享开发工具路径", en = "Share development tool paths" }
-desc = { zh = "工作区和 Landlock 允许脚本改写常用缓存、依赖库和工具链。限制外部读取时只开放只读工具入口及运行文件。", en = "Workspace and Landlock let scripts modify common caches, dependency stores and toolchains. Restricted reads only expose read-only tool entries and runtime files." }
+desc = { zh = "允许脚本改写已共享的缓存和依赖库，部分系统也共享可写工具链。限制外部读取时，仅允许读取工具入口及运行文件。", en = "Scripts can modify shared caches and dependency stores, and on some systems toolchains. Restricted reads expose only read-only tool entries and runtime files." }
 
 [core.config.fields.sandbox_allowed_read_dirs]
 label = { zh = "只读目录批准", en = "Read-only folders" }
@@ -1607,6 +1611,7 @@ sandbox_scope_alias = { zh = "项目配置和全局配置指向同一文件，�
 sandbox_refresh_web = { zh = "缺少初始权限或策略版本，请刷新页面后重试", en = "Missing initial permission or policy version. Refresh the page and retry." }
 sandbox_conflict = { zh = "与 %{field} 冲突", en = "Incompatible with %{field}" }
 sandbox_missing = { zh = "当前环境不支持该隔离方式", en = "This isolation method is unavailable here" }
+permission_unavailable = { zh = "当前权限不可用，请重新选择", en = "Current permission unavailable. Choose another mode." }
 yolo_not_sandbox_mode = { zh = "sandbox.default_mode 不接受 yolo。请在会话中选择 Full access 并打开 YOLO。", en = "sandbox.default_mode does not accept yolo. Select Full access in the session and turn on YOLO." }
 sandbox_mode_unavailable_short = { zh = "sandbox.default_mode=%{mode} 在当前平台不可用，请改用 full 或调整配置", en = "sandbox.default_mode=%{mode} is unavailable on this platform; use full or update config" }
 permission_unsupported = { zh = "当前平台不支持 %{mode} 权限模式；可用模式：%{available}", en = "Permission %{mode} is not supported on this platform; available: %{available}" }

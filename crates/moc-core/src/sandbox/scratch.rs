@@ -3,17 +3,22 @@
 //! 宿主临时目录可跨会话共享。合成 HOME、控制文件和私有运行目录单独放在用户状态目录内。
 
 use std::path::PathBuf;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use std::{ffi::OsString, path::Path};
 
 use tempfile::{Builder, TempDir};
 
 #[derive(Debug)]
 pub(crate) struct SandboxScratch {
+    #[cfg(not(windows))]
     _root: TempDir,
+    #[cfg(windows)]
+    _root: super::windows::PrivateDir,
     pub tmp: PathBuf,
     pub var_tmp: PathBuf,
     pub home: PathBuf,
+    #[cfg(any(target_os = "macos", windows))]
+    private: [super::Directory; 3],
     // overlay 两个字段只在 Linux（bwrap overlayfs）路径被读。
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub overlay_upper: PathBuf,
@@ -28,7 +33,9 @@ impl SandboxScratch {
     pub(crate) fn new() -> std::io::Result<Self> {
         #[cfg(unix)]
         let root = super::host::private_session()?;
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let root = super::windows::PrivateDir::new()?;
+        #[cfg(not(any(unix, windows)))]
         let root = Builder::new().prefix("moc-sandbox-").tempdir()?;
         let tmp = root.path().join("tmp");
         let var_tmp = root.path().join("var-tmp");
@@ -52,6 +59,18 @@ impl SandboxScratch {
         ] {
             std::fs::create_dir_all(directory)?;
         }
+        #[cfg(windows)]
+        for name in ["Local", "Roaming"] {
+            std::fs::create_dir_all(home.join("AppData").join(name))?;
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        let private = {
+            let bind = |path: &Path| {
+                super::Directory::capture(path)
+                    .ok_or_else(|| std::io::Error::other("cannot bind private workspace directory"))
+            };
+            [bind(&home)?, bind(&tmp)?, bind(&var_tmp)?]
+        };
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
@@ -62,6 +81,8 @@ impl SandboxScratch {
         }
         Ok(Self {
             _root: root,
+            #[cfg(any(target_os = "macos", windows))]
+            private,
             tmp,
             var_tmp,
             home,
@@ -72,7 +93,7 @@ impl SandboxScratch {
     }
 
     /// 私有临时空间在 bwrap 中覆盖 /tmp，其他情况直接使用私有目录的真实路径。
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn private_tmp(&self, policy: &super::SandboxPolicy) -> &Path {
         if cfg!(target_os = "linux")
             && policy.mode != moc_protocol::SessionPermission::Landlock
@@ -84,7 +105,7 @@ impl SandboxScratch {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn target_env(&self, policy: &super::SandboxPolicy) -> Vec<(OsString, OsString)> {
         let private = self.private_tmp(policy);
         let tmp = policy
@@ -105,6 +126,12 @@ impl SandboxScratch {
         vars
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn active(&self) -> bool {
+        self.private.iter().all(super::Directory::active)
+    }
+
+    #[cfg(not(windows))]
     pub(crate) fn root(&self) -> &std::path::Path {
         self._root.path()
     }

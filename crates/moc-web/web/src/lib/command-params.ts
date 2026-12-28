@@ -1219,7 +1219,9 @@ export function commandTrailing(
     !command.plugin && command.name === "autonomy"
       ? t(AUTONOMY_LABEL[ctx.autonomy ?? "default"])
       : !command.plugin && command.name === "permission"
-        ? t(PERMISSION_LABEL[ctx.permission ?? "full"])
+        ? ctx.permission && ctx.permissionModes?.includes(ctx.permission)
+          ? t(PERMISSION_LABEL[ctx.permission])
+          : undefined
         : !command.plugin && command.name === "grill" && ctx.planActive
           ? t(GRILL_LABEL[ctx.grill ?? "off"])
           : undefined;
@@ -1386,12 +1388,13 @@ export function resolveParamChoices(
 ): ResolvedChoice[] {
   const result: ResolvedChoice[] = [];
   if (param.dynamic === "sandbox_mode") {
-    const activePerm = ctx.permission ?? "full";
+    const activePerm = ctx.permission;
     for (const item of SANDBOX_CHOICES) {
-      if (ctx.permissionModes && !ctx.permissionModes.includes(item.id)) continue;
+      if (!ctx.permissionModes?.includes(item.id)) continue;
+      const name = item.id === "workspace_only" ? "workspace-only" : item.id;
       result.push({
-        value: item.id,
-        label: item.id,
+        value: name,
+        label: name,
         description: t(item.desc),
         current: item.id === activePerm,
         disabledReason: null,
@@ -2504,8 +2507,8 @@ function matchResolvedChoice(
   raw: string,
 ): ResolvedChoice | undefined {
   const normalized =
-    param.dynamic === "sandbox_mode" && raw.toLowerCase() === "workspace-only"
-      ? "workspace_only"
+    param.dynamic === "sandbox_mode" && raw.toLowerCase() === "workspace_only"
+      ? "workspace-only"
       : raw;
   return choices.find((item) => item.value.toLowerCase() === normalized.toLowerCase());
 }

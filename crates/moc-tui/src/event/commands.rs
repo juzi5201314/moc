@@ -1228,6 +1228,8 @@ pub(super) fn set_autonomy(app: &mut App, connection: &EmbeddedConnection, rest:
 
 pub(super) fn refresh_permissions(app: &mut App, connection: &EmbeddedConnection, open: bool) {
     app.permission_generation += 1;
+    app.permission_options = None;
+    app.sandbox_modes.clear();
     let generation = app.permission_generation;
     let session = app.session.as_ref().map(|s| s.id.clone());
     let params = moc_protocol::SessionPermissionOptionsParams {
@@ -1271,6 +1273,7 @@ pub(super) fn set_permission(app: &mut App, connection: &EmbeddedConnection, res
         }
         "full" => (SessionPermission::Full, false),
         "yolo" => (SessionPermission::Yolo, false),
+        #[cfg(target_os = "linux")]
         "landlock" => (SessionPermission::Landlock, false),
         "workspace" => (SessionPermission::Workspace, false),
         "workspace-only" | "workspace_only" => (SessionPermission::WorkspaceOnly, false),
@@ -1292,7 +1295,18 @@ pub(super) fn apply_permission(
     permission: SessionPermission,
     clear_grants: bool,
 ) {
-    if !app.sandbox_modes.contains(&permission.sandbox_mode()) {
+    if !app
+        .permission_options
+        .as_ref()
+        .is_some_and(|options| options.available(permission))
+    {
+        if !moc_shared::sandbox::HOST_MODES.contains(&permission)
+            || app.permission_options.is_none()
+        {
+            app.set_notice(t!("core.err.permission_unavailable"));
+            refresh_permissions(app, connection, true);
+            return;
+        }
         if let Some(reason) = app
             .permission_options
             .as_ref()

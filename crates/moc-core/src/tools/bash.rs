@@ -30,6 +30,8 @@ pub(crate) use guard::{
 mod process;
 pub(crate) use moc_bash_guard::syntax;
 pub(crate) use process::Process;
+#[cfg(target_os = "macos")]
+pub(crate) use process::attach_pty;
 pub(crate) mod urlfs;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -274,8 +276,7 @@ impl Tool for BashTool {
             let lifecycle = args.lifecycle.unwrap_or_default();
             let timeout = resolve_timeout(&args, lifecycle, &ctx.config.tools.bash)?;
             let cwd = resolve_cwd(&ctx.cwd, args.cwd.as_deref())?;
-            let shell = crate::shell::resolve_configured(&ctx.config.tools.bash.shell)
-                .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))?;
+            let shell = ctx.command_shell()?;
             let job_available = ctx.config.tools.job.enabled && ctx.catalog.scope_permits("job");
             if args.asynchronous && !job_available {
                 let message = if ctx.config.tools.job.enabled {

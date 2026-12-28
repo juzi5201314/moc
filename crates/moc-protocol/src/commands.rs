@@ -672,11 +672,17 @@ pub const AUTONOMY_CHOICES: &[&str] = &["default", "dont_ask", "unattended"];
 const ENGINE_CHOICES: &[&str] = &["standard", "ptc", "clm"];
 
 /// CLI 权限命令的静态取值。
+const CLI_PERMISSION_USAGE: &str = if cfg!(target_os = "linux") {
+    "<full|yolo|workspace|workspace-only|landlock|clear>"
+} else {
+    "<full|yolo|workspace|workspace-only|clear>"
+};
 const CLI_PERMISSION_CHOICES: &[&str] = &[
     "full",
     "yolo",
     "workspace",
     "workspace-only",
+    #[cfg(target_os = "linux")]
     "landlock",
     "clear",
 ];
@@ -1295,7 +1301,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommandEntry] = &[
                 .usage("web.commands.permission.usage")
                 .needs_session(false),
             FrontendCommandOverride::new(FrontendTarget::Cli, 11, "cli.commands.permission.desc")
-                .usage("<full|yolo|workspace|workspace-only|landlock|clear>")
+                .usage(CLI_PERMISSION_USAGE)
                 .args(ArgCompletion::Choices(CLI_PERMISSION_CHOICES)),
         ],
     },
@@ -2867,7 +2873,11 @@ mod tests {
         let cli_perm = find(FrontendTarget::Cli, BuiltinCommandId::Permission);
         assert_eq!(
             cli_perm.usage,
-            "<full|yolo|workspace|workspace-only|landlock|clear>"
+            if cfg!(target_os = "linux") {
+                "<full|yolo|workspace|workspace-only|landlock|clear>"
+            } else {
+                "<full|yolo|workspace|workspace-only|clear>"
+            }
         );
         assert_eq!(
             cli_perm.args,
@@ -2876,6 +2886,7 @@ mod tests {
                 "yolo",
                 "workspace",
                 "workspace-only",
+                #[cfg(target_os = "linux")]
                 "landlock",
                 "clear"
             ])

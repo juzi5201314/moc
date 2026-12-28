@@ -701,20 +701,24 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
   const cwd = isDraft ? draft?.cwd : info?.cwd;
   const entry = usePermissionOptions(sessionId, cwd);
   const options = entry?.options;
-  const permission = isDraft ? draftPermission(draft, options) : (info?.permission ?? "full");
+  const permission = isDraft
+    ? draftPermission(draft, options)
+    : (info?.permission ?? options?.current);
   const mode = (id: SessionPermission) => options?.modes.find((option) => option.mode === id);
   const strict = permission === "workspace_only";
-  const active = mode(permission);
-  const unavailable = entry?.error ?? active?.reason;
+  const active = permission && mode(permission);
+  const unavailable =
+    entry?.error ??
+    (options && !active?.available ? (active?.reason ?? t("perm.unavailable")) : undefined);
   const normal = mode("workspace");
   const restricted = mode("workspace_only");
   const yolo = permission === "yolo";
-  const current =
-    PERMISSIONS.find((item) => item.id === (yolo ? "full" : strict ? "workspace" : permission)) ??
-    PERMISSIONS[0];
+  const current = active?.available
+    ? PERMISSIONS.find((item) => item.id === (yolo ? "full" : strict ? "workspace" : permission))
+    : undefined;
   const engine = ENGINES.find((item) => item.id === info?.engine) ?? ENGINES[0];
   const autonomy = AUTONOMY.find((item) => item.id === info?.autonomy) ?? AUTONOMY[0];
-  const Icon = current.icon;
+  const Icon = current?.icon ?? ShieldAlertIcon;
 
   const run = (action: Promise<void>) =>
     void action.catch((error) => toast.error(t("sc.switch_failed", { error: errorText(error) })));
@@ -734,7 +738,9 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
         >
           <Icon className={cn("size-3.5 shrink-0", yolo && "text-warn")} />
           <span className={cn("truncate", (yolo || unavailable) && "text-warn")}>
-            {t(yolo ? "perm.yolo" : strict ? "perm.workspace_only" : current.label)}
+            {current
+              ? t(yolo ? "perm.yolo" : strict ? "perm.workspace_only" : current.label)
+              : t("cp.perm_title")}
           </span>
           {autonomy.id !== "default" && (
             <span className="truncate text-text-tertiary">· {t(autonomy.label)}</span>
@@ -753,11 +759,11 @@ export function SessionOptions({ sessionId, disabled }: { sessionId: string; dis
         <DropdownMenuGroup>
           {PERMISSIONS.map((item) => {
             const workspace = item.id === "workspace";
-            const selected = item.id === current.id;
+            const selected = item.id === current?.id;
             const target =
               workspace && !normal?.available && restricted?.available ? "workspace_only" : item.id;
             const option = mode(target);
-            if (!selected && !option?.available) return null;
+            if (!option?.available && !selected) return null;
             if (selected && (workspace || item.id === "full")) {
               const next = workspace
                 ? strict

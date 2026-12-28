@@ -44,6 +44,7 @@ impl App {
     pub fn switch_session(&mut self, info: SessionInfo, blocks: Vec<Entry>) {
         self.pending_permission = None;
         self.permission_options = None;
+        self.sandbox_modes.clear();
         self.permission_menu = None;
         if let Some(previous) = &self.session
             && previous.id != info.id

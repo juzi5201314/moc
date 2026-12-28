@@ -39,7 +39,10 @@ fn protections(
             vec!["bash_guard"]
         });
     }
-    if !support.supports(mode) {
+    if !moc_shared::sandbox::HOST_MODES.contains(&mode) {
+        return Err(t!("core.err.permission_unavailable").into_owned());
+    }
+    if (config.network || mode == Mode::Landlock) && !support.supports(mode) {
         return Err(support
             .failure(mode.as_str())
             .map(str::to_owned)
@@ -81,9 +84,7 @@ fn protections(
             }
             features.push("network_isolation");
         }
-        if let Some(runner) = support.workspace_runner {
-            features.push(runner.name());
-        }
+        features.extend(["bash_guard", "restricted_writes"]);
         if mode == Mode::WorkspaceOnly {
             features.push("restricted_reads");
         }
@@ -93,12 +94,31 @@ fn protections(
         }
         #[cfg(target_os = "linux")]
         super::linux::validate_mounts(mode, cwd, config, overlay)?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let policy = super::SandboxPolicy::new(
+                mode,
+                cwd.into(),
+                config,
+                &Default::default(),
+                &Default::default(),
+                None,
+            );
+            #[cfg(target_os = "macos")]
+            super::macos::validate(&policy).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            super::windows::validate(&policy).map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let _ = cwd;
     }
     let profile = support.profile(mode, config.network);
     if profile.writes {
-        features.push("landlock_write");
+        features.push(if mode == Mode::Landlock {
+            "landlock_write"
+        } else {
+            "write_filter"
+        });
     }
     if profile.signals {
         features.push("signals");
@@ -126,6 +146,31 @@ fn protections(
 mod tests {
     use super::*;
 
+    #[test]
+    fn workspace_reports_behavior_and_checks_the_selected_network_policy() {
+        let mut support = SandboxSupport::full_only();
+        support.workspace_runner = Some(super::super::SandboxRunner::Seatbelt);
+        support.offline_modes.push(Mode::Workspace);
+        support.policy_notes.push("sharing".into());
+        let mut cfg = crate::sandbox::tests::config();
+        let workspace = tempfile::tempdir().unwrap();
+        let check = |s: &SandboxSupport, c: &ResolvedSandboxConfig| {
+            option(s, Mode::Workspace, workspace.path(), c, false)
+        };
+        assert!(!check(&support, &cfg).available);
+        cfg.network = false;
+        let offline = check(&support, &cfg);
+        assert!(offline.available, "{offline:?}");
+        assert!(offline.protections.iter().any(|s| s == "restricted_writes"));
+        assert!(!offline.protections.iter().any(|s| s == "sandbox-exec"));
+        assert!(support.diagnostics().iter().any(|s| s == "sharing"));
+        assert!(!support.diagnostics().join(" ").contains("sandbox-exec"));
+        support.offline_modes.clear();
+        support.modes.push(Mode::Workspace);
+        assert!(!check(&support, &cfg).available);
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn independent_capabilities_do_not_substitute_for_each_other() {
         let mut support = SandboxSupport::full_only();

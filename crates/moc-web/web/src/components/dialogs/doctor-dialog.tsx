@@ -86,10 +86,14 @@ export function DoctorDialog() {
   const modes =
     policy?.options?.modes
       .filter((item) => item.available && item.mode !== "yolo")
-      .map((item) => item.mode) ??
-    info?.sandbox.modes ??
-    [];
+      .map((item) => item.mode.replace("_", "-")) ?? [];
   const details = new Set(info?.sandbox.diagnostics);
+  if (
+    policy?.options &&
+    !policy.options.modes.some((item) => item.mode === policy.options?.current && item.available)
+  ) {
+    details.add(t("perm.unavailable"));
+  }
   for (const item of policy?.options?.modes ?? []) {
     if (item.reason) details.add(`${item.mode.replace("_", "-")}: ${item.reason}`);
   }

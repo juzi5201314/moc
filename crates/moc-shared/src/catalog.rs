@@ -584,6 +584,7 @@ fn walk(
                 "workspace_only",
                 "core.config.opt.sandbox_mode.workspace_only",
             ),
+            #[cfg(target_os = "linux")]
             ("landlock", "core.config.opt.sandbox_mode.landlock"),
         ],
         "on_denied" if path.first().is_some_and(|part| part == "sandbox") => &[

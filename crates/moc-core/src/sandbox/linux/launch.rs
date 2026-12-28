@@ -56,15 +56,15 @@ pub(super) fn bwrap() -> io::Result<&'static Bwrap> {
         .as_ref()
         .map_err(|e| io::Error::other(e.clone()))?;
     if Identity::of(&File::open(&runner.path)?)? != Identity::of(&runner.file)? {
-        return Err(io::Error::other("bwrap changed since probe"));
+        return Err(io::Error::other("workspace launcher changed since probe"));
     }
     Ok(runner)
 }
 
 impl Bwrap {
     fn detect() -> io::Result<Self> {
-        let path =
-            super::host_program("bwrap").ok_or_else(|| io::Error::other("bwrap not found"))?;
+        let path = super::host_program("bwrap")
+            .ok_or_else(|| io::Error::other("workspace launcher not found"))?;
         let file = File::open(&path)?;
         let query = |arg| {
             let mut cmd = Command::new(fd_path(&file));
@@ -337,7 +337,7 @@ impl Launch {
             .as_ref()
             .map_err(io::Error::other)?
             .send((Handle::current(), command, reply))
-            .map_err(|_| io::Error::other("bwrap 启动线程已退出"))?;
+            .map_err(|_| io::Error::other("工作区启动线程已退出"))?;
         result.recv().map_err(io::Error::other)?
     }
 

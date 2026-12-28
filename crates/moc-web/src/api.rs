@@ -206,7 +206,7 @@ pub async fn doctor(State(state): State<AppState>) -> Json<DoctorInfo> {
         arch: std::env::consts::ARCH,
         config_home: state.core.config_home().display().to_string(),
         sandbox: SandboxInfo {
-            runner: support.workspace_runner.map(|runner| runner.name()),
+            runner: support.workspace_runner.map(|_| "workspace"),
             modes: support.modes.iter().map(|mode| mode.as_str()).collect(),
             home_overlay: support.home_overlay,
             diagnostics: support.diagnostics(),

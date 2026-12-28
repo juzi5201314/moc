@@ -619,9 +619,11 @@ pub(super) async fn authorize_bash(
     if let Some(check) = ctx.launch_policy() {
         check.validate(target)?;
     }
-    let active_shell = crate::shell::resolve_configured(&live_config.tools.bash.shell)
-        .ok()
-        .map(|choice| choice.kind);
+    let active_shell = match ctx.command_shell() {
+        Ok(shell) => Some(shell.kind),
+        Err(error) if cfg!(windows) => return Ok(Authorization::SandboxDenied(error.to_string())),
+        Err(_) => None,
+    };
     if ctx.permission != moc_protocol::SessionPermission::Landlock
         && live_config
             .sandbox

@@ -87,11 +87,7 @@ pub(super) fn request_session_model(
                     return;
                 }
             };
-            if options
-                .modes
-                .iter()
-                .any(|item| item.mode == options.default_mode && !item.available)
-            {
+            if !options.available(options.default_mode) {
                 let _ = events.send(AppEvent::ChooseInitialPermission {
                     generation,
                     params,

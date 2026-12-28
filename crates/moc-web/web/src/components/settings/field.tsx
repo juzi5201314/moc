@@ -1019,7 +1019,8 @@ export function FieldRow({
       const inWorkspace = effectiveText === "workspace" || effectiveText === "workspace_only";
       const writeMode = (mode: string) =>
         void writeField(field.path, scope === "global" && mode === fallbackText ? undefined : mode);
-      const selected = effectiveText === "workspace_only" ? "workspace" : effectiveText;
+      const available = options.some((opt) => opt.value === effectiveText);
+      const selected = inWorkspace ? "workspace" : effectiveText;
       const choices = options
         .filter((opt) => opt.value !== "workspace_only" || !workspace)
         .map((opt) => {
@@ -1033,13 +1034,13 @@ export function FieldRow({
           <SegmentedControl
             className="flex-nowrap max-md:[&>button]:px-2"
             ariaLabel={field.label}
-            value={selected}
+            value={available ? selected : ""}
             options={choices}
             onChange={(mode) =>
               writeMode(mode === "workspace" && !workspace ? "workspace_only" : mode)
             }
           />
-          {inWorkspace && (
+          {available && inWorkspace && (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               {t("perm.strict")}
               <Switch
@@ -1052,11 +1053,7 @@ export function FieldRow({
               {(!workspace || !strict) && <span>{t("perm.locked")}</span>}
             </div>
           )}
-          {!options.some((opt) => opt.value === effectiveText) && (
-            <span className="text-xs text-warn">
-              {effectiveText} · {t("perm.refresh")}
-            </span>
-          )}
+          {!available && <span className="text-xs text-warn">{t("perm.unavailable")}</span>}
         </div>
       );
     } else if (!browser && shouldUseSegmented(field, options)) {

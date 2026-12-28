@@ -75,7 +75,7 @@ pub(crate) fn support() -> SandboxSupport {
         } else if abi >= 3 && support.failure("hardening").is_none() {
             support.failures.push((
                 "hardening",
-                "bwrap --ro-bind-fd or launcher unavailable".into(),
+                "additional workspace restrictions unavailable".into(),
             ));
         }
         let applied = if harden { abi } else { 0 };
@@ -225,10 +225,20 @@ pub(super) fn output(
         let _ = child.wait();
     })?;
     if !status.success() {
-        let mut text = String::new();
+        // 只返回可操作的原因，避免把底层程序名和宿主路径带进权限菜单。
+        let mut detail = Vec::new();
         stderr.rewind().map_err(err)?;
-        stderr.take(1024).read_to_string(&mut text).map_err(err)?;
-        return Err(format!("{status}: {}", text.trim()));
+        stderr.take(1024).read_to_end(&mut detail).map_err(err)?;
+        let detail = String::from_utf8_lossy(&detail);
+        let reason = if detail.contains("ENOSPC") && detail.contains("namespace") {
+            "system namespace limit reached"
+        } else if detail.contains("Operation not permitted") || detail.contains("Permission denied")
+        {
+            "system denied isolation setup"
+        } else {
+            "sandbox probe failed"
+        };
+        return Err(format!("{reason} ({status})"));
     }
     let mut data = Vec::new();
     stdout.rewind().map_err(err)?;

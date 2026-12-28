@@ -12,15 +12,26 @@ use moc_protocol::SessionPermission;
 pub enum SandboxRunner {
     Bubblewrap,
     Seatbelt,
+    ProcessContainer,
 }
 
-impl SandboxRunner {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Bubblewrap => "bubblewrap",
-            Self::Seatbelt => "sandbox-exec",
-        }
-    }
+/// 旧会话可保留其他平台的权限值，但它们不是本机候选。
+pub const HOST_MODES: &[SessionPermission] = &[
+    SessionPermission::Full,
+    SessionPermission::Yolo,
+    SessionPermission::Workspace,
+    SessionPermission::WorkspaceOnly,
+    #[cfg(target_os = "linux")]
+    SessionPermission::Landlock,
+];
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerIsolation {
+    #[default]
+    Unchecked,
+    Absent,
+    Enforced,
+    Failed,
 }
 
 /// 子进程握手与权限菜单使用同一个能力组合，不能由内核版本推断某个挂载后端成功。
@@ -55,6 +66,8 @@ pub struct SandboxSupport {
     pub landlock_abi: u32,
     pub policy_notes: Vec<String>,
     pub worker_abi: u32,
+    pub worker: WorkerIsolation,
+    pub pty_modes: Vec<(SessionPermission, bool)>,
     pub failures: Vec<(&'static str, String)>,
     /// 平台支持的隔离模式，始终包含 `Full`；YOLO 复用 `Full`，不单列。
     pub modes: Vec<SessionPermission>,
@@ -85,6 +98,8 @@ impl SandboxSupport {
             landlock_abi: 0,
             policy_notes: Vec::new(),
             worker_abi: 0,
+            worker: WorkerIsolation::Unchecked,
+            pty_modes: Vec::new(),
             failures: Vec::new(),
             modes: vec![SessionPermission::Full],
             home_overlay: false,
@@ -116,19 +131,27 @@ impl SandboxSupport {
                 .join(", ")
         };
         let mut details = Vec::new();
-        if let Some(runner) = self.workspace_runner {
+        if self.workspace_runner.is_some() {
             details.push(
                 t!(
                     "core.sandbox.workspace",
-                    runner = runner.name(),
-                    offline = list(&self.offline_modes),
-                    overlay = self.home_overlay
+                    offline = list(&self.offline_modes)
                 )
                 .into_owned(),
             );
+            #[cfg(target_os = "linux")]
+            details.push(t!("core.sandbox.overlay", overlay = self.home_overlay).into_owned());
+        }
+        details.extend(self.policy_notes.iter().cloned());
+        match self.worker {
+            WorkerIsolation::Absent => details.push(t!("core.sandbox.worker_legacy").into_owned()),
+            WorkerIsolation::Enforced => {
+                details.push(t!("core.sandbox.worker_isolated").into_owned())
+            }
+            WorkerIsolation::Failed => details.push(t!("core.sandbox.worker_failed").into_owned()),
+            WorkerIsolation::Unchecked => {}
         }
         if self.landlock_abi > 0 {
-            details.extend(self.policy_notes.iter().cloned());
             let sockets = |abi| match abi {
                 9.. => t!("core.sandbox.both"),
                 6.. => t!("core.sandbox.abstract"),

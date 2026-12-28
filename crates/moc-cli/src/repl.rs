@@ -73,6 +73,8 @@ async fn run_inner(
         }
         return Ok(None);
     }
+    #[cfg(any(target_os = "macos", windows))]
+    tokio::task::spawn_blocking(moc_core::sandbox::detect).await?;
     let core = Core::new(config).context(t!("cli.repl.core_init_failed").to_string())?;
     // 每个 CLI 进程只启动一个内核。平台辅助命令没有会话上下文，启动时再取最新全局策略。
     let weak = Arc::downgrade(&core);
@@ -689,6 +691,19 @@ async fn run_repl(
         return Ok(());
     }
 
+    let options = client
+        .call::<moc_protocol::SessionPermissionOptions>(
+            moc_protocol::SessionPermissionOptionsParams {
+                session_id: Some(session.id.clone()),
+                cwd: None,
+            },
+        )
+        .await;
+    let permission = if options.is_ok_and(|o| o.available(session.permission)) {
+        std::borrow::Cow::Borrowed(session.permission.as_str())
+    } else {
+        t!("core.err.permission_unavailable")
+    };
     println!(
         "{}",
         t!(
@@ -697,7 +712,7 @@ async fn run_repl(
             model = moc_shared::model::conversation_label(&session.model),
             state = state_label(&session),
             cwd = session.cwd,
-            permission = session.permission.as_str()
+            permission = permission
         )
     );
     if let Some(tip) = &client.server().startup_tip {

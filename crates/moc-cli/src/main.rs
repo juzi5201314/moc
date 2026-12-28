@@ -57,7 +57,7 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 }
 
 fn main() -> anyhow::Result<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         if let Some(status) = moc_core::sandbox::dispatch_launcher()? {
             std::process::exit(status);
@@ -71,10 +71,17 @@ fn main() -> anyhow::Result<()> {
         reclaim_allocator_pages();
         #[cfg(target_os = "linux")]
         moc_core::sandbox::restrict_worker()?;
+        #[cfg(any(target_os = "macos", windows))]
+        if std::env::args_os()
+            .nth(2)
+            .is_some_and(|flag| flag == "--ready")
+        {
+            moc_core::sandbox::worker_ready()?;
+        }
         return moc_ptc_worker::run_stdio().map_err(anyhow::Error::msg);
     }
     // 内置 Worker 不持有宿主程序描述符；其余入口在注册插件或创建运行时前固定当前程序。
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let _ = moc_core::sandbox::register_launcher();
     // 尽早注入产品版本与 TLS 加密提供方：确保核心与三个前端读到一致版本，且所有 HTTPS 调用就绪。
     moc_shared::set_version(moc_cli::VERSION);

@@ -6,9 +6,13 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, OnceLock},
+    sync::OnceLock,
 };
 
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use std::sync::LazyLock;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -48,7 +52,12 @@ impl Identity {
             path.symlink_metadata().is_ok_and(|m| Self::of(&m) == self)
                 && path.canonicalize().is_ok_and(|p| p == path)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            super::windows::identity(path).is_ok_and(|(dev, id, ty)| self == Self(dev, id, ty))
+                && path.canonicalize().is_ok_and(|p| p == path)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = path;
             false
@@ -62,6 +71,8 @@ impl Item {
             (_, Mode::Full | Mode::Yolo) => None,
             (Source::Temporary, _) => Some(Access::Write),
             (Source::Entry, Mode::WorkspaceOnly) => Some(Access::Read),
+            #[cfg(windows)]
+            (Source::Toolchain, _) => Some(Access::Read),
             (Source::Entry, _) | (_, Mode::WorkspaceOnly) => None,
             _ => Some(Access::Write),
         }
@@ -88,7 +99,11 @@ impl HostPaths {
             static HOST: LazyLock<unix::Host> = LazyLock::new(unix::Host::capture);
             HOST.resolve(tmp, tools)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            windows::discover(tmp, tools)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (tmp, tools);
             Self::default()
@@ -135,7 +150,7 @@ impl HostPaths {
 }
 
 impl SandboxPolicy {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(super) fn tool_env(&self, private: &Path, vars: &mut Vec<(OsString, OsString)>) {
         let strict = self.mode == Mode::WorkspaceOnly;
         let shared = !strict && self.host.tools;
@@ -198,6 +213,15 @@ impl SandboxPolicy {
     /// 不在权限菜单、/doctor、配置加载或文件访问检查中创建目录。
     pub(super) fn prepare_paths(&self) -> Result<(), crate::tools::ToolError> {
         let _guard = self.begin_launch()?;
+        #[cfg(windows)]
+        if self
+            .host
+            .items
+            .iter()
+            .any(|item| item.access(self.mode).is_some() && !item.active())
+        {
+            return Err(crate::tools::ToolError::permission_changed());
+        }
         #[cfg(unix)]
         for item in &self.host.items {
             let Some(access) = item.access(self.mode) else {

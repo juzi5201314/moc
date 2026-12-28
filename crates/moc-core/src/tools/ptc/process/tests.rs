@@ -28,18 +28,6 @@ done
 "#.into()],
     }, cancel_grace)
 }
-fn request(code: &str) -> StartRequest {
-    StartRequest {
-        code: code.into(),
-        setup: None,
-        memory_limit_bytes: 64 * 1024 * 1024,
-        max_output_bytes: 1024,
-        max_message_bytes: 8192,
-        max_pending_calls: 8,
-        max_total_calls: 1000,
-        timeout_ms: 10_000,
-    }
-}
 async fn step(guest: &mut Guest) -> Result<GuestStep, ToolError> {
     tokio::time::timeout(Duration::from_secs(4), guest.step(Vec::new()))
         .await

@@ -528,7 +528,14 @@ impl ResolvedConfig {
         let sandbox = resolve_sandbox(&document.sandbox)?;
         validate_sandbox_boundaries(&sandbox, &cwd)?;
         Ok(Self {
-            policy: policy::PolicySnapshot::new(layers, &cwd, &sandbox, &document.sandbox),
+            policy: policy::PolicySnapshot::new(
+                layers,
+                &cwd,
+                &sandbox,
+                &document.sandbox,
+                #[cfg(windows)]
+                &document.tools.bash.shell,
+            ),
             home,
             cwd,
             user_home,
@@ -821,7 +828,15 @@ fn resolve_sandbox_paths(
                 .into_owned(),
             ));
         }
-        let canonical = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+        #[cfg(windows)]
+        let canonical = crate::sandbox::windows::landing(&expanded)
+            .map_err(|e| CoreError::Config(format!("{field}: {e}")))?;
+        #[cfg(not(windows))]
+        let canonical = crate::sandbox::resolve_access_path(&expanded).ok_or_else(|| {
+            CoreError::Config(
+                t!("core.err.sandbox_path_abs", field = field, value = value).into_owned(),
+            )
+        })?;
         if !paths.contains(&canonical) {
             paths.push(canonical);
         }

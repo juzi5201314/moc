@@ -48,7 +48,6 @@ use moc_protocol::methods::SessionListParams;
 use moc_protocol::methods::SessionModelOverflowAction;
 use moc_protocol::methods::SessionNew;
 use moc_protocol::methods::SessionNewParams;
-use moc_protocol::methods::SessionPermission;
 use moc_protocol::methods::SessionPlanMode;
 use moc_protocol::methods::SessionPlanModeParams;
 use moc_protocol::methods::SessionSetAutonomy;
@@ -298,16 +297,6 @@ pub(super) async fn run_command(
                 .await?;
         }
         CommandId::Permission => {
-            let clear = argument == "clear";
-            let permission = match argument {
-                "full" => SessionPermission::Full,
-                "yolo" => SessionPermission::Yolo,
-                "workspace" => SessionPermission::Workspace,
-                "workspace-only" | "workspace_only" => SessionPermission::WorkspaceOnly,
-                "landlock" => SessionPermission::Landlock,
-                "clear" => session.permission,
-                _ => bail!("{}", t!("cli.cmd.usage_permission")),
-            };
             let options = client
                 .call::<moc_protocol::SessionPermissionOptions>(
                     moc_protocol::SessionPermissionOptionsParams {
@@ -316,6 +305,30 @@ pub(super) async fn run_command(
                     },
                 )
                 .await?;
+            let clear = argument == "clear";
+            let name = if argument == "workspace_only" {
+                "workspace-only"
+            } else {
+                argument
+            };
+            let permission = if clear {
+                session.permission
+            } else if let Some(item) = options
+                .modes
+                .iter()
+                .find(|item| item.available && item.mode.as_str() == name)
+            {
+                item.mode
+            } else {
+                let modes = options
+                    .modes
+                    .iter()
+                    .filter(|item| item.available)
+                    .map(|item| item.mode.as_str())
+                    .collect::<Vec<_>>()
+                    .join("|");
+                bail!("{}", t!("cli.cmd.usage_permission", modes = modes));
+            };
             *session = client
                 .call::<SessionSetPermission>(SessionSetPermissionParams {
                     session_id: session.id.clone(),

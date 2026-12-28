@@ -967,7 +967,9 @@ pub(crate) async fn permits_replay(ctx: &ToolCtx, name: &str, args: &Value) -> b
         && ctx.permission != moc_protocol::SessionPermission::Yolo
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
-        let shell = crate::shell::resolve_configured(&ctx.config.tools.bash.shell).ok();
+        let Ok(shell) = ctx.command_shell() else {
+            return false;
+        };
         let cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
         return matches!(
@@ -975,7 +977,7 @@ pub(crate) async fn permits_replay(ctx: &ToolCtx, name: &str, args: &Value) -> b
                 ctx,
                 None,
                 command,
-                shell.as_ref().map(|s| s.kind),
+                Some(shell.kind),
                 cwd.as_deref().unwrap_or(&ctx.cwd),
                 args
             )
@@ -1091,7 +1093,13 @@ async fn run_authorized(
     if name == "bash"
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
-        let active_shell = crate::shell::resolve_configured(&config.tools.bash.shell).ok();
+        let active_shell = match ctx.command_shell() {
+            Ok(shell) => Some(shell),
+            Err(error) if cfg!(windows) && !ctx.permission.is_unsandboxed() => {
+                return Ok(Some(error.into_outcome()));
+            }
+            Err(_) => None,
+        };
         let resolved_cwd =
             crate::tools::bash::resolve_cwd(&ctx.cwd, args.get("cwd").and_then(Value::as_str));
         if ctx.permission != moc_protocol::SessionPermission::Yolo

@@ -102,11 +102,7 @@ pub(super) async fn bootstrap(client: &ClientHandle, app: &mut App, opts: &TuiOp
                     permission: Some(default),
                     ..Default::default()
                 };
-                if options
-                    .modes
-                    .iter()
-                    .any(|item| item.mode == default && !item.available)
-                {
+                if !options.available(default) {
                     app.choose_initial_permission(params, options);
                     return Ok(None);
                 }

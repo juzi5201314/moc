@@ -38,7 +38,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 
 ## Workspace 结构
 
-- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、沙盒策略与 Linux 启动器（`src/sandbox/`）、循环保护
+- `crates/moc-core` — 代理内核：会话、提示调度、供应商并发门禁与子代理恢复、蜂群（`src/swarm/`）、工具执行、跨平台权限策略与原生沙盒启动器（`src/sandbox/`）、循环保护
 - `crates/moc-env-types` — 零外部依赖的运行环境基础类型（`ShellKind`、主目录探测与 `ChildKind` 辅助命令环境注入），供 Shell、浏览器探测与前端共用
 - `crates/moc-network` — 系统代理探测（含 WSL）、HTTP(S) 与 SOCKS5 路由、子进程代理环境和 Chromium 参数；全局 `[network]` 由 `moc-core` 解析（见 `docs/http-errors.md`）
 - `crates/moc-bash-guard` — 命令语法扫描、POSIX/Windows/内联脚本安全护栏与持久化沙盒放行规则（独立于协议与 LLM，提前并行编译）
@@ -55,7 +55,7 @@ Rust 编写的终端 AI 编码助手（Cargo workspace，edition 2024）。开�
 - `crates/moc-mcp` — MCP 客户端（rmcp）
 - `crates/moc-plugin` / `moc-ptc-protocol` / `moc-ptc-worker` — 本地 JS 插件系统与 PTC（内嵌 QuickJS worker）
 - `crates/moc-tui` / `moc-web` / `moc-acp` — 三套前端通过 `moc-shared` 和 `moc-protocol` 接入内核，Web 另用 `moc-web-host`；生产构建时可与 `moc-core` 并行编译
-- `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）、Linux 沙盒与内嵌 PTC Worker 的隐藏入口
+- `crates/moc-cli` — 命令行入口（`tui`/`web`/`acp` 特性可按需裁剪）、`mimalloc` 全局分配器、版本注入点、Windows 图标嵌入（`build.rs`）、各平台沙盒启动与内嵌 PTC Worker 的隐藏入口
 - `webui` — `crates/moc-web/web` 的 symlink
 - `assets/icons/` — 品牌图标母版（深/浅 1024px PNG）与 Windows 多尺寸 `.ico`
 - `docs/` — 专题文档与品牌展示配图（`docs/assets/`）

@@ -569,25 +569,35 @@ pub fn sandbox_contract(permission: SessionPermission, config: &ResolvedSandboxC
             "Commands run directly on the host without filesystem isolation."
         }
         SessionPermission::Workspace => {
-            "Host files are readable unless denied. Write in the workspace and approved paths."
+            if cfg!(windows) {
+                "Read local fixed volumes unless denied. Other volumes need approval. Write in the workspace and approved paths."
+            } else {
+                "Host files are readable unless denied. Write in the workspace and approved paths."
+            }
         }
         SessionPermission::WorkspaceOnly => {
             "Restrict external reads. Use the workspace, synthetic HOME, runtime and approved paths."
         }
         SessionPermission::Landlock => {
-            "Landlock restricts writes to the workspace and approved paths. Host files remain readable; no private HOME or namespaces."
+            "Writes are restricted to the workspace and approved paths. Host files remain readable; no private HOME or network isolation."
         }
     };
     let mut sharing = String::new();
     if !permission.is_unsandboxed() {
         sharing.push_str(if config.host.tmp.is_some() {
-            " Host /tmp and valid TMPDIR are shared and writable."
+            if cfg!(windows) {
+                " The configured host temp directory is shared and writable."
+            } else {
+                " Host /tmp and valid TMPDIR are shared and writable."
+            }
         } else {
-            " Use private TMPDIR."
+            " Use the private temporary directory."
         });
         if config.host.tools {
             sharing.push_str(if permission == SessionPermission::WorkspaceOnly {
                 " Recognized tool entries are read-only; use private caches."
+            } else if cfg!(windows) {
+                " Selected host caches are writable; tool entries are read-only."
             } else {
                 " Common caches, stores and selected toolchains are shared and writable."
             });

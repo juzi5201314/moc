@@ -63,7 +63,7 @@
 | `/grill [quick\|balanced\|deep\|off] [prompt]` | 别名 `/grill-me`；调整计划模式需求访谈强度，可附带任务描述 |
 | `/ask <question>` | 仅本轮只读提问，结束后自动恢复原模式 |
 | `/autonomy` | 切换自主程度：`default`（逐项确认）、`dont_ask`（代答提问）、`unattended`（代答并自动压缩执行计划） |
-| `/permission` | 选择 `full`、`workspace` 或 `landlock`；空格切换 YOLO 或限制外部读取（兼容 `workspace-only`）。`clear` 清空临时授权，详见[沙盒与路径权限](sandbox.md) |
+| `/permission` | 选择当前项目可用的 `full` 或 `workspace`；空格切换 YOLO 或限制外部读取（`workspace-only`）。仅 Linux 另有 `landlock`。`clear` 清空临时授权，详见[沙盒与路径权限](sandbox.md) |
 | `/btw [question]` | 打开或追问旁路问答面板（读取当前上下文快照，不调工具、不写入主历史或用量，内存中保留最近 20 轮，退出清空） |
 | `/goal [pause\|resume\|edit\|clear]` | 设定持久目标，自动多轮推进直到完成或遇阻 |
 | `/swarm [任务\|off]` | 启动同工作区蜂群、打开原生看板或停止保留历史（详见 [蜂群协作](swarm.md)） |

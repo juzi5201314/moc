@@ -332,6 +332,17 @@ impl ToolCtx {
         self.approval.as_ref().map(|slot| slot.read().clone())
     }
 
+    pub(crate) fn command_shell(&self) -> Result<crate::shell::ShellChoice, ToolError> {
+        #[cfg(windows)]
+        if !self.permission.is_unsandboxed() {
+            return match self.launch_policy() {
+                Some(policy) => policy.bound_shell(),
+                None => crate::sandbox::windows::resolve(&self.config.tools.bash.shell),
+            };
+        }
+        crate::shell::resolve_configured(&self.config.tools.bash.shell)
+            .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))
+    }
     pub(crate) fn live_config(&self) -> Arc<ResolvedConfig> {
         self.launch_policy()
             .map_or_else(|| self.config.clone(), |ticket| ticket.config.clone())

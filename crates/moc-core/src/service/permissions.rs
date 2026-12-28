@@ -53,18 +53,13 @@ impl CoreInner {
         current: Option<Mode>,
     ) -> Result<SessionPermissionOptionsResult, CoreError> {
         let view = self.view(cwd)?;
-        let modes = [
-            Mode::Full,
-            Mode::Yolo,
-            Mode::Workspace,
-            Mode::WorkspaceOnly,
-            Mode::Landlock,
-        ]
-        .into_iter()
-        .map(|mode| {
-            crate::sandbox::option(&self.sandbox_support, mode, cwd, &view.sandbox, view.limits)
-        })
-        .collect();
+        let modes = moc_shared::sandbox::HOST_MODES
+            .iter()
+            .copied()
+            .map(|mode| {
+                crate::sandbox::option(&self.sandbox_support, mode, cwd, &view.sandbox, view.limits)
+            })
+            .collect();
         Ok(SessionPermissionOptionsResult {
             version: view.snapshot.version(view.generation),
             current: current.unwrap_or(view.sandbox.default_mode),
@@ -134,12 +129,16 @@ impl CoreInner {
         if version.is_some_and(|v| v != options.version) {
             return Err(invalid_params(changed().to_string()));
         }
-        if let Some(reason) = options
+        let selected = options
             .modes
             .iter()
-            .find(|item| item.mode == options.current)
-            .and_then(|item| item.reason.as_deref())
-        {
+            .find(|item| item.mode == options.current);
+        if !selected.is_some_and(|item| item.available) {
+            let Some(selected) = selected else {
+                return Err(invalid_params(
+                    t!("core.err.permission_unavailable").into_owned(),
+                ));
+            };
             let available = options
                 .modes
                 .iter()
@@ -152,7 +151,10 @@ impl CoreInner {
                 mode = options.current.as_str(),
                 available = available
             );
-            return Err(invalid_params(format!("{message}: {reason}")));
+            return Err(invalid_params(match &selected.reason {
+                Some(reason) => format!("{message}: {reason}"),
+                None => message.into_owned(),
+            }));
         }
         Ok(options.current)
     }
@@ -181,8 +183,12 @@ impl CoreInner {
             &config.sandbox,
             config.tools.bash.limits.enabled,
         );
-        if let Some(reason) = option.reason {
-            return Err(CoreError::Config(format!("{}: {reason}", mode.as_str())));
+        if !option.available {
+            let message = t!("core.err.permission_unavailable");
+            return Err(CoreError::Config(match option.reason {
+                Some(reason) => format!("{message}: {reason}"),
+                None => message.into_owned(),
+            }));
         }
         Ok(())
     }
@@ -195,6 +201,8 @@ pub(crate) struct LaunchPolicy {
     generation: u64,
     source: Mode,
     legacy_review: bool,
+    #[cfg(windows)]
+    shell: std::sync::OnceLock<crate::sandbox::windows::Bound>,
 }
 
 impl std::fmt::Debug for LaunchPolicy {
@@ -207,6 +215,16 @@ impl std::fmt::Debug for LaunchPolicy {
 }
 
 impl LaunchPolicy {
+    #[cfg(windows)]
+    pub(crate) fn bound_shell(&self) -> Result<crate::shell::ShellChoice, ToolError> {
+        let configured = &self.config.tools.bash.shell;
+        if self.shell.get().is_none() {
+            let _ = self
+                .shell
+                .set(crate::sandbox::windows::Bound::new(configured)?);
+        }
+        self.shell.get().expect("Shell 已绑定").check(configured)
+    }
     pub(crate) fn version(&self) -> String {
         self.config.policy.version(self.generation)
     }
@@ -227,6 +245,8 @@ impl LaunchPolicy {
             config,
             generation,
             source: ctx.permission,
+            #[cfg(windows)]
+            shell: Default::default(),
             legacy_review: ctx.session_id.starts_with(crate::ids::REVIEW_PREFIX)
                 && !ctx.catalog.evidence_reviewer(),
         });
@@ -258,6 +278,12 @@ impl LaunchPolicy {
         let view = self.core.view(&self.config.cwd)?;
         if self.generation != view.generation || self.config.policy != view.snapshot {
             return Err(changed());
+        }
+        #[cfg(windows)]
+        if let Some(shell) = self.shell.get() {
+            shell
+                .check(&self.config.tools.bash.shell)
+                .map_err(|_| changed())?;
         }
         if !self.legacy_review {
             self.core.require_mode(&self.config, self.source)?;

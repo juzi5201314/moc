@@ -281,6 +281,8 @@ fn build_view(
         serde_json::to_value(effective).map_err(|error| CoreError::Config(error.to_string()))?;
     catalog::complete_view(&mut effective);
     let mut fields = catalog::fields(&effective);
+    #[cfg(not(target_os = "linux"))]
+    fields.retain(|field| field.path.as_slice() != ["sandbox", "overlay_home"]);
     if let Some(field) = fields
         .iter_mut()
         .find(|f| f.path.as_slice() == ["sandbox", "default_mode"])
