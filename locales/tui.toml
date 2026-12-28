@@ -173,7 +173,7 @@ active_submit_desc = { zh = "运行中按 Enter 的行为：steer 补充引导�
 queue_on_enter = { zh = "Queue on Enter", en = "Queue on Enter" }
 queue_on_enter_desc = { zh = "运行中按 Enter 排队消息，按 Ctrl+Enter 执行补充或中断。", en = "While running, Enter queues the message and Ctrl+Enter steers or interrupts." }
 history_scope = { zh = "History Scope", en = "History Scope" }
-history_scope_desc = { zh = "↑/↓ 召回输入历史的范围：global 全局共享，project 仅限当前项目。", en = "Scope of ↑/↓ input history: global across projects, or current project only." }
+history_scope_desc = { zh = "↑/↓ 浏览历史：global 跨项目，project 仅当前项目。off 停止记录和召回，保留已有历史。", en = "Browse inputs with ↑/↓ across projects (global) or in this project (project). Off stops recording and recall without deleting history." }
 statusline = { zh = "Statusline", en = "Statusline" }
 statusline_desc = { zh = "自定义状态栏模板，支持 {status}、{workdir}、{branch}、{cost} 等占位符（完整见 docs/tui.md）。", en = "Custom statusline template with placeholders like {status}, {workdir}, {branch}, {cost} (see docs/tui.md)." }
 keybinding_desc = { zh = "可绑定多个快捷键（如 ctrl+g、alt+enter）；留空表示禁用该动作。", en = "Supports multiple shortcuts (e.g. ctrl+g, alt+enter); leave empty to disable." }
@@ -189,6 +189,7 @@ role_title_local = { zh = "本地规则生成（不调用模型）", en = "Local
 opt_full = { zh = "full", en = "full" }
 opt_steering = { zh = "steer", en = "steer" }
 opt_interrupt = { zh = "interrupt", en = "interrupt" }
+opt_off = { zh = "off", en = "off" }
 opt_global = { zh = "global", en = "global" }
 opt_project = { zh = "project", en = "project" }
 loading = { zh = "正在加载设置…", en = "Loading settings…" }

@@ -127,5 +127,5 @@ statusline = "{model} * {status} -> {workdir}"
 ## 日志、剪贴板与历史存储
 
 - **剪贴板图片粘贴**：`Ctrl+V` 在 Linux 上依赖本机 `wl-paste`（Wayland）或 `xclip`（X11）；WSL 自动读取 Windows 剪贴板；macOS 优先用 `pngpaste`，未安装时自动调用系统能力。
-- **输入历史**：普通消息、斜杠命令（不含 `/btw`）和 `!` 命令保存在 `~/.moc/tui-history.jsonl`（默认全局共享，可在 `Settings → UI` 将 `History Scope` 改为 `project`，最多召回最近 200 条）。文件上限 2 MiB，超限时截断保留尾部 1 MiB 完整记录；单条超 1 MiB 的输入仅当次运行可召回，不影响[会话存储](limits.md#会话存储与缓存)。
+- **输入历史**：普通消息、斜杠命令（不含 `/btw`）和 `!` 命令保存在 `~/.moc/tui-history.jsonl`，最多召回最近 200 条。在 `Settings → UI → History Scope` 选择 `global`（默认，跨项目）、`project`（仅当前项目）或 `off`（停止记录和召回，不删除已有历史）。文件上限 2 MiB，超限时截断保留尾部 1 MiB 完整记录；单条超 1 MiB 的输入仅当次运行可召回，不影响[会话存储](limits.md#会话存储与缓存)。
 - **运行日志**：TUI 调试日志写入 `~/.moc/tui.log`（受 `MOC_HOME` 影响），单文件上限 8 MiB，自动滚动保留 `tui.log.1`～`tui.log.3`（总计最多 32 MiB）。多实例靠 `tui.log.lock` 协调滚动，运行期间请勿删除该锁文件。

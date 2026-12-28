@@ -83,6 +83,7 @@ pub struct PromptState {
     /// 进程级内存数据，不持久化；重启后载入的旧条目占位仅显示为 `[图片]`。
     archived_images: Vec<(u128, ImageChip)>,
     histories: Vec<crate::history::HistoryText>,
+    history_disabled: bool,
     /// 当前浏览的历史位置；`None` = 编辑最新输入。
     history_cursor: Option<usize>,
     /// 浏览历史时暂存的编辑中草稿。
@@ -134,6 +135,7 @@ impl PromptState {
             pastes: std::mem::take(&mut self.pastes),
             images: std::mem::take(&mut self.images),
             next_chip_id: self.next_chip_id,
+            history_disabled: self.history_disabled,
             ..Default::default()
         }
     }
@@ -144,14 +146,12 @@ impl PromptState {
     /// 在草稿上记历史等于没记。返回的文本是写入历史的那条，供调用方持久化；
     /// 连续重复或空输入返回 `None`。
     pub fn take_submitted_draft(&mut self) -> (Self, Option<String>) {
-        let history = self.expanded_text();
-        self.archive_images_for(&history);
-        let draft = self.take_draft();
-        let recorded = self.record_history(&history).then_some(history);
-        (draft, recorded)
+        let recorded = self.record_history();
+        (self.take_draft(), recorded)
     }
 
     pub fn restore_draft(&mut self, mut draft: Self) {
+        draft.history_disabled = self.history_disabled;
         std::mem::swap(&mut self.histories, &mut draft.histories);
         std::mem::swap(&mut self.archived_images, &mut draft.archived_images);
         // 草稿挂出期间本框可能又发过新 chip：计数器取大者，保证 chip id 全局不回放，
@@ -168,6 +168,7 @@ impl PromptState {
             pastes: self.pastes.clone(),
             images: self.images.clone(),
             next_chip_id: self.next_chip_id,
+            history_disabled: true,
             ..Default::default()
         }
         .build_input_parts()
@@ -716,26 +717,29 @@ impl PromptState {
         }
     }
 
-    /// 记入历史：最新在前，连续重复只留一条，超出上限裁掉最旧的。
-    ///
-    /// 返回是否真的新增了一条（空输入与连续重复返回 `false`）。
-    fn record_history(&mut self, text: &str) -> bool {
+    /// 记入历史，返回本次需要持久化的正文。关闭时不展开粘贴，也不存档图片。
+    fn record_history(&mut self) -> Option<String> {
+        if self.history_disabled {
+            return None;
+        }
+        let text = self.expanded_text();
+        self.archive_images_for(&text);
         if text.trim().is_empty()
             || self
                 .histories
                 .first()
-                .is_some_and(|entry| entry.matches(text))
+                .is_some_and(|entry| entry.matches(&text))
         {
-            return false;
+            return None;
         }
-        self.histories.insert(0, text.to_owned().into());
+        self.histories.insert(0, text.clone().into());
         self.histories.truncate(HISTORY_MAX);
-        true
+        Some(text)
     }
 
     /// 用持久化历史重建内存历史（最新在前）；切换展示范围或会话后调用。
     pub fn seed_history(&mut self, entries: Vec<String>) {
-        self.seed_history_handles(entries.into_iter().map(Into::into).collect());
+        self.seed_history_handles(entries.into_iter().map(Into::into).collect(), false);
     }
 
     pub(crate) fn bind_history(&mut self, text: &str, entry: crate::history::HistoryText) {
@@ -746,7 +750,19 @@ impl PromptState {
         }
     }
 
-    pub(crate) fn seed_history_handles(&mut self, entries: Vec<crate::history::HistoryText>) {
+    pub(crate) fn seed_history_handles(
+        &mut self,
+        entries: Vec<crate::history::HistoryText>,
+        disabled: bool,
+    ) {
+        if self.history_cursor.is_some() {
+            self.text = std::mem::take(&mut self.stash);
+            self.cursor = self.text.len();
+        }
+        self.history_disabled = disabled;
+        if disabled {
+            self.archived_images.clear();
+        }
         self.histories = entries;
         self.histories.truncate(HISTORY_MAX);
         self.break_history_browse();
@@ -754,12 +770,10 @@ impl PromptState {
 
     /// 发送：把当前输入压入历史并清空，返回展开后的文本与本次新增的历史条目。
     pub fn take_committed_text(&mut self) -> (String, Option<String>) {
-        let history = self.expanded_text();
-        self.archive_images_for(&history);
+        let recorded = self.record_history();
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
         self.break_history_browse();
-        let recorded = self.record_history(&history).then_some(history);
         (self.expand_all_chips(&text), recorded)
     }
 
@@ -786,9 +800,7 @@ impl PromptState {
 
     /// 构造发送的 `InputPart` 序列：文本按图片占位切分。
     pub fn build_input_parts(&mut self) -> Vec<InputPart> {
-        let history = self.expanded_text();
-        self.archive_images_for(&history);
-        self.record_history(&history);
+        self.record_history();
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
         self.break_history_browse();

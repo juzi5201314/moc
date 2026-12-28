@@ -1,5 +1,5 @@
 // Code generated from moc-protocol/protocol.schema.json; DO NOT EDIT.
-// schema sha256: 1faee22d05b7001f
+// schema sha256: 26220b160a3ab4d8
 // 重生成：pnpm gen:protocol（Rust 侧先 MOC_UPDATE_SCHEMA=1 cargo test -p moc-protocol）。
 // biome-ignore-all lint/complexity/noBannedTypes: 空 params 的 schema 没有字段，json2ts 生成空类型
 // biome-ignore-all lint/suspicious/noEmptyInterface: 空 params 的 schema 没有字段，json2ts 生成空接口
@@ -1963,6 +1963,11 @@ export type WebContextIndicator = "classic" | "percent" | "pie" | "zones" | "lev
  * via the `definition` "WebDetailLevel".
  */
 export type WebDetailLevel = "hidden" | "brief" | "full";
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WebHistoryScope".
+ */
+export type WebHistoryScope = "off" | "workspace" | "global";
 /**
  * 画板全局视觉风格预设：默认手绘草图风，可切换精致几何或工程蓝图风。
  *
@@ -9777,6 +9782,10 @@ export interface WebState {
    * 界面基准字号（px，12–20），全局各级字号按比例联动。
    */
   font_size?: number;
+  /**
+   * ↑/↓ 输入历史的范围。仅同步偏好，历史正文保存在当前浏览器。
+   */
+  history_scope?: "off" | "workspace" | "global";
   /**
    * 后台中弹出需要处理的授权/提问时，发一条系统通知。
    */

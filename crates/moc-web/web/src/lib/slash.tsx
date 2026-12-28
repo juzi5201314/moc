@@ -274,7 +274,7 @@ export function runSlash(
   commands: SlashCommand[],
   features?: Record<string, boolean>,
   attachments?: SlashAttachments,
-  options?: { preserveDraft?: boolean },
+  options?: { preserveDraft?: boolean; onSubmit?: (text: string) => void },
 ): boolean {
   const view = useTranscript.getState().bySession[sessionId];
   const composer = useComposer.getState();
@@ -443,6 +443,8 @@ export function runSlash(
 
   // 所有前置校验通过后再清理草稿，避免任何错误清空用户输入；
   // 就地触发的只读/切换类命令（preserveDraft）保留原草稿与附件不动。
+  // 校验失败和旁路问答不进入主输入历史。
+  if (command.name !== "btw") options?.onSubmit?.(text);
   if (!options?.preserveDraft) {
     if (attachments) {
       composer.restore(sessionId, attachments.keepDraft);

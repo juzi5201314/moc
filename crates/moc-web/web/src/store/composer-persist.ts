@@ -11,6 +11,7 @@ import {
 } from "@/lib/draft-storage";
 import { t } from "@/lib/i18n";
 import { type Draft, useComposer } from "./composer";
+import { draftBeforePreview } from "./input-history";
 import { useTabs } from "./tabs";
 
 const CHANNEL_NAME = "moc-web-drafts";
@@ -224,14 +225,15 @@ export function createComposerPersistence(
     const deletedKeys: string[] = [];
 
     for (const key of changedKeys) {
-      const nextDraft = state.drafts[key];
-      const prevDraft = prev.drafts[key];
+      if (state.drafts[key] === prev.drafts[key]) continue;
+      // 仅翻阅历史不覆盖 IndexedDB 中的原草稿，也不向其他标签页广播。
+      const nextDraft = draftBeforePreview(state.drafts[key]);
+      const prevDraft = draftBeforePreview(prev.drafts[key]);
       if (nextDraft === prevDraft) continue;
 
       if (hydrating) touchedBeforeHydrate.add(key);
 
-      const cleaned = sanitizeDraftForStorage(key, nextDraft);
-      if (!cleaned) {
+      if (!nextDraft || !sanitizeDraftForStorage(key, nextDraft)) {
         // 清空或删除草稿零防抖立刻删库，避免刚发送就刷新导致幽灵草稿复活。
         cancelPending(key);
         lastWarningByKey.delete(key);
@@ -375,7 +377,8 @@ export function createComposerPersistence(
           const next = { ...current };
           for (const record of records) {
             if (touchedBeforeHydrate.has(record.key)) continue;
-            if (sanitizeDraftForStorage(record.key, current[record.key]) !== null) continue;
+            if (sanitizeDraftForStorage(record.key, draftBeforePreview(current[record.key])))
+              continue;
             next[record.key] = record.draft;
             changed = true;
           }

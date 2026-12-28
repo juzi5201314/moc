@@ -45,6 +45,7 @@ import type {
   SettingsDocument,
 } from "@/protocol/types";
 import { selectModels, useConnection } from "@/store/connection";
+import { clearInputHistory } from "@/store/input-history";
 import { refreshSideData } from "@/store/lifecycle";
 import {
   type ChatWidth,
@@ -161,6 +162,7 @@ function PixelStepper({
 export function GeneralSection({ activeCwd }: { activeCwd: string }) {
   const t = useT();
   const prefs = usePrefs();
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const server = useConnection((state) => state.server);
   const online = useConnection((state) => state.status === "online");
   const cwd = useConnection((state) => state.config?.cwd);
@@ -415,6 +417,48 @@ export function GeneralSection({ activeCwd }: { activeCwd: string }) {
               checked={prefs.queueOnEnter}
               onCheckedChange={(queueOnEnter) => prefs.set({ queueOnEnter })}
             />
+          </SettingRow>
+          <SettingRow
+            label={t("ss.input_history")}
+            description={t(confirmClearHistory ? "ss.history_clear_confirm" : "ss.history_desc")}
+            compactControl
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              {confirmClearHistory ? (
+                <>
+                  <Button size="xs" variant="ghost" onClick={() => setConfirmClearHistory(false)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="destructive"
+                    onClick={() => {
+                      if (clearInputHistory()) toast.success(t("ss.history_cleared"));
+                      else toast.error(t("ss.history_clear_failed"));
+                      setConfirmClearHistory(false);
+                    }}
+                  >
+                    {t("common.confirm")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <SegmentedControl
+                    value={prefs.historyScope}
+                    ariaLabel={t("ss.input_history")}
+                    onChange={(historyScope) => prefs.set({ historyScope })}
+                    options={[
+                      { value: "off", label: t("common.off") },
+                      { value: "workspace", label: t("ft.workspace") },
+                      { value: "global", label: t("sd.scope_global") },
+                    ]}
+                  />
+                  <Button size="xs" variant="ghost" onClick={() => setConfirmClearHistory(true)}>
+                    {t("common.clear")}
+                  </Button>
+                </>
+              )}
+            </div>
           </SettingRow>
           <SettingRow label={t("ss.notify")} description={t("ss.notify_desc")} compactControl>
             <Switch

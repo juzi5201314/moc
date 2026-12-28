@@ -21,7 +21,15 @@ import {
   XIcon,
 } from "lucide-react";
 import { nanoid } from "nanoid";
-import { type DragEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type DragEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   Attachment,
@@ -86,7 +94,7 @@ import {
 } from "@/lib/pastes";
 import { pickConfirmPlan } from "@/lib/plan-annotation";
 import { useRefInfo } from "@/lib/ref-inspect";
-import { insertToken, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
+import { insertToken, remapFileRefs, remapImageRefs, scanRefs, uniqueRefName } from "@/lib/refs";
 import { formatResourceChipDetail } from "@/lib/session-artifacts";
 import { persistSketchSnapshot } from "@/lib/sketch-actions";
 import { shouldAutoPersistSketch } from "@/lib/sketch-uri";
@@ -129,6 +137,12 @@ import {
 } from "@/store/composer";
 import { selectCommands, selectFeatures, selectModels, useConnection } from "@/store/connection";
 import { useFiles } from "@/store/files";
+import {
+  browseInputHistory,
+  cancelInputHistory,
+  draftBeforePreview,
+  recordInputHistory,
+} from "@/store/input-history";
 import { reacquire } from "@/store/lifecycle";
 import { useMcp } from "@/store/mcp";
 import { usePrefs } from "@/store/prefs";
@@ -141,7 +155,12 @@ import { AddContextMenu } from "./add-context-menu";
 import { AskTray } from "./ask-panel";
 import { CommandChipEditor } from "./command-chip-editor";
 import { CommandArgMenu, CommandMenu, CommandParamHint } from "./command-menu";
-import { ComposerEditor, type ComposerEditorHandle, type EditorChip } from "./composer-editor";
+import {
+  ComposerEditor,
+  type ComposerEditorHandle,
+  type EditorChip,
+  handleInputHistory,
+} from "./composer-editor";
 import {
   ComposerStatus,
   ContextRing,
@@ -494,6 +513,8 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const pending = useComposer((state) => state.pending[sessionId] ?? EMPTY_PENDING);
   const runningEnter = usePrefs((state) => state.runningEnter);
   const queueOnEnter = usePrefs((state) => state.queueOnEnter);
+  // 首次收到 web.toml 之前不能假定用户已开启历史。
+  const historyScope = usePrefs((state) => (state.loaded ? state.historyScope : "off"));
   const models = useConnection(selectModels);
   const builtinMetas = useConnection(selectCommands);
   const features = useConnection(selectFeatures);
@@ -543,6 +564,17 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
   const defaultCwd = useConnection((state) => state.config?.cwd);
   const effectiveCwd = (isDraft ? draftCwd : cwd) ?? defaultCwd;
   const mcpSnapshot = useMcp((state) => (effectiveCwd ? state.byCwd[effectiveCwd] : undefined));
+  // 真实会话的目录尚未到达时，不能把启动目录的历史当成当前工作区。
+  const historyCwd = isDraft ? draftCwd || defaultCwd : cwd;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 工作区和范围也限定本轮翻阅的生命周期
+  useLayoutEffect(() => {
+    return () => {
+      cancelInputHistory(draftKey);
+    };
+  }, [draftKey, historyCwd, historyScope]);
+
+  const remember = (value: string) => recordInputHistory(historyScope, historyCwd, value);
 
   // 外部（非编辑器 onChange）直接改写草稿（如测试 setText、切回历史草稿）时，
   // 保持 cursor 不越界；若之前在旧文本末尾且新文本更长，则随之推进到新末尾。
@@ -1159,7 +1191,10 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     setCursor(stripped.caret);
     setTypingAt(null);
     requestAnimationFrame(() => editorRef.current?.setCaret(stripped.caret));
-    runSlash(sessionId, commandText, commands, features, undefined, { preserveDraft: true });
+    runSlash(sessionId, commandText, commands, features, undefined, {
+      preserveDraft: true,
+      onSubmit: remember,
+    });
   };
 
   const pickCommand = (index: number, submitExact = false) => {
@@ -1235,7 +1270,11 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       fillCommandText(`/${command.name} `, false);
       return;
     }
-    if (runSlash(sessionId, `/${command.name}`, commands, features)) setCursor(0);
+    if (
+      runSlash(sessionId, `/${command.name}`, commands, features, undefined, { onSubmit: remember })
+    ) {
+      setCursor(0);
+    }
   };
 
   const pickSubAction = (action: SubmenuAction) => {
@@ -1644,6 +1683,19 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
     const trimmed = expandPastes(outgoing.send.text.trim(), pastes);
     const sendingImages = outgoing.send.images;
     if (!trimmed && sendingImages.length === 0 && files.length === 0) return;
+    const rememberSubmitted = () => {
+      if (historyScope === "off") return;
+      // 先去掉本条附件的引用，再展开粘贴，避免误删粘贴里的同名文本。
+      let reusable = trimmed;
+      if (attached) {
+        let body = outgoing.send.text;
+        if (sendingImages.length) body = remapImageRefs(body, sendingImages.length, () => null);
+        if (files.length) body = remapFileRefs(body, fileNames, () => null);
+        reusable = expandPastes(body.trim(), pastes);
+      }
+      // 普通消息去掉前导空白或附件后，不应在召回时变成可执行的 ! 命令。
+      remember(reusable.startsWith("!") ? ` ${reusable}` : reusable);
+    };
 
     if (bashMode && !attached) {
       const exclude = trimmed.startsWith("!!");
@@ -1653,6 +1705,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
         toast(t("cb.bash_busy"));
         return;
       }
+      remember(trimmed);
       useComposer.getState().clearDraft(sessionId);
       void runBash(sessionId, command, exclude);
       return;
@@ -1691,12 +1744,14 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                 sentDraft: { text, images, files, pastes },
               }
             : undefined,
+          { onSubmit: rememberSubmitted },
         )
       ) {
         return;
       }
     }
 
+    rememberSubmitted();
     const input = toInput(trimmed, sendingImages, files);
     useComposer.getState().restore(sessionId, outgoing.keep);
     if (!running) {
@@ -2147,6 +2202,18 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       }
       return false;
     }
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      if (historyScope === "off" || activeOverlay || chipEditorOpen || reading) return false;
+      if (files.some((file) => file.uploading)) return false;
+      return handleInputHistory(event, view, (direction, caret) => {
+        const next = browseInputHistory(draftKey, historyScope, historyCwd, direction, caret);
+        if (next) {
+          setDismissedAt(next.text);
+          setMissingParamError(false);
+        }
+        return next;
+      });
+    }
     // Shift+Enter / Alt+Enter 换行（与 TUI 的 newline 键位一致）
     if (event.key === "Enter" && (event.shiftKey || event.altKey)) {
       view.dispatch(view.state.replaceSelection("\n"), {
@@ -2500,6 +2567,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                     key={draftKey}
                     ref={editorRef}
                     value={text}
+                    historyPreview={draftBeforePreview(draft) !== draft}
                     chips={stableChips}
                     placeholder={placeholder}
                     ghostHint={ghostHint}

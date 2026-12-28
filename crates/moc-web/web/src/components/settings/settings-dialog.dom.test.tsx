@@ -6,6 +6,7 @@ import { createView } from "@/lib/transcript-model";
 import { rpc } from "@/protocol/client";
 import type { SettingsDocument } from "@/protocol/types";
 import { useConnection } from "@/store/connection";
+import { browseInputHistory, recordInputHistory } from "@/store/input-history";
 import { usePrefs } from "@/store/prefs";
 import { useTabs } from "@/store/tabs";
 import { useTranscript } from "@/store/transcript";
@@ -83,6 +84,21 @@ it("首次打开等待分包后聚焦搜索，关闭后焦点回到入口", asyn
   } finally {
     entry.remove();
   }
+});
+
+it("输入历史默认按工作区，允许切换范围和确认清空本浏览器记录", () => {
+  const view = openDialog();
+  const group = within(view.getByRole("group", { name: "Input history" }));
+  expect(group.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+  fireEvent.click(group.getByRole("button", { name: "Global" }));
+  expect(usePrefs.getState().historyScope).toBe("global");
+  recordInputHistory("global", "/repo", "已提交");
+  fireEvent.click(group.getByRole("button", { name: "Off" }));
+  expect(usePrefs.getState().historyScope).toBe("off");
+  fireEvent.click(view.getByRole("button", { name: "Clear" }));
+  expect(view.getByText(/清除本浏览器所有工作区/)).toBeTruthy();
+  fireEvent.click(view.getByRole("button", { name: "Confirm" }));
+  expect(browseInputHistory("test", "global", "/repo", "up", 0)).toBeUndefined();
 });
 
 it("分类在窄屏横向滚动，内容与控件占满一行，桌面保留侧栏布局", () => {

@@ -16476,6 +16476,14 @@
       },
       "type": "object"
     },
+    "WebHistoryScope": {
+      "enum": [
+        "off",
+        "workspace",
+        "global"
+      ],
+      "type": "string"
+    },
     "WebSessionMeta": {
       "additionalProperties": false,
       "description": "`config_home()/web-session-meta.json` 持久化的侧栏会话工作流状态（带硬上限与自动裁剪）。",
@@ -16692,6 +16700,11 @@
           "maximum": 255,
           "minimum": 0,
           "type": "integer"
+        },
+        "history_scope": {
+          "$ref": "#/$defs/WebHistoryScope",
+          "default": "workspace",
+          "description": "↑/↓ 输入历史的范围。仅同步偏好，历史正文保存在当前浏览器。"
         },
         "notify": {
           "default": false,

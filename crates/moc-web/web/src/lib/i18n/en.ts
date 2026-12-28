@@ -513,6 +513,7 @@ export const en: Record<MsgKey, string> = {
   "sc.tool_level": "Tool detail: {label}",
   "keys.send": "Send message",
   "keys.newline": "Newline",
+  "keys.input_history": "Browse input history at the start or end of the message",
   "keys.queue": "Queue",
   "keys.send_queue": "Send message · queue while running",
   "keys.send_active": "Steer / interrupt while running",
@@ -2184,6 +2185,13 @@ export const en: Record<MsgKey, string> = {
   "ss.reload": "Reload",
   "ss.queue_on_enter": "Queue on Enter",
   "ss.queue_on_enter_desc": "Enter queues while running; Ctrl+Enter steers or interrupts.",
+  "ss.input_history": "Input history",
+  "ss.history_desc":
+    "Browse submitted text with ↑/↓. This browser keeps up to 200 entries. Off stops recording and recall without deleting history.",
+  "ss.history_clear_confirm":
+    "Clear input history for all workspaces in this browser? Drafts and conversations won't change.",
+  "ss.history_cleared": "Input history cleared.",
+  "ss.history_clear_failed": "Couldn't clear input history in this browser.",
   "ss.roles_fusion": "Fusion",
   "ss.roles_picker": "Model Picker",
   "ss.roles_subagents": "Subagents & Automation",
