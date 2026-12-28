@@ -193,7 +193,12 @@ function groupTurnsWithStarts(blocks: Block[], begin = 0, end = blocks.length) {
       }
       if (hasTrailingNotice) {
         for (const segment of current.segments) {
-          if (segment.kind === "notice" && !segment.inline && !isLiveWaitNotice(segment.block)) {
+          if (
+            segment.kind === "notice" &&
+            !segment.inline &&
+            !isLiveWaitNotice(segment.block) &&
+            !segment.block.degradation
+          ) {
             segment.inline = true;
           }
         }

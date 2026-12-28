@@ -308,13 +308,18 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
         user_initiated: true,
         goal_round: None,
         nested: false,
+        delivery: None,
         jobs: Arc::clone(&runtime.jobs),
+        execution_started: Arc::default(),
+        replay_dispatch: None,
         mcp,
         skills: Arc::new(crate::skills::SkillIndex::default()),
         plugins,
         model: "local".into(),
         accepts_image: false,
         tool_call_id: String::new(),
+        tool_owner: None,
+        resume_wait: None,
         loaded_skills: Arc::clone(&runtime.loaded_skills),
         sandbox_support: core.inner.sandbox_support.clone(),
         sandbox_grants: runtime.sandbox_grants(&epoch),
@@ -324,26 +329,28 @@ async fn parallel_batch_does_not_deadlock_on_fifo_state_mutex() {
     };
     let calls = vec![
         super::super::ReplayCall {
+            owner: "assistant".into(),
             call: moc_llm::ToolCall {
                 id: "call_b".into(),
                 name: "test_contend_state".into(),
                 arguments: "{}".into(),
             },
-            resume_sidekick: None,
+            wait: None,
         },
         super::super::ReplayCall {
+            owner: "assistant".into(),
             call: moc_llm::ToolCall {
                 id: "call_a".into(),
                 name: "test_fast_commit".into(),
                 arguments: "{}".into(),
             },
-            resume_sidekick: None,
+            wait: None,
         },
     ];
 
     let batch = tokio::time::timeout(
         Duration::from_secs(2),
-        execute_tool_batch(&core.inner, &tool_ctx, &record, &calls),
+        execute_tool_batch(&core.inner, &tool_ctx, &record, &calls, None),
     )
     .await
     .expect("并行工具批次不得在 tokio FIFO Mutex 上自锁")

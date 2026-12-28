@@ -43,7 +43,6 @@ export const SHORTCUTS: { keys: string; label: MsgKey }[] = [
   { keys: "Enter", label: "keys.send" },
   { keys: "Ctrl Enter", label: "keys.queue" },
   { keys: "Shift/Alt Enter", label: "keys.newline" },
-  { keys: "Esc", label: "keys.stop" },
 ];
 
 /** 「Enter 排队」开启后，Enter 与 Ctrl+Enter 在运行中的含义互换，快捷键列表随之改写说明。 */

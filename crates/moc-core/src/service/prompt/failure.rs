@@ -59,6 +59,22 @@ impl PromptError {
         }
     }
 
+    pub fn no_headroom(error: LlmError, attempts: Option<u32>) -> Self {
+        let mut failure = Self::model(error, Phase::Compaction, attempts);
+        failure
+            .rpc
+            .message
+            .push_str("; overflow recovery did not create enough context space");
+        failure
+    }
+
+    pub fn overflow(cause: LlmError, error: CoreError) -> Self {
+        let message = format!("{cause}; overflow recovery failed: {error}");
+        let mut failure = Self::compaction(error);
+        failure.rpc = RpcError::new(RpcErrorCode::InternalError.code(), message);
+        failure
+    }
+
     pub fn tool(rpc: RpcError) -> Self {
         Self {
             rpc,

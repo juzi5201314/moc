@@ -373,6 +373,7 @@ impl ImagePlaygroundService {
                 &PlaygroundConfig,
                 &Path,
                 &mut PlaygroundIndex,
+                &mut store::PendingFiles,
             ) -> Result<MutationOutcome<R>, ServiceError>
             + Send
             + 'static,
@@ -392,25 +393,27 @@ impl ImagePlaygroundService {
                 &PlaygroundConfig,
                 &Path,
                 &mut PlaygroundIndex,
+                &mut store::PendingFiles,
             ) -> Result<MutationOutcome<R>, ServiceError>
             + Send
             + 'static,
     {
         let cfg_pair = self.config_and_dir(config_home).await?;
         let dir = cfg_pair.1.clone();
-        let current = self.index_snapshot_for_dir(&dir).await?;
         let inner = Arc::clone(&self.inner);
 
         moc_shared::task::spawn_blocking(move || {
-            let mut next_index = (*current).clone();
-            match mutate(&cfg_pair.0, &dir, &mut next_index)? {
+            let (writer, mut next_index) = store::edit_index(&dir)
+                .map_err(|error| ServiceError::Internal(error.to_string()))?;
+            let mut pending = store::PendingFiles::default();
+            match mutate(&cfg_pair.0, &dir, &mut next_index, &mut pending)? {
                 MutationOutcome::Unchanged(result) => Ok(result),
                 MutationOutcome::Commit {
                     result,
                     trash_paths,
                     remove_paths,
                 } => {
-                    persist_index(&inner, &dir, &next_index)?;
+                    publish_index(&inner, writer, &next_index, pending)?;
                     let committed = Arc::new(next_index);
                     {
                         let mut guard =
@@ -442,7 +445,7 @@ impl ImagePlaygroundService {
         let _guard = self.inner.write_lock.lock().await;
         // 持锁期间再次取消，确保命中在拿锁前瞬间完成校验并注册的生成请求。
         self.cancel_session(&session_id);
-        self.mutate_index_locked(config_home, move |_cfg, _dir, index| {
+        self.mutate_index_locked(config_home, move |_cfg, _dir, index, _pending| {
             let removed = index.remove_session(&session_id, delete_unfavorited);
             let mut removed_ids = Vec::with_capacity(removed.len());
             let mut trash_paths = Vec::with_capacity(removed.len());
@@ -504,7 +507,7 @@ impl ImagePlaygroundService {
         })
     }
 
-    /// 在写锁内提交生成轮次（成功带图或失败/取消空图）；若会话已被删除则清理已写盘产物并返回 `None`。
+    /// 在写锁内提交生成轮次（成功带图或失败/取消空图）；若会话已被删除则丢弃暂存产物并返回 `None`。
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn commit_generation_turn(
         &self,
@@ -514,19 +517,17 @@ impl ImagePlaygroundService {
         now: u64,
         turn: PlaygroundTurn,
         all_encoded: Vec<StoredImage>,
+        pending: store::PendingFiles,
         derived_title: String,
     ) -> Result<Option<String>, ServiceError> {
         let _guard = self.inner.write_lock.lock().await;
-        let current = self.index_snapshot_for_dir(&storage_dir).await?;
         let inner = Arc::clone(&self.inner);
 
         moc_shared::task::spawn_blocking(move || {
-            let mut next_index = (*current).clone();
+            let (writer, mut next_index) = store::edit_index(&storage_dir)
+                .map_err(|error| ServiceError::Internal(error.to_string()))?;
             let Some(session) = next_index.sessions.iter_mut().find(|s| s.id == session_id) else {
-                // 会话已被删除：清理刚写入磁盘的图片文件，不写入索引，避免留下孤立图片。
-                for img in &all_encoded {
-                    let _ = std::fs::remove_file(&img.file_path);
-                }
+                // 会话已被删除：pending 随作用域自动丢弃，不写入索引，避免留下孤立图片或上传。
                 return Ok(None);
             };
             if session.turns.is_empty()
@@ -541,7 +542,7 @@ impl ImagePlaygroundService {
             for img in all_encoded {
                 next_index.images.insert(img.id.clone(), img);
             }
-            persist_index(&inner, &storage_dir, &next_index)?;
+            publish_index(&inner, writer, &next_index, pending)?;
             let committed = Arc::new(next_index);
             {
                 let mut guard = inner.index_cache.write().unwrap_or_else(|e| e.into_inner());
@@ -591,10 +592,11 @@ impl ImagePlaygroundService {
     }
 }
 
-fn persist_index(
+fn publish_index(
     #[allow(unused_variables)] inner: &ServiceInner,
-    dir: &Path,
+    writer: store::IndexWriter<'_>,
     index: &PlaygroundIndex,
+    pending: store::PendingFiles,
 ) -> Result<(), ServiceError> {
     #[cfg(test)]
     if inner
@@ -604,7 +606,9 @@ fn persist_index(
     {
         return Err(ServiceError::Internal("injected save_index failure".into()));
     }
-    store::save_index(dir, index).map_err(|error| ServiceError::Internal(error.to_string()))
+    writer
+        .publish(index, pending)
+        .map_err(|error| ServiceError::Internal(error.to_string()))
 }
 
 #[cfg(test)]
@@ -660,7 +664,7 @@ mod tests {
             images: BTreeMap::from([(image_id.into(), sample_image(image_id, &img_path))]),
             ..Default::default()
         };
-        store::save_index(dir, &index).unwrap();
+        store::edit_index(dir).unwrap().0.save(&index).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -789,7 +793,7 @@ mod tests {
             .store(true, Ordering::SeqCst);
 
         let err = service
-            .mutate_index(home.path(), |_cfg, _dir, index| {
+            .mutate_index(home.path(), |_cfg, _dir, index, _pending| {
                 index.sessions.push(PlaygroundSession {
                     id: "s2-uncommitted".into(),
                     title: "should-rollback".into(),
@@ -841,10 +845,13 @@ mod tests {
                         release.notified().await;
                     }
                     write_count.fetch_add(1, Ordering::SeqCst);
-                    moc_shared::task::spawn_blocking(move || store::save_index(&dir, &snapshot))
-                        .await
-                        .unwrap()
-                        .unwrap();
+                    moc_shared::task::spawn_blocking(move || {
+                        let (writer, _) = store::edit_index(&dir)?;
+                        writer.save(&snapshot)
+                    })
+                    .await
+                    .unwrap()
+                    .unwrap();
                 }
             }
         });

@@ -26,6 +26,8 @@ pub(crate) struct PromptGuard {
     partner_failure: Mutex<Option<Box<super::failure::PromptError>>>,
     reads: Mutex<ReadUsage>,
     progress: AtomicU64,
+    /// 本轮起手（或 `enter_goal` 置位后）的 `GoalArmed` 代际快照，供收尾 CAS 摘位比对。
+    goal_armed_snapshot: AtomicU64,
     pub(crate) cancel: CancellationToken,
     /// 只在循环保护叫停时取消。用户主动取消不会触发它，已有后台任务照常运行。
     pub(crate) stopped: CancellationToken,
@@ -39,6 +41,7 @@ impl PromptGuard {
             partner_failure: Mutex::new(None),
             reads: Mutex::default(),
             progress: AtomicU64::new(0),
+            goal_armed_snapshot: AtomicU64::new(0),
             stopped: parent
                 .as_ref()
                 .map_or_else(CancellationToken::new, |parent| {
@@ -104,6 +107,14 @@ impl PromptGuard {
 
     pub(super) fn take_partner_failure(&self) -> Option<super::failure::PromptError> {
         self.partner_failure.lock().take().map(|error| *error)
+    }
+
+    pub(crate) fn set_goal_armed_snapshot(&self, snapshot: u64) {
+        self.goal_armed_snapshot.store(snapshot, Ordering::Release);
+    }
+
+    pub(crate) fn goal_armed_snapshot(&self) -> u64 {
+        self.goal_armed_snapshot.load(Ordering::Acquire)
     }
 
     pub(crate) fn violation(&self) -> Option<LoopViolation> {

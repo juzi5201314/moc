@@ -320,7 +320,7 @@ pub(super) fn handle_key(
     } else {
         (modifiers, code)
     };
-    // 原生终端语义：有选区时 Ctrl+C 先复制，没有选区才走取消/清空输入。
+    // 有选区时 Ctrl+C 优先复制，不触发清空或退出。
     if app.selection.is_some()
         && matches!(code, KeyCode::Char('c' | 'C'))
         && (modifiers == KeyModifiers::CONTROL
@@ -380,16 +380,7 @@ pub(super) fn handle_key(
     }
     match (code, modifiers) {
         (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
-            if app.prompt_running {
-                if app.take_ctrl_c_pending(CtrlCPending::Quit) {
-                    app.should_quit = true;
-                } else {
-                    app.ctrl_c_pending = Some((CtrlCPending::Quit, std::time::Instant::now()));
-                    app.cancel_requested = true;
-                    app.set_notice(t!("tui.event.stopping_quit").into_owned());
-                    cancel_prompt(&connection.client, app);
-                }
-            } else if !app.prompt_text().is_empty() {
+            if !app.prompt_running && !app.prompt_text().is_empty() {
                 if app.take_ctrl_c_pending(CtrlCPending::ClearPrompt) {
                     app.prompt.clear();
                     app.prompt_changed();
@@ -474,8 +465,7 @@ pub(super) fn handle_key(
         }
         (KeyCode::Esc, _) => {
             if app.focused.is_some() && app.focus == Focus::Prompt && app.prompt_text().is_empty() {
-                // 聚焦子代理时的 `Esc` 只返回主会话，不打断子代理（omp Hub 的语义）；
-                // 取消仍在运行的那个提示交给 `Ctrl+C`。
+                // 聚焦子代理时，空输入框上的 Esc 只返回主会话。
                 leave_focus(app, connection);
             } else if app.prompt_running {
                 request_stop(app, connection);
@@ -630,8 +620,8 @@ pub(super) fn commit_prompt(app: &mut App, connection: &EmbeddedConnection) {
     crate::queue::submit(app, connection, false);
 }
 
-/// 请求停止当前提示（`Esc` 与图例「停止」共用）；已在停止中时不重复发送。
-pub(super) fn request_stop(app: &mut App, connection: &EmbeddedConnection) {
+/// Esc 请求停止当前提示；已在停止中时不重复发送。
+fn request_stop(app: &mut App, connection: &EmbeddedConnection) {
     if !app.cancel_requested {
         app.cancel_requested = true;
         if app.skills_compacting {

@@ -579,6 +579,20 @@ pub(crate) fn session_update(
             t!("acp.notice.mismatch_title").into_owned(),
             mismatch_text(fields),
         )],
+        MocUpdate::DegradationNotice { notice: info, .. } if !info.dismissed => {
+            let mut body = info.summary.clone();
+            if !info.evidence.is_empty() {
+                body.push('\n');
+                body.push_str(&info.evidence.join("\n"));
+            }
+            vec![notice(
+                caps,
+                NoticeSeverity::Warning,
+                t!("acp.notice.degradation_title").into_owned(),
+                body,
+            )]
+        }
+        MocUpdate::DegradationNotice { .. } | MocUpdate::DegradationDismissed { .. } => vec![],
         MocUpdate::ContextCompactionStarted => {
             vec![thought_chunk(t!("acp.notice.compacting").into_owned())]
         }

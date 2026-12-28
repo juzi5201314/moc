@@ -397,6 +397,8 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
         && app
             .selection_copy_deadline()
             .is_some_and(|deadline| std::time::Instant::now() < deadline);
+    let queue = queue_legend(app);
+    let clickable = !app.prompt_running || queue.is_some();
     let (left_key, mut left_tip, left_color) = if selecting {
         (
             Cow::Borrowed("Ctrl+C"),
@@ -409,7 +411,7 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
             t!("tui.prompt.copied"),
             theme.gray_bright,
         )
-    } else if let Some((queue_key, tip)) = queue_legend(app) {
+    } else if let Some((queue_key, tip)) = queue {
         (Cow::Owned(queue_key), tip, theme.gray_bright)
     } else if app.prompt_running {
         (
@@ -518,8 +520,7 @@ pub(super) fn draw_prompt_legends(frame: &mut Frame, app: &mut App, area: Rect) 
                     code: crossterm::event::KeyCode::Esc,
                 });
             }
-        } else if !copy_feedback {
-            // 普通图例仍然可点：空闲打开帮助，运行中停止。
+        } else if !copy_feedback && clickable {
             app.legend_tip_area = Rect::new(end_x, y, x - end_x, 1);
         }
         end_x = x;

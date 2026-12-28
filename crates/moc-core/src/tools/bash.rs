@@ -53,6 +53,9 @@ struct BashArgs {
     command: String,
     cwd: Option<String>,
     env: Option<BTreeMap<String, String>>,
+    // 由宿主注入，不能通过工具参数覆盖全局网络设置。
+    #[serde(skip)]
+    proxy: moc_network::Route,
     timeout_secs: Option<u64>,
     lifecycle: Option<BashLifecycle>,
     pty: Option<bool>,
@@ -222,7 +225,7 @@ impl Tool for BashTool {
         args: Value,
     ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
         Box::pin(async move {
-            let args: BashArgs = serde_json::from_value(args)
+            let mut args: BashArgs = serde_json::from_value(args)
                 .map_err(|error| ToolError::new("E_BAD_PAYLOAD", error.to_string()))?;
             validate_escalation(&args, ctx.permission)?;
             if args.command.trim().is_empty() {
@@ -275,6 +278,7 @@ impl Tool for BashTool {
             let limits = ctx.config.tools.bash.limits.resolve();
             let mut policy = ctx.sandbox_policy();
             policy.launch_epoch = Some(std::sync::Arc::clone(&ctx.permission_epoch));
+            args.proxy = ctx.core.config().network.bash.clone();
             let process =
                 Process::spawn(args, shell, cwd, timeout, log.clone(), policy, limits).await?;
             if let Some(permit) = permit {
@@ -351,9 +355,38 @@ fn backgrounded_outcome(ctx: &ToolCtx, job_id: &str, log: &JobLog, after: u64) -
     } else {
         tail
     };
-    ToolOutcome::success(format!(
-        "{lead}. Completion is reported automatically; continue other work instead of polling.\nOutput so far:\n{tail}\nLog: {uri}\nFor routinely slow commands, narrow scope, use non-interactive flags, or start with async=true."
-    ))
+    let header = format!(
+        "{lead}. Completion is reported automatically; continue other work instead of polling.\nOutput so far:\n"
+    );
+    let suffix = format!(
+        "\nLog: {uri}\nFor routinely slow commands, narrow scope, use non-interactive flags, or start with async=true."
+    );
+    let content = format!("{header}{tail}{suffix}");
+    if let Some(delivery) = &ctx.delivery
+        && !delivery.budget.fits(&content)
+    {
+        let budget = delivery.budget;
+        let marker = "[… earlier output omitted; read the log]\n";
+        let reserve = budget.counter.count(&header)
+            + budget.counter.count(&suffix)
+            + budget.counter.count(marker);
+        let shown = budget
+            .counter
+            .suffix_within_tokens(&tail, budget.tokens.saturating_sub(reserve));
+        let hard = &ctx.config.tools.output;
+        let shown = if content.len() > super::output::budget(hard) {
+            // 不能从软预览找回硬预览已经省略的日志。
+            let max = hard.tail_bytes.saturating_sub(suffix.len());
+            &shown[shown.ceil_char_boundary(shown.len().saturating_sub(max))..]
+        } else {
+            shown
+        };
+        delivery.stage(super::output::Page {
+            visible: Some(format!("{header}{marker}{shown}{suffix}")),
+            ..Default::default()
+        });
+    }
+    ToolOutcome::success(content)
 }
 
 /// 用户手动执行命令：用户输入本身就是授权，不受模型工具开关、模式限制和自动转后台影响。
@@ -363,12 +396,13 @@ pub(crate) async fn run_manual(
     paths: &crate::session::store::SessionPaths,
     state: &tokio::sync::Mutex<crate::session::state::SessionState>,
     skills: &crate::skills::SkillIndex,
-    config: &crate::config::BashConfig,
+    settings: &crate::ResolvedConfig,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<ToolOutcome, ToolError> {
     if cancel.is_cancelled() {
         return Err(ToolError::new("E_CANCELLED", "Command cancelled"));
     }
+    let config = &settings.tools.bash;
     let shell = crate::shell::resolve_configured(&config.shell)
         .map_err(|error| ToolError::new("E_BASH_SHELL", error.to_tool_message()))?;
     let policy = crate::sandbox::SandboxPolicy::full(cwd.clone());
@@ -391,6 +425,7 @@ pub(crate) async fn run_manual(
         command,
         cwd: None,
         env: None,
+        proxy: settings.network.bash.clone(),
         timeout_secs: Some(timeout.as_secs()),
         lifecycle: Some(BashLifecycle::Monitored),
         pty: Some(false),
@@ -611,6 +646,7 @@ mod tests {
             command: "cargo build".into(),
             cwd: None,
             env: None,
+            proxy: Default::default(),
             timeout_secs: None,
             lifecycle: None,
             pty: None,

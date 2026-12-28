@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// 最多 1024 个锚点；超大位图只留在本次运行，重启后须重新读文件才能编辑。
+const MAX_ANCHOR_BYTES: usize = 1024 * 1024;
+
 impl AnchorStore {
     /// 每个运行时只加载一次。实际文件的完整 epoch 仍由 read/edit 在使用时校验。
     pub async fn restore(&self, sidecar: &Path) -> io::Result<()> {
@@ -40,7 +43,7 @@ impl AnchorStore {
             let files = self.files.read();
             let mut dirty = self.dirty.lock();
             let mut removed = self.removed.lock();
-            let records = dirty
+            let mut records = dirty
                 .iter()
                 .filter_map(|path| files.get(path).map(|served| (path, served)))
                 .map(|(path, served)| {
@@ -48,6 +51,14 @@ impl AnchorStore {
                     Ok((path.clone(), bytes))
                 })
                 .collect::<io::Result<Vec<_>>>()?;
+            records.retain(|(path, bytes)| {
+                if bytes.len() <= MAX_ANCHOR_BYTES {
+                    return true;
+                }
+                // 不能留下上一次持久化的旧权限。
+                removed.insert(path.clone());
+                false
+            });
             let removed_paths = removed.drain().collect();
             dirty.clear();
             (records, removed_paths)
@@ -104,6 +115,9 @@ impl AnchorStore {
 }
 
 fn load(directory: &Path) -> io::Result<(HashMap<PathBuf, ServedFile>, Vec<PathBuf>)> {
+    if directory.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+        return Err(io::Error::other("锚点缓存目录不能是符号链接"));
+    }
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries.collect::<Result<Vec<_>, _>>()?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -117,7 +131,31 @@ fn load(directory: &Path) -> io::Result<(HashMap<PathBuf, ServedFile>, Vec<PathB
     let mut removed = Vec::new();
     for entry in entries {
         let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "json") {
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let managed = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        let extension = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if extension != "json" {
+            if managed
+                && extension
+                    .strip_prefix("tmp-")
+                    .is_some_and(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                std::fs::remove_file(&path)?;
+            }
+            continue;
+        }
+        if entry.metadata()?.len() > MAX_ANCHOR_BYTES as u64 {
+            if managed {
+                std::fs::remove_file(&path)?;
+            }
             continue;
         }
         let bytes = std::fs::read(&path)?;
@@ -201,8 +239,14 @@ mod tests {
         let anchors = directory.path().join("anchors");
         let count = std::fs::read_dir(&anchors).unwrap().count();
         assert_eq!(count, MAX_FILES);
+        let oversized = anchors.join("0123456789abcdef0123456789abcdef.json");
+        std::fs::File::create(&oversized)
+            .unwrap()
+            .set_len(MAX_ANCHOR_BYTES as u64 + 1)
+            .unwrap();
         let restored = AnchorStore::new();
         restored.restore(directory.path()).await.unwrap();
+        assert!(!oversized.exists());
         assert_eq!(restored.files.read().len(), MAX_FILES);
     }
 

@@ -115,6 +115,7 @@ impl Entry {
                 at_ms,
                 message,
                 tool,
+                recovery: None,
                 finish_reason,
                 failure,
                 bash: None,
@@ -126,6 +127,31 @@ impl Entry {
                 swarm_wake: None,
                 response: None,
                 user_input,
+                context_anchor: None,
+            },
+            EntryPayload::ToolMessage {
+                message,
+                tool,
+                finish_reason,
+                recovery,
+            } => Self::Message {
+                id,
+                parent_id,
+                at_ms,
+                message,
+                tool: Some(tool),
+                recovery,
+                finish_reason,
+                failure: None,
+                bash: None,
+                agent: None,
+                agent_result: None,
+                goal: None,
+                reminder: None,
+                job_notice: None,
+                swarm_wake: None,
+                response: None,
+                user_input: None,
                 context_anchor: None,
             },
             EntryPayload::UserInput { .. } | EntryPayload::PromptEnd { .. } => {
@@ -142,6 +168,7 @@ impl Entry {
                 at_ms,
                 message,
                 tool: None,
+                recovery: None,
                 finish_reason: Some(finish_reason),
                 failure: None,
                 bash: None,
@@ -161,6 +188,7 @@ impl Entry {
                 at_ms,
                 message: Message::custom(report),
                 tool: None,
+                recovery: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -180,6 +208,7 @@ impl Entry {
                 at_ms,
                 message,
                 tool: None,
+                recovery: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -199,6 +228,7 @@ impl Entry {
                 at_ms,
                 message: Message::custom(body),
                 tool: None,
+                recovery: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -218,6 +248,7 @@ impl Entry {
                 at_ms,
                 message: Message::custom(body),
                 tool: None,
+                recovery: None,
                 finish_reason: None,
                 failure: None,
                 bash: None,
@@ -241,6 +272,7 @@ impl Entry {
                 at_ms,
                 message: Message::user_text(output),
                 tool: Some(tool),
+                recovery: None,
                 finish_reason: None,
                 failure: None,
                 bash: Some(command),
@@ -500,6 +532,18 @@ impl Entry {
                 detail,
                 terminated_jobs,
             },
+            EntryPayload::DegradationNotice { notice } => Self::DegradationNotice {
+                id,
+                parent_id,
+                at_ms,
+                notice,
+            },
+            EntryPayload::DegradationDismiss { wave_id } => Self::DegradationDismiss {
+                id,
+                parent_id,
+                at_ms,
+                wave_id,
+            },
         }
     }
     pub fn id(&self) -> &str {
@@ -533,7 +577,9 @@ impl Entry {
             | Self::FusionAnchor { id, .. }
             | Self::FusionPending { id, .. }
             | Self::FusionHandoff { id, .. }
-            | Self::SessionSuspend { id, .. } => id,
+            | Self::SessionSuspend { id, .. }
+            | Self::DegradationNotice { id, .. }
+            | Self::DegradationDismiss { id, .. } => id,
         }
     }
 
@@ -577,7 +623,9 @@ impl Entry {
             | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::FusionHandoff { parent_id, .. }
-            | Self::SessionSuspend { parent_id, .. } => parent_id.as_deref(),
+            | Self::SessionSuspend { parent_id, .. }
+            | Self::DegradationNotice { parent_id, .. }
+            | Self::DegradationDismiss { parent_id, .. } => parent_id.as_deref(),
         }
     }
 
@@ -613,7 +661,9 @@ impl Entry {
             | Self::FusionAnchor { parent_id, .. }
             | Self::FusionPending { parent_id, .. }
             | Self::FusionHandoff { parent_id, .. }
-            | Self::SessionSuspend { parent_id, .. } => *parent_id = Some(parent),
+            | Self::SessionSuspend { parent_id, .. }
+            | Self::DegradationNotice { parent_id, .. }
+            | Self::DegradationDismiss { parent_id, .. } => *parent_id = Some(parent),
         }
     }
     pub fn at_ms(&self) -> u64 {
@@ -647,7 +697,9 @@ impl Entry {
             | Self::FusionAnchor { at_ms, .. }
             | Self::FusionPending { at_ms, .. }
             | Self::FusionHandoff { at_ms, .. }
-            | Self::SessionSuspend { at_ms, .. } => *at_ms,
+            | Self::SessionSuspend { at_ms, .. }
+            | Self::DegradationNotice { at_ms, .. }
+            | Self::DegradationDismiss { at_ms, .. } => *at_ms,
         }
     }
 
@@ -717,6 +769,7 @@ impl Entry {
                 swarm_wake: swarm_wake.clone(),
                 response: response.clone(),
                 compaction: None,
+                degradation: None,
                 finish_reason: finish_reason.clone(),
                 failure: *failure,
                 error: None,
@@ -752,6 +805,35 @@ impl Entry {
                     full: *full,
                     stages: stages.clone(),
                 }),
+                degradation: None,
+                tool: None,
+                bash: None,
+                agent: None,
+                agent_result: None,
+                goal_round: None,
+                reminder: None,
+                plan_execution: false,
+                job_notice: None,
+                swarm_wake: None,
+                response: None,
+                finish_reason: None,
+                failure: None,
+                error: None,
+            }),
+            Self::DegradationNotice {
+                id,
+                at_ms,
+                notice,
+                ..
+            } => Some(TranscriptEntry {
+                id: id.clone(),
+                at_ms: *at_ms,
+                message: Message {
+                    role: moc_llm::Role::Custom,
+                    content: Vec::new().into(),
+                },
+                compaction: None,
+                degradation: Some((**notice).clone()),
                 tool: None,
                 bash: None,
                 agent: None,

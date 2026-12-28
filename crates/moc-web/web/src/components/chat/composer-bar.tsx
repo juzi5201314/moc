@@ -2147,10 +2147,6 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
       }
       return false;
     }
-    if (event.key === "Escape" && running && !text) {
-      stop();
-      return handled();
-    }
     // Shift+Enter / Alt+Enter 换行（与 TUI 的 newline 键位一致）
     if (event.key === "Enter" && (event.shiftKey || event.altKey)) {
       view.dispatch(view.state.replaceSelection("\n"), {
@@ -2697,22 +2693,7 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                           <ContextRing sessionId={sessionId} context={context} />
                         )}
                         <ModelPicker sessionId={sessionId} />
-                        {running && !canSend ? (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <button
-                                key="btn-stop"
-                                type="button"
-                                onClick={stop}
-                                className="moc-fade-in ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors hover:bg-primary/85 motion-safe:active:scale-95"
-                                aria-label={t("cb.stop_gen")}
-                              >
-                                <SquareIcon className="size-3 fill-current" />
-                              </button>
-                            </TooltipTrigger>
-                            <TooltipContent side="top">{t("cb.stop_esc")}</TooltipContent>
-                          </Tooltip>
-                        ) : running && !bashMode ? (
+                        {running && !canSend ? null : running && !bashMode ? (
                           // 运行中有草稿：左半排队（Ctrl+Enter），右半按偏好补充或中断（Enter）
                           <ButtonGroup key="btn-split" className="moc-fade-in ml-1">
                             <Tooltip>
@@ -2776,6 +2757,23 @@ export function ComposerBar({ sessionId, inline = false }: ComposerBarProps) {
                           </Tooltip>
                         )}
                       </>
+                    )}
+                    {running && !readOnly && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="destructive"
+                            onClick={stop}
+                            className="moc-fade-in ml-1 shrink-0 rounded-full motion-safe:active:scale-95"
+                            aria-label={t("cb.stop_gen")}
+                          >
+                            <SquareIcon className="size-3 fill-current" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top">{t("cb.stop_gen")}</TooltipContent>
+                      </Tooltip>
                     )}
                   </div>
                 </div>

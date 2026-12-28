@@ -271,6 +271,7 @@ describe("slash 注册表语义", () => {
               acceptsText: true,
               description: "goal",
               textConflicts: ["swarm_member", "swarm_active", "plan_active"],
+              textAvailableDuringTask: false,
               choices: [
                 {
                   value: "resume",
@@ -362,6 +363,31 @@ describe("slash 注册表语义", () => {
           active: false,
         }),
       );
+
+      // 4. 非 Plan 模式下 `/goal 新目标` 走原子 `session/prompt(enter_goal=true)` 并保留 `/goal ` 前缀；运行中拦截新建。
+      useTranscript.getState().mutate(sid, (view) => {
+        view.info.plan_active = false;
+        view.goal = null;
+      });
+      call.mockClear();
+      expect(runSlash(sid, "/goal 新目标", commands)).toBe(true);
+      await vi.waitFor(() =>
+        expect(call).toHaveBeenCalledWith("session/prompt", {
+          session_id: sid,
+          input: [{ type: "text", text: "/goal 新目标" }],
+          enter_goal: true,
+        }),
+      );
+      expect(call.mock.calls.some(([method]) => method === "session/goal")).toBe(false);
+
+      useTranscript.getState().mutate(sid, (view) => {
+        view.running = true;
+      });
+      useComposer.getState().setText(sid, "/goal 运行中新建");
+      call.mockClear();
+      expect(runSlash(sid, "/goal 运行中新建", commands)).toBe(true);
+      expect(call).not.toHaveBeenCalled();
+      expect(useComposer.getState().drafts[sid]?.text).toBe("/goal 运行中新建");
     } finally {
       useTranscript.getState().drop(sid);
       useComposer.getState().clearDraft(sid);
@@ -382,7 +408,6 @@ describe("slash 注册表语义", () => {
     };
     const commands = [
       fromMeta(meta({ name: "debuginfo", needsSession: true })),
-      fromMeta(meta({ name: "pause", needsSession: true })),
       fromMeta(
         meta({
           name: "swarm",
@@ -448,17 +473,17 @@ describe("slash 注册表语义", () => {
         files: [{ id: "f1", name: "a.txt", size: 10, path: "/tmp/a.txt" }],
         keepDraft: { text: "", images: [], files: [], pastes: [] },
         sentDraft: {
-          text: "/pause",
+          text: "/debuginfo",
           images: [],
           files: [{ id: "f1", name: "a.txt", size: 10, path: "/tmp/a.txt" }],
           pastes: [],
         },
       };
-      useComposer.getState().setText(sid, "/pause");
+      useComposer.getState().setText(sid, "/debuginfo");
       call.mockClear();
-      expect(runSlash(sid, "/pause", commands, undefined, fakeAttachments)).toBe(true);
+      expect(runSlash(sid, "/debuginfo", commands, undefined, fakeAttachments)).toBe(true);
       expect(call).not.toHaveBeenCalled();
-      expect(useComposer.getState().drafts[sid]?.text).toBe("/pause");
+      expect(useComposer.getState().drafts[sid]?.text).toBe("/debuginfo");
 
       // 3. `/grill deep` 在非 Plan 模式下通过单次 `session/set_grill`（enter_plan: true）原子切换，不再先调 `session/plan_mode`。
       call.mockClear();

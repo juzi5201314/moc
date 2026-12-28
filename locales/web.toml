@@ -13,7 +13,6 @@ fork.param.title.desc = { zh = "新分叉会话的自定义标题", en = "Custom
 fork.param.title.placeholder = { zh = "留空则在原标题后附加 (fork)", en = "Leave empty to derive from current title" }
 fork.param.title.default = { zh = "按当前会话标题自动生成 (fork) 后缀并切入新会话", en = "Derive a (fork) title and switch to the new session" }
 resume.desc = { zh = "搜索并切换到历史会话", en = "Search and switch to a previous session" }
-pause.desc = { zh = "暂停当前会话及子代理，保留进度供恢复", en = "Pause this session and its subagents; preserve progress to resume" }
 close.desc = { zh = "关闭当前会话并释放编辑锁", en = "Close the current session and release the edit lock" }
 plan.usage = { zh = "[prompt]", en = "[prompt]" }
 plan.desc = { zh = "进入或退出 plan 模式，可附带任务描述", en = "Enter or exit plan mode, optionally with a task description" }

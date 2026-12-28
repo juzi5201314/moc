@@ -16,6 +16,7 @@ moc-chart.workspace = true
 moc-i18n.workspace = true
 moc-llm = { path = "../moc-llm" }
 moc-mcp = { path = "../moc-mcp" }
+moc-network.workspace = true
 moc-plugin = { path = "../moc-plugin" }
 moc-protocol = { path = "../moc-protocol" }
 moc-ptc-protocol = { path = "../moc-ptc-protocol" }

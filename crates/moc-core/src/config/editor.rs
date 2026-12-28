@@ -137,7 +137,29 @@ fn build_layers(
         ConfigScope::Global => cwd.join(".moc/config.toml"),
         ConfigScope::Project => home.join("config.toml"),
     };
-    let other_raw = read_optional_toml(&other_path)?;
+    // 在用户主目录打开设置时，Project 路径可能和 Global 指向同一个文件。
+    let same_file = other_path == path(&home, cwd, scope);
+    let other_raw = if same_file && scope == ConfigScope::Global {
+        None
+    } else {
+        read_optional_toml(&other_path)?
+    };
+    match scope {
+        ConfigScope::Global => {
+            if let Some(project) = &other_raw {
+                super::network::reject_project(project)?;
+            }
+        }
+        ConfigScope::Project if same_file => {
+            if document.get("network") != other_raw.as_ref().and_then(|other| other.get("network"))
+            {
+                return Err(CoreError::Config(
+                    t!("core.config.network_global_only").into_owned(),
+                ));
+            }
+        }
+        ConfigScope::Project => super::network::reject_project(document)?,
+    }
 
     let mut base = defaults.clone();
     super::use_bash_rule_defaults(&mut base);
@@ -212,6 +234,7 @@ fn build_layers(
 }
 
 fn build_view(
+    scope: ConfigScope,
     target: &Path,
     text: &str,
     document: toml::Value,
@@ -245,12 +268,16 @@ fn build_view(
     let mut effective =
         serde_json::to_value(effective).map_err(|error| CoreError::Config(error.to_string()))?;
     catalog::complete_view(&mut effective);
+    let mut fields = catalog::fields(&effective);
+    if scope == ConfigScope::Project {
+        fields.retain(|field| !field.path.first().is_some_and(|key| key == "network"));
+    }
     Ok(SettingsDocument {
         path: target.to_string_lossy().into_owned(),
         revision: revision(text),
         document: serde_json::to_value(document)
             .map_err(|error| CoreError::Config(error.to_string()))?,
-        fields: catalog::fields(&effective),
+        fields,
         effective,
         inherited: serde_json::to_value(inherited)
             .map_err(|error| CoreError::Config(error.to_string()))?,
@@ -273,7 +300,14 @@ pub fn inspect(
     super::selection::remove_legacy_roles(&mut document);
     super::remove_deprecated_keys(&mut document);
     let layers = build_layers(boot, scope, cwd, &document, true)?;
-    build_view(&target, &text, document, layers.inherited, layers.effective)
+    build_view(
+        scope,
+        &target,
+        &text,
+        document,
+        layers.inherited,
+        layers.effective,
+    )
 }
 
 /// 原子保存配置后连同变更前后文档与最新视图一并返回，省去二次读盘与重复解析。
@@ -370,6 +404,11 @@ fn save_inner(
         .map_err(|error| CoreError::Config(error.to_string()))?;
 
     let layers = build_layers(boot, scope, cwd, &round_tripped, with_view)?;
+    if scope == ConfigScope::Global
+        && previous_document.get("network") != saved_document.get("network")
+    {
+        moc_network::Route::refresh_system();
+    }
     let user_home = boot.user_home.clone().or_else(crate::paths::home_dir);
     let boot_cwd = boot.cwd.canonicalize()?;
 
@@ -422,6 +461,7 @@ fn save_inner(
     write_atomic(&target, &text)?;
     let view = if with_view {
         Some(build_view(
+            scope,
             &target,
             &text,
             round_tripped,

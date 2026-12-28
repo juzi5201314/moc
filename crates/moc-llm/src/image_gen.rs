@@ -8,10 +8,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::Url;
 use reqwest::header::{CONTENT_TYPE, LOCATION};
 use reqwest::multipart::{Form, Part};
 use reqwest::redirect::Policy;
-use reqwest::{Client as ReqwestClient, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::time::Instant;
@@ -248,7 +248,7 @@ impl Client {
             });
         }
 
-        parse_json_response(cfg, &bytes).await
+        parse_json_response(cfg, &bytes, &self.proxy()).await
     }
 
     /// Gemini 原生 `generateContent` 文生图与图生图/编辑（同时兼容 Developer API 与 Vertex AI）。
@@ -665,6 +665,7 @@ struct WireImageItem {
 async fn parse_json_response(
     cfg: &LlmConfig,
     body: &[u8],
+    route: &moc_network::Route,
 ) -> Result<ImageGenResponse, ImageGenError> {
     let wire: WireResponse = serde_json::from_slice(body).map_err(|error| {
         let preview = String::from_utf8_lossy(&body[..body.len().min(512)]);
@@ -708,7 +709,7 @@ async fn parse_json_response(
                 source_url: item.url,
             });
         } else if let Some(url) = item.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let (bytes, mime) = download_remote_image(cfg, url).await?;
+            let (bytes, mime) = download_remote_image(cfg, url, route).await?;
             images.push(GeneratedImage {
                 bytes,
                 mime_hint: mime.or(item.media_type).or_else(|| default_mime.clone()),
@@ -981,12 +982,13 @@ async fn validate_and_pin_target(
 async fn download_remote_image(
     cfg: &LlmConfig,
     raw_url: &str,
+    route: &moc_network::Route,
 ) -> Result<(Vec<u8>, Option<String>), ImageGenError> {
     let timeout = remote_image_timeout(cfg);
     let deadline = Instant::now() + timeout;
     match tokio::time::timeout_at(
         deadline,
-        download_remote_image_inner(cfg, raw_url, deadline),
+        download_remote_image_inner(cfg, raw_url, deadline, route),
     )
     .await
     {
@@ -1005,6 +1007,7 @@ async fn download_remote_image_inner(
     cfg: &LlmConfig,
     raw_url: &str,
     deadline: Instant,
+    route: &moc_network::Route,
 ) -> Result<(Vec<u8>, Option<String>), ImageGenError> {
     let mut current_url = Url::parse(raw_url).map_err(|error| {
         ImageGenError::Transport(
@@ -1024,7 +1027,8 @@ async fn download_remote_image_inner(
 
         let pinned = validate_and_pin_target(&current_url, upstream.as_ref()).await?;
         crate::ensure_tls_provider();
-        let mut builder = ReqwestClient::builder()
+        let mut builder = route
+            .client_builder()
             .redirect(Policy::none())
             .connect_timeout(base_connect_timeout.min(remaining));
         if let Some((domain, addrs)) = pinned {
@@ -1285,26 +1289,34 @@ mod tests {
         };
 
         // 拒绝非 http/https 协议
-        let err = download_remote_image(&cfg, "file:///etc/passwd")
+        let err = download_remote_image(&cfg, "file:///etc/passwd", &Default::default())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("协议"), "{err}");
 
         // 拒绝私网与跨端口回环地址
-        let err = download_remote_image(&cfg, "http://10.0.0.1/img.png")
+        let err = download_remote_image(&cfg, "http://10.0.0.1/img.png", &Default::default())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("非公网"), "{err}");
 
-        let err = download_remote_image(&cfg, &format!("{}/secret.png", other_local.uri()))
-            .await
-            .unwrap_err();
+        let err = download_remote_image(
+            &cfg,
+            &format!("{}/secret.png", other_local.uri()),
+            &Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("非公网"), "{err}");
 
         // 拒绝同源接口重定向到另一本地端口
-        let err = download_remote_image(&cfg, &format!("{}/redirect-ssrf", upstream.uri()))
-            .await
-            .unwrap_err();
+        let err = download_remote_image(
+            &cfg,
+            &format!("{}/redirect-ssrf", upstream.uri()),
+            &Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("非公网"), "{err}");
         assert!(other_local.received_requests().await.unwrap().is_empty());
     }
@@ -1328,9 +1340,13 @@ mod tests {
             ..Default::default()
         };
 
-        let err = download_remote_image(&cfg, &format!("{}/slow.png", server.uri()))
-            .await
-            .unwrap_err();
+        let err = download_remote_image(
+            &cfg,
+            &format!("{}/slow.png", server.uri()),
+            &Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("超时"), "{err}");
     }
 

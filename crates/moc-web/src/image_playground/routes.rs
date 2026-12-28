@@ -1,6 +1,7 @@
 //! Image Playground HTTP API 路由处理器。
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -208,7 +209,7 @@ pub async fn create_session(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             let now = store::now_ms();
             let session = PlaygroundSession {
                 id: store::new_id(),
@@ -304,7 +305,7 @@ pub async fn patch_session(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             let Some(session) = index.sessions.iter_mut().find(|s| s.id == id) else {
                 return Ok(MutationOutcome::Unchanged(None));
             };
@@ -389,7 +390,7 @@ pub struct GenerateResponse {
 }
 
 enum PrepOutcome {
-    Ready(Vec<ImageInputFile>, Vec<TurnInputRef>),
+    Ready(Vec<ImageInputFile>, Vec<TurnInputRef>, store::PendingFiles),
     Cancelled,
 }
 
@@ -397,6 +398,7 @@ enum TranscodeOutcome {
     Ready {
         outputs: Vec<StoredImage>,
         thought_outputs: Vec<StoredImage>,
+        staged: store::PendingFiles,
     },
     Cancelled,
 }
@@ -601,7 +603,7 @@ pub async fn generate(
     let has_requested_inputs =
         !ref_records.is_empty() || !source_uploads.is_empty() || !uploaded_files.is_empty();
 
-    // 准备 Edit 输入图（含参考图保护压缩与本地去重归档），每步均检查取消状态。
+    // 准备 Edit 输入图；新上传图只暂存，保存可重试的轮次时再归档。
     let input_compress = pg_cfg.input_compress.clone();
     let dir_for_inputs = storage_dir.clone();
     let cancel_for_prep = flight.cancel.clone();
@@ -609,6 +611,7 @@ pub async fn generate(
         let _upload_permit = upload_permit;
         let mut api_inputs = Vec::new();
         let mut turn_inputs = Vec::new();
+        let mut pending = store::PendingFiles::default();
 
         for (img_id, filename, mime, path) in ref_records {
             if cancel_for_prep.is_cancelled() {
@@ -646,7 +649,7 @@ pub async fn generate(
                 anyhow::bail!("{}", t!("web.playground.invalid_upload_id"));
             }
             let path = dir_for_inputs.join("uploads").join(&up_ref.upload_id);
-            let raw = std::fs::read(&path).map_err(|e| {
+            let raw = pending.read_upload(&path).map_err(|e| {
                 anyhow::anyhow!(
                     "{}",
                     t!(
@@ -683,7 +686,7 @@ pub async fn generate(
                 return Ok(PrepOutcome::Cancelled);
             }
             let meta = codec::inspect_image(&raw, Some(&mime))?;
-            let (upload_id, _) = store::write_edit_upload(&dir_for_inputs, &meta.extension, &raw)?;
+            let upload_id = pending.upload(&dir_for_inputs, &meta.extension, &raw)?;
             let prepared = codec::prepare_edit_input(&raw, Some(&mime), &input_compress)?;
             api_inputs.push(ImageInputFile {
                 filename: replace_ext(&filename, &prepared.extension),
@@ -698,7 +701,7 @@ pub async fn generate(
             });
         }
 
-        Ok::<_, anyhow::Error>(PrepOutcome::Ready(api_inputs, turn_inputs))
+        Ok::<_, anyhow::Error>(PrepOutcome::Ready(api_inputs, turn_inputs, pending))
     })
     .await
     {
@@ -708,7 +711,7 @@ pub async fn generate(
     };
 
     let started = Instant::now();
-    let (call_result, turn_inputs, mode) = match prep_outcome {
+    let (call_result, turn_inputs, mode, mut pending) = match prep_outcome {
         PrepOutcome::Cancelled => (
             Err(moc_llm::ImageGenError::Transport(
                 t!("web.playground.generation_cancelled").into_owned(),
@@ -720,8 +723,9 @@ pub async fn generate(
                 "generate"
             }
             .to_owned(),
+            store::PendingFiles::default(),
         ),
-        PrepOutcome::Ready(api_inputs, turn_inputs) => {
+        PrepOutcome::Ready(api_inputs, turn_inputs, pending) => {
             let mut effective_params = params.clone();
             if !is_gemini && !api_inputs.is_empty() && effective_params.edit_encoding.is_none() {
                 effective_params.edit_encoding = Some(pg_cfg.default_edit_encoding);
@@ -742,7 +746,7 @@ pub async fn generate(
                     res = generate(&prompt_trimmed, &api_inputs, &effective_params) => res,
                 }
             };
-            (res, turn_inputs, mode)
+            (res, turn_inputs, mode, pending)
         }
     };
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -763,6 +767,7 @@ pub async fn generate(
 
             let thought_text = resp.thought_text;
             let transcode_outcome = match moc_shared::task::spawn_blocking(move || {
+                let mut staged = store::PendingFiles::default();
                 let mut outputs: Vec<StoredImage> = Vec::with_capacity(resp.images.len());
                 let mut thought_outputs: Vec<StoredImage> =
                     Vec::with_capacity(resp.thought_images.len());
@@ -773,9 +778,6 @@ pub async fn generate(
                 for (items, origin) in batches {
                     for item in items {
                         if cancel_for_transcode.is_cancelled() {
-                            for img in outputs.iter().chain(thought_outputs.iter()) {
-                                let _ = std::fs::remove_file(&img.file_path);
-                            }
                             return Ok(TranscodeOutcome::Cancelled);
                         }
                         let encoded = codec::transcode_output(
@@ -784,8 +786,12 @@ pub async fn generate(
                             &compression,
                         )?;
                         let img_id = store::new_id();
-                        let file_path =
-                            store::write_generated_image(&dir_for_write, &img_id, &encoded)?;
+                        let file_path = staged.generated(
+                            &dir_for_write,
+                            &img_id,
+                            &encoded.extension,
+                            &encoded.bytes,
+                        )?;
                         let filename = format!("{img_id}.{}", encoded.extension);
                         let stored_item = StoredImage {
                             id: img_id,
@@ -817,6 +823,7 @@ pub async fn generate(
                 Ok::<_, anyhow::Error>(TranscodeOutcome::Ready {
                     outputs,
                     thought_outputs,
+                    staged,
                 })
             })
             .await
@@ -837,13 +844,7 @@ pub async fn generate(
                 TranscodeOutcome::Cancelled => Some(moc_llm::ImageGenError::Transport(
                     t!("web.playground.generation_cancelled").into_owned(),
                 )),
-                TranscodeOutcome::Ready {
-                    outputs,
-                    thought_outputs,
-                } if flight.cancel.is_cancelled() => {
-                    for img in outputs.iter().chain(thought_outputs.iter()) {
-                        let _ = std::fs::remove_file(&img.file_path);
-                    }
+                TranscodeOutcome::Ready { .. } if flight.cancel.is_cancelled() => {
                     Some(moc_llm::ImageGenError::Transport(
                         t!("web.playground.generation_cancelled").into_owned(),
                     ))
@@ -851,7 +852,9 @@ pub async fn generate(
                 TranscodeOutcome::Ready {
                     outputs,
                     thought_outputs,
+                    staged,
                 } => {
+                    pending.extend(staged);
                     let revised_prompt = outputs.iter().find_map(|img| img.revised_prompt.clone());
                     let output_ids: Vec<String> =
                         outputs.iter().map(|img| img.id.clone()).collect();
@@ -890,6 +893,7 @@ pub async fn generate(
                             now,
                             turn.clone(),
                             all_encoded,
+                            pending,
                             derived_title,
                         )
                         .await
@@ -944,6 +948,7 @@ pub async fn generate(
             now,
             turn.clone(),
             Vec::new(),
+            pending,
             derived_title,
         )
         .await
@@ -1126,7 +1131,7 @@ pub async fn upload_favorites(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, dir, index| {
+        .mutate_index(&home, move |_cfg, dir, index, pending| {
             let _upload_permit = upload_permit;
             // 先校验全部上传文件，避免批量上传中途失败留下孤立磁盘文件。
             let mut inspected = Vec::with_capacity(files.len());
@@ -1140,7 +1145,8 @@ pub async fn upload_favorites(
             let mut added = Vec::new();
             for (filename, bytes, meta) in inspected {
                 let id = store::new_id();
-                let file_path = store::write_favorite_upload(dir, &id, &meta.extension, &bytes)
+                let file_path = pending
+                    .favorite(dir, &id, &meta.extension, &bytes)
                     .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
                 let img = StoredImage {
                     id: id.clone(),
@@ -1211,7 +1217,7 @@ pub async fn toggle_favorite(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             if !index.images.contains_key(&id) {
                 return Ok(MutationOutcome::Unchanged(None));
             }
@@ -1322,7 +1328,7 @@ pub async fn create_favorite_folder(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             let now = store::now_ms();
             let folder = FavoriteFolder {
                 id: store::new_id(),
@@ -1363,7 +1369,7 @@ pub async fn rename_favorite_folder(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             let Some(folder) = index.favorite_folders.iter_mut().find(|f| f.id == id) else {
                 return Ok(MutationOutcome::Unchanged(None));
             };
@@ -1395,7 +1401,7 @@ pub async fn delete_favorite_folder(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             if !index.remove_favorite_folder(&id) {
                 return Ok(MutationOutcome::Unchanged(false));
             }
@@ -1442,7 +1448,7 @@ pub async fn create_favorite_preset(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, dir, index| {
+        .mutate_index(&home, move |_cfg, dir, index, pending| {
             let folder_id = body.folder_id.and_then(|s| {
                 let t = s.trim().to_owned();
                 if t.is_empty() { None } else { Some(t) }
@@ -1500,7 +1506,8 @@ pub async fn create_favorite_preset(
             let now = store::now_ms();
             for (filename, raw, meta) in prepared_uploads {
                 let img_id = store::new_id();
-                let file_path = store::write_favorite_upload(dir, &img_id, &meta.extension, &raw)
+                let file_path = pending
+                    .favorite(dir, &img_id, &meta.extension, &raw)
                     .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
                 let img = StoredImage {
                     id: img_id.clone(),
@@ -1589,7 +1596,7 @@ pub async fn patch_favorite_preset(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
                 return Ok(MutationOutcome::Unchanged(None));
             };
@@ -1682,7 +1689,7 @@ pub async fn delete_favorite_preset(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             let Some(pos) = index.favorite_presets.iter().position(|p| p.id == id) else {
                 return Ok(MutationOutcome::Unchanged(None));
             };
@@ -1723,7 +1730,7 @@ pub async fn delete_image(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |_cfg, _dir, index| {
+        .mutate_index(&home, move |_cfg, _dir, index, _pending| {
             let Some(path) = index.remove_image(&id) else {
                 return Ok(MutationOutcome::Unchanged(false));
             };
@@ -1779,7 +1786,7 @@ pub async fn convert_image(
     let home = state.core.config_home();
     match state
         .image_playground
-        .mutate_index(&home, move |cfg, dir, index| {
+        .mutate_index(&home, move |cfg, dir, index, pending| {
             let Some(existing) = index.images.get(&id).cloned() else {
                 return Ok(MutationOutcome::Unchanged(None));
             };
@@ -1847,12 +1854,19 @@ pub async fn convert_image(
             std::fs::create_dir_all(parent)
                 .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
             let new_path = parent.join(format!("{id}.{}", encoded.extension));
-            let tmp = tempfile::NamedTempFile::new_in(parent)
-                .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
-            std::fs::write(tmp.path(), &encoded.bytes)
-                .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
-            tmp.persist(&new_path)
-                .map_err(|error| ServiceError::BadRequest(error.error.to_string()))?;
+            if new_path == old_path {
+                // 原地重新编码也使用可回收的暂存目录，不在用户图片旁遗留随机文件。
+                let mut tmp = crate::uploads::temporary(dir)
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+                tmp.write_all(&encoded.bytes)
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+                tmp.persist(&new_path)
+                    .map_err(|error| ServiceError::BadRequest(error.error.to_string()))?;
+            } else {
+                pending
+                    .stage(dir, new_path.clone(), &encoded.bytes)
+                    .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            }
 
             let previous_size_bytes = existing.size_bytes;
             let previous_format = existing.format.clone();

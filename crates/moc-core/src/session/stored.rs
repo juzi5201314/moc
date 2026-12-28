@@ -1,6 +1,6 @@
 //! 内存中的日志顺序只保存共享展示记录与少量日志专属字段。
 //! 对外持久化仍使用 Entry；消息元数据不在两份大数组中重复存储。
-use super::entries::{Entry, PersistedContextAnchor, UserInput};
+use super::entries::{Entry, PersistedContextAnchor, ToolRecovery, UserInput};
 use moc_protocol::TranscriptEntry;
 use std::sync::Arc;
 
@@ -11,6 +11,8 @@ pub enum StoredEntry {
         entry: Arc<TranscriptEntry>,
         user_input: Option<UserInput>,
         context_anchor: Option<Box<PersistedContextAnchor>>,
+        // 只有少数中断结果携带等待目标，避免扩大每条常驻日志记录。
+        recovery: Option<Box<ToolRecovery>>,
     },
     Other(Box<Entry>),
 }
@@ -22,11 +24,13 @@ impl StoredEntry {
                 parent_id,
                 user_input,
                 context_anchor,
+                recovery,
                 ..
             } => Self::Message {
                 parent_id,
                 user_input,
                 context_anchor,
+                recovery: recovery.map(Box::new),
                 entry: projected.expect("消息已有共享投影"),
             },
             other => Self::Other(Box::new(other)),
@@ -47,6 +51,28 @@ impl StoredEntry {
         }
     }
 
+    /// 从结果之前的原始日志找所属调用。异步代理消息不切断当前批次。
+    pub(crate) fn tool_owner(before: &[Self]) -> Option<&TranscriptEntry> {
+        use moc_llm::Role;
+        before
+            .iter()
+            .rev()
+            .filter_map(Self::message_entry)
+            .find(|entry| {
+                matches!(entry.message.role, Role::Assistant | Role::User)
+                    && entry.agent.is_none()
+                    && entry.agent_result.is_none()
+            })
+            .filter(|entry| entry.message.role == Role::Assistant)
+    }
+
+    pub(crate) fn recovery(&self) -> Option<&ToolRecovery> {
+        match self {
+            Self::Message { recovery, .. } => recovery.as_deref(),
+            Self::Other(_) => None,
+        }
+    }
+
     pub fn to_entry(&self) -> Entry {
         match self {
             Self::Message {
@@ -54,12 +80,14 @@ impl StoredEntry {
                 entry,
                 user_input,
                 context_anchor,
+                recovery,
             } => Entry::Message {
                 id: entry.id.clone(),
                 parent_id: parent_id.clone(),
                 at_ms: entry.at_ms,
                 message: entry.message.clone(),
                 tool: entry.tool.clone(),
+                recovery: recovery.as_deref().cloned(),
                 finish_reason: entry.finish_reason.clone(),
                 failure: entry.failure,
                 bash: entry.bash.clone(),

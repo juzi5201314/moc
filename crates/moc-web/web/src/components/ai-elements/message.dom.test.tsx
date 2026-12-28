@@ -483,6 +483,22 @@ describe("MessageResponse GitHub 风格渲染", () => {
       fireEvent.click(dirBtn);
       expect(revealDir).toHaveBeenLastCalledWith("s-ref", "/repo/src/chat");
       userView.unmount();
+
+      // 用户消息开头的 /goal 渲染为命令胶囊并保留原始 token，普通路径 /goal/file.txt 不误认。
+      const goalView = render(
+        <RefText sessionId="s-ref" text="/goal 修复单测" images={[]} attachments={[]} />,
+      );
+      const goalChip = goalView.container.querySelector('[data-slot="ref-chip"]');
+      expect(goalChip?.textContent).toBe("/goal");
+      expect(goalView.container.textContent).toContain("/goal");
+      expect(goalView.container.textContent).toContain("修复单测");
+      goalView.unmount();
+
+      const pathView = render(
+        <RefText sessionId="s-ref" text="/goal/file.txt" images={[]} attachments={[]} />,
+      );
+      expect(pathView.container.querySelector('[data-slot="ref-chip"]')).toBeNull();
+      pathView.unmount();
     } finally {
       callSpy.mockRestore();
       clearRefInspectCache();

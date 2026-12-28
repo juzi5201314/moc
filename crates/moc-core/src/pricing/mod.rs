@@ -675,7 +675,9 @@ impl PricingService {
         }
         let _guard = self.refresh_lock.lock().await;
         self.refreshing.store(true, Ordering::Release);
-        let _ = self.run_fetch_batch(&targets).await;
+        let _ = self
+            .run_fetch_batch(&targets, &config.network.pricing)
+            .await;
         self.refreshing.store(false, Ordering::Release);
         Ok(self.status(config))
     }
@@ -724,14 +726,18 @@ impl PricingService {
             return None;
         }
         self.refreshing.store(true, Ordering::Release);
-        let _ = self.run_fetch_batch(&due).await;
+        let _ = self.run_fetch_batch(&due, &config.network.pricing).await;
         self.refreshing.store(false, Ordering::Release);
         Some(self.status(config))
     }
 
     /// 并发拉取一批价格源，更新内存索引并原子持久化磁盘缓存。返回是否有任意源成功更新或校验。
-    async fn run_fetch_batch(&self, specs: &[PricingSourceSpec]) -> bool {
-        let client = match build_http_client() {
+    async fn run_fetch_batch(
+        &self,
+        specs: &[PricingSourceSpec],
+        route: &moc_network::Route,
+    ) -> bool {
+        let client = match build_http_client(route) {
             Ok(client) => client,
             Err(error) => {
                 let now = now_ms();
@@ -888,9 +894,10 @@ fn empty_runtime(spec: &PricingSourceSpec) -> CachedSourceRuntime {
     }
 }
 
-fn build_http_client() -> Result<reqwest::Client, String> {
+fn build_http_client(route: &moc_network::Route) -> Result<reqwest::Client, String> {
     moc_llm::ensure_tls_provider();
-    reqwest::Client::builder()
+    route
+        .client_builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::limited(5))

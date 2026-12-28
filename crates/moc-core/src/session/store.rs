@@ -43,7 +43,7 @@ impl SessionPaths {
         }
     }
 
-    fn history_cache(&self) -> &HistoryCache {
+    pub(super) fn history_cache(&self) -> &HistoryCache {
         // 初始化依赖本会话的 sidecar；克隆必须共享同一个尚未初始化的缓存。
         self.history_cache
             .get_or_init(|| HistoryCache::new(&self.sidecar))
@@ -54,7 +54,7 @@ impl SessionPaths {
     }
 
     pub(crate) fn ensure_history_cache(&self) -> std::io::Result<()> {
-        self.history_cache().ensure()
+        self.history_cache().ensure().map(drop)
     }
 
     pub(crate) fn clear_history_cache(&self) {
@@ -177,11 +177,11 @@ pub use transcript::read_entries_sync;
 pub(super) const AGENT_MESSAGE_WINDOW: usize = 128;
 
 type Listings = HashMap<PathBuf, (crate::hashline::SnapshotId, Option<CachedListing>)>;
-const LISTING_CACHE: &str = ".session-list-v9.json";
+const LISTING_CACHE: &str = ".session-list-v10.json";
 const LISTING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 /// 限制单次冷扫描并行解压线程数，避免多核机器在 `spawn_blocking` 内创建过多 OS 线程。
 const MAX_DECODE_WORKERS: usize = 8;
-const OBSOLETE_LISTING_CACHES: [&str; 8] = [
+const OBSOLETE_LISTING_CACHES: [&str; 9] = [
     ".session-list-v1.json",
     ".session-list-v2.json",
     ".session-list-v3.json",
@@ -190,6 +190,7 @@ const OBSOLETE_LISTING_CACHES: [&str; 8] = [
     ".session-list-v6.json",
     ".session-list-v7.json",
     ".session-list-v8.json",
+    ".session-list-v9.json",
 ];
 
 type ScanOutcome = Result<Arc<Vec<PersistedSessionSummary>>, String>;
@@ -338,6 +339,7 @@ impl ScanContext {
 pub struct PersistedSessionSummary {
     pub info: moc_protocol::methods::SessionInfo,
     pub last_finish_reason: Option<moc_llm::FinishReason>,
+    pub last_finish_at_ms: Option<u64>,
     pub suspend_reason: Option<moc_protocol::methods::SuspendReasonKind>,
     pub has_message: bool,
     pub retired_actor: bool,
@@ -980,7 +982,7 @@ fn ensure_listing_cache_loaded(
     if listing_loaded.load(Ordering::Acquire) {
         return;
     }
-    // v1..v8 投影字段不完整（v8 缺少蜂群侧栏状态摘要）；旧缓存作废。
+    // v1..v9 投影字段不完整（v9 缺少终态时间戳与旧蜂群活跃工蜂数补齐）；旧缓存作废。
     for obsolete in OBSOLETE_LISTING_CACHES {
         let _ = std::fs::remove_file(root.join(obsolete));
     }
@@ -1017,16 +1019,28 @@ fn read_listing_cache(path: &Path) -> Listings {
 
 fn write_listing_cache(path: &Path, cached: &Listings) -> std::io::Result<()> {
     use std::io::Write;
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().expect("列表缓存位于会话根目录"))?;
+    let dir = path.parent().expect("列表缓存位于会话根目录");
+    let _lock = crate::cache::CacheDir::lock(dir)?;
+    let mut temp = crate::cache::pending_file(dir, ".session-list.tmp")?;
     {
-        let mut writer = std::io::BufWriter::new(temp.as_file_mut());
-        serde_json::to_writer(&mut writer, cached).map_err(std::io::Error::other)?;
-        writer.flush()?;
+        let limited = crate::cache::LimitedWriter::new(
+            temp.as_file_mut(),
+            LISTING_CACHE_BYTES,
+            "会话列表缓存超过上限",
+        );
+        let mut writer = std::io::BufWriter::new(limited);
+        let result = serde_json::to_writer(&mut writer, cached)
+            .map_err(std::io::Error::from)
+            .and_then(|()| writer.flush());
+        // 会话太多时只使用内存索引，不发布残缺缓存。
+        if let Err(error) = result {
+            return match error.kind() {
+                std::io::ErrorKind::FileTooLarge => Ok(()),
+                _ => Err(error),
+            };
+        }
     }
-    // 极端数量的会话仍可使用内存索引，不生成下次无法有界读取的缓存文件。
-    if temp.as_file().metadata()?.len() <= LISTING_CACHE_BYTES {
-        temp.persist(path).map_err(|error| error.error)?;
-    }
+    temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
@@ -1177,6 +1191,7 @@ fn summaries_for_unlocked_sync(
             result.push(PersistedSessionSummary {
                 info: item.info,
                 last_finish_reason: item.last_finish_reason,
+                last_finish_at_ms: item.last_finish_at_ms,
                 suspend_reason: item.suspend_reason,
                 has_message: item.has_message,
                 retired_actor: item.retired_actor,

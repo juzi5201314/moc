@@ -32,7 +32,7 @@ pub enum SuspendReasonKind {
     TransientUpstream,
     /// 进程退出时整棵工作树自动休眠保存。
     ProcessHibernate,
-    /// 用户主动执行 `/pause` 休眠工作树。
+    /// 客户端请求休眠工作树。
     UserPaused,
     /// 等待的子代理挂起导致父会话连带挂起。
     WaitingOnChildren,

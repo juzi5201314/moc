@@ -469,7 +469,6 @@ const DRAFT_PRESERVING_INSTANT_BUILTINS = new Set([
   "debuginfo",
   "session",
   "export",
-  "pause",
 ]);
 
 /** 已有正文时，该命令是否属于「无参就地执行且保留草稿」类别（例如 `/model`、`/context`、`/tools`）。 */
@@ -2239,6 +2238,13 @@ export function resolveCommandInvocation(
       } else if (rawArgs !== "") {
         branchKind = "text";
         trailingText = rawArgs;
+        if (!gateFailure && (ctx.promptRunning || ctx.readOnly)) {
+          gateFailure = {
+            kind: "running",
+            reason: ctx.readOnly ? t("sw.readonly") : t("cmd.disabled_running"),
+            toast: t("cmd.disabled_running"),
+          };
+        }
       }
     } else if (!command.plugin && command.name === "grill") {
       const lowered = rawFirst.toLowerCase();

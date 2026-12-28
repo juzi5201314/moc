@@ -1,0 +1,44 @@
+---
+/**
+ * 将同步自仓库根目录 docs/<slug>.md 的 Starlight 页面精准映射到 GitHub 源文档编辑页，
+ * 避免默认 editLink 指向 gitignore 内的临时同步路径。
+ */
+const id = Astro.locals.starlightRoute.entry.id;
+const isSyncedDoc = id.startsWith('docs/') && id !== 'docs' && id !== 'docs/index';
+const editHref = isSyncedDoc
+  ? `https://github.com/juzi5201314/moc/edit/master/${id}.md`
+  : null;
+---
+
+{editHref && (
+  <a href={editHref} target="_blank" rel="noopener noreferrer" class="moc-edit-link">
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      aria-hidden="true"
+    >
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+    <span>{Astro.locals.t('page.editLink')}</span>
+  </a>
+)}
+
+<style>
+  .moc-edit-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+  }
+
+  .moc-edit-link:hover {
+    color: var(--sl-color-white);
+  }
+</style>

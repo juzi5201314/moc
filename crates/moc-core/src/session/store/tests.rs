@@ -360,6 +360,7 @@ async fn listing_discards_all_metadata_from_a_corrupt_multiline_frame() {
                 info: poisoned,
                 retired_actor: false,
                 last_finish_reason: None,
+                last_finish_at_ms: None,
                 has_message: true,
                 suspend_reason: None,
                 usage: Default::default(),
@@ -837,6 +838,7 @@ async fn list_summaries_projects_root_swarm_status_and_clears_when_quiet_or_rese
         working: 2,
         queued: 1,
         interrupted: 1,
+        workers: Some(4),
     };
     let commit1 = Entry::from_payload(
         make_commit(SwarmPhase::Running, false, pulse.clone(), 1),
@@ -870,4 +872,73 @@ async fn list_summaries_projects_root_swarm_status_and_clears_when_quiet_or_rese
         .await
         .expect("再次冷扫描列表");
     assert_eq!(listed2[0].swarm, None);
+}
+
+/// 后续标题/模型等元数据变更会推进 `updated_at_ms`，但不得改写异常终态的 `last_finish_at_ms`。
+#[tokio::test]
+async fn list_summaries_keeps_last_finish_at_ms_stable_across_metadata_updates() {
+    use super::super::entries::EntryPayload;
+
+    let directory = tempfile::tempdir().expect("临时目录");
+    let store = SessionStore::new(directory.path());
+    let paths = store.paths_for(Path::new("/tmp/project"), "ses_finishat01", 100);
+    let header = Entry::header(
+        "ses_finishat01".into(),
+        "/tmp/project".into(),
+        "p/m".into(),
+        SessionEngine::Standard,
+        SessionPermission::Full,
+        SessionOrigin::root(),
+        "初始标题".into(),
+        100,
+    );
+    let file = SessionFile::create_with_header(&paths.transcript, &header)
+        .await
+        .expect("创建会话文件");
+    let user = Entry::from_payload(
+        EntryPayload::Message {
+            message: moc_llm::Message::user_text("跑任务"),
+            tool: None,
+            finish_reason: None,
+            agent: None,
+            goal: None,
+        },
+        header.id().into(),
+        110,
+    );
+    file.append(&user, None).await.expect("追加用户消息");
+    let failed = Entry::from_payload(
+        EntryPayload::PromptEnd {
+            finish_reason: moc_llm::FinishReason::Other("error".into()),
+            failure: None,
+            error: Some("upstream timeout".into()),
+        },
+        user.id().into(),
+        200,
+    );
+    file.append(&failed, None).await.expect("追加失败终态");
+    let renamed = Entry::from_payload(
+        EntryPayload::TitleChange {
+            title: "重命名标题".into(),
+        },
+        failed.id().into(),
+        900,
+    );
+    file.append(&renamed, None).await.expect("追加标题变更");
+
+    let listed = SessionStore::new(directory.path())
+        .list_summaries()
+        .await
+        .expect("冷扫描列表");
+    assert_eq!(listed[0].info.updated_at_ms, 900);
+    assert_eq!(
+        listed[0].last_finish_reason,
+        Some(moc_llm::FinishReason::Other("error".into()))
+    );
+    assert_eq!(listed[0].last_finish_at_ms, Some(200));
+
+    let replayed =
+        super::super::state::SessionState::from_entries(store.read_entries(&paths).await.unwrap())
+            .unwrap();
+    assert_eq!(replayed.last_finish_at_ms, Some(200));
 }
