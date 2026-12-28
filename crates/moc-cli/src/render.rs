@@ -476,6 +476,8 @@ impl Renderer {
             | SessionUpdate::BrowserActionHint { .. }
             | SessionUpdate::OperationStarted { .. }
             | SessionUpdate::OperationFinished { .. }
+            | SessionUpdate::MainSlotChanged { .. }
+            | SessionUpdate::QueueChanged { .. }
             | SessionUpdate::UserMessageCommitted { .. }
             | SessionUpdate::AssistantResponseCommitted { .. }
             | SessionUpdate::HistoryReset { .. }
